@@ -165,6 +165,19 @@ pub const BrowserConfig = struct {
     proxy: Proxy = .system,
     /// WebDriver's acceptInsecureCerts: TLS certificates are not verified.
     accept_insecure_certs: bool = false,
+    /// Whether a page of the public web may ask the network around this
+    /// machine, and the machine itself, only with a permission (Local Network
+    /// Access, GitHub #1168; dom.local_network): `permission`, the default,
+    /// as the browsers do, or `allow`, every page. Nobody is asked: a client
+    /// of the Browser grants the permission, or it is refused.
+    local_network: NetworkContext.LocalNetworkPolicy = .permission,
+    /// What the host knows of the addresses of its network better than the
+    /// table of Local Network Access 2.1, in the form of Chrome's
+    /// --ip-address-space-overrides: "203.0.113.0/24=local" for an intranet on
+    /// public addresses, "127.0.0.1:8446=public" for a test's server. A list
+    /// that is none makes `init` fail with error.InvalidAddressSpaceOverrides.
+    /// Copied.
+    address_space_overrides: []const u8 = "",
     /// Which tabs have system focus (HTML 6.6.2; the user's ruling
     /// 2026-11-19, "Host decides, headless default"): every one, as headless
     /// Chrome's (the default), or only the tab the host activates - a host
@@ -249,8 +262,19 @@ pub const BrowserConfig = struct {
     /// one guess Crane leaves out: a remote debugging port of 0, or a pipe,
     /// is ChromeDriver's to Chrome, and here any launcher's.
     enable_automation: bool = false,
+    /// The host's folder for what the pages download, and how much it may have
+    /// (html.downloads.Store.Own): crane's `--download-path`. What a client
+    /// says of downloads (CDP Browser.setDownloadBehavior) comes before it.
+    /// Null, the default: a download that no client has a folder for is
+    /// canceled, once its headers are there. A Profile keeps the first that a
+    /// Browser of it brings. Copied.
+    downloads: ?DownloadFolder = null,
 
-    pub const HttpCacheConfig = @import("fetch").network.NetworkContext.HttpCacheConfig;
+    pub const DownloadFolder = @import("html").downloads.Store.Own;
+    const NetworkContext = @import("fetch").network.NetworkContext;
+    pub const HttpCacheConfig = NetworkContext.HttpCacheConfig;
+    /// One of `address_space_overrides`.
+    pub const AddressSpaceOverride = @import("fetch").network.address_space.Override;
 
     /// `focus`: every tab has system focus, or only the active one.
     pub const FocusModel = enum { every_tab, active_tab };
@@ -476,6 +500,7 @@ pub const Browser = struct {
             .pac, .autodetect => return error.NotSupported,
             else => {},
         }
+        if (!BrowserConfig.AddressSpaceOverride.valid(config.address_space_overrides)) return error.InvalidAddressSpaceOverrides;
         // A Profile's profile directory is the Profile's - its lock, stores,
         // writer and timers (lane conc1 B5c-1): a Browser of it names that
         // directory or none.
@@ -685,6 +710,8 @@ pub const Browser = struct {
                 .pac, .autodetect => invariant.fail(@src(), "init refused pac and autodetect proxies"),
             },
             .accept_insecure_certs = config.accept_insecure_certs,
+            .local_network = config.local_network,
+            .address_space_overrides = config.address_space_overrides,
             .http_cache = config.http_cache,
         };
     }
@@ -819,7 +846,7 @@ pub const Browser = struct {
         // milestone out to the host's listeners (host_events) and answers
         // the hold point for paused tabs.
         const navigables = try scope.table(.navigables, html_mod.Navigables);
-        navigables.observer = .{ .context = browser, .notify = notifyMilestone, .hold_first_navigation = holdsNavigation };
+        navigables.observer = .{ .context = browser, .notify = notifyMilestone, .hold_first_navigation = holdsNavigation, .takes_downloads = takesDownloads };
         // And its document-start hook (html.navigation.document_start): the
         // host's scripts for each new document, fanned out the same way.
         navigables.document_start = .{ .context = browser, .run = runDocumentStart };
@@ -828,6 +855,10 @@ pub const Browser = struct {
         navigables.user_prompts = .{ .context = browser, .opening = dialogOpening, .closed = dialogClosed };
         // And its new-window hook (html.navigation.window_open).
         navigables.window_open = .{ .context = browser, .opened = windowOpened };
+        // And its download hook (html.navigation.download_events), with the
+        // host's own folder for them.
+        navigables.downloads = .{ .context = browser, .changed = downloadChanged };
+        if (config.downloads) |own| try (try scope.of(html_mod.downloads.Store)).setOwn(own, null);
         // And its file chooser hook (html.navigation.file_chooser).
         navigables.file_chooser = .{ .context = browser, .opening = fileChooserOpening };
         // And its first-touch hook for frames on their initial about:blank.
@@ -843,7 +874,8 @@ pub const Browser = struct {
         // The agent's inspector client (the engine protocol's
         // inspector_protocol): Runtime.runIfWaitingForDebugger releases the
         // tab's start hold, a debugger pause runs the Browser's nested
-        // message loop (runtime.BrowserPause, policy .debugger), and the DOM's
+        // message loop (runtime.BrowserPause, policy .debugger), a client's
+        // userGesture is a user's activation of its page, and the DOM's
         // objects get Blink's RemoteObject subtypes and descriptions
         // (inspector_values.zig: a node is subtype "node").
         if (comptime engine.capabilities.inspector_protocol != .unsupported) {
@@ -852,6 +884,7 @@ pub const Browser = struct {
                 .runIfWaitingForDebugger = inspectorRunIfWaiting,
                 .runMessageLoopOnPause = inspectorRunMessageLoopOnPause,
                 .quitMessageLoopOnPause = inspectorQuitMessageLoopOnPause,
+                .beginUserGesture = inspectorBeginUserGesture,
                 .valueSubtype = @import("inspector_values.zig").valueSubtype,
                 .interfaceSubtype = @import("inspector_values.zig").interfaceSubtype,
                 .descriptionForValueSubtype = @import("inspector_values.zig").description,
@@ -967,6 +1000,9 @@ pub const Browser = struct {
             self.allocator.destroy(ctx);
             self.current_context = null;
         }
+        // The downloads on their way, which outlive the page that asked, are
+        // canceled, and nothing is left of their files.
+        @import("html").downloads.cancelAll(self.scope);
         // The page's fetches still in flight release what they hold - a
         // promise, and through it the realm - while the isolate lives.
         _ = self.agent_host.fetches.sweep();
@@ -2859,6 +2895,20 @@ pub const Browser = struct {
         self.listeners.emit(.{ .window_open = opened });
     }
 
+    /// html.navigation.download_events: a download began, went on or ended.
+    fn downloadChanged(context: *anyopaque, change: *const html_mod.navigation.download_events.Change) void {
+        const self: *Browser = @ptrCast(@alignCast(context));
+        self.listeners.emit(.{ .download = change });
+    }
+
+    /// Whether a listener is the software that a download is handed to
+    /// (host_events.Listener.takes_downloads).
+    fn takesDownloads(context: *anyopaque) bool {
+        const self: *Browser = @ptrCast(@alignCast(context));
+        for (self.listeners.items.items) |listener| if (listener) |one| if (one.takes_downloads) return true;
+        return false;
+    }
+
     /// html.navigation.file_chooser: an `<input type="file">` is opening a
     /// file chooser.
     fn fileChooserOpening(context: *anyopaque, opening: *const html_mod.navigation.file_chooser.Opening) void {
@@ -2871,6 +2921,16 @@ pub const Browser = struct {
     fn inspectorRunIfWaiting(client_host: ?*anyopaque, group: engine.InspectorGroup) void {
         const self: *Browser = @ptrCast(@alignCast(client_host orelse return));
         self.releaseTab(tabOfInspectorGroup(group));
+    }
+
+    /// The inspector client's beginUserGesture: a client that evaluates with
+    /// `userGesture` has acted on the page whose frame `realm` is of, its main world's
+    /// or another's (Blink's ThreadDebuggerCommonImpl::beginUserGesture; GitHub #1215).
+    fn inspectorBeginUserGesture(_: ?*anyopaque, realm: runtime.Context) void {
+        const window = @import("dom").global_settings.liveGlobalOf(realm) orelse return;
+        if (window.stateAs(interfaces.Window.State) == null) return;
+        const document = (interfaces.Window.get_document(window) catch null) orelse return;
+        @import("html").user_activation.notifyActivation(document);
     }
 
     /// The inspector group of a page of tab `tab`: the page the tab shows and

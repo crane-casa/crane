@@ -226,6 +226,23 @@ fn dispatch(target: *Instance, event: *Instance) bool {
     return dom.fire_event.dispatchTrusted(target, event) catch true;
 }
 
+/// Whether a listener may cancel the `event_type` event that `target` is about
+/// to get. DOM 2.8 "Observing event listeners": "code dispatching an event is
+/// able to observe the absence of non-passive listeners, and use that to clear
+/// the cancelable property of the event being dispatched", which it says of the
+/// events that hold up scrolling. As in Chrome 160 and Firefox 162; Safari 27.3
+/// does it of `wheel` (WPT dom/events/non-cancelable-when-passive/).
+fn mayBeCanceled(target: *Instance, comptime event_type: []const u8) bool {
+    const holds_up = comptime for ([_][]const u8{ "touchstart", "touchmove", "wheel" }) |name| {
+        if (std.mem.eql(u8, name, event_type)) break true;
+    } else false;
+    if (!holds_up) return true;
+    const known = dom.event_listener_types.known;
+    // A listener of `mousewheel` hears a wheel too (dom.event_dispatch.legacyEventType).
+    return dom.event_path.mayBeCanceled(target, known(event_type)) or
+        (comptime std.mem.eql(u8, event_type, "wheel")) and dom.event_path.mayBeCanceled(target, known("mousewheel"));
+}
+
 const Flags = struct { bubbles: bool, cancelable: bool, composed: bool };
 
 fn flagsOf(comptime event_type: []const u8) Flags {
@@ -916,11 +933,11 @@ pub const Pointer = struct {
 // ============================================================================
 
 /// The element that a pointer put on `element` is over, at its in-view
-/// centre point offset by (`x`, `y`) CSS pixels: `element` itself, whatever
-/// lies over it, except for a frame, whose page has something at that point,
-/// and for an image with an image map: there the point is inside the image's
-/// box, and the first area of the map whose shape contains it is what the
-/// pointer is over (HTML 4.8.14 "image maps" processing model).
+/// centre point offset by (`x`, `y`) CSS pixels: what `element` has there
+/// (`insideAt`), or `element` itself, whatever lies over it. A frame's page has
+/// something at every point; and for an image with an image map the point is
+/// inside the image's box, and the first area of the map whose shape contains
+/// it is what the pointer is over (HTML 4.8.14 "image maps" processing model).
 ///
 /// Stated deviation, for the box's size without layout: the image's
 /// declared size (getBoundingClientRect, which reads the inline style), else
@@ -946,7 +963,7 @@ pub fn hitTest(element: *Instance, x: f64, y: f64) *Instance {
         }
         return element;
     }
-    if (!form_associated.isElementNamed(element, "img")) return element;
+    if (!form_associated.isElementNamed(element, "img")) return insideAt(element, x, y) orelse element;
     const map = imageMapOf(element) orelse return element;
     const size = imageSize(element, map);
     const point = [2]f64{ size[0] / 2 + x, size[1] / 2 + y };
@@ -956,6 +973,26 @@ pub fn hitTest(element: *Instance, x: f64, y: f64) *Instance {
         if (areaContains(n, point, size[0], size[1])) return n;
     }
     return element;
+}
+
+/// What of `element` is at that point: the button of a row, the rectangle of a
+/// drawing, a part of its shadow tree, or what a frame in it shows. Null where
+/// nothing of it is: what else is there does not take the pointer from the
+/// element that a client named, since where boxes are is an approximation. Nor
+/// does what is in a select: its button is inert (HTML 4.10.7), and its picker opens
+/// beside it, which Crane does not lay out there.
+fn insideAt(element: *Instance, x: f64, y: f64) ?*Instance {
+    if (form_associated.isSelect(element)) return null;
+    const document = nodeDocument(element) orelse return null;
+    const centre = pointer_point.centreOf(element) orelse return null;
+    const at = centre.plus(.{ .x = x, .y = y }).minus(pointer_point.viewportOrigin(document));
+    const hit = pointer_point.elementAt(document, at) orelse return null;
+    var above: ?*Instance = hit;
+    while (above) |one| {
+        if (one == element) return hit;
+        above = form_associated.flatParentOf(one) orelse focus.containerOf(one);
+    }
+    return null;
 }
 
 /// The size of `img`'s box, without layout (see `hitTest`).
@@ -1863,10 +1900,11 @@ pub const WheelDelta = struct {
 /// events and the compatibility mouse events, section 8; Blink's
 /// EventHandler::HandleWheelEvent hit-tests apart from
 /// EffectiveMouseEventTargetElement). One trusted `wheel` WheelEvent
-/// (12.3): bubbles, composed, and cancelable - a device that waits for its
-/// listeners, as Chrome's blocking wheel dispatch (content/browser/devtools/
-/// protocol/input_handler.cc: DispatchType::kBlocking for CDP's mouseWheel)
-/// - with the modifiers and the pressed buttons, relatedTarget null.
+/// (12.3): bubbles, composed, and cancelable where a listener may cancel it
+/// (`mayBeCanceled`) - a device that waits for its listeners, as Chrome's
+/// blocking wheel dispatch (content/browser/devtools/protocol/
+/// input_handler.cc: DispatchType::kBlocking for CDP's mouseWheel) - with
+/// the modifiers and the pressed buttons, relatedTarget null.
 /// Whether it was not canceled: then its default action scrolls the page
 /// (user_scroll.zig; with no layout, nothing scrolls either way). Nothing
 /// fires into a document that has gone (`inFullyActiveDocument`), and a wheel
@@ -1889,7 +1927,7 @@ pub fn wheel(pointer: *const Pointer, hit: *Instance, delta: WheelDelta, modifie
 
 fn wheelSteps(pointer: *const Pointer, target: *Instance, delta: WheelDelta, modifiers: Modifiers) bool {
     const init: dictionaries.WheelEventInit = .{
-        .base = mouseInit(target, .{ .bubbles = true, .cancelable = true, .composed = true }, modifiers, 0, pointer, 0, null),
+        .base = mouseInit(target, .{ .bubbles = true, .cancelable = mayBeCanceled(target, "wheel"), .composed = true }, modifiers, 0, pointer, 0, null),
         .deltaX = delta.x,
         .deltaY = delta.y,
         .deltaZ = delta.z,
@@ -2157,6 +2195,7 @@ fn touchFrameSteps(points: []const *Pointer, modifiers: Modifiers) void {
                 point.touch_start = null;
                 point.not_a_tap = false;
                 point.compatibility_suppressed = false;
+                point.pan.ends();
                 point.pan = .{};
             },
             else => {},
@@ -2183,6 +2222,7 @@ fn touchPressed(point: *Pointer, modifiers: Modifiers) void {
     point.touch_start = Weak.of(target);
     point.press_position = point.position;
     point.not_a_tap = !point.is_primary;
+    point.pan.ends();
     point.pan = .begin(target, point.point);
     entry.buttons_active = true;
     if (nodeDocument(target)) |document| {
@@ -2389,7 +2429,7 @@ fn fireTouchEvent(target: *Instance, comptime event_type: []const u8, points: []
         if (start == target) target_touches.append(allocator, touch) catch {};
     }
     // Not once the gesture has been decided (touch_pan.zig).
-    const cancelable = change != .cancelled and for (points) |point| {
+    const cancelable = change != .cancelled and mayBeCanceled(target, event_type) and for (points) |point| {
         if (point.touch_change == change and liveTarget(point.touch_start) == target and !point.pan.isCancelable()) break false;
     } else true;
     const init: dictionaries.TouchEventInit = .{

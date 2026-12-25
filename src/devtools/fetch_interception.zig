@@ -1025,6 +1025,8 @@ fn jobOf(side: *BrowserSide, door: *WorkerDoor, request: *const InternalRequest,
 /// 9, probe10 F5, probe12; `interceptedAs`; worker_fetch_observer's
 /// interceptionTypeOf, the same rule).
 fn interceptionTypeOf(request: *const InternalRequest) N.ResourceType {
+    // A hyperlink's download is a navigation's request to Chrome.
+    if (request.initiator == .download) return .Document;
     return interceptedAs(fetch_observer.resourceTypeOf(request));
 }
 
@@ -1099,7 +1101,7 @@ const Held = struct { session: ?*PageSession, id: Id };
 /// (its entry is valid only then).
 fn holdPage(side: *BrowserSide, request: *const InternalRequest, network_request: ?*const fetch.network.NetworkRequest, interception: observer.Interception, answer: ?observer.NetworkAnswer, challenge: ?*const observer.AuthChallenge) bool {
     const door = interceptingDoor(side) orelse return false;
-    const who = fetch_observer.attributed(side, request) orelse return false;
+    const who = fetch_observer.attributed(side, request) orelse fetch_observer.downloadOf(side, request) orelse return false;
     const fetch_clock: u64 = if (fetch_observer.requestInfo(side, request.request_id)) |info| info.fetch_clock else 0;
     const resource_type = interceptionTypeOf(request);
     const url = matchedUrl(request);
@@ -1288,7 +1290,9 @@ pub fn pausedParams(arena: Allocator, request: *const InternalRequest, network_r
         .request = n_request,
         .frameId = names.frame_id,
         .resourceType = names.resource_type,
-        .networkId = names.network_id,
+        // No Network event tells of a hyperlink's download, so it names none, as
+        // in Chrome 160: Playwright waits for the event of a request that has one.
+        .networkId = if (request.initiator == .download) null else names.network_id,
     };
     if (answer) |a| switch (a) {
         .response => |response| {

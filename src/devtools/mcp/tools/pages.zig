@@ -156,6 +156,7 @@ fn newPage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Res
             errdefer session.allocator.free(value);
             try session.isolated_contexts.put(session.allocator, key, value);
             context_id = value;
+            try session.saveDownloads(value);
         }
     }
     var params: std.Io.Writer.Allocating = .init(ctx.arena);

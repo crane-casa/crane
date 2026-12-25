@@ -105,6 +105,11 @@ pub const WebSocketTransport = struct {
     /// partition below it. OWNED.
     client_top_level_site: ?[]const u8 = null,
 
+    /// What the handshake may be sent to (Local Network Access 3.3), and an
+    /// operator's words on addresses (BORROWED from the network context).
+    reach: fetch.network.address_space.Reach = .all,
+    address_overrides: []const fetch.network.address_space.Override = &.{},
+
     /// The handshake's `User-Agent`: the client's Browser's user agent
     /// string (its network context's, BORROWED for the connection's life).
     /// HTTP-network-or-cache fetch step 8.15 appends it to the request the
@@ -190,6 +195,9 @@ pub const WebSocketTransport = struct {
 
         /// Somebody is told of the handshake (`handshakeText`).
         keeps_text: bool = false,
+
+        /// What the handshake's request may reach (http_fetch.reachOf).
+        reach: fetch.network.address_space.Reach = .all,
     };
 
     /// Initialize a new WebSocket backend.
@@ -242,6 +250,8 @@ pub const WebSocketTransport = struct {
             .origin = origin_copy,
             .client_has_cross_site_ancestor = options.client_has_cross_site_ancestor,
             .client_top_level_site = site_copy,
+            .reach = options.reach,
+            .address_overrides = if (options.network) |network| network.address_overrides else &.{},
             .user_agent = if (options.network) |network| network.userAgent() else null,
             .proxy = if (options.network) |network| network.proxyFor(url) else null,
             .proxy_password = proxy_password,
@@ -357,6 +367,8 @@ pub const WebSocketTransport = struct {
                 .ca_bundle_path = .from(self.cert_options.ca_bundle_path orelse ""),
                 .has_ca_bundle = self.cert_options.ca_bundle_path != null,
                 .trust_store = self.cert_options.trust,
+                .may_reach = if (self.reach == fetch.network.address_space.Reach.all) null else &mayReach,
+                .may_reach_context = self,
                 .proxy_has_credentials = username != null and password != null,
                 .has_no_proxy = if (proxy) |p| p.no_proxy != null else false,
                 .has_proxy = proxy != null,
@@ -368,6 +380,12 @@ pub const WebSocketTransport = struct {
         });
         // Ownership already passed: only deinit frees a failed first poll.
         _ = try self.pollConnect();
+    }
+
+    /// "Local Network Access check" (3.1.1) of the connection's address.
+    fn mayReach(context: ?*anyopaque, address: platform.Bytes, port: u16) callconv(.c) bool {
+        const self: *Self = @ptrCast(@alignCast(context.?));
+        return self.reach.has(fetch.network.address_space.of(address.slice(), port, self.address_overrides));
     }
 
     pub fn pollConnect(self: *Self) !bool {

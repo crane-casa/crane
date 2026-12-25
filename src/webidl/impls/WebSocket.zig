@@ -770,6 +770,7 @@ fn prepareHandshakeRequest(instance: *runtime.Instance, connection: *WebSocketCo
     // Main fetch steps 5/6: UIR precedes Mixed Content's upgrade. Reuse the
     // same operation and client-policy predicate as ordinary Fetch.
     try fetch.algorithms.main_fetch.upgradeRequestToPotentiallyTrustworthyUrl(request);
+    try fetch.mixed_content.nameLocalTarget(request);
     try fetch.mixed_content.upgradeRequest(request);
     // Main fetch step 7: "If should request be blocked due to a bad port,
     // should fetching request be blocked as mixed content, should request be
@@ -795,6 +796,7 @@ fn prepareHandshakeRequest(instance: *runtime.Instance, connection: *WebSocketCo
     const connection_url = try std.mem.concat(allocator, u8, &.{ scheme, current_url[colon..] });
     defer allocator.free(connection_url);
     try connection.setHandshakeUrl(connection_url);
+    connection.reach = try fetch.algorithms.http_fetch.reachOf(request);
     return .allowed;
 }
 

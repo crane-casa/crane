@@ -77,6 +77,11 @@ pub const PermissionName = enum {
     // Local Font Access API
     local_fonts,
 
+    // Local Network Access 2.6: requests of a public page to the network
+    // around this machine, and to the machine itself
+    local_network,
+    loopback_network,
+
     /// Convert from string to PermissionName
     pub fn fromString(name: []const u8) ?PermissionName {
         const map = std.StaticStringMap(PermissionName).initComptime(.{
@@ -107,6 +112,8 @@ pub const PermissionName = enum {
             .{ "screen-wake-lock", .screen_wake_lock },
             .{ "window-management", .window_management },
             .{ "local-fonts", .local_fonts },
+            .{ "local-network", .local_network },
+            .{ "loopback-network", .loopback_network },
         });
         return map.get(name);
     }
@@ -141,6 +148,8 @@ pub const PermissionName = enum {
             .screen_wake_lock => "screen-wake-lock",
             .window_management => "window-management",
             .local_fonts => "local-fonts",
+            .local_network => "local-network",
+            .loopback_network => "loopback-network",
         };
     }
 };

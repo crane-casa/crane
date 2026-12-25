@@ -111,6 +111,7 @@ pub const Inspector = struct {
             .held_subtype = heldSubtype,
             .description = description,
             .any_interface = anyInterface,
+            .begin_user_gesture = beginUserGesture,
         };
         ffi.v8_Inspector_SetHooks(native, &self.hooks);
         return self;
@@ -393,6 +394,15 @@ fn quitMessageLoopOnPause(host: ?*anyopaque) callconv(.c) void {
     const client = inspector.client orelse return;
     const steps = client.quitMessageLoopOnPause orelse return;
     steps(client.host);
+}
+
+/// V8InspectorClient::beginUserGesture: the realm that the client's script runs in is
+/// the current one.
+fn beginUserGesture(host: ?*anyopaque) callconv(.c) void {
+    const inspector = inspectorOfHost(host) orelse return;
+    const client = inspector.client orelse return;
+    const steps = client.beginUserGesture orelse return;
+    steps(client.host, context_manager.currentRealm(inspector.isolate) orelse return);
 }
 
 /// V8InspectorClient::ensureDefaultContextInGroup: the realm the host

@@ -37,6 +37,7 @@ pub const main_fetch = @import("main_fetch.zig");
 pub const csp_check = @import("csp_check.zig");
 pub const fetch_metadata = @import("fetch_metadata.zig");
 pub const http_fetch = @import("http_fetch.zig");
+pub const content_disposition = @import("content_disposition.zig");
 pub const orb = @import("orb.zig");
 pub const fetch_algorithm = @import("fetch.zig");
 pub const fetch_job = @import("fetch_job.zig");

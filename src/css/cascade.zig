@@ -176,7 +176,10 @@ pub const Context = struct {
     content_attributes: ?@import("generated_content.zig").AttributeLookup = null,
     /// Fonts4/5: value-only capability inputs, borrowed for each call (Q46).
     system_fonts: ?@import("font_system.zig").Resolver = null,
+    /// The figures of a font (CSS Values 4 6.1.1), for a length in ex, cap or ch and for font-size-adjust's from-font; and those of the root
+    /// element's font, for the units of that. Asked by such a value alone.
     font_metric_ratios: ?@import("font_size_adjust.zig").MetricResolver = null,
+    root_font_metric: ?*const fn (?*anyopaque, @import("font_size_adjust.zig").Metric) ?f64 = null,
     pseudo: ?[]const u8 = null,
     /// Q83: absent random input skips the candidate at the same availability
     /// boundary as missing metrics. Real DOM resolution supplies this lazily.
@@ -592,6 +595,8 @@ fn highlightStyle(ctx: Context) Allocator.Error!*ComputedStyle {
 /// (css/css-pseudo/parsing/marker-supported-properties.html: Chrome,
 /// Firefox and Safari apply each of these and none of display, position,
 /// float or list-style-*; Blink's css_properties.json5 valid_for_marker).
+/// Of text-indent there is one declaration that applies, the user agent's
+/// (marker.css), which is important.
 const marker_longhands: LonghandSet = blk: {
     @setEvalBranchQuota(100_000);
     var set: LonghandSet = .initMany(&.{
@@ -600,7 +605,7 @@ const marker_longhands: LonghandSet = blk: {
         .quotes,                 .hyphens,                  .letter_spacing,      .line_break,
         .overflow_wrap,          .tab_size,                 .text_transform,      .word_break,
         .word_spacing,           .text_decoration_skip_ink, .text_emphasis_style, .text_emphasis_color,
-        .text_emphasis_position, .text_shadow,              .cursor,
+        .text_emphasis_position, .text_shadow,              .cursor,              .text_indent,
     });
     for (0..Longhand.count) |i| {
         const l: Longhand = @fromBackingInt(@intCast(i));
@@ -1171,7 +1176,7 @@ const takes = struct {
 };
 
 /// The longhands Builder.run computes after the high-priority prefix: every
-/// physical one that is not high-priority.
+/// physical one that is not high-priority, but those that choose the font.
 const low_priority: LonghandSet = blk: {
     @setEvalBranchQuota(100_000);
     var set: LonghandSet = .empty;
@@ -1179,8 +1184,14 @@ const low_priority: LonghandSet = blk: {
         const l: Longhand = @fromBackingInt(@intCast(i));
         if (l.logical() == null and !isHighPriority(l)) set.insert(l);
     }
+    for (font_choice) |l| set.remove(l);
     break :blk set;
 };
+
+/// What chooses the font of an element, beside its size: computed with that
+/// where it is declared (`Builder.ensureFontSize`), for a length in ex, cap or
+/// ch is made of it (CSS Values 4 6.1.1).
+const font_choice = [_]Longhand{ .font_family, .font_style, .font_weight, .font_width };
 
 /// The logical longhands, whose chains merge into physical ones.
 const logical_longhands: LonghandSet = blk: {
@@ -1702,6 +1713,9 @@ const Builder = struct {
         if (self.font_size_done) return;
         self.font_size_done = true;
         _ = try self.computeAndStore(.font_size);
+        inline for (font_choice) |l| if (self.index.declared.contains(l)) {
+            _ = try self.computeAndStore(l);
+        };
     }
 
     fn ensureLineHeight(self: *Builder) Allocator.Error!void {
@@ -2596,7 +2610,7 @@ const Builder = struct {
     /// inputs are already excluded by this same decision.
     inline fn lacksInput(self: *const Builder, l: Longhand, assigned: properties.Assigned) bool {
         return assigned == .value and
-            (assigned.value.needsUnavailableMetrics(geometryLength(l)) or
+            ((self.ctx.font_metric_ratios == null and assigned.value.needsUnavailableMetrics(geometryLength(l))) or
                 (self.ctx.random_base == null and assigned.value.needsRandomBase()) or
                 (assigned.value == .font_size_adjust and assigned.value.font_size_adjust.fromFont() and
                     (self.ctx.font_metric_ratios == null or @import("font_request.zig").fromComputed(self.style) == null)));
@@ -3274,6 +3288,7 @@ const Builder = struct {
         return .{
             .random_base = self.ctx.random_base,
             .container = self.ctx.container,
+            .font = if (self.ctx.font_metric_ratios == null) null else .{ .context = self, .get = if (font_affecting) &parentFigure else &ownFigure },
             .font_size = em,
             .root_font_size = root_em,
             .line_height = own_lh,
@@ -3291,6 +3306,36 @@ const Builder = struct {
             .percentage_basis = if (l == .font_size) parent_em else if (l == .line_height) self.fontSize() else null,
         };
     }
+
+    /// Of the element's own font, which is computed before every value that may ask (`ensureFont`).
+    fn ownFigure(raw: *const anyopaque, whose: FontInput.Whose, metric: FontInput.Metric) ?f64 {
+        const self: *const Builder = @ptrCast(@alignCast(raw));
+        if (whose == .root and !self.ctx.is_root) return self.rootFigure(metric);
+        return self.figureOf(self.style, metric);
+    }
+
+    /// Of its parent's: §6.1.1, "when used in the value of any font-* property on the element they refer to".
+    fn parentFigure(raw: *const anyopaque, whose: FontInput.Whose, metric: FontInput.Metric) ?f64 {
+        const self: *const Builder = @ptrCast(@alignCast(raw));
+        if (whose == .root and !self.ctx.is_root) return self.rootFigure(metric);
+        return self.figureOf(self.ctx.parent, metric);
+    }
+
+    fn rootFigure(self: *const Builder, metric: FontInput.Metric) ?f64 {
+        self.record("font_metrics");
+        const get = self.ctx.root_font_metric orelse return null;
+        return get(self.ctx.font_metric_ratios.?.context, metric);
+    }
+
+    fn figureOf(self: *const Builder, style: ?*const ComputedStyle, metric: FontInput.Metric) ?f64 {
+        self.record("font_metrics");
+        // (The root element has no parent: the initial font.)
+        const font = (if (style) |s| @import("font_request.zig").fromComputed(s) else null) orelse @import("font_request.zig").initial;
+        const provider = self.ctx.font_metric_ratios.?;
+        return provider.resolve(provider.context, font, metric);
+    }
+
+    const FontInput = @import("math_values.zig").FontInput;
 
     /// CSS Values 4 section 6: a length's absolute value, in px, its em
     /// the element's own font size.

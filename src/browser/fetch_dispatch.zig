@@ -49,6 +49,7 @@ pub const FetchDispatch = struct {
     const passed: Observer = .{
         .context = undefined,
         .redirect_received = redirectReceived,
+        .bypass_service_worker = bypassServiceWorker,
         .refuses_request = refusesRequest,
         .served_from_cache = servedFromCache,
         .request_sent = requestSent,
@@ -133,6 +134,12 @@ pub const FetchDispatch = struct {
         return call(l.context, request);
     }
 
+    fn bypassServiceWorker(context: *anyopaque, request: *const InternalRequest) bool {
+        const l = of(context).listener orelse return false;
+        const call = l.bypass_service_worker orelse return false;
+        return call(l.context, request);
+    }
+
     fn refusesRequest(context: *anyopaque, request: *const InternalRequest) bool {
         const l = of(context).listener orelse return false;
         const call = l.refuses_request orelse return false;
@@ -199,3 +206,18 @@ pub const FetchDispatch = struct {
         call(l.context, request_id);
     }
 };
+
+test "every hook that a listener has is passed on" {
+    const testing = @import("std").testing;
+    const hooks = @typeInfo(Observer).@"struct";
+    var dispatch: FetchDispatch = .{ .idleness = undefined, .cache_reloads = undefined, .listener = .{ .context = undefined } };
+    inline for (hooks.field_names, hooks.field_types) |name, T| {
+        if (comptime @typeInfo(T) == .optional) @field(dispatch.listener.?, name) = @ptrCast(&FetchDispatch.observer);
+    }
+    const passed = dispatch.observer();
+    inline for (hooks.field_names, hooks.field_types) |name, T| {
+        // Else a listener's hook is one that nobody calls, and nothing says so.
+        errdefer @import("std").debug.print("a listener's {s} is not passed on\n", .{name});
+        if (comptime @typeInfo(T) == .optional) try testing.expect(@field(passed, name) != null);
+    }
+}

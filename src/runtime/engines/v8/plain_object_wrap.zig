@@ -217,6 +217,10 @@ pub fn prepare(cache: *WrapperCache, instance: *runtime.Instance, isolate: *ffi.
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return false;
     const context: *ffi.Context = @ptrCast(@alignCast(instance.ctx.engine_ctx orelse return false));
     const registered = isolate_templates.registeredFor(storage, instance.vtable) orelse return false;
+    // The prototype carries everything WebIDL puts on it, @@toStringTag among it, only with the realm's interface object: what the copies
+    // are made of is given to script without its name having been read (template_registry.wrapInstanceAsV8Object builds it at the same place).
+    const entry = @import("context_manager.zig").getEntry(context) orelse return false;
+    @import("template_registry.zig").ensureInterfaceObjectBuilt(entry, registered.index, instance.vtable.name, isolate, context);
     const made = ffi.v8_FunctionTemplate_NewWrapper(registered.template, context, registered.index) orelse return false;
     ffi.v8_Object_Dispose(made);
     learn(cache, instance, registered.index, isolate, context);

@@ -48,6 +48,13 @@ pub fn hostOf(shadow: *NodeBase) ?*NodeBase {
     return nodeOf(host);
 }
 
+/// The element that `child`, a node, is a child of, or the host of the shadow root that it is one of (Blink's ParentOrShadowHostElement).
+pub fn parentElementOrHost(child: *runtime.Instance) ?*runtime.Instance {
+    const parent = (nodeOf(child) orelse return null).parent_node orelse return null;
+    if (parent.node_type == NodeBase.ELEMENT_NODE) return instanceOf(parent);
+    return instanceOf(hostAbove(parent) orelse return null);
+}
+
 /// Whether `shadow`, a shadow root, is closed.
 pub fn isClosed(shadow: *NodeBase) bool {
     const instance = instanceOf(shadow) orelse return false;

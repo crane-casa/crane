@@ -50,6 +50,9 @@ pub const scheduler = @import("scheduler.zig");
 pub const network_context = @import("network_context.zig");
 /// Chrome's wire order for a request's header fields (queue 247).
 pub const wire_order = @import("wire_order.zig");
+/// Local Network Access 2.1: whose network an address is of, and what a
+/// request may reach.
+pub const address_space = @import("address_space.zig");
 pub const header_map_order = @import("header_map_order.zig");
 
 // Re-export main types

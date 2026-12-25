@@ -17,6 +17,7 @@ const request_mod = @import("request.zig");
 const InternalRequest = request_mod.InternalRequest;
 const CookieJar = request_mod.CookieJar;
 const PolicyContainer = request_mod.PolicyContainer;
+const address_space = @import("../network/address_space.zig");
 
 /// The length of an opaque top-level site's serialization
 /// (`writeOpaqueTopLevelSite`): "null", a space, 32 hex digits.
@@ -108,6 +109,9 @@ pub const RequestClient = struct {
     /// "determine the same-site mode" step 4 reads. False for a global that
     /// keeps no key.
     has_cross_site_ancestor: bool = false,
+    /// What of the network around it and of this machine the settings object
+    /// may reach (Local Network Access 3.1.1): dom.local_network.reachOf.
+    reach: address_space.Reach = .all,
     /// The settings object's global is a Window dispatching a trusted
     /// user-input event (dom.user_activation_state; GitHub #560): its
     /// requests take the urgent connection class (`InternalRequest.
@@ -184,6 +188,8 @@ pub fn populateRequestFromClient(request: *InternalRequest, client: RequestClien
     // Content's answer is - a redirect or a clone must not ask a later
     // document.
     request.client_has_cross_site_ancestor = client.has_cross_site_ancestor;
+    // And what its client may reach, whose permission is asked about now.
+    request.client_reach = client.reach;
     // Not a step either (GitHub #560, [ruling net10-3]): a client handling
     // user input makes the request urgent - by value, as the two above, so
     // a redirect or a clone keeps what the client was doing when it asked.

@@ -691,6 +691,7 @@ pub fn installHooks() void {
     // where an engine traces it, is the collector's.
     dom.orphan_states.installRegistrySweep(Own);
     dom.orphan_states.installRegistrySweep(ImageButtons);
+    dom.image_sources.installImageButton(&pictureSize);
     dom.document_fetches.install(.{ .discard = discardImageRealm, .prepare_abort = prepareImageAbort, .abort = abortImageDocument });
 }
 
@@ -1019,7 +1020,19 @@ fn updateImageResource(instance: *runtime.Instance, source: ?[]const u8, force: 
     if (src.len == 0) return;
     if (image.loader == null)
         image.loader = dom.style.engine.available_images.Loader.create(instance) catch return;
-    image.loader.?.start(src, .{ .initiator = .input }) catch {};
+    image.loader.?.start(src, .{ .initiator = .input, .changed = &pictureChanged }) catch {};
+}
+
+/// The picture is another one: the layout is told, as of an img's (HTMLImageElement `naturalSizeChanged`).
+fn pictureChanged(instance: *runtime.Instance) void {
+    @import("html").layout_reads.invalidate(instance);
+}
+
+/// How large the picture of an image button is (dom.image_sources), once there is one.
+fn pictureSize(instance: *runtime.Instance) ?[2]u32 {
+    if (typeOf(instance) != .image) return null;
+    const image = (loaderOf(instance) orelse return null).image orelse return null;
+    return .{ image.width, image.height };
 }
 
 /// The record of `instance`'s image, made now; null without memory.
@@ -2405,26 +2418,27 @@ pub fn set_formMethod(instance: *runtime.Instance, value: runtime.DOMString) any
 
 /// HTML 4.10.5.3.10: dimensions of an Image Button, otherwise zero.
 pub fn get_height(instance: *runtime.Instance) anyerror!u32 {
-    return imageDimension(instance, "height");
+    return imageDimension(instance, .height);
 }
 
 /// Getter for width: as height.
 pub fn get_width(instance: *runtime.Instance) anyerror!u32 {
-    return imageDimension(instance, "width");
+    return imageDimension(instance, .width);
 }
 
-fn imageDimension(instance: *runtime.Instance, name: []const u8) u32 {
+/// "Determine the dimensions" of an image button, as of an img (HTMLImageElement `renderedSize`).
+fn imageDimension(instance: *runtime.Instance, comptime side: enum { width, height }) u32 {
     if (typeOf(instance) != .image) return 0;
-    // TODO: when the platform's renderer gives this input a box (layoutBox,
-    // docs/platform-protocol.md 6.9 - Crane never computes one, D3), being
-    // rendered returns that box's size, as HTMLImageElement's renderedSize.
-    // Input also has no image request/natural dimensions yet.
-    // The non-rendered path follows "determine the dimensions", steps 2–4,
-    // using the same attribute parser and unsigned clamp as HTMLImageElement.
-    const data = dom.element_data.of(instance) orelse return 0;
-    const entry = dom.element_data.getAttributeByNamespaceAndLocalName(data, null, name) orelse return 0;
-    const parsed = reflection.parseNonNegativeInteger(entry.value) orelse return 0;
-    return @intCast(@min(parsed, std.math.maxInt(u32)));
+    // 1. "If the element is being rendered": the size of its content box, the renderer's.
+    if (@import("html").layout_reads.contentBox(instance)) |box| {
+        const value = @field(box.content, @tagName(side));
+        return if (value > 0) std.math.lossyCast(u32, @round(value)) else 0;
+    }
+    // 2. Its attribute, parsed "using the rules for parsing non-negative integers".
+    if (borrowedAttribute(instance, @tagName(side))) |text| if (reflection.parseNonNegativeInteger(text)) |parsed| return @intCast(@min(parsed, std.math.maxInt(u32)));
+    // 3 and 4. Its natural size, and 0 with no image.
+    const picture = pictureSize(instance) orelse return 0;
+    return picture[@backingInt(side)];
 }
 
 /// Getter for list
