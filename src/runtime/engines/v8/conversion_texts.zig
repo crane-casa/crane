@@ -70,12 +70,6 @@ pub noinline fn tooFew(required: usize, given: c_int) error{NotEnoughArguments} 
     return exception_text.failWith(error.NotEnoughArguments, "{d} argument{s} required, but only {d} present.", .{ required, if (required == 1) "" else "s", given });
 }
 
-/// What the interface object of a constructor says when it is called as a function (Web IDL 3.7.1: "If NewTarget is undefined, then throw a
-/// TypeError").
-pub fn withoutNew(comptime interface_name: []const u8) []const u8 {
-    return "Failed to construct '" ++ interface_name ++ "': It must be called with 'new'.";
-}
-
 /// `text` is none of `E`'s values.
 pub noinline fn notOf(enumeration: []const u8, text: []const u8) conv.ConversionError {
     return exception_text.failWith(error.TypeError, "{f} is not a value of {s}.", .{ exception_text.quoted(text), enumeration });

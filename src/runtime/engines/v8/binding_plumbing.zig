@@ -68,8 +68,6 @@ const plain_node_wrap = @import("plain_node_wrap.zig");
 /// What an interface's constructor callback needs that is its own.
 pub const Constructor = struct {
     interface_name: []const u8,
-    /// What it says when it is called without `new` (conversion_texts.withoutNew).
-    new_required_message: []const u8,
     /// Whether converting a constructor argument may make the engine keep
     /// the current context (`interface.typeRetainsContext` over the
     /// constructor's parameters - an allowlist whose default is "retains"):
@@ -105,10 +103,29 @@ pub const Constructor = struct {
     }
 
     fn throwIllegal(self: *const Constructor, isolate: *v8.Isolate, context: *v8.Context) void {
-        var buffer: [256]u8 = undefined;
-        conv.throwTypeErrorFromContext(isolate, context, exception_text.message(&buffer, self.member(), "Illegal constructor"));
+        refuseConstruction(isolate, context, self.interface_name, illegal_constructor);
     }
 };
+
+const illegal_constructor = "Illegal constructor";
+/// What the interface object of a constructor says when it is called as a function (Web IDL 3.7.1: "If NewTarget is undefined, then throw a
+/// TypeError").
+pub const without_new = "It must be called with 'new'.";
+
+/// "Failed to construct 'interface_name': `text`", a TypeError in the realm of `context`; with none, a plain one.
+pub noinline fn refuseConstruction(isolate: *v8.Isolate, context: ?*v8.Context, interface_name: []const u8, text: []const u8) void {
+    var buffer: [256]u8 = undefined;
+    const says = exception_text.message(&buffer, .{ .kind = .constructor, .interface_name = interface_name, .member_name = "" }, text);
+    if (context) |realm| conv.throwTypeErrorFromContext(isolate, realm, says) else conv.throwTypeError(isolate, says);
+}
+
+/// The [[Call]] and the [[Construct]] of an interface object without a constructor: a TypeError in its own realm.
+pub fn notConstructible(info: *const v8.FunctionCallbackInfo, interface_name: []const u8) void {
+    // Owned handle; the null branch has none to release.
+    const function_ctx = info.getFunctionCreationContext();
+    defer if (function_ctx) |context| v8.v8_Context_Dispose(context);
+    refuseConstruction(info.getIsolate(), function_ctx, interface_name, illegal_constructor);
+}
 
 /// An interface object's [[Construct]] (and [[Call]], which throws): the
 /// generic constructorCallback's steps, for the interface `self` describes.
@@ -134,13 +151,9 @@ pub fn construct(info: *const v8.FunctionCallbackInfo, self: *const Constructor)
     // which has 0 internal fields, causing "Internal field out of bounds" crash.
     if (!info.isConstructCall()) {
         // Owned handle; the null branch has none to release.
-        const function_ctx = info.getFunctionCreationContext() orelse {
-            conv.throwTypeError(isolate, self.new_required_message);
-            return;
-        };
-        defer v8.v8_Context_Dispose(function_ctx);
-        conv.throwTypeErrorFromContext(isolate, function_ctx, self.new_required_message);
-        return;
+        const function_ctx = info.getFunctionCreationContext();
+        defer if (function_ctx) |context| v8.v8_Context_Dispose(context);
+        return refuseConstruction(isolate, function_ctx, self.interface_name, without_new);
     }
 
     // Get V8 contexts:
@@ -2103,6 +2116,9 @@ pub fn isOptionalCallbackType(comptime T: type) bool {
 /// What an attribute's setter callback needs that is its own.
 pub const Setter = struct {
     interface_name: []const u8,
+    /// The attribute's name, for what an exception says; "" for the attributes
+    /// of the CSS properties, which one function sets.
+    name: [:0]const u8,
     /// [CEReactions]: dispatched in a binding catch scope.
     ce_reactions: bool,
     /// Whether converting the value may make the engine keep the current
@@ -2129,7 +2145,8 @@ pub const Setter = struct {
     /// Whether `instance` implements the interface (`conv.implements`).
     implements: *const fn (instance: *const runtime.Instance) bool,
     /// The attribute's own steps for an instance: convert the value, call the
-    /// impl's setter, throw what either failed with. The value is read from
+    /// impl's setter. What either failed with is thrown by the caller, once for
+    /// all attributes (`setterFailed`). The value is read from
     /// `info` when its type converts without a handle, else taken from
     /// `value` (its Global, made then); the contexts come from `frame`. It
     /// sets `value_handed_over` when the conversion took the value's handle.
@@ -2139,13 +2156,26 @@ pub const Setter = struct {
         frame: *CallFrame,
         value: *SetterValue,
         value_handed_over: *bool,
-    ) void,
+    ) anyerror!void,
     /// HTML's access report check for a CrossOriginProperties(Window)
     /// member (Chromium's make_report_coop_access): the property name the
     /// realm's report_window_access is told before the member's steps
     /// (protocol_realms.reportWindowAccess), or null for every other member.
     window_access: ?[]const u8 = null,
+
+    /// What an exception of the setter names.
+    fn member(self: *const Setter) ?exception_text.Member {
+        return if (self.name.len == 0) null else .{ .kind = .setter, .interface_name = self.interface_name, .member_name = self.name };
+    }
 };
+
+/// Throw what an attribute's setter failed with, `err`, in the setter's realm.
+/// One that script threw is pending already, and stays as it is.
+noinline fn setterFailed(frame: *CallFrame, self: *const Setter, err: anyerror) void {
+    if (err == error.ExceptionPending) return;
+    const realm = frame.functionContext() orelse return conv.throwError(frame.isolate, @errorName(err));
+    interface.throwMemberErrorFor(frame.isolate, realm, err, self.member());
+}
 
 /// A setter's value, info[0], as a Global made only when its conversion
 /// needs one (perf3 phase 1b): undefined when the argument is missing (WebIDL:
@@ -2183,12 +2213,6 @@ pub fn throwInFunctionRealm(frame: *CallFrame, kind: ThrownError, message: []con
         .type_error => conv.throwTypeErrorFromContext(frame.isolate, realm, message),
         .webidl => conv.throwWebIDLErrorFromContext(frame.isolate, realm, message),
     }
-}
-
-/// Throw what `member` failed with, `err`, in the function's realm.
-pub fn throwForMember(frame: *CallFrame, err: anyerror, member: exception_text.Member) void {
-    const realm = frame.functionContext() orelse return conv.throwError(frame.isolate, @errorName(err));
-    conv.throwWebIDLErrorFromContextFor(frame.isolate, realm, @errorName(err), member);
 }
 
 /// A receiver's instance, and whether it is a node's.
@@ -2379,7 +2403,8 @@ fn setterBody(info: *const v8.FunctionCallbackInfo, self: *const Setter) void {
     // HTML 7.1.3.3: the access is checked for a report before the steps.
     if (self.window_access) |property| @import("protocol_realms.zig").reportWindowAccess(instance, property);
 
-    self.write(info, instance, &frame, &value, &value_handed_over);
+    self.write(info, instance, &frame, &value, &value_handed_over) catch |err| return setterFailed(&frame, self, err);
+    conv.setReturnUndefined(info);
 }
 
 // ============================================================================
@@ -3083,7 +3108,8 @@ fn heldSetterBody(info: *const v8.FunctionCallbackInfo, self: *const Setter, iso
     defer if (value.handle) |made| {
         if (self.value_is_copied or !value_handed_over) v8.v8_Value_Dispose(made);
     };
-    self.write(info, of, &frame, &value, &value_handed_over);
+    self.write(info, of, &frame, &value, &value_handed_over) catch |err| return setterFailed(&frame, self, err);
+    conv.setReturnUndefined(info);
 }
 
 /// The call's return value is `instance`, an object a direct member answered with that has no wrapper yet
