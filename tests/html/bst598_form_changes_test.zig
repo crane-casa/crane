@@ -252,6 +252,32 @@ const table_answers =
     \\the form goes 0,0,0 0,0,0
 ;
 
+/// A form that is reset gives its options back what the markup said (GitHub #1422).
+const reset =
+    \\const said = [], $ = (id) => document.getElementById(id), color = (e) => getComputedStyle(e).color.replace(/[^0-9,]/g, ''), say = (what, ...of) => said.push(what + ' ' + of.map(color).join(' '));
+    \\document.head.innerHTML = `<style>* { color: rgb(0, 0, 0) } option:checked { color: rgb(1, 1, 1) } input:checked { color: rgb(2, 2, 2) } input:placeholder-shown { color: rgb(3, 3, 3) } select:has(#b:checked) + p { color: rgb(4, 4, 4) }</style>`;
+    \\document.body.innerHTML = `<form id="f"><select id="one"><option id="a">a</option><option id="b">b</option></select><p id="p">x</p><select id="more" multiple><option id="c" selected>c</option><option id="d">d</option><option id="e" selected>e</option></select><input type="checkbox" id="k" checked><input id="t" placeholder="x"></form>`;
+    \\const [f, a, b, p, c, d, e, k, t] = ['f', 'a', 'b', 'p', 'c', 'd', 'e', 'k', 't'].map($), all = [a, b, p, c, d, e, k, t]; say('a form', ...all);
+    \\b.selected = true; c.selected = false; d.selected = true; k.checked = false; t.value = 'x'; say('others are chosen', ...all); f.reset(); say('it is reset', ...all); $('one').selectedIndex = -1; say('none is chosen', ...all); f.reset(); say('and reset again', ...all);
+;
+
+/// By line, what Chrome 160 and Firefox 162 say of it.
+const reset_answers =
+    \\a form 1,1,1 0,0,0 0,0,0 1,1,1 0,0,0 1,1,1 2,2,2 3,3,3
+    \\others are chosen 0,0,0 1,1,1 4,4,4 0,0,0 1,1,1 1,1,1 0,0,0 0,0,0
+    \\it is reset 1,1,1 0,0,0 0,0,0 1,1,1 0,0,0 1,1,1 2,2,2 3,3,3
+    \\none is chosen 0,0,0 0,0,0 0,0,0 1,1,1 0,0,0 1,1,1 2,2,2 3,3,3
+    \\and reset again 1,1,1 0,0,0 0,0,0 1,1,1 0,0,0 1,1,1 2,2,2 3,3,3
+;
+
+fn resetAreStyled() !void {
+    try answersAre(reset, reset_answers);
+}
+
+test "the options of a form that is reset have the styles of their states" {
+    try helpers.onFreshThread(resetAreStyled);
+}
+
 fn answersAre(comptime script: []const u8, answers_of_browsers: []const u8) !void {
     const page = try helpers.Page.open();
     defer page.close();
