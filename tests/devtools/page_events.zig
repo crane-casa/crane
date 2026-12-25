@@ -35,6 +35,9 @@ pub const Page = struct { []const u8, []const u8, []const u8 };
 /// request's own head.
 pub const echo = "the head of the request";
 
+/// The body of a page that there is none of: its answer is a 204.
+pub const nothing = "no document";
+
 /// The value of `head`'s header `name`: a request's, as an `echo` page has it.
 pub fn header(head: []const u8, name: []const u8) ?[]const u8 {
     var lines = std.mem.splitScalar(u8, head, '\n');
@@ -123,6 +126,10 @@ pub const Site = struct {
         var writer = stream.writer(std.testing.io, &output);
         const out = &writer.interface;
         for (self.pages) |page| if (std.mem.eql(u8, page[0], path)) {
+            if (std.mem.eql(u8, page[1], nothing)) {
+                try out.writeAll("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+                return out.flush();
+            }
             const body = if (std.mem.eql(u8, page[1], echo)) head else page[1];
             const status = if (std.mem.startsWith(u8, page[2], "Location: ")) "302 Found" else "200 OK";
             try out.print("HTTP/1.1 {s}\r\nContent-Type: {s}\r\nContent-Length: {d}\r\n{s}Connection: close\r\n\r\n{s}", .{ status, if (std.mem.endsWith(u8, path, ".js")) "text/javascript" else "text/html", body.len, page[2], body });
