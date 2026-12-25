@@ -12,7 +12,7 @@ const Error = Allocator.Error || error{Invalid};
 const Stream = properties.Stream;
 
 pub const Mode = enum { template, automatic, explicit };
-const Scalar = union(enum) {
+pub const Scalar = union(enum) {
     numeric: math.Numeric,
     calculation: *math.Expression,
 
@@ -33,7 +33,7 @@ const Scalar = union(enum) {
         }
     }
 };
-const Breadth = union(enum) {
+pub const Breadth = union(enum) {
     intrinsic: enum { auto, min_content, max_content },
     numeric: struct { scalar: Scalar, flex: bool = false },
 

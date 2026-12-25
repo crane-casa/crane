@@ -163,6 +163,8 @@ pub const Source = struct {
     scratch: std.ArrayList(u8) = .empty,
     /// The steps of the calculations in what `style` answered last.
     steps: std.ArrayList(platform.LayoutStep) = .empty,
+    /// The tracks, names and areas of its grid, and its place in one.
+    grids: std.heap.ArenaAllocator,
     /// The Browser's platform, which `revision` reads the environment's
     /// revision from (html.platform_state sets it with the source): a
     /// read's revision asks no supplement lookup for it.
@@ -184,7 +186,7 @@ pub const Source = struct {
     /// object (BrowserScope.heapEngine) - so its window is read when an id
     /// is resolved, by which time a node exists to name.
     pub fn init(allocator: std.mem.Allocator, scope: *runtime.BrowserScope) Source {
-        return .{ .allocator = allocator, .scope = scope };
+        return .{ .allocator = allocator, .scope = scope, .grids = .init(allocator) };
     }
 
     fn resolveId(self: *const Source, id: LayoutNode) ?Resolved {
@@ -230,6 +232,7 @@ pub const Source = struct {
         }
         self.scratch.deinit(self.allocator);
         self.steps.deinit(self.allocator);
+        self.grids.deinit();
     }
 
     /// The innermost open pass; null outside any, and in one past those kept
@@ -1176,7 +1179,8 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     }) orelse return false;
     defer held.release();
     source.steps.clearRetainingCapacity();
-    fill(held.style, .{ .steps = &source.steps, .allocator = source.allocator }, out) catch {
+    if (source.grids.queryCapacity() != 0) _ = source.grids.reset(.retain_capacity);
+    fill(held.style, .{ .steps = &source.steps, .allocator = source.allocator, .grids = source.grids.allocator() }, out) catch {
         noteOutOfMemory(source);
         return false;
     };
@@ -1819,7 +1823,10 @@ pub const layout_longhands = [_]Longhand{
     .unicode_bidi,         .row_gap,             .justify_content,         .align_content,
     .align_items,          .align_self,          .flex_grow,               .flex_shrink,
     .flex_basis,           .order,               ._webkit_box_orient,      ._webkit_box_align,
-    ._webkit_box_pack,     .justify_self,        .justify_items,
+    ._webkit_box_pack,     .justify_self,        .justify_items,           .grid_template_columns,
+    .grid_template_rows,   .grid_auto_columns,   .grid_auto_rows,          .grid_template_areas,
+    .grid_auto_flow,       .grid_row_start,      .grid_row_end,            .grid_column_start,
+    .grid_column_end,
 };
 
 const Longhand = css.properties.Longhand;
@@ -2126,12 +2133,13 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
     const computed: Read = .{ .style = style_values };
     out.display = displayOf(computed.display());
     if (out.display.inner == .flex) try flexContainer(computed, calculations, out);
+    if (out.display.inner == .grid) try gridContainer(computed, calculations, out);
     try flexItem(computed, calculations, out);
     // What a positioned child without insets is aligned by, one of any container by the first and of a grid by both.
     if (computed.hasOwn(.justify_items)) {
         out.justify_items = alignment(computed.get(.justify_items));
-        if (out.display.inner == .grid) out.align_items = alignment(computed.get(.align_items));
     }
+    try gridItem(computed, calculations, out);
     out.position = switch (computed.keyword(.position)) {
         .relative => .relative,
         .absolute => .absolute,
@@ -2336,6 +2344,12 @@ fn flexContainer(computed: Read, calculations: Calculations, out: *LayoutStyle) 
         .wrap_reverse => .wrap_reverse,
         else => .wrap,
     };
+    try alignsContents(computed, calculations, out);
+}
+
+/// How a flex or a grid container places what is in it, and the gaps (CSS Align 3 5, 6,
+/// 8).
+fn alignsContents(computed: Read, calculations: Calculations, out: *LayoutStyle) std.mem.Allocator.Error!void {
     if (!computed.hasOwn(.justify_content)) return;
     out.justify_content = alignment(computed.get(.justify_content));
     out.align_content = alignment(computed.get(.align_content));
@@ -2524,12 +2538,202 @@ fn containIntrinsic(value: Value) f64 {
     };
 }
 
+/// The most tracks that an axis of a grid has here (CSS Grid 2 5.4, "UAs may clamp the
+/// possible size of the implicit grid"): lines 10,000 and -10,000 are among its lines,
+/// as in Gecko (nsGridContainerFrame's kMaxLine).
+const most_tracks = 10_000;
+
+/// A grid container's tracks, their lines and its areas (CSS Grid 2 7), and what it
+/// aligns its items and its tracks by.
+fn gridContainer(computed: Read, calculations: Calculations, out: *LayoutStyle) std.mem.Allocator.Error!void {
+    try alignsContents(computed, calculations, out);
+    const columns = computed.get(.grid_template_columns);
+    const rows = computed.get(.grid_template_rows);
+    const areas = computed.get(.grid_template_areas);
+    const flow = computed.get(.grid_auto_flow);
+    const auto_columns = computed.get(.grid_auto_columns);
+    const auto_rows = computed.get(.grid_auto_rows);
+    var grid: platform.LayoutGrid = .{
+        .columns = try tracksOf(columns, auto_columns, calculations),
+        .rows = try tracksOf(rows, auto_rows, calculations),
+    };
+    if (flow == .grid_flow) {
+        grid.by_columns = flow.grid_flow.column;
+        grid.dense = flow.grid_flow.dense;
+    }
+    if (areas == .grid_areas) try areasOf(areas.grid_areas, calculations.grids, &grid);
+    if (std.meta.eql(grid, .{})) return;
+    const kept = try calculations.grids.create(platform.LayoutGrid);
+    kept.* = grid;
+    out.grid = kept;
+}
+
+fn tracksOf(template: Value, automatic: Value, calculations: Calculations) std.mem.Allocator.Error!platform.LayoutTracks {
+    var out: platform.LayoutTracks = .{};
+    const grids = calculations.grids;
+    var tracks: std.ArrayList(platform.LayoutTrack) = .empty;
+    var names: std.ArrayList(platform.LayoutLineName) = .empty;
+    if (template == .grid_tracks) {
+        const list = template.grid_tracks;
+        out.subgrid = list.subgrid;
+        for (list.items) |item| switch (item) {
+            .names => |own| for (own) |line_name| try names.append(grids, .{ .name = nameOf(line_name, ""), .line = @intCast(tracks.items.len) }),
+            .track => |track| if (tracks.items.len < most_tracks) try tracks.append(grids, try trackOf(track, calculations)),
+            .repeat => |repeat| {
+                // A subgrid's names alone, however often: `repeat()` has no tracks there.
+                const times: usize = switch (repeat.count) {
+                    .integer => |count| @trunc(std.math.clamp(numberOf(count), 1, most_tracks)),
+                    .auto_fill, .auto_fit => once: {
+                        out.repeat_first = @intCast(tracks.items.len);
+                        out.fits = repeat.count == .auto_fit;
+                        break :once 1;
+                    },
+                };
+                const fills = repeat.count != .integer;
+                for (0..times) |_| {
+                    if (tracks.items.len >= most_tracks) break;
+                    for (repeat.items) |repeated| switch (repeated) {
+                        .names => |own| for (own) |line_name| try names.append(grids, .{ .name = nameOf(line_name, ""), .line = @intCast(tracks.items.len), .repeated = fills }),
+                        .track => |track| if (tracks.items.len < most_tracks) try tracks.append(grids, try trackOf(track, calculations)),
+                        .repeat => {},
+                    };
+                }
+                if (fills) out.repeat_count = @as(u32, @intCast(tracks.items.len)) - out.repeat_first;
+            },
+        };
+    }
+    if (tracks.items.len != 0) out.tracks = tracks.items.ptr;
+    out.track_count = @intCast(tracks.items.len);
+    if (names.items.len != 0) out.names = names.items.ptr;
+    out.name_count = @intCast(names.items.len);
+    if (automatic == .grid_tracks) {
+        var implicit: std.ArrayList(platform.LayoutTrack) = .empty;
+        for (automatic.grid_tracks.items) |item| if (item == .track) try implicit.append(grids, try trackOf(item.track, calculations));
+        if (implicit.items.len != 0) out.automatic = implicit.items.ptr;
+        out.automatic_count = @intCast(implicit.items.len);
+    }
+    return out;
+}
+
+fn trackOf(track: css.grid_tracks.Track, calculations: Calculations) std.mem.Allocator.Error!platform.LayoutTrack {
+    switch (track) {
+        .breadth => |breadth| {
+            if (flexOf(breadth)) |flex| return .{ .max = .{ .kind = .none }, .flex = flex, .kind = .flexible };
+            const size = try breadthOf(breadth, calculations);
+            return .{ .min = size, .max = size };
+        },
+        .minmax => |both| {
+            const min = try breadthOf(both.min, calculations);
+            if (flexOf(both.max)) |flex| return .{ .min = min, .max = .{ .kind = .none }, .flex = flex, .kind = .flexible };
+            return .{ .min = min, .max = try breadthOf(both.max, calculations) };
+        },
+        .fit_content => |limit| return .{ .max = try scalarOf(limit, calculations), .kind = .fit_content },
+    }
+}
+
+fn flexOf(breadth: css.grid_tracks.Breadth) ?f64 {
+    if (breadth != .numeric or !breadth.numeric.flex) return null;
+    return @max(0, numberOf(breadth.numeric.scalar));
+}
+
+fn breadthOf(breadth: css.grid_tracks.Breadth, calculations: Calculations) std.mem.Allocator.Error!LayoutLength {
+    return switch (breadth) {
+        .intrinsic => |keyword| .{ .kind = switch (keyword) {
+            .auto => .auto,
+            .min_content => .min_content,
+            .max_content => .max_content,
+        } },
+        .numeric => |numeric| scalarOf(numeric.scalar, calculations),
+    };
+}
+
+fn scalarOf(scalar: css.grid_tracks.Scalar, calculations: Calculations) std.mem.Allocator.Error!LayoutLength {
+    return switch (scalar) {
+        .numeric => |n| switch (n.unit) {
+            .percent => LayoutLength.percentage(bounded(n.value)),
+            else => LayoutLength.fixed(bounded(n.value)),
+        },
+        .calculation => |expression| calculations.calculated(expression.root),
+    };
+}
+
+/// A number, or a calculation of one.
+fn numberOf(scalar: css.grid_tracks.Scalar) f64 {
+    return switch (scalar) {
+        .numeric => |n| n.value,
+        .calculation => |expression| if (expression.computedNumber()) |number| number.value else 1,
+    };
+}
+
+fn areasOf(template: *const css.grid_tracks.Areas, grids: std.mem.Allocator, out: *platform.LayoutGrid) std.mem.Allocator.Error!void {
+    out.area_columns = @intCast(@min(template.columns, most_tracks));
+    out.area_rows = @intCast(@min(template.rows.len, most_tracks));
+    var areas: std.ArrayList(platform.LayoutGrid.Area) = .empty;
+    for (template.rows[0..out.area_rows], 0..) |row, y| {
+        var cells = std.mem.tokenizeScalar(u8, row, ' ');
+        var x: u32 = 0;
+        while (cells.next()) |cell| : (x += 1) {
+            if (cell[0] == '.' or x >= out.area_columns) continue;
+            const start = nameOf(cell, "-start");
+            const area = for (areas.items) |*known| {
+                if (known.start_name == start) break known;
+            } else new: {
+                const new = try areas.addOne(grids);
+                new.* = .{ .start_name = start, .end_name = nameOf(cell, "-end"), .first_column = x, .last_column = x + 1, .first_row = @intCast(y), .last_row = @intCast(y + 1) };
+                break :new new;
+            };
+            area.last_column = @max(area.last_column, x + 1);
+            area.last_row = @max(area.last_row, @as(u32, @intCast(y + 1)));
+        }
+    }
+    if (areas.items.len != 0) out.areas = areas.items.ptr;
+    out.area_count = @intCast(areas.items.len);
+}
+
+/// What a box says of its place in a grid (CSS Grid 2 8.3), whether it is in one or not.
+fn gridItem(computed: Read, calculations: Calculations, out: *LayoutStyle) std.mem.Allocator.Error!void {
+    if (!computed.hasOwn(.grid_row_start) and !computed.hasOwn(.grid_row_end) and !computed.hasOwn(.grid_column_start) and !computed.hasOwn(.grid_column_end)) return;
+    const placement: platform.LayoutPlacement = .{
+        .row_start = lineOf(computed.get(.grid_row_start), "-start"),
+        .row_end = lineOf(computed.get(.grid_row_end), "-end"),
+        .column_start = lineOf(computed.get(.grid_column_start), "-start"),
+        .column_end = lineOf(computed.get(.grid_column_end), "-end"),
+    };
+    if (std.meta.eql(placement, .{})) return;
+    const kept = try calculations.grids.create(platform.LayoutPlacement);
+    kept.* = placement;
+    out.placement = kept;
+}
+
+fn lineOf(value: Value, edge: []const u8) platform.LayoutPlacement.Line {
+    if (value != .grid_line) return .{};
+    const line = value.grid_line;
+    return .{
+        .kind = if (line.span) .span else .line,
+        .count = if (line.count) |count| switch (count) {
+            .integer => |integer| integer,
+            // (What it is made of is not known before the used value.)
+            .calculation => 1,
+        } else 0,
+        .name = if (line.name.len == 0) 0 else nameOf(line.name, ""),
+        .edge = if (line.name.len == 0 or line.span) 0 else nameOf(line.name, edge),
+    };
+}
+
+/// The number that a name of a line has (platform.LayoutGrid): its hash.
+fn nameOf(line_name: []const u8, edge: []const u8) u64 {
+    var hasher = std.hash.Wyhash.init(0x67726964);
+    hasher.update(line_name);
+    hasher.update(edge);
+    return @max(1, hasher.final());
+}
+
 /// The <length-percentage> `value`'s used px where percentages are of `basis`;
 /// 0 for a keyword.
 pub fn usedLength(allocator: std.mem.Allocator, value: Value, basis: f64) f64 {
     var steps: std.ArrayList(platform.LayoutStep) = .empty;
     defer steps.deinit(allocator);
-    const calculations: Calculations = .{ .steps = &steps, .allocator = allocator };
+    const calculations: Calculations = .{ .steps = &steps, .allocator = allocator, .grids = allocator };
     const length = calculations.size(value) catch return 0;
     if (length.kind != .length) return 0;
     if (length.step_count == 0) return bounded(length.px + length.percent / 100 * basis);
@@ -2540,6 +2744,9 @@ pub fn usedLength(allocator: std.mem.Allocator, value: Value, basis: f64) f64 {
 const Calculations = struct {
     steps: *std.ArrayList(platform.LayoutStep),
     allocator: std.mem.Allocator,
+    /// Where a style's grid goes, and its place in one (LayoutStyle.grid, `placement`): an
+    /// arena, which lets it go before the next style.
+    grids: std.mem.Allocator,
 
     const Error = std.mem.Allocator.Error;
 
