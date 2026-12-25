@@ -515,8 +515,8 @@ pub fn Reads(comptime moved: ?Moved) type {
             return if (last & name_mask == name_bits) ~last >> smi_shift else null;
         }
 
-        /// What a young collection knows of an object's page and of the object, which no public header says: read from 15.7.112.43
-        /// (young_objects.zig `read_from`, and a static_assert in v8_wrapper.cpp, "YOUNG OBJECTS").
+        /// What a young collection knows of an object's page and of the object, which no public header says: read from 16.0.141.32
+        /// (young_objects.zig `read_from`).
         /// - A page of the heap is 256 KB, and starts with the word of its flags; bit 3 says that a young collection is copying from it,
         ///   bit 4 that it copies there (src/heap/memory-chunk.h MemoryChunk::FROM_PAGE, TO_PAGE).
         /// - The map word of an object that was copied is a small integer: how far away the copy is, in steps of an object's alignment

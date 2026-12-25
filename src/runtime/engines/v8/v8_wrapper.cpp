@@ -10092,8 +10092,9 @@ extern "C" void v8_PlatformWrapper_TakeReceiver(const FunctionCallbackInfo<Value
 // - a YOUNG one moves what lives and calls no one before what is dead is gone.
 //   But it asks a droppable traced reference to a dead object to let go of it,
 //   and it asks after the last object was copied and before anything of the
-//   space they were copied from is used again (15.7.112.43 src/heap/scavenger.cc:
-//   1758-1792: the job's Join, then ProcessWeakYoungObjects). So there is one:
+//   space they were copied from is used again (16.0.141.32 src/heap/scavenger.cc
+//   ScavengerCollector::CollectGarbage: the job's Join, then the global handles'
+//   ProcessWeakYoungObjects, then the traced ones'). So there is one:
 //   a dead object of the adapter's own, the SENTINEL, made with the first young
 //   object after a collection (armYoungObjects). When V8 comes to it
 //   (NodeWrapperRootsHandler::judgeYoungObjects) the caches read of each young
@@ -10293,7 +10294,7 @@ extern "C" bool v8_WrapperCell_ToTraced(Isolate* isolate, CraneWrapperCell* cell
 
 /// Builds whose adapter is Debug: the object of `cell`, a young one's record, has a
 /// weak handle of V8's beside it from here, in the caller's word `shadow`. V8 asks
-/// those before it comes to the sentinel (scavenger.cc:1788), so by then it has said
+/// those before it comes to the sentinel (scavenger.cc), so by then it has said
 /// of each what the caches are about to read for themselves.
 extern "C" void v8_YoungObjects_Shadow(Isolate* isolate, CraneWrapperCell* cell, Global<Object>* shadow) {
     HandleScope scope(isolate);
@@ -14995,7 +14996,7 @@ const uint8_t* v8_FunctionCallbackInfo_ArgumentBytes(const FunctionCallbackInfo<
     } else if (view->ByteLength() > most) {
         return nullptr;
     }
-    MemorySpan<uint8_t> bytes = view->GetContents(MemorySpan<uint8_t>(room, most));
+    std::span<uint8_t> bytes = view->GetContents(std::span<uint8_t>(room, most));
     *length = bytes.size();
     return bytes.size() == 0 ? room : bytes.data();
 }
