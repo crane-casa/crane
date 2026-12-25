@@ -603,8 +603,10 @@ fn containerDirection(tree: *const Tree, box: *const Box) LayoutStyle.Direction 
 
 /// CSS Sizing 4 aspect-ratio for a non-replaced box: the content width that an
 /// automatic width takes from `height`, its content box's, through the ratio,
-/// which relates the box-sizing box's sides (`extra_h` and `extra_v`).
+/// which relates the box-sizing box's sides (`extra_h` and `extra_v`), and where
+/// `auto` stands with it "the content box dimensions always".
 pub fn ratioWidth(style: *const LayoutStyle, height: f64, extra_h: f64, extra_v: f64) f64 {
+    if (style.aspect_ratio_auto) return style_mod.bounded(height * style.aspect_ratio);
     return @max(0, style_mod.bounded((height + extra_v) * style.aspect_ratio) - extra_h);
 }
 
@@ -639,6 +641,10 @@ pub fn bothByRatio(style: *const LayoutStyle, widths: Intrinsic, basis: ?f64, ex
 
 /// A `length` on the other axis, as a size of the content box on this one.
 fn throughRatio(style: *const LayoutStyle, length: f64, across: bool, extra_h: f64, extra_v: f64) f64 {
+    if (style.aspect_ratio_auto) {
+        const own = @max(0, length - (if (across) extra_v else extra_h));
+        return style_mod.bounded(if (across) own * style.aspect_ratio else own / style.aspect_ratio);
+    }
     if (across) return @max(0, style_mod.bounded(@max(length, extra_v) * style.aspect_ratio) - extra_h);
     return @max(0, style_mod.bounded(@max(length, extra_h) / style.aspect_ratio) - extra_v);
 }
@@ -647,6 +653,7 @@ fn throughRatio(style: *const LayoutStyle, length: f64, across: bool, extra_h: f
 /// the preferred aspect ratio.
 pub fn ratioHeight(style: *const LayoutStyle, content_width: f64, extra_h: f64, extra_v: f64) ?f64 {
     if (style.aspect_ratio <= 0) return null;
+    if (style.aspect_ratio_auto) return style_mod.bounded(content_width / style.aspect_ratio);
     return @max(0, style_mod.bounded((content_width + extra_h) / style.aspect_ratio) - extra_v);
 }
 
