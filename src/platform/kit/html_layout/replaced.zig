@@ -100,7 +100,8 @@ fn withinLimits(w: f64, h: f64, least: [2]f64, most: [2]f64) struct { f64, f64 }
 /// one that stands on its bottom margin edge as an image does (CSS 2 10.8.1).
 ///
 /// A field and a drop-down box: their one line's, which is in the middle of the
-/// content box, higher than it or lower. A file's: its line's, at the top. A
+/// content box, higher than it or lower, but for a drop-down box's, which is
+/// never above its top. A file's: its line's, at the top. A
 /// colour's: the content box's bottom edge. A box to tick stands on its own edge,
 /// whatever its margins are, unless the page draws it (`appearance: none`). Chrome 159, Firefox 161 and Safari 27.3 have all of
 /// these, but for a pixel or two of a box to tick in the last two; a textarea
@@ -110,9 +111,10 @@ pub fn baseline(box: *const Box, own: ?platform.NaturalSize, content_height: f64
     const start = border[style_mod.top] + box.padding[style_mod.top];
     const font = text_metrics.Font.of(box.style);
     return switch (box.replaced) {
-        .text_input, .date_input => start + inTheMiddle(content_height, fieldLine(box.style, font), font),
+        .text_input => start + inTheMiddle(content_height, textLine(box.style, content_height, font), font),
+        .date_input => start + inTheMiddle(content_height, fieldLine(box.style, font), font),
         .file => start + fileLine(box.style, font)[0],
-        .select => if (own != null and isListBox(own.?)) null else start + inTheMiddle(content_height, labelHeight(box.style, font), font),
+        .select => if (own != null and isListBox(own.?)) null else start + inTheMiddle(@max(content_height, dropDownHeight(box.style, font)), labelHeight(box.style, font), font),
         .color => start + content_height,
         .checkbox, .radio => if (box.style.appearance_none) null else start + content_height + box.padding[style_mod.bottom] + border[style_mod.bottom],
         else => null,
@@ -128,6 +130,20 @@ fn inTheMiddle(height: f64, line: f64, font: text_metrics.Font) f64 {
 /// be for 'line-height: normal'" (HTML 15.5.3).
 fn fieldLine(style: *const platform.LayoutStyle, font: text_metrics.Font) f64 {
     return @max(style_mod.lineHeight(style, font), font.normalLineHeight());
+}
+
+/// How high the line of a text field's text is, in a content box `height` px high.
+/// Where the page says that the field is higher than its line, the line is as high
+/// as its letters ask for, so that these are in the middle whatever its line height
+/// is, to half a pixel; where it is not, or only has a `min-height`, the line is in
+/// the middle and the letters on whole pixels of it, as anywhere
+/// (`style_mod.leadingAbove`). Blink's TextControlInnerEditorElement::
+/// CreateInnerEditorStyle, which asks the declared height, whatever it is a
+/// percentage of; Gecko and WebKit have the letters in the middle of both.
+pub fn textLine(style: *const platform.LayoutStyle, height: f64, font: text_metrics.Font) f64 {
+    const line = fieldLine(style, font);
+    const is_higher = style.height.kind == .length and if (style.height.has_percent) height != line else style.height.px > line;
+    return if (is_higher) font.normalLineHeight() else line;
 }
 
 /// How far the line of a file's control goes above its baseline and below it: its
@@ -146,6 +162,11 @@ fn fileLine(style: *const platform.LayoutStyle, font: text_metrics.Font) [2]f64 
 /// `line-height: normal` has.)
 fn labelHeight(style: *const platform.LayoutStyle, font: text_metrics.Font) f64 {
     return if (style.line_height.kind == .normal) font.ascent() + font.descent() else style_mod.lineHeight(style, font);
+}
+
+/// How high a drop-down box is that nothing says the height of.
+fn dropDownHeight(style: *const platform.LayoutStyle, font: text_metrics.Font) f64 {
+    return labelHeight(style, font) + @as(f64, if (style.appearance_none) 0 else 2);
 }
 
 /// The natural size a replaced element is sized from: its own (an image's
@@ -182,10 +203,7 @@ pub fn naturalOf(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSi
             // (An option's own line, whatever the select's is.)
             const least = 1.2 * box.style.font_size;
             break :blk sized(natural.width + scrollbar, natural.height * if (natural.width > 0) @max(font.normalLineHeight(), least) + 1 else least);
-        } else blk: {
-            const label = labelHeight(box.style, font);
-            break :blk if (box.style.appearance_none) sized(natural.width, label) else sized(natural.width + drop_down_start + drop_down_end, label + 2);
-        },
+        } else sized(natural.width + @as(f64, if (box.style.appearance_none) 0 else drop_down_start + drop_down_end), dropDownHeight(box.style, font)),
         .checkbox, .radio => sized(13, 13),
         .range => sized(129, 16),
         .color => sized(44, 23),
