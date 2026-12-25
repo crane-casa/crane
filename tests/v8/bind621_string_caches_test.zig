@@ -165,6 +165,25 @@ test "two Strings that share a slot are read no oftener than two that do not" {
     try testing.expect(found >= 1150);
 }
 
+test "Strings that are made for one call take no place from those that are kept" {
+    if (!counts) return error.SkipZigTest;
+    var page = try open();
+    defer page.end();
+    try page_mod.ok(page.realm, sharing);
+    // 40 pairs of slots, with two Strings that a page has in each.
+    try page_mod.ok(page.realm,
+        \\{ const all = {}, by = new Map(); for (let i = 0; i < 6000; i++) all['data-full-' + i] = i;
+        \\  for (const s of Object.keys(all)) { const pair = slotOf(s) >> 1; if (!by.has(pair)) by.set(pair, []); if (by.get(pair).length < 2) by.get(pair).push(s); }
+        \\  globalThis.kept = [...by.values()].filter((two) => two.length === 2).slice(0, 40).flat(); el.setAttribute('data-other', '');
+        \\  for (let round = 0; round < 2; round++) for (const s of kept) el.hasAttribute(s); }
+        \\kept.length === 80 ? 'ok' : 'kept ' + kept.length
+    );
+    try expectHits(&page, 80, 0, "for (const s of kept) el.hasAttribute(s); 'ok'");
+    // Some twenty for each pair.
+    try page_mod.ok(page.realm, "for (let i = 0; i < 3000; i++) el.hasAttribute('data-made-' + i); 'ok'");
+    try expectHits(&page, 80, 0, "for (const s of kept) el.hasAttribute(s); 'ok'");
+}
+
 test "whichever Strings share two slots, each is read as itself" {
     var page = try open();
     defer page.end();
