@@ -4186,6 +4186,14 @@ pub inline fn borrowBufferSourceBytes(realm: Context, value: JSValue) ?[]const u
     return impl.borrowBufferSourceBytes(realm, value);
 }
 
+/// WebIDL "write" `bytes` into a buffer source, from its beginning: an
+/// ArrayBuffer, a SharedArrayBuffer, or a view over either, which has its own
+/// window. False, and nothing is written, where there is room for fewer (a
+/// detached buffer has room for none), and for any other value.
+pub inline fn writeIntoBufferSource(realm: Context, value: JSValue, bytes: []const u8) bool {
+    return impl.writeIntoBufferSource(realm, value, bytes);
+}
+
 /// WebIDL sequence<any>. OWNED slice of OWNED values.
 pub inline fn convertToSequence(realm: Context, value: JSValue, allocator: std.mem.Allocator) Error![]Owned {
     return impl.convertToSequence(realm, value, allocator);

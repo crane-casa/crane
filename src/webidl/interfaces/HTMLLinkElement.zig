@@ -264,6 +264,7 @@ pub const HTMLLinkElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };

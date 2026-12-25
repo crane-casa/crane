@@ -61,7 +61,9 @@ pub const Composite = enum { replace, add, accumulate };
 // ============================================================================
 
 pub const Timeline = struct {
-    allocator: Allocator,
+    /// By value in the timeline's State: a scroll and a pointer timeline have a level of their own above it.
+    pub const embedded_in_state = true;
+
     /// Back link to its own instance.
     instance: *runtime.Instance,
     /// A document timeline's document (4.3.1); null for a timeline Crane
@@ -105,6 +107,8 @@ pub const Effect = struct {
     timing: Timing = .{},
     /// 4.6.2 the associated animation: BORROWED back link.
     animation: ?Link = null,
+    /// Web Animations 2 2.9 the parent group (groups.zig, whose edge keeps it).
+    parent: ?Link = null,
     /// A KeyframeEffect (5.3); a bare AnimationEffect has no target.
     keyframe_effect: bool = false,
     /// 5.3 the target element, kept for the effect and for script by one
@@ -378,6 +382,8 @@ pub const Animation = struct {
         // ready, which does not depend on the effect here.
         // 5. A new effect leaves its previous animation first.
         if (new_effect) |instance| if (hooks.effectOf(instance)) |effect| {
+            // Web Animations 2 2.4.1: "is removed from its parent group before being associated with the animation".
+            if (effect.parent != null) @import("groups.zig").remove(instance);
             if (effect.animationModel()) |previous| if (previous != self) previous.setEffect(null);
         };
         // The old effect no longer has an associated animation.

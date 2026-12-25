@@ -225,6 +225,7 @@ pub const HTMLTableCaptionElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };

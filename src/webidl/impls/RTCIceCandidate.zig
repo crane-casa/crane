@@ -1,151 +1,145 @@
 //! Implementation for RTCIceCandidate interface
+//!
+//! https://w3c.github.io/webrtc-pc/#rtcicecandidate-interface
 
-const std = @import("std");
-const runtime = @import("runtime");
-const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
-const enums = @import("enums");
 const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
+const dom = @import("dom");
+const enums = @import("enums");
+const runtime = @import("runtime");
 const webidl = @import("webidl");
-const RTCIceCandidate = interfaces.RTCIceCandidate;
+const RTCIceCandidate = @import("interfaces").RTCIceCandidate;
 
 pub const State = RTCIceCandidate.State;
 
-pub const ImplError = error{
-    NotImplemented,
+/// What its attributes return: its dictionary's members, and what `candidate` says.
+const Attributes = struct {
+    candidate: runtime.DOMString,
+    sdpMid: ?runtime.DOMString,
+    sdpMLineIndex: ?u16,
+    foundation: ?runtime.DOMString = null,
+    component: ?enums.RTCIceComponent = null,
+    priority: ?u32 = null,
+    address: ?runtime.DOMString = null,
+    protocol: ?enums.RTCIceProtocol = null,
+    port: ?u16 = null,
+    type: ?enums.RTCIceCandidateType = null,
+    tcpType: ?enums.RTCIceTcpCandidateType = null,
+    relatedAddress: ?runtime.DOMString = null,
+    relatedPort: ?u16 = null,
+    usernameFragment: ?runtime.DOMString,
+    relayProtocol: ?enums.RTCIceServerTransportProtocol,
+    url: ?runtime.USVString,
 };
+/// It keeps them as an event keeps its dictionary's (dom.dictionary_event).
+pub const InternalState = dom.dictionary_event.DictionaryObject(RTCIceCandidate, Attributes);
+pub const initOwn = InternalState.initOwn;
+pub const deinitOwn = InternalState.deinitOwn;
 
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
-
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
-}
-
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
+/// WebRTC 4.8.1.1, the constructor.
 pub fn call_constructor(instance: *runtime.Instance, candidateInitDict: webidl.Opt(dictionaries.RTCLocalIceCandidateInit)) !void {
-    _ = instance;
-    _ = candidateInitDict;
-    // TODO: Implement constructor logic with parameters
+    const given: dictionaries.RTCLocalIceCandidateInit = if (candidateInitDict.was_passed) candidateInitDict.value else .{ .base = .{} };
+    // 1. "If both the sdpMid and sdpMLineIndex members of candidateInitDict are null, throw a TypeError."
+    if (given.base.sdpMid == null and given.base.sdpMLineIndex == null)
+        return runtime.exception_text.fail(error.TypeError, "'sdpMid' and 'sdpMLineIndex' are both null.");
+    // 2. "Return the result of creating an RTCIceCandidate with candidateInitDict": 1-3. "Create internal slots for the following
+    // attributes [...], initialized to their namesakes in candidateInitDict", and the others to null.
+    const candidate: runtime.DOMString = given.base.candidate orelse .initEmpty();
+    var attributes: Attributes = .{
+        .candidate = candidate,
+        .sdpMid = given.base.sdpMid,
+        .sdpMLineIndex = given.base.sdpMLineIndex,
+        .usernameFragment = given.base.usernameFragment,
+        .relayProtocol = given.relayProtocol,
+        .url = given.url,
+    };
+    // 4. "Let candidate be the candidate dictionary member of candidateInitDict. If candidate is not an empty string": what it says,
+    // where it is well formed.
+    if (dom.ice_candidates.parse(candidate.asSlice())) |fields| {
+        attributes.foundation = .initInterned(fields.foundation);
+        attributes.component = fields.component;
+        attributes.priority = fields.priority;
+        attributes.address = .initInterned(fields.address);
+        attributes.protocol = fields.protocol;
+        attributes.port = fields.port;
+        attributes.type = fields.type;
+        attributes.tcpType = fields.tcp_type;
+        if (fields.related_address) |address| attributes.relatedAddress = .initInterned(address);
+        attributes.relatedPort = fields.related_port;
+    }
+    try InternalState.keep(instance, attributes);
 }
 
-/// Getter for candidate
 pub fn get_candidate(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    _ = instance;
-    return error.NotImplemented;
+    return InternalState.get(instance, .candidate);
 }
 
-/// Getter for sdpMid
 pub fn get_sdpMid(instance: *runtime.Instance) anyerror!?runtime.DOMString {
-    _ = instance;
-    return null;
+    return InternalState.get(instance, .sdpMid);
 }
 
-/// Getter for sdpMLineIndex
 pub fn get_sdpMLineIndex(instance: *runtime.Instance) anyerror!?u16 {
-    _ = instance;
-    return null;
+    return InternalState.get(instance, .sdpMLineIndex);
 }
 
-/// Getter for foundation
 pub fn get_foundation(instance: *runtime.Instance) anyerror!?runtime.DOMString {
-    _ = instance;
-    return null;
+    return InternalState.get(instance, .foundation);
 }
 
-/// Getter for component
 pub fn get_component(instance: *runtime.Instance) anyerror!?enums.RTCIceComponent {
-    _ = instance;
-    return null;
+    return InternalState.get(instance, .component);
 }
 
-/// Getter for priority
 pub fn get_priority(instance: *runtime.Instance) anyerror!?u32 {
-    _ = instance;
-    return null;
+    return InternalState.get(instance, .priority);
 }
 
-/// Getter for address
 pub fn get_address(instance: *runtime.Instance) anyerror!?runtime.DOMString {
-    _ = instance;
-    return null;
+    return InternalState.get(instance, .address);
 }
 
-/// Getter for protocol
 pub fn get_protocol(instance: *runtime.Instance) anyerror!?enums.RTCIceProtocol {
-    _ = instance;
-    return null;
+    return InternalState.get(instance, .protocol);
 }
 
-/// Getter for port
 pub fn get_port(instance: *runtime.Instance) anyerror!?u16 {
-    _ = instance;
-    return null;
+    return InternalState.get(instance, .port);
 }
 
-/// Getter for type
 pub fn get_type(instance: *runtime.Instance) anyerror!?enums.RTCIceCandidateType {
-    _ = instance;
-    return null;
+    return InternalState.get(instance, .type);
 }
 
-/// Getter for tcpType
 pub fn get_tcpType(instance: *runtime.Instance) anyerror!?enums.RTCIceTcpCandidateType {
-    _ = instance;
-    return null;
+    return InternalState.get(instance, .tcpType);
 }
 
-/// Getter for relatedAddress
 pub fn get_relatedAddress(instance: *runtime.Instance) anyerror!?runtime.DOMString {
-    _ = instance;
-    return null;
+    return InternalState.get(instance, .relatedAddress);
 }
 
-/// Getter for relatedPort
 pub fn get_relatedPort(instance: *runtime.Instance) anyerror!?u16 {
-    _ = instance;
-    return null;
+    return InternalState.get(instance, .relatedPort);
 }
 
-/// Getter for usernameFragment
 pub fn get_usernameFragment(instance: *runtime.Instance) anyerror!?runtime.DOMString {
-    _ = instance;
-    return null;
+    return InternalState.get(instance, .usernameFragment);
 }
 
-/// Getter for relayProtocol
 pub fn get_relayProtocol(instance: *runtime.Instance) anyerror!?enums.RTCIceServerTransportProtocol {
-    _ = instance;
-    return null;
+    return InternalState.get(instance, .relayProtocol);
 }
 
-/// Getter for url
 pub fn get_url(instance: *runtime.Instance) anyerror!?runtime.USVString {
-    _ = instance;
-    return null;
+    return InternalState.get(instance, .url);
 }
 
-/// Operation: toJSON
+/// "For each attribute identifier attr in «candidate, sdpMid, sdpMLineIndex, usernameFragment»: let value be the result of getting the
+/// underlying value of the attribute [...]. Set json[attr] to value." relayProtocol and url "do not survive stringification".
 pub fn call_toJSON(instance: *runtime.Instance) anyerror!dictionaries.RTCIceCandidateInit {
-    _ = instance;
-    return error.NotImplemented;
+    return .{
+        .candidate = try InternalState.get(instance, .candidate),
+        .sdpMid = try InternalState.get(instance, .sdpMid),
+        .sdpMLineIndex = try InternalState.get(instance, .sdpMLineIndex),
+        .usernameFragment = try InternalState.get(instance, .usernameFragment),
+    };
 }

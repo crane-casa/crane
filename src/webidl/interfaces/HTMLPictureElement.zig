@@ -223,6 +223,7 @@ pub const HTMLPictureElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };

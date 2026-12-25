@@ -3210,6 +3210,10 @@ pub const MediaMetadata = extern struct {
     duration: f64 = 0,
     width: u32 = 0,
     height: u32 = 0,
+    /// How many tracks of each kind it has found in the resource, and never fewer than it said before (GitHub #223). A decoder that says a frame's size has a
+    /// video track by that.
+    audio_tracks: u32 = 0,
+    video_tracks: u32 = 0,
 };
 
 pub const MediaResult = enum(u8) { need_more, unsupported, decode_error, metadata, current_data };

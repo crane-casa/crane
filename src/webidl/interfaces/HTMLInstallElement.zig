@@ -229,6 +229,7 @@ pub const HTMLInstallElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };

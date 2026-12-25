@@ -274,8 +274,10 @@ fn isBeingRendered(element: *Instance) bool {
     const document = nodeDocument(element) orelse return false;
     if (windowOf(document) == null) return false;
     if (!(dom.style.engine.isRenderedForFocus(element) catch false)) return false;
-    // SVG 2 15.7: "A non-rendered element can never receive focus, regardless of the value of the 'tabindex' attribute" (GitHub #1198). Of an
-    // element that is in no drawing this is a look at its document.
+    // SVG 2 15.7: "A non-rendered element can never receive focus, regardless of the value of the 'tabindex' attribute" (GitHub #1198). An element of SVG
+    // that is `display: contents` has no box to show the focus with, and neither Chrome nor Firefox gives it.
+    if ((dom.element_data.of(element) orelse return false).name.namespace == .svg and !dom.style.engine.generatesPrincipalBox(element)) return false;
+    // Of an element that is in no drawing this is a look at its document.
     return dom.svg_geometry.isDrawable(dom.instance_bridge.getNodeBase(element) orelse return false);
 }
 

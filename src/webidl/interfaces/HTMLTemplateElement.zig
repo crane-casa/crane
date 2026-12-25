@@ -233,6 +233,7 @@ pub const HTMLTemplateElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };

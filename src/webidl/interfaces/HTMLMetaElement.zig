@@ -229,6 +229,7 @@ pub const HTMLMetaElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };

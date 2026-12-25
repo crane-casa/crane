@@ -64,7 +64,8 @@ test "a realm decodes through its Browser scope's platform state, once there is 
     try testing.expectEqual(@as(f64, 0.5), metadata.metadata.duration);
     const data = decoder.push(wav[44..], true);
     try testing.expect(data == .current_data);
-    try testing.expectEqual(decoding.Metadata{ .duration = 0.5 }, data.current_data);
+    // A WAV file has one track, of sound.
+    try testing.expectEqual(decoding.Metadata{ .duration = 0.5, .audio_tracks = 1 }, data.current_data);
     // Audio only: no frame size.
     try testing.expectEqual(@as(?decoding.VideoSize, null), decoder.videoSizeAt(0.25));
 }
