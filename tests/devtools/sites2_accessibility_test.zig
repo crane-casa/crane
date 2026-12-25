@@ -40,13 +40,21 @@ const Reader = struct {
         }
     }
 
-    /// The names of the links, the buttons and the headings that are in nothing else, one after another.
+    /// The names of the links, the buttons and the headings, one after another, but for those that are in one of them.
     fn names(self: *const Reader, a: std.mem.Allocator) ![]const []const u8 {
         var out: std.ArrayList([]const u8) = .empty;
         var lines = std.mem.splitScalar(u8, self.out.items, '\n');
-        while (lines.next()) |line| inline for (.{ "link ", "button ", "heading " }) |role| {
-            if (std.mem.startsWith(u8, line, role)) try out.append(a, line[role.len..]);
-        };
+        var in: ?usize = null;
+        while (lines.next()) |line| {
+            const text = std.mem.trimStart(u8, line, " ");
+            const depth = line.len - text.len;
+            if (in) |outer| if (depth > outer) continue;
+            in = null;
+            inline for (.{ "link ", "button ", "heading " }) |role| if (std.mem.startsWith(u8, text, role)) {
+                try out.append(a, text[role.len..]);
+                in = depth;
+            };
+        }
         return out.items;
     }
 };
