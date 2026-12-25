@@ -25478,6 +25478,21 @@ Global<Value>* v8_ObservableArray_Value(Global<Object>* handler) {
     return trackHandle(new Global<Value>(isolate, handler->Get(isolate)->GetInternalField(kObservableArrayProxy).As<Value>()));
 }
 
+/// The number of the array that `value` is, which its handler has in a field; -1
+/// for a value that is no Proxy, or one whose handler is no observable array's: a
+/// page may make a Proxy of any object, whose fields are not these.
+int32_t v8_ObservableArray_NumberOf(Global<Value>* value) {
+    Isolate* isolate = Isolate::GetCurrent();
+    IsolateData* record = isolateData(isolate);
+    if (!record || record->observable_array_handler.IsEmpty()) return -1;
+    HandleScope handle_scope(isolate);
+    Local<Value> local = value->Get(isolate);
+    if (!local->IsProxy()) return -1;
+    Local<Value> handler = local.As<Proxy>()->GetHandler();
+    if (!handler->IsObject() || !record->observable_array_handler.Get(isolate)->HasInstance(handler)) return -1;
+    return handler.As<Object>()->GetInternalField(kObservableArrayNumber).As<Value>().As<Integer>()->Value();
+}
+
 /// Where the String "length" is that every property of that name has, by its
 /// compressed address: one of the strings that V8 keeps where nothing moves, the
 /// same for each isolate.

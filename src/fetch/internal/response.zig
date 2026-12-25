@@ -473,6 +473,13 @@ pub const NetError = enum(u8) {
     blocked_by_orb,
     /// The host refused the request (Observer.refuses_request).
     blocked_by_client,
+    /// A client that held the request failed it (Observer.FailReason) for what
+    /// the network never says itself.
+    blocked_by_response,
+    access_denied,
+    connection_closed,
+    connection_aborted,
+    connection_failed,
     /// The server is in an IP address space that the request may not reach
     /// (network/address_space.zig `Reach`).
     blocked_by_local_network_access_checks,
@@ -535,6 +542,11 @@ pub const NetError = enum(u8) {
             .invalid_auth_credentials => "net::ERR_INVALID_AUTH_CREDENTIALS",
             .blocked_by_orb => "net::ERR_BLOCKED_BY_ORB",
             .blocked_by_client => "net::ERR_BLOCKED_BY_CLIENT",
+            .blocked_by_response => "net::ERR_BLOCKED_BY_RESPONSE",
+            .access_denied => "net::ERR_ACCESS_DENIED",
+            .connection_closed => "net::ERR_CONNECTION_CLOSED",
+            .connection_aborted => "net::ERR_CONNECTION_ABORTED",
+            .connection_failed => "net::ERR_CONNECTION_FAILED",
             .blocked_by_local_network_access_checks => "net::ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS",
         };
     }

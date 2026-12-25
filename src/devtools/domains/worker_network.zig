@@ -57,8 +57,8 @@ pub const State = struct {
     /// getResponseBody / getRequestPostData (network_resources.zig, as a page
     /// session's), from Network.enable on. OWNED.
     resources: ?network_resources.NetworkResources = null,
-    /// Network.enable's maxPostDataSize: requestWillBeSent carries a body no
-    /// longer than it (0: any).
+    /// How long a request's body may be for requestWillBeSent to have it
+    /// (network_resources.mostPostData), from Network.enable on.
     max_post_data_size: u64 = 0,
 };
 
@@ -115,7 +115,7 @@ pub fn enable(session: *WorkerSession, params: N.enable.Params) !N.enable.Result
     const one: u64 = if (params.maxResourceBufferSize) |v| @intCast(@max(v, 0)) else network_resources.default_resource_buffer_size;
     if (state.resources == null) state.resources = network_resources.NetworkResources.init(session.allocator);
     state.resources.?.setLimits(total, one);
-    state.max_post_data_size = if (params.maxPostDataSize) |v| @intCast(@max(v, 0)) else 0;
+    state.max_post_data_size = network_resources.mostPostData(params.maxPostDataSize, one);
     session.network.enabled = true;
     // Headers and rules set while disabled apply from now on.
     try apply(session);
@@ -154,7 +154,6 @@ pub fn getRequestPostData(session: *WorkerSession, params: N.getRequestPostData.
     const data = resources.postData(id, &known);
     if (!known) return session.fail("No resource with given id was found");
     const bytes = data orelse return session.fail("No post data available for the request");
-    if (bytes.len == 0) return session.fail("No post data available for the request");
     const reported = try network_resources.reportedPostData(session.arena.?, bytes);
     return .{ .postData = reported.text, .base64Encoded = reported.base64 };
 }

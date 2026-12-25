@@ -770,7 +770,7 @@ pub fn httpRedirectFetchStart(
         request.body = null;
 
         // Step 12.2: delete each request-body-header name.
-        for (request_body_header_names) |name| request.header_list.delete(name);
+        request.loseBodyHeaders() catch return HttpFetchError.OutOfMemory;
     }
 
     // Step 13: crossing to another origin drops `Authorization`, the one CORS
@@ -827,16 +827,6 @@ pub fn httpRedirectFetchFinish(
 
     return response;
 }
-
-/// Request-body-header names.
-///
-/// Spec: https://fetch.spec.whatwg.org/#request-body-header-name
-const request_body_header_names = [_][]const u8{
-    "Content-Encoding",
-    "Content-Language",
-    "Content-Location",
-    "Content-Type",
-};
 
 /// Referrer Policy "parse a referrer policy from a Referrer-Policy header"
 /// on `response`: the last of its `Referrer-Policy` values that is a
@@ -1688,7 +1678,7 @@ fn httpRequestHeaders(allocator: Allocator, request: *InternalRequest, added: *s
     //       serialized and isomorphic encoded).
     if (request.referrer == .url) try addHeader(allocator, added, "Referer", request.referrer.url);
     // 8.12. Append a request `Origin` header for httpRequest.
-    if (try requestOriginHeader(allocator, request)) |origin_value| {
+    if (try requestOriginHeader(allocator, request, request.referrer_policy)) |origin_value| {
         added.append(allocator, .{ .name = "Origin", .value = origin_value }) catch |err| {
             allocator.free(origin_value);
             return err;
@@ -1773,12 +1763,12 @@ fn httpRequestHeaders(allocator: Allocator, request: *InternalRequest, added: *s
 /// UA-CH. The values are user_agent.zig's (UA-CH 3.1, 3.7, 3.9). Each hop
 /// computes them again, which is HTTP-redirect fetch's "remove client hints
 /// from redirect if needed": a header step 8 added never follows a redirect.
-fn appendClientHints(allocator: Allocator, request: *InternalRequest, added: *std.ArrayListUnmanaged(NetworkRequest.Header), trustworthy: bool) !void {
+pub fn appendClientHints(allocator: Allocator, request: *const InternalRequest, added: *std.ArrayListUnmanaged(NetworkRequest.Header), trustworthy: bool) !void {
     // 1. A non-subresource request for a "sharedworker" or "worker"
     //    destination gets none (nor, in Chrome, a worker's own requests).
     switch (wireInitiator(request)) {
         .navigation, .document => {},
-        .worker, .worker_script, .preflight => return,
+        .worker, .worker_script, .preflight, .client => return,
     }
     // UA-CH 7.1: "Client Hints will not be delivered to non-secure
     // endpoints" (RFC 8942 2.2.1).
@@ -1825,6 +1815,7 @@ fn addOwnedHeader(allocator: Allocator, added: *std.ArrayListUnmanaged(NetworkRe
 /// Who builds `request`, in Chrome's terms (network/wire_order.zig): a
 /// navigation, a document's renderer, a worker's, or a worker's own script.
 fn wireInitiator(request: *const InternalRequest) network.wire_order.Initiator {
+    if (request.preflight_of != null) return .preflight;
     if (request.mode == .navigate) return .navigation;
     switch (request.destination) {
         .worker, .sharedworker, .serviceworker => return .worker_script,
@@ -1859,7 +1850,7 @@ pub const default_user_agent = user_agent.default_user_agent;
 /// The environment default `User-Agent` value of `request`'s client: its
 /// Browser's (its network context's), or the default for a request no
 /// Browser made. BORROWED for the Browser's life.
-fn userAgentOf(request: *const InternalRequest) []const u8 {
+pub fn userAgentOf(request: *const InternalRequest) []const u8 {
     if (userAgentOverrideOf(request).user_agent) |ua| return ua;
     const context = request.network orelse return default_user_agent;
     return context.userAgent();
@@ -1989,7 +1980,7 @@ fn proxyOf(request: *const InternalRequest) ?network.ProxyConfig {
 /// "client") gets no `Origin`, as before.
 ///
 /// Spec: https://fetch.spec.whatwg.org/#append-a-request-origin-header
-fn requestOriginHeader(allocator: Allocator, request: *InternalRequest) !?[]u8 {
+pub fn requestOriginHeader(allocator: Allocator, request: *const InternalRequest, policy: internal_request.ReferrerPolicy) !?[]u8 {
     if (request.origin == .client) return null;
     // 2. Let serializedOrigin be the result of byte-serializing a request
     //    origin with request.
@@ -2006,7 +1997,7 @@ fn requestOriginHeader(allocator: Allocator, request: *InternalRequest) !?[]u8 {
     // 4.1. If request's mode is not "cors", then switch on request's
     //      referrer policy, which may make serializedOrigin `null`.
     if (request.mode != .cors) {
-        const hidden = switch (request.referrer_policy) {
+        const hidden = switch (policy) {
             .no_referrer => true,
             // A tuple origin whose scheme is "https", and a current URL
             // whose scheme is not.
@@ -2678,6 +2669,48 @@ fn buildPreflightRequest(allocator: Allocator, request: *InternalRequest) !Netwo
     };
 }
 
+/// The CORS-preflight request that `sent` is, of `request`, for whoever watches
+/// the Browser's requests: the one that CORS-preflight fetch step 1 makes, with
+/// the header list that steps 2 to 5 give it. Its `Origin` and its
+/// `Sec-Fetch-Mode` stand there too, as Chrome's network service sets them with
+/// the rest (services/network/cors/preflight_controller.cc
+/// CreatePreflightRequest; BSD-3, reproduced, not copied). OWNED.
+pub fn preflightRequest(allocator: Allocator, request: *const InternalRequest, sent: *const NetworkRequest) !*InternalRequest {
+    const preflight = try InternalRequest.init(allocator, request.currentUrl());
+    errdefer preflight.deinit();
+    try preflight.setMethod(sent.method);
+    preflight.preflight_of = request.request_id;
+    preflight.initiator = request.initiator;
+    preflight.initiator_type = request.initiator_type;
+    preflight.destination = request.destination;
+    preflight.mode = .cors;
+    preflight.response_tainting = .cors;
+    preflight.referrer_policy = request.referrer_policy;
+    if (request.referrer == .url) try preflight.setReferrerUrl(request.referrer.url);
+    if (request.origin == .origin) try preflight.setOrigin(request.origin.origin);
+    // Whose it is: read as it begins (FetchJob.observePreflight).
+    preflight.network = request.network;
+    preflight.traversable_for_user_prompts = request.traversable_for_user_prompts;
+    preflight.user_agent_client = request.user_agent_client;
+    for (sent.headers) |header| for ([_][]const u8{ "Accept", "Access-Control-Request-Method", "Access-Control-Request-Headers", "Origin", "Sec-Fetch-Mode" }) |own| {
+        if (std.ascii.eqlIgnoreCase(header.name, own)) try preflight.header_list.append(header.name, header.value);
+    };
+    return preflight;
+}
+
+/// The network's answer to `preflight`, for whoever watches the Browser's
+/// requests. OWNED.
+pub fn preflightResponse(allocator: Allocator, preflight: *const InternalRequest, answer: *const NetworkResponse) !*InternalResponse {
+    const response = try InternalResponse.init(allocator);
+    errdefer response.deinit();
+    response.status = answer.status;
+    response.http_version = answer.http_version;
+    try response.setStatusMessage(answer.status_message);
+    try response.addUrl(preflight.currentUrl());
+    for (answer.headers) |header| try response.header_list.append(header.name, header.value);
+    return response;
+}
+
 /// CORS-preflight fetch step 7, once the network answered the preflight
 /// with `network_response`: whether it lets `request` go - false is step 8's
 /// network error. Main fetch clears the cache for any failed CORS preflight.
@@ -3063,26 +3096,26 @@ test "append a request Origin header: cors and websocket always, other GET/HEAD 
     defer request.deinit();
 
     // Still "client": none.
-    try std.testing.expect((try requestOriginHeader(allocator, request)) == null);
+    try std.testing.expect((try requestOriginHeader(allocator, request, request.referrer_policy)) == null);
 
     try request.setOrigin("https://a.test");
     request.response_tainting = .cors;
     request.mode = .cors;
     {
-        const value = (try requestOriginHeader(allocator, request)).?;
+        const value = (try requestOriginHeader(allocator, request, request.referrer_policy)).?;
         defer allocator.free(value);
         try std.testing.expectEqualStrings("https://a.test", value);
     }
 
     // A same-origin GET: none.
     request.response_tainting = .basic;
-    try std.testing.expect((try requestOriginHeader(allocator, request)) == null);
+    try std.testing.expect((try requestOriginHeader(allocator, request, request.referrer_policy)) == null);
 
     // A POST in cors mode: the origin, whatever the referrer policy.
     try request.setMethod("POST");
     request.referrer_policy = .no_referrer;
     {
-        const value = (try requestOriginHeader(allocator, request)).?;
+        const value = (try requestOriginHeader(allocator, request, request.referrer_policy)).?;
         defer allocator.free(value);
         try std.testing.expectEqualStrings("https://a.test", value);
     }
@@ -3091,19 +3124,19 @@ test "append a request Origin header: cors and websocket always, other GET/HEAD 
     // https under "strict-origin-when-cross-origin"; "unsafe-url" does not.
     request.mode = .no_cors;
     {
-        const value = (try requestOriginHeader(allocator, request)).?;
+        const value = (try requestOriginHeader(allocator, request, request.referrer_policy)).?;
         defer allocator.free(value);
         try std.testing.expectEqualStrings("null", value);
     }
     request.referrer_policy = .strict_origin_when_cross_origin;
     {
-        const value = (try requestOriginHeader(allocator, request)).?;
+        const value = (try requestOriginHeader(allocator, request, request.referrer_policy)).?;
         defer allocator.free(value);
         try std.testing.expectEqualStrings("null", value);
     }
     request.referrer_policy = .unsafe_url;
     {
-        const value = (try requestOriginHeader(allocator, request)).?;
+        const value = (try requestOriginHeader(allocator, request, request.referrer_policy)).?;
         defer allocator.free(value);
         try std.testing.expectEqualStrings("https://a.test", value);
     }

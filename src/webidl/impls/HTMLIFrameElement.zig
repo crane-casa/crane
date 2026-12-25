@@ -195,7 +195,7 @@ pub fn installHooks() void {
     // The WindowProxy's frames[index] finds a child browsing context before
     // its container made the navigable's Window: the container makes it.
     dom_module.child_navigables.install(.{ .window = &windowOfChildNavigable });
-    dom_module.auxiliary_navigables.install(.{ .create = &createAuxiliaryNavigable, .definitely_close = &definitelyCloseTraversable, .destroy = &destroyPopupAtBrowserEnd, .window_ended = &popupWindowEnded });
+    dom_module.auxiliary_navigables.install(.{ .create = &createAuxiliaryNavigable, .stay = &stayAtInitialAboutBlank, .definitely_close = &definitelyCloseTraversable, .destroy = &destroyPopupAtBrowserEnd, .window_ended = &popupWindowEnded });
     // The host page's top-level traversable: a popup nothing opened.
     dom_module.top_level_traversables.install(.{
         .create = &createHostTraversable,
@@ -475,10 +475,11 @@ fn createDocumentForIframe(runtime_ctx_ptr: ?*anyopaque, browsing_ctx_ptr: *html
         // document of a commit with no realm to parse in: committed, then
         // the host's document-start scripts, for which a frame's initial
         // about:blank waits. A popup's does not: open() is about to give its
-        // Window to script.
+        // Window to script. One that a host holds does, for what the host has
+        // for it is not there yet (`stayAtInitialAboutBlank`).
         reportCommitted(browsing_ctx_ptr, document_instance, "text/html");
         const initial = if (integrationOfBrowsingContext(browsing_ctx_ptr)) |integration| integration.committing_kind == .initialization else false;
-        runDocumentStart(browsing_ctx_ptr, document_instance, initial and browsing_ctx_ptr.parent != null);
+        runDocumentStart(browsing_ctx_ptr, document_instance, initial and (browsing_ctx_ptr.parent != null or observer.holds(browsing_ctx_ptr.navigables, browsing_ctx_ptr.id) == .before_start));
     }
 
     return document_instance;
@@ -1284,9 +1285,13 @@ const Navigation = struct {
     /// Why it ended, when a step that ends it says (else `destroy` reads it
     /// from the navigable's state).
     abort_reason: ?observer.AbortReason = null,
-    /// The navigation observer holds it before its fetch (N3), until
-    /// observer.release resumes it (`resumeHeldNavigations`).
-    held: bool = false,
+    /// Where the navigation observer holds it (N3), until observer.release
+    /// resumes it (`resumeHeldNavigations`): `resumes`, once its task is
+    /// queued.
+    held: observer.Hold = .none,
+    resumes: observer.Hold = .none,
+    /// What in a document asked for it, for one that has not begun to say so.
+    reason: observer.Reason = .script,
     /// "Create navigation params by fetching"'s reserved client
     /// (dom.service_worker_clients' handle), until the new document's realm
     /// takes it; one no document took is discarded.
@@ -2716,10 +2721,18 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
         return;
     };
     if (options.outcome) |out| out.* = .{ .started = id };
+    // A tab that a page opened and a host holds: its first page waits here,
+    // with nothing of its navigation begun (observer.Hold). (Its document is the
+    // initial about:blank, at which step 21 fires nothing.)
+    const held = options.traversal_entry == 0 and observer.holds(list, browsing_context.id) == .before_start;
+    if (held) {
+        record.held = .before_start;
+        record.reason = options.reason;
+    }
 
     // Step 20: a javascript: URL runs in a task, not the caller.
     if (navigate_steps.isJavascript(url)) {
-        queueNavigationGlobalTask(integration, id, &runJavascriptNavigation, &Ticket.dropJavascriptTask);
+        if (!held) queueNavigationGlobalTask(integration, id, &runJavascriptNavigation, &Ticket.dropJavascriptTask);
         return;
     }
     // Not a spec step (golden rule 2, all three browsers): a cross-document
@@ -2731,6 +2744,7 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
     // A javascript: URL (above) cancels none, as Blink's javascript: URL path
     // never reaches WillStartNavigation.
     dom_module.form_submission.cancelPlannedNavigationsTo(browsing_context);
+    if (held) return;
     // The host page's traversable: a document that is not itself a file:
     // document navigating the page to a file: URL goes nowhere - all three
     // browsers refuse to load local resources for web content, and the
@@ -2805,21 +2819,15 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
             if (navigationById(list, id) == null or !isOngoing(integration, id)) return;
         }
     }
-    // The navigation starts loading - past its navigate event, before
-    // beforeunload and its fetch: the observer hears it (CDP
-    // frameStartedLoading, frameRequestedNavigation for a document's).
-    if (navigationById(list, id)) |started| {
-        started.started_reported = true;
-        observer.notify(list, .{ .navigable_id = browsing_context.id, .navigation_id = id, .event = .{ .started = .{
-            .url = url,
-            .initiator = if (options.user_involvement == .browser_ui or options.traversed_by == .browser_ui) .browser_ui else .document,
-            .kind = if (options.traversal_entry == 0) .navigate else if (options.traversal_entry == options.traversal_from) .reload else .traverse,
-            .reason = switch (options.traversed_by) {
-                .reloading_document => |reason| reason,
-                .document, .browser_ui => options.reason,
-            },
-        } } });
-    }
+    if (navigationById(list, id)) |started| reportStarted(
+        started,
+        if (options.traversal_entry == 0) .navigate else if (options.traversal_entry == options.traversal_from) .reload else .traverse,
+        if (options.user_involvement == .browser_ui or options.traversed_by == .browser_ui) .browser_ui else .document,
+        switch (options.traversed_by) {
+            .reloading_document => |reason| reason,
+            .document, .browser_ui => options.reason,
+        },
+    );
     // Step 23: "If sourceDocument is navigable's container document, then
     // reserve deferred fetch quota for navigable's container given url's
     // origin" (Fetch 4.12.1; dom.deferred_fetches). Golden rule 2, stated:
@@ -2859,6 +2867,20 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
     runBeforeUnload(list, id);
 }
 
+/// `record` starts loading - past its navigate event, before beforeunload and
+/// its fetch: the observer hears it (CDP frameStartedLoading,
+/// frameRequestedNavigation for a document's).
+fn reportStarted(record: *Navigation, kind: observer.StartKind, initiator: observer.Initiator, reason: observer.Reason) void {
+    record.started_reported = true;
+    const browsing_context = record.integration.browsing_context orelse return;
+    observer.notify(record.navigables, .{ .navigable_id = browsing_context.id, .navigation_id = record.id, .event = .{ .started = .{
+        .url = record.url,
+        .initiator = initiator,
+        .kind = kind,
+        .reason = reason,
+    } } });
+}
+
 /// Start `record`'s fetch, unless the Browser's navigation observer holds
 /// its navigable's navigation (N3, a target created paused: Chrome's
 /// TargetHandler throttle defers the request at WillStartRequest): then it
@@ -2875,8 +2897,8 @@ fn startFetchUnlessHeld(record: *Navigation) void {
         observer.notify(record.navigables, .{ .navigable_id = bc.id, .navigation_id = record.id, .event = .request_started });
     };
     if (record.traversal_entry == 0) if (record.integration.browsing_context) |bc| {
-        if (observer.holds(record.navigables, bc.id)) {
-            record.held = true;
+        if (observer.holds(record.navigables, bc.id) != .none) {
+            record.held = .before_fetch;
             return;
         }
     };
@@ -2885,15 +2907,18 @@ fn startFetchUnlessHeld(record: *Navigation) void {
 
 /// dom.navigables' resume hook (observer.release): navigable
 /// `navigable_id`'s held navigations go on, each from a task of its event
-/// loop.
+/// loop, and before them the load of the about:blank that it was left at.
 fn resumeHeldNavigations(list: *Navigables, navigable_id: u64) void {
+    if (list.byId(navigable_id)) |bc| if (integrationOfBrowsingContext(bc)) |integration| {
+        if (integration.stays_when_let_go) queueStay(integration, bc.id);
+    };
     var ids: [8]u64 = undefined;
     while (true) {
         var count: usize = 0;
         var it = list.navigationIterator();
         while (it.next()) |kv| {
             const record: *Navigation = @ptrCast(@alignCast(kv.value_ptr.*));
-            if (!record.held) continue;
+            if (record.held == .none) continue;
             const bc = record.integration.browsing_context orelse continue;
             if (bc.id != navigable_id) continue;
             ids[count] = kv.key_ptr.*;
@@ -2903,19 +2928,24 @@ fn resumeHeldNavigations(list: *Navigables, navigable_id: u64) void {
         if (count == 0) return;
         for (ids[0..count]) |id| {
             const record = navigationById(list, id) orelse continue;
-            record.held = false;
+            record.resumes = record.held;
+            record.held = .none;
             queueNavigationTask(record.integration, id, &resumeHeldNavigation);
         }
     }
 }
 
-/// A held navigation's task: its fetch starts now, if it is still its
+/// A held navigation's task: it begins, or its fetch starts, if it is still its
 /// navigable's ongoing navigation.
 fn resumeHeldNavigation(context: ?*anyopaque) void {
     const task = Ticket.redeem(context) orelse return;
     const record = navigationById(task.navigables, task.id) orelse return;
     if (!isOngoing(record.integration, record.id)) return endNavigation(task.navigables, task.id);
-    startFetch(record);
+    if (record.resumes != .before_start) return startFetch(record);
+    // Navigate from step 20 on.
+    if (navigate_steps.isJavascript(record.url)) return queueNavigationGlobalTask(record.integration, record.id, &runJavascriptNavigation, &Ticket.dropJavascriptTask);
+    reportStarted(record, .navigate, if (record.browser_initiated) .browser_ui else .document, record.reason);
+    runBeforeUnload(task.navigables, task.id);
 }
 
 /// Fetch "determine request's referrer" step 2 for a request whose
@@ -8252,6 +8282,47 @@ const InitialAboutBlank = struct {
     }
 };
 
+/// dom.auxiliary_navigables: `integration_ptr`'s tab, which a page has just
+/// opened, is given no address other than about:blank (the window open steps,
+/// 15.3 and 15.4). The document that it was made with completes its load, as a
+/// frame's does (Document's lifecycleLoadInitialAboutBlank, the stated
+/// deviation), after a host's document-start scripts where they wait. A host
+/// that holds the tab has it first (`resumeHeldNavigations`). Script may run,
+/// and close the tab.
+fn stayAtInitialAboutBlank(integration_ptr: *anyopaque) void {
+    const integration: *IFrameIntegration = @ptrCast(@alignCast(integration_ptr));
+    const browsing_context = integration.browsing_context orelse return;
+    integration.stays_when_let_go = observer.holds(browsing_context.navigables, browsing_context.id) == .before_start;
+    if (integration.stays_when_let_go) return;
+    const initial: InitialAboutBlank = .of(integration);
+    const document = initial.document orelse return;
+    integration.busy += 1;
+    defer finishBusy(integration);
+    if (documentUrlOf(document, integration.allocator)) |url| {
+        defer integration.allocator.free(url);
+        observer.notify(browsing_context.navigables, .{ .navigable_id = browsing_context.id, .event = .{ .stayed = .{
+            .url = url,
+            .document = .{ .document = document, .generation = initial.generation },
+        } } });
+    } else |_| {}
+    if (initial.load(integration)) initial.show();
+}
+
+/// Queue the steps above for `integration`'s tab, whose id is `tab`, between two
+/// tasks of its event loop, as `queueNavigationTask` queues a navigation's.
+fn queueStay(integration: *IFrameIntegration, tab: u64) void {
+    const loop = (navigableContext(integration) orelse return).getOptionalEventLoop() orelse return;
+    const ticket = Ticket.create(integration.navigables orelse return, tab) orelse return;
+    loop.queueTask(.{ .callback = &stayWhenLetGo, .context = ticket, .drop = &Ticket.dropTask, .source = .navigation_and_traversal, .in_parallel = true });
+}
+
+/// `queueStay`'s task, whose ticket names the tab.
+fn stayWhenLetGo(context: ?*anyopaque) void {
+    const task = Ticket.redeem(context) orelse return;
+    const integration = integrationOfBrowsingContext(task.navigables.byId(task.id) orelse return) orelse return;
+    if (integration.stays_when_let_go) stayAtInitialAboutBlank(integration);
+}
+
 /// HTML "iframe load event steps" (§4.8.5): fire load at the element - and
 /// with that, its navigation no longer delays its node document's load
 /// event.
@@ -8536,7 +8607,8 @@ fn navigateNavigable(realm: runtime.Context, navigable: u64, source: dom_module.
 }
 
 /// dom.navigables: HTML "follow the hyperlink created by" `subject`, an `a`
-/// or `area` element (4.6.4), with no hyperlink suffix.
+/// or `area` element (4.6.4), with no hyperlink suffix - or, with the user
+/// involvement "browser UI", open it in a tab of its own (GitHub #1260).
 ///
 /// Not modelled, stated: blob URL entries (step 6's noopener for a blob:
 /// URL).
@@ -8581,6 +8653,7 @@ fn followHyperlink(subject: *runtime.Instance, user_involvement: dom_module.navi
     // does, rather than the URL constructor's UTF-8 default.
     const url = (dom_module.encoding_parse.encodingParseAndSerialize(document, href.asSlice()) catch null) orelse return;
     defer document.ctx.allocator.free(url);
+    if (user_involvement == .browser_ui) return openHyperlinkInNewTab(subject, document, url);
 
     // Step 6: "get an element's noopener" - steps 1-2 from its link types,
     // step 3 for a blob URL whose creator is not same site with the
@@ -8596,21 +8669,41 @@ fn followHyperlink(subject: *runtime.Instance, user_involvement: dom_module.navi
     navigateByTargetWithReferrerPolicy(document, .{ .target = target, .url = url, .noopener = noopener, .source_element = subject, .user_involvement = user_involvement, .reason = .hyperlink }, hyperlinkReferrerPolicy(subject));
 }
 
+/// The user opens the hyperlink to `url` that `subject`, in `document`, creates
+/// in a tab of its own. Neither the element's target nor its page's opener is
+/// asked then, as in Chrome 160: the page itself hears nothing, and a script's
+/// address, which is the page's, does nothing in another tab. It is the page's
+/// navigation all the same, with its referrer and its limits: no page opens a
+/// file: URL in this way either.
+fn openHyperlinkInNewTab(subject: *runtime.Instance, document: *runtime.Instance, url: []const u8) void {
+    if (navigate_steps.isJavascript(url)) return;
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return;
+    const opened = dom_module.auxiliary_navigables.openForUser(window, url) orelse return;
+    navigate(@ptrCast(@alignCast(opened.integration orelse return)), url, .{
+        .source_document = document,
+        .source_element = subject,
+        .user_involvement = .activation,
+        .referrer_policy = hyperlinkReferrerPolicy(subject),
+        .reason = .hyperlink,
+    });
+}
+
 /// HTML "download the hyperlink" created by `subject` (an `a` or `area`
 /// element with a download attribute, or one whose user has asked for it:
-/// browser UI), with no hyperlink suffix.
-fn downloadHyperlink(subject: *runtime.Instance, user_involvement: dom_module.navigation_api.UserInvolvement) void {
-    const document = (interfaces.Node.get_ownerDocument(subject) catch null) orelse return;
+/// browser UI), with no hyperlink suffix. False where it is to be followed
+/// instead.
+fn downloadHyperlink(subject: *runtime.Instance, user_involvement: dom_module.navigation_api.UserInvolvement) bool {
+    const document = (interfaces.Node.get_ownerDocument(subject) catch null) orelse return true;
     // Step 1: "If subject cannot navigate, then return."
-    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return;
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return true;
     const is_anchor = subject.stateAs(interfaces.HTMLAnchorElement.State) != null;
-    if (!is_anchor and !(interfaces.Node.get_isConnected(subject) catch false)) return;
+    if (!is_anchor and !(interfaces.Node.get_isConnected(subject) catch false)) return true;
     // Steps 3-4: "Let urlString be the result of encoding-parsing-and-
     // serializing a URL given subject's href attribute value, relative to
     // subject's node document. If urlString is failure, then return."
     const allocator = document.ctx.allocator;
-    const href = (interfaces.Element.call_getAttribute(subject, runtime.DOMString.initInterned("href")) catch null) orelse return;
-    const url = parseRelativeToDocument(document, href.asSlice()) orelse return;
+    const href = (interfaces.Element.call_getAttribute(subject, runtime.DOMString.initInterned("href")) catch null) orelse return true;
+    const url = parseRelativeToDocument(document, href.asSlice()) orelse return true;
     defer allocator.free(url);
     // The attribute is heard for what is of the document's own origin, as in
     // all three browsers; a hyperlink to another's is followed
@@ -8618,22 +8711,22 @@ fn downloadHyperlink(subject: *runtime.Instance, user_involvement: dom_module.na
     const origin = documentOriginOf(document, allocator);
     defer if (origin) |serialized| allocator.free(serialized);
     if (user_involvement != .browser_ui) {
-        const is_own = html_module.downloads.isOf(allocator, origin orelse "null", url) catch return;
-        if (!is_own) return followHyperlink(subject, user_involvement);
+        const is_own = html_module.downloads.isOf(allocator, origin orelse "null", url) catch return true;
+        if (!is_own) return false;
     }
     // Step 2: "If subject's node document's active sandboxing flag set has
     // the sandboxed downloads browsing context flag set, then return."
-    if (dom_module.document_scripts.activeSandboxingFlags(document).downloads) return;
+    if (dom_module.document_scripts.activeSandboxingFlags(document).downloads) return true;
     // Step 6, before the navigate event: its listeners may change subject.
     const referrer_policy = hyperlinkReferrerPolicy(subject);
     const attribute = interfaces.Element.call_getAttribute(subject, runtime.DOMString.initInterned("download")) catch null;
-    const filename = if (attribute) |value| allocator.dupe(u8, value.asSlice()) catch return else null;
+    const filename = if (attribute) |value| allocator.dupe(u8, value.asSlice()) catch return true else null;
     defer if (filename) |name| allocator.free(name);
     // Step 7: not "browser UI": the download request navigate event, with
     // the download attribute's value as its filename.
     if (user_involvement != .browser_ui) {
         // 7.4-7.5: "If continue is false, then return."
-        if (!dom_module.navigation_api.fireDownloadRequest(window, url, user_involvement, subject, filename orelse "")) return;
+        if (!dom_module.navigation_api.fireDownloadRequest(window, url, user_involvement, subject, filename orelse "")) return true;
         // 7.6: "Inform the navigation API about aborting navigation given
         // subject's node navigable."
         dom_module.navigation_api.informAboutAbortingNavigation(window);
@@ -8641,11 +8734,12 @@ fn downloadHyperlink(subject: *runtime.Instance, user_involvement: dom_module.na
     // Step 8's option ("the user agent may return") is not taken. Steps 9-10:
     // the request, fetched, and its response handled as a download
     // (html.downloads). The listeners may have taken the document away.
-    const navigable = dom_module.browser_state.browsingContextOf(window) orelse return;
-    var asker = html_module.downloads.Asker.of(window.ctx, navigable) orelse return;
+    const navigable = dom_module.browser_state.browsingContextOf(window) orelse return true;
+    var asker = html_module.downloads.Asker.of(window.ctx, navigable) orelse return true;
     asker.origin = origin orelse "null";
     asker.filename = filename;
     html_module.downloads.fetchHyperlink(window, asker, url, referrer_policy);
+    return true;
 }
 
 /// HTML "hyperlink referrer policy" of `subject`: "no-referrer" when its link
@@ -8709,6 +8803,7 @@ fn navigateFromIntegration(integration: *IFrameIntegration, url: []const u8, req
         .outcome = request.outcome,
         .page_transition = request.page_transition,
         .request_headers = request.request_headers,
+        .reason = request.reason,
     });
 }
 
@@ -11190,7 +11285,7 @@ fn activeWindowRealm(bc: *html_core.BrowsingContext) ?runtime.Context {
 /// dom.auxiliary_navigables: window.open()'s new navigable - an auxiliary
 /// browsing context opened by `opener_bc_ptr`, whose context, Window and
 /// initial about:blank document are made exactly as an iframe's are, minus
-/// the container. With `noopener`, a new top-level traversable "given null"
+/// the container. But for `.opener`, a new top-level traversable "given null"
 /// opener ("the rules for choosing a navigable" step 8.7): its initial
 /// about:blank document has no creator. The integration is the caller's to
 /// deinit and destroy.
@@ -11199,9 +11294,10 @@ fn createAuxiliaryNavigable(
     opener_bc_ptr: *anyopaque,
     is_popup: bool,
     popup_sandboxing_flags: SandboxingFlagSet,
-    noopener: bool,
+    opening: dom_module.auxiliary_navigables.Opening,
     first_url: []const u8,
 ) ?dom_module.auxiliary_navigables.Created {
+    const noopener = opening != .opener;
     const opener_bc: *html_core.BrowsingContext = @ptrCast(@alignCast(opener_bc_ptr));
     // The new realm's creator - its window operations, agent and Browser -
     // and no more: the popup is its Browser's (dom.auxiliary_navigables.
@@ -11273,6 +11369,7 @@ fn createAuxiliaryNavigable(
     // A new top-level traversable's system visibility state, the platform's
     // for its tab (HTML 6.2).
     initialSystemVisibility(opener_realm, browsing_context);
+    if (opening == .user) browsing_context.opened_by = null;
     // The Browser's navigation observer: a top-level traversable the page
     // made, with its opener unless noopener, and where its first navigation
     // goes.
