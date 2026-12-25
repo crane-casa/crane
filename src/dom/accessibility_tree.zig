@@ -34,6 +34,7 @@
 //! the one WebDriver's computed label reads (`a11y.Names`).
 
 const std = @import("std");
+const css = @import("css");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const address_map = @import("infra").address_map;
@@ -44,6 +45,8 @@ const bridge = @import("instance_bridge.zig");
 const shadows = @import("shadow_hosts.zig");
 const slots = @import("slot_helpers.zig");
 const style = @import("style/engine.zig");
+const generated_text = @import("style/generated_text.zig");
+const layout_source = @import("layout_source.zig");
 const focused_area = @import("focused_area.zig");
 const tree_maps = @import("tree_ordered_map.zig");
 const image_maps = @import("image_maps.zig");
@@ -87,6 +90,14 @@ pub const PseudoKind = enum(u3) {
 
     fn name(self: PseudoKind) []const u8 {
         return @tagName(self);
+    }
+
+    fn inLayout(self: PseudoKind) layout_source.Pseudo {
+        return switch (self) {
+            .before => .before,
+            .after => .after,
+            .marker => .marker,
+        };
     }
 };
 
@@ -1128,8 +1139,8 @@ pub const Tree = struct {
     /// - content with CSS alt text is a StaticText of that text, with no
     ///   children (GetCSSAltText; an empty alt text makes it irrelevant);
     /// - other content: the pseudo-element ignored (uninteresting), a nodeless
-    ///   StaticText for its text, a quote wrapped in an ignored anonymous
-    ///   object (LayoutQuote);
+    ///   StaticText for its text and one for each counter (LayoutCounter), a
+    ///   quote wrapped in an ignored anonymous object (LayoutQuote);
     /// - a list item's ::marker is a ListMarker named by its text, the text
     ///   itself ignored (presentational); a summary's, or one of a list item
     ///   whose list has another role (ShouldIgnoreListItem), is ignored
@@ -1165,14 +1176,20 @@ pub const Tree = struct {
         });
         var ordinal: u32 = 0;
         var text: std.ArrayListUnmanaged(u8) = .empty;
-        for (content.items) |item| switch (item.kind) {
+        const texts = if (generated_text.isCounted(value)) try self.names.countedTexts(element) else null;
+        for (content.items, 0..) |item, i| switch (item.kind) {
             .text => try text.appendSlice(self.arena, item.text),
-            .quote => {
+            .counter, .quote => {
                 if (text.items.len > 0) {
                     try self.appendPseudoText(pseudo, &ordinal, text.items, hidden);
                     text = .empty;
                 }
-                const glyph = quoteGlyph(item.text, kind) orelse continue;
+                const part = (texts orelse continue).partOf(layout_source.idOf(element, kind.inLayout()).id, i);
+                if (part.len == 0) continue;
+                if (item.kind == .counter) {
+                    try self.appendPseudoText(pseudo, &ordinal, part, hidden);
+                    continue;
+                }
                 const wrapper = try self.appendNode(pseudo, .{
                     .source = .{ .nodeless = ordinal },
                     .role = .GenericContainer,
@@ -1183,7 +1200,7 @@ pub const Tree = struct {
                 });
                 ordinal += 1;
                 var inner: u32 = 0;
-                try self.appendPseudoText(wrapper, &inner, glyph, hidden);
+                try self.appendPseudoText(wrapper, &inner, part, hidden);
             },
             else => {},
         };
@@ -1198,7 +1215,7 @@ pub const Tree = struct {
 
     fn addMarker(self: *Tree, owner: Index, element: *Instance, source: Source, hidden: bool) !void {
         var text: std.ArrayListUnmanaged(u8) = .empty;
-        try markerText(self.arena, element, &text);
+        try self.markerText(element, &text);
         const summary = isHtml(element) and eq(localName(element), "summary");
         const presentational = summary or ignoredListItem(element);
         const presentational_reason = try self.arena.dupe(IgnoredReason, &.{.{ .reason = .presentationalRole }});
@@ -1227,6 +1244,31 @@ pub const Tree = struct {
             .hidden_via_style = hidden,
         });
         if (!text_ignored) try self.addInlineTextBoxes(index);
+    }
+
+    /// The ::marker's text (ListMarker::TextAlternative): its content, else what
+    /// its list style writes - a glyph and a space for a symbol, the item's
+    /// number in the counter style, or the string.
+    fn markerText(self: *Tree, element: *Instance, out: *std.ArrayListUnmanaged(u8)) !void {
+        const computed_hold = (try style.computedStyle(element, "marker")) orelse return;
+        defer computed_hold.release();
+        const computed = computed_hold.style;
+        const value = computed.get(.content);
+        const number = layout_source.idOf(element, .marker).id;
+        if (value == .content) {
+            if (value.content.alternate != null or !generated_text.isCounted(value)) return value.content.appendAccessible(out, self.arena);
+            return if (try self.names.countedTexts(element)) |texts| out.appendSlice(self.arena, texts.textOf(number));
+        }
+        const kind = computed.get(.list_style_type);
+        switch (generated_text.Marker.of(computed)) {
+            .nothing => {},
+            .bullet => if (kind == .text) {
+                try out.appendSlice(self.arena, if (eq(kind.text.bytes, "circle")) "\u{25E6} " else "\u{25AA} ");
+            } else if (kind.keyword != .none) try out.appendSlice(self.arena, "\u{2022} "),
+            .disclosure => try out.appendSlice(self.arena, if (eq(kind.text.bytes, "disclosure-open")) "\u{25BE} " else "\u{25B8} "),
+            .string => |written| try out.appendSlice(self.arena, try css.tokenizer.decode(self.arena, written[1 .. written.len - 1])),
+            .number => if (try self.names.countedTexts(element)) |texts| try out.appendSlice(self.arena, texts.textOf(number)),
+        }
     }
 
     /// Append `node` as the last child of `owner`; its index.
@@ -3526,85 +3568,6 @@ fn canHaveChildren(element: *Instance) bool {
     }
     if (eq(tag, "option")) return false;
     return true;
-}
-
-/// The ::marker's text (ListMarker::TextAlternative): its content, else
-/// the list style's marker - a glyph and a space for the symbolic styles,
-/// the item's ordinal and ". " for the numeric ones.
-fn markerText(arena: Allocator, element: *Instance, out: *std.ArrayListUnmanaged(u8)) !void {
-    const computed_hold = (try style.computedStyle(element, "marker")) orelse return;
-    defer computed_hold.release();
-    const computed = computed_hold.style;
-    const value = computed.get(.content);
-    if (value == .content) {
-        try value.content.appendAccessible(out, arena);
-        return;
-    }
-    const own_hold = (try style.computedStyle(element, null)) orelse return;
-    defer own_hold.release();
-    const own = own_hold.style;
-    const kind = own.get(.list_style_type);
-    var buffer: [32]u8 = undefined;
-    const name: []const u8 = switch (kind) {
-        .keyword => |k| @tagName(k),
-        .text => |t| blk: {
-            // A string is the marker itself; an identifier names a style.
-            if (t.bytes.len >= 2 and t.bytes[0] == '"') return out.appendSlice(arena, t.bytes[1 .. t.bytes.len - 1]);
-            const n = @min(t.bytes.len, buffer.len);
-            for (t.bytes[0..n], 0..) |c, i| buffer[i] = if (c == '-') '_' else c;
-            break :blk buffer[0..n];
-        },
-        else => "disc",
-    };
-    if (eq(name, "none")) return;
-    if (eq(name, "disc")) return out.appendSlice(arena, "\u{2022} ");
-    if (eq(name, "circle")) return out.appendSlice(arena, "\u{25E6} ");
-    if (eq(name, "square")) return out.appendSlice(arena, "\u{25AA} ");
-    if (eq(name, "disclosure_open")) return out.appendSlice(arena, "\u{25BE} ");
-    if (eq(name, "disclosure_closed")) return out.appendSlice(arena, "\u{25B8} ");
-    const ordinal = listItemOrdinal(element);
-    if (eq(name, "lower_alpha") or eq(name, "lower_latin") or eq(name, "upper_alpha") or eq(name, "upper_latin")) {
-        if (ordinal >= 1 and ordinal <= 26) {
-            const base: u8 = if (name[0] == 'l') 'a' else 'A';
-            try out.append(arena, base + @as(u8, @intCast(ordinal - 1)));
-            return out.appendSlice(arena, ". ");
-        }
-    }
-    try out.print(arena, "{d}. ", .{ordinal});
-}
-
-/// The list item's ordinal: its ol's start (or 1), counted over the list
-/// items before it, an item's value attribute resetting the count.
-fn listItemOrdinal(li: *Instance) i64 {
-    var ordinal: i64 = 1;
-    var counted: i64 = 0;
-    const p = a11y.parent(li);
-    if (p) |list| if (isHtml(list) and eq(localName(list), "ol")) {
-        if (attribute(list, "start")) |start| ordinal = std.fmt.parseInt(i64, std.mem.trim(u8, start, spaces), 10) catch 1;
-    };
-    const base = bridge.getNodeBase(li) orelse return ordinal;
-    const parent_base = base.parent_node orelse return ordinal;
-    var at = parent_base.firstChild();
-    while (at) |current| : (at = current.next_sibling) {
-        const n = a11y.instance(current) orelse continue;
-        if (current.node_type != NodeBase.ELEMENT_NODE or !isHtml(n) or !eq(localName(n), "li")) continue;
-        if (attribute(n, "value")) |v| if (std.fmt.parseInt(i64, std.mem.trim(u8, v, spaces), 10)) |value| {
-            ordinal = value;
-            counted = 0;
-        } else |_| {};
-        if (current == base) return ordinal + counted;
-        counted += 1;
-    }
-    return ordinal + counted;
-}
-
-/// The glyph of an open-quote or close-quote at the outermost level, for
-/// `quotes: auto` in English (“ and ”).
-fn quoteGlyph(name: []const u8, kind: PseudoKind) ?[]const u8 {
-    _ = kind;
-    if (eq(name, "open-quote")) return "\u{201C}";
-    if (eq(name, "close-quote")) return "\u{201D}";
-    return null;
 }
 
 fn nextNode(node: *NodeBase, boundary: *NodeBase) ?*NodeBase {
