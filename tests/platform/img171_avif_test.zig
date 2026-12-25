@@ -226,19 +226,22 @@ test "eight threads decode AVIF files at once" {
         failed: ?anyerror = null,
 
         fn run(self: *@This()) void {
-            checks.mutateFiles(avif, self.files, 150, self.seed) catch |err| {
+            _ = checks.mutateFiles(avif, self.files, 150, self.seed) catch |err| {
                 self.failed = err;
             };
         }
     };
     var decodes: [8]Decodes = undefined;
     var threads: [8]std.Thread = undefined;
-    for (&decodes, &threads, 0..) |*one, *thread, i| {
-        one.* = .{ .files = &files, .seed = testing.random_seed +% i };
-        thread.* = try std.Thread.spawn(.{}, Decodes.run, .{one});
+    {
+        // They share the files: all of them have ended before anybody returns.
+        var started: usize = 0;
+        defer for (threads[0..started]) |thread| thread.join();
+        for (&decodes, &threads, 0..) |*one, *thread, i| {
+            one.* = .{ .files = &files, .seed = testing.random_seed +% i };
+            thread.* = try std.Thread.spawn(.{}, Decodes.run, .{one});
+            started += 1;
+        }
     }
-    for (&decodes, &threads) |*one, *thread| {
-        thread.join();
-        if (one.failed) |err| return err;
-    }
+    for (decodes) |one| if (one.failed) |err| return err;
 }
