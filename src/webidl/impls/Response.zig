@@ -121,7 +121,6 @@ pub fn installHooks() void {
 
 fn bodyTextStream(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const owner = bodyOwner(instance) orelse return error.InvalidState;
-    if (fetch_body.isUnusable(owner)) return error.TypeError;
     return fetch_body.textStream(owner);
 }
 
@@ -550,7 +549,7 @@ pub fn call_clone(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const internal = internalOf(instance);
 
     // Step 1: If this is unusable, throw TypeError
-    if (isUnusable(instance)) return fetch_body.unusable();
+    if (bodyOwner(instance)) |o| try fetch_body.checkUsable(o);
 
     // Step 2: Clone the internal response. A body still arriving is teed at
     // its pipe - "clone a body" tees its stream - so the clone reads its own
@@ -622,11 +621,6 @@ fn packageSteps(instance: *runtime.Instance, method: fetch_body.Method, bytes: [
 fn consumeThroughStream(instance: *runtime.Instance, method: fetch_body.Method) anyerror!runtime.JSValue {
     const o = bodyOwner(instance) orelse return error.InvalidState;
     return fetch_body.consume(o, method);
-}
-
-fn isUnusable(instance: *runtime.Instance) bool {
-    const o = bodyOwner(instance) orelse return false;
-    return fetch_body.isUnusable(o);
 }
 
 // === Helper Functions ===
