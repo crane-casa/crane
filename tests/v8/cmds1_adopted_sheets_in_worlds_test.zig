@@ -79,7 +79,7 @@ test "a list of more sheets than an array has room for is the same in every worl
     try fixture.expect(world, "document.adoptedStyleSheets.splice(1, 5, sheet('x {}')).length + ids()", "5axgh");
     try fixture.expect(page.realm, "ids()", "axgh");
     // What is no constructed sheet stops the set, the ones before it kept (CSSOM 6.2.3).
-    const refused = "(() => { const style = document.head.appendChild(document.createElement('style')); try { document.adoptedStyleSheets = [sheet('y {}'), style.sheet, sheet('z {}')]; return 'nothing'; } catch (e) { return e.name + (e instanceof DOMException) + ids(); } })()";
+    const refused = "(() => { const style = document.body.appendChild(document.createElement('style')); try { document.adoptedStyleSheets = [sheet('y {}'), style.sheet, sheet('z {}')]; return 'nothing'; } catch (e) { return e.name + (e instanceof DOMException) + ids(); } })()";
     try fixture.expect(world, refused, "NotAllowedErrortruey");
     try fixture.expect(page.realm, "ids()", "y");
     try fixture.expect(world, "try { document.adoptedStyleSheets.push({}); 'nothing' } catch (e) { e.name + (e instanceof TypeError) + ids() }", "TypeErrortruey");

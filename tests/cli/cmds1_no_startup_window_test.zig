@@ -36,7 +36,7 @@ test "with --no-startup-window the browser has no page until its client makes on
         try testing.expectEqual(pages + 1, try tabCount(host));
         const said = try host.evaluate(testing.allocator, tab, "document.title = 'made'; document.title", .{}, give_up.hostCall(give_up.default_ms));
         defer said.deinit(testing.allocator);
-        try testing.expectEqualStrings("\"made\"", said.json);
+        try testing.expectEqualStrings("{\"type\":\"string\",\"value\":\"made\"}", said.json);
         try host.closeTab(tab, .{});
         try testing.expectEqual(pages, try tabCount(host));
         try testing.expect(try host.createTab(.{}) != tab);
