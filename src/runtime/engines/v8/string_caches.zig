@@ -178,8 +178,8 @@ pub const Arguments = struct {
     /// nothing from the Strings that it has: `getElementById('row-' + i)` took 63 instructions more while each was given one of its two slots
     /// (GitHub #1166). No collection empties these: where a String's address was another's before, it has a slot the first time.
     asked: [entry_count / 2]u64 = @splat(0),
-    /// Of each pair of slots, whether the odd one's text was written last: the next one takes the other's place.
-    odd_last: std.bit_set.ArrayBitSet(u64, entry_count / 2) = .empty,
+    /// Of each pair of slots, which one's text was written last, the even one or the odd: the next one takes the other's place.
+    last: [entry_count / 2]u1 = @splat(0),
 
     const ShortText = CallText.Kept(longest);
 
@@ -197,15 +197,15 @@ pub const Arguments = struct {
         return slot ^ 1;
     }
 
-    /// The text of the String at `key`, when its first slot has not got it and the other has.
-    inline fn textBeside(self: *const Arguments, key: u32) ?*CallText {
-        const slot = beside(slotOf(key));
+    /// The text of the String at `key`, when `first`, its first slot, has not got it and the other has.
+    inline fn textBeside(self: *const Arguments, key: u32, first: Index) ?*CallText {
+        const slot = beside(first);
         return if (self.keys.keys[slot] == key) self.texts[slot] else null;
     }
 
-    /// Whether the String at `key`, which has no slot, was asked for a short while ago (`noteAsked`).
-    inline fn askedBefore(self: *const Arguments, key: u32) bool {
-        const last_two = self.asked[slotOf(key) >> 1];
+    /// Whether the String at `key`, which has no slot and whose first one is `first`, was asked for a short while ago (`noteAsked`).
+    inline fn askedBefore(self: *const Arguments, key: u32, first: Index) bool {
+        const last_two = self.asked[first >> 1];
         return @as(u32, @truncate(last_two)) == key or last_two >> 32 == key;
     }
 
@@ -215,21 +215,12 @@ pub const Arguments = struct {
         last_two.* = last_two.* << 32 | key;
     }
 
-    /// The slot that the String at `key` is to have, from which nobody's text is found any more: its place may be written over.
-    noinline fn emptiedFor(self: *Arguments, key: u32) Index {
-        const slot = self.slotFor(key);
-        self.keys.keys[slot] = 0;
-        dom.character_data.letGoOfBlock(&self.short[slot].text);
-        return slot;
-    }
-
-    /// The slot that the String at `key`, which has none, is to have: one that is free, or else that of the text which came before the other. Two
-    /// that a page passes in turn have a slot each.
-    fn slotFor(self: *const Arguments, key: u32) Index {
-        const first = slotOf(key);
+    /// The slot that a String whose first one is `first`, and which has none, is to have: one that is free, or else that of the text which came before
+    /// the other. Two that a page passes in turn have a slot each.
+    inline fn slotFor(self: *const Arguments, first: Index) Index {
         if (self.keys.keys[first] == 0) return first;
         if (self.keys.keys[beside(first)] == 0) return beside(first);
-        return first & ~@as(Index, 1) | @intFromBool(!self.odd_last.isSet(first >> 1));
+        return first & ~@as(Index, 1) | ~self.last[first >> 1];
     }
 
     /// Keep the text of the String argument `index` is now: `text`'s first `length` bytes.
@@ -241,7 +232,7 @@ pub const Arguments = struct {
 
     /// Keep `text`'s first `length` bytes as the text of the String at `key` now.
     fn keepAs(self: *Arguments, key: u32, text: *const [longest]u8, length: usize) *CallText {
-        const slot = self.slotFor(key);
+        const slot = self.slotFor(slotOf(key));
         const kept = &self.short[slot];
         dom.character_data.letGoOfBlock(&kept.text);
         kept.room = text.*;
@@ -260,21 +251,24 @@ pub const Arguments = struct {
         self.texts[slot] = text;
         self.keys.keys[slot] = key;
         self.keys.used = 1;
-        self.odd_last.setValue(slot >> 1, slot & 1 != 0);
+        self.last[slot >> 1] = @truncate(slot);
         return text;
     }
 
-    /// The text of the String argument `index` is, the heap object `object`, which its first slot does not have: the other's, or read
-    /// where V8 keeps it, with nothing between that could collect - into `once`, and the second time into a slot's own place. Null,
+    /// The text of the String argument `index` is, the heap object `object`, which `first`, its first slot, does not have: the other's, or
+    /// read where V8 keeps it, with nothing between that could collect - into `once`, and the second time into a slot's own place. Null,
     /// and nothing kept, for one that is not flat, is longer than `longest` or is not ASCII: `readText`'s.
     ///
     /// Out of line: a page that builds its strings pays for the call, one that has them does not.
-    noinline fn otherText(self: *Arguments, isolate: *Isolate, info: *const FunctionCallbackInfo, index: c_int, object: usize) ?*CallText {
-        const once = &self.once[@as(u1, @truncate(@as(u32, @bitCast(index))))];
-        const text = if (self.textBeside(@truncate(object))) |kept| found: {
+    noinline fn otherText(self: *Arguments, isolate: *Isolate, info: *const FunctionCallbackInfo, index: c_int, object: usize, first: Index) ?*CallText {
+        const key: u32 = @truncate(object);
+        const text = if (self.textBeside(key, first)) |kept| found: {
             protocol_agents.countReadPath(isolate, "argument_string_hits");
             break :found kept;
-        } else self.flatText(object, once) orelse self.piecesText(object, once) orelse return null;
+        } else read: {
+            const place = self.placeFor(key, first, &self.once[@as(u1, @truncate(@as(u32, @bitCast(index))))]);
+            break :read self.flatText(object, place) orelse self.piecesText(object, place) orelse return null;
+        };
         if (comptime layout.compared) compareArgument(info, index, text.bytes());
         return text;
     }
@@ -282,33 +276,32 @@ pub const Arguments = struct {
     /// Where the text of a String that no slot has is read: a slot's own place, or one of `once`.
     const Place = struct { one: *ShortText, slot: ?Index };
 
-    /// The place for the String at `key`: `once` the first time that it is asked for, a slot's own from the second. A property's name is a String that
-    /// V8 keeps, and has a slot's at once: null is `once` for it.
-    inline fn placeFor(self: *Arguments, key: u32, once: ?*ShortText) Place {
-        if (once) |first| if (!self.askedBefore(key)) return .{ .one = first, .slot = null };
-        const slot = self.emptiedFor(key);
-        return .{ .one = &self.short[slot], .slot = slot };
+    /// The place for the String at `key`, whose first slot is `first`: `once` the first time that it is asked for, a slot's own from the second, from which
+    /// nobody's text is found any more. A property's name is a String that V8 keeps, and has a slot's at once: null is `once` for it.
+    inline fn placeFor(self: *Arguments, key: u32, first: Index, once: ?*ShortText) Place {
+        if (once) |one| if (!self.askedBefore(key, first)) return .{ .one = one, .slot = null };
+        const slot = self.slotFor(first);
+        self.keys.keys[slot] = 0;
+        const own = &self.short[slot];
+        dom.character_data.letGoOfBlock(&own.text);
+        return .{ .one = own, .slot = slot };
     }
 
     /// `otherText` of a String that is flat ones, one behind the other: what `'row ' + i` is from 13 characters on, and what
     /// most of them are read as once, for a class, a text, a style. V8 puts them together in another String first, in its
     /// young generation (String::Flatten): 375 of the 967 instructions that such an argument took, and the memory that a loop
     /// of them fills. Read where they stand, there is no other.
-    inline fn piecesText(self: *Arguments, object: usize, once: *ShortText) ?*CallText {
-        const key: u32 = @truncate(object);
-        const place = self.placeFor(key, once);
+    inline fn piecesText(self: *Arguments, object: usize, place: Place) ?*CallText {
         const length = copyPieces(object, &place.one.room) orelse return null;
         place.one.text = .about(place.one.room[0..length]);
-        return self.readInto(place, key);
+        return self.readInto(place, @truncate(object));
     }
 
-    /// The text of the String `object`, which no slot has, whatever passed it (`placeFor`).
-    inline fn flatText(self: *Arguments, object: usize, once: ?*ShortText) ?*CallText {
+    /// The text of the String `object`, which no slot has, whatever passed it, in `place` (`placeFor`).
+    inline fn flatText(self: *Arguments, object: usize, place: Place) ?*CallText {
         if (!layout.isFlatOneByte(object)) return null;
         const length = layout.flatLength(object);
         if (length > longest) return null;
-        const key: u32 = @truncate(object);
-        const place = self.placeFor(key, once);
         const characters = layout.flatCharacters(object);
         var words: Short = .{};
         if (length <= Short.most) {
@@ -316,7 +309,7 @@ pub const Arguments = struct {
             if (!words.isAscii()) return null;
         } else if (!copyAscii(&place.one.room, characters[0..length])) return null;
         place.one.text = .{ .len = @intCast(length), .words = words };
-        return self.readInto(place, key);
+        return self.readInto(place, @truncate(object));
     }
 
     /// The text of the String at `key` was read into `place`: a slot has it from here on, or the String is noted as asked for once.
@@ -389,7 +382,8 @@ noinline fn readKept(isolate: *Isolate, info: *const FunctionCallbackInfo, index
 
 noinline fn readAndKeep(isolate: *Isolate, info: *const FunctionCallbackInfo, index: c_int, read: *ffi.ArgumentRead, buffer: []u8) void {
     if (layout.heapObjectArgument(info, index)) |object| if (existing(isolate)) |caches| {
-        if (caches.arguments.textBeside(@truncate(object))) |text| return readKept(isolate, info, index, read, buffer, text);
+        const key: u32 = @truncate(object);
+        if (caches.arguments.textBeside(key, Arguments.slotOf(key))) |text| return readKept(isolate, info, index, read, buffer, text);
     };
     if (!readInPlace(info, index, read, buffer)) {
         protocol_agents.countReadPath(isolate, "argument_api_reads");
@@ -465,7 +459,7 @@ pub inline fn textArgument(isolate: *Isolate, info: *const FunctionCallbackInfo,
             protocol_agents.countReadPath(isolate, "argument_string_hits");
             return text;
         }
-        if (arguments.otherText(isolate, info, index, object)) |text| return text;
+        if (arguments.otherText(isolate, info, index, object, slot)) |text| return text;
     }
     return readText(isolate, info, index);
 }
@@ -476,7 +470,7 @@ pub inline fn textInTable(isolate: *Isolate, info: *const FunctionCallbackInfo, 
     const caches = existing(isolate) orelse return null;
     const key: u32 = @truncate(object);
     const slot = Arguments.slotOf(key);
-    const text = if (caches.arguments.keys.keys[slot] == key) caches.arguments.texts[slot] else caches.arguments.textBeside(key) orelse return null;
+    const text = if (caches.arguments.keys.keys[slot] == key) caches.arguments.texts[slot] else caches.arguments.textBeside(key, slot) orelse return null;
     if (comptime layout.compared) compareArgument(info, index, text.bytes());
     protocol_agents.countReadPath(isolate, "argument_string_hits");
     return text;
@@ -582,7 +576,7 @@ noinline fn readLongText(isolate: *Isolate, info: *const FunctionCallbackInfo, i
     const key: u32 = @truncate(layout.heapObjectArgument(info, index) orelse return null);
     kept.text = .about(kept.room[0..@intCast(read.length)]);
     kept.text.keeper = arguments.keeper;
-    const slot = arguments.slotFor(key);
+    const slot = arguments.slotFor(Arguments.slotOf(key));
     long.slots[place] = slot;
     long.next = (place + 1) % long_count;
     return arguments.name(slot, key, &kept.text);
@@ -619,12 +613,14 @@ noinline fn readPropertyText(isolate: *Isolate, name: *const ffi.Name) ?*CallTex
     const caches = existing(isolate) orelse make(isolate) orelse return null;
     // V8 looks a property up by a String of its string table, which is flat.
     const object = layout.nameString(name);
-    if (caches.arguments.textBeside(@truncate(object))) |text| {
+    const key: u32 = @truncate(object);
+    const first = Arguments.slotOf(key);
+    if (caches.arguments.textBeside(key, first)) |text| {
         if (comptime layout.compared) compareName(name, text.bytes());
         return text;
     }
     protocol_agents.countReadPath(isolate, "property_name_reads");
-    const text = caches.arguments.flatText(object, null) orelse other: {
+    const text = caches.arguments.flatText(object, caches.arguments.placeFor(key, first, null)) orelse other: {
         var buffer: [longest]u8 = undefined;
         var length: c_int = 0;
         if (ffi.v8_String_ReadWtf8_Raw(@ptrCast(name), &buffer, buffer.len, &length) != 1) return null;
@@ -644,7 +640,7 @@ pub inline fn writtenText(isolate: *Isolate, value: *const ffi.Value) ?*CallText
     const arguments = &caches.arguments;
     const key: u32 = @truncate(object);
     const slot = Arguments.slotOf(key);
-    const text = if (arguments.keys.keys[slot] == key) arguments.texts[slot] else arguments.textBeside(key) orelse arguments.flatText(object, &arguments.once[1]) orelse return null;
+    const text = if (arguments.keys.keys[slot] == key) arguments.texts[slot] else arguments.textBeside(key, slot) orelse arguments.flatText(object, arguments.placeFor(key, slot, &arguments.once[1])) orelse return null;
     if (comptime layout.compared) compareName(@ptrCast(value), text.bytes());
     return text;
 }
