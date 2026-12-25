@@ -19,6 +19,7 @@ test "every advertised testing image MIME type has a working decoder" {
         .{ .essence = "image/x-ms-bmp", .path = "tests/platform/fixtures/image-py-28.bmp" },
         .{ .essence = "image/gif", .path = "tests/wpt/images/anim-gr.gif" },
         .{ .essence = "image/jpeg", .path = "tests/wpt/html/semantics/embedded-content/the-img-element/3.jpg" },
+        .{ .essence = "image/webp", .path = "tests/platform/fixtures/webp/lossy.webp" },
     };
     for (cases) |case| {
         try std.testing.expect(platform.imageMimeTypeSupported(.from(case.essence)));

@@ -3286,6 +3286,11 @@ pub fn V8Interface(comptime Interface: type) type {
             // Without this, prototype objects would differ and instanceof would fail.
             const cached = template_registry.getTemplate(global_name);
             const template = cached orelse blk: {
+                // Without a place for it nothing is made: the read of the global that asks throws, which leaves its lazy property to the next read.
+                template_registry.makeRoom(isolate, inheritance) catch {
+                    conv.throwWebIDLError(isolate, "OutOfMemory");
+                    return null;
+                };
                 const new_template = createTemplate(isolate);
                 template_registry.register(global_name, new_template, isolate);
                 break :blk new_template;
@@ -3442,6 +3447,15 @@ pub fn V8Interface(comptime Interface: type) type {
 
             return constructor;
         }
+
+        /// This interface's name and those of all that it inherits from: the
+        /// templates that making this one's can make (template_registry.makeRoom).
+        pub const inheritance: []const []const u8 = blk: {
+            var names: []const []const u8 = &.{};
+            var of_chain: ?type = Interface;
+            while (of_chain) |I| : (of_chain = V8Interface(I).InheritedInterface) names = names ++ .{I.Meta.name};
+            break :blk names;
+        };
 
         /// The interface this one inherits from - the parent whose template
         /// createTemplate Inherit()s - or null.
