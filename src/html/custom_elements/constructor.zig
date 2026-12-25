@@ -14,7 +14,7 @@ const creation = @import("creation.zig");
 const driver = @import("driver.zig");
 
 /// What an agent's host installs as engine.HostHooks.htmlConstructor.
-pub const hooks: engine.HTMLConstructorHooks = .{ .resolve = resolve, .finish = finish };
+pub const hooks: engine.HTMLConstructorHooks = .{ .resolve = resolve, .finish = finish, .another = another };
 
 /// The current global object's associated Document (steps 4 and 9.2).
 fn currentDocument(realm: runtime.Context) engine.Error!*runtime.Instance {
@@ -68,4 +68,27 @@ fn finish(_: ?*anyopaque, realm: runtime.Context, resolution: engine.HTMLConstru
     ce.setDefinition(element, definition);
     dom.prepared_elements.learnConstructed(document, definition, element);
     return .{ .created = element };
+}
+
+/// Steps 2-9 of `new Thing()` (GitHub #963), when the current global object's associated Document has made an element of the class's
+/// definition before: that one says what this one is, and the class, by its identity, which of them it is. A page of components makes most
+/// of its elements so, or by `document.createElement` (construction.zig).
+///
+/// Blink finds the definition by the constructor in a hash map of its registry, and so do WebKit and Gecko (construction.zig); each then
+/// makes the element by its steps.
+fn another(_: ?*anyopaque, realm: runtime.Context, new_target: runtime.JSValue, interface: *const runtime.VTable) ?*runtime.Instance {
+    // Step 7.1: the definition is an autonomous custom element's.
+    if (interface != &interfaces.HTMLElement.vtable) return null;
+    // Steps 2-3: a construction of the class that is under way says which registry its definition is looked up in.
+    var under_way = ce.stateOfScopes(realm.reaction_scopes orelse return null).active_constructors;
+    while (under_way) |entry| : (under_way = entry.outer) {
+        const definition = entry.definition orelse continue;
+        if (engine.sameObject(definition.constructorValue(), new_target)) return null;
+    }
+    // Steps 4-5, and 9.2: the document's registry has the definition (dom.prepared_elements lets go of all when the document gets another).
+    const document = dom.node_base.ofState((currentDocument(realm) catch return null).state);
+    const definition = dom.prepared_elements.definitionConstructedBy(document, new_target) orelse return null;
+    // Step 9's condition: an element that is upgraded is the general way's.
+    if (definition.construction_stack.items.len != 0) return null;
+    return (dom.prepared_elements.construct(document, definition) orelse return null).instance();
 }
