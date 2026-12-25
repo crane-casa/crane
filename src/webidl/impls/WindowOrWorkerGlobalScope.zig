@@ -1503,12 +1503,9 @@ pub fn call_fetch(instance: *runtime.Instance, input: typedefs.RequestInfo, init
     // of Request as constructor with input and init. If this throws, reject
     // p with it and return p.
     //
-    // The binding converted `init` before this call, so a throwing getter in
-    // it has already propagated from fetch(), before p existed. Deviation: it
-    // should reject p.
-    //
-    // The binding makes a rejected promise of an error of ours, with what the
-    // constructor said is wrong.
+    // The binding does it: of an error of ours it makes a rejected promise,
+    // with what the constructor said is wrong, and of what a getter of `init`
+    // throws, which it read before this call.
     const request_object = try interfaces.Request.call_constructor(instance.ctx, input, init_data);
     // Nothing script can see holds requestObject, unless its signal's
     // listeners wrapped it; it goes when the call does.
