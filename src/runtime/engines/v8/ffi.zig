@@ -6218,19 +6218,20 @@ pub extern fn v8_ReplSession_Dispatch(session: *ReplSession, group: c_int, json:
 /// Array target, a null-prototype handler with the eight `traps` (in order:
 /// defineProperty, deleteProperty, get, getOwnPropertyDescriptor, has,
 /// ownKeys, preventExtensions, set) - the isolate's handler template's,
-/// shared by its realm's arrays - and with an empty list, `state` and the
+/// shared by its realm's arrays - and with an empty list, `number` and the
 /// Proxy in its fields. `made_traps`: this call made the template. The
 /// handler, OWNED (a new Global); null on failure.
-pub extern fn v8_ObservableArray_New(context: *Context, state: ?*anyopaque, traps: *const [8]FunctionCallback, made_traps: *bool) ?*Object;
+pub extern fn v8_ObservableArray_New(context: *Context, number: i32, traps: *const [8]FunctionCallback, made_traps: *bool) ?*Object;
 /// The Proxy of the array whose handler is `handler`, a handle that is not
 /// empty. OWNED (a new Global).
 pub extern fn v8_ObservableArray_Value(handler: *Object) *Value;
-/// The state of the array whose trap this is (its handler's, the this
-/// value); null once forgotten. No handle.
-pub extern fn v8_ObservableArray_State(info: *const FunctionCallbackInfo) ?*anyopaque;
-/// The array of `handler`, a handle that may be empty, has no state from here
-/// on. V8 API: never from a first-pass weak callback.
-pub extern fn v8_ObservableArray_Forget(handler: *Object) void;
+/// The compressed address of the String "length" that every property of the name
+/// has: V8 moves it nowhere, and it is the same for each isolate.
+pub extern fn v8_Isolate_LengthKey(isolate: *Isolate) u32;
+/// The compressed address of the map that an Array has which the current realm
+/// makes of items, while an Array iterates by default; 0 when it does not. Valid
+/// until the next thing that can collect (v8_layout.packedItems).
+pub extern fn v8_Isolate_PlainArrayMap(isolate: *Isolate) u32;
 /// Argument `arg` as a key: 2 "length", 1 an array index (WebIDL 3.9.7; in
 /// `index`), 0 anything else. No handle.
 pub extern fn v8_ObservableArray_Key(info: *const FunctionCallbackInfo, arg: c_int, index: *u32) c_int;
@@ -6244,28 +6245,29 @@ pub extern fn v8_ObservableArray_TargetHas(info: *const FunctionCallbackInfo) vo
 pub extern fn v8_ObservableArray_TargetDelete(info: *const FunctionCallbackInfo) void;
 pub extern fn v8_ObservableArray_TargetGetOwnPropertyDescriptor(info: *const FunctionCallbackInfo) void;
 /// The getOwnPropertyDescriptor trap's descriptors for "length" (`length`)
-/// and for the value at `index` of the handler's list.
+/// and for the value at `index` of the `length` in the handler's list.
 pub extern fn v8_ObservableArray_ReturnLengthDescriptor(info: *const FunctionCallbackInfo, length: u32) void;
-pub extern fn v8_ObservableArray_ReturnElementDescriptor(info: *const FunctionCallbackInfo, index: u32) void;
-/// The get trap's answer for the value at `index` of the handler's list.
-pub extern fn v8_ObservableArray_ReturnItem(info: *const FunctionCallbackInfo, index: u32) void;
+pub extern fn v8_ObservableArray_ReturnElementDescriptor(info: *const FunctionCallbackInfo, index: u32, length: u32) void;
+/// The get trap's answer for the value at `index` of the `length` in the handler's list.
+pub extern fn v8_ObservableArray_ReturnItem(info: *const FunctionCallbackInfo, index: u32, length: u32) void;
 /// The ownKeys trap's list for a backing list of `length` values.
 pub extern fn v8_ObservableArray_ReturnOwnKeys(info: *const FunctionCallbackInfo, length: u32) void;
 /// "Set the length" steps 1-3 for `value` (or argument `arg` when `value` is
 /// null): the length in `out`; false with an exception pending.
 pub extern fn v8_ObservableArray_ToLength(info: *const FunctionCallbackInfo, arg: c_int, value: ?*Value, out: *u32) bool;
 // The list of the array whose handler is `handler` (a handle that is not empty: the array is alive), read and changed by the
-// host. The values are BORROWED.
-/// Its value at `index`, OWNED (a new Global); null when the engine could not read it.
-pub extern fn v8_ObservableArray_Item(handler: *Object, index: u32) ?*Value;
+// host. The values are BORROWED. `had`: how many it has before the change, which says where they are (v8_wrapper.cpp
+// ObservableArrayField).
+/// Its value at `index` of `length`, OWNED (a new Global); null when the engine could not read it.
+pub extern fn v8_ObservableArray_Item(handler: *Object, index: u32, length: u32) ?*Value;
 /// It becomes the `count` `values`.
-pub extern fn v8_ObservableArray_KeepValues(handler: *Object, values: [*]const *Value, count: u32) void;
-/// It becomes the first `count` items of `array`, which has the list's map and is its realm's (v8_layout.packedItems).
-pub extern fn v8_ObservableArray_KeepCopy(handler: *Object, array: *Value, count: u32) void;
+pub extern fn v8_ObservableArray_KeepValues(handler: *Object, had: u32, values: [*]const *Value, count: u32) void;
+/// It becomes the first `count` items of `array`, one that v8_layout.packedItems reads.
+pub extern fn v8_ObservableArray_KeepItems(handler: *Object, had: u32, array: *Value, count: u32) void;
 /// Its value at `index`, or a new last one, is `value`. False when it could not be written.
-pub extern fn v8_ObservableArray_KeepItem(handler: *Object, index: u32, value: *Value) bool;
+pub extern fn v8_ObservableArray_KeepItem(handler: *Object, had: u32, index: u32, value: *Value) bool;
 /// Its values from `length` on go.
-pub extern fn v8_ObservableArray_Shorten(handler: *Object, length: u32) void;
+pub extern fn v8_ObservableArray_Shorten(handler: *Object, had: u32, length: u32) void;
 /// What the defineProperty trap's step 2 converted, for a "length" or index
 /// key. `value` is a new Global the caller owns (null: no [[Value]]). The
 /// C++ struct of the same name has this layout (a test pins its size).
