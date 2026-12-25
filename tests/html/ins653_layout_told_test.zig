@@ -269,7 +269,7 @@ test "a change that leaves every style of the document stale is seen at the next
     , "ok");
 }
 
-test "the style that an element gets while it is in no document is nothing to the layout until it comes into one, whatever has left before" {
+test "the style that an element gets while it is in no document is nothing to the layout until it comes into one, whatever has left before (GitHub #1443)" {
     if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
     const browser = try open();
     defer browser.deinit();
@@ -333,6 +333,22 @@ const rounds =
     \\})()
 ;
 
+fn playRound(browser: *Browser, seed: u31) !void {
+    errdefer std.debug.print("the round of seed {d}\n", .{seed});
+    var number: [16]u8 = undefined;
+    const script = try std.mem.replaceOwned(u8, testing.allocator, rounds, "SEED", try std.fmt.bufPrint(&number, "{d}", .{seed}));
+    defer testing.allocator.free(script);
+    try expectAnswer(browser, script, "60");
+}
+
+test "a round of random changes that once stopped a Debug build: a new element got a style after another had left a parent with no box (GitHub #1443)" {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const browser = try open();
+    defer browser.deinit();
+    // The launch seed 0xb2c449da366cd746 played it.
+    try playRound(browser, 563794812);
+}
+
 test "rounds of many random changes between two reads: every layout is the whole document's" {
     if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
     const browser = try open();
@@ -340,13 +356,6 @@ test "rounds of many random changes between two reads: every layout is the whole
     const bp = try platformOf(browser);
     const verified = platform.adapter.layoutVerifications(bp);
     var prng: std.Random.DefaultPrng = .init(testing.random_seed ^ 0x1125);
-    for (0..6) |_| {
-        const seed = prng.random().int(u31);
-        errdefer std.debug.print("the round of seed {d}\n", .{seed});
-        var number: [16]u8 = undefined;
-        const script = try std.mem.replaceOwned(u8, testing.allocator, rounds, "SEED", try std.fmt.bufPrint(&number, "{d}", .{seed}));
-        defer testing.allocator.free(script);
-        try expectAnswer(browser, script, "60");
-    }
+    for (0..6) |_| try playRound(browser, prng.random().int(u31));
     try testing.expect(platform.adapter.layoutVerifications(bp) > verified + 100);
 }
