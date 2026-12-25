@@ -751,6 +751,10 @@ fn parseXmlForIframe(
     };
     defer allocator.free(decoded.text);
     document_internals.setEncoding(document, sniffing.canonicalName(decoded.encoding)) catch {};
+    // Its scripts run in this task, which is the document's from here
+    // (`parseHtmlForIframe`).
+    const task = dom_module.script_timing.beginDocumentTask(document);
+    defer dom_module.script_timing.endDocumentTask(task);
     const failure = xml_parser.parseInto(document, decoded.text, .{
         .scripting = dom_module.document_scripts.scriptingEnabled(document),
     }) catch |err| {
