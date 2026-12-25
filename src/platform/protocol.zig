@@ -2424,7 +2424,10 @@ pub const NaturalSize = extern struct {
     ratio: f64 = 0,
     /// An object element that represents its nested content (its fallback):
     /// an ordinary element whose children are laid out, not a replaced box
-    /// (HTML 15.4.1).
+    /// (HTML 15.4.1). Or an img or an image button that shows its alternative
+    /// text in the place of a picture that is not there (15.4.2): that is what
+    /// `LayoutSource.text` answers for it, and its `style` is that of an
+    /// ordinary element too (GitHub #1505).
     nested_content: bool = false,
 };
 

@@ -960,7 +960,7 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
                 return platform.Str.from(data);
             }
             noteAttributesRead(resolved);
-            return platform.Str.from(controlText(source, resolved.node) orelse buttonLabel(resolved.node) orelse optionLabels(source, resolved));
+            return platform.Str.from(controlText(source, resolved.node) orelse buttonLabel(resolved.node) orelse alternativeText(resolved.node) orelse optionLabels(source, resolved));
         },
         .backdrop => return .empty,
         .before, .after, .marker => {},
@@ -1093,8 +1093,17 @@ fn buttonLabel(node: *Instance) ?[]const u8 {
         control_labels.submit
     else if (std.ascii.eqlIgnoreCase(button_type, "reset"))
         control_labels.reset
+    else if (std.ascii.eqlIgnoreCase(button_type, "image"))
+        // HTML 4.10.5.1.19: its text is `alt`. (Chrome's where nobody said one: its title, its value, or the word for a button that sends a form.)
+        return a11y.attribute(node, "alt") orelse a11y.attribute(node, "title") orelse a11y.attribute(node, "value") orelse control_labels.submit
     else if (std.ascii.eqlIgnoreCase(button_type, "button")) "" else return "";
     return a11y.attribute(node, "value") orelse derived;
+}
+
+/// The text of an img; null for any other element.
+fn alternativeText(node: *Instance) ?[]const u8 {
+    if (node.stateAs(interfaces.HTMLImageElement.State) == null) return null;
+    return a11y.attribute(node, "alt") orelse "";
 }
 
 /// What a select shows its list by (HTML 15.5.16), a line for each option and
@@ -1229,6 +1238,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     out.clip_path = effects.clips;
     if (out.content_visibility_hidden and resolved.pseudo == .none and !content_visibility.applies(resolved.node, held.style.display())) skipsNothing(out);
     if (resolved.pseudo == .none and isForeignObject(resolved.node)) asForeign(out);
+    if (resolved.pseudo == .none and showsItsText(resolved.node)) asItsText(resolved.node, out);
     return true;
 }
 
@@ -1427,7 +1437,8 @@ fn styleNumber(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
     const now = source.stateOf(id, element, held.style);
     // A filter of the document element holds nothing, and that of any other one what is in it (`Effects.of`).
     if (Effects.isFiltered(held.style) and isDocumentElement(element)) return 0;
-    if (isForeignObject(element)) return 0;
+    // (Nor has one whose style is not its own alone: `asForeign`, `asItsText`.)
+    if (isForeignObject(element) or showsItsText(element)) return 0;
     const entry = pass.numbered.getOrPutAdapted(source.allocator, NumberedStyle.Asked{ .style = held.style, .state = now }, NumberedStyle.Adapted{}) catch return 0;
     if (!entry.found_existing) {
         entry.key_ptr.* = .{ .held = held_style.hold(element.ctx, held.style), .state = now };
@@ -1685,7 +1696,7 @@ fn naturalSize(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Natur
     // HTML 15.5.12: an image button whose image is there "is expected to be
     // treated as a replaced element", with that image's natural dimensions.
     if (std.mem.eql(u8, data.localName(), "input")) {
-        return (image_sources.buttonPictureSize(resolved.node) orelse return .{}).natural();
+        return (image_sources.buttonPictureSize(resolved.node) orelse return standsFor(image_sources.buttonInstead(resolved.node))).natural();
     }
     if (data.name.is(.svg, "svg")) return drawingsSize(resolved.node);
     // HTML 4.8.8: "The natural width of a video element's playback area is the natural width of the poster frame, if that is available and
@@ -1699,7 +1710,38 @@ fn naturalSize(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Natur
         return if (has_video) .{ .has_width = true, .has_height = true, .width = @floatFromInt(video.width), .height = @floatFromInt(video.height) } else .{};
     }
     if (!std.mem.eql(u8, data.localName(), "img")) return .{};
-    return (image_sources.imageSize(resolved.node) orelse return .{}).natural();
+    return (image_sources.imageSize(resolved.node) orelse return standsFor(image_sources.imageInstead(resolved.node))).natural();
+}
+
+/// What is said of the size of a picture that is not there. The sign for it is 16 by 16 px, as in Chrome and as the standard suggests.
+fn standsFor(instead: image_sources.Instead) platform.NaturalSize {
+    return switch (instead) {
+        .nothing => .{},
+        .sign => .{ .has_width = true, .has_height = true, .width = 16, .height = 16 },
+        .text => .{ .nested_content = true },
+    };
+}
+
+/// Whether `element`, an img or an image button, shows its text in the place of its picture (HTML 15.4.2; GitHub #1505).
+fn showsItsText(element: *Instance) bool {
+    const data = element_data.of(element) orelse return false;
+    if (data.name.is(.html, "img")) return image_sources.imageSize(element) == null and image_sources.imageInstead(element) == .text;
+    if (data.name.is(.html, "input")) return image_sources.buttonPictureSize(element) == null and image_sources.buttonInstead(element) == .text;
+    return false;
+}
+
+/// The style of such an element, "a non-replaced phrasing element whose content is the text": on a line it is as large as that, whatever
+/// width and height it is given (CSS 2 10.2 and 10.5: they do not apply to it), and has no ratio. In quirks mode one that has both of them
+/// is a box of that size.
+fn asItsText(element: *Instance, out: *LayoutStyle) void {
+    const display = out.display;
+    if (display.box != .normal or display.outer != .inline_ or display.inner != .flow) return;
+    if (out.width.kind != .auto and out.height.kind != .auto) if (bridge.getNodeBase(element)) |node| if (node.documentBase()) |document| {
+        if (document_internals.getMode(document.instance()) == .quirks) return;
+    };
+    out.width = .{};
+    out.height = .{};
+    out.aspect_ratio = 0;
 }
 
 /// SVG 2 8.6, "Intrinsic sizing properties of SVG content", of the outermost svg element of a drawing: its `width` and `height` where they are

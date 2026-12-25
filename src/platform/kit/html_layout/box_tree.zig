@@ -353,10 +353,10 @@ pub const Box = struct {
         return @bitCast(std.hash.Wyhash.hash(0, text));
     }
 
-    /// Whether its element's children have no box: it is replaced, a button
-    /// whose contents are its label, or the root of a drawing.
+    /// Whether its element's children have no box: it is replaced, or a button
+    /// or a picture whose contents are its label, or the root of a drawing.
     pub fn isChildless(self: *const Box) bool {
-        return self.replaced != .no or self.html_role == .input_button or self.html_role == .drawing;
+        return self.replaced != .no or self.html_role == .input_button or self.html_role == .alternative or self.html_role == .drawing;
     }
 
     /// Whether what is in it may ask how large it is. (A text box has its
@@ -487,6 +487,9 @@ pub const HtmlRole = enum(u8) {
     /// A foreignObject, in the box of the svg element whose drawing shows it
     /// (foreign.zig).
     foreign_object,
+    /// An img or an image button that shows its text in the place of a picture
+    /// that is not there (HTML 15.4.2): `Builder.alternativeIn`.
+    alternative,
 
     /// Whether the element uses HTML 15.5.3's button layout (block.zig).
     pub fn isButton(self: HtmlRole) bool {
@@ -2108,6 +2111,7 @@ pub const Builder = struct {
         // `local` is borrowed until the next read: what it decides, first.
         const is_br = html and std.mem.eql(u8, local, "br");
         const is_input = html and std.mem.eql(u8, local, "input");
+        const is_image = html and std.mem.eql(u8, local, "img");
         var role: HtmlRole = if (!html) .other else if (parent == none) .root else if (std.mem.eql(u8, local, "body")) .body else if (std.mem.eql(u8, local, "table")) .table else if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) .cell else if (std.mem.eql(u8, local, "button")) .button else if (std.mem.eql(u8, local, "wbr")) .word_break else if (std.mem.eql(u8, local, "frameset")) .frameset else .other;
         const svg = !html and node_kind == .element and std.mem.eql(u8, local, "svg");
         const foreign_svg = svg and parent != none;
@@ -2118,15 +2122,20 @@ pub const Builder = struct {
         const base_select = html and style.base_select and std.mem.eql(u8, local, "select");
         // (Everything in a set that has a box is one, or a set itself: `isFramed`. A frame that is in none shows nothing, HTML 15.6.)
         const framed = role != .frameset and parent != none and self.tree.get(parent).html_role == .frameset;
-        const replaced: Replaced = if (base_select) .no else if (framed) .frame else if (html) try self.replacedKind(node, local) else if (foreign_svg) .svg else .no;
-        if (is_input and replaced == .no and role == .other) role = .input_button;
+        var replaced: Replaced = if (base_select) .no else if (framed) .frame else if (html) try self.replacedKind(node, local) else if (foreign_svg) .svg else .no;
+        // (In quirks mode a picture that is not there and has both of its sizes is a box of them, HTML 15.4.2.)
+        if (is_image and replaced == .no and self.quirks == .quirks and style.width.kind != .auto and style.height.kind != .auto) replaced = .image;
+        if (replaced == .no and role == .other) {
+            if (is_image) role = .alternative;
+            if (is_input) role = if (self.reader.naturalSize(node).nested_content) .alternative else .input_button;
+        }
         // (Nothing else has a box there: `foreignIn`.)
         if (parent != none and self.tree.get(parent).isDrawing()) {
             role = .foreign_object;
             self.tree.has_foreign = true;
         }
         const floats = parent == none or !self.tree.get(parent).isFlexContainer();
-        const kind, var out_of_flow = kindOf(style, replaced, if (is_br) .line_break else if (role.isButton()) .button else .other, floats);
+        const kind, var out_of_flow = kindOf(style, replaced, if (is_br) .line_break else if (role.isButton() or role == .alternative) .button else .other, floats);
         if (style.top_layer) self.tree.has_top_layer = true;
         if (style.clip_path) self.tree.has_clip_paths = true;
         if (style.transformed) self.tree.any_moved = true;
@@ -2163,9 +2172,10 @@ pub const Builder = struct {
         }
         if (self.tree.get(index).more.waits) return index;
         if (self.tree.skips(style)) return index;
-        if (node_kind != .element or role == .input_button) {
-            // A pseudo-element's generated text, or a button's label, read when
-            // laid out.
+        if (role == .alternative) try self.signIn(index, style);
+        if (node_kind != .element or role == .input_button or role == .alternative) {
+            // A pseudo-element's generated text, or the label of a button or of a
+            // picture, read when laid out.
             const content = self.reader.text(node);
             if (content.len > 0) {
                 self.tree.styles.retain(style);
@@ -2175,6 +2185,18 @@ pub const Builder = struct {
         }
         inside.* = if (base_select) .select else .children;
         return index;
+    }
+
+    /// The sign for a picture that is not there (HTML 15.4.2, "optionally with an icon indicating that an image is missing"), in the box
+    /// `index` of its text, whose style is `style`: 16 by 16 px, where a line begins, and the text goes around it. (Chrome's: Blink's
+    /// HTMLImageFallbackHelper. Firefox has none beside a text.)
+    noinline fn signIn(self: *Builder, index: Index, style: *const LayoutStyle) Allocator.Error!void {
+        var sign = anonymousStyle(style);
+        sign.float = if (style.direction == .rtl) .right else .left;
+        sign.width = .fixed(16);
+        sign.height = .fixed(16);
+        const kept = try self.tree.styles.intern(self.allocator, &sign);
+        _ = try self.append(index, .{ .node = .none, .node_kind = .none, .kind = .block, .style = kept, .out_of_flow = if (style.direction == .rtl) .float_right else .float_left });
     }
 
     /// The boxes of the foreignObject elements that the drawing of `node` shows, whose
@@ -2550,13 +2572,14 @@ pub const Builder = struct {
     /// HTML 15.4 and 15.5: which elements are replaced, and as what.
     fn replacedKind(self: *Builder, node: LayoutNode, local: []const u8) Allocator.Error!Replaced {
         const eql = std.mem.eql;
-        if (eql(u8, local, "img")) return .image;
+        // HTML 15.4.2, and an object is replaced as an img is (15.4.1), unless
+        // what is in its place, its text or its nested content, lays out as an
+        // ordinary element's.
+        if (eql(u8, local, "img")) return if (self.reader.naturalSize(node).nested_content) .no else .image;
         if (eql(u8, local, "video")) return .video;
         if (eql(u8, local, "canvas")) return .canvas;
         if (eql(u8, local, "iframe")) return .iframe;
         if (eql(u8, local, "embed")) return .embed;
-        // HTML 15.4.1: an object is replaced unless it represents its
-        // nested content, which lays out as an ordinary element.
         if (eql(u8, local, "object")) return if (self.reader.naturalSize(node).nested_content) .no else .object;
         if (eql(u8, local, "audio")) return .audio;
         if (eql(u8, local, "textarea")) return .textarea;
@@ -2575,7 +2598,8 @@ pub const Builder = struct {
                 .{ "submit", .no },         .{ "reset", .no },    .{ "button", .no },
             };
             for (types) |entry| {
-                if (std.ascii.eqlIgnoreCase(type_value, entry[0])) return entry[1];
+                if (!std.ascii.eqlIgnoreCase(type_value, entry[0])) continue;
+                return if (entry[1] == .image_input and self.reader.naturalSize(node).nested_content) .no else entry[1];
             }
             return .text_input;
         }

@@ -1499,6 +1499,7 @@ test {
     _ = @import("frames.zig");
     _ = @import("foreign.zig");
     _ = @import("ratio_test.zig");
+    _ = @import("alternative_test.zig");
     _ = @import("floats_test.zig");
     _ = @import("heights_test.zig");
 }

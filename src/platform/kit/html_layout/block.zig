@@ -659,8 +659,9 @@ pub fn establishesBfc(tree: *const Tree, box: *const Box) bool {
     if (box.kind == .inline_box) return false;
     // A button is a block container that behaves "as 'flow-root'" (HTML 15.5.3). A
     // frameset has a layout of its own (frames.zig), and what is in a foreignObject has
-    // nothing to do with what is around the drawing.
-    if (box.html_role.isButton() or box.html_role == .frameset or box.html_role == .foreign_object) return true;
+    // nothing to do with what is around the drawing. The text of a picture that is not
+    // there goes around the sign for that, which nothing after it does.
+    if (box.html_role.isButton() or box.html_role == .frameset or box.html_role == .foreign_object or box.html_role == .alternative) return true;
     const style = box.style;
     if (style.display.inner != .flow) return true;
     if (style.display.box == .internal) return true;

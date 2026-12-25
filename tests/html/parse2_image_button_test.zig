@@ -4,7 +4,7 @@ const std = @import("std");
 const testing = std.testing;
 const helpers = @import("edges_node_holders_helpers.zig");
 
-/// The picture is 4 by 2.
+/// The picture is 4 by 2. The last two have none, and show their text (GitHub #1505): one at once, and one when its picture did not come.
 fn sizes() !void {
     const page = try helpers.Page.open();
     defer page.close();
@@ -29,8 +29,8 @@ fn sizes() !void {
     const said = try page.evaluate("before + '\\n' + after()");
     defer testing.allocator.free(said);
     try testing.expectEqualStrings(
-        \\0 0; 10 0; 0 10; 10 20; 0 0; 0 0; 7 0; 0 5; 0 0; 0 0; 9 0; 0 0
-        \\4 2; 10 5; 20 10; 10 20; 4 2; 4 2; 7 2; 4 5; 4 2; 0 0; 9 0; 0 0
+        \\0 0; 10 0; 0 10; 10 20; 0 0; 0 0; 7 0; 0 5; 0 0; 0 0; 9 31; 0 0
+        \\4 2; 10 5; 20 10; 10 20; 4 2; 4 2; 7 2; 4 5; 4 2; 0 0; 9 31; 57 16
         \\4 2
         \\12 10
         \\x,3 y,1

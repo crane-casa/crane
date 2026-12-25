@@ -1505,7 +1505,10 @@ const Pass = struct {
     /// Whether a style change changes what box the element makes, or its
     /// level's anonymous boxes: generated again, not laid out again.
     fn structural(box: *const Box, old: *const LayoutStyle, new: *const LayoutStyle) bool {
-        _ = box;
+        // The sign beside its text is made from its style (box_tree.Builder.signIn).
+        if (box.html_role == .alternative) return true;
+        // In quirks mode it has none where it has both of its sizes.
+        if (box.replaced == .image and ((old.width.kind == .auto) != (new.width.kind == .auto) or (old.height.kind == .auto) != (new.height.kind == .auto))) return true;
         if (!std.meta.eql(old.display, new.display)) return true;
         if (old.position != new.position or old.float != new.float or old.top_layer != new.top_layer) return true;
         if (old.content_visibility_hidden != new.content_visibility_hidden) return true;

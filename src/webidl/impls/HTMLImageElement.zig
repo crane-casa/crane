@@ -715,7 +715,7 @@ pub fn installHooks() void {
     @import("dom").attribute_change_steps.install("img", InternalState.node_steps.attribute_changed.?);
     @import("dom").document_fetches.install(.{ .discard = discardRealm, .prepare_abort = prepareDocumentAbort, .abort = abortDocument });
     // HTML 4.12.5.1.9: an img is an image source for a 2D context.
-    dom.image_sources.installImageElement(imageUsability, usableSize, updateTheImageData);
+    dom.image_sources.installImageElement(imageUsability, shownSize, insteadOfImage, updateTheImageData);
     dom.teardown_sweeps.install(.element_types, &sweepRemaining);
 }
 
@@ -781,12 +781,45 @@ fn imageUsability(instance: *runtime.Instance) dom.image_sources.Usability {
     };
 }
 
-/// `imageUsability` for one who asks for the size alone: nothing is decoded.
-fn usableSize(instance: *runtime.Instance) ?dom.image_sources.Picture {
-    return switch (usableImage(instance)) {
-        .image => |image| naturalSize(instance, image),
-        .bad, .invalid_state => null,
-    };
+/// How large the image is that the element shows, for a layout: nothing is decoded. One that its source names no more stays until the next
+/// one is there, as the standard, Chrome and Firefox have it: that it is not the element's any more is for who draws it, and for `complete`
+/// (`sourceMoved`).
+fn shownSize(instance: *runtime.Instance) ?dom.image_sources.Picture {
+    const internal = getInternal(instance) orelse return null;
+    if (internal.current.state != .completely_available) return null;
+    const image = internal.current.image orelse return null;
+    if (image.width == 0 or image.height == 0) return null;
+    return naturalSize(instance, image);
+}
+
+/// What stands in the place of the image, where the element shows none (HTML 4.8.3, what an img element represents, and 15.4.2, how that is
+/// rendered; GitHub #1505).
+fn insteadOfImage(instance: *runtime.Instance) dom.image_sources.Instead {
+    const alt = borrowedAttribute(instance, "alt");
+    // "The src attribute is not set": the text, or nothing.
+    if (!hasSource(instance)) return if (alt != null and alt.?.len != 0) .text else .nothing;
+    // "The user agent has reason to believe that the image will become available": nobody asked for it yet, or it is on its way, or waits for
+    // the page to come near.
+    const internal = getInternal(instance) orelse return .nothing;
+    if (!internal.complete or internal.pending != null or internal.source_moved or internal.lazy_fetch != null) return .nothing;
+    if (internal.current.state != .broken) return .nothing;
+    // A sign for one that nobody has a text for, as Chrome and Firefox show one, but where there was no source to ask.
+    if (alt == null) return if (internal.current.sourceless) .nothing else .sign;
+    return if (alt.?.len == 0) .nothing else .text;
+}
+
+fn borrowedAttribute(instance: *runtime.Instance, comptime name: []const u8) ?[]const u8 {
+    const data = dom.element_data.of(instance) orelse return null;
+    return (dom.element_data.getAttributeByNamespaceAndLocalName(data, null, name) orelse return null).value;
+}
+
+/// Whether something names an image for the element: a source of its own, or the `picture` that it is in.
+fn hasSource(instance: *runtime.Instance) bool {
+    if (borrowedAttribute(instance, "srcset") != null) return true;
+    if (borrowedAttribute(instance, "src")) |src| if (src.len != 0) return true;
+    const node = dom.instance_bridge.getNodeBase(instance) orelse return false;
+    const parent = dom.element_data.ofNode(node.parent_node orelse return false) orelse return false;
+    return parent.name.is(.html, "picture");
 }
 
 /// The image of "check the usability of the image argument" for an img, as far
