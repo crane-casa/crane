@@ -425,8 +425,12 @@ result its A/B changed (newly passing, newly failing, newly blocking), repeated
 10 times on the branch's ReleaseSafe runner, in one `crane-pool.sh wpt` job:
 
 ```bash
-./zig-out/bin/wpt_runner --repeat=10 --verify --from-file=<list> --wpt-root=tests/wpt --output=<dir>
+./zig-out/bin/wpt_runner --repeat=10 --verify --parallel=<runners> --from-file=<list> --wpt-root=tests/wpt --output=<dir>
 ```
+
+`--parallel` runs the files of each repetition beside each other, as a sweep does. The repetitions follow each
+other, because a file never runs twice at once against one server (file_lock.zig). Without `--parallel` one
+process runs the whole list: that is how a flake's rate is measured on a quiet host (GitHub #1415).
 
 It exits 1, and its tally (`<dir>/repeat-tally.txt`) says `verify: UNSTABLE`,
 naming each file, harness status and subtest with the statuses it had, when any
