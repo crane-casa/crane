@@ -30390,6 +30390,20 @@ size_t v8_Isolate_YoungSemispace(Isolate* isolate) {
     return 0;
 }
 
+/// [memory_limit] The pages that the isolate's old generation has now: every
+/// space's (HeapSpaceStatistics space_size, Space::CommittedMemory) but the
+/// young generation's two; V8 gives 0 for the read-only one. On the isolate's
+/// thread.
+size_t v8_Isolate_OldGenerationPages(Isolate* isolate) {
+    size_t pages = 0;
+    if (!isolate) return pages;
+    for (size_t i = 0; i < isolate->NumberOfHeapSpaces(); i++) {
+        HeapSpaceStatistics statistics;
+        if (isolate->GetHeapSpaceStatistics(&statistics, i) && strncmp(statistics.space_name(), "new_", 4) != 0) pages += statistics.space_size();
+    }
+    return pages;
+}
+
 /// [memory_limit] The cage budget's epilogue (memory_limit.zig), after every
 /// scavenge, minor mark-sweep and full collection. GCType and
 /// GCCallbackFlags are int-sized enums, so the Zig callback's int
