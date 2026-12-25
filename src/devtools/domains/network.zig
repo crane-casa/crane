@@ -16,6 +16,7 @@ const interfaces = @import("interfaces");
 const PageSession = @import("../page_session.zig").PageSession;
 const protocol = @import("../protocol/root.zig");
 const network_resources = @import("../network_resources.zig");
+const body_text = @import("../body_text.zig");
 const fetch_observer = @import("../fetch_observer.zig");
 const frames = @import("../frames.zig");
 const rules_mod = @import("network_rules.zig");
@@ -212,7 +213,7 @@ pub fn getResponseBody(session: *PageSession, params: N.getResponseBody.Params) 
         .evicted => return session.fail("Request content was evicted from inspector cache"),
         .none => return session.fail("No data found for resource with given identifier"),
         .content => |c| {
-            const reported = try network_resources.reportedBody(session.arena.?, c.bytes, c.resource.mime_type, c.resource.charset);
+            const reported = try body_text.told(session.arena.?, c.bytes, c.resource.textSource());
             return .{ .body = reported.text, .base64Encoded = reported.base64 };
         },
     }

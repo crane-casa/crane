@@ -41,6 +41,7 @@ const PageSession = @import("page_session.zig").PageSession;
 const fetch_observer = @import("fetch_observer.zig");
 const contexts = @import("contexts.zig");
 const log_domain = @import("domains/log.zig");
+const console_messages = @import("dom").console_messages;
 const page_domain = @import("domains/page.zig");
 const downloads_domain = @import("domains/downloads.zig");
 const fetch_interception = @import("fetch_interception.zig");
@@ -374,6 +375,8 @@ pub const BrowserSide = struct {
         try host_bridge.setFetchListener(browser, fetch_observer.observerFor(self));
         // The DOM's probes reach this Browser's DOM-enabled sessions.
         try dom_events.install(self, browser.scope);
+        // What the browser itself says in its pages' consoles is a Log entry.
+        (try browser.scope.of(console_messages.Slot)).listener = log_domain.listener(self);
         // Its workers that start from now on are targets (GH #87).
         if (self.worker_door) |door| (try browser.scope.of(worker_inspection.Slot)).install(door.htmlDoor());
         // The tabs that exist already (the console's first tab, a WebDriver
@@ -414,6 +417,7 @@ pub const BrowserSide = struct {
                 host_bridge.removeListener(b, self.listener());
                 host_bridge.setFetchListener(b, null) catch {};
                 dom_events.uninstall(b.scope);
+                if (b.scope.existing(console_messages.Slot)) |slot| slot.listener = null;
                 if (b.scope.existing(worker_inspection.Slot)) |slot| slot.uninstall();
             }
             self.listening = false;
@@ -539,6 +543,12 @@ pub const BrowserSide = struct {
             .stayed => |c| self.postNavigated(milestone.navigable_id, c.url, true),
             .same_document => |c| if (if (self.popup(milestone.navigable_id)) |bc| !frames.isNew(bc) else true) self.postNavigated(milestone.navigable_id, c.url, false),
             .navigable_destroyed => |gone| contexts.onServedEnd(self, milestone.navigable_id, gone.with),
+            .unloading => for (self.sessions.items) |session| {
+                if (session.tab == milestone.navigable_id) session.leaving = true;
+            },
+            .unloaded => for (self.sessions.items) |session| {
+                if (session.tab == milestone.navigable_id) session.link.end();
+            },
             else => {},
         }
         page_domain.onBrowserMilestoneTold(self, milestone);

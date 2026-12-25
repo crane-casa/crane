@@ -71,6 +71,7 @@ pub const clampAndCoarsenConnectionTimingInfo = fetch_timing.clampAndCoarsenConn
 
 pub const request = @import("request.zig");
 pub const InternalRequest = request.InternalRequest;
+pub const Refusal = @import("refusal.zig").Refusal;
 pub const CookieJar = request.CookieJar;
 pub const CspViolationReporter = request.CspViolationReporter;
 pub const CspViolation = request.CspViolation;

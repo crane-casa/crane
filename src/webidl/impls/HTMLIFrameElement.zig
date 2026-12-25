@@ -5964,7 +5964,20 @@ fn xFrameOptionsBlocks(integration: *IFrameIntegration, record: *const Navigatio
         raw_xfo,
         &origins,
     ) catch return true;
+    sayAdherence(integration, if (container) |*c| &c.csp_list else null, raw_xfo, adheres, response_url);
     return !adheres;
+}
+
+/// What the header came to, for whoever listens to the console of the
+/// container's page.
+fn sayAdherence(integration: *IFrameIntegration, csp_list: ?*const @import("csp").types.CSPList, raw_xfo: []const u8, adheres: bool, url: []const u8) void {
+    const document = containerDocumentOf(integration) orelse return;
+    const window = windowOfRealm(document.ctx) orelse return;
+    const listener = dom_module.console_messages.listenerOf(window) orelse return;
+    const allocator = integration.allocator;
+    const text = (html_core.navigation.security_policies.adherenceText(allocator, csp_list, raw_xfo, adheres, url) catch return) orelse return;
+    defer allocator.free(text);
+    listener.hears(listener.context, window, &.{ .source = .other, .level = .@"error", .text = text, .url = url });
 }
 
 /// Step 9's origins for `xFrameOptionsBlocks`, gathered only if the
@@ -7938,7 +7951,6 @@ fn isParsableUrl(allocator: std.mem.Allocator, url: []const u8) bool {
 /// markup (owned); anything else - or a throw - is null.
 fn evaluateJavascriptUrl(integration: *IFrameIntegration, url: []const u8) ?[]u8 {
     const allocator = integration.allocator;
-    const realm = navigableContext(integration) orelse return null;
     // Step 4's settings is "targetNavigable's active document's relevant
     // settings object", and step 7 creates the classic script with it:
     // "create a classic script" step 2, "if scripting is disabled for
@@ -7949,6 +7961,12 @@ fn evaluateJavascriptUrl(integration: *IFrameIntegration, url: []const u8) ?[]u8
     if (activeDocumentOf(integration)) |active| {
         if (dom_module.document_scripts.scriptsSandboxed(active) or runtime.TabScope.scriptingDisabled(active.ctx)) return null;
     }
+    // Script reaches a frame that may show its first about:blank still: a host
+    // hears of its context, and has its own scripts run there, before this one
+    // (GitHub #1349; Blink makes the context then).
+    if (integration.browsing_context) |bc| bc.touchedByScript();
+    if (integration.state == .discarded) return null;
+    const realm = navigableContext(integration) orelse return null;
     // Steps 1-3: strip the scheme, percent-decode.
     const encoded = url["javascript:".len..];
     const source = percentDecode(allocator, encoded) catch return null;
@@ -11104,6 +11122,12 @@ fn pageSwapOfTraversal(integration: *IFrameIntegration, entry_id: u64) ?PageSwap
     };
 }
 
+/// The observer hears that `bc`, a tab that is being closed, unloads its
+/// documents (`unloading`), and that it has (`unloaded`).
+fn tellClosing(bc: *html_core.BrowsingContext, event: html_core.navigation.observer.Event) void {
+    html_core.navigation.observer.notify(bc.navigables, .{ .navigable_id = bc.id, .event = event });
+}
+
 /// dom.auxiliary_navigables: HTML "definitely close" the top-level
 /// traversable whose active window is `window` - prompting to unload or not
 /// (`prompt`) - and what it came to (.not_top_level when `window` is not a
@@ -11178,6 +11202,7 @@ fn definitelyCloseTraversable(window: *runtime.Instance, prompt: dom_module.auxi
     const active: *runtime.Instance = @ptrCast(@alignCast(bc.getActiveDocument() orelse return .closed));
     var documents = dom_module.navigables.inclusiveDescendantDocuments(active, allocator);
     defer documents.deinit(allocator);
+    tellClosing(bc, .unloading);
     const made = integration orelse {
         // The host's page: unloaded, children first, and its windows'
         // timers ended; not destroyed.
@@ -11191,6 +11216,7 @@ fn definitelyCloseTraversable(window: *runtime.Instance, prompt: dom_module.auxi
             }
             document_lifecycle.unload(entry.document);
         }
+        tellClosing(bc, .unloaded);
         dom_module.navigables.destroyWindowDocuments(bc, .discarded);
         return .closed;
     };
@@ -11199,6 +11225,7 @@ fn definitelyCloseTraversable(window: *runtime.Instance, prompt: dom_module.auxi
     // entry's document: the pages its back/forward cache keeps go first.
     evictCachedPagesOf(made);
     unloadDocumentAndDescendants(active, made);
+    tellClosing(bc, .unloaded);
     // "Destroy a document and its descendants", children first.
     var i = documents.items.len;
     while (i > 0) {

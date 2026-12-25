@@ -202,6 +202,7 @@ pub fn mainFetchStart(
     // fetch calls main fetch recursively with the same client snapshot,
     // so every new current URL is checked before its network dispatch.
     if (mixed_content.shouldBlockRequest(request) catch return MainFetchError.OutOfMemory) {
+        request.refuse(.mixed_content, "");
         return .{ .response = try internal_response.networkError(allocator) };
     }
 
@@ -215,7 +216,9 @@ pub fn mainFetchStart(
     // error." Each redirect runs main fetch again, so a redirect to a URL
     // the policy does not allow is blocked too.
     if (csp_check.shouldRequestBeBlocked(request)) {
-        return .{ .response = try internal_response.networkError(allocator) };
+        request.refuse(.csp, "");
+        // (A frame's navigation has an error of its own for it in Chromium.)
+        return .{ .response = try internal_response.networkErrorWith(allocator, if (request.mode == .navigate) .blocked_by_csp else .failed) };
     }
 
     // Step 7 (Integrity Policy): reject before dispatch, while reporting
@@ -279,7 +282,10 @@ pub fn mainFetchStart(
     }
 
     // request's mode is "same-origin": a network error.
-    if (request.mode == .same_origin) return .{ .response = try internal_response.networkError(allocator) };
+    if (request.mode == .same_origin) {
+        request.refuse(.same_origin_mode, "");
+        return .{ .response = try internal_response.networkError(allocator) };
+    }
 
     // request's mode is "no-cors":
     if (request.mode == .no_cors) {
@@ -293,7 +299,10 @@ pub fn mainFetchStart(
         // rejection; exempt only Fetch's internal report destination.
         // https://w3c.github.io/webappsec-csp/#report-violation
         // https://fetch.spec.whatwg.org/#main-fetch
-        if (request.redirect_mode != .follow and request.destination != .report) return .{ .response = try internal_response.networkError(allocator) };
+        if (request.redirect_mode != .follow and request.destination != .report) {
+            request.refuse(.no_cors_redirect_mode, "");
+            return .{ .response = try internal_response.networkError(allocator) };
+        }
         // 2. Set request's response tainting to "opaque".
         request.response_tainting = .@"opaque";
         // 3. Return the result of running scheme fetch.
@@ -302,7 +311,10 @@ pub fn mainFetchStart(
 
     // request's current URL's scheme is not an HTTP(S) scheme: a network
     // error.
-    if (!scheme_fetch.isHttpScheme(scheme)) return .{ .response = try internal_response.networkError(allocator) };
+    if (!scheme_fetch.isHttpScheme(scheme)) {
+        request.refuse(.cors_scheme, "");
+        return .{ .response = try internal_response.networkError(allocator) };
+    }
 
     // request's use-CORS-preflight flag is set, or its unsafe-request flag
     // is set and either its method is not a CORS-safelisted method or the

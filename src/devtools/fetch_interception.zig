@@ -1487,7 +1487,7 @@ const BodyTask = struct {
         const self: *BodyTask = @ptrCast(@alignCast(context));
         defer self.free();
         const bytes = body orelse return self.reply.fail(.server_error, "Failed to read response body");
-        const encoded = @import("network_resources.zig").base64(self.allocator, bytes) catch return self.reply.fail(.internal_error, "Out of memory");
+        const encoded = @import("body_text.zig").base64(self.allocator, bytes) catch return self.reply.fail(.internal_error, "Out of memory");
         defer self.allocator.free(encoded);
         self.reply.ok(.{ .body = encoded, .base64Encoded = true });
     }

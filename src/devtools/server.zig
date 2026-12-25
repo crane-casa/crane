@@ -1573,7 +1573,9 @@ pub const Server = struct {
         // renderer's reply that comes after it finds no session to carry it.
         if (session.page) |page| page.link.end();
         if (notify) if (session.parent) |parent| {
-            if (session.target) |t| parent.emit(protocol.Target.detachedFromTarget, .{ .sessionId = session.id.slice(), .targetId = t.id.slice() });
+            // A session on the browser (`attachBrowserSession`) has no target of the list.
+            const target = if (session.target) |t| &t.id else &self.browser_id;
+            parent.emit(protocol.Target.detachedFromTarget, .{ .sessionId = session.id.slice(), .targetId = target.slice() });
         };
         for (self.sessions.items, 0..) |s, at| if (s == session) {
             _ = self.sessions.orderedRemove(at);

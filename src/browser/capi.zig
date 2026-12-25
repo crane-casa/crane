@@ -254,9 +254,10 @@ fn navigationEvent(out: *Event, strings: *CallStrings, milestone: *const host_ev
         .network_almost_idle => out.kind = @backingInt(EventKind.network_almost_idle),
         .network_idle => out.kind = @backingInt(EventKind.network_idle),
         // The request's start is DevTools' (its command hold), and so are the
-        // end of a restored page's pageshow and a popup that stays at the
-        // document it was made with, no C event.
-        .navigable_created, .navigable_destroyed, .request_started, .reactivated, .stayed => return false,
+        // end of a restored page's pageshow, a popup that stays at the
+        // document it was made with and the unload of a closing tab, no C
+        // event.
+        .navigable_created, .navigable_destroyed, .request_started, .reactivated, .stayed, .unloading, .unloaded => return false,
     }
     return true;
 }
