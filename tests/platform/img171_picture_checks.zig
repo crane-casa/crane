@@ -233,10 +233,16 @@ pub fn mutate(format: Format, names: []const []const u8, count: usize) !void {
     var files: [64][]u8 = undefined;
     for (names, 0..) |name, i| files[i] = try format.read(name);
     defer for (files[0..names.len]) |file| testing.allocator.free(file);
-    try mutateFiles(format, files[0..names.len], count, testing.random_seed);
+    const became = try mutateFiles(format, files[0..names.len], count, testing.random_seed);
+    // Mutations that never reach the pixels, or never go wrong there, are no test.
+    if (@min(became.whole, became.damaged, became.refused) >= count / 20) return;
+    std.debug.print("of {d} mutations {d} were drawn whole, {d} were damaged and {d} no picture\n", .{ count, became.whole, became.damaged, became.refused });
+    return error.TestUnexpectedResult;
 }
 
-pub fn mutateFiles(format: Format, files: []const []const u8, count: usize, seed: u64) !void {
+pub const Became = struct { whole: usize = 0, damaged: usize = 0, refused: usize = 0 };
+
+pub fn mutateFiles(format: Format, files: []const []const u8, count: usize, seed: u64) !Became {
     var prng: std.Random.DefaultPrng = .init(seed);
     const random = prng.random();
     var bytes: std.ArrayList(u8) = .empty;
@@ -244,21 +250,16 @@ pub fn mutateFiles(format: Format, files: []const []const u8, count: usize, seed
     // No more memory than a picture of a small file needs: a damaged header may
     // say that it is large.
     const small: platform.ImageLimits = .{ .max_dimension = 1 << 12, .max_pixels = 1 << 18 };
-    var whole: usize = 0;
-    var damaged: usize = 0;
-    var refused: usize = 0;
+    var became: Became = .{};
     for (0..count) |turn| {
         errdefer std.debug.print("mutation {d} of seed {d}\n", .{ turn, seed });
         bytes.clearRetainingCapacity();
         try bytes.appendSlice(testing.allocator, files[random.uintLessThan(usize, files.len)]);
         for (0..1 + random.uintLessThan(usize, 4)) |_| try change(random, &bytes, files);
-        const counted = if (try expectSound(format, bytes.items, small)) |status| (if (status == .complete) &whole else &damaged) else &refused;
+        const counted = if (try expectSound(format, bytes.items, small)) |status| (if (status == .complete) &became.whole else &became.damaged) else &became.refused;
         counted.* += 1;
     }
-    // Mutations that never reach the pixels, or never go wrong there, are no test.
-    if (@min(whole, damaged, refused) >= count / 20) return;
-    std.debug.print("of {d} mutations {d} were drawn whole, {d} were damaged and {d} no picture\n", .{ count, whole, damaged, refused });
-    return error.TestUnexpectedResult;
+    return became;
 }
 
 fn change(random: std.Random, bytes: *std.ArrayList(u8), files: []const []const u8) !void {
