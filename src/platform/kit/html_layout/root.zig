@@ -1053,7 +1053,8 @@ pub const Layout = struct {
         self.bringOrder(document, &doc.tree) catch return error.OutOfMemory;
         var hits: std.ArrayList(LayoutNode) = .empty;
         defer hits.deinit(allocator);
-        hit_test.hit(&doc.tree, doc.tree.paint_order.?, point, targets, self.frameOf(document, doc), allocator, &hits) catch return error.OutOfMemory;
+        const src = self.source orelse return allocator.alloc(LayoutNode, 0);
+        hit_test.hit(&doc.tree, .{ .source = src, .scratch = doc.scratch.allocator() }, doc.tree.paint_order.?, point, targets, self.frameOf(document, doc), allocator, &hits) catch return error.OutOfMemory;
         return hits.toOwnedSlice(allocator) catch error.OutOfMemory;
     }
 
