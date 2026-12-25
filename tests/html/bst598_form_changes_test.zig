@@ -1,0 +1,247 @@
+//! Lane bst598 (GitHub #1408): a legend, an option, what is in a slot or a form control that comes to a page, or goes, has those styled again whom it reaches.
+//!
+//! A change of the tree that the style invalidation did not know (invalidation.zig `DocumentWide`, `documentWideParent`) had the style of every element made
+//! again and the page laid out whole: 745 M instructions among 20,000 elements. A legend was one, wherever it came, and the preference window of the most common
+//! cookie banner has legends; an option in a select; what is in a slot; and any control where some rule asks for `:invalid`, as the sheet of Bootstrap does.
+//!
+//! - Counted: the styles that are resolved for each such change, and the layouts of the whole page.
+//! - Said: whom each of them does reach, as Chrome 160 and Firefox 162 have it.
+//! - Guarded: on random pages of forms, fieldsets, radio groups, selects and slots, every style is the one that it is when all are made anew.
+const std = @import("std");
+const dom = @import("dom");
+const html = @import("html");
+const platform = @import("platform");
+const helpers = @import("edges_node_holders_helpers.zig");
+
+const a = std.testing.allocator;
+
+const Counts = struct {
+    styles: u64,
+    whole_layouts: u64,
+
+    fn of(page: helpers.Page) !Counts {
+        const realm = (page.browser.current_context.?.document_instance orelse return error.NoDocument).ctx;
+        return .{ .styles = dom.animations.effect_stack.nextStyleSerial(realm), .whole_layouts = platform.adapter.layoutFullPasses(html.platform_state.of(realm) orelse return error.NoPlatform) };
+    }
+};
+
+const Step = struct { what: []const u8, script: []const u8 };
+
+/// On a page without a rule for a state of a form.
+const plain = [_]Step{
+    .{ .what = "a legend in a fieldset of its own", .script = "put('<fieldset><legend>x</legend><input></fieldset>')" },
+    .{ .what = "they go", .script = "own.remove()" },
+    .{ .what = "a legend into a fieldset", .script = "own = document.createElement('legend'); own.innerHTML = '<input>'; $('there').prepend(own)" },
+    .{ .what = "it goes", .script = "own.remove()" },
+    .{ .what = "a legend into a fieldset that is disabled", .script = "own = document.createElement('legend'); own.innerHTML = '<input>'; $('off').prepend(own)" },
+    .{ .what = "it goes", .script = "own.remove()" },
+    .{ .what = "an option into a select", .script = "own = new Option('c'); $('sel').append(own)" },
+    .{ .what = "its text is another", .script = "own.textContent = 'd'" },
+    .{ .what = "its text's data are", .script = "own.firstChild.data = 'e'" },
+    .{ .what = "it goes", .script = "own.remove()" },
+    .{ .what = "a group of options", .script = "own = document.createElement('optgroup'); own.innerHTML = '<option>x<option>y'; $('sel').prepend(own)" },
+    .{ .what = "one of them goes", .script = "own.lastChild.remove()" },
+    .{ .what = "the group goes", .script = "own.remove()" },
+    .{ .what = "an option into a list of suggestions", .script = "$('list').append(new Option('c'))" },
+    .{ .what = "an element into a slot", .script = "own = document.createElement('i'); own.textContent = 'x'; slot.append(own)" },
+    .{ .what = "it goes", .script = "own.remove()" },
+    .{ .what = "a slot into a slot", .script = "own = document.createElement('slot'); own.innerHTML = '<i>x</i>'; slot.prepend(own)" },
+    .{ .what = "it goes", .script = "own.remove()" },
+    .{ .what = "what a library tries when it loads", .script = "own = document.createElement('fieldset'); document.documentElement.append(own); own.innerHTML = '<a></a><select><option selected></option></select>'; own.querySelectorAll('a'); own.remove()" },
+};
+
+/// And with rules for `:valid`, `:invalid`, `:default` and `:indeterminate`.
+const with_states = [_]Step{
+    .{ .what = "a button", .script = "put('<button>x</button>')" },
+    .{ .what = "it goes", .script = "own.remove()" },
+    .{ .what = "a field that is not valid", .script = "put('<input required>')" },
+    .{ .what = "it goes", .script = "own.remove()" },
+    .{ .what = "a form", .script = "put('<form id=\"other\"><input required><button>x</button><input type=\"radio\" name=\"r\"></form>')" },
+    .{ .what = "it goes", .script = "own.remove()" },
+    .{ .what = "a field into a form", .script = "own = document.createElement('input'); own.required = true; $('form').append(own)" },
+    .{ .what = "it goes", .script = "own.remove()" },
+    .{ .what = "a button into a form", .script = "own = document.createElement('button'); $('form').prepend(own)" },
+    .{ .what = "it goes", .script = "own.remove()" },
+    .{ .what = "a radio button into a form", .script = "own = document.createElement('input'); own.type = 'radio'; own.name = 'r'; own.checked = true; $('form').append(own)" },
+    .{ .what = "it goes", .script = "own.remove()" },
+    .{ .what = "a radio button into no form", .script = "own = document.createElement('input'); own.type = 'radio'; own.name = 'g'; own.checked = true; $('box').append(own)" },
+    .{ .what = "it goes", .script = "own.remove()" },
+    .{ .what = "a field that names its form", .script = "own = document.createElement('input'); own.setAttribute('form', 'form'); own.required = true; $('box').append(own)" },
+    .{ .what = "it goes", .script = "own.remove()" },
+    .{ .what = "a legend into a fieldset that is disabled", .script = "own = document.createElement('legend'); own.innerHTML = '<input required>'; $('off').prepend(own)" },
+    .{ .what = "it goes", .script = "own.remove()" },
+    .{ .what = "an option into a select that asks for one", .script = "own = new Option('c', 'c', true, true); $('needs').append(own)" },
+    .{ .what = "it goes", .script = "own.remove()" },
+    .{ .what = "an element of the page's own", .script = "put('<field-like></field-like>')" },
+    .{ .what = "it goes", .script = "own.remove()" },
+};
+
+const states = "input:invalid { color: rgb(1, 0, 0) } .was-validated :valid ~ .msg { color: rgb(2, 0, 0) } form:invalid { top: 1px } button:default { left: 1px } input:indeterminate { top: 2px }";
+
+fn count(page: helpers.Page, steps: []const Step) !void {
+    var failed = false;
+    for (steps) |step| {
+        errdefer std.debug.print("{s}\n", .{step.what});
+        const before: Counts = try .of(page);
+        const script = try std.fmt.allocPrint(a, "{{ {s}; readAll(); }}", .{step.script});
+        defer a.free(script);
+        try page.run(script);
+        const now: Counts = try .of(page);
+        const styles = now.styles - before.styles;
+        const layouts = now.whole_layouts - before.whole_layouts;
+        if (styles > 60 or layouts != 0) std.debug.print("{s}: {d} styles of 1,200 elements, {d} layouts of the whole page\n", .{ step.what, styles, layouts });
+        failed = failed or styles > 60 or layouts != 0;
+    }
+    try std.testing.expect(!failed);
+}
+
+fn counted() !void {
+    for ([_][]const u8{ "", states }, [_][]const Step{ &plain, &with_states }) |rules, steps| {
+        const page = try helpers.Page.open();
+        defer page.close();
+        const head = try std.fmt.allocPrint(a, "document.head.innerHTML = '<style>b {{ top: 0 }} .msg {{ top: 0 }} {s}</style>';", .{rules});
+        defer a.free(head);
+        try page.run(head);
+        try page.run(
+            \\globalThis.$ = (id) => document.getElementById(id);
+            \\customElements.define('field-like', class extends HTMLElement { static formAssociated = true; constructor() { super(); this.i = this.attachInternals(); } });
+            \\document.body.innerHTML = '<main>' + '<div><b>one</b> <i>two</i></div>'.repeat(300) + '</main><div id="box"></div><form id="form" class="was-validated"><input required><input type="radio" name="r"><button>x</button><p class="msg">m</p></form>' +
+            \\  '<fieldset id="there"><input></fieldset><fieldset id="off" disabled><input></fieldset><select id="sel"><option>a<option>b</select><select id="needs" required><option value="">a</select><datalist id="list"><option>a</datalist><input type="radio" name="g"><section></section>';
+            \\globalThis.slot = document.querySelector('section').attachShadow({ mode: 'open' }).appendChild(document.createElement('slot')); slot.innerHTML = '<b>own</b>'; globalThis.own = null;
+            \\globalThis.put = (text) => { own = document.createElement('div'); own.innerHTML = text; $('box').append(own); };
+            \\globalThis.readAll = () => { for (const e of [...document.querySelectorAll('*'), ...slot.querySelectorAll('*'), slot]) getComputedStyle(e).color; document.body.offsetHeight; }; readAll();
+        );
+        try count(page, steps);
+    }
+}
+
+test "a legend, an option, what is in a slot or a control has no other element styled again than those that it reaches" {
+    try helpers.onFreshThread(counted);
+}
+
+/// Whom the changes do reach: each step, and then what the elements match, as Chrome 160 and Firefox 162 say it.
+const reaches =
+    \\const said = [], $ = (id) => document.getElementById(id), color = (e) => getComputedStyle(e).color.replace(/[^0-9,]/g, ''), say = (what, ...of) => said.push(what + ' ' + of.map(color).join(' ')), one = (tag, set = {}) => Object.assign(document.createElement(tag), set);
+    \\document.head.innerHTML = `<style>* { color: rgb(0, 0, 0) } input:disabled { color: rgb(1, 1, 1) } input:enabled { color: rgb(2, 2, 2) } form:invalid { color: rgb(3, 3, 3) } form:invalid + p { color: rgb(4, 4, 4) } form:invalid span { color: rgb(5, 5, 5) }
+    \\  fieldset:invalid { color: rgb(6, 6, 6) } fieldset:valid ~ u { color: rgb(7, 7, 7) } div:has(form:invalid) > s { color: rgb(8, 8, 8) } button:default { color: rgb(9, 9, 9) } input[type=radio]:indeterminate { color: rgb(10, 10, 10) }
+    \\  select:invalid { color: rgb(11, 11, 11) } select:invalid + em { color: rgb(12, 12, 12) } option:checked { color: rgb(13, 13, 13) } slot > :first-child { color: rgb(14, 14, 14) } option:disabled { color: rgb(15, 15, 15) } select:has(option:checked[value=c]) { color: rgb(16, 16, 16) }</style>`;
+    \\document.body.innerHTML = `<fieldset id="off" disabled><legend id="l1"><input id="i1"></legend><legend id="l2"><input id="i2"></legend><input id="i3"></fieldset>`;
+    \\const [l1, l2, i1, i2, i3] = ['l1', 'l2', 'i1', 'i2', 'i3'].map($); say('two legends', i1, i2, i3); const l0 = one('legend'), i0 = l0.appendChild(one('input')); $('off').prepend(l0); say('one before them', i0, i1, i2); l0.remove(); say('it goes', i1, i2); l1.remove(); say('and the first', i2, i3); $('off').append(l0, l1); say('they come back behind', i2, i0, i1);
+    \\$('off').disabled = false; say('it is enabled', i0, i1, i2, i3); l2.remove(); $('off').disabled = true; say('and disabled again', i0, i1, i3);
+    \\document.body.innerHTML = `<div><form id="f"><span id="sp">x</span><fieldset id="fs"></fieldset><u id="u">x</u></form><p id="p">x</p><s id="s">x</s></div><input id="far" form="f">`;
+    \\const [f, fs] = [$('f'), $('fs')], all = [f, $('p'), $('sp'), fs, $('u'), $('s')]; say('a form', ...all); const need = one('input', { required: true }); fs.append(need); say('a field that asks for a value', ...all); need.remove(); say('it goes', ...all); f.append(need); say('beside the fieldset', ...all); need.remove();
+    \\const wrap = one('b'); wrap.append(one('i'), need); fs.append(wrap); say('inside of others', ...all); wrap.remove(); need.setAttribute('form', 'f'); document.body.append(need); say('it names the form', ...all); need.remove(); say('it goes', ...all);
+    \\const b1 = one('button'), b2 = one('button'); f.append(b1); say('a button', b1); f.prepend(b2); say('one before it', b2, b1); b2.remove(); say('it goes', b1); b2.setAttribute('form', 'f'); document.body.prepend(b2); say('it names the form', b2, b1); b2.remove(); say('it goes', b1);
+    \\const radio = (checked, name = 'g') => one('input', { type: 'radio', name, checked }), r1 = radio(false), r2 = radio(true), r3 = radio(false), r4 = radio(true); f.append(r1); document.body.append(r3); say('radio buttons', r1, r3); f.append(r2); say('one of the form is on', r1, r3); r2.remove(); say('it goes', r1, r3);
+    \\const inside = one('b'); inside.append(r4); document.body.prepend(inside); say('one of no form is on', r1, r3); inside.remove(); say('it goes', r1, r3); r4.setAttribute('form', 'f'); document.body.append(r4); say('it names the form', r1, r3); r4.remove(); say('it goes', r1, r3);
+    \\document.body.innerHTML = `<form id="f"><select id="sel" required><option id="o1" value="">none</option></select><em id="em">x</em></form><p id="p">x</p>`; const [sel, em, o1, f2, p2] = ['sel', 'em', 'o1', 'f', 'p'].map($), o2 = new Option('c', 'c'); say('a select that asks for a choice', sel, em, o1, f2, p2); o2.selected = true; sel.append(o2); say('a chosen option', sel, em, o1, o2, f2, p2);
+    \\o2.remove(); say('it goes', sel, em, o1, f2, p2); const group = one('optgroup', { disabled: true }); group.append(o2); sel.prepend(group); say('in a group that is disabled', o2, o1, sel); group.remove(); o1.removeAttribute('value'); say('the first has a value', sel, em, f2); o1.textContent = ''; say('and no text', sel, em, f2); o1.append('x'); say('and a text again', sel, em, f2);
+    \\const host = one('div'), shadow = host.attachShadow({ mode: 'open' }), slot = one('slot'); document.body.append(host); shadow.append(slot); const x1 = one('i'), x2 = one('i'); slot.append(x1); say('in a slot', x1); slot.prepend(x2); say('one before it', x2, x1); x2.remove(); say('it goes', x1);
+    \\const light = one('i'); host.append(light); slot.prepend(x2); say('while another is assigned', x2, x1); light.remove(); say('and when it goes', x2, x1);
+;
+
+/// By line, what Chrome 160 and Firefox 162 say of `reaches`, and HTML. Each of the two leaves one kind of style as it was: Chrome a radio button's that is
+/// `:indeterminate` until one of its group comes that is on, Firefox a select's whose option loses its value or gets another text.
+const answers =
+    \\two legends 2,2,2 1,1,1 1,1,1
+    \\one before them 2,2,2 1,1,1 1,1,1
+    \\it goes 2,2,2 1,1,1
+    \\and the first 2,2,2 1,1,1
+    \\they come back behind 2,2,2 1,1,1 1,1,1
+    \\it is enabled 2,2,2 2,2,2 2,2,2 2,2,2
+    \\and disabled again 2,2,2 1,1,1 1,1,1
+    \\a form 0,0,0 0,0,0 0,0,0 0,0,0 7,7,7 0,0,0
+    \\a field that asks for a value 3,3,3 4,4,4 5,5,5 6,6,6 0,0,0 8,8,8
+    \\it goes 0,0,0 0,0,0 0,0,0 0,0,0 7,7,7 0,0,0
+    \\beside the fieldset 3,3,3 4,4,4 5,5,5 0,0,0 7,7,7 8,8,8
+    \\inside of others 3,3,3 4,4,4 5,5,5 6,6,6 0,0,0 8,8,8
+    \\it names the form 3,3,3 4,4,4 5,5,5 0,0,0 7,7,7 8,8,8
+    \\it goes 0,0,0 0,0,0 0,0,0 0,0,0 7,7,7 0,0,0
+    \\a button 9,9,9
+    \\one before it 9,9,9 0,0,0
+    \\it goes 9,9,9
+    \\it names the form 9,9,9 0,0,0
+    \\it goes 9,9,9
+    \\radio buttons 10,10,10 10,10,10
+    \\one of the form is on 2,2,2 10,10,10
+    \\it goes 10,10,10 10,10,10
+    \\one of no form is on 10,10,10 2,2,2
+    \\it goes 10,10,10 10,10,10
+    \\it names the form 2,2,2 10,10,10
+    \\it goes 10,10,10 10,10,10
+    \\a select that asks for a choice 11,11,11 12,12,12 13,13,13 3,3,3 4,4,4
+    \\a chosen option 16,16,16 0,0,0 0,0,0 13,13,13 0,0,0 0,0,0
+    \\it goes 11,11,11 12,12,12 13,13,13 3,3,3 4,4,4
+    \\in a group that is disabled 15,15,15 0,0,0 16,16,16
+    \\the first has a value 0,0,0 0,0,0 0,0,0
+    \\and no text 11,11,11 12,12,12 3,3,3
+    \\and a text again 0,0,0 0,0,0 0,0,0
+    \\in a slot 0,0,0
+    \\one before it 0,0,0 0,0,0
+    \\it goes 0,0,0
+    \\while another is assigned  
+    \\and when it goes 0,0,0 0,0,0
+;
+
+fn reachedAreStyled() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    const script = try std.mem.concat(a, u8, &.{ "(() => { ", reaches, " return said.join('\\n'); })()" });
+    defer a.free(script);
+    const said = try page.evaluate(script);
+    defer a.free(said);
+    try std.testing.expectEqualStrings(answers, said);
+}
+
+test "those that a legend, an option, a control or what is in a slot does reach are styled again" {
+    try helpers.onFreshThread(reachedAreStyled);
+}
+
+/// `step()` puts elements of forms into the page, takes them out, moves them or changes one. `holds()` compares every style with what it is once all are made
+/// anew.
+const random_page =
+    \\{ let seed = @SEED@; const next = (n) => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % n; }, one = (list) => list[next(list.length)];
+    \\const roots = [], names = ['g', 'h', 'k'], ids = ['x', 'y', 'z'], tags = ['form', 'fieldset', 'legend', 'input', 'input', 'input', 'button', 'select', 'optgroup', 'option', 'datalist', 'textarea', 'output', 'div', 'span', 'slot', 'field-like'];
+    \\const states = [':valid', ':invalid', ':default', ':indeterminate', ':checked', ':disabled', ':enabled', ':required', ':read-only', ':placeholder-shown', ':in-range', ':first-child', ':last-child', ':empty', '', ''];
+    \\if (!customElements.get('field-like')) customElements.define('field-like', class extends HTMLElement { static formAssociated = true; constructor() { super(); this.i = this.attachInternals(); } no(v) { this.i.setValidity(v ? { customError: true } : {}, v ? 'no' : ''); } });
+    \\const compound = () => one(['', '', 'form', 'fieldset', 'input', 'button', 'select', 'option', 'div', '*', 'legend', 'slot', ':not(form)']) + one(states) || 'span', part = () => next(6) ? compound() : `:has(${one(['', '> ', '+ ', '~ '])}${compound()})`;
+    \\const selector = () => { let s = part(); for (let k = next(3); k > 0; k--) s += one([' ', ' > ', ' + ', ' ~ ']) + part(); return s; }, value = () => next(9), rule = () => selector() + one([` { color: rgb(${value()}, 0, 0) }`, ` { margin-left: ${value()}px }`, ` { --v: ${value()} }`, ` { top: ${value()}px }`]);
+    \\const text = () => Array.from({ length: 3 + next(5) }, rule).join('\n'); document.head.innerHTML = '<style></style>'; document.head.firstChild.textContent = text();
+    \\const set = (e) => { const t = e.localName; switch (next(11)) { case 0: e.toggleAttribute('disabled'); break; case 1: e.toggleAttribute('required'); break; case 2: e.name = one(names); break; case 3: if (t === 'input') e.type = one(['text', 'radio', 'radio', 'checkbox', 'submit', 'number', 'hidden']); if (t === 'button') e.type = one(['submit', 'button', 'reset']); break;
+    \\  case 4: if ('checked' in e) e.checked = !e.checked; if (t === 'option') e.selected = !e.selected; break; case 5: if ('value' in e && t !== 'output') e.value = one(['', 'v', '7']); break; case 6: if (next(2)) e.setAttribute('form', one(ids)); else e.removeAttribute('form'); break; case 7: e.id = one(ids); break;
+    \\  case 8: if (t === 'field-like') e.no(next(2)); break; case 9: if (t === 'input') { e.min = one(['', '3']); e.placeholder = one(['', 'p']); } break; case 10: e.toggleAttribute('readonly'); break; } return e; };
+    \\const make = (d) => { const e = document.createElement(one(tags)); for (let k = next(4); k > 0; k--) set(e); for (let k = d ? next(4) : 0; k > 0; k--) e.append(next(6) ? make(d - 1) : 't'); return e; };
+    \\document.body.innerHTML = ''; for (let k = 0; k < 6; k++) document.body.append(make(3)); for (let k = 0; k < 2; k++) { const host = document.createElement('div'); document.body.append(host); const r = host.attachShadow({ mode: 'open' }); r.append(make(2), document.createElement('slot')); r.lastChild.append(make(1)); if (k) host.append(make(1)); const s = document.createElement('style'); s.textContent = text(); r.append(s); roots.push(r); }
+    \\const all = () => [...document.body.querySelectorAll('*'), ...roots.flatMap((r) => [...r.querySelectorAll('*')])].filter((e) => e.localName !== 'style');
+    \\globalThis.step = () => { const e = one(all()), into = one([document.body, one(roots), one(all()), one(all())]); try { switch (next(9)) { case 0: case 1: into.insertBefore(make(next(3)), one([null, into.firstChild])); break; case 2: case 3: e.remove(); break; case 4: case 5: into.insertBefore(e, one([null, into.firstChild])); break;
+    \\  case 6: case 7: set(e); break; case 8: if (e.firstChild?.nodeType === 3) e.firstChild.data = one(['', 'v', 'w']); else e.append('t'); break; } } catch (x) { if (x.name !== 'HierarchyRequestError') throw x; } if (all().length < 12) document.body.append(make(3)); };
+    \\const read = () => all().map((e) => { const s = getComputedStyle(e); return s.color + s.marginLeft + s.getPropertyValue('--v') + s.top; }); let n = 0;
+    \\// A registered property reaches every style: each is made anew.
+    \\globalThis.holds = () => { const kept = read(); const s = document.createElement('style'); s.textContent = `@property --n${n++} { syntax: '*'; inherits: false }`; document.head.append(s); const anew = read(); s.remove(); read(); const at = kept.findIndex((k, i) => k !== anew[i]); if (at < 0) return 'ok';
+    \\  const e = all()[at]; let path = ''; for (let u = e; u && u.nodeType !== 9; u = u.parentNode ?? u.host) path = (u.localName ?? '#') + (path ? '/' + path : ''); return `${path} ${e.outerHTML.slice(0, 200)}: ${kept[at]}, made anew ${anew[at]}; rules ${[document, ...roots].map((r) => r.querySelector('style').textContent).join(' | ')}`; }; read(); }
+;
+
+fn asMadeAnew() !void {
+    var prng = std.Random.DefaultPrng.init(std.testing.random_seed ^ 0x1408);
+    for (0..12) |_| {
+        const seed = prng.random().int(u31) | 1;
+        errdefer std.debug.print("a random page of seed {d}\n", .{seed});
+        const page = try helpers.Page.open();
+        defer page.close();
+        var number: [16]u8 = undefined;
+        const script = try std.mem.replaceOwned(u8, a, random_page, "@SEED@", try std.fmt.bufPrint(&number, "{d}", .{seed}));
+        defer a.free(script);
+        try page.run(script);
+        for (0..30) |round| {
+            errdefer std.debug.print("round {d}\n", .{round});
+            try page.run("for (let i = 0; i < 2; i++) step();");
+            const said = try page.evaluate("holds()");
+            defer a.free(said);
+            try std.testing.expectEqualStrings("ok", said);
+        }
+    }
+}
+
+test "on random pages of forms and slots every style is the one that it is when it is made anew" {
+    try helpers.onFreshThread(asMadeAnew);
+}
