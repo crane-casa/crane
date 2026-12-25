@@ -68,10 +68,12 @@ globalThis.hiddenFrames = (rows = hiddenRows) => {
   return off.length ? off.join('\n') : 'ok';
 };
 // What a frame hears of its size: whether `resize` and a media query's `change` were fired as it is hidden, seen and hidden again, and how wide it is then. In
-// Firefox the first time that it is seen fires no `resize`, and in Chrome the window keeps its width while it is hidden.
+// Firefox the first time that it is seen fires no `resize`, and in Chrome the window keeps its width while it is hidden. (The page keeps the list: one that it
+// does not keep is another matter.)
 globalThis.hiddenFrameEvents = async () => {
   const frame = make(document.body, 'display: none'), at = frame.contentWindow, steps = []; let resized = 0, changed = 0;
-  at.addEventListener('resize', () => resized++); at.matchMedia('(min-width: 1px)').addEventListener('change', () => changed++);
+  const list = at.matchMedia('(min-width: 1px)'); globalThis.keptList = list;
+  at.addEventListener('resize', () => resized++); list.addEventListener('change', () => changed++);
   const then = async (name, css) => {
     if (css) frame.style.cssText += css;
     for (let i = 0; i < 3; i++) await new Promise((done) => requestAnimationFrame(done));
