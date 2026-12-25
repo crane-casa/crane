@@ -237,7 +237,7 @@ fn sniffExactly(found: bool) Sniff {
 /// them (null: more bytes decide).
 fn firstBytesSteps(allocator: Allocator, request: *const InternalRequest, response: *const InternalResponse, first: []const u8, open: bool) Allocator.Error!?Next {
     const sniffing = mimesniff.pattern_matching;
-    // STATED DEVIATION (docs/deviations.md; GitHub #1386): a body that ended
+    // STATED DEVIATION ([ruling sites2-6], docs/deviations.md; GitHub #1386): a body that ended
     // with nothing in it is let through. Steps 10-14 would block it for its
     // status or its type and keep nothing from the page, which has an error
     // of it either way; but a DevTools client would be told that the browser
