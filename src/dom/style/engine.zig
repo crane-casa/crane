@@ -5460,6 +5460,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             // is known.
             const serial_before: u32 = if (state.cached) |c| c.serial else 0;
             const subtree_marked = state.walk.subtree;
+            const new_to_update = state.cached == null and !(if (reader) |r| r.in_update else false);
             const begun: *?script_timing.StyleWork = (if (reader) |r| r.recalculation else null) orelse &forced;
             if (begun.* == null and !(if (reader) |r| r.in_update else false)) {
                 begun.* = script_timing.beginForcedStyleRecalculation(document);
@@ -5599,6 +5600,21 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             // the update's walk of this subtree may not take it as theirs
             // (Walk.resolved). A kept one is, so they stand.
             if (subtree_marked and state.cached.?.serial != serial_before) state.walk.resolved = true;
+            // The update finds what is new in the document by its having no
+            // style, and makes the styles of all that is in it (`collectMarked`).
+            // This one has its own from here on, by a read of a script's or of
+            // the layout's, so a mark leads the update on (GitHub #1474). (Such a
+            // read brings the whole document up to date in the browsers: Blink's
+            // Document::UpdateStyleAndLayoutTreeForElement, WebKit's
+            // Document::updateStyleIfNeeded, Gecko's FlushPendingNotifications.)
+            if (new_to_update) switch (leftToStyle(entry.node, res.generated, engine)) {
+                .nothing => {},
+                .below => state.walk.descendants = true,
+                .whole => {
+                    state.walk.subtree = true;
+                    state.walk.resolved = true;
+                },
+            };
             if (layout_same) state.layout.own = layout_was.own;
             if (is_moved) @import("../layout_source.zig").changed(e, .transform);
             if (alone) @import("../layout_source.zig").restyled(e, entry.node, !layout_same, reaches_layout, res.generated);
@@ -9971,6 +9987,47 @@ pub fn cachedStyleSerialForTest(element: *runtime.Instance) ?u32 {
     return cached.serial;
 }
 
+/// Tests only: how many of `document`'s elements that are displayed have no style, or one that is not of now. Right after an update there is none: what one leaves
+/// behind nobody comes to until a script reads it, so no transition of it runs and nothing that it uses is asked for.
+pub fn leftBehindForTest(document: *runtime.Instance) Error!usize {
+    if (!builtin.is_test) @compileError("leftBehindForTest is for tests");
+    if (builtin.mode != .debug) return 0;
+    const engine = hooks.engineOf(document) orelse return 0;
+    var room: ?Prepared = null;
+    const prepared = try prepare(engine, document, &room);
+    var count: usize = 0;
+    var nodes = @import("../tree_helpers.zig").ShadowIncludingWalk.init(instance_bridge.getNodeBase(document) orelse return 0);
+    while (nodes.next()) |node| {
+        if (node.node_type != NodeBase.ELEMENT_NODE) continue;
+        if (!isShownForTest(node)) {
+            nodes.passOver(node);
+            continue;
+        }
+        const check = explainInvalid(prepared, instanceOf(node) orelse continue, node) orelse continue;
+        if (check == .cache_volatile or check == .parent_volatile) continue;
+        var slotted = false;
+        _ = flatParent(node, &slotted);
+        if (count < 8) std.debug.print("left behind by the update: a {s}{s}, by its {t}\n", .{ if (element_data.ofNode(node)) |data| data.localName() else "?", if (slotted) " in a slot" else "", check });
+        count += 1;
+    }
+    return count;
+}
+
+/// Whether `node` is in the flat tree, and nothing hides what it is in there.
+fn isShownForTest(node: *NodeBase) bool {
+    var at = node;
+    while (true) {
+        if (isSkippedContent(at)) return false;
+        var slotted = false;
+        at = switch (flatParent(at, &slotted)) {
+            .root => return true,
+            .none => return false,
+            .element => |parent| parent,
+        };
+        if (element_style.existingOfNode(at)) |state| if (state.cached) |cached| if (!cached.rendered) return false;
+    }
+}
+
 /// Notify the style engine that `element`'s dynamic pseudo-class state
 /// changed without a DOM tree mutation (see StyleEngine.notifyDynamicStateChanged).
 pub fn dynamicStateChanged(element: *runtime.Instance) void {
@@ -10104,7 +10161,7 @@ fn updateStyles(document: *runtime.Instance, engine: *StyleEngine, rare: *StyleE
         rare.animations.counts.recordFull(caller, causes, ns);
         if (rare.animations.trace) update_counts.traceUpdate(document, caller, true, causes, ns);
     }
-    rare.animations.updated_volatile = updateSubtree(engine.allocator, root, true) catch |err| {
+    rare.animations.updated_volatile = updateSubtree(engine.allocator, root) catch |err| {
         if (err != error.Unsized) return;
         rare.animations.updated = null;
         return error.Unsized;
@@ -10276,14 +10333,27 @@ fn anyMarked(root: *NodeBase) bool {
 /// it passes - and, through each slot in those subtrees, the elements
 /// assigned to it (`appendSlotted`). Returns whether any resolved style is
 /// volatile.
+///
+/// Each element is gone to before all that inherits from it, wherever that is
+/// in the document (GitHub #1454): what is marked below it, or slotted there,
+/// is next. The marked ones are found in tree order, a host's shadow tree
+/// before its children, and so a slot is before what is slotted into it. After
+/// something in it that changed too, that would have its new style already,
+/// from that one's read, and all else in it would be left out as below an
+/// element that keeps its style. The browsers go down the flat tree (Blink's
+/// HTMLSlotElement::RecalcStyleForSlotChildren, WebKit's
+/// Style::TreeResolver::resolveComposedTree, Gecko's
+/// GeckoElement::traversal_children).
 fn updateInvalidated(allocator: Allocator, root: *NodeBase) !bool {
     // Most updates are for a few elements: their list stays on the stack.
     var room: [32 * @sizeOf(*NodeBase)]u8 align(@alignOf(*NodeBase)) = undefined;
     var first: std.heap.BufferFirstAllocator = .init(&room, allocator);
     const lists = first.allocator();
-    var subtrees: std.ArrayList(*NodeBase) = .empty;
-    defer subtrees.deinit(lists);
-    try collectMarked(lists, root, true, &subtrees);
+    // What is still to be gone to, the next one last.
+    var ahead: std.ArrayList(*NodeBase) = .empty;
+    defer ahead.deinit(lists);
+    try collectMarked(lists, root, true, &ahead);
+    std.mem.reverse(*NodeBase, ahead.items);
     // One walk context for the whole update (GitHub #586): its reads
     // prepared once and each started at its flat-tree parent's entry
     // (UpdateWalk.reader). Made at the first subtree, as the filter below:
@@ -10305,9 +10375,7 @@ fn updateInvalidated(allocator: Allocator, root: *NodeBase) !bool {
     }
     walk.filter = &filter;
     var any_volatile = false;
-    var i: usize = 0;
-    while (i < subtrees.items.len) : (i += 1) {
-        const node = subtrees.items[i];
+    while (ahead.pop()) |node| {
         if (!node.is_connected) continue;
         // The invalidated element first. When it keeps its serial (it
         // computed the style it had, and only subject-only changes reached
@@ -10334,8 +10402,10 @@ fn updateInvalidated(allocator: Allocator, root: *NodeBase) !bool {
         const done = try walk.update(node);
         if (done.@"volatile") any_volatile = true;
         if (done.below == .still_hidden) continue;
+        const below = ahead.items.len;
+        defer std.mem.reverse(*NodeBase, ahead.items[below..]);
         if (keep_candidate and cachedSerialOf(node) == serial) {
-            try collectMarked(lists, node, false, &subtrees);
+            try collectMarked(lists, node, false, &ahead);
             continue;
         }
         // Its subtree below it: it was resolved just above (GitHub #586: the
@@ -10344,9 +10414,7 @@ fn updateInvalidated(allocator: Allocator, root: *NodeBase) !bool {
         if (done.below == .shown) if (try updateSubtreeWith(allocator, node, &filter, &reader.?, .below_root)) {
             any_volatile = true;
         };
-        // Bounded: past it the rest resolve when read, or at the next full
-        // update.
-        if (subtrees.items.len < max_slotted_subtrees) try appendSlotted(lists, &subtrees, node);
+        try appendSlotted(lists, &ahead, node);
     }
     return any_volatile;
 }
@@ -10425,9 +10493,6 @@ fn pushMarked(allocator: Allocator, stack: *std.ArrayList(*NodeBase), node: *Nod
     if (node.is_shadow_host) if (@import("../tree_helpers.zig").shadowRootForHost(node)) |shadow| try stack.append(allocator, shadow);
 }
 
-/// The most subtrees the update follows through slots (`appendSlotted`).
-const max_slotted_subtrees = 4096;
-
 /// The elements assigned to the slots of `root`'s shadow-including subtree
 /// that are not in it themselves: a slot's assigned nodes are its children
 /// in the flat tree (CSS Scoping 3 3.1, "flattening"), which inherit from
@@ -10435,15 +10500,19 @@ const max_slotted_subtrees = 4096;
 /// change above a slot reaches them only through it. The browsers' style
 /// recalc walks the flat tree (Blink's Element::RecalcStyle through
 /// FlatTreeTraversal, WebKit's Style::TreeResolver over the composed tree).
+///
+/// All that is in each is gone through (`Walk.resolved`): it has another style
+/// from its slot, and a script may have read that already.
 fn appendSlotted(allocator: Allocator, out: *std.ArrayList(*NodeBase), root: *NodeBase) Allocator.Error!void {
     var walk = @import("../tree_helpers.zig").ShadowIncludingWalk.init(root);
     while (walk.next()) |node| {
-        const state = slot_helpers.slotState(node) orelse continue;
-        for (state.assigned_nodes.items) |ref| {
+        const slot = slot_helpers.slotState(node) orelse continue;
+        for (slot.assigned_nodes.items) |ref| {
             const assigned = ref.get() orelse continue;
             if (assigned.node_type != NodeBase.ELEMENT_NODE) continue;
             if (shadowIncludingInclusiveAncestor(root, assigned)) continue;
             try out.append(allocator, assigned);
+            if (element_style.existingOfNode(assigned)) |state| state.walk.resolved = true;
         }
     }
 }
@@ -10470,16 +10539,16 @@ inline fn isSkippedContent(node: *const NodeBase) bool {
 
 /// Resolve every connected element of the shadow-including subtree of
 /// `root` that is displayed, and each that is not where its parent is (and
-/// the pseudo-element styles each has cached). Returns whether
-/// any resolved style is volatile. `begun`: the caller began the style
-/// recalculation this is (`TreeStyleReader.in_update`).
-fn updateSubtree(allocator: Allocator, root: *NodeBase, begun: bool) !bool {
+/// the pseudo-element styles each has cached), as the style recalculation that
+/// the caller began (`TreeStyleReader.in_update`). Returns whether any resolved
+/// style is volatile.
+fn updateSubtree(allocator: Allocator, root: *NodeBase) !bool {
     var filter: ancestor_filter.Walk = .{ .allocator = allocator };
     defer filter.deinit();
     defer if (builtin.mode == .debug) countFilterPushes(root, filter.pushes);
     var reader: TreeStyleReader = .init(allocator);
     defer reader.deinit();
-    reader.in_update = begun;
+    reader.in_update = true;
     return updateSubtreeWith(allocator, root, &filter, &reader, .inclusive);
 }
 
@@ -10709,6 +10778,22 @@ fn countWalkVisit(element: *runtime.Instance) void {
     rare.update_walk_visits += 1;
 }
 
+/// What an update has left to do at `node`, an element of `engine`'s document that has just had its first style from a read.
+fn leftToStyle(node: *NodeBase, generated: element_style.Generated, engine: *StyleEngine) enum {
+    /// Nothing: a page that adds elements with a text each, and reads the style of each.
+    nothing,
+    /// The styles of what is in it and has none yet.
+    below,
+    /// Those of what is slotted into it, or the animations of its pseudo-elements that have boxes (`generated`).
+    whole,
+} {
+    if (slot_helpers.ownSlotState(node) != null or generated != element_style.Generated{} and engine.declaresAnimations()) return .whole;
+    if (node.is_shadow_host) return .below;
+    var child = node.firstChild();
+    while (child) |c| : (child = c.next_sibling) if (c.node_type == NodeBase.ELEMENT_NODE) return .below;
+    return .nothing;
+}
+
 /// The serial of `node`'s cached style; 0 when it has none.
 fn cachedSerialOf(node: *NodeBase) u32 {
     const element = instanceOf(node) orelse return 0;
@@ -10784,9 +10869,9 @@ fn generatedPseudoRules(node: *NodeBase) bool {
 /// CSS Transitions 2 6.2 "requirements on pending style changes": before
 /// getAnimations() answers, the pending style changes of `root` - an
 /// element (its subtree too with `subtree`), a document or a shadow root -
-/// are processed. The element itself is always resolved; a subtree only in a
-/// document that declares transitions or animations (none can start
-/// elsewhere).
+/// are processed. The element itself is always resolved; a subtree, with the
+/// rest of its document, only in one that declares transitions or animations
+/// (none can start elsewhere).
 pub fn flushForAnimations(root: *runtime.Instance, subtree: bool) void {
     const node = instance_bridge.getNodeBase(root) orelse return;
     if (node.node_type == NodeBase.ELEMENT_NODE) {
@@ -10820,9 +10905,11 @@ pub fn flushForAnimations(root: *runtime.Instance, subtree: bool) void {
         if (!subtree) return;
     }
     const document = if (node.node_type == NodeBase.DOCUMENT_NODE) root else (interfaces.Node.get_ownerDocument(root) catch null) orelse return;
-    const engine = hooks.engineOf(document) orelse return;
-    if (!engine.declaresAnimations()) return;
-    _ = updateSubtree(engine.allocator, node, false) catch {};
+    if (!declaresAnimations(document)) return;
+    // The document's, as in the browsers (Blink's Document::UpdateStyleAndLayoutTreeForSubtree, WebKit's Document::updateStyleIfNeeded, Gecko's
+    // FlushPendingNotifications). One of this tree alone took the marks off a slot in it, and no later one came to what is slotted there
+    // (GitHub #1454).
+    @import("engine").runInRealm(document.ctx, recalculateForRead, document) catch {};
 }
 
 /// CSS View Transitions 1 §7.1.1: `document`'s view transition state, made
