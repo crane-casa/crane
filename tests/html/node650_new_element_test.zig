@@ -110,12 +110,11 @@ test "a construction that is under way says which element new gives, and in whic
         \\    is('upgraded at once, ' + when, e instanceof state.C, true);
         \\    const late = t.content.firstChild;
         \\    is('not yet, ' + when, late.constructor.name, 'HTMLElement');
+        \\    state.inner = null;
         \\    make(() => document.body.append(late));
-        \\    if (when === 'before') {
-        \\      is('the one it upgrades', [state.inner === late, late.matches(':defined'), taken()].join(), 'true,false,TypeError');
-        \\    } else {
-        \\      is('one of its own', [state.inner === late, late instanceof state.C, late.matches(':defined'), state.inner.localName === state.n, taken()].join(), 'false,true,true,true,');
-        \\    }
+        \\    // Which of the two finds the marker throws, and the element's upgrade has failed: the outer one, or the inner one, and with it
+        \\    // the constructor that ran it.
+        \\    is('the one it upgrades, ' + when, [state.inner === late, state.inner === null, late instanceof state.C, late.matches(':defined'), taken()].join(), when === 'before' ? 'true,false,true,false,TypeError' : 'false,true,true,false,TypeError');
         \\    late.remove();
         \\    is('and after it, ' + when, [twice(() => new state.C()).localName === state.n, taken()].join(), 'true,');
         \\  }

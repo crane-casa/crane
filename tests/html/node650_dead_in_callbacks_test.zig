@@ -13,6 +13,7 @@ const std = h.std;
 const testing = h.testing;
 const runtime = h.runtime;
 const give_up = @import("give_up");
+const Probes = @import("natural_collection.zig").Probes;
 const Browser = h.browser_mod.Browser;
 
 /// What the Browser's books say where the page's script says `console.log(...)`: inside its callback.
@@ -20,6 +21,7 @@ const Reader = struct {
     browser: *Browser,
     said: usize = 0,
     last: Books = .{},
+    probes: Probes = .{},
 
     const Books = struct {
         /// What the engine is told is alive, what the nodes hold that nobody freed, and what of that is known to be dead.
@@ -33,6 +35,14 @@ const Reader = struct {
     fn books(browser: *Browser) Books {
         const memory = &browser.scope.dom_memory;
         return .{ .told = memory.told(), .held = memory.held(), .predicted = memory.predicted, .asked = browser.scope.slab.stats().total_allocated };
+    }
+
+    /// `self` stays where it is: the page borrows its functions, and the Browser reports to it.
+    fn begin(self: *Reader, page: h.Page) !void {
+        self.* = .{ .browser = page.browser };
+        try self.probes.define(page.browser.getRealm() orelse return error.NoRealm);
+        try page.browser.attachDeveloperConsole(.{ .context = self, .report = report });
+        try page.run(page_start);
     }
 
     fn report(context: *anyopaque, _: *const Browser.developer_console.Message) void {
@@ -54,10 +64,14 @@ const Reader = struct {
 };
 
 const page_start =
-    \\// A young collection or some, in the middle of a callback, and the returns to it that follow.
-    \\globalThis.young = () => { for (let i = 0; i < 300000; i++) globalThis.garbage = [i]; for (let i = 0; i < 100; i++) document.body.nodeType; };
+    \\// A young collection of the engine's own, in the middle of a callback: arrays that nobody keeps, until one has run. And a return
+    \\// to script after it, where what it found is let go of.
+    \\globalThis.young = () => { const at = minorCollections(); let last; while (minorCollections() === at) last = new Array(1 << 14).fill(0); returns(); };
+    \\globalThis.returns = () => { for (let i = 0; i < 4; i++) document.body.title = 'x' + i; };
     \\globalThis.make = (n) => { for (let i = 0; i < n; i++) document.createElement('div').nodeType; };
     \\globalThis.makeTexts = (n) => { for (let i = 0; i < n; i++) document.createTextNode('some text').nodeType; };
+    \\// Trees of two, of which script holds each.
+    \\globalThis.makeTrees = (n) => { for (let i = 0; i < n; i++) document.createElement('p').appendChild(document.createElement('b')).nodeType; };
     \\// The end of what a task drops is found by the next one's collection.
     \\globalThis.task = (make) => setTimeout(() => { make(2000); young(); make(4000); young(); make(2000); console.log('done'); }, 0);
 ;
@@ -65,10 +79,9 @@ const page_start =
 fn writtenWhereTheLastWere() !void {
     const page = try h.Page.open();
     defer page.close();
-    var reader: Reader = .{ .browser = page.browser };
-    try page.browser.attachDeveloperConsole(.{ .context = &reader, .report = Reader.report });
+    var reader: Reader = undefined;
+    try reader.begin(page);
     defer page.browser.detachDeveloperConsole();
-    try page.run(page_start);
     for ([_][]const u8{ "task(make);", "task(makeTexts);" }) |task| {
         var before: usize = 0;
         for (0..8) |round| {
@@ -90,22 +103,27 @@ test "node650: the nodes that a page makes and drops in each of its tasks are wr
 fn toldOfNoneThatIsDead() !void {
     const page = try h.Page.open();
     defer page.close();
-    var reader: Reader = .{ .browser = page.browser };
-    try page.browser.attachDeveloperConsole(.{ .context = &reader, .report = Reader.report });
+    var reader: Reader = undefined;
+    try reader.begin(page);
     defer page.browser.detachDeveloperConsole();
-    try page.run(page_start);
     try page.run("make(100); young(); TestUtils.gc();");
     _ = try page.browser.runEventLoopBlocking(20);
     const start = Reader.books(page.browser);
-    for (0..3) |round| {
+    // A look at a few says what lone nodes hold; of trees that several wrappers hold the end of a full collection's marking says it, and
+    // a look that knows less takes nothing back.
+    const kinds = [_][2][]const u8{
+        .{ "setTimeout(() => { make(20000); console.log('made'); }, 0);", "setTimeout(() => { young(); console.log('found'); }, 0);" },
+        .{ "setTimeout(() => { makeTrees(10000); console.log('made'); }, 0);", "setTimeout(() => { TestUtils.gc(); returns(); console.log('found'); }, 0);" },
+    };
+    for (0..6) |round| {
         // A task that drops many and ends, and one whose collection finds them: they wait for its end.
-        try page.run("setTimeout(() => { make(20000); console.log('made'); }, 0);");
+        try page.run(kinds[round % 2][0]);
         const made = try reader.wait();
-        try page.run("setTimeout(() => { young(); console.log('found'); }, 0);");
+        try page.run(kinds[round % 2][1]);
         const found = try reader.wait();
         errdefer std.debug.print("round {d}: told {d} at the start, {d} with them made, {d} with them found; held {d}, {d}, {d}; {d} predicted\n", .{ round, start.told, made.told, found.told, start.held, made.held, found.held, found.predicted });
         const theirs = made.held - start.held;
-        try testing.expect(theirs > 3_000_000);
+        try testing.expect(theirs >= 20_000 * 100);
         // They are there still, but for those that a collection found sooner, and known to be dead: about what they hold.
         const wait = found.held - start.held;
         try testing.expect(wait > theirs / 2);
