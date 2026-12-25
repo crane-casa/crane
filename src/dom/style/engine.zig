@@ -2548,8 +2548,8 @@ pub const StyleEngine = struct {
     /// they match.
     /// False - the generation moves, every cached style is keyed again - for
     /// a sheet that is another in more than that, a change of the document's
-    /// layer order, an added or removed sheet with a global rule (@property,
-    /// @keyframes and the rest:
+    /// layer order, an added or removed sheet with a global rule (@property
+    /// and the rest:
     /// `localRules`; @font-face in a shadow tree only when the document's face
     /// set changes, [ruling load119-27]) or with rules a subject cannot name, or a
     /// mark that cannot be made ([ruling load119-26]).
@@ -2582,6 +2582,11 @@ pub const StyleEngine = struct {
         if (!faceSetStays(rare, &net)) return false;
         const document_node = instance_bridge.getNodeBase(document) orelse return false;
         if (changed.items.len != 0 and !invalidation.invalidateRuleSubjects(self.allocator, document_node, changed.items)) return false;
+        // The document's @keyframes are found from every tree. Of a name that no style has had there is no element to look for (GitHub #1318).
+        const is_named = named: for (changed.items) |contents| {
+            for (contents.keyframes_rules.items) |entry| if (rare.animation_names.has(entry.rule.prelude)) break :named true;
+        } else false;
+        if (is_named and !invalidation.invalidateNaming(document_node, changed.items)) return false;
         for (trees, ends.items, 0..) |*tree, end, i| if (tree.root) |root| {
             // One that came with its sheets, or lost them all, has every style made
             // anew; one that stays, the styles that the changed rules name.
@@ -2689,8 +2694,8 @@ pub const StyleEngine = struct {
     }
 
     /// Whether an added or removed sheet's rules reach no style beyond what
-    /// its selectors name: no global rule - or, in a shadow tree (`faces`),
-    /// @font-face, its faces noted for the face set's check, and @keyframes.
+    /// its selectors name: no global rule but @keyframes - or, in a shadow
+    /// tree (`faces`), @font-face, its faces noted for the face set's check.
     fn localRules(self: *StyleEngine, sheet: *const ActiveSheet, faces: ?*FaceDelta, side: FaceDelta.Side) bool {
         const contents = sheet.contents;
         // A shadow tree's @keyframes (`faces` is a shadow tree's) reach only
@@ -2700,9 +2705,8 @@ pub const StyleEngine = struct {
         // is what invalidateShadowScope invalidates; a held keyframes rule
         // is keyed on the rules epoch this rebuild moves (GitHub #427,
         // [ruling walk2-4]). The document's own reach every tree's, and
-        // no style that has not named one of them (GitHub #1318).
+        // there the elements that name one of them (`restyleChanged`).
         if (contents.property_rules.items.len != 0 or contents.other_global_rules) return false;
-        if (faces == null) if (self.rare) |rare| for (contents.keyframes_rules.items) |entry| if (rare.animation_names.has(entry.rule.prelude)) return false;
         if (contents.font_rules.items.len == 0) return true;
         const delta = faces orelse return false;
         for (contents.font_rules.items) |entry| {
