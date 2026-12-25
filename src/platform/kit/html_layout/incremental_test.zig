@@ -2485,6 +2485,46 @@ test "a row moved into what was display: contents and is a size container now, i
     try testing.expectEqual(@as(f64, 100), (try f.rect(pseudo)).width);
 }
 
+test "what left a size container for contents that are skipped has no box there: the one that it had is asked nothing until it goes with its place (GitHub #1366)" {
+    // The details element is a child of what skips its contents, or of an element with
+    // display: contents in that.
+    for ([_]bool{ false, true }) |passed_on| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        const container = try f.tree.element(body, "div", sizeContainer(300));
+        const mover = try f.tree.element(container, "div", test_tree.block());
+        const skips = try f.tree.element(mover, "div", test_tree.block());
+        const parent = if (passed_on) try f.tree.element(skips, "div", test_tree.contents()) else skips;
+        const details = try ofContainer(&f, parent, 50, test_tree.block());
+        f.tree.at(details).name = "details";
+        f.tree.at(details).style.details = true;
+        // As Crane does: that the children of an element inherit other values is told when
+        // the layout asks for its style.
+        f.reportWhatResolves();
+        try f.start();
+        try f.expectWhole();
+        try testing.expectEqual(@as(f64, 150), (try f.rect(details)).width);
+        // Read where it is now before its old place is: the body is in no container.
+        f.tree.at(skips).style.content_visibility_hidden = true;
+        f.restyled(skips);
+        for ([_]u64{ skips, parent }) |node| f.mutated(node, .inherited);
+        f.tree.remove(mover);
+        f.removed(container, mover);
+        try f.tree.insertBefore(body, mover, 0);
+        f.inserted(body, mover);
+        f.restyled(mover);
+        try f.expectWhole();
+        try testing.expectError(error.NoBox, f.rect(details));
+        // Shown, it is as wide as the page: no container decides that any more.
+        f.tree.at(skips).style.content_visibility_hidden = false;
+        f.restyled(skips);
+        try f.expectWhole();
+        try testing.expectEqual(@as(f64, 800), (try f.rect(details)).width);
+        try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
+    }
+}
+
 test "a details element that was display: contents elsewhere and is in a select now: what leaves it has the select's labels measured again (GitHub #1050)" {
     var f = try Fixture.init();
     defer f.deinit();
