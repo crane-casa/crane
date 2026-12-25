@@ -15,8 +15,8 @@ const page =
     \\const card = '<div style="position: relative; margin: 40px; border: 5px solid; padding: 10px"><slot></slot></div>';
     \\for (const host of document.querySelectorAll('x-card')) { host.style.display = 'block'; host.attachShadow({mode: 'open'}).innerHTML = card; }
     \\const outer = document.querySelector('x-outer').attachShadow({mode: 'closed'});
-    \\outer.innerHTML = '<section style="position: absolute; top: 40px; left: 50px"><b><slot></slot></b></section>';
-    \\outer.querySelector('b').attachShadow({mode: 'open'}).innerHTML = '<div style="position: absolute; top: 200px; margin-left: 100px"><slot></slot></div>';
+    \\outer.innerHTML = '<section style="position: absolute; top: 40px; left: 50px"><span><slot></slot></span></section>';
+    \\outer.querySelector('span').attachShadow({mode: 'open'}).innerHTML = '<div style="position: absolute; top: 200px; margin-left: 100px"><slot></slot></div>';
     \\const fixed = document.querySelector('x-fixed').attachShadow({mode: 'open'});
     \\fixed.innerHTML = '<div style="position: fixed; top: 9px; left: 4px; padding: 6px"><slot></slot></div>';
     \\const tell = e => (e.offsetParent && (e.offsetParent.id || e.offsetParent.localName)) + ' ' + e.offsetTop + ' ' + e.offsetLeft;
