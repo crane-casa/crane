@@ -155,7 +155,8 @@ const random_page =
     \\  if (e.localName === 'x-r') { const root = e.attachShadow({ mode: 'open' }), style = document.createElement('style'); style.textContent = sheet(inner, 9); root.append(style); make(root, 2 + next(3), depth - 1); root.append(dress(document.createElement('slot'))); }
     \\  if (depth > 0 && next(2)) make(e, 1 + next(2), depth - 1); } };
     \\const style = document.createElement('style'); style.textContent = sheet(outer, 9); document.head.append(style); make(document.body, 6, 3);
-    \\globalThis.step = () => { const e = one(all); const what = next(8); if (what < 4) e.classList.toggle(one(['a', 'b'])); else if (what === 4) e.setAttribute('x', next(3)); else if (what === 5) e.removeAttribute('x'); else if (what === 6) dress(e); else { const to = one(all); if (!e.contains(to)) to.after(e); }
+    \\const holds = (e, n) => { while (n && n !== e) n = n.parentNode ?? n.host; return n === e; };
+    \\globalThis.step = () => { const e = one(all); const what = next(8); if (what < 4) e.classList.toggle(one(['a', 'b'])); else if (what === 4) e.setAttribute('x', next(3)); else if (what === 5) e.removeAttribute('x'); else if (what === 6) dress(e); else { const to = one(all); if (!holds(e, to)) to.after(e); }
     \\  if (next(3) === 0) document.body.offsetHeight; };
     \\globalThis.read = () => all.map((e) => { const s = getComputedStyle(e); return [s.color, s.left, s.right, s.top, s.bottom, getComputedStyle(e, '::before').content].join(); }).join(';'); }
 ;
