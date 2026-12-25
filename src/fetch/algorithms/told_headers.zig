@@ -103,10 +103,18 @@ fn originOf(arena: Allocator, request: *const InternalRequest, policy: @FieldTyp
 /// what the network adds, in the order of Chrome's. `Sec-Fetch-Site`, by which a server tells who made the request, is
 /// never the client's to say. Without the cookies, unless they are in `given`: those are the jar's as it goes
 /// (FetchJob.overrideNetworkRequest). The names and values are BORROWED; the list is `allocator`'s.
-pub fn continued(allocator: Allocator, request: *const InternalRequest, waiting: []const Header, given: []const Header) Allocator.Error!std.ArrayListUnmanaged(Header) {
+///
+/// A redirect that made a GET of the request took the type of its body as well. A client that gives back the headers of the
+/// request before it (Playwright does so by itself, for Chrome keeps none of a client's across a redirect) does not mean
+/// that type, unless it gives a body too (`has_body`). Chrome sends, of a client's headers, those that are not as the
+/// request had them, and so not that type either.
+pub fn continued(allocator: Allocator, request: *const InternalRequest, waiting: []const Header, given: []const Header, has_body: bool) Allocator.Error!std.ArrayListUnmanaged(Header) {
     var list: std.ArrayListUnmanaged(Header) = .empty;
     errdefer list.deinit(allocator);
-    for (given) |header| if (!eql(header.name, "Sec-Fetch-Site")) try set(allocator, &list, header);
+    for (given) |header| {
+        if (eql(header.name, "Sec-Fetch-Site") or !has_body and isLost(request, header)) continue;
+        try set(allocator, &list, header);
+    }
     const count = list.items.len;
     for (waiting) |header| {
         if (!isNetworks(request, header.name) or eql(header.name, "Cookie") or find(list.items[0..count], header.name) != null) continue;
@@ -116,6 +124,12 @@ pub fn continued(allocator: Allocator, request: *const InternalRequest, waiting:
     if (find(list.items, "User-Agent") == null) try list.append(allocator, .{ .name = "User-Agent", .value = http_fetch.userAgentOf(request) });
     try network.wire_order.order(allocator, Header, list.items, .{ .initiator = .client, .list_len = count });
     return list;
+}
+
+/// Whether a redirect has taken `header` from `request`, with this value.
+fn isLost(request: *const InternalRequest, header: Header) bool {
+    for (request.lost_body_headers) |lost| if (eql(lost.name, header.name) and std.mem.eql(u8, lost.value, header.value)) return true;
+    return false;
 }
 
 fn find(list: []const Header, name: []const u8) ?usize {
@@ -178,7 +192,7 @@ test "a client's list takes the place of what it was told, and the network's hea
         .{ .name = "Cookie", .value = "a=b" },
     };
     // Nothing of its own is left, and the cookies are asked for again.
-    var none = try continued(allocator, request, &waiting, &.{});
+    var none = try continued(allocator, request, &waiting, &.{}, false);
     defer none.deinit(allocator);
     try expectNames(&.{ "Connection", "Content-Length", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Referer", "User-Agent", "Accept-Encoding" }, none.items);
     // The client's stand in its own order, its referrer where the network's was; one that is there twice is once.
@@ -190,10 +204,26 @@ test "a client's list takes the place of what it was told, and the network's hea
         .{ .name = "sec-fetch-site", .value = "none" },
         .{ .name = "X-B", .value = "3" },
         .{ .name = "Cookie", .value = "c=d" },
-    });
+    }, false);
     defer some.deinit(allocator);
     try expectNames(&.{ "Connection", "Content-Length", "X-B", "user-agent", "x-a", "Cookie", "Sec-Fetch-Site", "Sec-Fetch-Mode", "referer", "Accept-Encoding" }, some.items);
     try std.testing.expectEqualStrings("3", some.items[2].value);
     try std.testing.expectEqualStrings("same-origin", some.items[6].value);
     try std.testing.expectEqualStrings("https://b.test/", some.items[8].value);
+}
+
+test "a header that a redirect has taken with the body comes back with another value, or with a body" {
+    const allocator = std.testing.allocator;
+    const request = try InternalRequest.init(allocator, "https://a.test/x");
+    defer request.deinit();
+    for ([_][2][]const u8{ .{ "x-own", "1" }, .{ "Content-Type", "text/plain" }, .{ "Accept", "*/*" }, .{ "content-language", "en" } }) |header| try request.header_list.append(header[0], header[1]);
+    try request.loseBodyHeaders();
+    try std.testing.expectEqual(2, request.header_list.entries.items.len);
+    const given = [_]Header{ .{ .name = "content-type", .value = "text/plain" }, .{ .name = "Content-Language", .value = "de" }, .{ .name = "x-own", .value = "1" } };
+    var bare = try continued(allocator, request, &.{}, &given, false);
+    defer bare.deinit(allocator);
+    try expectNames(&.{ "Content-Language", "x-own", "User-Agent" }, bare.items);
+    var full = try continued(allocator, request, &.{}, &given, true);
+    defer full.deinit(allocator);
+    try expectNames(&.{ "content-type", "Content-Language", "x-own", "User-Agent" }, full.items);
 }

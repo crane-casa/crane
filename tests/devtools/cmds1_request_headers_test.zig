@@ -234,3 +234,34 @@ test "the cookies of a held request are those that the browser has as it goes on
     try testing.expectEqualStrings("a=changed; late=1", events.header(head, "cookie") orelse return error.NoCookie);
     try testing.expectEqual(null, events.header(head, "x-mine"));
 }
+
+test "the type of a body that a redirect has taken does not come back with the headers that a client had before it" {
+    var c = client;
+    try c.start();
+    defer c.stop();
+    const arena = c.arena();
+    // Playwright gives a redirect's request the headers of the one before it, for Chrome keeps none of a client's there.
+    const cases = [_]struct { []const u8, ?[]const u8 }{ .{ "text/plain;charset=UTF-8", null }, .{ "text/mine", "text/mine" } };
+    for (cases) |case| {
+        const given, const sent = case;
+        errdefer std.debug.print("{s}\n", .{given});
+        const asked = try c.begin(try fetchOf(c.tab, "/moved", "method: 'POST', body: 'x'"));
+        try (try c.held()).letGo(null);
+        const held = try c.held();
+        try held.letGo(try held.told(&.{}, &.{ .{ .name = "content-type", .value = given }, .{ .name = "x-mine", .value = "1" } }));
+        const head = try c.tab.end(asked);
+        try testing.expectEqualStrings("1", events.header(head, "x-mine") orelse return error.NotSent);
+        try testing.expectEqualStrings(sent orelse "none", events.header(head, "content-type") orelse "none");
+    }
+    // A form's that a document answers for.
+    c.from = c.fx.rec.log.items.len;
+    try c.tab.run("document.body.innerHTML = '<form method=post action=/moved><input name=q value=1></form>'; document.forms[0].submit()");
+    const first = try c.held();
+    try first.letGo(null);
+    const second = try c.held();
+    try second.letGo(try second.told(&.{}, &.{.{ .name = "content-type", .value = first.headers.object.get("Content-Type").?.string }}));
+    _ = try c.fx.rec.awaitEvent("Page.loadEventFired", c.tab.session, c.from, &.{});
+    const head = try lines(arena, try c.tab.says("document.body.textContent"), "", &.{});
+    try testing.expect(std.mem.indexOf(u8, head, "content-type") == null);
+    try testing.expect(std.mem.indexOf(u8, head, "user-agent") != null);
+}
