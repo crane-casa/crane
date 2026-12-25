@@ -586,6 +586,7 @@ fn pump(token: *PollToken, instance: *runtime.Instance) bool {
                 // or Default cookie (Fetch "determine the same-site mode"
                 // step 4).
                 .client_has_cross_site_ancestor = clientHasCrossSiteAncestor(instance),
+                .client_top_level_site = if (clientPartition(instance)) |partition| partition.top_level_site else null,
                 // The client's Browser's network: its TLS options, and the
                 // CONNECTING gate its windows and workers share.
                 .network = @import("dom").browser_state.networkOf(instance.ctx),
@@ -794,6 +795,11 @@ fn prepareHandshakeRequest(instance: *runtime.Instance, connection: *WebSocketCo
 fn clientHasCrossSiteAncestor(instance: *runtime.Instance) bool {
     const global_instance = relevantGlobal(instance) orelse return false;
     return (@import("dom").global_settings.hasCrossSiteAncestorOf(global_instance) catch true) orelse false;
+}
+
+/// The partition of the cookies of this's relevant settings object, whose site the handshake's are below.
+fn clientPartition(instance: *runtime.Instance) ?@import("cookiestore").PartitionKey {
+    return @import("dom").global_settings.cookiePartitionOf(relevantGlobal(instance) orelse return null) catch null;
 }
 
 /// The user agent's cookie jar, as this's relevant settings object reaches

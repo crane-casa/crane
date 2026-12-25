@@ -25,6 +25,15 @@ fn isRsa(id: Id) bool {
     return id == .rsa_pkcs1 or id == .rsa_pss or id == .rsa_oaep;
 }
 
+/// Whether a key of `id` can be written in `format`, one that operations.formatFor gave.
+fn has(id: Id, format: keys.Format) bool {
+    return switch (format) {
+        .spki, .pkcs8, .jwk => true,
+        .raw => !isRsa(id),
+        .raw_secret, .raw_public, .unsupported => false,
+    };
+}
+
 fn allowed(id: Id, kind: keys.Kind) !keys.Usages {
     return switch (id) {
         .ecdsa, .ed25519, .rsa_pkcs1, .rsa_pss => if (kind == .private) keys.Usages.initOne(.sign) else keys.Usages.initOne(.verify),
@@ -81,7 +90,7 @@ pub fn generate(allocator: std.mem.Allocator, io: std.Io, algorithm: keys.Algori
 pub fn importKey(allocator: std.mem.Allocator, format: keys.Format, algorithm: keys.Algorithm, bytes: []const u8, dictionary: ?jwk.Data, extractable: bool, usages: keys.Usages) !keys.Slots {
     if (!isAsymmetric(algorithm.id)) return error.NotSupportedError;
     if (isEc(algorithm.id) and algorithm.named_curve == null) return error.NotSupportedError;
-    if (format == .unsupported or (isRsa(algorithm.id) and format == .raw)) return error.NotSupportedError;
+    if (!has(algorithm.id, format)) return error.NotSupportedError;
     const kind: keys.Kind = switch (format) {
         .pkcs8 => .private,
         .jwk => if ((dictionary orelse return error.DataError).d != null) .private else .public,
@@ -119,17 +128,37 @@ pub fn importKey(allocator: std.mem.Allocator, format: keys.Format, algorithm: k
             break :blk try allocator.dupe(u8, secret);
         },
         .jwk => try importJwkMaterial(allocator, algorithm, dictionary.?, extractable, usages),
-        .unsupported => invariant.fail(@src(), "an unsupported format returned NotSupportedError above"),
+        .raw_secret, .raw_public, .unsupported => invariant.fail(@src(), "an unsupported format returned NotSupportedError above"),
     };
     defer erase(allocator, material);
     // Final import steps create internal slots, independent of exported objects.
     return keys.Slots.init(allocator, kind, extractable, algorithm, usages, material);
 }
 
+/// Whether a key pair of `algorithm` can be generated: Generate Key's steps up to the generation.
+pub fn checkGenerate(algorithm: keys.Algorithm) !void {
+    if (isRsa(algorithm.id)) return rsa.validateGeneration(algorithm.modulus_length orelse return error.TypeError, algorithm.public_exponent orelse return error.TypeError);
+    if (isEc(algorithm.id) and algorithm.named_curve == null) return error.NotSupportedError;
+}
+
+/// getPublicKey() steps 8 to 15 (Modern Algorithms in the Web Cryptography API 3.2.5): the public key of the private one `key`, for `usages`.
+pub fn publicKeyOf(allocator: std.mem.Allocator, key: *const keys.Slots, usages: keys.Usages) !keys.Slots {
+    // 8. "If the [[type]] internal slot of key is not "private", then throw an InvalidAccessError."
+    if (key.kind != .private) return error.InvalidAccessError;
+    // 9. "If usages contains an entry which is not supported for a public key by the algorithm (...), then throw a SyntaxError."
+    try checkUsages(usages, try allowed(key.algorithm.id, .public));
+    // 10-11. "Let publicKey be a new CryptoKey representing the public key corresponding to the private key (...)." "If an error occurred,
+    // then throw an OperationError."
+    const public = publicBytes(allocator, key.algorithm, key.material) catch |err| return if (err == error.OutOfMemory) err else error.OperationError;
+    defer erase(allocator, public);
+    // 12-15. Its type, its algorithm, its extractability, which is true whatever the private key's is, and its usages.
+    return keys.Slots.init(allocator, .public, true, key.algorithm, usages, public);
+}
+
 /// Returns JSON UTF-8 for JWK and DER/raw bytes for the binary formats.
 pub fn exportKey(allocator: std.mem.Allocator, key: *const keys.Slots, format: keys.Format) ![]u8 {
     // Each algorithm's Export Key step 3 branches on format before key type.
-    if (format == .unsupported or (isRsa(key.algorithm.id) and format == .raw)) return error.NotSupportedError;
+    if (!has(key.algorithm.id, format)) return error.NotSupportedError;
     if ((format == .raw or format == .spki) and key.kind != .public) return error.InvalidAccessError;
     if (format == .pkcs8 and key.kind != .private) return error.InvalidAccessError;
     if (isRsa(key.algorithm.id)) {
@@ -139,7 +168,7 @@ pub fn exportKey(allocator: std.mem.Allocator, key: *const keys.Slots, format: k
             .spki => formats.spki(allocator, formats.Oid.rsa, parameters, key.material),
             .pkcs8 => formats.pkcs8(allocator, formats.Oid.rsa, parameters, key.material),
             .jwk => exportRsaJwk(allocator, key),
-            .raw, .unsupported => invariant.fail(@src(), "unsupported and raw RSA formats returned NotSupportedError above"),
+            .raw, .raw_secret, .raw_public, .unsupported => invariant.fail(@src(), "unsupported and raw RSA formats returned NotSupportedError above"),
         };
     }
     const identifier = if (isEc(key.algorithm.id)) formats.Oid.ec else if (key.algorithm.id == .ed25519) formats.Oid.ed25519 else formats.Oid.x25519;
@@ -157,7 +186,7 @@ pub fn exportKey(allocator: std.mem.Allocator, key: *const keys.Slots, format: k
             break :blk try formats.pkcs8(allocator, identifier, parameters, inner);
         },
         .jwk => exportJwk(allocator, key),
-        .unsupported => invariant.fail(@src(), "an unsupported format returned NotSupportedError above"),
+        .raw_secret, .raw_public, .unsupported => invariant.fail(@src(), "an unsupported format returned NotSupportedError above"),
     };
 }
 

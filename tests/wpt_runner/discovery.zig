@@ -710,9 +710,12 @@ test "without --full-corpus the same tree is filtered to the runner's scope" {
     var result = try discoverTests(allocator, options);
     defer result.deinit();
 
-    try testing.expectEqual(@as(usize, 1), result.test_files.items.len);
-    try testing.expectEqualStrings("dom/nodes/Node-appendChild.html", result.test_files.items[0].path);
-    try testing.expectEqual(@as(usize, 1), result.total_in_scope_urls);
+    // webgl/ is off the allowlist, and html/rendering/ is excluded from it.
+    try testing.expectEqual(@as(usize, 2), result.test_files.items.len);
+    for (result.test_files.items) |file| {
+        if (!std.mem.eql(u8, file.path, "dom/nodes/Node-appendChild.html")) try testing.expectEqualStrings("svg/types/SVGLength.svg", file.path);
+    }
+    try testing.expectEqual(@as(usize, 2), result.total_in_scope_urls);
 }
 
 test "an unknown extension has an explicit skip reason" {
