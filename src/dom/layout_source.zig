@@ -1262,13 +1262,16 @@ fn isTextControl(data: element_data.View) bool {
     return std.mem.eql(u8, local, "input") or std.mem.eql(u8, local, "textarea");
 }
 
-/// The full test: `element` matches :read-write and its parent element - its
-/// host, for a child of a shadow root - does not.
+/// The full test: `element` matches :read-write and its parent element does
+/// not. A child of a shadow root has no parent element: Chrome 160 and Firefox
+/// 162 make nothing in a shadow tree editable for its host's sake, and give an
+/// editable element there a line of its own under an editable host as well
+/// (GitHub #1261).
 fn editingRoot(element: *runtime.Instance) bool {
     if (!html_pseudo_classes.matches(element, .read_write)) return false;
     const above = (bridge.getNodeBase(element) orelse return true).parent_node orelse return true;
-    const parent = (if (retarget.isShadowRoot(above)) retarget.hostOf(above) else above) orelse return true;
-    return !html_pseudo_classes.matches(a11y.instance(parent) orelse return true, .read_write);
+    if (retarget.isShadowRoot(above)) return true;
+    return !html_pseudo_classes.matches(a11y.instance(above) orelse return true, .read_write);
 }
 
 /// An image's decoded size (HTML "check the usability of the image
