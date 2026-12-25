@@ -1546,6 +1546,7 @@ const Pass = struct {
     fn restyle(self: *Pass, index: Index, new: *const LayoutStyle) Error!void {
         const tree = self.tree;
         const old = tree.get(index).style;
+        const on_edge = block.endsOnEdge(tree, index);
         tree.get(index).style = new;
         if (tree.get(index).replaced == .select and !style_mod.sameText(old, new)) tree.relabel(index);
         try self.restyleLevel(index, old, new);
@@ -1568,6 +1569,14 @@ const Pass = struct {
             const lines = tree.frameOf(index);
             if (lines == none) return error.Whole;
             try self.markLayout(lines);
+        }
+        // The box that a block is in reads its style too, where it asks for the last
+        // line's baseline, as an inline-block does (block.baselineGiven): one that
+        // scrolls from now on, or no longer, gives another baseline, and is as large
+        // as before with the same lines in it.
+        if (on_edge != block.endsOnEdge(tree, index)) {
+            const around = tree.frameOf(index);
+            if (around != none and tree.get(around).more.asked_inside == .last_line) try self.markLayout(around);
         }
         // A flex container reads of its items' styles how they flex, which is first
         // and where each stands on its line, and of a positioned child's its static
