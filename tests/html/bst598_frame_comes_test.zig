@@ -29,6 +29,8 @@ const steps = [_]struct { what: []const u8, script: []const u8 }{
     .{ .what = "with a frame of its own", .script = "g.contentDocument.body.append(g.contentDocument.createElement('iframe'));" },
     .{ .what = "the first one goes", .script = "f.remove();" },
     .{ .what = "the second goes", .script = "g.remove();" },
+    .{ .what = "a frame's script takes the frame around it out, and its text comes", .script = "globalThis.o = document.createElement('iframe'); box.append(o); o.contentDocument.body.innerHTML = '<iframe src=\"javascript:top.o.remove(), \\'<p>x</p>\\'\"></iframe>';" },
+    .{ .what = "a window is opened", .script = "globalThis.w = open('about:blank');" },
 };
 
 fn counted() !void {
