@@ -19,10 +19,10 @@
 <main class="doc" id="main">
 <header class="head head-page">
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../">Crane WPT results</a></li><li aria-current="page"><code>resize-<wbr>observer/</code></li></ol></nav>
-<h1 class="page-title"><span class="secno">47</span><code>resize-<wbr>observer/</code></h1>
+<h1 class="page-title"><span class="secno">48</span><code>resize-<wbr>observer/</code></h1>
 <div class="figures" role="group" aria-label="resize-observer/">
-<p class="figures-main"><span class="fg-pass">83</span><span class="fg-of"> / 95</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>10</dd></div><div><dt>Timed out</dt><dd>1</dd></div><div><dt>Not run</dt><dd>1</dd></div><div><dt>Test files</dt><dd>16</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">99</span><span class="fg-of"> / 103</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>4</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>16</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <span class="quiet">none reported</span> WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">16 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of resize-observer/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">16 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="13 clean, 1 with failures, 0 blocking, 0 with no subtests, 0 not run, 2 exempt, of 16 files"><span class="m-clean" style="width:81.250%"></span><span class="m-partial" style="width:6.250%"></span><span class="m-exempt" style="width:12.500%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>13</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>1</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div><div><dt><span class="key key-exempt"></span>Exempt</dt><dd>2</dd></div></dl>
+<div class="meter" role="img" aria-label="13 clean, 2 with failures, 0 blocking, 0 with no subtests, 0 not run, 1 exempt, of 16 files"><span class="m-clean" style="width:81.250%"></span><span class="m-partial" style="width:12.500%"></span><span class="m-exempt" style="width:6.250%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>13</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>2</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div><div><dt><span class="key key-exempt"></span>Exempt</dt><dd>1</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -238,10 +238,10 @@
 </div>
 </div>
 </details>
-<details class="tf" id="svg.html" data-gate="exempt" data-pass="1" data-of="12" data-failed="9"><summary><span class="tf-name"><code>svg.<wbr>html</code></span><span class="tf-n"><b>1</b> / 12<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">9</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-exempt">Exempt</span></span></summary>
+<details class="tf" id="svg.html" data-gate="partial" data-pass="17" data-of="20" data-failed="3"><summary><span class="tf-name"><code>svg.<wbr>html</code></span><span class="tf-n"><b>17</b> / 20<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">3</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-exempt">Exempt</span> <span class="quiet">runner status <code>TIMEOUT</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/resize-observer/svg.html"><code>resize-<wbr>observer/<wbr>svg.<wbr>html</code></a></dd></div>
 </dl>
@@ -250,21 +250,12 @@
 <dl class="evidence"><div><dt>Failing assertion</dt><dd>test0: observe svg:circle: assert_unreached: Timed out waiting for notification. (1000ms) Reached unreachable code</dd></div></dl>
 </div>
 <div class="run">
-<h3 class="run-head"><code>/resize-observer/svg.html</code> <span class="gate g-block">TIMEOUT</span> <span class="fcount"><b>1</b> / 12</span></h3>
 <ol class="subtests">
-<li class="sub s-notrun" id="s-05454a325b11"><div class="sub-line"><span class="mark">NOT RUN</span><span class="sub-name">guard</span></div><a class="self" href="#s-05454a325b11" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-db2e583e4ad7"><details><summary><span class="mark">FAIL</span><span class="sub-name">test0: observe svg:circle</span></summary><pre class="msg">assert_unreached: Timed out waiting for notification. (1000ms) Reached unreachable code</pre></details><a class="self" href="#s-db2e583e4ad7" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-0d8e95e49cd0"><details><summary><span class="mark">FAIL</span><span class="sub-name">test1: observe svg:ellipse</span></summary><pre class="msg">assert_unreached: Timed out waiting for notification. (1000ms) Reached unreachable code</pre></details><a class="self" href="#s-0d8e95e49cd0" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-67fd38342d3c"><details><summary><span class="mark">FAIL</span><span class="sub-name">test2: observe svg:foreignObject</span></summary><pre class="msg">assert_unreached: Timed out waiting for notification. (1000ms) Reached unreachable code</pre></details><a class="self" href="#s-67fd38342d3c" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-5b67980a432d"><details><summary><span class="mark">FAIL</span><span class="sub-name">test3: observe svg:image</span></summary><pre class="msg">assert_unreached: Timed out waiting for notification. (1000ms) Reached unreachable code</pre></details><a class="self" href="#s-5b67980a432d" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-197dc055c7fc"><details><summary><span class="mark">FAIL</span><span class="sub-name">test4: observe svg:line</span></summary><pre class="msg">assert_unreached: Timed out waiting for notification. (1000ms) Reached unreachable code</pre></details><a class="self" href="#s-197dc055c7fc" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-40ad98f0268d"><details><summary><span class="mark">FAIL</span><span class="sub-name">test5: observe svg:path</span></summary><pre class="msg">assert_unreached: Timed out waiting for notification. (1000ms) Reached unreachable code</pre></details><a class="self" href="#s-40ad98f0268d" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-e2c3aea5f8cd"><details><summary><span class="mark">FAIL</span><span class="sub-name">test6: observe svg:polygon</span></summary><pre class="msg">assert_unreached: Timed out waiting for notification. (1000ms) Reached unreachable code</pre></details><a class="self" href="#s-e2c3aea5f8cd" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-be5b46fc33bf"><details><summary><span class="mark">FAIL</span><span class="sub-name">test7: observe svg:polyline</span></summary><pre class="msg">assert_unreached: Timed out waiting for notification. (1000ms) Reached unreachable code</pre></details><a class="self" href="#s-be5b46fc33bf" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-91e6f28a727d"><details><summary><span class="mark">FAIL</span><span class="sub-name">test8: observe svg:rect</span></summary><pre class="msg">assert_unreached: Timed out waiting for notification. (1000ms) Reached unreachable code</pre></details><a class="self" href="#s-91e6f28a727d" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-timeout" id="s-5cdc9280d583"><details><summary><span class="mark">TIMEOUT</span><span class="sub-name">test9: observe svg:text</span></summary><pre class="msg">Test timed out</pre></details><a class="self" href="#s-5cdc9280d583" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-5cdc9280d583"><details><summary><span class="mark">FAIL</span><span class="sub-name">test9: observe svg:text</span></summary><pre class="msg">assert_unreached: Timed out waiting for notification. (1000ms) Reached unreachable code</pre></details><a class="self" href="#s-5cdc9280d583" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-cc08f0ab2f27"><details><summary><span class="mark">FAIL</span><span class="sub-name">test15: observe svg:text content and border box</span></summary><pre class="msg">assert_unreached: Timed out waiting for notification. (1000ms) Reached unreachable code</pre></details><a class="self" href="#s-cc08f0ab2f27" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-f6fd7cbf319b"><details><summary><span class="mark">FAIL</span><span class="sub-name">test17: observe g:rect content, border and device-pixel-content boxes with zoom</span></summary><pre class="msg">assert_equals: expected 5 but got 50</pre></details><a class="self" href="#s-f6fd7cbf319b" aria-label="Link to this subtest">&para;</a></li>
 </ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>ResizeObserver implemented</li></ol></details>
+<details class="passing"><summary>17 passing subtests</summary><ol class="pass-list"><li>ResizeObserver implemented</li><li>guard</li><li>test0: observe svg:circle</li><li>test1: observe svg:ellipse</li><li>test2: observe svg:foreignObject</li><li>test3: observe svg:image</li><li>test4: observe svg:line</li><li>test5: observe svg:path</li><li>test6: observe svg:polygon</li><li>test7: observe svg:polyline</li><li>test8: observe svg:rect</li><li>test10: observe svg:svg, top/left is 0 even with padding</li><li>test11: observe svg non-displayable element</li><li>test12: observe svg:rect content box</li><li>test13: observe svg:rect border box</li><li>test14: observe g:rect content and border box</li><li>test16: observe g:rect content, border and device-pixel-content boxes</li></ol></details>
 </div>
 </div>
 </details>
@@ -325,37 +316,39 @@
 <li class="toc-suite"><a href="../page-visibility/"><span class="secno">42</span><span class="toc-name">page-visibility/</span><span class="toc-count" title="10 test files">10</span></a></li>
 <li class="toc-suite"><a href="../performance-timeline/"><span class="secno">43</span><span class="toc-name">performance-timeline/</span><span class="toc-count" title="44 test files">44</span></a></li>
 <li class="toc-suite"><a href="../permissions/"><span class="secno">44</span><span class="toc-name">permissions/</span><span class="toc-count" title="15 test files">15</span></a></li>
-<li class="toc-suite"><a href="../quirks/"><span class="secno">45</span><span class="toc-name">quirks/</span><span class="toc-count" title="11 test files">11</span></a></li>
-<li class="toc-suite"><a href="../referrer-policy/"><span class="secno">46</span><span class="toc-name">referrer-policy/</span><span class="toc-count" title="1,478 test files">1,478</span></a></li>
-<li class="toc-suite"><a href="../resize-observer/" aria-current="page"><span class="secno">47</span><span class="toc-name">resize-observer/</span><span class="toc-count" title="16 test files">16</span></a></li>
-<li class="toc-suite"><a href="../resource-timing/"><span class="secno">48</span><span class="toc-name">resource-timing/</span><span class="toc-count" title="118 test files">118</span></a></li>
-<li class="toc-suite"><a href="../sanitizer-api/"><span class="secno">49</span><span class="toc-name">sanitizer-api/</span><span class="toc-count" title="47 test files">47</span></a></li>
-<li class="toc-suite"><a href="../screen-orientation/"><span class="secno">50</span><span class="toc-name">screen-orientation/</span><span class="toc-count" title="8 test files">8</span></a></li>
-<li class="toc-suite"><a href="../selection/"><span class="secno">51</span><span class="toc-name">selection/</span><span class="toc-count" title="116 test files">116</span></a></li>
-<li class="toc-suite"><a href="../service-workers/"><span class="secno">52</span><span class="toc-name">service-workers/</span><span class="toc-count" title="280 test files">280</span></a></li>
-<li class="toc-suite"><a href="../shadow-dom/"><span class="secno">53</span><span class="toc-name">shadow-dom/</span><span class="toc-count" title="230 test files">230</span></a></li>
-<li class="toc-suite"><a href="../streams/"><span class="secno">54</span><span class="toc-name">streams/</span><span class="toc-count" title="96 test files">96</span></a></li>
-<li class="toc-suite"><a href="../subresource-integrity/"><span class="secno">55</span><span class="toc-name">subresource-integrity/</span><span class="toc-count" title="7 test files">7</span></a></li>
-<li class="toc-suite"><a href="../svg-aam/"><span class="secno">56</span><span class="toc-name">svg-aam/</span><span class="toc-count" title="5 test files">5</span></a></li>
-<li class="toc-suite"><a href="../trusted-types/"><span class="secno">57</span><span class="toc-name">trusted-types/</span><span class="toc-count" title="222 test files">222</span></a></li>
-<li class="toc-suite"><a href="../upgrade-insecure-requests/"><span class="secno">58</span><span class="toc-name">upgrade-insecure-requests/</span><span class="toc-count" title="194 test files">194</span></a></li>
-<li class="toc-suite"><a href="../url/"><span class="secno">59</span><span class="toc-name">url/</span><span class="toc-count" title="32 test files">32</span></a></li>
-<li class="toc-suite"><a href="../urlpattern/"><span class="secno">60</span><span class="toc-name">urlpattern/</span><span class="toc-count" title="6 test files">6</span></a></li>
-<li class="toc-suite"><a href="../user-timing/"><span class="secno">61</span><span class="toc-name">user-timing/</span><span class="toc-count" title="38 test files">38</span></a></li>
-<li class="toc-suite"><a href="../wai-aria/"><span class="secno">62</span><span class="toc-name">wai-aria/</span><span class="toc-count" title="21 test files">21</span></a></li>
-<li class="toc-suite"><a href="../wasm/"><span class="secno">63</span><span class="toc-name">wasm/</span><span class="toc-count" title="340 test files">340</span></a></li>
-<li class="toc-suite"><a href="../web-animations/"><span class="secno">64</span><span class="toc-name">web-animations/</span><span class="toc-count" title="179 test files">179</span></a></li>
-<li class="toc-suite"><a href="../web-locks/"><span class="secno">65</span><span class="toc-name">web-locks/</span><span class="toc-count" title="28 test files">28</span></a></li>
-<li class="toc-suite"><a href="../webauthn/"><span class="secno">66</span><span class="toc-name">webauthn/</span><span class="toc-count" title="54 test files">54</span></a></li>
-<li class="toc-suite"><a href="../webidl/"><span class="secno">67</span><span class="toc-name">webidl/</span><span class="toc-count" title="45 test files">45</span></a></li>
-<li class="toc-suite"><a href="../webmessaging/"><span class="secno">68</span><span class="toc-name">webmessaging/</span><span class="toc-count" title="132 test files">132</span></a></li>
-<li class="toc-suite"><a href="../websockets/"><span class="secno">69</span><span class="toc-name">websockets/</span><span class="toc-count" title="202 test files">202</span></a></li>
-<li class="toc-suite"><a href="../webstorage/"><span class="secno">70</span><span class="toc-name">webstorage/</span><span class="toc-count" title="54 test files">54</span></a></li>
-<li class="toc-suite"><a href="../webvtt/"><span class="secno">71</span><span class="toc-name">webvtt/</span><span class="toc-count" title="75 test files">75</span></a></li>
-<li class="toc-suite"><a href="../workers/"><span class="secno">72</span><span class="toc-name">workers/</span><span class="toc-count" title="290 test files">290</span></a></li>
-<li class="toc-suite"><a href="../x-frame-options/"><span class="secno">73</span><span class="toc-name">x-frame-options/</span><span class="toc-count" title="6 test files">6</span></a></li>
-<li class="toc-suite"><a href="../xhr/"><span class="secno">74</span><span class="toc-name">xhr/</span><span class="toc-count" title="329 test files">329</span></a></li>
-<li class="toc-back"><a href="../#history"><span class="secno">75</span><span class="toc-name">Revision history</span></a></li>
+<li class="toc-suite"><a href="../pointerlock/"><span class="secno">45</span><span class="toc-name">pointerlock/</span><span class="toc-count" title="15 test files">15</span></a></li>
+<li class="toc-suite"><a href="../quirks/"><span class="secno">46</span><span class="toc-name">quirks/</span><span class="toc-count" title="11 test files">11</span></a></li>
+<li class="toc-suite"><a href="../referrer-policy/"><span class="secno">47</span><span class="toc-name">referrer-policy/</span><span class="toc-count" title="1,478 test files">1,478</span></a></li>
+<li class="toc-suite"><a href="../resize-observer/" aria-current="page"><span class="secno">48</span><span class="toc-name">resize-observer/</span><span class="toc-count" title="16 test files">16</span></a></li>
+<li class="toc-suite"><a href="../resource-timing/"><span class="secno">49</span><span class="toc-name">resource-timing/</span><span class="toc-count" title="118 test files">118</span></a></li>
+<li class="toc-suite"><a href="../sanitizer-api/"><span class="secno">50</span><span class="toc-name">sanitizer-api/</span><span class="toc-count" title="47 test files">47</span></a></li>
+<li class="toc-suite"><a href="../scheduler/"><span class="secno">51</span><span class="toc-name">scheduler/</span><span class="toc-count" title="24 test files">24</span></a></li>
+<li class="toc-suite"><a href="../screen-orientation/"><span class="secno">52</span><span class="toc-name">screen-orientation/</span><span class="toc-count" title="8 test files">8</span></a></li>
+<li class="toc-suite"><a href="../selection/"><span class="secno">53</span><span class="toc-name">selection/</span><span class="toc-count" title="116 test files">116</span></a></li>
+<li class="toc-suite"><a href="../service-workers/"><span class="secno">54</span><span class="toc-name">service-workers/</span><span class="toc-count" title="280 test files">280</span></a></li>
+<li class="toc-suite"><a href="../shadow-dom/"><span class="secno">55</span><span class="toc-name">shadow-dom/</span><span class="toc-count" title="230 test files">230</span></a></li>
+<li class="toc-suite"><a href="../streams/"><span class="secno">56</span><span class="toc-name">streams/</span><span class="toc-count" title="96 test files">96</span></a></li>
+<li class="toc-suite"><a href="../subresource-integrity/"><span class="secno">57</span><span class="toc-name">subresource-integrity/</span><span class="toc-count" title="7 test files">7</span></a></li>
+<li class="toc-suite"><a href="../svg-aam/"><span class="secno">58</span><span class="toc-name">svg-aam/</span><span class="toc-count" title="5 test files">5</span></a></li>
+<li class="toc-suite"><a href="../trusted-types/"><span class="secno">59</span><span class="toc-name">trusted-types/</span><span class="toc-count" title="222 test files">222</span></a></li>
+<li class="toc-suite"><a href="../upgrade-insecure-requests/"><span class="secno">60</span><span class="toc-name">upgrade-insecure-requests/</span><span class="toc-count" title="194 test files">194</span></a></li>
+<li class="toc-suite"><a href="../url/"><span class="secno">61</span><span class="toc-name">url/</span><span class="toc-count" title="32 test files">32</span></a></li>
+<li class="toc-suite"><a href="../urlpattern/"><span class="secno">62</span><span class="toc-name">urlpattern/</span><span class="toc-count" title="6 test files">6</span></a></li>
+<li class="toc-suite"><a href="../user-timing/"><span class="secno">63</span><span class="toc-name">user-timing/</span><span class="toc-count" title="38 test files">38</span></a></li>
+<li class="toc-suite"><a href="../wai-aria/"><span class="secno">64</span><span class="toc-name">wai-aria/</span><span class="toc-count" title="21 test files">21</span></a></li>
+<li class="toc-suite"><a href="../wasm/"><span class="secno">65</span><span class="toc-name">wasm/</span><span class="toc-count" title="340 test files">340</span></a></li>
+<li class="toc-suite"><a href="../web-animations/"><span class="secno">66</span><span class="toc-name">web-animations/</span><span class="toc-count" title="179 test files">179</span></a></li>
+<li class="toc-suite"><a href="../web-locks/"><span class="secno">67</span><span class="toc-name">web-locks/</span><span class="toc-count" title="28 test files">28</span></a></li>
+<li class="toc-suite"><a href="../webauthn/"><span class="secno">68</span><span class="toc-name">webauthn/</span><span class="toc-count" title="54 test files">54</span></a></li>
+<li class="toc-suite"><a href="../webidl/"><span class="secno">69</span><span class="toc-name">webidl/</span><span class="toc-count" title="45 test files">45</span></a></li>
+<li class="toc-suite"><a href="../webmessaging/"><span class="secno">70</span><span class="toc-name">webmessaging/</span><span class="toc-count" title="132 test files">132</span></a></li>
+<li class="toc-suite"><a href="../websockets/"><span class="secno">71</span><span class="toc-name">websockets/</span><span class="toc-count" title="202 test files">202</span></a></li>
+<li class="toc-suite"><a href="../webstorage/"><span class="secno">72</span><span class="toc-name">webstorage/</span><span class="toc-count" title="54 test files">54</span></a></li>
+<li class="toc-suite"><a href="../webvtt/"><span class="secno">73</span><span class="toc-name">webvtt/</span><span class="toc-count" title="75 test files">75</span></a></li>
+<li class="toc-suite"><a href="../workers/"><span class="secno">74</span><span class="toc-name">workers/</span><span class="toc-count" title="290 test files">290</span></a></li>
+<li class="toc-suite"><a href="../x-frame-options/"><span class="secno">75</span><span class="toc-name">x-frame-options/</span><span class="toc-count" title="6 test files">6</span></a></li>
+<li class="toc-suite"><a href="../xhr/"><span class="secno">76</span><span class="toc-name">xhr/</span><span class="toc-count" title="329 test files">329</span></a></li>
+<li class="toc-back"><a href="../#history"><span class="secno">77</span><span class="toc-name">Revision history</span></a></li>
 </ol>
 </nav>
 </div>
