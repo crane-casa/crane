@@ -536,9 +536,10 @@ fn StorageOf(comptime Kind: type) type {
         }
 
         /// Whether the maker took nearly all that could be issued, and so wants as many again: those that it could not take yet are
-        /// the oldest of the period that begins.
+        /// the oldest of the period that begins. (Not where the last safe point had to put what it left in order: these were too young
+        /// for that, and lie as far apart as the others did.)
         fn tookNearlyAll(self: *const Self) bool {
-            return self.made > self.leastAge() and self.issuable() * few <= self.made;
+            return self.made > self.leastAge() and self.issuable() * few <= self.made and self.since_ordered != 0;
         }
 
         /// A period is over: how many of those that wait stay, the oldest of the next one, or 0, and all go back to the heap.

@@ -193,13 +193,15 @@ test "node650: storage of objects that are no nodes is kept and issued with the 
                 state.words = @splat(@intFromPtr(inst.*));
             }
             try testing.expectEqual(round != 0, again != 0);
+            // The newest of the round before, which nobody could take, stay beside this one's.
+            const left = dead.waiting();
             dead.open(made.len);
             for (&made) |inst| {
                 SlabAllocator.markTornDown(inst);
                 if (!dead.keep(inst)) SlabAllocator.freeTornDownObjects(&.{inst});
             }
             dead.close();
-            try testing.expectEqual(@as(usize, plenty), dead.waiting());
+            try testing.expectEqual(plenty + left, dead.waiting());
         }
         dead.letGo();
         try testing.expectEqual(before, case.live());
@@ -484,17 +486,18 @@ test "node650: the dead of two collections that are freed at one safe point stay
     var made: [plenty]*runtime.Instance = undefined;
     var waits: usize = 0;
     // How many of them the older collection found.
-    for ([_]usize{ 3000, 1000, 100 }) |older| {
+    for ([_]usize{ 100, 3000, 1000, 100 }) |older| {
         try testing.expectEqual((waits -| young) / DeadStorage.run_length * DeadStorage.run_length, try case.make(&made));
         // A script that was in no call's return between the two: nobody could take one of the older one's before the younger one's came.
+        const left = case.dead.waiting();
         case.dead.open(older);
         const stayed = case.leave(made[0..older]);
-        // (So few by themselves that all would be too young are the heap's.)
-        try testing.expectEqual(if (older > young) older else 0, stayed);
+        // (So few that all would be too young, with the newest of the round before, are the heap's.)
+        try testing.expectEqual(if (left + older > young) older else 0, stayed);
         case.dead.open(plenty - older);
         try testing.expectEqual(plenty - older, case.leave(made[older..]));
         case.dead.close();
-        waits = stayed + plenty - older;
+        waits = left + stayed + plenty - older;
         try testing.expectEqual(waits, case.dead.waiting());
         try testing.expectEqual(before, case.live());
     }
@@ -502,12 +505,13 @@ test "node650: the dead of two collections that are freed at one safe point stay
     var others: [plenty]*runtime.Instance = undefined;
     for (&others) |*inst| inst.* = try case.scope.slab.allocWithState(&vtable, State);
     _ = try case.make(&made);
+    const left = case.dead.waiting();
     for ([_][]const *runtime.Instance{ made[0..2000], made[2000..], &others }, [_]usize{ 2000, 2000, 0 }) |dead, stay| {
         case.dead.open(dead.len);
         try testing.expectEqual(stay, case.leave(dead));
     }
     case.dead.close();
-    try testing.expectEqual(@as(usize, plenty), case.dead.waiting());
+    try testing.expectEqual(plenty + left, case.dead.waiting());
     // The next safe point is another one: nobody took any, and they go.
     try testing.expectEqual(@as(usize, 0), case.free(&.{}));
     try testing.expectEqual(before, case.live());
