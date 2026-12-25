@@ -208,7 +208,8 @@ fn openedAgain() !void {
     try site.go("location.href = '/grows.html'", "grows");
     try site.go("grow(); scrollTo(0, 800); location.href = '/other.html'", "other");
     try site.go("history.back()", "grows");
-    try site.say("document.open(); document.write('<body style=\"margin: 0\"><div style=\"height: 5000px\"></div>'); document.close()", "0");
+    try site.say("document.open(); document.write('<body style=\"margin: 0\"><div style=\"height: 700px\"></div><div style=\"height: 700px\"></div>'); document.close(); scrollTo(0, 10)", "10");
+    try site.say("document.body.lastChild.style.height = '6000px'", "10");
     try site.go("location.href = '/writes.html#t'", "written");
     try site.say("0", "1000");
 }
