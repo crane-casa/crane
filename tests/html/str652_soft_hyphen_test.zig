@@ -143,6 +143,8 @@ fn places() !void {
         .{ "box('<i style=\"padding-right: 3px\">ab&shy;</i><b>cdef</b>', 'width: 45px'), rects(document.querySelector('i')) + ' ' + rects(document.querySelector('b'))", "0 5 33 0 25 40" },
         // In the text of a field too.
         .{ "box('<textarea>ab&shy;cdef ab&shy;cd</textarea>', ''), document.querySelector('textarea').scrollHeight + ' ' + document.querySelector('textarea').scrollWidth", "60 40" },
+        .{ "box('<textarea style=\"overflow-wrap: normal\">ab&shy;cd ab&shy;cdef</textarea>', ''), document.querySelector('textarea').scrollHeight", "60" },
+        .{ "box('<textarea style=\"overflow-wrap: normal; hyphens: none\">ab&shy;cd ab&shy;cdef</textarea>', ''), document.querySelector('textarea').scrollHeight", "40" },
     }) |row| {
         errdefer std.debug.print("{s}\n", .{row[0]});
         const got = try page.evaluate(row[0]);

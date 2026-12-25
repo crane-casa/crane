@@ -2119,6 +2119,7 @@ pub fn anonymousStyle(parent: *const LayoutStyle) LayoutStyle {
     style.word_break = parent.word_break;
     style.line_break = parent.line_break;
     style.line_break_ideographic = parent.line_break_ideographic;
+    style.hyphens = parent.hyphens;
     style.overflow_wrap = parent.overflow_wrap;
     style.direction = parent.direction;
     style.writing_mode = parent.writing_mode;
