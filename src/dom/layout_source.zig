@@ -928,9 +928,10 @@ fn kind(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.LayoutNodeKi
 /// children: dom.details_contents.)
 pub fn skipsContents(element: *Instance, node: *const NodeBase, computed: *const ComputedStyle) bool {
     const read: Read = .{ .style = computed };
-    if (read.keyword(.content_visibility) == .hidden) return true;
-    const data = element_data.ofNode(node) orelse return false;
+    const data = element_data.ofNode(node) orelse return read.keyword(.content_visibility) == .hidden;
+    // (Nothing in a drawing skips its contents: content_visibility.applies.)
     if (data.name.namespace == .svg) return data.name.is(.svg, "svg");
+    if (read.keyword(.content_visibility) == .hidden) return true;
     if (data.name.is(.html, "select")) return read.keyword(.appearance) != .base_select;
     if (data.name.is(.html, "object")) return !embedded_rendering.representsNestedContent(element);
     inline for (.{ "video", "audio", "canvas", "iframe", "embed", "textarea", "meter", "progress" }) |replaced| if (data.name.is(.html, replaced)) return true;
@@ -1350,6 +1351,12 @@ fn asForeign(out: *LayoutStyle) void {
     out.preserves_3d = false;
     out.hides_back = false;
     out.clip_path = false;
+    // It skips nothing (content_visibility.applies), and has no containment by that.
+    if (!out.content_visibility_hidden) return;
+    out.content_visibility_hidden = false;
+    out.size_containment = .none;
+    out.paint_containment = false;
+    out.layout_containment = false;
 }
 
 /// What the clip path of `id`'s box has at a point (LayoutSource.clipPathAt; CSS Masking 1 5).

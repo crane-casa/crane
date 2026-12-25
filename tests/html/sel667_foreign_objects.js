@@ -93,6 +93,10 @@ globalThis.foreignRows = [
     'f 10 20 100 50, d 10 20 100 20 (0 0 100 20 f); d>f>s'],
   ['', `<svg id=s width=200 height=100><foreignObject id=f x=10 y=20 width=100 height=50 style="display: contents">${D('')}</foreignObject></svg>`, [[15, 25]],
     'f 0 0 0 0, d 0 0 0 0 (0 0 0 0 null); s'],
+  ['', `<svg id=s width=200 height=100 style="content-visibility: hidden"><foreignObject id=f x=10 y=20 width=100 height=50>${D('')}</foreignObject></svg>`, [[15, 25]],
+    'f 10 20 100 50, d 10 20 100 20 (0 0 100 20 f); s'],
+  ['', `<svg id=s width=200 height=100><g style="content-visibility: hidden"><foreignObject id=f x=10 y=20 width=100 height=50 style="content-visibility: hidden">${D('')}</foreignObject></g></svg>`, [[15, 25]],
+    'f 10 20 100 50, d 10 20 100 20 (0 0 100 20 f); d>f>s'],
   ['', `<svg id=s width=200 height=100><foreignObject id=f x=10 y=20 width=100 height=50 style="display: inline">${D('')}</foreignObject></svg>`, [[15, 25]],
     'f 10 20 100 50, d 10 20 100 20 (0 0 100 20 f); d>f>s'],
 ];
@@ -144,4 +148,13 @@ globalThis.foreignLate = () => {
   const apart = document.createElementNS(NS, 'g'), first = one(apart); at.offsetWidth; g.append(apart); read(first);
   shapes(3); read(first); read(one(g)); shapes(1); shapes(1); read(first); read(one(g)); g.lastChild.remove(); g.lastChild.remove(); read(first); read(one(g));
   at.remove(); return said.join(' ');
+};
+// Whether what is in an element is seen, by checkVisibility(), where it has `content-visibility: hidden`: an svg element skips its contents, and nothing in a drawing does, nor an inline box.
+globalThis.foreignSeen = () => {
+  const at = document.createElement('div'); document.body.prepend(at); const H = 'style="content-visibility: hidden"', said = [];
+  for (const [name, html] of [['svg', `<svg ${H}><foreignObject width=50 height=20><b>x</b></foreignObject></svg>`], ['g', `<svg><g ${H}><foreignObject width=50 height=20><b>x</b></foreignObject></g></svg>`],
+    ['foreignObject', `<svg><foreignObject width=50 height=20 ${H}><b>x</b></foreignObject></svg>`], ['div', `<div ${H}><b>x</b></div>`], ['span', `<span ${H}><b>x</b></span>`]]) {
+    at.innerHTML = html; said.push(`${name} ${at.querySelector('b').checkVisibility()}`);
+  }
+  at.remove(); return said.join(', ');
 };

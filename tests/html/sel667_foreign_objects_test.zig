@@ -70,3 +70,11 @@ fn late() !void {
 test "a foreignObject that comes to a drawing after other elements has what is in it laid out, whatever the layout was told of before" {
     try helpers.onFreshThread(late);
 }
+
+fn seen() !void {
+    try answers("foreignSeen()", "svg false, g true, foreignObject true, div false, span true");
+}
+
+test "an svg element with `content-visibility: hidden` skips what is in its foreignObjects; nothing in a drawing skips anything" {
+    try helpers.onFreshThread(seen);
+}
