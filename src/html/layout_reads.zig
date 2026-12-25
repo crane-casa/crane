@@ -364,6 +364,19 @@ fn currentLayout(document: *runtime.Instance) u32 {
     }
 }
 
+/// Whether a read of a box of `document` would lay nothing out.
+pub fn isCurrent(document: *runtime.Instance) bool {
+    return currentLayout(document) != 0;
+}
+
+/// Lays `document` out where that is to do, and has what is scrolled in it moved
+/// back that there is less of (dom.scroll_events.settle).
+pub fn settleScrolls(document: *runtime.Instance) void {
+    if (platform.capabilities.layout == .unsupported) return;
+    const browser = shownDocument(document) orelse return;
+    platform.forceLayout(browser, dom.layout_source.nodeId(document));
+}
+
 /// What the styles of `document` that ask how large a size container is ask of
 /// its layout (dom.style.container_sizes): whether there is one, whether it is
 /// current, and to make it so.

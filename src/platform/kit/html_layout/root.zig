@@ -1008,6 +1008,11 @@ pub const Layout = struct {
         return frame;
     }
 
+    /// Protocol 6.9 forceLayout: with what is scrolled within what there is now (`frameOf`).
+    pub fn makeCurrent(self: *Layout, document: LayoutNode) void {
+        if (self.ensure(document)) |doc| _ = self.frameOf(document, doc);
+    }
+
     noinline fn clampAll(self: *Layout, document: LayoutNode, doc: *DocumentLayout) void {
         doc.clamped_epoch = doc.epoch;
         const page = clampScroll(doc, doc.scroll);
@@ -1146,7 +1151,7 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
         }
 
         pub fn forceLayout(browser: *BrowserPlatform, document: LayoutNode) void {
-            _ = layoutOf(browser).ensure(document);
+            layoutOf(browser).makeCurrent(document);
         }
 
         pub fn setLayoutSource(browser: *BrowserPlatform, layout_source: platform.LayoutSource) void {
