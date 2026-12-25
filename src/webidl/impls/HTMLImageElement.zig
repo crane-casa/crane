@@ -2103,6 +2103,7 @@ fn startDecodeJob(instance: *runtime.Instance, internal: *InternalState, image: 
     internal.endDecodeJob(instance);
     const job = image_decodes.Job.create(image.allocator, .{
         .encoded = encoded,
+        .pixel_bytes = @as(usize, image.width) * image.height * 4,
         .sink = sink,
         // decode() step 1's global: "this's relevant global object",
         // captured here, on the element's thread.

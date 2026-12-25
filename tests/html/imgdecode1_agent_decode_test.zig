@@ -188,12 +188,13 @@ test "imgdecode1: a canvas draws a decoded image as it is and decodes an undecod
     try testing.expectEqual(@as(u32, 1), fixture.decodes().probe.agent.load(.monotonic));
 }
 
-test "imgdecode1: a Browser starts at most one decode thread fewer than its processors, at least one, at most four" {
+test "imgdecode1: a Browser starts at most one decode thread fewer than its processors, at least one, at most eight" {
     const ImageDecodes = dom.image_decodes.ImageDecodes;
     try testing.expectEqual(@as(u32, 1), ImageDecodes.limitFor(0));
     try testing.expectEqual(@as(u32, 1), ImageDecodes.limitFor(1));
     try testing.expectEqual(@as(u32, 1), ImageDecodes.limitFor(2));
     try testing.expectEqual(@as(u32, 2), ImageDecodes.limitFor(3));
     try testing.expectEqual(@as(u32, 4), ImageDecodes.limitFor(5));
-    try testing.expectEqual(@as(u32, 4), ImageDecodes.limitFor(64));
+    try testing.expectEqual(@as(u32, 7), ImageDecodes.limitFor(8));
+    try testing.expectEqual(@as(u32, 8), ImageDecodes.limitFor(64));
 }

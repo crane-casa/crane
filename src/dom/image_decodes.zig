@@ -11,7 +11,8 @@
 //! -> DecodePool::AsyncRun), WebKit to BitmapImage::decode. Crane gives each
 //! Browser a small pool of image decode threads (`ImageDecodes.limitFor`),
 //! each started only when the queue outgrows the idle ones, all joined at
-//! the Browser's end.
+//! the Browser's end. Eight photographs at a time would be half a gigabyte
+//! of pixels, so the pool also has a room for them (`room_for_pixels`).
 //!
 //! The thread holds nothing an agent owns. A job carries the encoded
 //! resource (an atomic reference: available_images.Encoded), the requester's
@@ -48,6 +49,8 @@ pub const Probe = if (builtin.is_test) struct {
     agent: std.atomic.Value(u32) = .init(0),
     /// Decodes run on the Browser's image decode thread.
     thread: std.atomic.Value(u32) = .init(0),
+    /// The most of these that ran at one time (under the pool's lock).
+    most_at_once: u32 = 0,
 } else struct {};
 
 comptime {
@@ -83,6 +86,8 @@ pub const Job = struct {
     /// changed or went): the thread skips a canceled job's decode.
     canceled: std.atomic.Value(bool) = .init(false),
     encoded: *available_images.Encoded,
+    /// What its pixels will take, by its header.
+    pixel_bytes: usize,
     /// The asker's loop's inbox, retained.
     sink: *runtime.TaskSink,
     /// The global the answer is a task of, captured on the asker's thread;
@@ -104,6 +109,7 @@ pub const Job = struct {
 
     pub const Options = struct {
         encoded: *available_images.Encoded,
+        pixel_bytes: usize,
         sink: *runtime.TaskSink,
         global: runtime.global_tasks.CrossThreadGlobal,
         owner: *anyopaque,
@@ -118,6 +124,7 @@ pub const Job = struct {
         self.* = .{
             .allocator = allocator,
             .encoded = options.encoded.retain(),
+            .pixel_bytes = options.pixel_bytes,
             .sink = options.sink.retain(),
             .global = options.global,
             .owner = options.owner,
@@ -185,17 +192,25 @@ pub const ImageDecodes = struct {
     /// idle ones (`post`), all joined at the end (`stop`).
     threads: [max_threads]platform.Thread = undefined,
     thread_count: u32 = 0,
-    /// Threads running a decode now.
+    /// Threads running a decode now, and the pixels they are making.
     busy: u32 = 0,
+    pixels: usize = 0,
+    /// A thread found no room for the queue's first job and waits.
+    held: bool = false,
     /// The most threads this pool starts (`limitFor`).
     limit: u32,
+    /// The most bytes of pixels made at one time, unless one picture has more.
+    room: usize = room_for_pixels,
     probe: Probe = .{},
 
     const State = enum { running, stopping, stopped };
 
-    /// The pool's ceiling: four threads, never more than the machine has
+    /// The pool's ceiling: eight threads, never more than the machine has
     /// processors beside the one that runs the page's script.
-    pub const max_threads = 4;
+    pub const max_threads = 8;
+
+    /// Room for two photographs of 16 megapixels, or for eight of 4.
+    pub const room_for_pixels = 128 << 20;
 
     /// How many decode threads a Browser starts at most on a machine with
     /// `processors` logical processors: one fewer than it has, at least one,
@@ -203,7 +218,8 @@ pub const ImageDecodes = struct {
     /// decodes back to back on one thread measured 1.110 of main's, where
     /// each decode ran on the agent's thread at its fetch end). Gecko's
     /// DecodePool likewise sizes its decode threads by the processor count,
-    /// and Blink's decode requests run on the compositor's tile workers.
+    /// up to 32 (DecodePool::DecodePool); Blink answers decode() one image
+    /// after another, on one worker sequence (cc ImageController).
     pub fn limitFor(processors: u32) u32 {
         return @max(1, @min(max_threads, processors -| 1));
     }
@@ -284,14 +300,33 @@ pub const ImageDecodes = struct {
         }
     }
 
-    /// Under the lock: the queue's first job, taken off it.
+    /// Under the lock: the queue's first job, taken off it for the calling
+    /// thread to run. Null when there is none, and when its pixels have no
+    /// room beside those being made (then `held`): it waits for one of those,
+    /// and those behind it wait with it.
     fn pop(self: *ImageDecodes) ?*Job {
         const job = self.head orelse return null;
+        if (self.busy != 0 and self.pixels +| job.pixel_bytes > self.room) {
+            self.held = true;
+            return null;
+        }
         self.head = job.next;
         if (self.head == null) self.tail = null;
         job.next = null;
         self.queued -= 1;
+        self.busy += 1;
+        self.pixels += job.pixel_bytes;
+        if (comptime builtin.is_test) self.probe.most_at_once = @max(self.probe.most_at_once, self.busy);
         return job;
+    }
+
+    /// Under the lock: a job of so many bytes of pixels has run. Whether
+    /// threads wait for its room.
+    fn ran(self: *ImageDecodes, pixel_bytes: usize) bool {
+        self.busy -= 1;
+        self.pixels -= pixel_bytes;
+        defer self.held = false;
+        return self.held;
     }
 
     /// A thread: one job after another, in the order posted; once stopping,
@@ -304,14 +339,18 @@ pub const ImageDecodes = struct {
             lock(&self.mutex);
             const stopping = self.state != .running;
             const job = if (stopping) null else self.pop();
-            if (job != null) self.busy += 1;
             unlock(&self.mutex);
             if (stopping) return;
             if (job) |next| {
+                const pixel_bytes = next.pixel_bytes;
                 self.run(next);
                 lock(&self.mutex);
-                self.busy -= 1;
+                const waited_for = self.ran(pixel_bytes);
                 unlock(&self.mutex);
+                if (waited_for) {
+                    _ = self.work.fetchAdd(1, .release);
+                    futexIo().futexWake(u32, &self.work.raw, std.math.maxInt(u32));
+                }
                 continue;
             }
             futexIo().futexWaitTimeout(u32, &self.work.raw, seen, .none) catch {};
