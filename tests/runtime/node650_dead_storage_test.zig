@@ -14,6 +14,7 @@
 //!   safe point in eight at most;
 //! - a safe point that frees one collection's dead in slices, with objects made between them, is one: each slice's join the
 //!   first's, and none goes before the next collection's;
+//! - a safe point that frees the dead of two collections is one too: what the younger one's leave joins what the older one's left;
 //! - an object that is no node, whose State's block begins with the engine's word, is kept and issued alike;
 //! - of a document's nodes (`openFor`): a few dead beside what waits take none of it away, and when the maker took nearly all
 //!   that could be issued the newest wait for the next period, each still a least age old when it is issued (lane ins653);
@@ -81,6 +82,16 @@ const Case = struct {
             state._embedded.words = @splat(@intFromPtr(inst.*));
         }
         return again;
+    }
+
+    /// Each of `dead` ends, where the storage is open. How many stayed.
+    fn leave(self: *Case, dead: []const *runtime.Instance) usize {
+        var stayed: usize = 0;
+        for (dead) |inst| {
+            SlabAllocator.markTornDown(inst);
+            if (self.dead.keep(inst)) stayed += 1 else SlabAllocator.freeTornDown(&.{inst});
+        }
+        return stayed;
     }
 
     /// `free` of a document's nodes, all of which script held.
@@ -459,6 +470,45 @@ test "node650: no more stay than were made, none that would all be too young, an
     try testing.expectEqual(@as(usize, 0), case.dead.waiting());
     try testing.expectEqual(null, case.dead.take(State));
     _ = case.free(&made);
+    try testing.expectEqual(before, case.live());
+    try testing.expectEqual(null, case.engine.takeViolation());
+}
+
+test "node650: the dead of two collections that are freed at one safe point stay together, as many as were made" {
+    var case: Case = undefined;
+    try case.start(heap.Config.production);
+    defer case.end();
+    const before = case.live();
+    const young = case.dead.leastAge();
+    var made: [plenty]*runtime.Instance = undefined;
+    var waits: usize = 0;
+    // How many of them the older collection found.
+    for ([_]usize{ 3000, 1000, 100 }) |older| {
+        try testing.expectEqual((waits -| young) / DeadStorage.run_length * DeadStorage.run_length, try case.make(&made));
+        // A script that was in no call's return between the two: nobody could take one of the older one's before the younger one's came.
+        case.dead.open(older);
+        const stayed = case.leave(made[0..older]);
+        // (So few by themselves that all would be too young are the heap's.)
+        try testing.expectEqual(if (older > young) older else 0, stayed);
+        case.dead.open(plenty - older);
+        try testing.expectEqual(plenty - older, case.leave(made[older..]));
+        case.dead.close();
+        waits = stayed + plenty - older;
+        try testing.expectEqual(waits, case.dead.waiting());
+        try testing.expectEqual(before, case.live());
+    }
+    // A third collection's dead were never made here: no more stay than were made.
+    var others: [plenty]*runtime.Instance = undefined;
+    for (&others) |*inst| inst.* = try case.scope.slab.allocWithState(&vtable, State);
+    _ = try case.make(&made);
+    for ([_][]const *runtime.Instance{ made[0..2000], made[2000..], &others }, [_]usize{ 2000, 2000, 0 }) |dead, stay| {
+        case.dead.open(dead.len);
+        try testing.expectEqual(stay, case.leave(dead));
+    }
+    case.dead.close();
+    try testing.expectEqual(@as(usize, plenty), case.dead.waiting());
+    // The next safe point is another one: nobody took any, and they go.
+    try testing.expectEqual(@as(usize, 0), case.free(&.{}));
     try testing.expectEqual(before, case.live());
     try testing.expectEqual(null, case.engine.takeViolation());
 }
