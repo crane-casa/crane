@@ -565,7 +565,13 @@ const Pass = struct {
             if (self.standing.get(at)) |known| break known;
             const level = self.levelParent(at);
             if (level == none) break true;
-            if (self.levelNow(self.tree.get(at).node, self.tree.get(level).isDrawing()) != level) break false;
+            const drawn = self.tree.drawings.getPtr(level);
+            if (self.levelNow(self.tree.get(at).node, drawn != null) != level) {
+                // (No report says to a drawing that it has another list: one that finds the node in it again would
+                // take the box for the node's, of which something was said that nobody read.)
+                if (drawn) |again| again.* = true;
+                break false;
+            }
             at = level;
         };
         // (Those around it are around most of the others that are asked about.)
