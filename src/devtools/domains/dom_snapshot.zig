@@ -805,7 +805,10 @@ const Capture = struct {
             const metrics = row.metrics;
             try t.offset_rects.append(arena, if (metrics) |m| try wholeArray(arena, m.offset) else &.{});
             try t.client_rects.append(arena, if (metrics) |m| try wholeArray(arena, m.client) else &.{});
-            try t.scroll_rects.append(arena, if (metrics) |m| try rectArray(arena, row.scrolled.x, row.scrolled.y, @round(m.scroll_width), @round(m.scroll_height)) else &.{});
+            // (An inline box scrolls nothing, and is said to have no such area.)
+            const scrolls = if (metrics) |m| !m.flags.inline_box else false;
+            const area: [2]f64 = if (scrolls) .{ @round(metrics.?.scroll_width), @round(metrics.?.scroll_height) } else .{ 0, 0 };
+            try t.scroll_rects.append(arena, if (metrics != null) try rectArray(arena, row.scrolled.x, row.scrolled.y, area[0], area[1]) else &.{});
         }
         if (self.include_blended_background_colors) try t.blended_background_colors.append(arena, -1);
         if (self.include_text_color_opacities) try t.text_color_opacities.append(arena, 1);
