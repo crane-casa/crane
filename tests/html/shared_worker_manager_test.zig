@@ -12,6 +12,7 @@ const std = @import("std");
 const testing = std.testing;
 const runtime = @import("runtime");
 const html = @import("html");
+const give_up = @import("give_up");
 const SharedWorkerManager = html.worker_host.SharedWorkerManager;
 const WorkerLink = html.WorkerLink;
 
@@ -199,7 +200,7 @@ test "two threads: the window thread connects and drops owners while a worker th
     const Worker = struct {
         manager: *SharedWorkerManager,
         stop: std.atomic.Value(bool) = .init(false),
-        asked: usize = 0,
+        asked: std.atomic.Value(usize) = .init(0),
 
         fn run(self: *@This()) void {
             var worker_realm: u8 = 0;
@@ -207,12 +208,15 @@ test "two threads: the window thread connects and drops owners while a worker th
                 // A worker realm owns no shared worker: nothing closes.
                 std.debug.assert(self.manager.removeOwner(&worker_realm, null, null) == 0);
                 _ = self.manager.count();
-                self.asked += 1;
+                _ = self.asked.fetchAdd(1, .release);
             }
         }
     };
     var worker: Worker = .{ .manager = &manager };
     const thread = try std.Thread.spawn(.{}, Worker.run, .{&worker});
+    // It asks before the first round: on a busy machine all of them may be over before a new thread has a turn.
+    const waiting: give_up.Deadline = .default();
+    while (worker.asked.load(.acquire) == 0 and waiting.on("the other thread's first turn")) std.Thread.yield() catch {};
 
     var documents: [8]u8 = undefined;
     var round: usize = 0;
@@ -232,7 +236,7 @@ test "two threads: the window thread connects and drops owners while a worker th
     worker.stop.store(true, .release);
     thread.join();
     try testing.expectEqual(@as(usize, 0), manager.count());
-    try testing.expect(worker.asked > 0);
+    try testing.expect(worker.asked.load(.acquire) > 0);
 }
 
 test "hasOwner answers for a Document in a shared worker's owner set, and stops once it leaves" {
