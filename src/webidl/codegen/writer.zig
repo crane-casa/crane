@@ -6303,12 +6303,18 @@ const ImplementedTable = struct {
         return index.isStub(self.impl_name, function);
     }
 
-    /// Whether the member `<name>` that this module declares is off the
-    /// objects, its function `<prefix><name>` put into the table as not
-    /// implemented (GitHub #145, unshipped_members.zig).
+    /// The member `<name>` that this module declares, when it is off the
+    /// objects (GitHub #145, unshipped_members.zig). It has its steps: Zig
+    /// code may call its delegate, which no gate closes.
+    fn hidden(self: *const ImplementedTable, name: []const u8) ?*const unshipped_members.Member {
+        const choice = self.unshipped orelse return null;
+        return choice.hidden(self.interfaceName(), name);
+    }
+
+    /// Whether the member is off the objects, with its function
+    /// `<prefix><name>` put into the table as not implemented.
     fn addHidden(self: *ImplementedTable, prefix: []const u8, name: []const u8) !bool {
-        const choice = self.unshipped orelse return false;
-        const entry = choice.hidden(self.interfaceName(), name) orelse return false;
+        const entry = self.hidden(name) orelse return false;
         const allocator = std.heap.page_allocator;
         try self.entries.append(allocator, .{
             .function = try std.fmt.allocPrint(allocator, "{s}{s}", .{ prefix, name }),
@@ -6702,7 +6708,7 @@ pub fn writeDelegateFunctions(
         } else {
             try writer.print("    pub fn {s}{s}(instance: *runtime.Instance) anyerror!{s} {{\n", .{ get_prefix, sanitized_name, return_type });
         }
-        if (getter_steps == .impl) try writeImplementedGate(writer, impl_name, get_prefix, sanitized_name, attr.name);
+        if (getter_steps == .impl and implemented.hidden(sanitized_name) == null) try writeImplementedGate(writer, impl_name, get_prefix, sanitized_name, attr.name);
         if (getter_steps_over_stub) try writeStubGate(writer, impl_name, get_prefix, sanitized_name);
 
         // Use caching for [SameObject] attributes (all attributes here are own)
@@ -6965,7 +6971,7 @@ pub fn writeDelegateFunctions(
             } else {
                 try implemented.add(set_prefix, sanitized_name, setter_steps);
             }
-            if (setter_steps == .impl) try writeImplementedGate(writer, impl_name, set_prefix, sanitized_name, attr.name);
+            if (setter_steps == .impl and implemented.hidden(sanitized_name) == null) try writeImplementedGate(writer, impl_name, set_prefix, sanitized_name, attr.name);
             // HTML's own steps, with the impl's setter a stub beside them.
             const setter_steps_over_stub = setter_steps == .written and inherited == null and try implemented.isStub(set_prefix, sanitized_name);
             if (setter_steps_over_stub) try writeStubGate(writer, impl_name, set_prefix, sanitized_name);
@@ -7043,7 +7049,11 @@ pub fn writeDelegateFunctions(
             const op = set.operations[0];
             // Static methods use call_static_<name>, instance methods use call_<name>
             // No collision detection needed - convention handles it
-            try writeSingleOperation(writer, impl_name, op, type_registry, &ce_functions);
+            if (implemented.hidden(set.name) != null) {
+                try writeOperationDelegate(writer, impl_name, op, type_registry, "", true, &ce_functions);
+            } else {
+                try writeSingleOperation(writer, impl_name, op, type_registry, &ce_functions);
+            }
         }
     }
 

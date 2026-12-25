@@ -78,6 +78,15 @@ test "a member of a family that is off is not implemented, whatever kind of memb
         ".serialize = @hasDecl(GadgetImpl, \"serialize\"),",
     });
     try out.expect("namespaces/Toolbox.zig", &.{".call_hammer = false, // off the objects (GitHub #145): given_up"});
+    // It has its steps for Zig code: no gate closes its delegate, as one closes a stub's.
+    const gadget = try out.file("interfaces/Gadget.zig");
+    defer testing.allocator.free(gadget);
+    for ([_][]const u8{ "get_label", "set_label", "call_spin" }) |function| {
+        const gate = try std.fmt.allocPrint(testing.allocator, "if (comptime !implemented.{s})", .{function});
+        defer testing.allocator.free(gate);
+        try testing.expect(std.mem.indexOf(u8, gadget, gate) == null);
+    }
+    try testing.expect(std.mem.indexOf(u8, gadget, "if (comptime !implemented.get_size)") != null);
 }
 
 test "a mixin's member is off wherever the mixin is included" {

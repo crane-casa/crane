@@ -474,7 +474,7 @@ const event_handler_names = blk: {
         interfaces.HTMLMediaElement,
         interfaces.SVGAnimationElement,
     }) |Interface| {
-        for (Interface.Meta.properties ++ event_handlers.touchRows(Interface)) |property| {
+        for (.{ Interface.Meta.properties, event_handlers.touchRows(Interface) }) |rows| for (rows) |property| {
             const name: []const u8 = property[0];
             if (name.len <= 2 or !std.mem.startsWith(u8, name, "on")) continue;
             var seen = false;
@@ -484,7 +484,7 @@ const event_handler_names = blk: {
             if (seen) continue;
             if (attribute_names.staticLocalId(name) == null) @compileError(name ++ " is an event handler content attribute: add it to attribute_names.names");
             names = names ++ .{name};
-        }
+        };
     }
     break :blk names;
 };
