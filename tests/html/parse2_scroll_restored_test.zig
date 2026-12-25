@@ -8,6 +8,7 @@ const give_up = @import("give_up");
 const platform = @import("platform");
 const helpers = @import("edges_node_holders_helpers.zig");
 const http = @import("module1_http_server.zig");
+const loop_settle = @import("loop_settle.zig");
 const Browser = @import("browser").Browser;
 
 const head = "<!doctype html><link rel=icon href=data:,><style>body { margin: 0 }</style>";
@@ -20,6 +21,9 @@ const routes = [_]http.Route{
     .{ .path = "/dcl.html", .content_type = "text/html", .body = head ++ "<title>dcl</title><div style='height:3000px'></div><script>addEventListener('DOMContentLoaded', () => scrollTo(0, 0))</script>" },
     .{ .path = "/load.html", .content_type = "text/html", .body = head ++ "<title>load</title><div style='height:3000px'></div><script>addEventListener('load', () => scrollTo(0, 50))</script>" },
     .{ .path = "/after.html", .content_type = "text/html", .body = head ++ "<title>after</title><div style='height:3000px'></div><script>addEventListener('load', () => setTimeout(() => { scrollTo(0, 50); document.title = 'after' })); document.title = 'before'</script>" },
+    // Long some time after its load: `grow()`; and one that says where it is first, or goes on to another entry.
+    .{ .path = "/grows.html", .content_type = "text/html", .body = head ++ "<title>grows</title><div id=d style='height:1000px'></div><script>const grow = () => { d.style.height = '3000px' }</script>" },
+    .{ .path = "/frame.html", .content_type = "text/html", .body = head ++ "<title>frame</title><iframe id=f src=/long.html></iframe><script>const loaded = () => new Promise(done => { f.onload = () => done() })</script>" },
     .{ .path = "/other.html", .content_type = "text/html", .body = head ++ "<title>other</title>" },
 };
 
@@ -71,6 +75,15 @@ const Site = struct {
         defer testing.allocator.free(whole);
         testing.allocator.free(try self.evaluate(whole));
         try self.shows(title);
+    }
+
+    /// The value of `source`, once the page has nothing left to do.
+    fn say(self: *Site, source: []const u8, expected: []const u8) !void {
+        testing.allocator.free(try self.evaluate(source));
+        try loop_settle.settle(self.browser);
+        const got = try self.evaluate("String(typeof f == 'object' ? f.contentWindow.scrollY : scrollY)");
+        defer testing.allocator.free(got);
+        try testing.expectEqualStrings(expected, got);
     }
 
     fn expect(self: *Site, expected: []const u8) !void {
@@ -138,4 +151,49 @@ fn whileItLoads() !void {
 test "a page is where it was as soon as it is long enough, and whatever its scripts scroll until it has loaded" {
     if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
     try helpers.onFreshThread(whileItLoads);
+}
+
+fn onceItGrows() !void {
+    var site: Site = undefined;
+    try site.start();
+    defer site.end();
+    const most = try std.fmt.allocPrint(testing.allocator, "{d}", .{1000 - 768});
+    defer testing.allocator.free(most);
+    for ([_]struct { []const u8, []const u8 }{
+        // As far as it goes, and there once it is long enough.
+        .{ "0", "800" },
+        // But not when it is somewhere else by then: scrolled by a script, or at another entry of its history.
+        .{ "scrollTo(0, 100)", "100" },
+        .{ "history.pushState(0, '', '?next')", most },
+    }) |then| {
+        try site.go("location.href = '/grows.html'", "grows");
+        try site.go("grow(); scrollTo(0, 800); location.href = '/other.html'", "other");
+        try site.go("history.back()", "grows");
+        try site.say("0", most);
+        try site.say(then[0], if (std.mem.eql(u8, then[1], "100")) "100" else most);
+        try site.say("grow()", then[1]);
+        // It is over: what comes later moves nothing.
+        try site.say("scrollTo(0, 30); d.style.height = '4000px'", "30");
+    }
+}
+
+test "a page that is shorter than it was goes back to its place once it grows (GitHub #990)" {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    try helpers.onFreshThread(onceItGrows);
+}
+
+fn inAFrame() !void {
+    var site: Site = undefined;
+    try site.start();
+    defer site.end();
+    try site.go("location.href = '/frame.html'", "frame");
+    try site.say("f.contentWindow.scrollTo(0, 500)", "500");
+    try site.say("f.src = '/other.html'", "0");
+    try site.say("f.contentWindow.history.back()", "500");
+    try site.say("f.contentWindow.scrollTo(0, 600); f.contentWindow.location.reload()", "600");
+}
+
+test "a frame that is loaded again is where it was scrolled to (GitHub #990)" {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    try helpers.onFreshThread(inAFrame);
 }
