@@ -65,6 +65,7 @@ const rp_id = @import("rp_id.zig");
 const client_data = @import("client_data.zig");
 const extensions = @import("extensions.zig");
 const options_json = @import("options_json.zig");
+const stored = @import("stored.zig");
 
 const Instance = runtime.Instance;
 const JSValue = runtime.JSValue;
@@ -86,6 +87,8 @@ pub const max_timeout_ms: u32 = 120000;
 /// credentials_container.cc: the message for a request that timed out or
 /// was not allowed).
 const not_allowed_message = "The operation either timed out or was not allowed. See: https://www.w3.org/TR/webauthn-2/#sctn-privacy-considerations-client.";
+const opaque_origin_message = "The page has an opaque origin.";
+const foreign_frame_message = "The page is in a frame of another origin.";
 
 // ============================================================================
 // The tab's virtual authenticators
@@ -917,10 +920,12 @@ fn makePublicKeyCredential(realm: runtime.Context, record: *const CredentialReco
 }
 
 /// Credential Management 2.2's slots a Credential is made with: its id and
-/// its interface object's [[type]].
+/// its interface object's [[type]]; and what a CredentialUserData (2.2.1) has.
 pub const Credential = struct {
     id: []const u8,
     type: []const u8,
+    name: []const u8 = "",
+    icon_url: []const u8 = "",
 };
 
 // ============================================================================
@@ -969,9 +974,10 @@ fn settingsOf(a: Allocator, realm: runtime.Context, global: *Instance, document:
     };
 }
 
-fn originOf(a: Allocator, global: *Instance) ![]const u8 {
-    const settings = dom.global_settings.of(global) orelse return "null";
-    const serialized = settings.origin(global) catch return "null";
+/// OWNED by the caller.
+pub fn originOf(a: Allocator, global: *Instance) ![]const u8 {
+    const settings = dom.global_settings.of(global) orelse return a.dupe(u8, "null");
+    const serialized = settings.origin(global) catch return a.dupe(u8, "null");
     defer global.ctx.allocator.free(serialized);
     return a.dupe(u8, serialized);
 }
@@ -1069,10 +1075,22 @@ pub fn create(container: *Instance, options: dictionaries.CredentialCreationOpti
     if (options.digital != null) count += 1;
     // 9. None, or more than one.
     if (count != 1) return rejected(realm, domFailure("NotSupportedError", "Exactly one credential type must be requested."));
-    // PasswordCredential, FederatedCredential and DigitalCredential are not
-    // implemented: as a browser without them (their members do not exist
-    // there, so the options name no interface - step 9.2).
-    const pk_options = options.publicKey orelse return rejected(realm, domFailure("NotSupportedError", "This credential type is not supported."));
+    // DigitalCredential is not implemented: as a browser without it (its member
+    // does not exist there, so the options name no interface - step 9.2).
+    const pk_options = options.publicKey orelse {
+        if (options.digital != null) return rejected(realm, domFailure("NotSupportedError", "This credential type is not supported."));
+        // 12. The two others are origin bound. (10. They ask for no permission.)
+        const origin = try originOf(realm.allocator, window.global);
+        defer realm.allocator.free(origin);
+        if (std.mem.eql(u8, origin, "null")) return rejected(realm, domFailure("SecurityError", opaque_origin_message));
+        // 18. [[Create]] of PasswordCredential (3.3.2) and of FederatedCredential (4.2.2).
+        const made = if (options.password) |init| switch (init) {
+            .password_credential_data => |data| try stored.passwordOfData(realm, data),
+            .htmlform_element => |form| try stored.passwordOfForm(realm, form),
+        } else try stored.federatedOfData(realm, options.federated.?);
+        errdefer made.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(made));
+        return (try engine.createResolvedPromise(realm, .{ .instance = made })).take();
+    };
     // 10. The Create Permissions Policy: "publickey-credentials-create".
     if (!(dom.policy_containers.allowedToUse(window.document, .publickey_credentials_create) catch false)) {
         return rejected(realm, domFailure("NotAllowedError", "The 'publickey-credentials-create' feature is not enabled in this document."));
@@ -1354,8 +1372,23 @@ pub fn get(container: *Instance, options: dictionaries.CredentialRequestOptions)
     if (types.count() == 0) return rejected(realm, domFailure("NotSupportedError", "No supported credential type was requested."));
     // 8.
     if (mixedTypes(types)) |message| return rejected(realm, domFailure("NotSupportedError", message));
-    const pk_options = options.publicKey orelse return rejected(realm, domFailure("NotSupportedError", "This credential type is not supported."));
     const mediation = options.mediation orelse ._optional_;
+    const pk_options = options.publicKey orelse {
+        if (types.contains(.digital_credential) or types.contains(.identity) or types.contains(.otp)) return rejected(realm, domFailure("NotSupportedError", "This credential type is not supported."));
+        // A password, or an account of a provider. 10. They are origin bound.
+        const a = realm.allocator;
+        const origin = try originOf(a, window.global);
+        defer a.free(origin);
+        if (std.mem.eql(u8, origin, "null")) return rejected(realm, domFailure("SecurityError", opaque_origin_message));
+        // 12.1-12.2. A password has no conditional mediation and no immediate one.
+        if (mediation == ._conditional_) return rejected(realm, .{ .type_error = "A password credential does not support conditional mediation." });
+        if (options.uiMode) |mode| if (std.mem.eql(u8, mode.asSlice(), "immediate")) return rejected(realm, .{ .type_error = "A password credential does not support uiMode 'immediate'." });
+        // 17.1. [[CollectFromCredentialStore]] (3.3.1, 4.2.1): "Throw a NotAllowedError if sameOriginWithAncestors is not true", and
+        // of a store with nothing in it an empty set (stored.zig).
+        if (!try sameOriginWithAncestors(a, window.global, origin)) return rejected(realm, domFailure("NotAllowedError", foreign_frame_message));
+        // 17.4-17.9. With nothing to choose from, null.
+        return (try engine.createResolvedPromise(realm, JSValue.jsNull)).take();
+    };
     // 12.1. PublicKeyCredential supports conditional mediation.
     // 12.2. uiMode "immediate": PublicKeyCredential does not support it -
     // WebAuthn (Editor's Draft of 25 August 2026) defines no immediate
@@ -1489,11 +1522,19 @@ pub fn store(container: *Instance, credential: *Instance) !JSValue {
         return rejected(engine.currentRealm() orelse container.ctx, domFailure("NotSupportedError", "The global object has no associated Document."));
     };
     const realm = window.realm;
-    _ = credential;
     // 3.
     if (!fullyActive(window.document)) return rejected(realm, domFailure("InvalidStateError", "The document is not fully active."));
-    // 4. A PublicKeyCredential is not origin bound; Crane makes no other
-    // Credential.
+    if (credential.stateAs(interfaces.PasswordCredential.State) != null or credential.stateAs(interfaces.FederatedCredential.State) != null) {
+        // 4. These two are origin bound.
+        const origin = try originOf(realm.allocator, window.global);
+        defer realm.allocator.free(origin);
+        if (std.mem.eql(u8, origin, "null")) return rejected(realm, domFailure("SecurityError", opaque_origin_message));
+        // 9. Their [[Store]] (3.3.3, 4.2.3). 1. "Throw a NotAllowedError if sameOriginWithAncestors is false."
+        if (!try sameOriginWithAncestors(realm.allocator, window.global, origin)) return rejected(realm, domFailure("NotAllowedError", foreign_frame_message));
+        // 2-3. "If the user grants permission to store credentials": nobody does (stored.zig), and undefined is returned all the same.
+        return (try engine.createResolvedPromise(realm, JSValue.jsUndefined)).take();
+    }
+    // 4. A PublicKeyCredential is not origin bound.
     // 7. credential's [[type]] among the active credential types.
     const registry = ceremoniesOf(realm) orelse return rejected(realm, domFailure("NotAllowedError", not_allowed_message));
     if (registry.active(realm)) return rejected(realm, domFailure("NotAllowedError", "A request is already pending."));

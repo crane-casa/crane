@@ -1,54 +1,45 @@
 //! Implementation for PasswordCredential interface
+//!
+//! Credential Management Level 1 3.2: what a page made of a password that its user typed in (credentials.stored).
 
-const std = @import("std");
-const runtime = @import("runtime");
+const credentials = @import("credentials");
 const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
-const enums = @import("enums");
-const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
+const runtime = @import("runtime");
+const std = @import("std");
 const PasswordCredential = interfaces.PasswordCredential;
 
 pub const State = PasswordCredential.State;
 
-pub const ImplError = error{
-    NotImplemented,
+/// 3.2 `password`; copied.
+pub const construction_args = .{"password"};
+
+pub const InternalState = struct {
+    pub const embedded_in_state = true;
+
+    /// OWNED.
+    password: []const u8 = "",
 };
+const Own = runtime.OwnState(State, InternalState);
 
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
-
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
+pub fn initOwn(instance: *runtime.Instance, _: std.mem.Allocator, comptime Made: type, args: anytype) !void {
+    const password: []const u8 = if (comptime @hasField(@TypeOf(args), "password")) try runtime.allocatorOf(instance).dupe(u8, args.password) else "";
+    Own.createFor(Made, instance).* = .{ .password = password };
 }
 
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
+pub fn deinitOwn(instance: *runtime.Instance) void {
+    const own = Own.get(instance) orelse return;
+    runtime.allocatorOf(instance).free(own.password);
+    Own.remove(instance);
 }
 
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
-pub fn call_constructor(instance: *runtime.Instance, args: interfaces.PasswordCredential.ConstructorArgs) !void {
-    _ = instance;
-    _ = args;
-    // TODO: Implement constructor logic with parameters
+/// PasswordCredential(form) and PasswordCredential(data).
+pub fn call_constructor(ctx: runtime.Context, args: PasswordCredential.ConstructorArgs) !*runtime.Instance {
+    return switch (args) {
+        .HTMLFormElement => |form| credentials.stored.passwordOfForm(ctx, form),
+        .PasswordCredentialData => |data| credentials.stored.passwordOfData(ctx, data),
+    };
 }
 
-/// Getter for password
 pub fn get_password(instance: *runtime.Instance) anyerror!runtime.USVString {
-    _ = instance;
-    return error.NotImplemented;
+    return instance.ctx.allocator.dupe(u8, (Own.get(instance) orelse return error.InvalidStateError).password);
 }
