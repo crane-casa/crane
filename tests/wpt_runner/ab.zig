@@ -92,6 +92,7 @@ const host = @import("host");
 const common = @import("window_common");
 const journal = @import("journal.zig");
 const build_compare = @import("build_compare.zig");
+const server_share = @import("server_share.zig");
 
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -143,6 +144,11 @@ pub const Options = struct {
     label: []const u8 = "ab",
     stop_files: []const []const u8 = &.{},
     dry_run: bool = false,
+    /// `--server-places=N`: how many files at once, of all the runs on the
+    /// host, have the test server hand their messages about, on both sides.
+    server_places: u32 = server_share.places,
+    /// `Window.quiet`, for a test; never parsed.
+    quiet: bool = false,
 };
 
 // ---------------------------------------------------------------------------
@@ -1670,7 +1676,7 @@ const RerunSide = struct { records: []const journal.Record, run: *const build_co
 
 /// The whole A/B; its exit status.
 pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
-    var w: Window = .{ .arena = arena, .io = io, .opts = opts, .measure = "", .wpt_root = "" };
+    var w: Window = .{ .arena = arena, .io = io, .opts = opts, .measure = "", .wpt_root = "", .quiet = opts.quiet };
     const input = struct {
         fn f(win: *Window, comptime fmt: []const u8, args: anytype) Exit {
             win.say("INPUT CHECK FAILED: " ++ fmt, args);
@@ -3055,6 +3061,115 @@ test "the command line: a shared base needs its store and is the only base; --sa
     // The drift guard needs its reruns.
     try testing.expectEqual(@as(?Options, null), try parseArgs(a, &.{ "--tip=/t", "--tip-commit=x", "--base-shared=5a4bfd4a7", "--store=/s", "--out=/o", "--reruns=0" }, &why));
     try testing.expectEqualStrings("--base-shared reruns every changed file on both sides in the window: --reruns of at least 1", why);
+}
+
+/// Two sides for a whole A/B in `dir`: a WPT tree, a wrapper, and frozen dirs whose runners are scripts.
+const FakeSides = struct {
+    a: Allocator,
+    dir: Io.Dir,
+    root: []const u8,
+
+    const list = "dom/a.html\n" ++ timers_dir ++ "/b.html\n";
+    const now = "shared-queue server-places";
+    const before = "shared-queue";
+
+    fn init(a: Allocator, dir: Io.Dir) !FakeSides {
+        const io = testing.io;
+        try dir.createDirPath(io, "wpt/resources");
+        try dir.writeFile(io, .{ .sub_path = "wpt/resources/testharness.js", .data = "" });
+        // `<measure> run <label> <runners> <runner> ...`, with /bin/sh as the wrapper, runs this script.
+        try dir.writeFile(io, .{ .sub_path = "wpt/run", .data = "shift 2; exec \"$@\"\n" });
+        return .{ .a = a, .dir = dir, .root = try dir.realPathFileAlloc(io, ".", a) };
+    }
+
+    /// A frozen dir named `name`. Its runner answers `--capabilities` with `capabilities`, and refuses `--server-places` when they do not
+    /// name it, as a runner refuses every option that it does not know. It passes `passed` subtests of each listed file, and a line of
+    /// <name>/given says for each of its runs how many places it was given.
+    fn freeze(f: FakeSides, name: []const u8, commit: []const u8, capabilities: []const u8, passed: u32) ![]const u8 {
+        const io = testing.io;
+        const dir = try std.fs.path.join(f.a, &.{ f.root, name });
+        var d = try f.dir.createDirPathOpen(io, name, .{});
+        defer d.close(io);
+        try d.writeFile(io, .{ .sub_path = "wpt_runner", .flags = .{ .permissions = .executable_file }, .data = try std.fmt.allocPrint(f.a,
+            \\#!/bin/sh
+            \\if [ "$1" = --capabilities ]; then echo "wpt_runner capabilities: {s}" >&2; exit 0; fi
+            \\places=; for x in "$@"; do case "$x" in --output=*) out=${{x#--output=}} ;; --from-file=*) list=${{x#--from-file=}} ;; --server-places=*) places=${{x#--server-places=}} ;; esac; done
+            \\echo "${{places:-not}} given" >> "{s}/given"
+            \\case "{s}" in *server-places*) ;; *) [ -z "$places" ] || exit 2 ;; esac
+            \\mkdir -p "$out"; i=0
+            \\while read -r p; do echo "{{\"index\":$i,\"path\":\"$p\",\"context\":\"\",\"status\":\"OK\",\"passed\":{d}}}" >> "$out/journal.jsonl"; i=$((i+1)); done < "$list"
+            \\
+        , .{ capabilities, dir, capabilities, passed }) });
+        var hex: [64]u8 = undefined;
+        try common.sha256File(io, try std.fs.path.join(f.a, &.{ dir, "wpt_runner" }), &hex);
+        try d.writeFile(io, .{ .sub_path = "SHA256SUMS", .data = try std.fmt.allocPrint(f.a, "{s}  wpt_runner\n", .{&hex}) });
+        try d.writeFile(io, .{ .sub_path = "worklist.txt", .data = list });
+        try d.writeFile(io, .{ .sub_path = "wpt_build_differences.txt", .data = "" });
+        try d.writeFile(io, .{ .sub_path = "BUILD_INFO", .data = try std.fmt.allocPrint(f.a, "tree=lane/x {s}\n", .{commit}) });
+        return dir;
+    }
+
+    /// The A/B of the two, each file of the list compared, run again and timed once.
+    fn options(f: FakeSides, tip: []const u8, out: []const u8) !Options {
+        return .{ .tip = tip, .tip_commit = "97ab1aaf2", .out = try std.fs.path.join(f.a, &.{ f.root, out }), .full = true, .steps = &.{ .ab, .rerun, .timers }, .reruns = 1, .timers = 1, .wpt_root = try std.fs.path.join(f.a, &.{ f.root, "wpt" }), .measure = "/bin/sh", .quiet = true };
+    }
+
+    fn given(f: FakeSides, dir: []const u8) ![]const u8 {
+        return Io.Dir.cwd().readFileAlloc(testing.io, try std.fs.path.join(f.a, &.{ dir, "given" }), f.a, .limited(1 << 20));
+    }
+};
+
+test "both sides of an A/B have as many files at once that send by the test server, and one from before there was a number has the other run without (GitHub #1580)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]struct { base: []const u8, asked: u32, base_given: []const u8, tip_given: []const u8 }{
+        .{ .base = FakeSides.now, .asked = 7, .base_given = "7 given\n", .tip_given = "7 given\n" },
+        .{ .base = FakeSides.now, .asked = 0, .base_given = "0 given\n", .tip_given = "0 given\n" },
+        .{ .base = FakeSides.before, .asked = 7, .base_given = "not given\n", .tip_given = "0 given\n" },
+    }) |case| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const sides: FakeSides = try .init(a, tmp.dir);
+        const base = try sides.freeze("base", "0aa42fcdc", case.base, 1);
+        const tip = try sides.freeze("tip", "97ab1aaf2", FakeSides.now, 2);
+        var o = try sides.options(tip, "out");
+        o.base = base;
+        o.base_commit = "0aa42fcdc";
+        o.server_places = case.asked;
+        try testing.expectEqual(Exit.clean, try run(a, testing.io, o));
+        // The comparison, the changed files' re-run and the timers: three runs of a side.
+        try testing.expectEqualStrings(try std.mem.concat(a, u8, &.{ case.base_given, case.base_given, case.base_given }), try sides.given(base));
+        try testing.expectEqualStrings(try std.mem.concat(a, u8, &.{ case.tip_given, case.tip_given, case.tip_given }), try sides.given(tip));
+    }
+}
+
+test "against a generation, the tip has as many files at once that send by the test server as the generation's run had (GitHub #1580)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]struct { field: []const u8, given: []const u8 }{
+        .{ .field = ",\"server_places\":9", .given = "9 given\n" },
+        .{ .field = "", .given = "0 given\n" },
+    }) |case| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const sides: FakeSides = try .init(a, tmp.dir);
+        const generation = try sides.freeze("main-0aa42fcdc", "0aa42fcdc", FakeSides.before, 1);
+        try tmp.dir.createDirPath(testing.io, "main-0aa42fcdc/full");
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "main-0aa42fcdc/full/journal.jsonl", .data = try std.fmt.allocPrint(a,
+            \\{{"index":0,"path":"dom/a.html","context":"","status":"CRASH","passed":0}}
+            \\{{"index":1,"path":"{s}/b.html","context":"","status":"OK","passed":1{s}}}
+            \\
+        , .{ timers_dir, case.field }) });
+        const tip = try sides.freeze("tip", "97ab1aaf2", FakeSides.now, 2);
+        var o = try sides.options(tip, "out");
+        o.base_generation = generation;
+        o.steps = &.{.ab};
+        o.reruns = 0;
+        try testing.expectEqual(Exit.clean, try run(a, testing.io, o));
+        try testing.expectEqualStrings(case.given, try sides.given(tip));
+    }
 }
 
 test "the window and the command line compile in the test build (the tests above reach only their parts)" {
