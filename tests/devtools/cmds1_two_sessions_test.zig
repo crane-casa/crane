@@ -184,5 +184,9 @@ test "a tab that is loaded again after its crash asks for nothing that a session
     _ = try page.ok(by_rule, refuse);
     try page.crash();
     try page.goOn("/page");
-    try page.expect("TypeError", "fetch('/refused').then(answer => answer.text(), error => error.name)");
+    const fetched = "fetch('/refused').then(answer => answer.text(), error => error.name)";
+    try page.expect("TypeError", fetched);
+    // They are still the ones that it may replace.
+    _ = try page.ok(by_rule, refuse_none);
+    try page.expect("reached", fetched);
 }

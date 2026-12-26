@@ -58,7 +58,8 @@ pub const State = struct {
     /// is (Chrome 157: raw-CDP probe, lane mcp4 F1-follow-up,
     /// tmp/probes/mcp4-workers/result-3.txt). Network.disable clears either,
     /// as in Chrome (NetworkHandler::Disable's SetNetworkConditions({},
-    /// false)). Only the record's network rules are used; OWNED
+    /// false)). Only the record's network rules are used, as nobody's: it is
+    /// the session's alone, and goes to another object of it at a crash. OWNED
     /// (session.allocator).
     rules: host_overrides.HostOverrides = .{},
     /// Whether they are emulateNetworkConditionsByRule's.
@@ -317,7 +318,7 @@ pub fn emulateNetworkConditionsByRule(session: *PageSession, params: N.emulateNe
     defer rules_mod.freeRules(session.allocator, rules);
     // Kept on the session, and on the tab from now on, whether Network is
     // enabled or not (State.rules).
-    try session.states.Network.rules.setNetworkConditions(session.allocator, @intFromPtr(session), rules);
+    try session.states.Network.rules.setNetworkConditions(session.allocator, 0, rules);
     session.states.Network.by_rule = true;
     try applyRules(session);
     return .{ .ruleIds = try rules_mod.ruleIds(arena, params.matchedNetworkConditions.len) };
@@ -338,10 +339,10 @@ pub fn emulateNetworkConditions(session: *PageSession, params: N.emulateNetworkC
     // above does not wait for it.
     const state = &session.states.Network;
     if (cond.isDefault()) {
-        try state.rules.setNetworkConditions(session.allocator, owner, &.{});
+        state.rules.freeNetworkConditions(session.allocator);
     } else {
         const one = [_]host_overrides.NetworkRule{.{ .url_pattern = "", .conditions = cond }};
-        try state.rules.setNetworkConditions(session.allocator, owner, &one);
+        try state.rules.setNetworkConditions(session.allocator, 0, &one);
     }
     state.by_rule = false;
     // Rules by address that this one replaces go in any case.
