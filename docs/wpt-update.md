@@ -53,7 +53,8 @@ with `--delete` into the live tree of whichever host it lands on (`tmp/remote/cr
    (about 16 s; MANIFEST.json is gitignored in the fork).
 3. **The worklist delta**: `python3 tools/wpt_subset.py --manifest <clone>/MANIFEST.json --worklist tmp/<x>.txt`.
    On the OLD manifest the script must still write today's worklist byte for byte. Follow upstream
-   renames in INCLUDE/EXCLUDE, and drop entries for deleted files. For every new file, apply the
+   renames in INCLUDE/EXCLUDE, and drop entries for deleted files. A new top folder ends the script
+   until it has a row in INCLUDE or in OUT_FOLDERS, with the reason. For every new file, apply the
    scope line: ratified spec, shipped by at least one browser, not tentative, no geometry. Use the
    wpt.fyi summaries of the target run (`results_url` in `/api/runs`) as evidence. Check
    `tools/wpt_gate_exemptions.txt`, `tools/wpt_loss_dispositions.txt` and

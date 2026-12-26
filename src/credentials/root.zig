@@ -25,6 +25,8 @@ pub const options_json = @import("options_json.zig");
 /// The steps that run in a realm (not part of the src-credentials suite:
 /// they need an engine; tests/credentials and the WPT files cover them).
 pub const client = @import("client.zig");
+pub const stored = @import("stored.zig");
+pub const user_data = @import("user_data.zig");
 
 test {
     _ = cbor;

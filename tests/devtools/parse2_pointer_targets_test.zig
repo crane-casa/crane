@@ -83,8 +83,8 @@ test "a text in an element without a box is hit for that element, and a shadow r
         .{ "at(document, 5, 0) + ', ' + all(document, 5, 0)", "link, link d0 body html" },
         .{ "at(document, 5, 1) + ', ' + all(document, 15, 1)", "outer, inner d1 body html" },
         .{ "at(document, 5, 2) + ' ' + at(document, 5, 3) + ' ' + at(document, 5, 4)", "d2 d3 d4" },
-        // A text in a slot is its host's child.
-        .{ "at(document, 5, 5) + ' ' + at(slotted.shadowRoot, 5, 5) + ', ' + all(slotted.shadowRoot, 5, 5)", "slotted slotted, slotted button d5 body html" },
+        // A text in a slot is its host's child, and the host is around the button that has the slot.
+        .{ "at(document, 5, 5) + ' ' + at(slotted.shadowRoot, 5, 5) + ', ' + all(slotted.shadowRoot, 5, 5)", "slotted slotted, button slotted d5 body html" },
         .{ "at(document, 5, 6) + ' ' + all(document, 5, 6)", "plain plain d6 body html" },
         .{ "[5, 45, 85].map(x => at(plain.shadowRoot, x, 6)).join(' ') + ', ' + all(plain.shadowRoot, 5, 6)", "span fallback plain, span plain d6 body html" },
         .{ "String(plain.shadowRoot.elementFromPoint(-1, 5))", "null" },

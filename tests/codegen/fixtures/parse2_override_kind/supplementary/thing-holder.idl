@@ -1,0 +1,4 @@
+// The attribute of webref's Thing is an operation now.
+partial interface Thing {
+  Thing? holder();
+};

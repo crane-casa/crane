@@ -7,7 +7,7 @@
 //! text_metrics.zig has; the rules for them are Blink's (read, no code taken).
 //! A text field is as wide as `size` average characters, and what its widest
 //! one is wider than that (LayoutTextControlSingleLine::
-//! PreferredContentLogicalWidth), a textarea as `cols` characters and a 15 px
+//! PreferredContentLogicalWidth), a textarea as `cols` of them and a 15 px
 //! scrollbar, `rows` lines high. A field for a date or a time is as wide as
 //! what it says in English and the button of its picker. A drop-down box is as
 //! wide as its widest option's label, 4 px before it and 16 for the arrow, and
@@ -32,8 +32,15 @@ const Box = box_tree.Box;
 pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, cb_height: ?f64, extra_h: f64, extra_v: f64, room: ?f64) struct { f64, f64 } {
     const style = box.style;
     const natural = naturalOf(box, own);
-    var ratio: ?f64 = if (natural.ratio > 0) natural.ratio else if (keepsRatio(box.replaced) and natural.has_width and natural.has_height and natural.width > 0 and natural.height > 0) natural.width / natural.height else null;
-    if (style.aspect_ratio > 0 and !(style.aspect_ratio_auto and ratio != null)) ratio = style.aspect_ratio;
+    // (One with size containment has none of its own: `containedSize`.)
+    const has_ratio = keepsRatio(box.replaced) and style.size_containment == .none;
+    var ratio: ?f64 = if (natural.ratio > 0) natural.ratio else if (has_ratio and natural.has_width and natural.has_height and natural.width > 0 and natural.height > 0) natural.width / natural.height else null;
+    if (style.aspect_ratio > 0 and !(style.aspect_ratio_auto and ratio != null and !natural.stands_in)) ratio = style.aspect_ratio;
+    // What the ratio relates is the box that box-sizing names where the style says a
+    // ratio alone, and else the content box "always" (CSS Sizing 4 4).
+    const alone = style.aspect_ratio > 0 and !style.aspect_ratio_auto;
+    const edge_h = if (alone) extra_h else 0;
+    const edge_v = if (alone) extra_v else 0;
     // CSS 2 10.4 and 10.7: the least and the largest of each, the least winning.
     var least: [2]f64 = .{ style_mod.clamp(style, 0, style.min_width, .{ .kind = .none }, cb_width, extra_h), style_mod.clamp(style, 0, style.min_height, .{ .kind = .none }, cb_height, extra_v) };
     var most: [2]f64 = .{
@@ -53,27 +60,28 @@ pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, 
     const specified_h = style_mod.contentSize(style, style.height, cb_height, extra_v);
     if (specified_w) |sw| {
         const w = held(sw, least[0], most[0]);
-        const h = specified_h orelse if (ratio) |r| w / r else if (natural.has_height) natural.height else 150;
+        const h = specified_h orelse if (ratio) |r| (w + edge_h) / r - edge_v else if (natural.has_height) natural.height else 150;
         return .{ w, held(h, least[1], most[1]) };
     }
     if (specified_h) |sh| {
         const h = held(sh, least[1], most[1]);
-        const w = if (ratio) |r| h * r else if (natural.has_width) natural.width else 300;
+        const w = if (ratio) |r| (h + edge_v) * r - edge_h else if (natural.has_width) natural.width else 300;
         return .{ held(w, least[0], most[0]), h };
     }
     const r = ratio orelse return .{
         held(if (natural.has_width) natural.width else 300, least[0], most[0]),
         held(if (natural.has_height) natural.height else 150, least[1], most[1]),
     };
-    const w: f64, const h: f64 = if (natural.has_width) .{ natural.width, natural.width / r } else if (natural.has_height) .{ natural.height * r, natural.height } else around: {
+    const w: f64, const h: f64 = if (natural.has_width) .{ natural.width + edge_h, (natural.width + edge_h) / r } else if (natural.has_height) .{ (natural.height + edge_v) * r, natural.height + edge_v } else around: {
         // CSS 2 10.3.2's suggestion: as wide as a block that is not replaced, if
         // that does not depend on it. Where it does it asks for nothing, but a
         // percentage of it for the default width (Chrome 160 and Firefox 162:
         // GitHub #1277).
         const all: f64 = room orelse if (style.width.has_percent) 300 else 0;
-        break :around .{ all, all / r };
+        break :around .{ all + edge_h, (all + edge_h) / r };
     };
-    return withinLimits(style_mod.bounded(w), style_mod.bounded(h), r, least, most);
+    const size = withinLimits(style_mod.bounded(w), style_mod.bounded(h), r, .{ least[0] + edge_h, least[1] + edge_v }, .{ most[0] + edge_h, most[1] + edge_v });
+    return .{ @max(0, size[0] - edge_h), @max(0, size[1] - edge_v) };
 }
 
 /// What `min-content`, `max-content` and `fit-content` say of the least or the largest
@@ -191,17 +199,18 @@ fn withinLimits(w: f64, h: f64, ratio: f64, least: [2]f64, most: [2]f64) struct 
     return .{ w, h };
 }
 
-/// How far below the top of its border box a form control's baseline is, by
-/// which it stands on a line (HTML 15.5 leaves it to the user agent); null for
-/// one that stands on its bottom margin edge as an image does (CSS 2 10.8.1).
+/// How far below the top of its border box a form control's baseline is (HTML 15.5
+/// leaves it to the user agent); null for one that has none, as an image (CSS 2
+/// 10.8.1).
 ///
 /// A field and a drop-down box: their one line's, which is in the middle of the
 /// content box, higher than it or lower, but for a drop-down box's, which is
-/// never above its top. A file's: its line's, at the top. A
-/// colour's: the content box's bottom edge. A box to tick stands on its own edge,
-/// whatever its margins are, unless the page draws it (`appearance: none`). Chrome 159, Firefox 161 and Safari 27.3 have all of
-/// these, but for a pixel or two of a box to tick in the last two; a textarea
-/// has its margin edge in Chrome and Safari.
+/// never above its top. A file's: its line's, at the top but for `align-content`. A
+/// colour's: the content box's bottom edge. A box to tick has none, and stands on a
+/// line on its own edge (inline.zig `atomicBaseline`). Chrome 159, Firefox 161 and
+/// Safari 27.3 have all of these, but for a pixel or two of a box to tick in the last
+/// two. A text area and a list box: their first line's, which is not where they stand on
+/// a line (`hasRows`).
 pub fn baseline(box: *const Box, own: ?platform.NaturalSize, content_height: f64) ?f64 {
     const border = box.border();
     const start = border[style_mod.top] + box.padding[style_mod.top];
@@ -209,10 +218,14 @@ pub fn baseline(box: *const Box, own: ?platform.NaturalSize, content_height: f64
     return switch (box.replaced) {
         .text_input => start + inTheMiddle(content_height, textLine(box.style, content_height, font), font),
         .date_input => start + inTheMiddle(content_height, fieldLine(box.style, font), font),
-        .file => start + fileLine(box.style, font)[0],
-        .select => if (own != null and isListBox(own.?)) null else start + inTheMiddle(@max(content_height, dropDownHeight(box.style, font)), labelHeight(box.style, font), font),
+        // (A block with that line in it, which `align-content` moves: Chrome and Firefox.)
+        .file => blk: {
+            const over, const under = fileLine(box.style, font);
+            break :blk start + block.belowTop(box.style, content_height - over - under) + over;
+        },
+        .textarea => start + style_mod.leadingAbove(style_mod.lineHeight(box.style, font) - font.ascent() - font.descent()) + font.ascent(),
+        .select => if (own != null and isListBox(own.?)) start + font.ascent() else start + inTheMiddle(@max(content_height, dropDownHeight(box.style, font)), labelHeight(box.style, font), font),
         .color => start + content_height,
-        .checkbox, .radio => if (box.style.appearance_none) null else start + content_height + box.padding[style_mod.bottom] + border[style_mod.bottom],
         else => null,
     };
 }
@@ -267,8 +280,30 @@ fn dropDownHeight(style: *const platform.LayoutStyle, font: text_metrics.Font) f
 
 /// The natural size a replaced element is sized from: its own (an image's
 /// decoded size, a canvas's bitmap) or HTML's and Chrome's defaults for the
-/// kind.
+/// kind, and what size containment leaves of it.
 pub fn naturalOf(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSize {
+    const natural = uncontained(box, own);
+    return if (box.style.size_containment == .none) natural else containedSize(box, natural);
+}
+
+/// CSS Contain 2 3.1 and 3.2: a replaced element with size containment has a natural
+/// width (and with `contain: size` a height) of 0 and no natural ratio, or what
+/// `contain-intrinsic-size` says (CSS Sizing 4 5.1). A control of a form and the
+/// controls of a sound keep the size that they are drawn in: the browsers differ for
+/// each kind of those (Chrome 160 and Firefox 162).
+noinline fn containedSize(box: *const Box, natural: platform.NaturalSize) platform.NaturalSize {
+    if (isControl(box.replaced) or box.replaced == .audio) return natural;
+    const style = box.style;
+    const both = style.size_containment == .size;
+    return .{
+        .has_width = true,
+        .width = @max(0, style.contain_intrinsic_width),
+        .has_height = both or natural.has_height,
+        .height = if (both) @max(0, style.contain_intrinsic_height) else natural.height,
+    };
+}
+
+fn uncontained(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSize {
     const font = text_metrics.Font.of(box.style);
     const line = style_mod.lineHeight(box.style, font);
     const field_line = fieldLine(box.style, font);
@@ -285,7 +320,10 @@ pub fn naturalOf(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSi
         .frame => sized(0, 0),
         .audio => sized(300, 54),
         // HTML 15.5.3, "converting a character width to pixels".
-        .text_input => sized(natural.width * font.averageAdvance() + @max(0, font.widestAdvance() - font.averageAdvance()), field_line),
+        .text_input => blk: {
+            const average, const widest = font.characterWidths(box.style);
+            break :blk sized(@ceil(natural.width * average + @max(0, widest - average)), field_line);
+        },
         .date_input => blk: {
             const field = date_fields.all[@trunc(natural.width)];
             break :blk sized(field.characters * font.advance('0') + field.beside, @max(field_line + 2, field.least_height));
@@ -295,7 +333,7 @@ pub fn naturalOf(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSi
             const over, const under = fileLine(box.style, font);
             break :blk sized(@ceil(34 * font.advance('0')), over + under);
         },
-        .textarea => sized(@ceil(natural.width * font.advance('0')) + scrollbar, natural.height * line),
+        .textarea => sized(@ceil(natural.width * font.characterWidths(box.style)[0]) + scrollbar, natural.height * line),
         // (`labels` has its width.)
         .select => if (isListBox(natural)) blk: {
             // CSS Sizing of a row: Blink's `option { min-block-size: 1.2em; padding: 0 2px 1px }`.
@@ -337,6 +375,11 @@ const file_button_edge = 3;
 /// What a drop-down box has before its label, and after it with the arrow.
 const drop_down_start = 4;
 const drop_down_end = 16;
+
+/// Whether `box` shows several lines of its own: a text area, a list box.
+pub fn hasRows(box: *const Box, own: ?platform.NaturalSize) bool {
+    return box.replaced == .textarea or box.replaced == .select and own != null and isListBox(own.?);
+}
 
 /// Whether a select is a list box, of `natural.height` rows; a drop-down box has
 /// 0 (HTML 15.5.16).
@@ -399,6 +442,17 @@ test "an image with only a natural size is that size; with a width, the ratio se
     style.width = .{};
     try testing.expectEqual(@as(f64, 300), contentSize(&box, natural, 800, null, 0, 0, null)[0]);
     try testing.expectEqual(@as(f64, 150), contentSize(&box, natural, 800, null, 0, 0, null)[1]);
+}
+
+test "a picture's own ratio counts before one with `auto`, that of a sign for a missing one after it (GitHub #1505)" {
+    var style: platform.LayoutStyle = .{ .aspect_ratio = 4, .aspect_ratio_auto = true, .width = .fixed(100) };
+    const box: Box = .{ .node = .none, .node_kind = .element, .kind = .atomic_inline, .style = &style, .replaced = .image };
+    var natural = sized(16, 16);
+    try testing.expectEqual(@as(f64, 100), contentSize(&box, natural, 800, null, 0, 0, null)[1]);
+    natural.stands_in = true;
+    try testing.expectEqual(@as(f64, 25), contentSize(&box, natural, 800, null, 0, 0, null)[1]);
+    style.aspect_ratio = 0;
+    try testing.expectEqual(@as(f64, 100), contentSize(&box, natural, 800, null, 0, 0, null)[1]);
 }
 
 test "each row of the table of CSS 2 10.4 for a picture of 300 by 150; a frame has no ratio to keep" {

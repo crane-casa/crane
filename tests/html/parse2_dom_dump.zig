@@ -74,6 +74,34 @@ pub const Dumper = struct {
         try self.out.print(self.allocator, "{f}", .{std.zig.fmtString(owned.asSlice())});
     }
 
+    /// Fails unless each ID in the tree scope `scope`, a Document or a ShadowRoot, finds the first of the scope's elements that has it, in tree order
+    /// (DOM 4.2.4 "getElementById()"), whatever the other parse finds.
+    pub fn idsFindTheirElements(self: *Dumper, scope: *runtime.Instance) !void {
+        var known: std.StringHashMapUnmanaged(void) = .empty;
+        defer known.deinit(self.allocator);
+        try self.idsBelowFindThem(scope, scope, &known);
+    }
+
+    fn idsBelowFindThem(self: *Dumper, scope: *runtime.Instance, parent: *runtime.Instance, known: *std.StringHashMapUnmanaged(void)) anyerror!void {
+        var child = try interfaces.Node.get_firstChild(parent);
+        while (child) |each| : (child = try interfaces.Node.get_nextSibling(each)) {
+            if (try interfaces.Node.get_nodeType(each) != 1) continue;
+            for (0..dom.element_attributes.count(each)) |i| {
+                const attribute = dom.element_attributes.at(each, i) orelse continue;
+                if (attribute.namespace != null or attribute.value.len == 0 or !std.mem.eql(u8, attribute.local_name, "id")) continue;
+                if ((try known.getOrPut(self.allocator, attribute.value)).found_existing) continue;
+                const found = switch (dom.tree_ordered_map.elementById(scope, attribute.value)) {
+                    .unindexed => continue,
+                    .found => |element| element,
+                };
+                if (found == each) continue;
+                std.log.err("the ID \"{f}\" finds {s} in its tree scope", .{ std.zig.fmtString(attribute.value), if (found == null) "nothing" else "another element than its first" });
+                return error.IdNotFound;
+            }
+            try self.idsBelowFindThem(scope, each, known);
+        }
+    }
+
     pub fn children(self: *Dumper, parent: *runtime.Instance, depth: usize) anyerror!void {
         var child = try interfaces.Node.get_firstChild(parent);
         while (child) |each| : (child = try interfaces.Node.get_nextSibling(each)) try self.dumpNode(each, depth);
@@ -101,6 +129,7 @@ pub const Dumper = struct {
                     for (0..depth + 1) |_| try self.out.appendSlice(self.allocator, "  ");
                     try self.out.print(self.allocator, "#shadow-root @{d}\n", .{try self.documentIndex(shadow)});
                     try self.children(shadow, depth + 2);
+                    try self.idsFindTheirElements(shadow);
                 }
             },
             3, 8 => {
@@ -134,6 +163,8 @@ pub const Case = struct {
     data: []const u8,
     context: ?[]const u8 = null,
     scripting: bool = false,
+    /// Whether `<template shadowrootmode>` makes a shadow root, as in a page and for setHTMLUnsafe().
+    shadow_roots: bool = false,
     /// What the tree builder took in content runs.
     counts: ?*html.parser.ContentRunCounts = null,
 };
@@ -158,18 +189,19 @@ pub fn build(allocator: Allocator, document: *runtime.Instance, case: Case, path
         }
         const context = try interfaces.Document.call_createElementNS(document, runtime.DOMString.initInterned(namespace), runtime.DOMString.initInterned(local_name), .{ .was_passed = false, .value = undefined });
         defer dom.node_creation.destroyUninserted(context);
-        const fragment = dom_parser.parseFragmentWith(ctx.allocator, ctx, case.data, context, .{ .use_conversion = use_conversion, .content_runs = content_runs, .run_counts = case.counts }) catch |err| {
+        const fragment = dom_parser.parseFragmentWith(ctx.allocator, ctx, case.data, context, .{ .use_conversion = use_conversion, .content_runs = content_runs, .run_counts = case.counts, .allow_declarative_shadow_roots = case.shadow_roots }) catch |err| {
             return std.fmt.allocPrint(allocator, "error {s}", .{@errorName(err)});
         };
         defer dom.node_creation.destroyUninserted(fragment);
         try dumper.children(fragment, 0);
     } else {
-        const parsed = dom_parser.parseHTML(ctx.allocator, ctx, case.data, .{ .scripting_enabled = case.scripting, .use_conversion = use_conversion, .content_runs = content_runs, .run_counts = case.counts }) catch |err| {
+        const parsed = dom_parser.parseHTML(ctx.allocator, ctx, case.data, .{ .scripting_enabled = case.scripting, .allow_declarative_shadow_roots = case.shadow_roots, .use_conversion = use_conversion, .content_runs = content_runs, .run_counts = case.counts }) catch |err| {
             return std.fmt.allocPrint(allocator, "error {s}", .{@errorName(err)});
         };
         defer dom.node_creation.destroyUninserted(parsed);
         try dumper.out.print(allocator, "mode {s} @{d}\n", .{ @tagName(dom.document_internals.getMode(parsed) orelse .no_quirks), try dumper.documentIndex(parsed) });
         try dumper.children(parsed, 0);
+        try dumper.idsFindTheirElements(parsed);
     }
     return dumper.out.toOwnedSlice(allocator);
 }
@@ -206,5 +238,6 @@ pub fn write(allocator: Allocator, page_document: *runtime.Instance, input: []co
     defer dumper.deinit();
     try dumper.out.print(allocator, "mode {s} @{d}\n", .{ @tagName(dom.document_internals.getMode(document) orelse .no_quirks), try dumper.documentIndex(document) });
     try dumper.children(document, 0);
+    try dumper.idsFindTheirElements(document);
     return dumper.out.toOwnedSlice(allocator);
 }

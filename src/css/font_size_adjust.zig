@@ -43,6 +43,18 @@ pub const MetricResolver = struct {
     /// capability, and the cascade skips that candidate before computation.
     /// The selected face's absent-metric fallback belongs to this provider.
     resolve: *const fn (?*anyopaque, request.View, Metric) ?f64,
+    /// How high a line of a font is, that many px large, where `line-height` is
+    /// `normal`; and one of the root element's font.
+    line: *const fn (?*anyopaque, request.View, f64) ?f64 = noLine,
+    rootLine: *const fn (?*anyopaque) ?f64 = noRootLine,
+
+    fn noLine(_: ?*anyopaque, _: request.View, _: f64) ?f64 {
+        return null;
+    }
+
+    fn noRootLine(_: ?*anyopaque) ?f64 {
+        return null;
+    }
 };
 
 /// The caller owns value; unavailable carries no computed value.
@@ -118,7 +130,9 @@ pub const Adjust = struct {
         // Q84/Q87: the cascade's single predicate excludes these missing
         // inputs; direct callers still receive the explicit defensive result.
         const provider = resolver orelse return .unavailable;
-        const request_view = font orelse return .unavailable;
+        var request_view = font orelse return .unavailable;
+        // The font as it is.
+        request_view.adjust = null;
         const ratio = provider.resolve(provider.context, request_view, self.metric) orelse return .{ .value = Value.kw(.none) };
         invariant.assert(std.math.isFinite(ratio) and ratio >= 0, @src());
         return .{ .value = .{ .font_size_adjust = try create(allocator, self.metric, .{ .number = ratio }) } };

@@ -1,0 +1,17 @@
+// Crane supplementary IDL - not in webref.
+// Screen's `availLeft` and `availTop`: where the part of the screen begins that a window
+// may cover, which has the menu bar and the dock beside it. CSSOM View's Screen has the
+// size of that alone; Window Management gives both to ScreenDetailed. All three browsers
+// have them on every Screen:
+//
+// - Blink, third_party/blink/renderer/core/frame/screen.idl ("Non-standard")
+// - Gecko, dom/webidl/Screen.webidl (with `top` and `left`)
+// - WebKit, Source/WebCore/page/Screen.idl
+//
+// Pages that open a window in the middle of the screen add them to half of the
+// difference, which was no number without them.
+
+partial interface Screen {
+  readonly attribute long availLeft;
+  readonly attribute long availTop;
+};

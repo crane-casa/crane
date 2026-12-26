@@ -1401,6 +1401,14 @@ pub const Server = struct {
     /// on `parent` (Target.attachedToTarget). `waiting`: reported
     /// waitingForDebugger (a new target under waitForDebuggerOnStart).
     pub fn attach(self: *Server, parent: *targets.Session, target: *targets.Target, waiting: bool) !*targets.Session {
+        const session = try self.announce(parent, target, waiting);
+        self.begin(session, target);
+        return session;
+    }
+
+    /// `attach` as far as the client's side: the session is there and has been
+    /// told of, and nothing is said on it before `begin`.
+    pub fn announce(self: *Server, parent: *targets.Session, target: *targets.Target, waiting: bool) !*targets.Session {
         const id = self.freshToken();
         const connection = self.connectionById(parent.connection_id) orelse return error.ConnectionGone;
         const link = try outbound.SessionLink.create(self.allocator, connection.outbound, id.slice());
@@ -1409,10 +1417,10 @@ pub const Server = struct {
         const session = try self.allocator.create(targets.Session);
         errdefer self.allocator.destroy(session);
         // What holds is the tab's first navigation, kept on its page target:
-        // a session on the tab target waits for its page's hold. Chrome
-        // reports the TAB attached waitingForDebugger: true and its page
-        // child false (vue-e2e protocol log: Puppeteer's tab session, then
-        // its runIfWaitingForDebugger releases the tab - lane cdpr's G1).
+        // a session on the tab target waits for its page's hold (vue-e2e
+        // protocol log: Puppeteer's tab session, then its
+        // runIfWaitingForDebugger - lane cdpr's G1), and so does the page's
+        // own (TargetDomain.setAutoAttach).
         const hold = holdOf(target);
         const wait_now = waiting and hold.held;
         session.* = .{
@@ -1440,9 +1448,14 @@ pub const Server = struct {
             .targetInfo = targets.targetInfo(target),
             .waitingForDebugger = wait_now,
         });
+        return session;
+    }
+
+    /// The other side of a session that was announced: its half on the thread
+    /// of its page or worker, which says what it has to say from then on.
+    pub fn begin(self: *Server, session: *targets.Session, target: *targets.Target) void {
         if (session.kind == .page) self.attachPage(session, target);
         if (session.kind == .worker) self.attachWorker(session, target);
-        return session;
     }
 
     /// Target.attachToBrowserTarget: another browser session on `parent`'s
@@ -1483,7 +1496,7 @@ pub const Server = struct {
         try self.sessions.append(self.allocator, session);
         self.noteAttached(target);
         connection.implicit_session = session;
-        if (session.kind == .worker) self.attachWorker(session, target) else self.attachPage(session, target);
+        self.begin(session, target);
     }
 
     /// A worker session's worker-thread half, attached through the worker's
@@ -3309,6 +3322,16 @@ pub const LocalLink = struct {
             self.connection.outbound.wait(timeout_ns);
             waited = true;
         }
+    }
+
+    /// `outbound.Outbound.listen` of what the server sends.
+    pub fn listen(self: *LocalLink, listener: ?outbound.Outbound.Listener) void {
+        self.connection.outbound.listen(listener);
+    }
+
+    /// How many messages the server has sent that nobody took. From any thread.
+    pub fn queued(self: *LocalLink) usize {
+        return self.connection.outbound.queued();
     }
 
     /// End the connection (its sessions detach, as a closed socket's) and

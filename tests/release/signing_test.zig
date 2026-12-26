@@ -313,13 +313,16 @@ test "the identity: exactly one valid Developer ID Application, or the one ~/.cr
 }
 
 /// `security` on a fake signing host: `-i` unlocks the keychain only when its
-/// standard input carries the right password for the right keychain;
-/// `find-identity -v -p codesigning <keychain>` lists one Developer ID.
+/// standard input carries the right password for the right keychain, and it is
+/// unlocked as long as $HOME/unlocked is there; `find-identity -v -p codesigning
+/// <keychain>` lists one Developer ID.
 const fake_security =
     \\#!/bin/sh
     \\kc="$HOME/Library/Keychains/crane-release.keychain-db"
     \\case "$1" in
-    \\  -i) read -r line; [ "$line" = "unlock-keychain -p Correct_Horse-1 $kc" ] && exit 0; exit 1 ;;
+    \\  -i) read -r line; [ "$line" = "unlock-keychain -p Correct_Horse-1 $kc" ] || exit 1; touch "$HOME/unlocked"; exit 0 ;;
+    \\  show-keychain-info) [ "$2" = "$kc" ] || exit 2; [ -f "$HOME/unlocked" ] && exit 0; exit 36 ;;
+    \\  lock-keychain) [ "$2" = "$kc" ] || exit 2; rm "$HOME/unlocked"; exit $? ;;
     \\  find-identity) [ "$2 $3 $4 $5" = "-v -p codesigning $kc" ] || exit 2
     \\    printf '  1) 0123456789ABCDEF0123456789ABCDEF01234567 "Developer ID Application: Example Person (ABCDE12345)"\n     1 valid identities found\n'; exit 0 ;;
     \\esac
@@ -332,6 +335,7 @@ const fake_security =
 const fake_xcrun =
     \\#!/bin/sh
     \\[ "$1 $2 $3 $4 $5 $6" = "notarytool history --keychain-profile crane-notary --keychain $HOME/Library/Keychains/crane-release.keychain-db" ] || exit 2
+    \\[ -f "$HOME/unlocked" ] || exit 3
     \\if [ -f "$HOME/notary-ok" ]; then echo '{"history":[]}'; exit 0; fi
     \\echo "Error: HTTP status code: 401. Unable to authenticate." >&2
     \\exit 69
@@ -383,4 +387,10 @@ test "the signing probe, run under bash on a fake signing host: it unlocks throu
     // Apple answers: ready to sign.
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "notary-ok", .data = "" });
     try expectProblems(try run.probe(a, &env, command), &.{});
+    // It is locked again, as it was found.
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, "unlocked", .{}));
+    // Unlocked for somebody who signs just now it stays so.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "unlocked", .data = "" });
+    try expectProblems(try run.probe(a, &env, command), &.{});
+    try tmp.dir.access(testing.io, "unlocked", .{});
 }

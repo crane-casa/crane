@@ -555,11 +555,6 @@ pub const InternalState = struct {
     module_loader: ?*anyopaque = null,
     dispose_module_loader: ?dom_document_modules.DisposeFn = null,
 
-    /// Whether an import map has been acquired for this document. The
-    /// import map itself (its imports, scopes and integrity) is rare data
-    /// (`rare`): made by the first mapping a document's import map adds.
-    import_map_acquired: bool,
-
     /// The document's policy container (HTML 7.1.6): a new one until a
     /// navigation gives it the one "determine navigation params policy
     /// container" chose ("create and initialize a Document object" step 9),
@@ -708,9 +703,7 @@ pub const InternalState = struct {
             .active_parser = null,
             .input_stream_manager = null,
             .scripting_enabled = true, // Default to true for browser environments
-            // Module map and import map
             .module_map = std.StringHashMap(*anyopaque).init(allocator),
-            .import_map_acquired = false,
             // Module disposal (set when engine is configured)
             .dispose_module_fn = null,
             .policy_container = fetch.internal.PolicyContainer.init(allocator),

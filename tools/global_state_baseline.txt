@@ -7,6 +7,7 @@
 # After removing variables, lower it with `zig build lint-global-state -- --update`,
 # which keeps each surviving key's class. Rename a variable in place with
 # `-- --rename '<old key>' '<new key>'`. Never raise it by hand.
+src/credentials/user_data.zig hooks 1 G H decl:8c4c1d40fcaebd6c
 src/dom/abort_algorithms.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/activation.zig behaviors 1 G H decl:1522b2ba8cf8a95d
 src/dom/adopting_steps.zig entries 1 G H decl:568c911d6676a93d
@@ -95,6 +96,7 @@ src/dom/instance_bridge.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/intersection_targets.zig implementation 1 G H decl:84cd7ffb71723c2b
 src/dom/live_collections.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/local_event_steps.zig steps 1 G H decl:fd0ef800b557e170
+src/dom/local_network.zig granted 1 G H decl:3213a3c2d018ce2e
 src/dom/media_elements.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/message_ports.zig steps 1 G H decl:b2503bead4c9677b
 src/dom/mutation.zig cloned_appends.counter 1 G H decl:9c51785a8e85168e
@@ -134,8 +136,7 @@ src/dom/refcount.zig hooks 1 G H decl:25197d739fa0326e
 src/dom/refcount.zig tree_checks_requested 1 G P-res decl:4b877655cb3bb361
 src/dom/refcount_audit.zig audit_requested 1 G P-res decl:4b877655cb3bb361
 src/dom/resize_observations.zig implementation 1 G H decl:ff436fb405f84ffb
-src/dom/script_elements.zig implementation 1 G H decl:ff436fb405f84ffb
-src/dom/script_elements.zig svg_implementation 1 G H decl:7c1a7ac87b91c26f
+src/dom/script_elements.zig implementations 1 G H decl:03529b38d648de6d
 src/dom/selected_content.zig read_disabled 1 G H decl:28a95206c60640e5
 src/dom/selection.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/service_worker_clients.zig implementation 1 G H decl:ff436fb405f84ffb
@@ -154,6 +155,7 @@ src/dom/style/ua_sheet.zig built 1 G P-res decl:263246c0f5b6d40a
 src/dom/style_sheet_owners.zig load_delay 1 G H decl:fb27e847db40b1e6
 src/dom/style_sheet_owners.zig parser_steps 1 G H decl:7ac3a673700cfcf5
 src/dom/style_sheet_owners.zig sheet_record_getters 1 G H decl:b27515c97ebd808e
+src/dom/svg_conditions.zig prefers_language 1 G H decl:a4eacd36cb4c1385
 src/dom/svg_lists.zig length_steps 1 G H decl:3ac21300c9950450
 src/dom/svg_lists.zig number_steps 1 G H decl:0b2f25fbe440c84c
 src/dom/svg_lists.zig point_steps 1 G H decl:c346e2f77d6909d3
@@ -190,7 +192,7 @@ src/fetch/network/curl_backend.zig global_init_count 1 G P-res decl:3796f8828040
 src/fetch/network/curl_backend.zig global_init_mutex 1 G P-res decl:ee0617868871b920
 src/hr_time/time_origin.zig process_estimated_epoch 1 G H decl:945b337a3b018270
 src/html/async_clipboard.zig item_steps 1 G H decl:4477c94f658a3032
-src/html/script_element.zig implementation 1 G H decl:45aced4b1dd40454
+src/html/script_element.zig implementations 1 G H decl:c9d88ae1be9dbe7a
 src/html/style_sheet_loading.zig next_id 1 G I/engine decl:c14518b5d31b8ea0
 src/html/web_locks/lock_managers.zig implementation 1 G H decl:ff436fb405f84ffb
 src/html/web_locks/lock_objects.zig implementation 1 G H decl:ff436fb405f84ffb

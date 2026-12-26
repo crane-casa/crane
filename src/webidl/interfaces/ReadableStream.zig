@@ -49,7 +49,6 @@ pub const ReadableStream = struct {
             .{ "pipeTo", "call_pipeTo", 1 },
             .{ "tee", "call_tee", 0 },
             .{ "values", "call_values", 0 },
-            .{ "getAsyncIterator", "call_getAsyncIterator", 0 },
         });
 
         /// Static method binding hints for V8Interface (JS name, Zig function name, arity)
@@ -66,7 +65,6 @@ pub const ReadableStream = struct {
             "pipeTo",
             "tee",
             "values",
-            "getAsyncIterator",
         };
 
         /// Methods inherited from parent/mixins (rely on V8 prototype chain)
@@ -102,7 +100,6 @@ pub const ReadableStream = struct {
         .get_locked = if (implemented.get_locked) &get_locked else null,
 
         .call_cancel = if (implemented.call_cancel) &call_cancel else null,
-        .call_getAsyncIterator = if (implemented.call_getAsyncIterator) &call_getAsyncIterator else null,
         .call_getReader = if (implemented.call_getReader) &call_getReader else null,
         .call_pipeThrough = if (implemented.call_pipeThrough) &call_pipeThrough else null,
         .call_pipeTo = if (implemented.call_pipeTo) &call_pipeTo else null,
@@ -260,12 +257,6 @@ pub const ReadableStream = struct {
         return try ReadableStreamImpl.call_pipeTo(instance, destination, options);
     }
 
-    pub fn call_getAsyncIterator(instance: *runtime.Instance, options: webidl.Opt(ReadableStreamIteratorOptions)) anyerror!runtime.JSValue {
-        if (comptime !implemented.call_getAsyncIterator) @compileError("ReadableStreamImpl declares no call_getAsyncIterator: ReadableStream.getAsyncIterator is not implemented");
-
-        return try ReadableStreamImpl.call_getAsyncIterator(instance, options);
-    }
-
     pub fn call_cancel(instance: *runtime.Instance, reason: webidl.Opt(runtime.JSValue)) anyerror!runtime.JSValue {
         if (comptime !implemented.call_cancel) @compileError("ReadableStreamImpl declares no call_cancel: ReadableStream.cancel is not implemented");
 
@@ -299,7 +290,6 @@ pub const ReadableStream = struct {
         .call_pipeThrough = @hasDecl(ReadableStreamImpl, "call_pipeThrough"),
         .call_static_from = @hasDecl(ReadableStreamImpl, "call_static_from"),
         .call_pipeTo = @hasDecl(ReadableStreamImpl, "call_pipeTo"),
-        .call_getAsyncIterator = @hasDecl(ReadableStreamImpl, "call_getAsyncIterator"),
         .call_cancel = @hasDecl(ReadableStreamImpl, "call_cancel"),
         .call_constructor = @hasDecl(ReadableStreamImpl, "call_constructor"),
     };

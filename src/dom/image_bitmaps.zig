@@ -136,6 +136,8 @@ pub const OffscreenCanvasSteps = struct {
     /// OffscreenCanvas's transfer-receiving steps: a new OffscreenCanvas of
     /// `realm` from `holder`, which it takes - also on failure.
     receive: *const fn (realm: runtime.Context, holder: *CanvasHolder) anyerror!*runtime.Instance,
+    /// Its inherited direction.
+    direction: *const fn (instance: *runtime.Instance) CanvasHolder.Direction,
 };
 
 /// ImageBitmap's installHooks, once, at process start (the steps live in
@@ -159,6 +161,13 @@ const Installed = struct {
         return .{ .image_bitmap = table.image_bitmap_transfer, .offscreen_canvas = table.offscreen_canvas_transfer };
     }
 };
+
+/// The inherited direction of `canvas`, an OffscreenCanvas (4.12.5.3): that
+/// of the page that it was made in.
+pub fn inheritedDirectionOf(canvas: *runtime.Instance) CanvasHolder.Direction {
+    const owner = Installed.read().offscreen_canvas orelse return .ltr;
+    return owner.direction(canvas);
+}
 
 /// Whether `instance` is a transferable ImageBitmap or OffscreenCanvas
 /// (StructuredSerializeWithTransfer step 2.1), and a detached one (5.2).

@@ -149,7 +149,7 @@ test "a request that its client fails has failed for the reason that the client 
         .{ "NameNotResolved", "net::ERR_NAME_NOT_RESOLVED" },
         .{ "InternetDisconnected", "net::ERR_INTERNET_DISCONNECTED" },
         .{ "AddressUnreachable", "net::ERR_ADDRESS_UNREACHABLE" },
-        .{ "BlockedByClient", "net::ERR_BLOCKED_BY_CLIENT" },
+        .{ "BlockedByClient", "net::ERR_BLOCKED_BY_CLIENT.Inspector" },
         .{ "BlockedByResponse", "net::ERR_BLOCKED_BY_RESPONSE" },
     };
     // A fetch, and a request that its page waits for.
