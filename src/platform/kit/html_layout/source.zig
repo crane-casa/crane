@@ -60,10 +60,13 @@ pub const Reader = struct {
 
     /// The computed style of an element or pseudo-element box, into `out`;
     /// false when it has none. box_tree keeps one copy per distinct value
-    /// (StyleStore).
+    /// (StyleStore). Its list of families is settled (text_metrics
+    /// `settleFamilies`): two lists with one face are one value here.
     pub fn style(self: Reader, node: LayoutNode, out: *platform.LayoutStyle) bool {
         out.* = .{};
-        return self.source.style(self.source.context, node, out);
+        if (!self.source.style(self.source.context, node, out)) return false;
+        @import("text_metrics.zig").settleFamilies(out);
+        return true;
     }
 
     /// The pass's number for what `style` would answer for `node`
