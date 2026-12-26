@@ -145,42 +145,31 @@ pub fn parseLegacyColor(input_in: []const u8, comptime namedColor: fn ([]const u
     // Step 4: a named color.
     if (namedColor(input)) |color| return color;
     // Step 5: "#rgb": each digit times 17.
-    if (std.unicode.utf8CountCodepoints(input) catch null) |length| {
-        if (length == 4 and input[0] == '#' and std.ascii.isHex(input[1]) and std.ascii.isHex(input[2]) and std.ascii.isHex(input[3])) {
-            return .{ .r = hexDigit(input[1]) * 17, .g = hexDigit(input[2]) * 17, .b = hexDigit(input[3]) * 17 };
-        }
+    if (input.len == 4 and input[0] == '#' and std.ascii.isHex(input[1]) and std.ascii.isHex(input[2]) and std.ascii.isHex(input[3])) {
+        return .{ .r = hexDigit(input[1]) * 17, .g = hexDigit(input[2]) * 17, .b = hexDigit(input[3]) * 17 };
     }
     // Steps 6-10 build the digit string: a code point above U+FFFF is "00"
-    // (6), at most 128 code points (7), a leading # removed (8), every
-    // non-hex code point "0" (9), "0"s appended to a non-zero multiple of
-    // three (10).
-    var digits: [384]u8 = undefined;
+    // (6), and then at most 128 characters count (7), a leading # removed (8),
+    // every other character that is no hex digit is "0" (9), "0"s appended to a
+    // non-zero multiple of three (10). What a character is, is told by its first
+    // byte, and none is decoded: `input` is a string of script's, which may hold
+    // half of a surrogate pair anywhere, and Zig's own UTF-8 iterator ends the
+    // process at one (GitHub #1761).
+    var digits: [129]u8 = undefined;
     var count: usize = 0;
-    var code_points: usize = 0;
-    var iterator = std.unicode.Utf8Iterator{ .bytes = input, .i = 0 };
-    var first = true;
-    while (iterator.nextCodepoint()) |cp| {
-        if (code_points == 128) break;
-        code_points += 1;
-        if (first and cp == '#') {
-            first = false;
-            continue;
-        }
-        first = false;
-        if (cp > 0xFFFF) {
-            digits[count] = '0';
-            digits[count + 1] = '0';
-            count += 2;
-        } else if (cp < 0x80 and std.ascii.isHex(@intCast(cp))) {
-            digits[count] = @intCast(cp);
-            count += 1;
-        } else {
+    const start: usize = @intFromBool(input.len != 0 and input[0] == '#');
+    const most = 128 - start;
+    var at = start;
+    while (at < input.len and count < most) {
+        const length = std.unicode.utf8ByteSequenceLength(input[at]) catch 1;
+        digits[count] = if (std.ascii.isHex(input[at])) input[at] else '0';
+        count += 1;
+        if (length == 4 and count < most) {
             digits[count] = '0';
             count += 1;
         }
+        at += length;
     }
-    // Invalid UTF-8 never reaches here from a DOM string; treat the rest as
-    // zeros if it does.
     while (count == 0 or count % 3 != 0) : (count += 1) digits[count] = '0';
     // Step 11: three components of equal length.
     var length = count / 3;
