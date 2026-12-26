@@ -816,7 +816,8 @@ test "a seed is one page, and what is drawn is what a parser reads: a list has i
     }.check;
     var tables: usize = 0;
     var canvases: usize = 0;
-    for ([_]u8{ 1, 2, 3 }) |parts| for (0..500) |seed| {
+    var legends: usize = 0;
+    for ([_]u8{ 1, 2, 3, 4 }) |parts| for (0..500) |seed| {
         const case = try drawn(arena, seed, parts);
         const text = try markup(arena, case);
         try testing.expectEqualStrings(text, try markup(arena, try drawn(arena, seed, parts)));
@@ -826,13 +827,17 @@ test "a seed is one page, and what is drawn is what a parser reads: a list has i
         try testing.expect(parts >= 2 or !has_table);
         tables += @intFromBool(has_table);
         const has_canvas = std.mem.indexOf(u8, text, "<canvas width=20 height=10") != null;
-        try testing.expect(parts == 3 or !has_canvas);
+        try testing.expect(parts >= 3 or !has_canvas);
         canvases += @intFromBool(has_canvas);
         // What the first parts have of a property stays as it was: no value of a later one.
         try testing.expect(parts >= 2 or std.mem.indexOf(u8, text, "flex") == null and std.mem.indexOf(u8, text, "position") == null);
-        try testing.expect(parts == 3 or std.mem.indexOf(u8, text, "grid") == null and std.mem.indexOf(u8, text, "aspect-ratio") == null);
+        try testing.expect(parts >= 3 or std.mem.indexOf(u8, text, "grid") == null and std.mem.indexOf(u8, text, "aspect-ratio") == null);
+        const has_legend = std.mem.indexOf(u8, text, "<fieldset") != null and std.mem.indexOf(u8, text, "<legend") != null;
+        try testing.expect(parts == 4 or !has_legend and std.mem.indexOf(u8, text, "align=") == null);
+        legends += @intFromBool(has_legend);
     };
     try testing.expect(tables > 40 and canvases > 40);
+    try testing.expect(legends > 100);
 }
 
 test "a table that differs is made a block with its cells' contents where that is enough" {
