@@ -1,5 +1,7 @@
 // GitHub #1532: a frame that is moved, removed or replaced, and a handler of its document that changes the tree in that moment (bst598_moved_frames_test.zig).
 // `table()` has a line for each way and each act: the way | the act | what the call threw | whether the handler ran | the trees there are after it.
+// `astray()`: a tree with two frames is removed, and the handler of the first gives it to another place while the second still has its page: the way | what the
+// handler's call threw | how often the second's handler ran in it, and what it did | the trees there are after it.
 (() => {
   const ways = {
     'insertBefore': (s) => s.to.insertBefore(s.a, s.ref), 'appendChild': (s) => s.to.appendChild(s.a), 'replaceChild': (s) => s.to.replaceChild(s.a, s.ref),
@@ -26,13 +28,47 @@
   };
   globalThis.table = () => { const lines = []; for (const way in ways) { lines.push(one(way, null)); for (const act in acts) lines.push(one(way, act)); } return lines.join('\n'); };
 
+  const places = {
+    'in another document': (s) => { s.elsewhere.adoptNode(s.tree); return s.tree; }, 'in the body of another': (s) => { s.elsewhere.body.append(s.tree); return s.tree; }, 'in none': (s) => s.tree,
+    'in a fragment': (s) => { const f = document.createDocumentFragment(); for (const n of [s.p, s.tree, s.q]) f.append(n); return f; }, 'in the fragment of another': (s) => { const f = s.elsewhere.createDocumentFragment(); for (const n of [s.p, s.tree, s.q]) f.append(n); return f; },
+  };
+  const moves = {
+    'moves it': (s, at) => s.to.insertBefore(at === s.tree ? s.b : at, s.ref), 'replaces one with it': (s, at) => s.to.replaceChild(at === s.tree ? s.b : at, s.ref), 'replaces it': (s) => s.b.replaceWith(s.x), 'replaces all with it': (s, at) => s.to.replaceChildren(at === s.tree ? s.b : at),
+    'replaces all around it': (s) => s.tree.replaceChildren(s.x), 'empties around it': (s) => { s.tree.textContent = ''; }, 'puts several elsewhere': (s) => s.to.append(s.x, s.b, s.y), 'removes it': (s) => s.b.remove(), 'adopts it': (s) => document.adoptNode(s.b), 'moves all to the end': (s, at) => s.other.append(at),
+  };
+  const answers = {
+    'places it elsewhere': (s) => s.other.append(s.b), 'places its tree elsewhere': (s) => s.other.append(s.tree), 'removes the reference': (s) => s.ref.remove(), 'moves the parent into it': (s) => s.b.append(s.to), 'moves the parent into its tree': (s) => s.tree.append(s.to),
+    'takes the ones beside it': (s) => { s.p.remove(); s.other.append(s.q); }, 'takes the new one': (s) => s.other.append(s.x), 'puts a tree into the parent': (s) => s.to.prepend(s.y),
+  };
+  globalThis.astray = () => {
+    const lines = []; let run = 0;
+    for (const place in places) for (const move in moves) for (const answer in answers) {
+      const s = { elsewhere: document.implementation.createHTMLDocument('') }; run++;
+      for (const n of ['tree', 'to', 'ref', 'last', 'other', 'p', 'q', 'x', 'y']) { s[n] = document.createElement('div'); s[n].id = n + run; } for (const n of ['a', 'b']) { s[n] = document.createElement('iframe'); s[n].id = n + run; }
+      s.tree.append(s.a, s.b); s.to.append(s.ref, s.last); const root = document.createElement('main'); root.append(s.tree, s.to, s.other); document.body.append(root);
+      let said = '-', ran = [], once = false;
+      const heard = () => { if (once) return; once = true; try { answers[answer](s); ran.push('ran'); } catch (e) { ran.push(e.name); } };
+      s.a.contentWindow.addEventListener('pagehide', () => { try { moves[move](s, places[place](s)); said = 'ok'; } catch (e) { said = e.name; } said += ran.length ? '' : ', unheard'; });
+      s.b.contentWindow.addEventListener('pagehide', heard); s.b.contentWindow.addEventListener('unload', heard);
+      s.tree.remove();
+      const tops = new Set(); for (const n of ['tree', 'to', 'ref', 'last', 'other', 'a', 'b', 'p', 'q', 'x', 'y']) { let up = s[n], far = 0; while (up.parentNode && up.parentNode !== document.body) { up = up.parentNode; if (++far > 100) throw new Error([place, move, answer].join(', ') + ': a node is above itself'); } tops.add(up); }
+      const seen = new Set(); const walk = (n) => { if (seen.has(n)) throw new Error([place, move, answer].join(', ') + ': a node is there twice'); seen.add(n); let before = null; for (let c = n.firstChild; c; c = c.nextSibling) { if (c.parentNode !== n || c.previousSibling !== before) throw new Error([place, move, answer].join(', ') + ': the links are not those of a tree'); walk(c); before = c; } if (n.lastChild !== before) throw new Error([place, move, answer].join(', ') + ': the last child is another'); };
+      for (const top of tops) walk(top);
+      lines.push([place, move, answer, said, ran.join() || '-', [...tops].map((n) => n.nodeType === 9 ? 'document(' + [...n.body.childNodes].map(show).join(' ') + ')' : n.nodeType === 11 ? 'fragment(' + [...n.childNodes].map(show).join(' ') + ')' : show(n)).sort().join(' + ')].join(' | '));
+      root.remove();
+    }
+    return lines.join('\n');
+  };
+
   // Trees of elements, texts and frames in one another, changed at random, by script and by the handlers of each frame that leaves. After each change the
   // links have to be those of one tree, and every node is somewhere once.
   globalThis.wander = (seed, steps) => {
     let r = seed >>> 0; const any = (n) => { r = (Math.imul(r, 1103515245) + 12345) >>> 0; return (r >>> 8) % n; };
     const nodes = []; const host = document.createElement('section'); document.body.append(host);
     for (let i = 0; i < 26; i++) { const n = i % 4 === 3 ? document.createElement('iframe') : i % 9 === 8 ? document.createTextNode('t' + i) : document.createElement('div'); if (n.nodeType === 1) n.id = 'n' + i; nodes.push(n); (i % 5 ? nodes[any(i)].nodeType === 1 ? nodes[any(i)] : host : host); }
-    const parent = () => { for (;;) { const n = any(6) ? nodes[any(nodes.length)] : host; if (n.nodeType === 1) return n; } }, pick = () => nodes[any(nodes.length)];
+    let near = [];
+    const some = () => near.length && any(4) ? near[any(near.length)] : nodes[any(nodes.length)];
+    const parent = () => { for (;;) { const n = any(6) ? some() : host; if (n.nodeType === 1) return n; } }, pick = some;
     const child = (p) => { const l = p.childNodes; return l.length ? l[any(l.length)] : null; };
     let deep = 0, heard = 0, thrown = 0;
     const change = () => {
@@ -44,7 +80,15 @@
         else if (k === 14) { const d = document.implementation.createHTMLDocument(''); d.adoptNode(n); if (any(2)) d.body.append(n); } else if (k === 15) { const c = document.createRange(); c.selectNode(n); c.surroundContents(document.createElement('div')); } else p.moveBefore(n, child(p));
       } catch (e) { if (!(e instanceof DOMException)) throw e; thrown++; }
     };
-    const listen = () => { for (const f of nodes) if (f.localName === 'iframe' && f.contentWindow && !f.contentWindow.listens) { f.contentWindow.listens = true; const h = () => { if (deep > 3) return; deep++; heard++; try { for (let i = any(3); i >= 0; i--) change(); listen(); } finally { deep--; } }; f.contentWindow.addEventListener('pagehide', h); f.contentWindow.addEventListener('unload', h); } };
+    const listen = () => { for (const f of nodes) if (f.localName === 'iframe' && f.contentWindow && !f.contentWindow.listens) { f.contentWindow.listens = true; const h = () => {
+      if (deep > 3) return; deep++; heard++;
+      // Half of them give the tree that is being removed another place first, with the frames in it that are still to hear of it; then most of what they do is about its nodes.
+      let top = f; while (top.parentNode) top = top.parentNode; const inTop = nodes.filter((n) => n !== top && top.contains(n));
+      try {
+        if (any(2)) { const k = any(4), other = document.implementation.createHTMLDocument(''); if (k === 0) other.adoptNode(top); else if (k === 1) other.body.append(top); else if (k === 2) { const g = document.createDocumentFragment(); g.append(pick(), top); if (any(2)) parent().insertBefore(g, null); } else other.createDocumentFragment().append(top); }
+      } catch (e) { if (!(e instanceof DOMException)) throw e; thrown++; }
+      try { near = any(3) ? inTop : []; for (let i = any(3); i >= 0; i--) change(); listen(); } finally { near = []; deep--; }
+    }; f.contentWindow.addEventListener('pagehide', h); f.contentWindow.addEventListener('unload', h); } };
     const check = (step) => {
       const roots = new Set([document]); for (const n of [host, ...nodes]) { let up = n, far = 0; while (up.parentNode) { up = up.parentNode; if (++far > 100) throw new Error('step ' + step + ': a node is above itself'); } roots.add(up); }
       const seen = new Map();

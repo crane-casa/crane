@@ -1394,6 +1394,9 @@ fn insertWithBuffer(
     // removal below keeps its remover's hold, and the node's link in step
     // 7.3 ends it. A node an error leaves unlinked ends it here.
     var linked: usize = 0;
+    // (The children of a fragment that has a frame in it which is still to leave: `leavingBelow`.)
+    var held: []const *NodeBase = &.{};
+    defer for (held) |n| refcount.holderDeref(n);
     errdefer for (nodes[linked..nodes_count]) |n| {
         // A fragment's child step 4.1 took out and no step 7.3 linked is out
         // of every tree now: the counts decide it once its remover's hold
@@ -1413,8 +1416,17 @@ fn insertWithBuffer(
         const fragment: *NodeBase = @ptrCast(node);
         if (fragment.fragmentBits().holds_unnotified_children) {
             forgetUnnotifiedChildren(fragment, nodes[0..nodes_count]);
-        } else for (nodes[0..nodes_count]) |child_node| {
-            try removeHeldMoving(child_node, true, .kept);
+        } else if (leavingBelow(fragment)) {
+            // Its handlers run as the children go, and may take some of them out before their turn.
+            held = nodes[0..nodes_count];
+            for (held) |n| refcount.holderRef(n);
+            for (held) |n| if (n.parent_node == fragment) try removeHeldMoving(n, true, .kept);
+        } else {
+            const unheard: Unheard = .begin(fragment);
+            defer unheard.end();
+            for (nodes[0..nodes_count]) |child_node| {
+                try removeHeldMoving(child_node, true, .kept);
+            }
         }
 
         // Step 4.2: Queue a tree mutation record for node
@@ -1426,6 +1438,8 @@ fn insertWithBuffer(
             null,
             null,
         );
+        // What the handlers changed is looked at as for a node that comes from another place, below.
+        for (held) |n| try askAgain(n, parent_node, if (child) |reference| @ptrCast(reference) else null);
     }
 
     // A node with a frame in it that comes from another place leaves that first, before anything here is asked for or written: the handlers of the frame's
@@ -1469,6 +1483,8 @@ fn insertWithBuffer(
         // already (appendClonedChild): adopt does nothing. Nor does it to any other node with no
         // parent that names the document already, and most nodes inserted are such.
         if (!steps.cloned() and (n.parent_node != null or !around.isNamedBy(n))) {
+            const unheard: Unheard = .begin(parent_node);
+            defer unheard.end();
             if (around.document) |doc| {
                 try adoptHeld(n, doc);
             } else if (n.parent_node != null) {
@@ -1622,6 +1638,8 @@ fn replaceChildWith(
     // insert, which ends the hold (refcount step 7's prerequisite (b)).
     const heard = !isDocumentFragment(node) and isHeardLeaving(@ptrCast(node));
     if (!isDocumentFragment(node) and node.parent_node != null) {
+        const unheard: ?Unheard = if (heard) null else .begin(node);
+        defer if (unheard) |quiet| quiet.end();
         try removeHeld(node, false);
     }
     errdefer refcount.endRemovalHold(@ptrCast(node));
@@ -1647,7 +1665,11 @@ fn replaceChildWith(
     defer if (removed_count == 1) refcount.endRemovalHold(child);
     if (child.parent_node != null) {
         const child_heard = isHeardLeaving(@ptrCast(child));
-        try removeHeld(child, true); // suppress observers
+        {
+            const unheard: ?Unheard = if (child_heard) null else .begin(child);
+            defer if (unheard) |quiet| quiet.end();
+            try removeHeld(child, true); // suppress observers
+        }
         removedNodes[0] = child;
         removed_count = 1;
         if (child_heard) {
@@ -1674,7 +1696,11 @@ fn replaceChildWith(
     const added_count = added_nodes.len;
 
     // Step 13: Insert node into parent before referenceChild with suppress observers
-    try insert(node, parent, referenceChild, true);
+    insert(node, parent, referenceChild, true) catch |err| {
+        // The handlers of a frame in a fragment have run too: as above.
+        queueTreeMutationRecord(parent, &[_]*NodeBase{}, removedNodes[0..removed_count], previousSibling, referenceChild);
+        return err;
+    };
 
     // Step 14: Queue a tree mutation record
     queueTreeMutationRecord(
@@ -1796,6 +1822,12 @@ pub fn replaceAll(
     return replaceAllWith(&removed_buf, &added_buf, node, parent);
 }
 
+/// "Insert" with the suppress observers flag set, for "replace all". `asks`: handlers have run since the validity of it was asked.
+fn insertAgain(node: anytype, parent: anytype, child: ?*NodeBase, asks: bool) DOMException!void {
+    if (asks) try ensurePreInsertValidity(node, parent, child);
+    return insert(node, parent, child, true);
+}
+
 /// The nodes "replace" and "replace all" list on the stack before they allocate.
 const replaced_inline = 64;
 
@@ -1838,16 +1870,20 @@ fn replaceAllWith(
     // (A handler of a frame that goes may have taken away one that is still to go, or put another one here, which stays.)
     const parent_node: *NodeBase = @ptrCast(parent);
     const heard = removed_nodes.len != 0 and (if (Around.of(parent_node).document) |document| frameBelow(document, parent_node) else true);
-    for (removed_nodes) |child_to_remove| {
-        if (child_to_remove.parent_node == parent_node) try removeHeld(child_to_remove, true);
+    {
+        const unheard: ?Unheard = if (heard) null else .begin(parent_node);
+        defer if (unheard) |quiet| quiet.end();
+        for (removed_nodes) |child_to_remove| {
+            if (child_to_remove.parent_node == parent_node) try removeHeld(child_to_remove, true);
+        }
     }
-    if (heard) if (node) |n| try ensurePreInsertValidity(n, parent, null);
-
     // Step 6: "If node is non-null, then insert node into parent before null
     // with the suppress observers flag set."
-    if (node) |n| {
-        try insert(n, parent, null, true);
-    }
+    if (node) |n| insertAgain(n, parent, null, heard) catch |err| {
+        // They have gone all the same: an observer hears of that.
+        queueTreeMutationRecord(parent, &[_]*NodeBase{}, removed_nodes, null, null);
+        return err;
+    };
 
     // Step 7: "If either addedNodes or removedNodes is not empty, then queue
     // a tree mutation record for parent with addedNodes, removedNodes, null,
@@ -1947,7 +1983,11 @@ fn dropChildren(parent: *NodeBase, replacement: ?*NodeBase) DOMException!bool {
             if (builtin.is_test) drops_asked.ran();
         }
         const weight = (if (held) null else asks.weigh(child)) orelse {
-            try removeHeldMoving(child, true, .ended);
+            {
+                const unheard: Unheard = .begin(parent);
+                defer unheard.end();
+                try removeHeldMoving(child, true, .ended);
+            }
             asked = false;
             acted = true;
             continue;
@@ -2077,6 +2117,9 @@ fn frameBelow(document: *NodeBase, parent: *const NodeBase) bool {
     const navigables = browser_state.existingNavigablesIn(runtime.BrowserScope.ofInstance(instance)) orelse return false;
     // One is the page itself.
     if (navigables.contexts().len < 2) return false;
+    // In a handler of a frame that is on its way out: another one that left with it has its navigable still, and the document that its tree is in by now says
+    // nothing of that (GitHub #1604).
+    if (navigables.leaving != 0) return containerBelow(navigables, parent);
     const window = (interfaces.Document.get_defaultView(instance) catch return true) orelse return false;
     const navigable = browser_state.browsingContextOf(window) orelse return false;
     for (navigable.children.items) |child| {
@@ -2085,6 +2128,41 @@ fn frameBelow(document: *NodeBase, parent: *const NodeBase) bool {
     }
     return false;
 }
+
+/// `frameBelow` for a tree that no document has, a fragment's: a frame in it has a navigable only while the removal goes on that it left its document in.
+fn leavingBelow(root: *const NodeBase) bool {
+    const instance = root.registeredInstance() orelse return false;
+    const navigables = browser_state.existingNavigablesIn(runtime.BrowserScope.ofInstance(instance)) orelse return false;
+    return navigables.leaving != 0 and containerBelow(navigables, root);
+}
+
+/// Whether the container of any navigable of the Browser is below `parent`.
+fn containerBelow(navigables: *const browser_state.Navigables, parent: *const NodeBase) bool {
+    for (navigables.contexts()) |context| {
+        var at: ?*NodeBase = instance_bridge.getNodeBase(@ptrCast(@alignCast(context.container orelse continue)));
+        while (at) |node| : (at = refcount.hostIncludingParent(node)) if (node == parent) return true;
+    }
+    return false;
+}
+
+/// Debug builds: from `begin` to `end` nodes are removed that no frame was found in, so nothing is asked again after it, and a handler that runs there all the
+/// same ends the build (dom.navigables destroyChildNavigable). `node`: any of the Browser's.
+const Unheard = struct {
+    navigables: if (builtin.mode == .debug) ?*browser_state.Navigables else void,
+
+    inline fn begin(node: *const NodeBase) Unheard {
+        if (comptime builtin.mode != .debug) return .{ .navigables = {} };
+        const instance = node.registeredInstance() orelse return .{ .navigables = null };
+        const navigables = browser_state.existingNavigablesIn(runtime.BrowserScope.ofInstance(instance)) orelse return .{ .navigables = null };
+        navigables.unheard += 1;
+        return .{ .navigables = navigables };
+    }
+
+    inline fn end(self: Unheard) void {
+        if (comptime builtin.mode != .debug) return;
+        if (self.navigables) |navigables| navigables.unheard -= 1;
+    }
+};
 
 /// "Remove" step 3, the live range pre-remove steps, of all of `parent`'s children, which go one after another from the
 /// front: a boundary point in a child goes to the child's place, which is 0 for each as it goes, and one between them counts
