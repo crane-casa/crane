@@ -119,6 +119,7 @@ zig build crane-release crane-smoke -j2  # and starts it as its users do: a page
 zig build crane-release -j2 -Dcounted-profile=none  # without the count of how often each block of Crane runs: either side of a comparison of two builds (docs/releasing.md, "The counted profile")
 zig build crane-release -j2 -Dcounting-console  # zig-out/counting/crane, to count a change of your own with: never a release (docs/performance.md, "Counting a change of your own")
 zig build check-release-linkage -j2  # the release CLI loads only the system's libraries (with -Dtarget=<arch>-linux-gnu.2.31: and needs no newer glibc)
+zig build crane-release -j2 -Dstrip-programs  # without debug information, for a machine that only runs it ("A crash of a stripped program", below)
 zig build crane-lib-release -j2      # libcrane.a + include/crane.h
 zig build crane-webdriver -j2        # the WebDriver browser (zig-out/bin/crane-webdriver)
 zig build test -j2                   # unit and integration tests, codegen-check, every boundary lint
@@ -157,6 +158,20 @@ It names every frame, Crane's own with their lines, and a failed check with its 
 ```
 
 Any host reads the programs of all four targets, and an entry of another build is refused. For a program of your own the list is `checks.tsv` in the V8 directory that it was linked from: `--checks=<v8-dir>/checks.tsv`. The V8 build makes the list, and its last step makes a check fail in a small program and has this reader find it, for each target.
+
+### A crash of a stripped program
+
+`-Dstrip-programs` leaves the debug information out of `crane`, `crane-release`, `wpt-runner`, `wpt-runner-bug-finding`, `gc-bench`, `crane-webdriver` and `crane-lib`. Much of the compiler's work on them is that information, and a program that is only run has no use for it: a cold `crane-release` on Linux x86_64 takes 13.3 trillion instructions without it in place of 22.5, and 19 GB of memory in place of 41. What ships keeps it: with the option, `crane-lib-release` and a crane made for a channel (`-Dchannel`) are refused by name. A build with `-Dsanitize-thread` takes no notice of it, because the thread checker names what it finds.
+
+The trace of a stripped program has addresses and no names. Build the same commit without the option and run that: it names its frames.
+
+A stripped release is not quite the program that ships. The compiler gives the optimizer other code to start from when nobody will debug it, and about a hundredth of the functions come out otherwise. So a stripped program is no stand-in where the instructions of the shipped one are counted, and the addresses of the one are not the addresses of the other.
+
+A crash that does not come again can be read all the same where the two programs do have the same code, as small ones have. Give both and the trace, from its line `Program: ... loaded at 0x...` on, or the entry of the crash log, in a file. `crash-symbols` compares the code byte for byte first, and refuses a pair that differs:
+
+```bash
+zig build crash-symbols -j2 -- <the program with names> --crashed=<the stripped one> trace.txt
+```
 
 ## Running the Web Platform Tests
 

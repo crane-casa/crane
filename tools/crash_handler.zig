@@ -1759,7 +1759,8 @@ fn stderrTakesAWrite() bool {
 /// (gc_bench, perf_bench, the WPT runners), which keep std's output (lane
 /// infra1, queue 254, [ruling infra1-4]): `unblockFatalSignals`, then std's
 /// first line kept for the deadline (GH #433), then
-/// `armFatalDeadline(deadline_s)`, then std's handler. A tool declares
+/// `armFatalDeadline(deadline_s)`, then the program and where it is loaded
+/// (`writeLoadedAt`), then std's handler. A tool declares
 ///     pub const debug = struct { pub const handleSegfault = crash_handler.BoundedStdHandler(15).handleSegfault; };
 ///     pub const panic = std.debug.FullPanic(crash_handler.BoundedStdHandler(15).panic);
 pub fn BoundedStdHandler(comptime deadline_s: u32) type {
@@ -1775,6 +1776,7 @@ pub fn BoundedStdHandler(comptime deadline_s: u32) type {
                 keepDeadlineLine("{s} (no address available)\n", .{name});
             }
             armFatalDeadline(deadline_s);
+            writeLoadedAt();
             std.debug.defaultHandleSegfault(addr, name, opt_ctx);
         }
 
@@ -1789,9 +1791,38 @@ pub fn BoundedStdHandler(comptime deadline_s: u32) type {
                 keepDeadlineLine("thread {d} panic: {s}\n", .{ std.Thread.getCurrentId(), msg });
             }
             armFatalDeadline(deadline_s);
+            writeLoadedAt();
             std.debug.defaultPanic(msg, first_trace_addr);
         }
     };
+}
+
+/// The line before std's trace that says which program it is of and where that is
+/// loaded, in the words of an entry's `Images:` line: std writes each frame's address
+/// as it is in memory, and in a program without debug information (-Dstrip-programs)
+/// nothing more. tools/crash_lines.zig reads the two with a build that has the names.
+/// Every program writes it: one with debug information has the same code (GitHub #1453).
+/// No loader's lock is taken, and nothing is allocated.
+fn writeLoadedAt() void {
+    if (comptime !(is_darwin or is_linux)) return;
+    var image: Image = .{ .start = std.process.getBaseAddress(), .format = native_format };
+    if (comptime is_darwin) {
+        image = machoImage(image.start, image.start) orelse image;
+    } else {
+        const segments = std.posix.getSelfPhdrs();
+        const first: usize = for (segments) |segment| {
+            if (segment.type == .LOAD) break @intCast(segment.vaddr);
+        } else return;
+        for (segments) |segment| if (segment.type == .NOTE) {
+            if (noteBuildId(image.start -% first +% @as(usize, @intCast(segment.vaddr)), @intCast(segment.memsz), &image)) break;
+        };
+    }
+    var buffer: [2 * max_build_id_len + 96]u8 = undefined;
+    var line: std.Io.Writer = .fixed(&buffer);
+    line.print("Program: {t} {s} ", .{ image.format, native_arch }) catch return;
+    if (image.build_id_len == 0) line.writeAll("-") catch return else line.print("{x}", .{image.buildId()}) catch return;
+    line.print(" loaded at 0x{x}\n", .{image.start}) catch return;
+    writeAllFd(std.posix.STDERR_FILENO, line.buffered());
 }
 
 /// Install fatal signal handlers for SIGSEGV, SIGABRT, SIGBUS, SIGILL, SIGFPE and

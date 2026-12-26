@@ -212,6 +212,8 @@ pub const std_options: std.Options = .{
     // (platform.attachSignalStack, src/platform/kit/posix/signal_stack.zig);
     // build.zig's thread-local block check (tools/thread_local_size.zig) holds it.
     .signal_stack_size = null,
+    // Without debug information too (-Dstrip-programs): tools/crane.zig.
+    .allow_stack_tracing = true,
 };
 
 // The line a Browser logs when its heap got a rung below the full one is a
