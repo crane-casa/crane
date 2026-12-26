@@ -1,9 +1,10 @@
 //! engine.killAgent (GitHub #1587) that meets a callback which native code calls from a microtask, as a stream calls its source. The kill ends that call. The
-//! native code goes on, and its next call of V8 that prepares for script clears what is pending, the end that was asked for among it. The rest of the checkpoint
-//! does not run either, though it is script that queues itself for ever: a killed agent asks again after each callback that it cuts short or does not begin
-//! (`noteCutShort`), and after each microtask of the host's (`runHostMicrotasks`).
+//! native code goes on, and V8 has forgotten the end that was asked for: it asks for one end of what runs, and the next call of native code that prepares for
+//! script clears it. Nor is it enough to ask once more there, as another call of the same native code may meet that request in one of V8's builtins and clear it
+//! too. The rest of the checkpoint does not run on either, though it is script that queues itself for ever: a killed agent is asked for its end again and again
+//! until it has ended (protocol_agents.zig `killAgent`).
 //!
-//! The kill is asked for inside the callback, by a function of the host's, and what runs on counts itself and ends after a while: no other thread, no clock.
+//! The kill is asked for inside the callback, by a function of the host's, and what runs on counts itself and ends after a while.
 const std = @import("std");
 const test_process = @import("test_process.zig");
 const testing = std.testing;
@@ -21,8 +22,8 @@ const WindowHost = struct {
     }
 };
 
-/// As many turns as script that nobody ends makes.
-const enough = 100_000;
+/// As many turns as script that nobody ends makes: seconds of them. (An end comes at one of V8's own checks, which a loop makes now and then.)
+const enough = 1_000_000;
 
 /// The host's functions that the page calls, BORROWED by its realm until it ends.
 const Page = struct {
@@ -100,11 +101,14 @@ const Page = struct {
                 inline else => |owned| owned.release(),
             }
         } else |_| self.ended += 1;
-        // What a stream does next: a promise of its own settles.
+        // What a stream does next: a promise of its own settles, and it waits for one, for which V8 runs a builtin.
         var promise = protocol.createPromise(self.realm) catch return;
         defer protocol.releasePromiseCapability(&promise);
+        if (promise.promiseValue()) |value| protocol.reactToPromise(self.realm, value, &.{ .fulfilled = settled, .rejected = settled, .dropped = dropped }, self) catch {};
         protocol.resolvePromise(&promise, .undefined) catch {};
     }
+
+    fn settled(_: ?*anyopaque, _: runtime.JSValue) void {}
 
     fn dropped(_: ?*anyopaque) void {}
 
@@ -135,9 +139,9 @@ test "bst598 kill: a checkpoint ends though the kill meets a callback that nativ
         const turns = try page.turnsOf("(() => { kill(); for (;;) {} })", begin ++ "(async () => { await null; while (tick()) await null; })(); (async () => { await null; while (tick()) await null; })();");
         // (The others of a run may go with the first.)
         try testing.expect(page.called > 0 and page.called == page.ended);
-        if (turns > 1) std.debug.print("{s}: {d} turns after the kill\n", .{ begin, turns });
-        // (One that calls the method makes its first turn before the kill.)
-        try testing.expect(turns <= 1);
+        if (turns < enough) continue;
+        std.debug.print("{s}: it ran on to its own end\n", .{begin});
+        return error.NotEnded;
     }
 }
 

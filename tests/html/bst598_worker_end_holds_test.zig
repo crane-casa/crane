@@ -4,8 +4,8 @@
 //! not closed itself. Two kinds went on for ever, on a processor of their own, and their browser never ended, since it waits for each worker's thread:
 //!
 //! - one that had called `close()` and did not come to its end;
-//! - one whose script was a function that a stream calls from inside a microtask: that function ended, the stream went on calling V8, which clears what is
-//!   pending as script is prepared for (PrepareForExecutionScope), and the other microtasks of the same checkpoint went on. Chrome 160 ends each of them.
+//! - one in which native code met the request: a function that a stream calls, or one of the engine's own builtins that a stream runs. V8 throws the end that it
+//!   was asked for once, there, and native code's next call clears it (PrepareForExecutionScope). Then the script around it went on. Chrome 160 ends each of them.
 //!
 //! - Counted: each worker counts its own turns in memory that it shares with the page, and comes to an end by itself after so many that it would have to run on
 //!   for seconds. It is terminated when it is well under way, and its thread has to end before that.
@@ -21,7 +21,7 @@ const Page = helpers.Page;
 /// The turns after which a worker ends by itself.
 const enough = 40_000_000;
 
-/// Each what a worker does as its script runs, for which `tick()` counts a turn and says whether it goes on.
+/// Each what a worker does as its script runs, for which `tick()` counts a turn and says whether it goes on (`tick(200)` one that takes as long as 200).
 const scripts = [_]struct { name: []const u8, source: []const u8 }{
     .{ .name = "a loop", .source = "while (tick());" },
     .{ .name = "microtasks", .source = "(async () => { while (tick()) await null; })();" },
@@ -32,11 +32,15 @@ const scripts = [_]struct { name: []const u8, source: []const u8 }{
     .{ .name = "a stream beside microtasks, from an event", .source = "const { port1, port2 } = new MessageChannel(); port1.onmessage = () => { read(20000); (async () => { while (tick()) await null; })(); }; port2.postMessage(1);" },
     .{ .name = "five streams", .source = "for (let i = 0; i < 5; i++) read(20);" },
     .{ .name = "a stream beside microtasks after close()", .source = "close(); read(20000); (async () => { while (tick()) await null; })();" },
+    // No function of script's is called here: what meets the request is a builtin of the engine's that native code runs, turn after turn.
+    .{ .name = "a transform of nobody's", .source = "const { readable, writable } = new TransformStream(), w = writable.getWriter(), it = readable[Symbol.asyncIterator](); (async () => { while (tick(200)) { w.write(1); await it.next(); } })();" },
+    .{ .name = "a loop of native calls", .source = "const r = new ReadableStream({ start(c) { c.close(); } }).getReader(); while (tick(200)) r.read();" },
+    .{ .name = "a getter that native code reads", .source = "while (tick()) new Event('x', { get bubbles() { for (let i = 0; i < 2000; i++) tick(); return true; } });" },
 };
 
 const prelude = std.fmt.comptimePrint(
     \\const turns = new Int32Array(new WebAssembly.Memory({{ shared: true, initial: 1, maximum: 1 }}).buffer); postMessage(turns.buffer);
-    \\const tick = () => Atomics.add(turns, 0, 1) < {d};
+    \\const tick = (of = 1) => Atomics.add(turns, 0, of) < {d};
     \\const read = (each) => (async () => {{ for await (const c of new ReadableStream({{ pull(c) {{ for (let i = 0; i < each; i++) if (!tick()) return c.close(); c.enqueue(1); }} }})); }})();
     \\
 , .{enough});
