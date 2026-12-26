@@ -1071,7 +1071,7 @@ pub const StyleEngine = struct {
                 allocator.destroy(kept);
             }
             if (self.containers) |containers| containers.destroy(allocator);
-            if (self.remembered) |sizes| sizes.destroy(allocator);
+            if (self.remembered) |sizes| sizes.destroy();
             if (self.generated_text) |texts| texts.destroy();
             if (self.font_figures) |*known| known.deinit(allocator);
             if (self.mentions) |*mentions| mentions.deinit();
