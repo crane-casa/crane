@@ -296,7 +296,10 @@ const Client = struct {
             var fds = [_]std.posix.pollfd{.{ .fd = self.ws.stream.socket.handle, .events = std.posix.POLL.IN, .revents = 0 }};
             if (try std.posix.poll(&fds, @intCast(@min(left, std.math.maxInt(i32)))) == 0) return null;
         }
-        return self.ws.readText(self.gpa) catch error.Gone;
+        return self.ws.readText(self.gpa) catch |err| switch (err) {
+            error.EndOfStream, error.ReadFailed => error.Gone,
+            else => err,
+        };
     }
 
     /// Asks, and reads until the answer is there: its text, in the arena. The events on the way are the pages' own affair.
@@ -507,9 +510,9 @@ const Hunt = struct {
     /// What was wrong with the conversation, null for nothing.
     fn converse(client: *Client, way: Way) ?[]const u8 {
         whole(client, way) catch |err| return switch (err) {
-            error.Gone => "it was gone in the middle",
+            error.Gone => "its connection was gone in the middle",
             error.NoAnswer => "it did not answer",
-            else => @errorName(err),
+            else => std.fmt.allocPrint(client.arena, "its client had {t}", .{err}) catch "out of memory",
         };
         return null;
     }
