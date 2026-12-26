@@ -2590,6 +2590,43 @@ test "columns in a size container: the page is laid out whole once more for the 
     try testing.expectEqual(@as(u64, 2), f.layout.full_passes);
 }
 
+test "an item that has another baseline once a text in it is gone moves the row that it shares, though its grid was laid out before the item was asked (GitHub #512, #1046)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var row = sizeContainer(200);
+    row.display.inner = .grid;
+    row.align_items = .{ .position = .baseline };
+    row.min_height = .{ .kind = .stretch };
+    const beside_each_other: platform.LayoutGrid = .{ .by_columns = true };
+    row.grid = &beside_each_other;
+    const grid = try f.tree.element(body, "div", row);
+    const line = try f.tree.element(grid, "p", test_tree.block());
+    _ = try f.tree.text(line, "X");
+    // (What is in the two is read once it is known how large they are; and both are laid out whenever what is around them is, for a height that is of that.)
+    var item = sizeContainer(50);
+    item.display.inner = .flex;
+    item.height = LayoutLength.fixed(40);
+    item.max_height = .{ .kind = .stretch };
+    const container = try f.tree.element(grid, "div", item);
+    const first = try f.tree.text(container, "X");
+    const second = try ofContainer(&f, container, 10, test_tree.block());
+    f.tree.at(second).style.height = LayoutLength.fixed(40);
+    try f.start();
+    try f.expectWhole();
+    // The letters of the two items are on one line.
+    try testing.expectEqual(@as(f64, 0), (try f.rect(line)).y);
+    f.tree.at(body).style.padding[2] = LayoutLength.fixed(4);
+    f.restyled(body);
+    f.tree.remove(first);
+    f.removed(container, first);
+    f.tree.free(first);
+    try f.expectWhole();
+    // 8 px of the letter that is left are above the line, and all 40 of the box in the other item. (The item said so when the page was laid out for its body, with
+    // no text any more; but what its grid had measured before was what the row went by.)
+    try testing.expectEqual(@as(f64, 32), (try f.rect(line)).y);
+}
+
 test "in one batch, what a container's new size decides is read with that size: what is new in it, what else changed in it, and what came from another (GitHub #1046)" {
     var f = try Fixture.init();
     defer f.deinit();
