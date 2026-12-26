@@ -86,6 +86,16 @@ fn getPageMarkdown(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, respon
     response.structured_crane = .{ .object = structured };
 }
 
+/// The page's Markdown as get_page_markdown gives it when nothing is said, for
+/// the page's document as a resource (resources.zig).
+pub fn markdownOf(arena: std.mem.Allocator, session: *session_mod.Session, page: *Page) ![]const u8 {
+    if (page.dialog != null) return error.DialogOpen;
+    const params = std.fmt.comptimePrint("{{\"format\":\"markdown\",\"mode\":\"fit\",\"maxBytes\":{d}}}", .{default_max_bytes});
+    var answer = try session.client.call("Crane._craneDumpDocument", params, page.session_id, session_mod.command_timeout_ms);
+    defer answer.deinit();
+    return arena.dupe(u8, stringField(answer.result() orelse return error.NoDocument, "text"));
+}
+
 /// Crane._craneDumpDocument with `params_json`, its error answered as the
 /// tool's failure.
 fn dumpDocument(ctx: *Context, target: *Page, params_json: []const u8, uid: ?[]const u8, selector: ?[]const u8) !@import("../client.zig").Response {

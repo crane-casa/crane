@@ -22,6 +22,8 @@ pub const Download = struct {
     /// OWNED, all of them.
     name: []u8,
     url: []u8,
+    /// The frame that it began in.
+    frame_id: []u8,
     path: ?[]u8 = null,
     state: State = .in_progress,
     received: u64 = 0,
@@ -37,6 +39,7 @@ pub const Download = struct {
     fn deinit(self: *Download, allocator: Allocator) void {
         allocator.free(self.name);
         allocator.free(self.url);
+        allocator.free(self.frame_id);
         if (self.path) |path| allocator.free(path);
     }
 };
@@ -68,15 +71,18 @@ pub const Downloads = struct {
         const name = try allocator.dupe(u8, str(params.get("suggestedFilename")));
         errdefer allocator.free(name);
         const url = try allocator.dupe(u8, str(params.get("url")));
-        self.list.appendAssumeCapacity(.{ .guid = guid[0..36].*, .name = name, .url = url });
+        errdefer allocator.free(url);
+        const frame_id = try allocator.dupe(u8, str(params.get("frameId")));
+        self.list.appendAssumeCapacity(.{ .guid = guid[0..36].*, .name = name, .url = url, .frame_id = frame_id });
     }
 
-    /// Browser.downloadProgress.
-    pub fn progress(self: *Downloads, allocator: Allocator, params: std.json.ObjectMap) !void {
+    /// Browser.downloadProgress: the download that has ended with it, there or not.
+    pub fn progress(self: *Downloads, allocator: Allocator, params: std.json.ObjectMap) !?*const Download {
         const guid = str(params.get("guid"));
         const one = for (self.list.items) |*one| {
             if (std.mem.eql(u8, &one.guid, guid)) break one;
-        } else return;
+        } else return null;
+        const before = one.state;
         const said = str(params.get("state"));
         one.received = whole(params.get("receivedBytes"));
         one.total = whole(params.get("totalBytes"));
@@ -87,6 +93,7 @@ pub const Downloads = struct {
             one.state = .canceled;
             one.limit = std.meta.stringToEnum(Download.Limit, str(params.get("_craneLimit")));
         }
+        return if (before == .in_progress and one.state != .in_progress) one else null;
     }
 
     fn whole(value: ?std.json.Value) u64 {
@@ -111,7 +118,8 @@ pub const Downloads = struct {
         return lines.items;
     }
 
-    fn line(self: *const Downloads, arena: Allocator, one: *const Download, listed: bool) ![]const u8 {
+    /// What there is to say of `one`, in `arena`.
+    pub fn line(self: *const Downloads, arena: Allocator, one: *const Download, listed: bool) ![]const u8 {
         return switch (one.state) {
             .in_progress => std.fmt.allocPrint(arena, "Downloading {s}{s}.", .{ one.name, if (listed) ": call list_downloads for the file" else "" }),
             .completed => std.fmt.allocPrint(arena, "Downloaded {s} to {s} ({d} bytes).", .{ one.name, one.path.?, one.received }),

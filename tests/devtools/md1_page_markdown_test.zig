@@ -76,8 +76,8 @@ test "get_page_markdown is listed after chrome-devtools-mcp's tools, in Crane's 
     try h.start();
     defer h.stop();
     const listed = try h.listed();
-    // Chrome's 32 default tools, then Crane's content tools.
-    try testing.expectEqual(@as(usize, 35), listed.len);
+    // Chrome's 32 default tools, then Crane's three content tools and wait_for_event.
+    try testing.expectEqual(@as(usize, 36), listed.len);
     try testing.expectEqualStrings("get_page_markdown", listed[32].object.get("name").?.string);
     const definition = (try h.definition("get_page_markdown")).?.object;
     const annotations = definition.get("annotations").?.object;
@@ -94,7 +94,8 @@ test "get_page_markdown: --no-category-content leaves it out, and a call to it i
     try h.start();
     defer h.stop();
     try testing.expect((try h.definition("get_page_markdown")) == null);
-    try testing.expectEqual(@as(usize, 32), (try h.listed()).len);
+    // (Chrome's 32, and wait_for_event, which is among the tools for navigation.)
+    try testing.expectEqual(@as(usize, 33), (try h.listed()).len);
     try testing.expectEqualStrings("Tool get_page_markdown disabled", (try h.callError("get_page_markdown", "{\"pageId\":1}")).?);
 }
 

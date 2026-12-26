@@ -21,6 +21,7 @@ const dom_domain = @import("domains/dom.zig");
 const accessibility_domain = @import("domains/accessibility.zig");
 const css_domain = @import("domains/css.zig");
 const dom_snapshot_domain = @import("domains/dom_snapshot.zig");
+const document_watch = @import("domains/document_watch.zig");
 
 /// How many DOM agents are enabled in the process (the probes' gate).
 pub fn enabledAgentCount() u32 {
@@ -90,6 +91,28 @@ pub fn unregisterSnapshot(side: *BrowserSide, session: *PageSession) void {
         inspector_probes.agentDisabled();
         return;
     };
+}
+
+/// `session` watches its page's documents (domains/document_watch.zig), behind
+/// the same gate.
+pub fn registerWatch(side: *BrowserSide, session: *PageSession) std.mem.Allocator.Error!void {
+    try side.watching.sessions.append(side.allocator, session);
+    inspector_probes.agentEnabled();
+}
+
+/// It watches no more, or ends.
+pub fn unregisterWatch(side: *BrowserSide, session: *PageSession) void {
+    for (side.watching.sessions.items, 0..) |s, i| if (s == session) {
+        _ = side.watching.sessions.orderedRemove(i);
+        inspector_probes.agentDisabled();
+        return;
+    };
+}
+
+/// One of the Browser's documents is no longer what it was.
+fn changed(context: *anyopaque) void {
+    const side: *BrowserSide = @ptrCast(@alignCast(context));
+    for (side.watching.sessions.items) |session| document_watch.changed(session);
 }
 
 /// Install the Browser's sink (BrowserSide.install).
@@ -192,18 +215,21 @@ fn didInsertDOMNode(context: *anyopaque, node: *runtime.Instance) void {
     for (agentsOf(context, &buffer)) |session| dom_domain.didInsertDOMNode(session, node);
     for (axAgentsOf(context, &buffer)) |session| accessibility_domain.didInsertDOMNode(session, node);
     for (snapshotAgentsOf(context, &buffer)) |session| dom_snapshot_domain.didInsertDOMNode(session, node);
+    changed(context);
 }
 
 fn willRemoveDOMNode(context: *anyopaque, node: *runtime.Instance) void {
     var buffer: [max_agents]*PageSession = undefined;
     for (agentsOf(context, &buffer)) |session| dom_domain.willRemoveDOMNode(session, node);
     for (axAgentsOf(context, &buffer)) |session| accessibility_domain.willRemoveDOMNode(session, node);
+    changed(context);
 }
 
 fn didModifyDOMAttr(context: *anyopaque, element: *runtime.Instance, name: inspector_probes.AttributeName, value: ?[]const u8) void {
     var buffer: [max_agents]*PageSession = undefined;
     for (agentsOf(context, &buffer)) |session| dom_domain.didModifyDOMAttr(session, element, name, value);
     for (axAgentsOf(context, &buffer)) |session| accessibility_domain.didModifyDOMAttr(session, element, name, value);
+    changed(context);
 }
 
 fn characterDataModified(context: *anyopaque, node: *runtime.Instance) void {
@@ -211,6 +237,7 @@ fn characterDataModified(context: *anyopaque, node: *runtime.Instance) void {
     for (agentsOf(context, &buffer)) |session| dom_domain.characterDataModified(session, node);
     for (axAgentsOf(context, &buffer)) |session| accessibility_domain.characterDataModified(session, node);
     for (snapshotAgentsOf(context, &buffer)) |session| dom_snapshot_domain.characterDataModified(session, node);
+    changed(context);
 }
 
 fn didInvalidateStyleAttr(context: *anyopaque, element: *runtime.Instance) void {
@@ -218,6 +245,7 @@ fn didInvalidateStyleAttr(context: *anyopaque, element: *runtime.Instance) void 
     for (agentsOf(context, &buffer)) |session| dom_domain.didInvalidateStyleAttr(session, element);
     for (axAgentsOf(context, &buffer)) |session| accessibility_domain.didInvalidateStyleAttr(session, element);
     for (agentsOf(context, &buffer)) |session| css_domain.inlineStyleMayHaveChanged(session, element);
+    changed(context);
 }
 
 fn didPushShadowRoot(context: *anyopaque, host: *runtime.Instance, root: *runtime.Instance) void {
@@ -229,6 +257,7 @@ fn didPushShadowRoot(context: *anyopaque, host: *runtime.Instance, root: *runtim
         dom_domain.didPushShadowRoot(session, host, root);
     }
     for (axAgentsOf(context, &buffer)) |session| accessibility_domain.didPushShadowRoot(session, host, root);
+    changed(context);
 }
 
 fn topLayerElementsChanged(context: *anyopaque, document: *runtime.Instance) void {
@@ -267,6 +296,8 @@ fn renderingUpdated(context: *anyopaque, document: *runtime.Instance) void {
         // The CSS agent's pending notifications (it needs the DOM agent).
         css_domain.renderingUpdated(session, document);
     }
+    const side: *BrowserSide = @ptrCast(@alignCast(context));
+    for (side.watching.sessions.items) |session| document_watch.renderingUpdated(session);
 }
 
 /// A focused area or a control's value changed: the Accessibility agents'
@@ -279,6 +310,7 @@ fn focusedAreaChanged(context: *anyopaque, document: *runtime.Instance) void {
 fn controlValueChanged(context: *anyopaque, element: *runtime.Instance) void {
     var buffer: [max_agents]*PageSession = undefined;
     for (axAgentsOf(context, &buffer)) |session| accessibility_domain.controlValueChanged(session, element);
+    changed(context);
 }
 
 fn didModifyAdoptedStyleSheets(context: *anyopaque, owner: *runtime.Instance) void {
