@@ -3,6 +3,8 @@
 //! Until then its anchor has the object's address, and the node's slot leads there. V8 moves objects and lets go of them in its
 //! collections, so each of those has to say in time where the object is, or that it is dead. What this file pins:
 //! - a wrapper that is dropped young never had a handle, and one that lives gets one, from the first collection that finds it alive;
+//! - a wrapper that the page keeps is made in one step as well, though no dead one has left it an anchor;
+//! - what V8 marks beside the page's script it links itself, where a thread of its own may see it before it is whole;
 //! - what script put on a wrapper outlives every collection while its node is in a tree, and an unchanged one is let go of;
 //! - a wrapper that nothing reaches goes young with all that script put on it, when it alone holds its node;
 //! - whatever native code does with a young wrapper - a keep, a listener, the end of its node or of its realm, a second world - it is what
@@ -113,6 +115,111 @@ test "node650: a node's wrapper that is dropped young never had a handle, and on
         full(&page);
         safePoint(&page);
     }
+}
+
+test "node650: the wrappers of nodes that a page keeps are made in one step each, as those of nodes that it drops: their anchors are made ahead of them, many at once" {
+    if (!v8.young_objects.enabled) return error.SkipZigTest;
+    var queue = DeferredTeardown.init(testing.allocator);
+    defer queue.deinit();
+    var page = try Page.makeWithQueue(.{}, &queue);
+    defer page.end();
+    try ok(page.realm, "customElements.define('x-own', class XOwn extends HTMLElement {}); 'ok'");
+    for (kinds ++ .{ "document.createElement('x-own')", "new Text('t')" }) |make| {
+        errdefer std.debug.print("{s}\n", .{make});
+        var source: [512]u8 = undefined;
+        // The first of an interface in a realm is made the long way.
+        try ok(page.realm, try std.fmt.bufPrint(&source, "for (let i = 0; i < 400; i++) {s}.nodeType; globalThis.kept = []; 'ok'", .{make}));
+        // No dropped wrapper has left an anchor.
+        full(&page);
+        safePoint(&page);
+        const before = try counter("node_wraps_by_calls");
+        const made = try counter("node_anchors_made");
+        try ok(page.realm, try std.fmt.bufPrint(&source, "for (let i = 0; i < 1000; i++) kept.push({s}); 'ok'", .{make}));
+        const by_calls = try counter("node_wraps_by_calls") - before;
+        errdefer std.debug.print("{d} of 1000 were made by calls of V8's\n", .{by_calls});
+        // One for each time that the anchors have run out, and when V8's block for new objects has no room for one more. (Two of these
+        // nodes come with another, which has a wrapper too.)
+        try testing.expect(by_calls <= 100);
+        // No more anchors are made ahead than a few.
+        const anchors = try counter("node_anchors_made") - made;
+        errdefer std.debug.print("{d} anchors\n", .{anchors});
+        try testing.expect(anchors >= 1000 and anchors <= 2 * 1000 + 100);
+        try young(&page);
+        try ok(page.realm, "new Set(kept).size === 1000 && kept.every((n) => n.nodeName === kept[0].nodeName) ? 'ok' : 'they are others now'");
+        full(&page);
+        try ok(page.realm, "kept.every((n) => n.nodeName === kept[0].nodeName) ? 'ok' : 'they are others now'");
+    }
+}
+
+test "node650: the wrappers of nodes that a page keeps are made in one step each while V8 marks, too, and live through that collection and the next" {
+    if (!v8.young_objects.enabled) return error.SkipZigTest;
+    var queue = DeferredTeardown.init(testing.allocator);
+    defer queue.deinit();
+    var page = try Page.makeWithQueue(.{}, &queue);
+    defer page.end();
+    // (V8's marking has work left while a round runs.)
+    try ok(page.realm, "globalThis.ballast = Array.from({ length: 200000 }, (_, i) => ({ i })); for (let i = 0; i < 400; i++) document.createElement('p').nodeType; 'ok'");
+    var marked: usize = 0;
+    for (0..6) |round| {
+        errdefer std.debug.print("round {d}\n", .{round});
+        full(&page);
+        // Some that dropped wrappers have left, or none.
+        if (round % 2 == 1) {
+            try ok(page.realm, "for (let i = 0; i < 50; i++) document.createElement('b').nodeType; 'ok'");
+            try young(&page);
+        }
+        safePoint(&page);
+        try testing.expect(ffi.v8_test_Isolate_StartIncrementalMarking(isolateOf(&page)));
+        const before = try counter("node_wraps_by_calls");
+        try ok(page.realm, "globalThis.kept = Array.from({ length: 1000 }, (_, i) => { const p = document.createElement('p'); p.id = 'k' + i; return p; }); 'ok'");
+        const by_calls = try counter("node_wraps_by_calls") - before;
+        errdefer std.debug.print("{d} of 1000 were made by calls of V8's\n", .{by_calls});
+        try testing.expect(by_calls <= 100);
+        // (V8 may have ended it by itself.)
+        marked += @intFromBool(ffi.v8_test_Isolate_CppHeapIsMarking(isolateOf(&page)));
+        for (0..2) |_| {
+            full(&page);
+            try ok(page.realm, "kept.every((p, i) => p.id === 'k' + i && p.localName === 'p') ? 'ok' : 'lost'");
+            // And what comes next takes nothing of theirs.
+            try ok(page.realm, "globalThis.more = Array.from({ length: 300 }, (_, i) => { const b = document.createElement('b'); b.id = 'm' + i; return b; }); 'ok'");
+            try young(&page);
+            try ok(page.realm, "more.every((b, i) => b.id === 'm' + i && b.localName === 'b') && kept.every((p, i) => p.id === 'k' + i && p.localName === 'p') ? 'ok' : 'lost'");
+        }
+    }
+    if (marked == 0) return error.Inconclusive;
+}
+
+test "node650: while V8 marks it links the object of a construct call with its node itself, for a thread that marks may come to that object as soon as something leads to it" {
+    if (!v8.young_objects.enabled) return error.SkipZigTest;
+    var queue = DeferredTeardown.init(testing.allocator);
+    defer queue.deinit();
+    var page = try Page.makeWithQueue(.{}, &queue);
+    defer page.end();
+    try ok(page.realm, "globalThis.ballast = Array.from({ length: 200000 }, (_, i) => ({ i })); 'ok'");
+    var marked: usize = 0;
+    for (0..4) |round| {
+        errdefer std.debug.print("round {d}\n", .{round});
+        // Dropped wrappers have left anchors enough for all that follow.
+        try ok(page.realm, "for (let i = 0; i < 1000; i++) document.createElement('b').nodeType; 'ok'");
+        try young(&page);
+        safePoint(&page);
+        const calm = try counter("node_wraps_by_calls");
+        try ok(page.realm, "for (let i = 0; i < 100; i++) { new Text('t').data; new Comment('c').data; } 'ok'");
+        try testing.expect(try counter("node_wraps_by_calls") - calm <= 8);
+        try testing.expect(ffi.v8_test_Isolate_StartIncrementalMarking(isolateOf(&page)));
+        const before = try counter("node_wraps_by_calls");
+        try ok(page.realm, "globalThis.kept = []; for (let i = 0; i < 100; i++) kept.push(new Text('t' + i), new Comment('c' + i)); 'ok'");
+        const by_calls = try counter("node_wraps_by_calls") - before;
+        // (V8 may have ended it by itself.)
+        if (ffi.v8_test_Isolate_CppHeapIsMarking(isolateOf(&page))) {
+            marked += 1;
+            errdefer std.debug.print("{d} of 200 were linked by V8\n", .{by_calls});
+            try testing.expect(by_calls >= 200);
+        }
+        full(&page);
+        try ok(page.realm, "kept.every((n, i) => n.data === (i % 2 ? 'c' : 't') + (i >> 1)) ? 'ok' : 'lost'");
+    }
+    if (marked == 0) return error.Inconclusive;
 }
 
 test "node650: what script put on a node's wrapper stays while the node is in a tree, and a wrapper that nobody changed goes" {
