@@ -204,6 +204,7 @@ pub const standing = @import("standing.zig");
 pub const relabel = @import("relabel.zig");
 pub const shadow = @import("shadow.zig");
 pub const toolchain = @import("toolchain.zig");
+pub const safari_view = @import("safari_view.zig");
 const cost_rows = @import("cost_rows");
 
 /// The fatal path, bounded (lane infra1, queue 254, [ruling infra1-4]):
@@ -1546,6 +1547,7 @@ test {
     _ = proc;
     _ = server;
     _ = engines;
+    _ = safari_view;
     _ = cdp;
     _ = mcp;
     _ = webdriver;

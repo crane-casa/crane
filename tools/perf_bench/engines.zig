@@ -1288,6 +1288,11 @@ test "a pin says that a web view stands in for Safari, and how it did against Sa
     try testing.expectEqual(null, (try parsePin(a, safari)).engine().stand_in);
     const view = try parsePin(a, safari ++ "stand_in=24 1.01 0.99 0.96\n");
     try testing.expectEqualDeep(@as(?journal.StandIn, .{ .tests = 24, .time = 1.01, .instructions = 0.99, .cycles = 0.96 }), view.engine().stand_in);
+    // It is launched as safaridriver is, and is this tool itself.
+    const started = try launch(a, view, "http://x/", "/p", 4444);
+    try expectStrings(&.{ "/usr/bin/safaridriver", "safari-view", "--port=4444" }, started.argv);
+    try expectStrings(&.{ "safari-view", "--port=<port>" }, started.flags);
+    try testing.expectEqual(Drive.webdriver, started.drive);
     for ([_][]const u8{ "24", "24 1 1", "24 1 1 1 1", "a 1 1 1", "24 1 x 1" }) |bad|
         try testing.expectError(error.PinBadStandIn, parsePin(a, try std.mem.concat(a, u8, &.{ safari, "stand_in=", bad, "\n" })));
 }
