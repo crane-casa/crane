@@ -425,13 +425,15 @@ fn endEvent(instance: *runtime.Instance, did_throw: bool) !bool {
     if (transaction.state == .active) {
         transaction.setInactive();
         if (did_throw) {
+            // ED 5.5: the changes are undone (step 2) before the error is set:
+            // a page that is being ended may have no exception made for it.
+            internal.aborted = true;
+            try transaction.abort();
             const exception = try interfaces.DOMException.call_constructor(instance.ctx, @import("webidl").Opt(runtime.DOMString).passed(runtime.DOMString.initInterned("An upgrade listener threw")), @import("webidl").Opt(runtime.DOMString).passed(runtime.DOMString.initInterned("AbortError")));
             keepException(instance, internal, exception, instance.ctx) catch |err| {
                 runtime.gc.releaseOwned(exception);
                 return err;
             };
-            internal.aborted = true;
-            try transaction.abort();
         }
     }
     if (internal.task) |task| {
@@ -889,13 +891,14 @@ const TransactionTask = struct {
         const internal = (self.instance.stateAs(State) orelse return).own._internal orelse return;
         // A commit that was begun is past aborting, whatever failed since.
         if (self.backend.state == .finished or self.backend.commitBegun()) return;
+        // The undo first, as in `endEvent`.
+        internal.aborted = true;
+        try self.backend.abortForError(error.AbortError);
         const exception = try makeException(self.instance, reason);
         keepException(self.instance, internal, exception, self.realm) catch |err| {
             runtime.gc.releaseOwned(exception);
             return err;
         };
-        internal.aborted = true;
-        try self.backend.abortForError(error.AbortError);
     }
     fn drop(data: ?*anyopaque) void {
         const self: *TransactionTask = @ptrCast(@alignCast(data.?));

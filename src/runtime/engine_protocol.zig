@@ -1870,6 +1870,27 @@ pub inline fn resumeScripts(agent: *Agent) void {
     impl.resumeScripts(agent);
 }
 
+/// How often a callback or a microtask checkpoint of `agent` did not run to
+/// its end because of its host: an abort ended it (`abortRunningScript`,
+/// `abortInterruptedScript`, `killAgent`, its memory limit), or it was not
+/// begun, the agent being killed or the scripts of its tab switched off. What
+/// script itself ends early, by a throw, does not count. On the agent's own
+/// thread.
+///
+/// It is for steps that act on what script has done by the time that it
+/// returns: they read the number before and after, and when it is another one,
+/// something that they called has stopped in the middle. IndexedDB commits a
+/// transaction at the end of an event only when everything that the event
+/// called was run (dom.fire_event.dispatchTrustedWithThrows; GitHub #1581).
+/// A callback's own answer says it as well (`error.ScriptAborted`), but nobody
+/// hears of the promise reactions behind it, which a checkpoint that an abort
+/// ends drops. Only a change means something: one abort counts for the
+/// callback that it ended and for the checkpoint which that ran in, and the
+/// number wraps. An engine that cannot be aborted answers 0.
+pub inline fn scriptsCutShort(agent: *Agent) u32 {
+    return impl.scriptsCutShort(agent);
+}
+
 /// End `agent` for good, as a browser ends a content process at shutdown,
 /// never waiting for the page's script. In Gecko this operation is the
 /// first step: the parent has the child's hang-monitor thread call

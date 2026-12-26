@@ -976,6 +976,10 @@ pub fn writeHeapSnapshot(_: *Agent, _: [:0]const u8) bool {
 /// [script_abort] is unsupported: never reached (the protocol gates it).
 pub fn abortRunningScript(_: *Agent) void {}
 pub fn resumeScripts(_: *Agent) void {}
+/// Nothing of this engine's is ever ended by its host.
+pub fn scriptsCutShort(_: *Agent) u32 {
+    return 0;
+}
 /// [script_interrupt] is unsupported: never reached (the protocol gates it).
 pub fn requestInterrupt(_: *Agent, _: engine.InterruptCallback, _: ?*anyopaque) void {}
 pub fn interruptedInMicrotask(_: *Agent) bool {
