@@ -26,8 +26,7 @@ fn answerTo(messages: []const std.json.Parsed(std.json.Value), id: i64) !Answer 
 
 /// `Runtime.evaluate` with `params` and `Runtime.enable` go to `session`, and the server has read both: the ids of the two.
 ///
-/// In one write. After the first of two the system keeps the second back until the first has been acknowledged (RFC 1122 4.2.3.4), which may take 40 ms, and a
-/// worker that ended meanwhile has no session that could be asked.
+/// In one write: the first may end the worker by itself, and one that has ended has no session that could be asked.
 fn sendBoth(fx: *Fixture, session: []const u8, params: []const u8) ![2]i64 {
     const client = fx.client.?;
     const ids = [2]i64{ client.next_id, client.next_id + 1 };
