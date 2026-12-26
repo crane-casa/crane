@@ -499,11 +499,11 @@ pub fn overflow(tree: *Tree, index: Index) struct { f64, f64 } {
     const border = box.border();
     return .{
         if (tree.keeps_lefts and scrollsTo(.left, tree, index))
-            @max(0, box.width - border[right] - @min(border[left], tree.lefts.items[index]))
+            @max(0, box.width - border[right] - @min(border[left], Near.left.contentsOf(tree, index)))
         else
             @max(0, @max(box.width - border[right], contents_right, flat_right) - border[left]),
         if (tree.keeps_tops and scrollsTo(.up, tree, index))
-            @max(0, box.height - border[bottom] - @min(border[top], tree.tops.items[index]))
+            @max(0, box.height - border[bottom] - @min(border[top], Near.up.contentsOf(tree, index)))
         else
             @max(0, @max(box.height - border[bottom], contents_bottom, flat_bottom) - border[top]),
     };
@@ -529,7 +529,7 @@ noinline fn pageSize(tree: *Tree, client: Rect) struct { f64, f64 } {
     const asked = style_mod.margins(root.style, client.width);
     const bottom_end = @max(root.y + moved.y + @max(own_bottom, flat_bottom), if (in_flow) root.y + root.height + (asked[bottom] orelse 0) else nothing);
     if (tree.keeps_lefts and scrollsTo(.left, tree, index)) {
-        const own_left = if (root.isTransformed()) seenFrom(tree, .{ 0, 0 }, index, .left).x else ownNear(.left, tree, index, tree.lefts.items[index]);
+        const own_left = if (root.isTransformed()) seenFrom(tree, .{ 0, 0 }, index, .left).x else ownNear(.left, tree, index, Near.left.contentsOf(tree, index));
         const left_end = @min(root.x + moved.x + own_left, if (in_flow) root.x - (asked[left] orelse 0) else no_near);
         return .{ @max(client.width, client.width - left_end), @max(client.height, bottom_end) };
     }
@@ -822,8 +822,13 @@ pub const Near = enum {
         return if (self == .left) box.width else box.height;
     }
 
+    /// How far the contents of `index`'s box reach to this side, for every reader. A tree keeps it once a
+    /// box that is scrolled there was laid out (`Tree.keepNear`), so where it keeps none, or none of this
+    /// box, nobody laid the box out: nothing of it reaches anywhere, and asking for it ends nothing (GitHub
+    /// #1642).
     fn contentsOf(comptime self: Near, tree: *const Tree, index: Index) f64 {
-        return if (self == .left) tree.lefts.items[index] else tree.tops.items[index];
+        const kept = if (self == .left) tree.lefts.items else tree.tops.items;
+        return if (index < kept.len) kept[index] else no_near;
     }
 };
 
@@ -1101,8 +1106,8 @@ noinline fn seenFrom(tree: *const Tree, origin: Reach, index: Index, comptime ne
     const c = tree.get(index);
     const own_right, const own_bottom = reach(tree, index, .{ c.extent_right, c.extent_bottom });
     if (own_right == nothing) return unseen;
-    const own_left = if (near == .left) @min(0, ownNear(.left, tree, index, tree.lefts.items[index])) else 0;
-    const own_top = if (near == .up) @min(0, ownNear(.up, tree, index, tree.tops.items[index])) else 0;
+    const own_left = if (near == .left) @min(0, ownNear(.left, tree, index, Near.left.contentsOf(tree, index))) else 0;
+    const own_top = if (near == .up) @min(0, ownNear(.up, tree, index, Near.up.contentsOf(tree, index))) else 0;
     const moved = tree.relativeOffsetOf(index);
     const rect = moved_mod.reachOf(tree, index, origin[0] + c.x + moved.x, origin[1] + c.y + moved.y, .{ .x = own_left, .y = own_top, .width = own_right - own_left, .height = own_bottom - own_top });
     return if (rect.width > 0 and rect.height > 0) rect else unseen;

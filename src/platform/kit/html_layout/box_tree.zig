@@ -381,10 +381,14 @@ pub const Box = struct {
         return self.isChildless() or self.isBarren();
     }
 
-    /// Whether it is a column of a table. "Children of a 'table-column' are treated as if they
-    /// had 'display: none'" (CSS Tables 3 2.2.1), and those of a group of columns that are no
-    /// columns, as the two boxes of a details element.
+    /// Whether it is a line break, or a place where a line may break: a `<br>` and a `<wbr>` are no boxes
+    /// (HTML 15.3.4: `display-outside: newline` and `break-opportunity`), so there is none that could hold
+    /// what a script puts into them, and it shows nowhere (Chrome 160, Firefox 162 and Safari 27.3 too).
+    /// Boxes for it would be made and never laid out (GitHub #1642). Or whether it is a column of a table.
+    /// "Children of a 'table-column' are treated as if they had 'display: none'" (CSS Tables 3 2.2.1), and
+    /// those of a group of columns that are no columns, as the two boxes of a details element.
     pub fn isBarren(self: *const Box) bool {
+        if (self.kind == .line_break or self.html_role == .word_break) return true;
         const own = self.part();
         return own == .column or (own == .column_group and self.style.details);
     }
@@ -2506,7 +2510,7 @@ pub const Builder = struct {
         if (part == .table and style.border_collapse) try self.tree.collapsing.put(self.allocator, index, true);
         if ((part == .column or part == .column_group) and style.visibility == .collapse) self.tree.hides_columns = true;
         if (style.position == .sticky) try self.tree.sticky.put(self.allocator, index, {});
-        if (style.size_container and node_kind == .element) try self.tree.keepContainer(self.allocator, index, self.tree.get(index).isChildless() or self.tree.skips(style));
+        if (style.size_container and node_kind == .element) try self.tree.keepContainer(self.allocator, index, self.tree.get(index).holdsNoBox() or self.tree.skips(style));
         if (replaced != .no) {
             try self.tree.naturals.put(self.allocator, index, try self.naturalOf(node, replaced));
             if (replaced == .select) self.tree.selects += 1;
