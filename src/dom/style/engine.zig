@@ -10549,7 +10549,8 @@ fn isKnownRendered(element: *runtime.Instance, comptime as: enum { focus, frame 
             .none => return false,
             .element => |parent| {
                 if (details_contents.skips(parent, current)) return false;
-                if (inHiddenPicker(instanceOf(parent) orelse return false, current)) return false;
+                const above = instanceOf(parent) orelse return false;
+                if (inHiddenPicker(above, current) or showsResource(above)) return false;
                 current = parent;
             },
         }
