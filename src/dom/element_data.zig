@@ -2344,7 +2344,7 @@ test "A3: a run of up to twelve distinct sets allocates no table; the thirteenth
 fn testValueReferences(scope: *runtime.BrowserScope, bytes: []const u8) u32 {
     const table = attribute_values.tableOf(scope) orelse return 0;
     const id = table.find(bytes) orelse return 0;
-    return table.get(id).references;
+    return table.get(id).count();
 }
 
 test "A5: a table that would grow first lets go of the blocks no element holds" {
