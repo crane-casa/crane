@@ -132,6 +132,22 @@ fn closePage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *R
     response.list_third_party_tools = true;
 }
 
+/// The session has the browser context `id` under `name` from here on, which its next page of that name is made in. The list is last: what it has is freed with
+/// it, and by nothing here (GitHub #1594).
+fn keepContext(session: *Session, name: []const u8, id: []const u8) !void {
+    const key = try session.allocator.dupe(u8, name);
+    errdefer session.allocator.free(key);
+    const value = try session.allocator.dupe(u8, id);
+    errdefer session.allocator.free(value);
+    try session.isolated_contexts.put(session.allocator, key, value);
+}
+
+/// Closes a browser context that the session does not keep. Nobody waits for the answer: the browser may be why there is none.
+fn closeContext(ctx: *Context, id: []const u8) void {
+    const params = std.fmt.allocPrint(ctx.arena, "{{\"browserContextId\":{f}}}", .{std.json.fmt(id, .{})}) catch return;
+    ctx.session.client.post("Target.disposeBrowserContext", params, "") catch {};
+}
+
 fn newPage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Response) anyerror!void {
     _ = page;
     const url = registry.stringArg(args, "url") orelse return ctx.fail("Input validation error: Invalid arguments for tool new_page: url: Invalid input: expected string, received undefined", .{});
@@ -141,6 +157,9 @@ fn newPage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Res
     const previous = session.selected;
     var context_id: ?[]const u8 = null;
     var context_name: ?[]const u8 = null;
+    // The context that this call makes, until the session has it: closed again where a step before that fails.
+    var made: ?[]const u8 = null;
+    errdefer if (made) |id| closeContext(ctx, id);
     if (registry.stringArg(args, "isolatedContext")) |name| {
         context_name = name;
         if (session.isolated_contexts.get(name)) |existing| {
@@ -149,14 +168,12 @@ fn newPage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Res
             var created = try session.client.call("Target.createBrowserContext", "{}", "", session_mod.command_timeout_ms);
             defer created.deinit();
             if (created.errorMessage()) |message| return ctx.fail("Protocol error (Target.createBrowserContext): {s}", .{message});
-            const id = session_mod.str(created.result().?.object.get("browserContextId"));
-            const key = try session.allocator.dupe(u8, name);
-            errdefer session.allocator.free(key);
-            const value = try session.allocator.dupe(u8, id);
-            errdefer session.allocator.free(value);
-            try session.isolated_contexts.put(session.allocator, key, value);
-            context_id = value;
-            try session.saveDownloads(value);
+            made = try ctx.arena.dupe(u8, session_mod.str(created.result().?.object.get("browserContextId")));
+            context_id = made;
+            session.saveDownloads(made) catch |err| switch (err) {
+                error.OutOfMemory => return err,
+                else => return ctx.fail("The downloads of the isolated context \"{s}\" could not be set: {t}", .{ name, err }),
+            };
         }
     }
     var params: std.Io.Writer.Allocating = .init(ctx.arena);
@@ -167,6 +184,10 @@ fn newPage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Res
     var created = try session.client.call("Target.createTarget", params.written(), "", session_mod.command_timeout_ms);
     defer created.deinit();
     if (created.errorMessage()) |message| return ctx.fail("Protocol error (Target.createTarget): {s}", .{message});
+    if (made) |id| {
+        try keepContext(session, context_name.?, id);
+        made = null;
+    }
     const target_id = session_mod.str(created.result().?.object.get("targetId"));
     // The auto-attach announces it (Puppeteer waits for the page's target).
     const Waiter = struct {
