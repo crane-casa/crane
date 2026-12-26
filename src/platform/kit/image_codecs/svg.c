@@ -104,8 +104,10 @@ struct crane_svg {
     double tag_steps;
     /* How many gradients the library has in its list, which it goes along from one end. */
     double gradients;
-    /* What the drawing has cost until now, and may (`spend`). */
-    double steps, most_steps;
+    /* What the drawing has cost until now, and may (`spend`); how long its file is, and
+     * whether the names in it have been gathered (`is_shown`). */
+    double steps, most_steps, length;
+    int names;
     jmp_buf jump;
 };
 
@@ -242,12 +244,21 @@ static int is_group(const char *name) {
 /* What stands in these is shown by something else, a symbol by a `use` and a pattern
  * by a paint. There is neither here, and where something in the file has the name of
  * one it is drawn where it stands, as the library has it: that is often the same
- * place. One that nobody names is shown nowhere. (Less than 0: no memory.) */
+ * place. One that nobody names is shown nowhere. The names are gathered when the first
+ * is asked for, from the whole file. (Less than 0: the reader has stopped.) */
 static int is_shown(struct crane_svg *self, const char *name, const char **attr) {
+    const char *id = NULL;
     if (strcmp(name, "symbol") && strcmp(name, "pattern")) return 0;
-    for (size_t i = 0; attr[i]; i += 2)
-        if (!strcmp(attr[i], "id")) return crane_svg_is_named(self->styles, attr[i + 1]);
-    return 0;
+    for (size_t i = 0; attr[i]; i += 2) if (!strcmp(attr[i], "id")) id = attr[i + 1];
+    if (!id) return 0;
+    if (!self->names && !spend(self, text_steps * self->length)) {
+        stop(self, CRANE_CORRUPT);
+        return -1;
+    }
+    self->names = 1;
+    const int named = crane_svg_is_named(self->styles, id);
+    if (named < 0) stop(self, CRANE_OOM);
+    return named;
 }
 
 static int is_shape(const char *name) {
@@ -298,7 +309,6 @@ static void start(void *user, const char *qualified, const char **attr) {
     const int hidden = self->hidden != 0, group = name && is_group(name), gradient = name && is_gradient(name);
     if (!hidden && !group) {
         const int shown = name ? is_shown(self, name, attr) : 0;
-        if (shown < 0) return stop(self, CRANE_OOM);
         if (shown) return;
         self->hidden = self->depth;
         self->foreign = name && !strcmp(name, "foreignObject");
@@ -377,6 +387,7 @@ struct crane_svg *crane_svg_open(struct crane_svg_styles *styles, int sheets, co
     memset(self, 0, sizeof(*self));
     self->styles = styles;
     self->most_steps = most_steps;
+    self->length = (double)length;
     crane_codec_escape_to(&self->jump);
     if (setjmp(self->jump)) return NULL;
     self->svg = nsvg__createParser();
