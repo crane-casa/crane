@@ -164,8 +164,9 @@ fn answer(session: *Session, arena: std.mem.Allocator, command: *const json_rpc.
             .clear => .{ .clear = .{ .link = link.retain(), .id = command.id } },
         },
     };
-    // A Browser that is gone drops the task, which answers.
-    _ = side.host.post(task, CookieTask.run, CookieTask.drop);
+    // In a pause of the thread's too: a client reads cookies at a breakpoint. A
+    // Browser that is gone drops the task, which answers.
+    _ = host_bridge.postSessionMessage(side.host, task, CookieTask.run, CookieTask.drop);
 }
 
 /// One Storage cookie command, run on its context's Browser thread.

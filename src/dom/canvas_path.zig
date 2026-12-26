@@ -839,7 +839,7 @@ fn reflect(control: ?Point, current: Point) Point {
 }
 
 /// An SVG elliptical arc from `from` to `to` (SVG 2 B.2.4 and B.2.5).
-fn appendSvgArc(builder: Builder, from: Point, rx_in: f64, ry_in: f64, angle_degrees: f64, large_arc: bool, sweep_flag: bool, to: Point) Allocator.Error!void {
+pub fn appendSvgArc(builder: Builder, from: Point, rx_in: f64, ry_in: f64, angle_degrees: f64, large_arc: bool, sweep_flag: bool, to: Point) Allocator.Error!void {
     // B.2.5 step 1: "If the endpoints are identical, then this is equivalent
     // to omitting the elliptical arc segment entirely."
     if (from.eql(to)) return;

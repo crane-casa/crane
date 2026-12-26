@@ -31,7 +31,7 @@
 #               provenance and SHA256SUMS (name: control or official)
 #
 # Why the ThinLTO step is here and not in Crane's link: ThinLTO objects are LLVM bitcode, and Zig's
-# Mach-O linker reads none (Zig 0.17.1-dev+77c319a0f0: a bitcode object fails with "failed to parse
+# Mach-O linker reads none (Zig 0.17.1: a bitcode object fails with "failed to parse
 # TBD file", the same object in an archive with "unknown cpu architecture: 0"). Chrome links V8
 # with ld64.lld, whose ThinLTO backends run inside the link; this script runs that same link over
 # V8's objects alone and keeps the native objects the backends write (-object_path_lto, as Chrome's

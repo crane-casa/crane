@@ -21,6 +21,9 @@
 //! script that started what it checked (Violation.location: an img's
 //! request), else, for an element's inline content, where it starts.
 //!
+//! Whoever listens to the global's console is told the violation in words as
+//! it happens (`sayInConsole`).
+//!
 //! Spec: https://w3c.github.io/webappsec-csp/#report-violation
 
 const std = @import("std");
@@ -31,6 +34,7 @@ const dictionaries = @import("dictionaries");
 const enums = @import("enums");
 const webidl = @import("webidl");
 const csp = @import("csp");
+const console_messages = @import("console_messages.zig");
 const fire_event = @import("fire_event.zig");
 const policy_containers = @import("policy_containers.zig");
 const rare_data = @import("node_rare_data.zig");
@@ -119,6 +123,8 @@ pub fn shouldBlockInline(
             .policy = policy,
             .effective_directive = csp.inline_check.effectiveDirectiveForInlineCheck(inline_type),
             .resource = .@"inline",
+            .inline_type = inline_type,
+            .source = source,
             .element = element,
             .sample = csp.violation_events.sampleFor(directive, source),
         }, matching.position);
@@ -390,6 +396,37 @@ pub fn reporterFor(global: *runtime.Instance) Reporter {
     return .{ .context = global.ctx, .report = &report };
 }
 
+/// `reporterFor(global)`, for a check whose caller throws where a policy
+/// blocks, with a message that says so.
+pub fn throwingReporterFor(global: *runtime.Instance) Reporter {
+    return .{ .context = global.ctx, .report = &reportThrown };
+}
+
+fn reportThrown(context: *anyopaque, violation: *const Violation) void {
+    var told = violation.*;
+    told.thrown = violation.policy.disposition == .enforce;
+    report(context, &told);
+}
+
+/// A reporter for a trusted types sink of `global` (null: none) that takes
+/// `expected_type`. It is at a fixed address while its `reporter()` is used.
+pub const SinkReporter = struct {
+    global: ?*runtime.Instance,
+    expected_type: []const u8,
+
+    pub fn reporter(self: *SinkReporter) ?Reporter {
+        if (self.global == null) return null;
+        return .{ .context = self, .report = &reportSink };
+    }
+
+    fn reportSink(context: *anyopaque, violation: *const Violation) void {
+        const self: *SinkReporter = @ptrCast(@alignCast(context));
+        var told = violation.*;
+        told.expected_type = self.expected_type;
+        reportViolation(self.global.?, &told);
+    }
+};
+
 /// The reporter for violations of the policies of `realm`'s global, if the
 /// realm has one.
 pub fn reporterForRealm(realm: runtime.Context) ?Reporter {
@@ -453,10 +490,73 @@ pub fn reportViolation(global: *runtime.Instance, violation: *const Violation) v
 /// script is running (§2.4.1 step 2 finds none) - the parser blocking a
 /// `<script>` or `<style>` it made.
 fn reportViolationAt(global: *runtime.Instance, violation: *const Violation, position: ?csp.inline_check.Position) void {
-    queueViolationTask(global, violation, position) catch |err| {
+    const place: Place = .of(global, violation, position);
+    defer place.deinit(global.ctx.allocator);
+    sayInConsole(global, violation, .{ .url = if (place.url.len > 0) place.url else global.ctx.documentUrl() orelse "", .line = if (place.url.len > 0) place.line else 0 });
+    queueViolationTask(global, violation, place) catch |err| {
         log.debug("securitypolicyviolation not queued: {s}", .{@errorName(err)});
     };
 }
+
+/// `violation` in words, for whoever listens to the console of the Window
+/// `global`: Blink's ReportViolation (csp_directive_list.cc), an error where
+/// the policy blocks and for its information where it only reports. An
+/// exception that the script was thrown says the same, and no console has it
+/// twice.
+fn sayInConsole(global: *runtime.Instance, violation: *const Violation, at: struct { url: []const u8, line: u32 = 0 }) void {
+    if (violation.thrown) return;
+    const listener = console_messages.listenerOf(global) orelse return;
+    const allocator = global.ctx.allocator;
+    const text = csp.violation_text.of(allocator, violation) catch return;
+    defer allocator.free(text);
+    listener.hears(listener.context, global, &.{
+        .source = .security,
+        .level = if (violation.policy.disposition == .report) .info else .@"error",
+        .text = text,
+        .url = at.url,
+        .line = at.line,
+    });
+}
+
+/// §2.4.1 step 2: "If the user agent is currently executing script, and
+/// can extract a source file's URL, line number, and column number from
+/// the global, set violation's source file, line number, and column
+/// number accordingly" - the script running in the global's agent, now,
+/// as the violation is made. "" and 0 for what is not known.
+const Place = struct {
+    url: []const u8 = "",
+    line: u32 = 0,
+    column: u32 = 0,
+    running: ?engine.ScriptLocation = null,
+
+    fn of(global: *runtime.Instance, violation: *const Violation, position: ?csp.inline_check.Position) Place {
+        const running: ?engine.ScriptLocation = if (global.ctx.agent) |agent| engine.runningScriptLocation(agent, global.ctx.allocator) catch null else null;
+        if (running) |location| return .{ .url = location.url, .line = location.line, .column = location.column, .running = location };
+        // No script is running: the violation's finder carried the location
+        // of the script that started what it checked - a request "update
+        // the image data" made in its microtask, after the script that set
+        // `src` returned (fetch.internal.InternalRequest
+        // .csp_violation_location). Firefox and Safari report it: Gecko's
+        // ImageLoadTask installs its queuing location as
+        // JSCallingLocation::AutoFallback, which Get() answers when no
+        // script runs; Chrome reports none (golden rule 2, by mechanism).
+        if (violation.location) |carried| return .{ .url = carried.url, .line = carried.line, .column = carried.column };
+        // No script is running: the parser is blocking an element it made.
+        // The violation is located where the element's content starts in
+        // the document - Blink's SourceLocation::Capture, which takes the
+        // stack when script runs and else the context URL and line it is
+        // given (ContentSecurityPolicy::AllowInline's). All three browsers
+        // report it (blockeduri-inline.html 15:9;
+        // targeting-for-inline-script-without-nonce.html 20:21;
+        // targeting-for-inline-style.html 20:20).
+        if (position) |at| return .{ .url = global.ctx.documentUrl() orelse "", .line = at.line, .column = at.column };
+        return .{};
+    }
+
+    fn deinit(self: Place, allocator: std.mem.Allocator) void {
+        if (self.running) |location| location.deinit(allocator);
+    }
+};
 
 fn report(context: *anyopaque, violation: *const Violation) void {
     const global = @import("global_settings.zig").liveGlobalOf(@ptrCast(@alignCast(context))) orelse return;
@@ -475,6 +575,10 @@ pub fn reportNavigationResponse(sender: *runtime.Instance, violation: *const Vio
     status: u16,
     endpoints: ?*fetch.internal.policy_container.Endpoints = null,
 }) !void {
+    // The console is the ancestor's, as the transport is: the document that
+    // the policy came with is not there to have one (Blink's
+    // AncestorThrottle -> CSPContext::ReportContentSecurityPolicyViolation).
+    sayInConsole(sender, violation, .{ .url = response.url });
     if (!violation.policy.containsDirective("report-uri") and !violation.policy.containsDirective("report-to")) return;
     const allocator = sender.ctx.allocator;
     const task = try allocator.create(NavigationViolationTask);
@@ -774,7 +878,7 @@ fn windowDocument(global: *runtime.Instance) ?*runtime.Instance {
 }
 
 /// §5.5 steps 1-3: copy what the event needs, then queue the task.
-fn queueViolationTask(global: *runtime.Instance, violation: *const Violation, position: ?csp.inline_check.Position) !void {
+fn queueViolationTask(global: *runtime.Instance, violation: *const Violation, place: Place) !void {
     const allocator = global.ctx.allocator;
     const task = try allocator.create(ViolationTask);
     task.* = .{
@@ -854,42 +958,9 @@ fn queueViolationTask(global: *runtime.Instance, violation: *const Violation, po
     task.effective_directive = try allocator.dupe(u8, violation.effective_directive);
     task.original_policy = try csp.parsing.serializePolicy(allocator, violation.policy);
     task.sample = try allocator.dupe(u8, violation.sample);
-    // §2.4.1 step 2: "If the user agent is currently executing script, and
-    // can extract a source file's URL, line number, and column number from
-    // the global, set violation's source file, line number, and column
-    // number accordingly" - the script running in the global's agent, now,
-    // as the violation is made.
-    const running: ?engine.ScriptLocation = if (global.ctx.agent) |agent| engine.runningScriptLocation(agent, allocator) catch null else null;
-    if (running) |location| {
-        defer location.deinit(allocator);
-        task.source_file = try csp.violation_events.sourceFileForReports(allocator, location.url);
-        task.line_number = location.line;
-        task.column_number = location.column;
-    } else if (violation.location) |carried| {
-        // No script is running: the violation's finder carried the location
-        // of the script that started what it checked - a request "update
-        // the image data" made in its microtask, after the script that set
-        // `src` returned (fetch.internal.InternalRequest
-        // .csp_violation_location). Firefox and Safari report it: Gecko's
-        // ImageLoadTask installs its queuing location as
-        // JSCallingLocation::AutoFallback, which Get() answers when no
-        // script runs; Chrome reports none (golden rule 2, by mechanism).
-        task.source_file = try csp.violation_events.sourceFileForReports(allocator, carried.url);
-        task.line_number = carried.line;
-        task.column_number = carried.column;
-    } else if (position) |at| {
-        // No script is running: the parser is blocking an element it made.
-        // The violation is located where the element's content starts in
-        // the document - Blink's SourceLocation::Capture, which takes the
-        // stack when script runs and else the context URL and line it is
-        // given (ContentSecurityPolicy::AllowInline's). All three browsers
-        // report it (blockeduri-inline.html 15:9;
-        // targeting-for-inline-script-without-nonce.html 20:21;
-        // targeting-for-inline-style.html 20:20).
-        task.source_file = try csp.violation_events.sourceFileForReports(allocator, url);
-        task.line_number = at.line;
-        task.column_number = at.column;
-    }
+    task.source_file = try csp.violation_events.sourceFileForReports(allocator, place.url);
+    task.line_number = place.line;
+    task.column_number = place.column;
 
     // 3. "Queue a task": on the global's event loop - a window's, or a
     // worker's own (every worker runs its own loop on its own thread).

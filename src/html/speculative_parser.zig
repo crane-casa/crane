@@ -117,9 +117,10 @@ pub const Found = struct {
     /// A classic script with an async or defer attribute (Blink's preload
     /// scanner's kLazyLoad, fetch.internal.load_priority).
     async_or_defer: bool = false,
-    /// A classic script's charset attribute (prepare step 23's encoding
-    /// label), or null: what its request's no-cors JavaScript fallback
-    /// encoding comes from, as the element's own request's does.
+    /// The charset attribute of a classic script (prepare step 23's encoding
+    /// label) or of a style sheet's link, or null: what its request's no-cors
+    /// JavaScript fallback encoding, or its environment encoding, comes from,
+    /// as the element's own request's does.
     charset: ?[]const u8 = null,
 };
 
@@ -545,6 +546,7 @@ pub const Scanner = struct {
                 // but not ahead of it (Blink ShouldPreload: matched_).
                 if (attr(tag, "media")) |media| if (!self.mediaMatches(media)) return;
                 f.render_blocking = !self.in_body;
+                f.charset = attr(tag, "charset");
             },
             .preload => {
                 const destination = link_types.preloadDestination(attr(tag, "as")) orelse return;

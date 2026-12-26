@@ -18,11 +18,11 @@
 //! an iterator 1,140 for 717.
 //!
 //! WHEN. An agent's safe point that ends what a collection found dead leaves with a realm as many of an interface as the realm
-//! made since the last such safe point (`Agent.storageFor`, `Agent.close`); what of them the realm has not taken by the next
-//! one goes back to the heap there, whether another of them died or not. A page that makes them no more has no such safe point:
-//! there it goes after the next collection of any kind (`Agent.collectionOver`). All of them go when the realm leaves its
-//! agent (`destroy`), when the agent's event loop has nothing to do and at a critical memory notice (`Agent.letGo`). A realm
-//! that never drops one has none of this.
+//! wants (`Agent.storageFor`, `Agent.close`; dead_storage.zig "HOW MANY WAIT"); they go back to the heap at the first such one
+//! after the page made many other objects and the realm none of these, whether another of them died or not. A page that drops no
+//! object of these interfaces any more has no such safe point: there they go after the next collection of any kind
+//! (`Agent.collectionOver`). All of them go when the realm leaves its agent (`destroy`), when the agent's event loop has nothing to
+//! do and at a critical memory notice (`Agent.letGo`). A realm that never drops one has none of this.
 //!
 //! On the agent's thread, outside its collector.
 
@@ -44,10 +44,10 @@ pub const interfaces = [_][]const u8{
 /// What a page makes to ask something once, and the events that it makes itself: each one's row takes 4 to 12 percent fewer
 /// instructions than with the heap in the storage's place, and up to 14 percent fewer cycles.
 const small = [_][]const u8{
-    "EventTarget",   "TextDecoder",       "FormData",   "FileReader",          "DataTransfer",              "StaticRange",
-    "DOMMatrix",     "DOMMatrixReadOnly", "Path2D",     "PerformanceObserver", "ByteLengthQueuingStrategy", "CountQueuingStrategy",
-    "UIEvent",       "FocusEvent",        "WheelEvent", "KeyboardEvent",       "InputEvent",                "CompositionEvent",
-    "ProgressEvent", "URLSearchParams",
+    "EventTarget",   "TextDecoder",       "FormData",     "FileReader",          "DataTransfer",              "StaticRange",
+    "DOMMatrix",     "DOMMatrixReadOnly", "Path2D",       "PerformanceObserver", "ByteLengthQueuingStrategy", "CountQueuingStrategy",
+    "UIEvent",       "FocusEvent",        "WheelEvent",   "KeyboardEvent",       "InputEvent",                "CompositionEvent",
+    "ProgressEvent", "URLSearchParams",   "DOMException",
 };
 
 /// `VTable.keeps_storage` of the interface `name`, whose generated State is `State`: its place in `interfaces`, from 1 on; 0
@@ -155,7 +155,7 @@ pub const DeadObjects = struct {
             if (vtable.keeps_storage == 0) return null;
             if (collection != self.collection) {
                 self.collection = collection;
-                self.busy.giveBackOld();
+                self.busy.newPeriod();
             }
             const objects = realm.dead_objects orelse self.create(allocator, realm) orelse return null;
             const place = vtable.keeps_storage - 1;
@@ -169,11 +169,11 @@ pub const DeadObjects = struct {
                 return null;
             };
             if (!kind.open) {
-                if (kind.collection == collection) kind.storage.openMore() else kind.storage.open(waiting);
+                if (kind.collection == collection) kind.storage.openMore() else kind.storage.openNew(waiting);
                 kind.open = true;
                 kind.next_open = self.opened;
                 self.opened = kind;
-            } else if (kind.collection != collection) kind.storage.open(waiting);
+            } else if (kind.collection != collection) kind.storage.openNew(waiting);
             kind.collection = collection;
             return &kind.storage;
         }

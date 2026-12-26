@@ -91,6 +91,25 @@ pub const Reader = struct {
         return self.source.naturalSize(self.source.context, node);
     }
 
+    /// The foreignObject elements that the drawing of svg element `svg` shows, whose
+    /// content box is `size` large (LayoutSource.foreignObjects; GitHub #1117), in the
+    /// scratch.
+    pub fn foreignObjects(self: Reader, svg: LayoutNode, size: platform.Size) Allocator.Error![]const platform.ForeignBox {
+        const ask = self.source.foreignObjects orelse return &.{};
+        var buffer: [8]platform.ForeignBox = undefined;
+        const count = ask(self.source.context, svg, size, &buffer, buffer.len);
+        if (count <= buffer.len) return try self.scratch.dupe(platform.ForeignBox, buffer[0..count]);
+        const list = try self.scratch.alloc(platform.ForeignBox, count);
+        return list[0..@min(count, ask(self.source.context, svg, size, list.ptr, count))];
+    }
+
+    /// Whether there may be any in `document`.
+    pub fn hasForeignObjects(self: Reader, document: LayoutNode) bool {
+        const ask = self.source.foreignObjects orelse return false;
+        var none: [1]platform.ForeignBox = undefined;
+        return ask(self.source.context, document, .{}, &none, 0) != 0;
+    }
+
     pub fn viewportSize(self: Reader, document: LayoutNode) platform.Size {
         return self.source.viewportSize(self.source.context, document);
     }

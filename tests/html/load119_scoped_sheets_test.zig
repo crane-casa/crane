@@ -194,23 +194,20 @@ fn fontFaceSheetsInShadowTrees() !void {
         \\globalThis.fontSheet = (family) => { const s = document.createElement('style'); s.textContent = '@font-face { font-family: ' + family + '; src: url(fonts/' + family + '.woff2) }'; return s; };
         \\$('card0').clientHeight;
     );
-    // A face the document has no copy of: the face set changes, and every
-    // style is resolved again (Blink's StyleEngine::FontsNeedUpdate).
-    const first = try resolutionsDuring(page, "r1.append(fontSheet('Brand')); $('card9').clientHeight;");
-    if (first < 1000) std.debug.print("a new face resolved {d} styles (a full walk expected)\n", .{first});
-    try std.testing.expect(first >= 1000);
-    // The same face in a second shadow tree: the face set stays, and only
-    // that tree is resolved again.
+    // A face the document has no copy of. (It had every style resolved again
+    // until GitHub #1332; no style has another value for a face.)
+    try expectAtMost(page, "a new face", "r1.append(fontSheet('Brand')); $('card9').clientHeight;", 20);
+    // The same face in a second shadow tree.
     try expectAtMost(page, "a second copy of the same face", "r2.append(fontSheet('Brand')); $('card9').clientHeight;", 20);
     // A copy removed while another stays: the same.
     try expectAtMost(page, "one of two copies of a face removed", "r2.querySelector('style').remove(); $('card9').clientHeight;", 20);
-    // A new family: a full walk again.
-    const other = try resolutionsDuring(page, "r3.append(fontSheet('Other')); $('card9').clientHeight;");
-    if (other < 1000) std.debug.print("a new family resolved {d} styles (a full walk expected)\n", .{other});
-    try std.testing.expect(other >= 1000);
+    // A new family, and one that comes to the document itself.
+    try expectAtMost(page, "a new family", "r3.append(fontSheet('Other')); $('card9').clientHeight;", 20);
+    try expectAtMost(page, "a face of the document's", "document.head.append(fontSheet('Third')); $('card9').clientHeight;", 20);
+    try expectAtMost(page, "it goes", "document.head.lastChild.remove(); $('card9').clientHeight;", 20);
 }
 
-test "a shadow tree's @font-face sheet that adds no face to the document's face set resolves that tree; a new face resolves every style" {
+test "a sheet with @font-face resolves no style but those of the shadow tree that it comes to" {
     try helpers.onFreshThread(fontFaceSheetsInShadowTrees);
 }
 

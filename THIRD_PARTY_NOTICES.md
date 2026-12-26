@@ -62,6 +62,17 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
 - What was derived: the two tables' entries, in their order, as data.
 - License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright line: Copyright 2012 The Chromium Authors.
 
+### `src/csp/violation_text.zig`, `src/devtools/refusals.zig` and `src/html/navigation/security_policies.zig`
+
+- Upstream project: Chromium, https://chromium.googlesource.com/chromium/src
+- Revision: tag `160.0.8195.19`
+- Upstream files:
+  - `third_party/blink/renderer/core/frame/csp/csp_directive_list.cc` and `content_security_policy.cc`, and `services/network/public/cpp/content_security_policy/content_security_policy.cc`: what the console says of a violation (`src/csp/violation_text.zig`)
+  - `third_party/blink/renderer/platform/loader/cors/cors_error_string.cc`, `third_party/blink/renderer/core/fetch/fetch_manager.cc` and `third_party/blink/renderer/core/loader/mixed_content_checker.cc`: what it says of a request that CORS or the rule of mixed content refused (`src/devtools/refusals.zig`)
+  - `content/browser/renderer_host/ancestor_throttle.cc`: what it says of `X-Frame-Options` (`adherenceText` in `src/html/navigation/security_policies.zig`)
+- What was derived: the texts of the messages, and which of them is for what.
+- License: BSD-3-Clause. `content_security_policy.cc` in Blink and `mixed_content_checker.cc`: text B below, with their own copyright lines, Copyright (C) 2011 Google, Inc. All rights reserved. and Copyright (C) 2012 Google Inc. All rights reserved. The others: Chromium's `LICENSE`, text C below (Copyright 2014, 2016, 2018 and 2019 The Chromium Authors).
+
 ### `src/dom/accessibility_roles.zig`
 
 - Upstream project: Chromium, https://chromium.googlesource.com/chromium/src
@@ -182,6 +193,18 @@ Everything below is compiled into the `crane` program, into `libcrane.a`, or int
 - Version 3.1.3, commit `af9c1c268520a29adf98cad5138dafe612b3d318` (https://github.com/libjpeg-turbo/libjpeg-turbo), pinned in `build.zig.zon`; its scalar C code, no SIMD code, compiled by `src/platform/kit/image_codecs/image_codecs_build.zig`.
 - Copyright (C)2009-2025 D. R. Commander. All Rights Reserved. Copyright (C)2015 Viktor Szathmáry. All Rights Reserved. Copyright (C) 1991-2020, Thomas G. Lane, Guido Vollbeding (the IJG code).
 - License: libjpeg-turbo's LICENSE.md (text P below) and The IJG License: libjpeg-turbo's README.ijg (text O below, its LEGAL ISSUES section). This software is based in part on the work of the Independent JPEG Group.
+
+### libwebp
+
+- Version 1.6.0 and what its main branch had after it until commit `c24a727bd26d5d02c9869eaf9d3683a2b5bceeb7` (https://chromium.googlesource.com/webm/libwebp, https://github.com/webmproject/libwebp), pinned in `build.zig.zon`; its decoder and its demuxer, compiled by `src/platform/kit/image_codecs/image_codecs_build.zig`.
+- Copyright (c) 2010, Google Inc. All rights reserved.
+- License: BSD-3-Clause, libwebp's COPYING (text AQ below), with libwebp's PATENTS (text AR below), Google's grant for its patents.
+
+### dav1d
+
+- Version 1.5.5 (https://code.videolan.org/videolan/dav1d), its release archive from https://downloads.videolan.org, pinned in `build.zig.zon`; its decoder, with its assembly, compiled by `src/platform/kit/image_codecs/av1_build.zig`.
+- Copyright © 2018-2025, VideoLAN and dav1d authors. All rights reserved.
+- License: BSD-2-Clause, dav1d's COPYING (text AS below), with dav1d's PATENTS (text AT below), the Alliance for Open Media Patent License 1.0.
 
 ### NanoSVG
 
@@ -351,7 +374,7 @@ Everything below is compiled into the `crane` program, into `libcrane.a`, or int
 
 ### The Zig runtime
 
-- What the pinned Zig toolchain (0.17.1-dev+77c319a0f0, https://codeberg.org/ziglang/zig at `77c319a0f00a`) compiles into every Crane program and library: its standard library and `compiler_rt`.
+- What the Zig toolchain (0.17.1, https://codeberg.org/ziglang/zig at `0.17.1`) compiles into every Crane program and library: its standard library and `compiler_rt`.
 - Copyright (c) Zig contributors. License: MIT, Zig's LICENSE (text AB below).
 - Some of `compiler_rt`'s math functions are ported from musl (Copyright © 2005-2020 Rich Felker, et al., and the copyright lines musl's COPYRIGHT lists for its math code): musl's COPYRIGHT (text AC below), as the toolchain ships it in `lib/libc/musl/COPYRIGHT`.
 - Linux programs also link LLVM's libunwind as the toolchain ships it (`lib/libunwind`), under LLVM's LICENSE.TXT: Apache License 2.0 with LLVM Exceptions (text H below; libunwind's file names libunwind where libc++'s names libc++), and the GNU C Library's start files (`crt1.o`, `crti.o`, `crtn.o`, built by Zig from `lib/libc/glibc`; for example Copyright (C) 2001-2026 Free Software Foundation, Inc. in `sysdeps/x86_64/start.S`), under the LGPL with the exception that lets their compiled form link into any program: The GNU C Library's start files: their notice (text AD below).
@@ -369,7 +392,7 @@ Everything below is compiled into the `crane` program, into `libcrane.a`, or int
 
 ### Unicode data
 
-- Tables generated from the Unicode Character Database and compiled in: `src/url/idna/unicode_data.zig` (Unicode 17.0.0's `IdnaMappingTable.txt`, `DerivedBidiClass.txt`, `UnicodeData.txt` and the files its header lists), `src/infra/unicode_case.zig` (Unicode 17.0.0's `UnicodeData.txt`, `SpecialCasing.txt` and the files its header lists), `src/infra/unicode_identifiers.zig` (Unicode 15.1.0's `DerivedCoreProperties.txt`) and `src/platform/kit/html_layout/line_break_classes.zig` (Unicode 18.0.0's `LineBreak.txt`, `EastAsianWidth.txt`, `DerivedGeneralCategory.txt` and `emoji-data.txt`); the quotation marks of languages in `src/css/quote_marks.zig` (CLDR 49.1's `delimiters`); and the Unicode Text Segmentation properties `src/intl/segmenter/` implements (UAX #29, `WordBreakProperty-18.0.0.txt` and the grapheme break properties), compiled in for text editing. The locale data a release carries is ICU's: its data file (`icudt78_dat`, ICU's CLDR-derived locale data and its Unicode data) is linked into every program and library (`icu_use_data_file = false`), under ICU's LICENSE (the ICU entry). Crane's own CLDR tables, `src/intl/cldr/embedded_data.zig` (generated by `tools/cldr/extract.zig`), are compiled into no release: v0.1.0's programs hold none of their symbols or strings (GitHub #493).
+- Tables generated from the Unicode Character Database and compiled in: `src/url/idna/unicode_data.zig` (Unicode 17.0.0's `IdnaMappingTable.txt`, `DerivedBidiClass.txt`, `UnicodeData.txt` and the files its header lists), `src/infra/unicode_case.zig` (Unicode 17.0.0's `UnicodeData.txt`, `SpecialCasing.txt` and the files its header lists), `src/infra/unicode_identifiers.zig` (Unicode 15.1.0's `DerivedCoreProperties.txt`), `src/platform/kit/html_layout/line_break_classes.zig` (Unicode 18.0.0's `LineBreak.txt`, `EastAsianWidth.txt`, `DerivedGeneralCategory.txt` and `emoji-data.txt`) and `src/platform/kit/html_layout/bidi_classes.zig` (Unicode 18.0.0's `DerivedBidiClass.txt` and `BidiBrackets.txt`); the quotation marks of languages in `src/css/quote_marks.zig` (CLDR 49.1's `delimiters`); and the Unicode Text Segmentation properties `src/intl/segmenter/` implements (UAX #29, `WordBreakProperty-18.0.0.txt` and the grapheme break properties), compiled in for text editing. The locale data a release carries is ICU's: its data file (`icudt78_dat`, ICU's CLDR-derived locale data and its Unicode data) is linked into every program and library (`icu_use_data_file = false`), under ICU's LICENSE (the ICU entry). Crane's own CLDR tables, `src/intl/cldr/embedded_data.zig` (generated by `tools/cldr/extract.zig`), are compiled into no release: v0.1.0's programs hold none of their symbols or strings (GitHub #493).
 - Copyright © Unicode, Inc. (the Unicode Character Database's and CLDR's files).
 - License: the Unicode License V3, the same text as ICU's: Unicode License V3: ICU's LICENSE (text I below).
 
@@ -2974,7 +2997,7 @@ Copyright notices are retained in src/* files where relevant.
 
 ### AB. Zig's LICENSE
 
-Source: `LICENSE` in ziglang/zig at `77c319a0f00a`.
+Source: `LICENSE` in ziglang/zig at `0.17.1`.
 
 ```
 The MIT License (Expat)
@@ -3002,7 +3025,7 @@ THE SOFTWARE.
 
 ### AC. musl's COPYRIGHT
 
-Source: `lib/libc/musl/COPYRIGHT` in the pinned Zig toolchain (0.17.1-dev+77c319a0f0).
+Source: `lib/libc/musl/COPYRIGHT` in the Zig toolchain (0.17.1).
 
 ```
 musl as a whole is licensed under the following standard MIT license:
@@ -3907,4 +3930,214 @@ CONTRIBUTORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS WITH THE
 SOFTWARE.
+```
+
+### AQ. libwebp's COPYING
+
+Source: `COPYING` in libwebp at `c24a727bd26d`.
+
+```
+Copyright (c) 2010, Google Inc. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+  * Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+
+  * Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in
+    the documentation and/or other materials provided with the
+    distribution.
+
+  * Neither the name of Google nor the names of its contributors may
+    be used to endorse or promote products derived from this software
+    without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### AR. libwebp's PATENTS
+
+Source: `PATENTS` in libwebp at `c24a727bd26d`.
+
+```
+Additional IP Rights Grant (Patents)
+------------------------------------
+
+"These implementations" means the copyrightable works that implement the WebM
+codecs distributed by Google as part of the WebM Project.
+
+Google hereby grants to you a perpetual, worldwide, non-exclusive, no-charge,
+royalty-free, irrevocable (except as stated in this section) patent license to
+make, have made, use, offer to sell, sell, import, transfer, and otherwise
+run, modify and propagate the contents of these implementations of WebM, where
+such license applies only to those patent claims, both currently owned by
+Google and acquired in the future, licensable by Google that are necessarily
+infringed by these implementations of WebM. This grant does not include claims
+that would be infringed only as a consequence of further modification of these
+implementations. If you or your agent or exclusive licensee institute or order
+or agree to the institution of patent litigation or any other patent
+enforcement activity against any entity (including a cross-claim or
+counterclaim in a lawsuit) alleging that any of these implementations of WebM
+or any code incorporated within any of these implementations of WebM
+constitute direct or contributory patent infringement, or inducement of
+patent infringement, then any patent rights granted to you under this License
+for these implementations of WebM shall terminate as of the date such
+litigation is filed.
+```
+
+### AS. dav1d's COPYING
+
+Source: `COPYING` in dav1d 1.5.5.
+
+```
+Copyright © 2018-2025, VideoLAN and dav1d authors
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### AT. dav1d's PATENTS
+
+Source: `doc/PATENTS` in dav1d 1.5.5.
+
+```
+Alliance for Open Media Patent License 1.0
+
+1. License Terms.
+
+1.1. Patent License. Subject to the terms and conditions of this License, each
+     Licensor, on behalf of itself and successors in interest and assigns,
+     grants Licensee a non-sublicensable, perpetual, worldwide, non-exclusive,
+     no-charge, royalty-free, irrevocable (except as expressly stated in this
+     License) patent license to its Necessary Claims to make, use, sell, offer
+     for sale, import or distribute any Implementation.
+
+1.2. Conditions.
+
+1.2.1. Availability. As a condition to the grant of rights to Licensee to make,
+       sell, offer for sale, import or distribute an Implementation under
+       Section 1.1, Licensee must make its Necessary Claims available under
+       this License, and must reproduce this License with any Implementation
+       as follows:
+
+       a. For distribution in source code, by including this License in the
+          root directory of the source code with its Implementation.
+
+       b. For distribution in any other form (including binary, object form,
+          and/or hardware description code (e.g., HDL, RTL, Gate Level Netlist,
+          GDSII, etc.)), by including this License in the documentation, legal
+          notices, and/or other written materials provided with the
+          Implementation.
+
+1.2.2. Additional Conditions. This license is directly from Licensor to
+       Licensee.  Licensee acknowledges as a condition of benefiting from it
+       that no rights from Licensor are received from suppliers, distributors,
+       or otherwise in connection with this License.
+
+1.3. Defensive Termination. If any Licensee, its Affiliates, or its agents
+     initiates patent litigation or files, maintains, or voluntarily
+     participates in a lawsuit against another entity or any person asserting
+     that any Implementation infringes Necessary Claims, any patent licenses
+     granted under this License directly to the Licensee are immediately
+     terminated as of the date of the initiation of action unless 1) that suit
+     was in response to a corresponding suit regarding an Implementation first
+     brought against an initiating entity, or 2) that suit was brought to
+     enforce the terms of this License (including intervention in a third-party
+     action by a Licensee).
+
+1.4. Disclaimers. The Reference Implementation and Specification are provided
+     "AS IS" and without warranty. The entire risk as to implementing or
+     otherwise using the Reference Implementation or Specification is assumed
+     by the implementer and user. Licensor expressly disclaims any warranties
+     (express, implied, or otherwise), including implied warranties of
+     merchantability, non-infringement, fitness for a particular purpose, or
+     title, related to the material. IN NO EVENT WILL LICENSOR BE LIABLE TO
+     ANY OTHER PARTY FOR LOST PROFITS OR ANY FORM OF INDIRECT, SPECIAL,
+     INCIDENTAL, OR CONSEQUENTIAL DAMAGES OF ANY CHARACTER FROM ANY CAUSES OF
+     ACTION OF ANY KIND WITH RESPECT TO THIS LICENSE, WHETHER BASED ON BREACH
+     OF CONTRACT, TORT (INCLUDING NEGLIGENCE), OR OTHERWISE, AND WHETHER OR
+     NOT THE OTHER PARTRY HAS BEEN ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+2. Definitions.
+
+2.1. Affiliate.  “Affiliate” means an entity that directly or indirectly
+     Controls, is Controlled by, or is under common Control of that party.
+
+2.2. Control. “Control” means direct or indirect control of more than 50% of
+     the voting power to elect directors of that corporation, or for any other
+     entity, the power to direct management of such entity.
+
+2.3. Decoder.  "Decoder" means any decoder that conforms fully with all
+     non-optional portions of the Specification.
+
+2.4. Encoder.  "Encoder" means any encoder that produces a bitstream that can
+     be decoded by a Decoder only to the extent it produces such a bitstream.
+
+2.5. Final Deliverable.  “Final Deliverable” means the final version of a
+     deliverable approved by the Alliance for Open Media as a Final
+     Deliverable.
+
+2.6. Implementation.  "Implementation" means any implementation, including the
+     Reference Implementation, that is an Encoder and/or a Decoder. An
+     Implementation also includes components of an Implementation only to the
+     extent they are used as part of an Implementation.
+
+2.7. License. “License” means this license.
+
+2.8. Licensee. “Licensee” means any person or entity who exercises patent
+     rights granted under this License.
+
+2.9. Licensor.  "Licensor" means (i) any Licensee that makes, sells, offers
+     for sale, imports or distributes any Implementation, or (ii) a person
+     or entity that has a licensing obligation to the Implementation as a
+     result of its membership and/or participation in the Alliance for Open
+     Media working group that developed the Specification.
+
+2.10. Necessary Claims.  "Necessary Claims" means all claims of patents or
+      patent applications, (a) that currently or at any time in the future,
+      are owned or controlled by the Licensor, and (b) (i) would be an
+      Essential Claim as defined by the W3C Policy as of February 5, 2004
+      (https://www.w3.org/Consortium/Patent-Policy-20040205/#def-essential)
+      as if the Specification was a W3C Recommendation; or (ii) are infringed
+      by the Reference Implementation.
+
+2.11. Reference Implementation. “Reference Implementation” means an Encoder
+      and/or Decoder released by the Alliance for Open Media as a Final
+      Deliverable.
+
+2.12. Specification. “Specification” means the specification designated by
+      the Alliance for Open Media as a Final Deliverable for which this
+      License was issued.
 ```

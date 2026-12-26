@@ -35,17 +35,22 @@
 //!
 //! And two kinds of environment (lane crash1): a step is for documents and
 //! workers (`install`, `installGlobalTeardown`), or for documents alone
-//! (`installDocumentOnly`) - a step about something only a document has,
-//! which a worker's end (`runWorkerEnd`) never runs. Fullscreen's "fully exit
-//! fullscreen" is one: a worker has no fullscreen element, and the step finds
-//! the document through the Browser's browsing contexts, which only the
-//! window agent's thread may read - a worker's end runs on the worker's
-//! thread. Run there, it raced the window agent's frame changes and crashed
-//! (resource-timing/TAO-match.html, SIGABRT "incorrect alignment"; a
-//! service worker's end, "General protection exception": lane ifr1's FULL
-//! A/B, 2026-11-14). Blink draws the same line: its fullscreen state is a
-//! window's (Fullscreen is a Supplement<LocalDOMWindow>), and a
-//! WorkerGlobalScope has none to end.
+//! (`installDocumentOnly`, `installWindowTeardown`) - a step about something
+//! only a document or its Window has, which a worker's end (`runWorkerEnd`)
+//! never runs. Fullscreen's "fully exit fullscreen" is one: a worker has no
+//! fullscreen element, and the step finds the document through the Browser's
+//! browsing contexts, which only the window agent's thread may read - a
+//! worker's end runs on the worker's thread. Run there, it raced the window
+//! agent's frame changes and crashed (resource-timing/TAO-match.html, SIGABRT
+//! "incorrect alignment"; a service worker's end, "General protection
+//! exception": lane ifr1's FULL A/B, 2026-11-14). Blink draws the same line:
+//! its fullscreen state is a window's (Fullscreen is a
+//! Supplement<LocalDOMWindow>), and a WorkerGlobalScope has none to end. The
+//! end of the media query lists that a Window's listeners keep is another
+//! (GitHub #1368): as a step for both it had the workers of a page walk the
+//! window agent's list, and two that ended together ended the browser. A step
+//! for both runs on the thread of the realm that ends: of its Browser's it may
+//! touch only what a lock guards.
 //!
 //! lint-impls: hook for URL, EventTarget, CustomElementRegistry
 
@@ -96,9 +101,16 @@ pub fn installDocumentOnly(step: Step) void {
 
 /// Install `step` as a global teardown step: it ends what the global holds,
 /// and runs only when the global is discarded - never for a document whose
-/// Window the next document reuses. Idempotent.
+/// Window the next document reuses. A worker's end runs it too, on the worker's
+/// thread. Idempotent.
 pub fn installGlobalTeardown(step: Step) void {
     installKind(step, .global_teardown, .documents_and_workers);
+}
+
+/// Install `step` as a global teardown step that only a Window's end runs, for
+/// what no worker has and the window agent alone may touch. Idempotent.
+pub fn installWindowTeardown(step: Step) void {
+    installKind(step, .global_teardown, .documents);
 }
 
 fn installKind(step: Step, kind: Kind, environments: Environments) void {
@@ -120,7 +132,7 @@ pub fn run(environment: runtime.Context) void {
 /// Run the steps for workers for `environment`, a worker's realm that has
 /// ended ("run a worker", once its event loop exits), in installation order,
 /// on the worker's thread: both kinds - its global goes with it - but no
-/// document-only step (`installDocumentOnly`).
+/// step for documents alone (`installDocumentOnly`, `installWindowTeardown`).
 pub fn runWorkerEnd(environment: runtime.Context) void {
     for (steps.read().slice()) |entry| if (entry.environments == .documents_and_workers) entry.step(environment);
 }
@@ -190,11 +202,12 @@ test "a reused Window's unload runs the document steps alone; the global's end r
     try std.testing.expectEqual(@as(usize, 1), Test.teardown_runs);
 }
 
-test "a worker's end runs the steps for workers of both kinds, and no document-only step" {
+test "a worker's end runs the steps for workers of both kinds, and none for documents alone" {
     const Test = struct {
         var shared_runs: usize = 0;
         var teardown_runs: usize = 0;
         var document_only_runs: usize = 0;
+        var window_teardown_runs: usize = 0;
         fn sharedStep(_: runtime.Context) void {
             shared_runs += 1;
         }
@@ -204,6 +217,9 @@ test "a worker's end runs the steps for workers of both kinds, and no document-o
         fn documentOnlyStep(_: runtime.Context) void {
             document_only_runs += 1;
         }
+        fn windowTeardownStep(_: runtime.Context) void {
+            window_teardown_runs += 1;
+        }
     };
     const override = steps.overrideForTest(.empty);
     defer override.restore();
@@ -211,6 +227,7 @@ test "a worker's end runs the steps for workers of both kinds, and no document-o
     install(&Test.sharedStep);
     installDocumentOnly(&Test.documentOnlyStep);
     installGlobalTeardown(&Test.teardownStep);
+    installWindowTeardown(&Test.windowTeardownStep);
     // A step installs once, whichever installer asks again: the first kind
     // and environments stand.
     install(&Test.documentOnlyStep);
@@ -221,15 +238,18 @@ test "a worker's end runs the steps for workers of both kinds, and no document-o
     try std.testing.expectEqual(@as(usize, 1), Test.shared_runs);
     try std.testing.expectEqual(@as(usize, 1), Test.teardown_runs);
     try std.testing.expectEqual(@as(usize, 0), Test.document_only_runs);
+    try std.testing.expectEqual(@as(usize, 0), Test.window_teardown_runs);
 
     // A document's unload with its Window kept, then its global's end: the
-    // document-only step runs at both.
+    // document-only step runs at both, the Window's teardown at the second.
     runDocumentSteps(&realm);
     try std.testing.expectEqual(@as(usize, 2), Test.shared_runs);
     try std.testing.expectEqual(@as(usize, 1), Test.teardown_runs);
     try std.testing.expectEqual(@as(usize, 1), Test.document_only_runs);
+    try std.testing.expectEqual(@as(usize, 0), Test.window_teardown_runs);
     run(&realm);
     try std.testing.expectEqual(@as(usize, 3), Test.shared_runs);
     try std.testing.expectEqual(@as(usize, 2), Test.teardown_runs);
     try std.testing.expectEqual(@as(usize, 2), Test.document_only_runs);
+    try std.testing.expectEqual(@as(usize, 1), Test.window_teardown_runs);
 }

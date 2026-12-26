@@ -300,7 +300,7 @@ fn invokeReaction(_: void, element: *runtime.Instance, reaction: *Reaction) void
 fn invokeCallback(element: *runtime.Instance, callback: *const engine.CallbackFunction, args: []const runtime.JSValue) void {
     const allocator = element.ctx.allocator;
     const returned = callbacks.call.Function.invoke(element.ctx, callback, .{ .value = .{ .instance = element } }, .{ .arguments = args }, .{
-        .report = .{ .report = reportException, .host = element.ctx },
+        .report = @import("../report_exception.zig").realmReporter(element.ctx),
     }, allocator) catch return;
     switch (returned) {
         .normal => |held| held.release(allocator),
@@ -323,27 +323,10 @@ fn stringOrNull(value: ?[]const u8) runtime.JSValue {
     return if (value) |text| runtime.JSValue.fromStringRef(text) else .null;
 }
 
-pub fn reportException(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
-    const fallback: runtime.Context = @ptrCast(@alignCast(host orelse return));
-    const realm = info.realm orelse fallback;
-    if (!realm.hasEngine()) return;
-    const record = realm.getRealm() orelse return;
-    const global: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return));
-    const extracted: runtime.ErrorInfo = .{
-        .message = info.message,
-        .filename = info.filename,
-        .lineno = info.lineno,
-        .colno = info.colno,
-        .error_value = if (info.error_value == .undefined) null else info.error_value,
-        .muted = info.muted,
-    };
-    _ = @import("../report_exception.zig").reportErrorInfo(global, &extracted, .{});
-}
-
 pub fn reportThrown(realm: runtime.Context, value: runtime.JSValue) void {
     const allocator = realm.allocator;
     const info = engine.extractErrorInformation(realm, value, allocator) catch return;
     defer allocator.free(info.message);
     defer allocator.free(info.filename);
-    reportException(realm, &info);
+    @import("../report_exception.zig").reportForRealm(realm, &info);
 }
