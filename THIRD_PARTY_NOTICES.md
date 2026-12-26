@@ -387,7 +387,7 @@ Everything below is compiled into the `crane` program, into `libcrane.a`, or int
 
 ### The Public Suffix List
 
-- Mozilla's Public Suffix List (https://publicsuffix.org/), as `src/url/public_suffix_data.zig` holds it (generated from `public_suffix_list.dat` by `tools/generate_psl.zig`) and as the table `tools/url/psl_table.zig` builds from that file and the build compiles in.
+- Mozilla's Public Suffix List (https://publicsuffix.org/), as `src/url/public_suffix_data.zig` holds it (generated from `public_suffix_list.dat` by `tools/url/generate_psl.zig`, its version and commit at its top) and as the table `tools/url/psl_table.zig` builds from that file and the build compiles in.
 - License: Mozilla Public License 2.0 (text J below). The Source Code Form is https://publicsuffix.org/list/public_suffix_list.dat, and the form Crane compiles is `src/url/public_suffix_data.zig` in Crane's repository, https://github.com/crane-casa/crane.
 
 ### Unicode data

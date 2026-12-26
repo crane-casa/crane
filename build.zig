@@ -3886,6 +3886,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "release_sentry", .module = b.createModule(.{ .root_source_file = b.path("tools/release/sentry.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_notes", .module = b.createModule(.{ .root_source_file = b.path("tools/release/notes.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_changes", .module = b.createModule(.{ .root_source_file = b.path("tools/release/changes.zig"), .target = target, .optimize = optimize }) },
+            .{ .name = "release_suffix_age", .module = b.createModule(.{ .root_source_file = b.path("tools/release/suffix_age.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_scan", .module = b.createModule(.{ .root_source_file = b.path("tools/release/scan.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_panic_sites", .module = b.createModule(.{ .root_source_file = b.path("tools/release/panic_sites.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_signing", .module = b.createModule(.{ .root_source_file = b.path("tools/release/signing.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "crane_channel", .module = release_channel }} }) },
@@ -3904,6 +3905,7 @@ pub fn build(b: *std.Build) void {
                     options.addOptionPath("install_script", b.path("install"));
                     options.addOptionPath("notices", b.path("THIRD_PARTY_NOTICES.md"));
                     options.addOptionPath("zon", b.path("build.zig.zon"));
+                    options.addOptionPath("suffix_list", b.path("src/url/public_suffix_data.zig"));
                     options.addOptionPath("nightly_unit", b.path("tools/release/systemd/crane-nightly.service"));
                     options.addOptionPath("entitlements", b.path("tools/release/crane.entitlements"));
                     options.addOptionPath("engine_licenses", b.path("tools/release/engine_licenses.txt"));
@@ -5941,6 +5943,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "release_sentry", .module = b.createModule(.{ .root_source_file = b.path("tools/release/sentry.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_notes", .module = b.createModule(.{ .root_source_file = b.path("tools/release/notes.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_changes", .module = b.createModule(.{ .root_source_file = b.path("tools/release/changes.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
+                .{ .name = "release_suffix_age", .module = b.createModule(.{ .root_source_file = b.path("tools/release/suffix_age.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_scan", .module = b.createModule(.{ .root_source_file = b.path("tools/release/scan.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_panic_sites", .module = b.createModule(.{ .root_source_file = b.path("tools/release/panic_sites.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_signing", .module = b.createModule(.{ .root_source_file = b.path("tools/release/signing.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .imports = &.{.{ .name = "crane_channel", .module = release_tool_channel }} }) },
@@ -8156,6 +8159,9 @@ pub fn build(b: *std.Build) void {
     // The generated tables' tools (`addGeneratedTables`): their own tests.
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = module_config.tables.reverse_index_tool }), "tools-reverse_index_table", null).step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = module_config.tables.psl_tool }), "tools-psl_table", null).step);
+    // What makes src/url/public_suffix_data.zig, by hand before each release (docs/releasing.md).
+    const generate_psl_module = b.createModule(.{ .root_source_file = b.path("tools/url/generate_psl.zig"), .target = b.graph.host, .optimize = .Debug });
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = generate_psl_module }), "tools-generate_psl", null).step);
 
     // ========================================================================
     // The code-size report
@@ -8319,13 +8325,12 @@ pub fn build(b: *std.Build) void {
     // This includes:
     // - CLDR v46.0.0 JSON data (~745MB) for internationalization
     // - Unicode data files (UnicodeData.txt, IdnaMappingTable.txt, etc.)
-    // - Public Suffix List (PSL) for domain parsing
     // - IDNA test data for URL conformance tests
     // - Encoding index files for legacy encoding support
     //
     // Run: zig build setup
 
-    const setup_step = b.step("setup", "Download external data files (CLDR, Unicode, PSL, etc.)");
+    const setup_step = b.step("setup", "Download external data files (CLDR, Unicode, etc.)");
 
     const setup_data = b.addSystemCommand(&.{
         "bash", "-c",
@@ -8380,22 +8385,6 @@ pub fn build(b: *std.Build) void {
         \\    echo "    Unicode data downloaded successfully"
         \\else
         \\    echo "==> Unicode data already present"
-        \\fi
-        \\
-        \\# ========================================
-        \\# Public Suffix List (~320KB)
-        \\# ========================================
-        \\PSL_DIR="$DATA_DIR/psl"
-        \\
-        \\if [ ! -f "$PSL_DIR/public_suffix_list.dat" ]; then
-        \\    echo "==> Downloading Public Suffix List..."
-        \\    mkdir -p "$PSL_DIR"
-        \\    
-        \\    curl -sL "https://publicsuffix.org/list/public_suffix_list.dat" -o "$PSL_DIR/public_suffix_list.dat"
-        \\    
-        \\    echo "    PSL downloaded successfully"
-        \\else
-        \\    echo "==> PSL already present"
         \\fi
         \\
         \\# ========================================

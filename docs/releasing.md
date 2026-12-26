@@ -23,6 +23,7 @@ Times are US Eastern. `<sha>` is the release commit's full 40-digit SHA, `X.Y.Z`
 - **Main is green at `<sha>`:** its merge's gates (`merge_gate` for the last merge), the full worklist sweep of that commit, and the release smoke (`zig build crane-release -j2 -Dcpu=apple_m1`, then `crane --dump-dom 'data:text/html,<body><script>document.body.textContent=6*7</script>'` prints exactly `<html><head></head><body>42</body></html>`; AGENTS.md "The release crane runs before every merge").
 - **Code freeze, then the release numbers, measured at the release commit:** once the last change for the release has merged, main's head is the release commit `<sha>`, and nothing else merges until it is tagged. **Release numbers are always measured at the release commit** (the user, 2026-12-15 5:10 AM ET): a fresh WPT generation of `<sha>` (`zig build wpt-progress -j2`, `gh-pages` pushed) and a fresh performance round of `<sha>` (the performance site), after the freeze and before tagging - never an earlier generation's or round's. For 0.1.0 also the Lightpanda per-area comparison at that generation (the user's 0.1 goal, 2026-10-20). Their numbers fill the `{{GEN_*}}`, `{{LP_*}}` and `{{PERF_*}}` placeholders of README.md, CHANGELOG.md and crane-www in one final docs commit, which is the commit tagged. WPT subtests are the WPT files' alone: Crane's own tests (`tests/wpt/crane/`) are reported apart and never added to them.
 - **The nightly of `<sha>` built:** a nightly or `crane_release nightly --dry-run --commit=<sha>` passed every target and the package check.
+- **The list of public suffixes was made anew** before the freeze ([The list of public suffixes](#the-list-of-public-suffixes)); the nightly's log says how old it is.
 
 ## Versions
 
@@ -61,6 +62,7 @@ A patch release must rebuild from tags alone, years later, after any third-party
 | The counted profile ([below](#the-counted-profile)) | release asset of [crane-casa/build-files](https://github.com/crane-casa/build-files), `counted-profile-2`, content hash; a build with `-Dcounted-profile=none` does without | that release, never replaced |
 | V8 15.7.112.43 with ICU (Chrome 157) | `jsengines/v8/15.7.112.43-3` on each host, `~/crane-release-assets/v8/15.7.112.43-3/<target>-static` on the release hosts; built by [`scripts/build-v8-15.7.sh`](../scripts/build-v8-15.7.sh) from tag 15.7.112.43 (`307108153d1e`), depot_tools pinned at `c4cdaeebba9b` | crane-casa/crane release `v8-prebuilt-15.7.112.43-3`, frozen: `build-v8.yml` refuses to replace an asset, so a rebuild is a new number (the script's `V8_BUILD`), tag and directory |
 | The profiles that V8's archives are compiled with (GitHub #51): V8's own of its builtins and Chrome's of the C++, below | names and SHA-256 in [`scripts/build-v8-15.7.sh`](../scripts/build-v8-15.7.sh); fetched from Google's public buckets by its `profile` step | not mirrored: counts that steer the compiler, of which no byte is in an archive, and which Crane does not pass on. The release hosts keep what they fetched; a file that Google has deleted ends the rebuilding of that archive, not its use |
+| Mozilla's Public Suffix List ([below](#the-list-of-public-suffixes)) | [`src/url/public_suffix_data.zig`](../src/url/public_suffix_data.zig), with its version and its commit at the top | the file itself, which a build reads and fetches nothing for |
 | Zig 0.17.1 | [`tools/zig_toolchain.zig`](../tools/zig_toolchain.zig), `~/crane-toolchains/zig-0.17.1` | crane-casa/crane release `toolchain-zig-0.17.1`: ziglang.org's four archives, unchanged, never replaced. (v0.1.0 and the nightlies before it build from `toolchain-zig-0.17.1-dev.77c319a0f0`, which stays) |
 | WPT (Crane's fork, tests only) | the `tests/wpt` gitlink | tag `crane-X.Y.Z` on crane-casa/wpt |
 | sentry-cli 3.8.2 | [`tools/release/sentry.zig`](../tools/release/sentry.zig) (URL and SHA-256) | its SHA-256; a missing release fails the upload, never the build |
@@ -327,6 +329,22 @@ An asset is never replaced: another profile is another number. One a day would b
 | a week old | 41 % | 0.986 |
 
 Each release build writes how much of the profile its program still has beside it (`zig-out/bin/crane.counted`) and names the functions that weigh the most among those that lost their counts. Below 75 % it says so in capitals, and so do the daily performance check and the notes of a nightly built that way. It never stops a build, a merge or a nightly: an old profile costs speed and nothing else. `zig build check-counted-profile` is the same as a check: it fails below 75 %.
+
+### The list of public suffixes
+
+Mozilla's [Public Suffix List](https://publicsuffix.org/) says which hosts are one site: `a.example.com` and `b.example.com` are, two customers of a shared host are not. Cookies, `SameSite` and the partitions of storage go by it, and the cookie standard asks for a recent one (RFC 6265bis, 8.9). Crane compiles it in: [`src/url/public_suffix_data.zig`](../src/url/public_suffix_data.zig), with its version and its commit at the top. From November 8, 2025 to December 23, 2026, 797 rules came and 129 went (GitHub #1627).
+
+It is made anew before the freeze of each release, as a change with its own gates:
+
+```bash
+curl -fsSL -o tmp/public_suffix_list.dat https://publicsuffix.org/list/public_suffix_list.dat
+zig run tools/url/generate_psl.zig -- tmp/public_suffix_list.dat src/url/public_suffix_data.zig
+rm tmp/public_suffix_list.dat
+```
+
+The tool refuses a list that is cut off, and writes a rule with letters outside ASCII as hosts are sent (`xn--55qx5d.cn`). `tests/url/nightly1_suffix_list_test.zig` holds the file to publicsuffix.org's own test vectors; it names four rules that came and one that went, and one of those can change again.
+
+The nightly says each night how old the list is, and raises an ALERT when it is more than 60 days ([`tools/release/suffix_age.zig`](../tools/release/suffix_age.zig)).
 
 ### The release notes
 
