@@ -1035,6 +1035,7 @@ pub const List = struct {
         const of_run = self.runs.items.len;
         if (list.len != 0) try self.runs.append(self.scratch, .{ .units = &.{}, .orphans = style.orphans, .widows = style.widows });
         var counted: usize = 0;
+        var empty: std.ArrayList(struct { unit: u32, above: usize }) = .empty;
         var next: usize = 0;
         var end: f64 = 0;
         // (A line with nothing on it is above nothing: that before a block in an inline box.)
@@ -1066,7 +1067,7 @@ pub const List = struct {
                 if (c.height > 0) {
                     run[counted] = units[n];
                     counted += 1;
-                }
+                } else try empty.append(self.scratch, .{ .unit = units[n], .above = counted });
                 continue;
             }
             _ = try self.append(.{ .kind = .line, .appeal = if (is_below_float) .perfect else before.appeal, .forced = before.forced, .avoid = avoid, .box = index, .parent = parent, .link = @intCast(of_run), .count = @intCast(n), .top = corner.y + line.top, .bottom = corner.y + line.bottom, .above = if (is_below_float) .float else .other });
@@ -1077,6 +1078,11 @@ pub const List = struct {
             }
         }
         if (list.len != 0) self.runs.items[of_run].units = run[0..counted];
+        // (Before a block that nothing is of is between the two lines that it stands between, with enough of them on both sides or not. The three browsers.)
+        for (empty.items) |one| {
+            const unit = &self.units.items[one.unit];
+            if (one.above < style.orphans or (one.above < counted and counted - one.above < style.widows)) unit.appeal = unit.appeal.worst(.few_lines);
+        }
         for (aside.items[next..]) |child| {
             const c = tree.get(child);
             try self.putFloat(child, .{ .x = corner.x + c.x, .y = corner.y + c.y }, parent, avoid, corner.y);
