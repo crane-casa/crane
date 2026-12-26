@@ -322,7 +322,12 @@ pub const BodyPipe = struct {
     received: u64 = 0,
     consumer: ?Consumer = null,
 
-    /// Take what has arrived since the last take. The bytes are the caller's.
+    /// Take what has arrived since the last take. The bytes are the caller's,
+    /// to give back to this pipe's `allocator`, which is not always that of
+    /// the body that has the pipe, or of the reader: the clone of a response
+    /// that a service worker made has the Profile's, and its pipe is from the
+    /// fetch's. The reader can let the pipe go before it is done with them,
+    /// so it reads `allocator` first.
     /// A paused producer goes on once this reader has caught up.
     pub fn take(self: *BodyPipe) ![]u8 {
         const bytes = try self.buffered.toOwnedSlice(self.allocator);

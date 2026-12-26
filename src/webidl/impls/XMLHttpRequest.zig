@@ -1636,8 +1636,10 @@ const PendingFetch = struct {
     fn readBody(self: *PendingFetch, state: *XMLHttpRequestState) void {
         const pipe = self.pipe orelse return;
         if (pipe.hasBytes()) {
+            // A listener can let the pipe go before the bytes are read.
+            const from = pipe.allocator;
             const bytes = pipe.take() catch return;
-            defer self.allocator.free(bytes);
+            defer from.free(bytes);
             send_algo.sendAsyncBodyChunk(state, &self.processor.?, bytes) catch |err| {
                 log.debug("body chunk failed: {s}", .{@errorName(err)});
             };
