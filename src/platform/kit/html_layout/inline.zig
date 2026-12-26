@@ -1039,6 +1039,8 @@ const Breaker = struct {
         spaces: f64 = 0,
         /// An inline box has begun behind one of them.
         begun: bool = false,
+        /// A space came that is kept there, and hangs: the line may end behind the last of them, and not between two (UAX #14 LB7).
+        hanging: bool = false,
         /// Where the line could end before that word.
         last_break: ?usize = null,
         /// That word or image.
@@ -1266,13 +1268,14 @@ const Breaker = struct {
                                 p.x = x;
                                 continue;
                             }
-                            if (opened.wide and x - spaces > band_right + grain) if (opened.before(self.ctx.tree, pieces, last_break) orelse last_split orelse last_hyphen) |at| {
+                            if (opened.wide and !opened.hanging and x - spaces > band_right + grain) if (opened.before(self.ctx.tree, pieces, last_break) orelse last_split orelse last_hyphen) |at| {
                                 end = at + 1;
                                 break;
                             };
                             p.x = x;
                             x += p.width;
                             if (!p.collapsible) has_content = true;
+                            if (p.hangs) opened.hanging = true;
                             if (p.collapsible or p.hangs) spaces += p.width;
                             if (p.collapsible) opened.spaces += p.width;
                             if (p.break_after) {

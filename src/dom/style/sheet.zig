@@ -154,10 +154,12 @@ pub const SheetRecord = struct {
     constructed: bool = false,
     disallow_modification: bool = false,
     /// Every rule in it was asked, and none can load a resource (`mayLoad`),
-    /// none declares a transition or an animation (`mayAnimate`), or none sets a
-    /// scroll-margin or a scroll-padding (`maySetScrollSides`).
+    /// none declares a transition or an animation (`mayAnimate`), none has a size
+    /// remembered (`mayRemember`), or none sets a scroll-margin or a scroll-padding
+    /// (`maySetScrollSides`).
     loads_nothing: bool = false,
     animates_nothing: bool = false,
+    remembers_nothing: bool = false,
     no_scroll_sides: bool = false,
     constructor_document: ?*runtime.Instance = null,
     constructor_document_generation: u64 = 0,
@@ -434,6 +436,7 @@ pub const SheetRecord = struct {
     pub fn changed(self: *SheetRecord) void {
         self.loads_nothing = false;
         self.animates_nothing = false;
+        self.remembers_nothing = false;
         self.no_scroll_sides = false;
         self.dropEdits();
         self.tellOfChange();
@@ -466,6 +469,7 @@ pub const SheetRecord = struct {
     fn askAlone(self: *SheetRecord, rule: *Rule) void {
         if (self.loads_nothing and @import("resource_loading.zig").ruleMayHaveResources(rule)) self.loads_nothing = false;
         if (self.animates_nothing and @import("engine.zig").ruleDeclaresAnimations(rule)) self.animates_nothing = false;
+        if (self.remembers_nothing and @import("engine.zig").ruleRemembers(rule)) self.remembers_nothing = false;
         if (self.no_scroll_sides and @import("engine.zig").ruleSetsScrollSides(rule)) self.no_scroll_sides = false;
     }
 
@@ -582,6 +586,7 @@ pub const SheetRecord = struct {
         self.dropCompiled();
         to.loads_nothing = self.loads_nothing;
         to.animates_nothing = self.animates_nothing;
+        to.remembers_nothing = self.remembers_nothing;
         to.no_scroll_sides = self.no_scroll_sides;
         if (self.namespaces) |map| map.release();
         self.namespaces = null;
@@ -623,6 +628,19 @@ pub const SheetRecord = struct {
         }
         if (@import("engine.zig").sheetDeclaresAnimations(self)) return true;
         self.animates_nothing = self.keepsAnswers();
+        return false;
+    }
+
+    /// Whether a rule of the sheet has an element remember how large it was
+    /// (remembered_sizes.zig), as `mayLoad`.
+    pub fn mayRemember(self: *SheetRecord) bool {
+        if (self.same) |same| return same.says(.mayRemember);
+        if (self.remembers_nothing) {
+            if (builtin.mode == .debug and self.isSmall() and @import("engine.zig").sheetRemembers(self)) invariant.fail(@src(), "a sheet that is said to have no size remembered does");
+            return false;
+        }
+        if (@import("engine.zig").sheetRemembers(self)) return true;
+        self.remembers_nothing = self.keepsAnswers();
         return false;
     }
 

@@ -34,6 +34,14 @@ test "a float right behind a line break is at the top of the next line, whatever
     try helpers.onFreshThread(behindBreaks);
 }
 
+fn behindEdges() !void {
+    try answers("keptBehindEdges()");
+}
+
+test "the kept spaces that an element begins with, behind a word that leaves its padding no room, are all on the line of that word" {
+    try helpers.onFreshThread(behindEdges);
+}
+
 fn kept() !void {
     try answers("keptSpaces(1449, 400)");
 }

@@ -157,6 +157,33 @@ globalThis.floatsBehindBreaks = () => {
   at.remove(); return wrong.join('\n') || 'ok';
 };
 // Of random elements in one another, with sides: each one's box on a line begins where the first thing in it begins there, and ends where the last one ends, both with their margins.
+globalThis.keptBehindEdges = () => {
+  const at = sidesPlace(), px = lengths(at), wrong = [], b = (inside, side = 3) => `<b style="padding-left: ${side}px">${inside}</b>`;
+  // What is in a box of so many letters whose spaces are kept, how many lines that is, and which of them its element begins on: the spaces behind the start of an element
+  // go with what is before them, all of them, and hang (CSS Text 3 4.1.3; UAX #14 LB7).
+  const rows = {
+    'a word that is too wide': [5, `xxxxxx${b('    yyyy')}`, 2, 0],
+    'and a space': [5, `xxxxxx ${b('    yyyy')}`, 2, 0],
+    'the spaces alone': [5, `xxxxxx${b('    ')}yyyy`, 2, 0],
+    'the spaces alone, at the end': [5, `xxxxxx${b('    ')}`, 1, 0],
+    'to the end': [5, `<div style="text-align: end">xxxxxx${b('    yyyy')}</div>`, 2, 0],
+    'with a line break behind the spaces': [5, `xxxxxx${b('    <br>yyyy')}`, 2, 0],
+    'with a <wbr> behind the spaces': [5, `xxxxxx${b('    <wbr>yyyy')}`, 2, 0],
+    'a hyphen before the word': [5, `i-xxxxx-${b('    yyyy')}`, 3, 1],
+    'a picture': [5, `<canvas width=${px(6)} height=5></canvas>${b('    yyyy')}`, 3, 1],
+    'a word that has room without the edge': [6, `x yyyy${b('    zz')}`, 3, 1],
+    'a word that has room, and a wide edge': [6, `x yy${b('    zz', px(2) + 5)}`, 3, 1],
+    'no edge': [6, `x yyyy${b('    zz', 0)}`, 2, 0],
+  };
+  for (const [name, [width, html, lines, first]] of Object.entries(rows)) {
+    at.innerHTML = `<div style="width: ${px(width) + 1}px; white-space: pre-wrap">${html}</div>`;
+    const said = `${Math.round(at.firstChild.getBoundingClientRect().height / 20)} lines, from line ${Math.floor(at.querySelector('b').getClientRects()[0].top / 20)}`;
+    if (said !== `${lines} lines, from line ${first}`) wrong.push(`${name}: ${said} (and not ${lines}, ${first})`);
+  }
+  at.remove();
+  return wrong.join('\n') || 'ok';
+};
+
 globalThis.boxesAround = (seed, count) => {
   const rand = () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }, pick = (l) => l[Math.floor(rand() * l.length)];
   const words = () => { let text = rand() < 0.4 ? ' ' : ''; for (let i = 0, n = 1 + Math.floor(rand() * 4); i < n; i++) text += (i ? ' ' : '') + 'abcdef'[Math.floor(rand() * 6)].repeat(1 + Math.floor(rand() * 6)); return text + (rand() < 0.4 ? ' ' : ''); };

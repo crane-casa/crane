@@ -352,9 +352,9 @@ fn observed(document: *runtime.Instance) bool {
 }
 
 /// Whether somebody hears of a change of `document`'s boxes at a rendering
-/// opportunity and nowhere else.
+/// opportunity and nowhere else: an element of it that remembers its size too.
 pub fn boxesAreWaitedFor(document: *runtime.Instance) bool {
-    return frameViewportsHeard(document) or @import("lazy_load_observer.zig").hasTargets(document) or observed(document) or @import("html").still_pointer.isOver(document);
+    return frameViewportsHeard(document) or style_engine.rememberedSizes(document) != null or @import("lazy_load_observer.zig").hasTargets(document) or observed(document) or @import("html").still_pointer.isOver(document);
 }
 
 /// Whether something in a frame of `document`, or in a frame of one, hears of
@@ -525,7 +525,10 @@ pub fn forgetFrames(document: *runtime.Instance) void {
 ///    (dom.animations.commitPendingAnimations; Blink
 ///    PendingAnimations::Update after the style and layout update).
 ///
-/// 4. 16.2.5-16.3, Resize Observer: gather the active resize observations
+/// 4. The elements whose `contain-intrinsic-size` says `auto` remember how large
+///    they are (CSS Sizing 4 5.2.1; html.layout_reads.rememberSizes), which Blink
+///    has its first ResizeObserver do. Then
+///    16.2.5-16.3, Resize Observer: gather the active resize observations
 ///    at depth 0, broadcast them while there are any (the observers'
 ///    callbacks), then report the loop error for any skipped
 ///    (dom.resize_observations, which ResizeObserver installs). Blink runs
@@ -559,6 +562,7 @@ pub fn styleAndLayout(document: *runtime.Instance, frame: Frame) void {
     @import("fragment_scroll.zig").grown(document);
     @import("scroll_events.zig").settle(document);
     // 4.
+    @import("html").layout_reads.rememberSizes(document);
     @import("resize_observations.zig").run(document);
 }
 
