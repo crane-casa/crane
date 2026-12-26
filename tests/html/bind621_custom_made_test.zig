@@ -438,13 +438,13 @@ test "a class that takes its own frame away leaves an element or an exception, a
 
 const round_size = 3000;
 
-/// Turns of `page`'s loop as on a machine that was busy for an hour since that loop had nothing left to do. What `page.run` runs is no work of the
-/// loop's, and one that is idle for 200 ms gives the storage back (GitHub #1635). Several, for one that finds something to do is not idle.
+/// Turns of `page`'s loop as on a machine that was busy for an hour since that loop had nothing left to do. One that is
+/// idle for 200 ms gives the storage back, and `page.turn` is no such time (GitHub #1635). Several, for one that finds something to do is not idle.
 fn turnsAnHourLater(page: h.Page) !void {
     const loop = page.browser.event_loop orelse return error.NoEventLoop;
     for (0..3) |_| {
         loop.memory_idle = .{ .idle_since_ns = 0 };
-        _ = try page.browser.runEventLoopBlocking(20);
+        try page.turn();
     }
 }
 
