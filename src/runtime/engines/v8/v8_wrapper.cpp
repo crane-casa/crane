@@ -10688,10 +10688,10 @@ static void* scriptFunctionRealmEntry(Isolate* isolate, Local<Value> value);
 extern "C" void* v8_TracedHold_NewCallback(Isolate* isolate, Global<Value>* source, void** script_realm) {
     *script_realm = nullptr;
     if (!source || source->IsEmpty()) return nullptr;
-    HoldSlab* slab = holdSlabOf(isolate);
     HandleScope scope(isolate);
+    // Before the slab, as v8_TracedHold_New reads it.
     Local<Value> value = source->Get(isolate);
-    void* hold = slab->make(isolate, value);
+    void* hold = holdSlabOf(isolate)->make(isolate, value);
     *script_realm = scriptFunctionRealmEntry(isolate, value);
     return hold;
 }
@@ -13201,13 +13201,17 @@ void v8_Context_KeepEndedOrigin(Global<Context>* context_handle, const uint8_t* 
     if (g_snapshot_mode) return;
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
+    // Before the String, which can collect: a detached realm has its context
+    // by a weak handle.
+    Local<Context> context = context_handle->Get(isolate);
+    if (context.IsEmpty()) return;
     Local<Value> kept = True(isolate);
     if (origin) {
         Local<String> bytes;
         if (!String::NewFromOneByte(isolate, origin, NewStringType::kNormal, static_cast<int>(len)).ToLocal(&bytes)) return;
         kept = bytes;
     }
-    context_handle->Get(isolate)->SetEmbedderDataV2(kEndedOriginIndex, kept);
+    context->SetEmbedderDataV2(kEndedOriginIndex, kept);
 }
 
 void v8_Isolate_ThrowException(Isolate* isolate, Global<Value>* exception) {
@@ -19148,11 +19152,15 @@ bool v8_FunctionCallbackInfo_ReturnHeldInRealm(const FunctionCallbackInfo<Value>
 }
 
 /// `v8_FunctionCallbackInfo_ReturnHeld`'s object, by a handle, of the platform
-/// object whose wrapper `wrapper` is. OWNED.
+/// object whose wrapper `wrapper` is. BORROWED, and maybe the node's own slot,
+/// which keeps nothing: it is read before the copy is made, whose allocation
+/// may collect the wrapper (GitHub #1632). OWNED; null for an empty `wrapper`.
 Global<Object>* v8_Object_NewHeld(Isolate* isolate, Global<Object>* prepared, Global<Object>* wrapper) {
     HandleScope scope(isolate);
+    Local<Object> of = wrapper->Get(isolate);
+    if (of.IsEmpty()) return nullptr;
     Local<Object> made = prepared->Get(isolate)->Clone(isolate);
-    made->SetInternalField(0, wrapper->Get(isolate));
+    made->SetInternalField(0, of);
     return trackHandle(new Global<Object>(isolate, made));
 }
 
@@ -35128,13 +35136,15 @@ int v8_Context_SetGlobalPrivate(Global<Context>* context, const char* key, int k
     if (!context || !key) return -1;
     Local<Context> ctx = context->Get(isolate);
     if (ctx.IsEmpty()) return -1;
+    // Before the key: an agent's first is made here, which can collect, and
+    // `value` may be a wrapper's own slot or record, which keeps nothing.
+    Local<Value> target = value ? value->Get(isolate) : Local<Value>();
+    if (target.IsEmpty()) target = Undefined(isolate);
     // realm-global: used only while it is still this realm's, which the next line asks
     Local<Object> proxy = ctx->Global();
     if (!GlobalIsAttachedTo(isolate, ctx, proxy)) return 0;
     Local<String> name;
     if (!String::NewFromUtf8(isolate, key, NewStringType::kInternalized, key_len).ToLocal(&name)) return -1;
-    Local<Value> target = value ? value->Get(isolate) : Local<Value>();
-    if (target.IsEmpty()) target = Undefined(isolate);
     return proxy->SetPrivate(ctx, Private::ForApi(isolate, name), target).FromMaybe(false) ? 1 : -1;
 }
 

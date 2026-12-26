@@ -156,7 +156,8 @@ pub extern fn v8_FunctionCallbackInfo_ReturnHeldInRealm(info: *const FunctionCal
 /// The call returns a copy of `prepared` that keeps its `this`, held for that node by the traced hold `cell`, empty now,
 /// or by a new one: the hold, the node's; null, and nothing returned, without memory.
 pub extern fn v8_FunctionCallbackInfo_ReturnKept(info: *const FunctionCallbackInfo, prepared: *Object, cell: ?*anyopaque, kind: u32) ?*anyopaque;
-/// A new held object of `prepared`'s kind, of the platform object whose wrapper `wrapper` is. OWNED.
+/// A new held object of `prepared`'s kind, of the platform object whose wrapper `wrapper` is (BORROWED: read before
+/// anything is allocated). OWNED; null for an empty one.
 pub extern fn v8_Object_NewHeld(isolate: *Isolate, prepared: *Object, wrapper: *Object) ?*Object;
 /// The instance of the node that `object`, a held object, is of; null for any other object.
 pub extern fn v8_Object_HeldInstance(isolate: *Isolate, object: *Object) ?*anyopaque;
