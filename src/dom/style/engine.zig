@@ -10272,6 +10272,7 @@ fn isKnownRendered(element: *runtime.Instance, comptime as: enum { focus, frame 
             .none => return false,
             .element => |parent| {
                 if (details_contents.skips(parent, current)) return false;
+                if (showsResource(instanceOf(parent) orelse return false)) return false;
                 current = parent;
             },
         }
