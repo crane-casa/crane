@@ -2382,16 +2382,23 @@ const UsedFonts = struct {
     set: *Set,
     /// Taken out of its set for as long as the selection runs.
     described: *Described,
-    /// The families that the texts before this one named, and which of `described` each is, if one: a page names a handful, for most of which it has no face, and
-    /// each was held against every family's name letter by letter for each text. OWNED by `room`.
-    names: std.ArrayList(Name) = .empty,
+    /// The lists of families that the texts before this one have, and which of `described` each names. A page has a handful, and nearly every text has its list by
+    /// inheritance; most of the names in them are of families that the page has no face for. OWNED by `room`, each list HELD, so that its place in memory is no
+    /// other's meanwhile.
+    lists: std.ArrayList(List) = .empty,
     /// What the texts before this one asked for: the texts of a page have a handful of fonts. OWNED by `room`.
     chosen: std.ArrayList(Chosen) = .empty,
     room: std.heap.ArenaAllocator,
     /// Every face that is needed was started before (`Which.auditing`).
     auditing: bool = false,
 
-    const Name = struct { text: []const u8, family: ?usize };
+    const List = struct {
+        families: *css.font_family.Families,
+        /// Which of `described`'s families it names, in its order.
+        known: []const usize,
+
+        const most = 32;
+    };
 
     /// The faces of a family that a request chooses, until one of them is asked for.
     const Chosen = struct {
@@ -2423,18 +2430,36 @@ const UsedFonts = struct {
     };
 
     fn deinit(self: *UsedFonts) void {
+        self.forgetLists();
         self.room.deinit();
     }
 
-    /// Which of `described`'s families a text means by `name`.
-    fn familyOf(self: *UsedFonts, name: []const u8) Allocator.Error!?usize {
-        for (self.names.items) |*one| if (std.mem.eql(u8, one.text, name)) return one.family;
+    fn forgetLists(self: *UsedFonts) void {
+        for (self.lists.items) |list| list.families.unref();
+        self.lists.clearRetainingCapacity();
+    }
+
+    /// Which of `described`'s families a text whose list is `families` names, in its order. The room's.
+    fn knownIn(self: *UsedFonts, families: *css.font_family.Families) Allocator.Error![]const usize {
+        for (self.lists.items) |*list| if (list.families.eql(families)) return list.known;
+        const arena = self.room.allocator();
+        var known: std.ArrayList(usize) = .empty;
+        for (families.items) |family| switch (family) {
+            .named => |named| if (self.familyOf(named.name)) |index| try known.append(arena, index),
+            // CSS Fonts 4 §5.2 steps 1-3: a platform's generic is no face of the page's; a quoted generic name is a named reference.
+            .generic => {},
+        };
+        if (self.lists.items.len == List.most) self.forgetLists();
+        try self.lists.append(arena, .{ .families = families, .known = known.items });
+        families.ref();
+        return known.items;
+    }
+
+    /// Which of `described`'s families a text means by `name`, which the set notes as named.
+    fn familyOf(self: *UsedFonts, name: []const u8) ?usize {
         const named = &self.set.named;
         if (!self.auditing) named.add(self.set.allocator, name) else if (named.whole and !named.has(name)) invariant.fail(@src(), "a text names a family that nobody noted: its element was not touched");
-        const arena = self.room.allocator();
-        if (self.names.items.len == 64) self.names.clearRetainingCapacity();
-        try self.names.append(arena, .{ .text = try arena.dupe(u8, name), .family = Described.indexIn(self.described.families, name) });
-        return self.names.items[self.names.items.len - 1].family;
+        return Described.indexIn(self.described.families, name);
     }
 
     fn chosenOf(self: *UsedFonts, index: usize, request: MatchRequest) Allocator.Error!*const Chosen {
@@ -2537,12 +2562,10 @@ const UsedFonts = struct {
                 request.angle = angle;
             },
         }
-        // CSS Fonts 4 §5.2 steps 1–3: preserve family order and skip
-        // platform generics; quoted generic names remain named references.
-        for (view.families) |family| switch (family) {
-            .named => |named| try self.selectFamily(named.name, request, content),
-            .generic => {},
-        };
+        // CSS Fonts 4 §5.2 steps 1–3: preserve family order. (One without a
+        // list has the initial value, a generic family.)
+        const list = style.get(.font_family);
+        if (list == .font_family) for (try self.knownIn(list.font_family)) |family| try self.selectFamily(family, request, content);
     }
 
     fn selectControl(self: *UsedFonts, selection: ?*ResourceSelection, element: *runtime.Instance) !void {
@@ -2610,9 +2633,9 @@ const UsedFonts = struct {
         }
     }
 
-    fn selectFamily(self: *UsedFonts, name: []const u8, request: MatchRequest, text: []const u8) !void {
+    fn selectFamily(self: *UsedFonts, family: usize, request: MatchRequest, text: []const u8) !void {
         const described = self.described;
-        const chosen = try self.chosenOf(try self.familyOf(name) orelse return, request);
+        const chosen = try self.chosenOf(family, request);
         if (chosen.isQuietFor(text)) return;
         const selected = chosen.faces;
         const needed = described.marks[0..selected.len];

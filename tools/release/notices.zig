@@ -67,6 +67,8 @@ pub const licenses = struct {
     pub const libjpeg_turbo = License{ .title = "libjpeg-turbo's LICENSE.md", .marker = "The Modified (3-clause) BSD License" };
     pub const libwebp = License{ .title = "libwebp's COPYING", .marker = bsd_marker };
     pub const libwebp_patents = License{ .title = "libwebp's PATENTS", .marker = "Additional IP Rights Grant (Patents)" };
+    pub const dav1d = License{ .title = "dav1d's COPYING", .marker = "VideoLAN and dav1d authors" };
+    pub const dav1d_patents = License{ .title = "dav1d's PATENTS", .marker = "Alliance for Open Media Patent License 1.0" };
     pub const zlib = License{ .title = "zlib's LICENSE", .marker = zlib_marker };
     pub const chromium = License{ .title = "BSD-3-Clause (The Chromium Authors), Chromium's `LICENSE`", .marker = bsd_marker };
     pub const nanosvg = License{ .title = "NanoSVG's LICENSE.txt", .marker = zlib_marker };
@@ -106,6 +108,7 @@ pub const linked = [_]Dependency{
     .{ .name = "Brotli", .zon = "brotli", .licenses = &.{l.brotli} },
     .{ .name = "libjpeg-turbo", .zon = "jpeg", .licenses = &.{ l.libjpeg_turbo, l.ijg } },
     .{ .name = "libwebp", .zon = "webp", .licenses = &.{ l.libwebp, l.libwebp_patents } },
+    .{ .name = "dav1d", .zon = "dav1d", .licenses = &.{ l.dav1d, l.dav1d_patents } },
     .{ .name = "NanoSVG", .zon = "nanosvg", .licenses = &.{l.nanosvg} },
     .{ .name = "Expat", .zon = "expat", .licenses = &.{l.expat} },
     .{ .name = "curl", .zon = "curl", .licenses = &.{l.curl} },
@@ -167,6 +170,7 @@ pub const linked = [_]Dependency{
 /// build.zig.zon packages no release compiles in: a package fetched only for
 /// its build scripts, for tests, or for what it tells the build, with its reason.
 pub const not_linked = [_]NotLinked{
+    .{ .zon = "nasm", .why = "the assembler of dav1d's x86-64 code: it is built for the machine that builds and runs there (src/platform/kit/image_codecs/av1_build.zig)" },
     .{ .zon = "counted_profile", .why = "Crane's own: how often each block of it ran, which the optimizer reads (docs/releasing.md, \"The counted profile\")" },
 };
 

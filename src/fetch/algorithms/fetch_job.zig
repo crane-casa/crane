@@ -638,8 +638,11 @@ pub const FetchJob = struct {
         }
 
         // The Browser's fetch observer hears the fetch begin (Blink's
-        // probe::WillSendRequest), and names it.
-        self.observeWillSend();
+        // probe::WillSendRequest), and names it. One that a preload answers
+        // is no request, and the preload was heard of (GitHub #1410); it is
+        // one when its candidate goes without an answer
+        // (`serveDocumentResource`).
+        if (self.document_entry == null) self.observeWillSend();
 
         // Step 17: main fetch - for every scheme. Its step 12 decides
         // between scheme fetch (data:, about:, blob:, with the tainting and
@@ -776,6 +779,11 @@ pub const FetchJob = struct {
     /// its body is all there already - else the driver reports the body's
     /// end (`observeBodyEnd`). A network error: loading_failed.
     fn observeHandover(self: *FetchJob, response: *const InternalResponse) void {
+        // Nothing began (`start`), and nothing ends.
+        if (self.served_from_document) {
+            self.observed_end = true;
+            return;
+        }
         const o = self.observer() orelse return;
         if (response.response_type == .@"error") {
             self.observed_end = true;
@@ -1247,7 +1255,10 @@ pub const FetchJob = struct {
         self.document_entry = null;
         defer entry.release();
         // Its fetch went with no response: this one fetches the resource.
-        if (entry.state == .abandoned) return self.httpFetchStep(self.document_preflight);
+        if (entry.state == .abandoned) {
+            self.observeWillSend();
+            return self.httpFetchStep(self.document_preflight);
+        }
         const response = entry.responseFor(self.allocator) catch return FetchError.OutOfMemory;
         self.served_from_document = true;
         return self.mainFetchFetched(response);
@@ -1274,6 +1285,7 @@ pub const FetchJob = struct {
             if (entry.state != .pending) return self.serveDocumentResource();
             entry.release();
             self.document_entry = null;
+            self.observeWillSend();
         }
         return self.httpFetchStep(self.document_preflight);
     }
@@ -2640,10 +2652,10 @@ test "Accept: Chrome 157's strings when every image format decodes" {
 }
 
 test "Accept: only the image formats this build decodes, and never signed exchanges" {
-    // The kit's decoders today: PNG and APNG, BMP, GIF, JPEG, WebP, SVG - no JPEG XL or AVIF.
-    const kit: ImageFormats = .{ .webp = true, .apng = true, .svg = true };
-    try std.testing.expectEqualStrings("text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*/*;q=0.8", acceptFor(.document, false, kit));
-    try std.testing.expectEqualStrings("image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8", acceptFor(.image, false, kit));
+    // The kit's decoders today: PNG and APNG, BMP, GIF, JPEG, WebP, AVIF, SVG - no JPEG XL.
+    const kit: ImageFormats = .{ .avif = true, .webp = true, .apng = true, .svg = true };
+    try std.testing.expectEqualStrings("text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8", acceptFor(.document, false, kit));
+    try std.testing.expectEqualStrings("image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8", acceptFor(.image, false, kit));
     try std.testing.expectEqualStrings("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", acceptFor(.document, false, .{}));
     try std.testing.expectEqualStrings("image/*,*/*;q=0.8", acceptFor(.image, false, .{}));
 }
