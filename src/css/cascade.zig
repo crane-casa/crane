@@ -3616,7 +3616,7 @@ const Builder = struct {
         // it was, so its intrinsic size gains an `auto`, whatever its box is and also where it is `none` (Chrome 160, Firefox 162 and Safari 27.3).
         if (content_visibility == .auto) inline for (.{ .contain_intrinsic_width, .contain_intrinsic_height }) |l| {
             const size = s.get(l);
-            if (!sizing_values.saysAuto(size)) try s.set(l, try sizing_values.withAuto(self.ctx.allocator, size));
+            if (!sizing_values.saysAuto(size)) try self.setAdjusted(l, try sizing_values.withAuto(self.ctx.allocator, size));
         };
 
         // Overflow 3 §3.1: visible computes to auto when either axis is
