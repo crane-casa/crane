@@ -1,4 +1,4 @@
-// Every page and every worker of the hunt begins with this (tools/page_hunt.zig puts it where `/*prelude*/` stands). SEED comes from the run and the address.
+// Every page and every worker of the hunt begins with this (tools/page_hunt.zig puts it where their mark stands). SEED comes from the run and the address.
 let state = SEED;
 const any = (n) => { state = (Math.imul(state, 1103515245) + 12345) >>> 0; return (state >>> 8) % n; };
 const pick = (list) => list[any(list.length)];
