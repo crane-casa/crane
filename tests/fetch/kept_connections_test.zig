@@ -287,7 +287,6 @@ const Memory = struct {
 };
 
 test "a Browser that has come to rest gives back the memory of its connections, once" {
-    if (!kit.trust.enabled) return error.SkipZigTest;
     // It answers six together, so that the Browser is not at rest before all
     // of them have ended.
     const server = try KeepAliveServer.start(testing.allocator, 6);

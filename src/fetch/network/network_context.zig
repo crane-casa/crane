@@ -813,6 +813,7 @@ pub const NetworkContext = struct {
             invariant.assert(pool.users > 0, @src());
             pool.users -= 1;
             pool.idle_since_ns = now_ns;
+            self.memory_due = true;
             if (pool.users == 0) self.capIdlePools(&doomed);
             self.sweepPools(now_ns, &doomed);
             self.tidyBy(now_ns +| self.keeping.look_ns);
@@ -836,7 +837,8 @@ pub const NetworkContext = struct {
     /// the Browser has more than `keeping.connections`, the one idle the
     /// longest, whichever pool keeps it; let go of the pools whose time is up
     /// (`sweepPools`); and say when to look again. So a Browser at rest ends
-    /// up without a connection, and its thread sleeps on (GitHub #1681).
+    /// up without a connection, gives back what they held (`giveBack`), and
+    /// its thread sleeps on (GitHub #1681).
     fn tidy(context: *anyopaque, now_ns: u64) void {
         const self: *NetworkContext = @ptrCast(@alignCast(context));
         const idle_ms = self.keeping.idle_ns / std.time.ns_per_ms;
@@ -857,7 +859,7 @@ pub const NetworkContext = struct {
             self.letGoOf(pool);
         }
         var doomed: ?*Pool = null;
-        {
+        const at_rest = at_rest: {
             std.Io.Threaded.mutexLockUncancelable(&self.mutex);
             defer std.Io.Threaded.mutexUnlock(&self.mutex);
             self.capIdlePools(&doomed);
@@ -870,8 +872,24 @@ pub const NetworkContext = struct {
             }
             if (due != Tidier.never) due = @max(due, now_ns +| self.keeping.look_ns);
             self.tidy_due_ns.store(@min(due, self.tidy_due_ns.load(.monotonic)), .release);
-        }
+            if (!self.memory_due or self.pools.count() != 0) break :at_rest false;
+            self.memory_due = false;
+            break :at_rest true;
+        };
         destroyPools(self.allocator, doomed);
+        if (at_rest) self.giveBack(now_ns);
+    }
+
+    /// The last connection has gone and nothing runs: what they held goes from
+    /// the allocator to the system, now, or if the process gave memory back a
+    /// moment ago, at the next look.
+    fn giveBack(self: *NetworkContext, now_ns: u64) void {
+        const memory = self.memory orelse return;
+        if (memory.release(memory.context)) return;
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        self.memory_due = true;
+        self.tidyBy(now_ns +| self.keeping.look_ns);
     }
 
     /// The pool that `before` puts first, held as a transfer holds one: its
@@ -1216,10 +1234,11 @@ pub const Pool = struct {
 ///
 /// Crane keeps as many as Chrome, for the time after which curl would not use
 /// one again. An idle one holds about 58 KB over HTTP/2 and 23 KB over
-/// HTTP/1.1, and with the timer a tab that is left alone holds none. A server
-/// may close one sooner: that costs the next request a new connection, and
-/// nothing else (curl looks before it takes one; a request that crosses the
-/// server's end is `retryEmptyResponse`'s and curl_backend's `mayGoOutAgain`'s).
+/// HTTP/1.1, and with the timer a tab that is left alone holds none of it. A
+/// server may close one sooner: that costs the next request a new connection,
+/// and nothing else (curl looks before it takes one; a request that crosses
+/// the server's end is `retryEmptyResponse`'s and curl_backend's
+/// `mayGoOutAgain`'s).
 pub const Keeping = struct {
     /// How many connections at most, those in use among them.
     connections: usize = 256,
