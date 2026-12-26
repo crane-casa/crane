@@ -213,13 +213,18 @@ pub const HostOverrides = struct {
     }
 
     /// `owner`'s extra headers are copies of `headers` from now on, the last to
-    /// have the word; with none, which cannot fail, it has none.
+    /// have the word.
     pub fn setExtraHeaders(self: *HostOverrides, allocator: Allocator, owner: Owner, headers: []const ExtraHeader) Allocator.Error!void {
         return setOf(ExtraHeader, &self.extra_headers, allocator, owner, headers);
     }
 
+    /// `owner`'s extra headers go; the others' stay.
+    pub fn dropExtraHeaders(self: *HostOverrides, allocator: Allocator, owner: Owner) void {
+        dropOf(ExtraHeader, &self.extra_headers, allocator, owner, self.extra_headers.items.len);
+    }
+
     /// `owner`'s of `list` are copies of `values` from now on, after everybody
-    /// else's. With none it cannot fail.
+    /// else's.
     fn setOf(comptime T: type, list: *std.ArrayList(T), allocator: Allocator, owner: Owner, values: []const T) Allocator.Error!void {
         const before = list.items.len;
         errdefer {
@@ -232,10 +237,14 @@ pub const HostOverrides = struct {
             copy.owner = owner;
             list.appendAssumeCapacity(copy);
         }
-        // The ones that it had.
+        dropOf(T, list, allocator, owner, before);
+    }
+
+    /// `owner`'s among the first `among` of `list` go.
+    fn dropOf(comptime T: type, list: *std.ArrayList(T), allocator: Allocator, owner: Owner, among: usize) void {
         var kept: usize = 0;
         for (list.items, 0..) |held, i| {
-            if (i < before and held.owner == owner) {
+            if (i < among and held.owner == owner) {
                 held.free(allocator);
                 continue;
             }
@@ -340,10 +349,14 @@ pub const HostOverrides = struct {
         return changed;
     }
 
-    /// `owner`'s URL rules are copies of `rules` from now on; with none, which
-    /// cannot fail, it has none.
+    /// `owner`'s URL rules are copies of `rules` from now on.
     pub fn setNetworkConditions(self: *HostOverrides, allocator: Allocator, owner: Owner, rules: []const NetworkRule) Allocator.Error!void {
         return setOf(NetworkRule, &self.network_rules, allocator, owner, rules);
+    }
+
+    /// `owner`'s URL rules go; the others' stay.
+    pub fn dropNetworkConditions(self: *HostOverrides, allocator: Allocator, owner: Owner) void {
+        dropOf(NetworkRule, &self.network_rules, allocator, owner, self.network_rules.items.len);
     }
 
     /// Everybody's URL rules go.
@@ -360,9 +373,9 @@ pub const HostOverrides = struct {
         if (self.touch_owner == owner) self.setMaxTouchPoints(0, null);
         if (self.screen_owner == owner) self.setScreen(0, null);
         if (self.user_agent_owner == owner) self.freeUserAgent(allocator);
-        self.setExtraHeaders(allocator, owner, &.{}) catch unreachable;
+        self.dropExtraHeaders(allocator, owner);
         if (self.network_state_owner == owner) _ = self.setNetworkStateOffline(0, false);
-        self.setNetworkConditions(allocator, owner, &.{}) catch unreachable;
+        self.dropNetworkConditions(allocator, owner);
         if (self.geolocation_owner == owner) self.setGeolocation(0, null);
         if (self.emulated_forced_colors_theme_owner == owner) self.setEmulatedForcedColorsTheme(0, .none);
     }

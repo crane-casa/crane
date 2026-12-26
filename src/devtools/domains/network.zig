@@ -96,8 +96,7 @@ fn dropNetworkEmulation(session: *PageSession) void {
 fn dropRules(session: *PageSession) void {
     holdTheRestTo(session, &.{}) catch {};
     const bc = frames.navigable(session, session.tab) orelse return;
-    // None allocates nothing: it cannot fail.
-    bc.host_overrides.setNetworkConditions(bc.allocator, @intFromPtr(session), &.{}) catch {};
+    bc.host_overrides.dropNetworkConditions(bc.allocator, @intFromPtr(session));
 }
 
 /// The session's extra headers onto its tab, which every request of its
@@ -132,8 +131,7 @@ fn holdTheRestTo(session: *PageSession, rules: []const host_overrides.NetworkRul
 /// The session's extra headers off its tab.
 fn dropHeaders(session: *PageSession) void {
     const bc = frames.navigable(session, session.tab) orelse return;
-    // None allocates nothing: it cannot fail.
-    bc.host_overrides.setExtraHeaders(bc.allocator, @intFromPtr(session), &.{}) catch {};
+    bc.host_overrides.dropExtraHeaders(bc.allocator, @intFromPtr(session));
 }
 
 fn freeHeaders(session: *PageSession) void {

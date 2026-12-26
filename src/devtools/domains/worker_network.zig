@@ -87,14 +87,13 @@ fn applyRules(session: *WorkerSession) Allocator.Error!void {
 /// The rules and headers the session put on the worker's record, off it.
 fn unapply(session: *WorkerSession) void {
     const overrides = session.relay.overrides orelse return;
-    // None allocates nothing: this cannot fail.
-    overrides.record.setExtraHeaders(overrides.allocator, owner(session), &.{}) catch {};
+    overrides.record.dropExtraHeaders(overrides.allocator, owner(session));
     dropRules(session);
 }
 
 fn dropRules(session: *WorkerSession) void {
     const overrides = session.relay.overrides orelse return;
-    overrides.record.setNetworkConditions(overrides.allocator, owner(session), &.{}) catch {};
+    overrides.record.dropNetworkConditions(overrides.allocator, owner(session));
 }
 
 /// Network.disable's (and the detach's): rules and headers go.
