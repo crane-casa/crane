@@ -69,3 +69,50 @@ fn moves() !void {
 test "evt657 monospace size: a family that changes sizes the text again, and the root's is what rem counts" {
     try helpers.onFreshThread(moves);
 }
+
+/// `execCommand('fontSize')` counts in the sizes of HTML's `<font size>`, 1 to 7, and each is another number of pixels in `monospace`: 7 is 39 px there. The
+/// command's value is the number again, and a `<font>` that gives the size is all that the command adds (Chrome 160).
+const editing_script =
+    \\(() => { try {
+    \\  const out = [], e = document.body.appendChild(document.createElement('div')); e.contentEditable = 'true'; e.focus();
+    \\  const select = (html) => { e.innerHTML = html; const s = getSelection(), n = document.createTreeWalker(e, NodeFilter.SHOW_TEXT).nextNode(); s.setBaseAndExtent(n, 0, n, 1); };
+    \\  for (const face of ['monospace', 'serif']) for (const size of [1, 2, 3, 4, 5, 6, 7]) { select(`<font face=${face}>abc</font>`); document.execCommand('styleWithCSS', false, 'false'); document.execCommand('fontSize', false, String(size));
+    \\    const n = getSelection().getRangeAt(0).startContainer, p = n.nodeType === 3 ? n.parentNode : n; out.push(`${face} ${size}: ${e.innerHTML} ${document.queryCommandValue('fontSize')} ${getComputedStyle(e.querySelector('font[size]') || e.querySelector('font')).fontSize}`); }
+    \\  select('<font face=monospace>abc</font>'); out.push('untouched: ' + document.queryCommandValue('fontSize'));
+    \\  select('<font face=monospace><span style="font-size: 26px">abc</span></font>'); out.push('26px: ' + document.queryCommandValue('fontSize'));
+    \\  select('<span style="font-size: 13px">abc</span>'); document.execCommand('fontSize', false, '3'); out.push('13px in another font: ' + e.innerHTML.replace(/ data-[^>]*/g, ''));
+    \\  e.remove(); return out.join('\n');
+    \\} catch (x) { return 'threw ' + x + ' ' + x.stack; } })()
+;
+
+const edited =
+    \\monospace 1: <font face="monospace"><font size="1">a</font>bc</font> 1 10px
+    \\monospace 2: <font face="monospace"><font size="2">a</font>bc</font> 2 12px
+    \\monospace 3: <font face="monospace">abc</font> 3 13px
+    \\monospace 4: <font face="monospace"><font size="4">a</font>bc</font> 4 16px
+    \\monospace 5: <font face="monospace"><font size="5">a</font>bc</font> 5 20px
+    \\monospace 6: <font face="monospace"><font size="6">a</font>bc</font> 6 26px
+    \\monospace 7: <font face="monospace"><font size="7">a</font>bc</font> 7 39px
+    \\serif 1: <font face="serif"><font size="1">a</font>bc</font> 1 10px
+    \\serif 2: <font face="serif"><font size="2">a</font>bc</font> 2 13px
+    \\serif 3: <font face="serif">abc</font> 3 16px
+    \\serif 4: <font face="serif"><font size="4">a</font>bc</font> 4 18px
+    \\serif 5: <font face="serif"><font size="5">a</font>bc</font> 5 24px
+    \\serif 6: <font face="serif"><font size="6">a</font>bc</font> 6 32px
+    \\serif 7: <font face="serif"><font size="7">a</font>bc</font> 7 48px
+    \\untouched: 3
+    \\26px: 6
+    \\13px in another font: a<span style="font-size: 13px;">bc</span>
+;
+
+fn edits() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    const said = try page.evaluate(editing_script);
+    defer testing.allocator.free(said);
+    try testing.expectEqualStrings(edited, said);
+}
+
+test "evt657 monospace size: a font size that a command gives is the one of its number, in monospace too" {
+    try helpers.onFreshThread(edits);
+}
