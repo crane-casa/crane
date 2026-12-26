@@ -144,8 +144,16 @@ fn onHostEvent(context: *anyopaque, event: *const @import("browser").host_events
 /// session hears Page.javascriptDialogOpening and claims the dialog - Chrome
 /// then waits for Page.handleJavaScriptDialog (which lane cdpt's devtools
 /// thread answers through the dialog's DialogAnswer while this thread is
-/// paused; Chrome's PageHandler in the browser process). headless has no
-/// browser-side handler (hasBrowserHandler false).
+/// paused; Chrome's PageHandler in the browser process).
+///
+/// hasBrowserHandler: "true iff browser is capable showing or acting on the
+/// given dialog", whether somebody but this client can answer it. DevTools
+/// dismisses at once a dialog that comes without it (ResourceTreeModel's
+/// PageDispatcher): nobody but a person at DevTools could, and the page would
+/// stand still. Crane shows nobody a dialog, so it is true where another
+/// session of the tab hears of it too, and false for one that is alone
+/// ([ruling cmds1-42], GitHub #1686). Chrome 160 says true in every case, and a
+/// page of its headless mode does stand still.
 fn dialogOpening(session: *PageSession, opening: *const @import("browser").host_events.DialogOpening) void {
     if (!state(session).enabled or opening.tab != session.tab) return;
     const frame_id = session.frameId(opening.navigable);
@@ -159,10 +167,17 @@ fn dialogOpening(session: *PageSession, opening: *const @import("browser").host_
             .prompt => .prompt,
             .beforeunload => .beforeunload,
         },
-        .hasBrowserHandler = false,
+        .hasBrowserHandler = isHeardByAnother(session),
         .defaultPrompt = if (opening.kind == .prompt) opening.default_prompt else null,
     });
     opening.claim.* = true;
+}
+
+/// Whether a session on the tab beside `session` hears of its dialogs too.
+fn isHeardByAnother(session: *PageSession) bool {
+    const side = session.side orelse return false;
+    for (side.sessions.items) |other| if (other != session and other.tab == session.tab and state(other).enabled) return true;
+    return false;
 }
 
 /// The dialog closed, whoever answered: Page.javascriptDialogClosed.
