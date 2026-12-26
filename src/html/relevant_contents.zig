@@ -123,8 +123,8 @@ fn judge(document: *Instance, sizes: *RememberedSizes, which: enum { all, held }
 /// `its` is what is known of `element`, and `is_held` whether something in it, or itself, makes it relevant to the user, wherever it is.
 fn judgeOne(sizes: *RememberedSizes, element: *Instance, its: *Relevance, is_held: bool) void {
     sizes.setHeld(its, is_held);
-    // (Where nobody has looked at it yet the next update does, and says then what it is.)
-    if (!is_held and its.proximity == .not_determined) return;
+    // (Where nobody has looked at it yet the next update does, and says then what it is. It skips its contents until then, also when it had the focus or the selection meanwhile.)
+    if (!is_held and its.proximity == .not_determined and !(its.current orelse false)) return;
     become(element, its, is_held or its.proximity == .close);
 }
 

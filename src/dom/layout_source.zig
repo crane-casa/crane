@@ -244,7 +244,7 @@ pub const Source = struct {
     /// `auto`), or did until now (`rememberedSize`): it is laid out by more than its style.
     fn isAskedForSize(self: *Source, id: LayoutNode, values: *const ComputedStyle) bool {
         if (values.keyword(.content_visibility) == .auto) return true;
-        if (saysAuto(values.get(.contain_intrinsic_width)) or saysAuto(values.get(.contain_intrinsic_height))) return true;
+        if (css.sizing_values.saysAuto(values.get(.contain_intrinsic_width)) or css.sizing_values.saysAuto(values.get(.contain_intrinsic_height))) return true;
         const pass = self.openPass() orelse return true;
         const sizes = pass.remembered orelse return false;
         return sizes.elements.contains(id.id);
@@ -1276,11 +1276,6 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     return true;
 }
 
-/// Whether a computed `contain-intrinsic-*` is `auto` and a length, or none (`containIntrinsic`).
-fn saysAuto(value: Value) bool {
-    return value == .text_values;
-}
-
 /// CSS Sizing 4 5.1 and 5.2.1, of the element that `resolved` names, whose box `out` describes: from now on it remembers how large it is on the axes whose
 /// `contain-intrinsic-size` says `auto`, and is that large on them while it skips its contents, instead of what the property has beside that word. One without
 /// a box says nothing: what it remembers stays (dom.style.remembered_sizes).
@@ -1291,8 +1286,8 @@ fn rememberedSize(id: LayoutNode, resolved: Resolved, values: *const ComputedSty
     if (out.display.box == .none or out.display.box == .contents) return;
     const computed: Read = .{ .style = values };
     const is_auto = resolved.pseudo == .none and computed.keyword(.content_visibility) == .auto and content_visibility.applies(resolved.node, values.display());
-    const width = is_auto or saysAuto(computed.get(.contain_intrinsic_width));
-    const height = is_auto or saysAuto(computed.get(.contain_intrinsic_height));
+    const width = is_auto or css.sizing_values.saysAuto(computed.get(.contain_intrinsic_width));
+    const height = is_auto or css.sizing_values.saysAuto(computed.get(.contain_intrinsic_height));
     const base = resolved.nodeBase() orelse return;
     const document = (if (base.documentIsLive()) base.documentInstance() else null) orelse return;
     const sizes = (if (width or height) style_engine.rememberSizes(document) else style_engine.rememberedSizes(document)) orelse return;

@@ -54,6 +54,7 @@ const pending_values = @import("pending_values.zig");
 const Pending = pending_values.Pending;
 const owned_room = @import("owned_room.zig");
 const custom_store_cache = @import("custom_store_cache.zig");
+const sizing_values = @import("sizing_values.zig");
 
 const Longhand = properties.Longhand;
 const Value = values.Value;
@@ -939,7 +940,7 @@ const over_rules: LonghandSet = blk: {
 
 /// What the adjustments read (`Builder.adjust`): one of these computed anew
 /// has them made anew.
-const adjusting: LonghandSet = .initMany(&.{ .display, .position, .float, .overflow_x, .overflow_y, .@"continue", ._webkit_box_orient, .contain, .content_visibility });
+const adjusting: LonghandSet = .initMany(&.{ .display, .position, .float, .overflow_x, .overflow_y, .@"continue", ._webkit_box_orient, .contain, .content_visibility, .contain_intrinsic_width, .contain_intrinsic_height });
 
 /// Whether `own`, a style attribute, may be computed over the style that the
 /// rules alone make of its element (`declareOver`), as far as it says itself.
@@ -3610,6 +3611,13 @@ const Builder = struct {
         const independent = containment.layout or containment.paint or content_visibility == .auto or content_visibility == .hidden;
         s.flags.subgrid_ineligible = s.flags.box_context != .suppressed and display.box == .normal and display.inner == .grid and
             (parent_box != .grid or out_of_flow or independent);
+
+        // Contain 2 §4 `auto` and Sizing 4 §5.2 by the resolution of csswg-drafts #8407: an element that skips its contents while nobody sees them remembers how large
+        // it was, so its intrinsic size gains an `auto`, whatever its box is and also where it is `none` (Chrome 160, Firefox 162 and Safari 27.3).
+        if (content_visibility == .auto) inline for (.{ .contain_intrinsic_width, .contain_intrinsic_height }) |l| {
+            const size = s.get(l);
+            if (!sizing_values.saysAuto(size)) try s.set(l, try sizing_values.withAuto(self.ctx.allocator, size));
+        };
 
         // Overflow 3 §3.1: visible computes to auto when either axis is
         // scrollable. The current rule keeps clip as clip (row125 Q13).

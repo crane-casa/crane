@@ -1521,5 +1521,9 @@ overflow-y: scroll
 contain: size layout
 overflow-block: scroll
 overflow-inline: clip
+contain-intrinsic-width: auto none
+contain-intrinsic-height: auto none
+contain-intrinsic-inline-size: auto none
+contain-intrinsic-block-size: auto none
 == adjustments / 3
 display: grid
