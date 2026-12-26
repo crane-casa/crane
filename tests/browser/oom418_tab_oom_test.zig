@@ -122,6 +122,17 @@ test "small arrays that grow in number without bound crash their Browser the sam
     try runawayBeside("data:text/html,<title>runaway</title><script>const keep = []; for (;;) keep.push(new Array(1000).fill(0));</script>");
 }
 
+/// Script that keeps arrays without end, in a function of some 100 KB of
+/// bytecode that has run for a while. (No double quote in it.)
+const keeps_in_a_large_function = "let keep = []; new Function('if (self.none) none(1);'.repeat(8000) + 'for (let i = 0; i < 1e6; i++); for (;;) keep = [keep, new Array(8000).fill(0)];')();";
+
+test "a page with one large script that keeps arrays without bound crashes its Browser the same way" {
+    // V8 looks for interrupts in such a function when a budget is used up, and
+    // it had 2^30 bytes of it: the script was told at its limit to end, and had
+    // used up the memory of the whole process before it looked (GitHub #1612).
+    try runawayBeside("data:text/html,<title>runaway</title><script>" ++ keeps_in_a_large_function ++ "</script>");
+}
+
 test "a runaway that holds its Browser's thread for longer than an evaluation waits still crashes it, and only the crash ends the bystander's watch" {
     // A's thread is busy for 2.5 s before the heap fills: every evaluation
     // of A times out meanwhile, as one did when a ThreadSanitizer build on a
@@ -137,16 +148,20 @@ test "a dedicated worker that exhausts its heap is killed alone: its page and it
     // model), never its owner's Browser or the process. The worker gets the
     // Browser's memory limit (BrowserConfig.js_memory_limit), as every
     // isolate of a Chrome renderer gets --js-flags'.
-    try workerRunaway("8192");
+    try workerRunaway("const keep = []; for (;;) keep.push(new Array(8192).fill(0));");
 }
 
 test "a dedicated worker that keeps small arrays without end is killed alone the same way" {
     // The loop that never heard its end (GitHub #1613).
-    try workerRunaway("100");
+    try workerRunaway("const keep = []; for (;;) keep.push(new Array(100).fill(0));");
 }
 
-/// A dedicated worker keeps arrays of `length` elements without end, and its page answers.
-fn workerRunaway(comptime length: []const u8) !void {
+test "a dedicated worker with one large script that keeps arrays without end is killed alone the same way" {
+    try workerRunaway(keeps_in_a_large_function);
+}
+
+/// A dedicated worker runs `script`, which keeps arrays without end, and its page answers.
+fn workerRunaway(comptime script: []const u8) !void {
     var gpa: LeakChecked = .init;
     defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
     const allocator = gpa.allocator();
@@ -154,9 +169,9 @@ fn workerRunaway(comptime length: []const u8) !void {
     defer host.stop();
     const tab = try firstTab(host, allocator);
     const started = try host.evaluate(allocator, tab,
-        \\globalThis.w = new Worker(URL.createObjectURL(new Blob(["postMessage('up'); const keep = []; for (;;) keep.push(new Array(
-    ++ length ++
-        \\).fill(0));"])));
+        \\globalThis.w = new Worker(URL.createObjectURL(new Blob(["postMessage('up');
+    ++ " " ++ script ++
+        \\"])));
         \\globalThis.up = new Promise((resolve) => { w.onmessage = (e) => resolve(e.data); });
         \\up
     , .{ .await_promise = true }, give_up.hostCall(give_up.default_ms));
