@@ -562,7 +562,7 @@ pub fn platformLanguages(allocator: Allocator) Allocator.Error!Languages {
 /// No Accept-Language: the worker's requests send the default
 /// (user_agent_override.read) and its navigator.languages is the platform's
 /// list (impls/NavigatorLanguage.zig, ruling smalls5-1), as Chrome's are
-/// under the page session's override.
+/// under the page session's override. The worker's own session's holds for both.
 pub const UserAgentSnapshot = struct {
     user_agent: ?[]u8 = null,
     platform: ?[]u8 = null,
