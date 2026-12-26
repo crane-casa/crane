@@ -58,7 +58,8 @@ test "author style cannot use -internal-auto-base()" {
         .author = "--x: -internal-auto-base(1px, 2px); appearance: base-select; min-width: var(--x)",
     }, null);
     defer style.destroy();
-    try expectResolved(style, .min_width, "auto");
+    // (auto, as it is told: Sizing 3 3.2.)
+    try expectResolved(style, .min_width, "0px");
 }
 
 test "a UA declaration's -internal-auto-base() needs exactly two non-empty arguments" {

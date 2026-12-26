@@ -473,6 +473,7 @@ pub fn look(document: *runtime.Instance) Look {
             style_engine.stylesStillMoved(document);
             return .work;
         }
+        if (focus.fixupWaitsForBoxes(document)) return .work;
         if (audits and focus.fixupActs(document)) invariant.fail(@src(), "nothing was found that takes the focus from an element that is no focusable area any more");
     }
     return if (waits) .nothing else .nobody;
