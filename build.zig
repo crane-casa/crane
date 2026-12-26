@@ -1874,7 +1874,9 @@ fn checkEveryTestRunsThroughTheLauncher(b: *std.Build, launch: *const TestLaunch
 /// program. Each program too many is a compile that nobody waits for: `-Dtest-file`
 /// had 164 of them, four with the whole engine in it, and a file of
 /// tests/browser was in none of them, so its run passed and had run no test of it
-/// (GitHub #1751). Read once every step exists, so that a suite which joins the
+/// (GitHub #1751). `check-tests` compiles those programs and none beside them: for
+/// one small directory it had 160 more, five with the whole engine in them
+/// (GitHub #1830). Read once every step exists, so that a suite which joins either
 /// step by another way than `checkEveryTestRunsThroughTheLauncher`'s fails it here,
 /// by name.
 fn checkLaunched(b: *std.Build, launch: *const TestLaunch, select: TestSelection, spec: ?[]const u8) void {
@@ -1900,6 +1902,38 @@ fn checkLaunched(b: *std.Build, launch: *const TestLaunch, select: TestSelection
     if (select.file) |file| if (asked_for == 0 and select.file_holder.* != null) {
         launch.step.dependOn(&b.addFail(b.fmt("`test-launch` runs no test of -Dtest-file={s}, which `{s}` runs", .{ file, select.file_holder.*.?.name })).step);
     };
+
+    if (everySuite(select, spec)) return;
+    var programs: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    for (launch.step.dependencies.items) |step| {
+        const run = step.cast(std.Build.Step.Run) orelse continue;
+        if (launchedProgram(launch, run)) |program| programs.put(b.allocator, &program.step, {}) catch @panic("OOM");
+    }
+    beside.clearRetainingCapacity();
+    too_many = 0;
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var stack: std.ArrayList(*std.Build.Step) = .empty;
+    stack.append(b.allocator, launch.check_tests) catch @panic("OOM");
+    while (stack.pop()) |step| {
+        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
+        if (step.cast(std.Build.Step.Compile)) |program| {
+            if (!program.kind.isTest() or programs.contains(step)) continue;
+            too_many += 1;
+            if (too_many > 12) continue;
+            beside.appendSlice(b.allocator, if (too_many == 1) "" else ", ") catch @panic("OOM");
+            // A suite inside a source file has the file for its name, no other.
+            const root = program.root_module.root_source_file;
+            beside.appendSlice(b.allocator, if (root != null and root.? == .src_path) root.?.src_path.sub_path else program.name) catch @panic("OOM");
+            continue;
+        }
+        for (step.dependencies.items) |dep| stack.append(b.allocator, dep) catch @panic("OOM");
+    }
+    if (too_many > 0) launch.check_tests.dependOn(&b.addFail(b.fmt("`check-tests` compiles {d} test programs beside those that `test-launch` runs with the same options: {s}{s}", .{ too_many, beside.items, if (too_many > 12) ", ..." else "" })).step);
+}
+
+/// Whether every suite is asked for: neither -Dspec nor -Dtest-file names one.
+fn everySuite(select: TestSelection, spec: ?[]const u8) bool {
+    return select.file == null and (spec == null or std.mem.eql(u8, spec.?, "all"));
 }
 
 /// The test program that `run`, a run of the launcher, runs; null for a run of
