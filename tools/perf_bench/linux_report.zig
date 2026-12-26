@@ -1508,6 +1508,7 @@ fn timesText(arena: Allocator, n: usize) ![]const u8 {
 /// How often a test ran: as often in each browser, or in Crane and in the others, where these are not as many. A round of
 /// Crane alone takes more runs than the one from which the others' rows stand. Nor has each test of one round as many:
 /// what ran beside other work is left out of it (GitHub #1503). A run that failed is one: it has its row in the journal.
+/// So has a test that a browser does not have, once a run of the round, and that is none.
 fn runsText(p: *const Page) ![]const u8 {
     const Runs = struct {
         least: usize = std.math.maxInt(usize),
@@ -1525,6 +1526,7 @@ fn runsText(p: *const Page) ![]const u8 {
         const runs = if (e == .crane) &crane else &theirs;
         var ran = false;
         for (p.tests) |t| if (p.cell(e, t)) |c| {
+            if (c.ok == 0 and (c.failure orelse .ok) == .unsupported) continue;
             runs.least = @min(runs.least, c.runs);
             runs.most = @max(runs.most, c.runs);
             ran = true;
