@@ -27,6 +27,7 @@
 //!
 //! Spec: https://drafts.csswg.org/web-animations-1/#combining-effects
 const std = @import("std");
+const builtin = @import("builtin");
 const sorting = @import("sorting");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
@@ -236,6 +237,19 @@ fn current(registry: *registry_mod.Registry) ?*TargetIndex {
     }
     index.revision = registry.values_revision;
     return index;
+}
+
+/// Debug builds: `effect`, which a frame leaves as it is (`Animation.timeMoved`), is in the index where it applies, and nowhere else.
+/// Whatever has it apply or not says so (`registry.valuesChanged`): its element would stay without it for good, or with it.
+pub fn assertIndexed(registry: *registry_mod.Registry, animation: *model.Animation, effect: *model.Effect) void {
+    if (comptime builtin.mode != .debug) return;
+    const index = &registry.targets;
+    if (index.revision != registry.values_revision) return;
+    const target = effect.targetElement() orelse return;
+    const found = for (index.effectsOf(keyOf(target)) orelse &.{}) |link| {
+        if (link.instance == effect.instance) break true;
+    } else false;
+    invariant.assert(found == applies(registry, animation, effect), @src());
 }
 
 /// Goes over the effects that apply now to an element, of any document of the tab whose realm `realm` is, and that `asks` says

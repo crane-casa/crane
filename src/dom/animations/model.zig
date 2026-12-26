@@ -873,7 +873,7 @@ pub const Animation = struct {
                 effect.seen_at = place;
                 registry.valuesChanged(self.instance.ctx);
                 registry.targetMoves(effect);
-            }
+            } else if (registry.of(self.instance.ctx)) |own| @import("effect_stack.zig").assertIndexed(own, self, effect);
         }
         self.attend();
     }
