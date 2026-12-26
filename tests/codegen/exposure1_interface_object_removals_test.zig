@@ -58,12 +58,12 @@ test "with the table empty, no interface's Meta names a global with no interface
 }
 
 test "an entry is stale when a global it names does not expose the interface, or the IDL already has no interface object" {
-    const usb: removals.Removal = .{ .interface = "USB", .globals = &.{ "SharedWorker", "ServiceWorker" }, .reason = "test" };
+    const usb: removals.Removal = .{ .interface = "USB", .globals = &.{ "SharedWorker", "ServiceWorker" }, .reason = "test", .issue = 1 };
     try testing.expectEqual(@as(?[]const u8, null), removals.problem(usb, &.{ "Worker", "Window" }, false));
     try testing.expect(removals.problem(usb, &.{ "DedicatedWorker", "Window" }, false) != null);
     try testing.expect(removals.problem(usb, &.{"*"}, false) == null);
 
-    const every: removals.Removal = .{ .interface = "CSSRGB", .globals = null, .reason = "test" };
+    const every: removals.Removal = .{ .interface = "CSSRGB", .globals = null, .reason = "test", .issue = 1 };
     try testing.expectEqual(@as(?[]const u8, null), removals.problem(every, &.{ "Window", "Worker" }, false));
     // [LegacyNoInterfaceObject] already says it: the entry adds nothing.
     try testing.expect(removals.problem(every, &.{"Window"}, true) != null);

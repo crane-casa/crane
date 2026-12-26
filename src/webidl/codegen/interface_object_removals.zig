@@ -36,6 +36,8 @@ pub const Removal = struct {
     globals: ?[]const []const u8,
     /// The user's approval (its date) and the browsers' evidence.
     reason: []const u8,
+    /// The issue that brings the interface object back. It is closed when the feature is implemented in full and the entry is gone, not before.
+    issue: u32,
 };
 
 /// Empty: the user's ruling of 2026-12-09. Add an entry only with the
@@ -87,8 +89,8 @@ test "the table is empty: the user's ruling of 2026-12-09 restored every interfa
 
 test "a table's entries name each interface once, each with a reason" {
     const entries = [_]Removal{
-        .{ .interface = "USB", .globals = &.{ "SharedWorker", "ServiceWorker" }, .reason = "test" },
-        .{ .interface = "CSSRGB", .globals = null, .reason = "test" },
+        .{ .interface = "USB", .globals = &.{ "SharedWorker", "ServiceWorker" }, .reason = "test", .issue = 1 },
+        .{ .interface = "CSSRGB", .globals = null, .reason = "test", .issue = 1 },
     };
     for (entries, 0..) |entry, i| {
         try std.testing.expect(entry.reason.len > 0);
