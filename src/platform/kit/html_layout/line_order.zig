@@ -228,8 +228,6 @@ pub const Placing = struct {
     index: Index,
     /// The block container's.
     width: f64,
-    /// The first line's.
-    indent: f64,
     pieces: []Piece,
     lines: []const Line,
     /// Anything is on the lines but boxes out of the flow (inline.zig `Shown`).
@@ -303,7 +301,7 @@ pub const Placing = struct {
         const rtl = base & 1 == 1;
         const container = self.ctx.tree.get(self.index).style;
         const shift = inline_layout.aligned(container, rtl, own.room - (own.width - own.left)) - own.behind;
-        const x = own.left + shift + if (rtl or own.start != 0) 0 else self.indent;
+        const x = own.left + shift + if (rtl) 0 else own.indent;
         try self.place(at, order, x);
         sorting.stable(Found, self.found.items, {}, Found.lessThan);
         for (self.found.items) |found| try self.spans.append(self.scratch, found.span);

@@ -627,12 +627,17 @@ pub const Line = struct {
     /// a float are shortened).
     left: f64 = 0,
     room: f64 = 0,
+    /// The indent that it begins behind, or ends before where it runs from right to left.
+    indent: f64 = 0,
     top: f64 = 0,
     height: f64 = 0,
     baseline: f64 = 0,
     visible: bool = false,
     /// A block's own line: as wide as the container, and as high as the block.
     block: bool = false,
+    /// It ends behind a float that left no room for the next word, with nothing on it
+    /// (`Breaker.beforeFloat`).
+    emptied: bool = false,
     /// The word that it ends with a hyphen (`Piece.hyphen`), whose width has that.
     hyphenated: ?usize = null,
     /// In one that runs from right to left: how wide the spaces are to its left, which
@@ -970,7 +975,7 @@ const Breaker = struct {
         // One that is on a line and was met on none stands at the corner of its container, over what is there.
         if (builtin.mode == .debug) for (pieces) |*p| if (self.isWaitingFloat(p)) std.debug.panic("html_layout: a float that was put nowhere", .{});
         if (collector.turns) {
-            var placing: line_order.Placing = .{ .ctx = self.ctx, .scratch = self.allocator, .index = index, .width = self.width, .indent = self.indent, .pieces = pieces, .lines = lines, .in_flow = in_flow };
+            var placing: line_order.Placing = .{ .ctx = self.ctx, .scratch = self.allocator, .index = index, .width = self.width, .pieces = pieces, .lines = lines, .in_flow = in_flow };
             try placing.all(collector.paragraphs.items);
             for (try tree.setLineTops(self.ctx.allocator, index, lines.len), lines) |*own, *line| own.* = line.top;
             try keepFragments(self.ctx, self.allocator, placing.spans.items, lines, cut);
@@ -1164,8 +1169,10 @@ const Breaker = struct {
     noinline fn breakTo(self: *Breaker, pieces: []Piece, begun: *usize) Allocator.Error!bool {
         var start = begun.*;
         var y = self.result.height;
+        // The first line that something is on has the indent.
+        var indents = start == 0;
         while (start < pieces.len and pieces[start].kind != .block) {
-            const from = if (start == 0) self.indent else 0;
+            const from = if (indents) self.indent else 0;
             var band_left: f64 = undefined;
             var band_right: f64 = undefined;
             var end: usize = pieces.len;
@@ -1173,6 +1180,8 @@ const Breaker = struct {
             var floats_wait = false;
             // A float was placed beside what stood on the line before it.
             var stays = false;
+            // One left no room for the next word, and nothing is on the line.
+            var emptied = false;
             // A float placed while the line is built shortens the line it
             // is on too: the line is built again in its new band.
             line: while (true) {
@@ -1279,6 +1288,11 @@ const Breaker = struct {
                             if (!has_content and !stays and self.wraps and band_right - band_left < self.width - 0.001) {
                                 const word = x + p.width + if (p.break_after) edges else restOfWord(pieces, i);
                                 if (word > band_right + grain) if (self.below(y)) |lower| {
+                                    if (self.beforeFloat(pieces[start..i])) |count| {
+                                        end = start + count;
+                                        emptied = true;
+                                        break;
+                                    }
                                     y = lower;
                                     continue :line;
                                 };
@@ -1337,7 +1351,7 @@ const Breaker = struct {
                 }
             }
             // Re-measure the line's pieces up to `end` (a break moved some).
-            var line: Line = .{ .start = start, .end = end, .width = measure(on_line, band_left + from), .left = band_left, .room = band_right - band_left, .top = y, .hyphenated = last_word };
+            var line: Line = .{ .start = start, .end = end, .width = measure(on_line, band_left + from), .left = band_left, .room = band_right - band_left, .indent = from, .top = y, .hyphenated = last_word, .emptied = emptied };
             // (The end of the text is as a line break in it.)
             const wrapped = end < pieces.len and last.kind != .forced_break and pieces[end].kind != .block;
             if (behindLine(on_line)) |spaces_behind| if (wrapped or line.width > band_right) self.hang(&line, on_line, band_left + from, spaces_behind, wrapped);
@@ -1363,6 +1377,7 @@ const Breaker = struct {
                 self.stack.at_top = false;
                 self.stack.collapses_through = false;
             }
+            indents = indents and emptied;
             start = end;
         }
         begun.* = start;
@@ -1421,6 +1436,37 @@ const Breaker = struct {
             else => break,
         };
         return end;
+    }
+
+    /// How many of `pieces`, which begin a line and are before a word that has no room beside a float among them, are on a line of their own: those up to
+    /// the float, and what ends or is empty behind it. Nothing is on that line, so it has no height, and what it has is at the float's top: an anchor
+    /// before a picture that is as wide as its text is there and not under it. (Chrome and Firefox; a line may end behind a float.) Null where no float
+    /// is among them, or nothing that has a place there.
+    fn beforeFloat(self: *const Breaker, pieces: []const Piece) ?usize {
+        const tree = self.ctx.tree;
+        var count: usize = 0;
+        var begun: usize = 0;
+        for (pieces, 1..) |*p, n| switch (p.kind) {
+            .open => begun += 1,
+            .close => {
+                begun -|= 1;
+                if (count != 0 and begun == 0) count = n;
+            },
+            .out_of_flow => if (tree.get(p.box).out_of_flow.isFloat()) {
+                count = n;
+                begun = 0;
+            } else if (count != 0 and begun == 0) {
+                count = n;
+            },
+            else => {},
+        };
+        for (pieces[0..count]) |*p| switch (p.kind) {
+            .open => if (isSeenEmpty(tree, p.box)) return count,
+            .close => return count,
+            .out_of_flow => if (!tree.get(p.box).out_of_flow.isFloat()) return count,
+            else => {},
+        };
+        return null;
     }
 
     /// Puts the pieces of a line one after the other from `from`: where they
@@ -1571,7 +1617,7 @@ const Breaker = struct {
             // Inline boxes still open from earlier lines are on this one too.
             for (self.open.items) |b| try self.countBox(&extent, b);
         }
-        var visible = self.marked and self.lines.items.len == 0;
+        var visible = self.marked and self.lines.items.len == 0 and !line.emptied;
         for (on_line) |*p| {
             switch (p.kind) {
                 .open => try self.open.append(self.allocator, p.box),
@@ -1689,6 +1735,18 @@ fn hasSides(b: *const Box) bool {
 /// the container is as wide as what is in it.
 fn hasEdge(b: *const Box, side: usize) bool {
     return b.margin[side] != 0 or b.border()[side] != 0 or b.padding[side] != 0 or b.style.margin[side].percent != 0 or b.style.padding[side].percent != 0;
+}
+
+/// Whether inline box `index`, which goes on on the next line, has a rectangle on one that is `emptied`. In Firefox each has; in Chrome one with a margin, a
+/// border or a padding on any side, a positioned one, and one that an atomic inline is in (LayoutInline::ComputeInitialShouldCreateBoxFragment; what else it
+/// asks for, a background or an outline, nobody tells a layout). So it is here, where the two agree.
+fn isSeenEmpty(tree: *const Tree, index: Index) bool {
+    const b = tree.get(index);
+    for (0..4) |side| if (hasEdge(b, side)) return true;
+    if (b.style.position != .static) return true;
+    var it = tree.children(index);
+    while (it.next()) |child| if (tree.get(child).kind == .atomic_inline) return true;
+    return false;
 }
 
 /// Whether `pieces` are more than boxes out of the flow and the white space between
@@ -1909,6 +1967,7 @@ fn keepFragments(ctx: *block.Context, scratch: Allocator, spans: []Span, lines: 
             const line = lines[sp.line];
             if (!line.visible and b.kind == .text) continue;
             if (b.kind == .inline_box and (line.block or !line.visible)) {
+                if (line.emptied and own.len > 1 and !isSeenEmpty(tree, box_index)) continue;
                 // A line with nothing on it has no height, nor has what is on
                 // it.
                 const from = if (std.math.isInf(sp.x0)) line.left else sp.x0;
