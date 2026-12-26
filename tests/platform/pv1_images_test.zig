@@ -101,8 +101,13 @@ test "SVG default sizing, viewBox ratio, zero size, and limits" {
         try testing.expectEqual(@as(u32, case[1]), image.width);
         try testing.expectEqual(@as(u32, case[2]), image.height);
     }
+    // To be read it takes the decode's memory, and a drawing too large takes none for its pixels.
+    var counted = testing.FailingAllocator.init(testing.allocator, .{});
+    const large = "<svg xmlns='http://www.w3.org/2000/svg' width='5000' height='5000'/>";
+    try testing.expectError(error.TooLarge, platform.decodeImage(counted.allocator(), .from("image/svg+xml"), .from(large), .{ .max_dimension = 5000, .max_pixels = 24_999_999 }));
+    try testing.expectError(error.TooLarge, platform.decodeImage(counted.allocator(), .from("image/svg+xml"), .from(large), .{ .max_dimension = 4999, .max_pixels = 25_000_000 }));
+    try testing.expect(counted.allocated_bytes < 1 << 20);
     var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
-    try testing.expectError(error.TooLarge, platform.decodeImage(failing.allocator(), .from("image/svg+xml"), .from(rectangle), .{ .max_dimension = 1, .max_pixels = 100 }));
     try testing.expectError(error.OutOfMemory, decode(failing.allocator(), "image/svg+xml", rectangle));
 }
 

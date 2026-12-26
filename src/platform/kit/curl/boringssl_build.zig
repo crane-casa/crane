@@ -129,7 +129,7 @@ pub fn build(
     // source tree, as this does), compiled as libpki is.
     const verifier = library(b, upstream, verifier_name, target, optimize, sanitize_c, cxx);
     verifier.root_module.addIncludePath(upstream.path(""));
-    const verifier_flags = std.mem.concat(b.allocator, []const u8, &.{ if (cxx) |given| given.flags else &.{}, &.{"-std=c++17"}, pki_extra }) catch @panic("OOM");
+    const verifier_flags = std.mem.concat(b.allocator, []const u8, &.{ if (cxx) |given| given.flags else &.{}, &.{ "-std=c++17", aliasing }, pki_extra }) catch @panic("OOM");
     verifier.root_module.addCSourceFile(.{ .file = b.path(verifier_source), .flags = verifier_flags });
     verifier.root_module.linkLibrary(pki);
     verifier.root_module.linkLibrary(crypto);
@@ -183,6 +183,13 @@ fn sourceLists(b: *std.Build, upstream: *std.Build.Dependency) SourceLists {
 /// (NO_CXX_RUNTIME_FLAGS).
 const no_cxx_runtime = [_][]const u8{ "-fno-exceptions", "-fno-rtti" };
 
+/// The compiler may not take two pointers of different types for two places:
+/// "BoringSSL itself has some known strict aliasing bugs
+/// (https://crbug.com/boringssl/444), thus we strongly recommend consumers build
+/// with `-fno-strict-aliasing`" (API-CONVENTIONS.md, "Pointers and slices"; its
+/// CMakeLists.txt does; GitHub #1576).
+const aliasing = "-fno-strict-aliasing";
+
 /// One of the libraries, empty: its module compiles against `cxx`'s headers
 /// first, then BoringSSL's include/.
 fn library(
@@ -209,9 +216,9 @@ fn library(
 
 /// A C++ source's flags: the C++ library's (its -D configuration and
 /// -nostdinc++), BoringSSL's standard (CMAKE_CXX_STANDARD 17), its
-/// implementation define, then `extra`.
+/// implementation define, `aliasing`, then `extra`.
 fn cxxFlags(b: *std.Build, cxx: ?kit_build.CxxLibrary, extra: []const []const u8) []const []const u8 {
-    const own = [_][]const u8{ "-std=c++17", "-DBORINGSSL_IMPLEMENTATION" };
+    const own = [_][]const u8{ "-std=c++17", "-DBORINGSSL_IMPLEMENTATION", aliasing };
     const from_library: []const []const u8 = if (cxx) |given| given.flags else &.{};
     return std.mem.concat(b.allocator, []const u8, &.{ from_library, &own, extra }) catch @panic("OOM");
 }

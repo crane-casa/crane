@@ -76,9 +76,13 @@
             .hash = "N-V-__8AAPB03gCIBR7U0DCbmsXIX6EC9r4AonzgxEWcb9LN",
             .lazy = true,
         },
+        // Expat - the XML of an SVG picture, and of nothing else: documents go
+        // through Crane's own parser. Its main branch on 2026-12-24, not a
+        // release: 2.11.0 has not yet the repair of CVE-2026-141595, whose
+        // file a page can send, nor of five more since (GitHub #1570).
         .expat = .{
-            .url = "https://codeload.github.com/libexpat/libexpat/tar.gz/a76b1174c1ea52abb639a4c69d52b630a8a106a2",
-            .hash = "N-V-__8AAHS_IAg9aWt4o7t4EMnGUP7EhLnbi0wWDkz9vHYe",
+            .url = "https://codeload.github.com/libexpat/libexpat/tar.gz/13360303a0044aa017ea16c2b2fe1db621f15dba",
+            .hash = "N-V-__8AAGDsJAgERHLYk5MnGcNNzFJqO9yuUU5hQJn7vrAI",
             .lazy = true,
         },
         // libcurl - HTTP client library for Fetch network requests. Crane's
