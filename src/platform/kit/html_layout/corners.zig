@@ -74,11 +74,14 @@ pub const Corners = struct {
         if (self.known.get(index)) |known| return known;
         const answer: ?BoxCorners = answer: {
             const node = self.tree.get(index).node;
-            const source = (self.tree.moves orelse break :answer null).source orelse break :answer null;
+            const moves = self.tree.moves orelse break :answer null;
+            const source = moves.source orelse break :answer null;
             const ask = source.corners orelse break :answer null;
             // (An anonymous box is no element, and has none.)
             if (node.id == 0) break :answer null;
             var out: BoxCorners = .{};
+            const outer = moves.ask();
+            defer moves.asking = outer;
             break :answer if (ask(source.context, node, width, height, &out)) out else null;
         };
         // (Out of memory: it is asked for again.)

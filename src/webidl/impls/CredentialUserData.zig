@@ -1,52 +1,21 @@
 //! Implementation for CredentialUserData interface
+//!
+//! Credential Management Level 1 2.2.1: what a credential says of its user, which Credential keeps (credentials.user_data).
 
-const std = @import("std");
-const runtime = @import("runtime");
+const credentials = @import("credentials");
 const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
-const enums = @import("enums");
-const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
-const CredentialUserData = interfaces.CredentialUserData;
+const runtime = @import("runtime");
 
-pub const State = CredentialUserData.State;
-
-pub const ImplError = error{
-    NotImplemented,
-};
-
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
+pub const State = interfaces.CredentialUserData.State;
 pub const InternalState = struct {};
 
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
-}
-
-/// Getter for name
+/// 2.2.1 `name`: "a name associated with the credential", for a chooser.
 pub fn get_name(instance: *runtime.Instance) anyerror!runtime.USVString {
-    _ = instance;
-    return error.NotImplemented;
+    // The binding frees the string it is handed.
+    return instance.ctx.allocator.dupe(u8, (credentials.user_data.of(instance) orelse return error.InvalidStateError).name);
 }
 
-/// Getter for iconURL
+/// 2.2.1 `iconURL`: "a URL pointing to an image for the credential".
 pub fn get_iconURL(instance: *runtime.Instance) anyerror!runtime.USVString {
-    _ = instance;
-    return error.NotImplemented;
+    return instance.ctx.allocator.dupe(u8, (credentials.user_data.of(instance) orelse return error.InvalidStateError).icon_url);
 }

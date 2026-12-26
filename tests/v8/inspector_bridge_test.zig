@@ -394,7 +394,7 @@ test "the console's REPL keeps answering beside a host session on the agent's on
 /// capture the stack where each unhandled rejection was made - inside the
 /// call that rejected (HostPromiseRejectionTracker's "reject").
 const RejectionSites = struct {
-    fn tracker(_: ?*anyopaque, realm: runtime.Context, promise: engine.Owned, operation: engine.RejectionOperation, reason: ?engine.Owned) void {
+    fn tracker(_: ?*anyopaque, realm: runtime.Context, promise: engine.Owned, operation: engine.RejectionOperation, reason: ?engine.Owned, _: bool) void {
         defer promise.release();
         defer if (reason) |value| value.release();
         if (operation != .reject) return;

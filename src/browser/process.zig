@@ -210,6 +210,7 @@ fn installHooks() void {
     @import("mixins").process_hooks.install();
     @import("Context.zig").installHooks();
     @import("html").platform_state.installHooks();
+    @import("html").layout_reads.installHooks();
     @import("html").user_agent_override.installHooks();
     // Fetch's opaque-response-safelist check parses with the agent's engine
     // (fetch.algorithms.orb, step 15): src/dom hands it to each agent's
@@ -238,7 +239,8 @@ fn parseTextAsScript(agent: *anyopaque, source_text: []const u8) error{ NotSuppo
 }
 
 fn scriptStreamBegin(agent: *anyopaque) error{ NotSupported, Busy, OutOfMemory }!*anyopaque {
-    return @ptrCast(try engine.scriptStreamBegin(@ptrCast(agent)));
+    // Fetch asks: its request is still open, and looks at each turn.
+    return @ptrCast(try engine.scriptStreamBegin(@ptrCast(agent), null));
 }
 
 fn scriptStreamPush(_: *anyopaque, stream: *anyopaque, utf8: []const u8) error{OutOfMemory}!void {

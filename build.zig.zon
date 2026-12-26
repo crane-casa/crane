@@ -76,19 +76,29 @@
             .hash = "N-V-__8AAPB03gCIBR7U0DCbmsXIX6EC9r4AonzgxEWcb9LN",
             .lazy = true,
         },
+        // Expat - the XML of an SVG picture, and of nothing else: documents go
+        // through Crane's own parser. Its main branch on 2026-12-24, not a
+        // release: 2.11.0 has not yet the repair of CVE-2026-141595, whose
+        // file a page can send, nor of five more since (GitHub #1570).
         .expat = .{
-            .url = "https://codeload.github.com/libexpat/libexpat/tar.gz/a76b1174c1ea52abb639a4c69d52b630a8a106a2",
-            .hash = "N-V-__8AAHS_IAg9aWt4o7t4EMnGUP7EhLnbi0wWDkz9vHYe",
+            .url = "https://codeload.github.com/libexpat/libexpat/tar.gz/13360303a0044aa017ea16c2b2fe1db621f15dba",
+            .hash = "N-V-__8AAGDsJAgERHLYk5MnGcNNzFJqO9yuUU5hQJn7vrAI",
             .lazy = true,
         },
         // libcurl - HTTP client library for Fetch network requests. Crane's
         // fork, crane-casa/curl branch
-        // crane/8.18.0-boringssl1-net2-h2-spin1-dns1 (its 033241cd takes a
-        // failed lookup in the DNS cache for the failure it is, as curl 8.20.0
-        // does: GitHub #479; its 56d43489 backports curl 8.21.0's fix for a
-        // paused transfer's busy loop, 5e4e62962c0f, curl#21671: GitHub #203;
-        // its e3e1c4a9 drops the package's lazy brotli dependency, whose
-        // github.com/hexops/brotli is gone: GitHub #230): curl
+        // crane/8.18.0-boringssl1-net2-h2-spin1-dns1-done1-want1 (its 15853ffd
+        // lets an upload go on beside a request that waits on its connection:
+        // GitHub #1633; its 033241cd takes a failed lookup in the DNS cache
+        // for the failure it is, as curl 8.20.0 does: GitHub #479; its
+        // 56d43489 backports curl 8.21.0's fix for a paused transfer's busy
+        // loop, 5e4e62962c0f, curl#21671: GitHub #203; its e3e1c4a9 drops the
+        // package's lazy brotli dependency, whose
+        // github.com/hexops/brotli is gone: GitHub #230; its f868d7bc backports
+        // the order in which a transfer ends since curl 8.23.0, 8b0744af5b1b,
+        // curl#23370: an upload that the server refuses, GitHub #1590 - curl's
+        // d92954301a and 285af4422d, about the same place, come with the next
+        // curl): curl
         // 8.18.0 with the Zig packaging of allyourcodebase/curl 5184bb9
         // (building its own tree), CURLOPT_HTTP_LENIENT (HTTP/1 responses
         // read as browsers read them), a CONNECT_ONLY connection left raw
@@ -102,8 +112,8 @@
         // CURLOPT_HTTP1_CONNECTION_IN_PLACE; queue 248-H2). Drafted for
         // upstream curl (THIRD_PARTY_NOTICES.md).
         .curl = .{
-            .url = "git+https://github.com/crane-casa/curl#033241cd4c3a4a84ba0e9a36ef4d2ce4838ee951",
-            .hash = "curl-8.18.0-mFDAWINsYABOI0GO7tSZAOQ3nCUZNS1W_d2OkutMjSke",
+            .url = "git+https://github.com/crane-casa/curl#15853ffdb35c6c47f6e0be5e22c7e9a7e48942ba",
+            .hash = "curl-8.18.0-mFDAWKtuYABQdF5arR3NHsDngN8N4n-yKpd_yV2CRXlo",
             .lazy = true, // Only fetch when fetch module is used
         },
         // mbedTLS - TLS for libcurl, and WebCrypto's PSA/RSA/NIST-KW: the
@@ -176,6 +186,15 @@
         .zlib = .{
             .url = "git+https://github.com/crane-casa/zlib#9628bb5222ed9220290855ce90ab1a89a8f7f94d",
             .hash = "zlib-1.4.0-6J53rsHHEQDbOmflAhgPR6ehpubV1HQK3v5jdPcEFjDb",
+            .lazy = true,
+        },
+        // test262 - ECMA-262's own tests, which `zig build test262 -Dtest262`
+        // runs in the release crane (tools/test262/; GitHub #1355), and nothing
+        // else asks for. The revision that the linked V8 pins (its DEPS,
+        // test/test262/data): it moves with V8. BSD-3-Clause.
+        .test262 = .{
+            .url = "git+https://github.com/tc39/test262#2a1ade303f72d3de80565c921d685222405c32ce",
+            .hash = "N-V-__8AALwLZQWWrZUcSZZyZ9Mr7ZAQp6QRso2sBUGmLiHy",
             .lazy = true,
         },
     },

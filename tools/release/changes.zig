@@ -136,8 +136,8 @@ pub fn previousNightly(tags: []const []const u8, this_tag: []const u8) ?[]const 
 }
 
 /// The newest release (`vX.Y.Z`, no pre-release) before `this_tag` among
-/// `tags`, by semantic version: a release's "Changes since" window. Null
-/// before the first release (`firstRelease` then stands in its place).
+/// `tags`, by semantic version: what a release's full diff is from. Null
+/// before the first release.
 pub fn previousRelease(tags: []const []const u8, this_tag: []const u8) ?[]const u8 {
     const this = releaseVersion(this_tag) orelse return null;
     var best: ?[]const u8 = null;
@@ -159,10 +159,181 @@ fn releaseVersion(tag: []const u8) ?std.SemanticVersion {
     return std.SemanticVersion.parse(tag[1..]) catch null;
 }
 
-/// The first release's notes, in place of a "Changes since" section: what
-/// it delivers is its CHANGELOG.md section, at its own tag.
-pub fn firstRelease(a: Allocator, repo_slug: []const u8, tag: []const u8) ![]u8 {
-    return std.fmt.allocPrint(a, "## What Crane {s} delivers\n\nCrane's first release. What it delivers and its known limits are in [CHANGELOG.md](https://github.com/{s}/blob/{s}/CHANGELOG.md).\n\n", .{ tag[1..], repo_slug, tag });
+/// What GitHub takes as the notes of one release, in characters. The lengths
+/// here are in bytes, which a text has no fewer of.
+pub const github_most = 125_000;
+
+/// The most that a release's section of CHANGELOG.md may be: the rest of the
+/// notes - the assets, how each was checked, how to install it - has room to
+/// spare beside it.
+pub const section_most = 100_000;
+
+/// A release's own part of its notes, or why there can be none.
+pub const ReleaseNotes = union(enum) {
+    text: []const u8,
+    /// A text with something still to fill in: a rehearsal shows it, a release
+    /// is refused.
+    open: struct { text: []const u8, left: []const u8 },
+    /// What is wrong with CHANGELOG.md, for the log.
+    refused: []const u8,
+};
+
+/// The first place of `text` that is still to be filled in, `{{NAME}}` in
+/// capitals, or null. A page may write other braces of its own.
+pub fn placeholder(text: []const u8) ?[]const u8 {
+    var from: usize = 0;
+    while (std.mem.indexOfPos(u8, text, from, "{{")) |at| : (from = at + 1) {
+        const end = std.mem.indexOfPos(u8, text, at, "}}") orelse return null;
+        const name = text[at + 2 .. end];
+        if (name.len == 0) continue;
+        for (name) |c| {
+            if (!std.ascii.isUpper(c) and !std.ascii.isDigit(c) and c != '_') break;
+        } else return text[at .. end + 2];
+    }
+    return null;
+}
+
+/// A release's own part of its notes: the section of its version in
+/// `changelog`, CHANGELOG.md at the released commit, and the full diff from the
+/// release before it (GitHub #1500). A nightly's notes are made of its merges'
+/// (`section`); a release has hundreds, more than GitHub takes, and its readers
+/// ask what is new.
+pub fn releaseSection(a: Allocator, repo_slug: []const u8, tag: []const u8, previous: ?[]const u8, changelog: []const u8) !ReleaseNotes {
+    const version = tag[1..];
+    const found = changelogSection(changelog, version) orelse
+        return .{ .refused = try std.fmt.allocPrint(a, "CHANGELOG.md has no section [{s}]", .{version}) };
+    if (found.body.len == 0) return .{ .refused = try std.fmt.allocPrint(a, "the section [{s}] of CHANGELOG.md is empty", .{version}) };
+
+    var out: std.ArrayList(u8) = .empty;
+    try out.print(a, "## What is new in Crane {s}\n\n", .{version});
+    const start = out.items.len;
+    try outwardLinks(a, &out, try unwrapped(a, found.body), try std.fmt.allocPrint(a, "https://github.com/{s}/blob/{s}/", .{ repo_slug, tag }));
+    const length = out.items.len - start;
+    if (length > section_most) return .{ .refused = try std.fmt.allocPrint(a, "the section [{s}] of CHANGELOG.md has {d} characters: more than the {d} that leave the rest of the notes its room in the {d} that GitHub takes", .{ version, length, section_most, github_most }) };
+    try out.appendSlice(a, "\n\n");
+    if (previous) |p| try out.print(a, "**Full diff:** https://github.com/{s}/compare/{s}...{s}\n\n", .{ repo_slug, p, tag });
+    const text = try out.toOwnedSlice(a);
+    // In its heading too, where the day of the release is filled in.
+    if (placeholder(found.heading) orelse placeholder(found.body)) |left| return .{ .open = .{ .text = text, .left = left } };
+    return .{ .text = text };
+}
+
+/// The library release's one line, which points at the program release's notes.
+pub fn releasePointer(a: Allocator, repo_slug: []const u8, tag: []const u8) ![]u8 {
+    return std.fmt.allocPrint(a, "**What is new in Crane {s}:** see the [program's release notes](https://github.com/{s}/releases/tag/{s}).\n\n", .{ tag[1..], repo_slug, tag });
+}
+
+/// The section of `version`: its heading, `## [9.8.7] - 2026-12-15`, and what
+/// is below it, to the next heading of that rank or to the link definitions
+/// that end the file.
+fn changelogSection(changelog: []const u8, version: []const u8) ?struct { heading: []const u8, body: []const u8 } {
+    var heading: ?[]const u8 = null;
+    var start: usize = 0;
+    var end = changelog.len;
+    var fenced = false;
+    var at: usize = 0;
+    while (at < changelog.len) {
+        const line_end = std.mem.indexOfScalarPos(u8, changelog, at, '\n') orelse changelog.len;
+        const line = changelog[at..line_end];
+        const next = @min(line_end + 1, changelog.len);
+        if (std.mem.startsWith(u8, std.mem.trimStart(u8, line, " "), "```")) fenced = !fenced;
+        if (!fenced) {
+            if (heading == null) {
+                const rest = if (std.mem.startsWith(u8, line, "## [")) line["## [".len..] else "";
+                if (std.mem.startsWith(u8, rest, version) and std.mem.startsWith(u8, rest[version.len..], "]")) {
+                    heading = line;
+                    start = next;
+                }
+            } else if (std.mem.startsWith(u8, line, "## ") or isLinkDefinition(line)) {
+                end = at;
+                break;
+            }
+        }
+        at = next;
+    }
+    return .{ .heading = heading orelse return null, .body = std.mem.trim(u8, changelog[start..end], " \r\n") };
+}
+
+/// `[name]: address`, which Markdown shows nowhere.
+fn isLinkDefinition(line: []const u8) bool {
+    if (!std.mem.startsWith(u8, line, "[")) return false;
+    const close = std.mem.indexOfScalar(u8, line, ']') orelse return false;
+    return std.mem.startsWith(u8, line[close..], "]: ");
+}
+
+/// `text` with each paragraph and each list item on one line. A file breaks its
+/// lines where it likes; in a release's notes GitHub shows every line end as a
+/// line break. What is no running text keeps its lines: code, tables, HTML and
+/// quotations, and a line break that was meant.
+fn unwrapped(a: Allocator, text: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var fenced = false;
+    // The line before is running text, which this one may go on with.
+    var open = false;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        const words = std.mem.trimStart(u8, line, " \t");
+        const fence = std.mem.startsWith(u8, words, "```") or std.mem.startsWith(u8, words, "~~~");
+        if (open and !fence and words.len > 0 and !beginsBlock(words)) {
+            try out.append(a, ' ');
+            try out.appendSlice(a, words);
+        } else {
+            if (line.ptr != text.ptr) try out.append(a, '\n');
+            try out.appendSlice(a, line);
+            // After an empty line four spaces are code, unless a list goes on.
+            const code = !open and line.len - words.len >= 4 and !isListItem(words);
+            open = !fenced and !fence and !code and words.len > 0 and (isListItem(words) or !beginsBlock(words));
+        }
+        if (fence) fenced = !fenced;
+        if (std.mem.endsWith(u8, line, "  ") or std.mem.endsWith(u8, line, "\\")) open = false;
+    }
+    return out.toOwnedSlice(a);
+}
+
+/// Whether a line of these words is one that no paragraph goes on with.
+fn beginsBlock(words: []const u8) bool {
+    if (isListItem(words)) return true;
+    switch (words[0]) {
+        '|', '<', '>' => return true,
+        '#' => {
+            const after = std.mem.trimStart(u8, words, "#");
+            return after.len == 0 or after[0] == ' ';
+        },
+        // A rule, or the line below a heading.
+        '-', '=', '*', '_' => {
+            for (words) |c| if (c != words[0] and c != ' ') return false;
+            return true;
+        },
+        else => return isLinkDefinition(words),
+    }
+}
+
+fn isListItem(words: []const u8) bool {
+    if (words.len > 1 and std.mem.indexOfScalar(u8, "-*+", words[0]) != null) return words[1] == ' ';
+    var digits: usize = 0;
+    while (digits < words.len and std.ascii.isDigit(words[digits])) digits += 1;
+    // A longer number that ends a sentence is a year.
+    return digits > 0 and digits < 3 and words.len > digits + 1 and (words[digits] == '.' or words[digits] == ')') and words[digits + 1] == ' ';
+}
+
+/// `text`, with each link to a file of the repository, or to a place in
+/// CHANGELOG.md itself, made to lead there from a release's page, which is no
+/// file of it. `base` is where the released commit's files are.
+fn outwardLinks(a: Allocator, out: *std.ArrayList(u8), text: []const u8, base: []const u8) !void {
+    var in_code = false;
+    var i: usize = 0;
+    while (i < text.len) : (i += 1) {
+        try out.append(a, text[i]);
+        if (text[i] == '`') in_code = !in_code;
+        if (in_code or !std.mem.startsWith(u8, text[i..], "](")) continue;
+        i += 1;
+        try out.append(a, text[i]);
+        const rest = text[i + 1 ..];
+        const to = rest[0 .. std.mem.indexOfAny(u8, rest, ") \n") orelse rest.len];
+        if (std.mem.indexOf(u8, to, "://") != null or std.mem.startsWith(u8, to, "mailto:")) continue;
+        try out.appendSlice(a, base);
+        if (std.mem.startsWith(u8, to, "#")) try out.appendSlice(a, "CHANGELOG.md");
+    }
 }
 
 fn isNightlyTag(tag: []const u8) bool {
@@ -749,15 +920,51 @@ fn noteProblem(a: Allocator, note: Note) !?Bad {
     return null;
 }
 
+/// The browsers that `text` leaves out when it names one of the three, as
+/// words for the refusal; null when it names none or all of them. A note about
+/// what has one maker - the DevTools Protocol, the clients that speak it, the
+/// engine - is no comparison and passes.
+///
+/// Crane is a browser of its own and is compared with all three (the user,
+/// 2026-12-26; golden rule 2). The notes of 2026-12-25 said "as in Chrome" ten
+/// times, and nobody could see whether the other two do the same.
+fn browsersLeftOut(text: []const u8) ?[]const u8 {
+    const one_maker = [_][]const u8{ "devtools", "playwright", "puppeteer", "v8" };
+    for (one_maker) |w| if (std.ascii.findIgnoreCase(text, w) != null) return null;
+    const names = [3][]const []const u8{ &.{ "chrom", "blink" }, &.{ "firefox", "gecko" }, &.{ "safari", "webkit" } };
+    var named: usize = 0;
+    for (names, 0..) |words, i| for (words) |w| {
+        if (std.ascii.findIgnoreCase(text, w) != null) named |= @as(usize, 1) << @intCast(i);
+    };
+    return switch (named) {
+        0b000, 0b111 => null,
+        0b001 => "Firefox and Safari",
+        0b010 => "Chrome and Safari",
+        0b100 => "Chrome and Firefox",
+        0b011 => "Safari",
+        0b101 => "Firefox",
+        0b110 => "Chrome",
+        else => unreachable,
+    };
+}
+
 /// What is wrong with a merge message's release note, null when it is fine:
-/// trailers present and valid, every note public text. The merge check
+/// trailers present and valid, every note public text that compares Crane with
+/// all three browsers or with none. The merge check
 /// (tools/merge_gate.zig --check-message) prints it.
 pub fn checkMessage(a: Allocator, message: []const u8) !?Bad {
     switch (try parseTrailers(a, message)) {
         .none => return .{ .reason = "the message has no Release-note-category trailer (the nightly's notes are grouped by it)", .add = add_both },
         .bad => |b| return b,
         .notes => |notes| {
-            for (notes) |n| if (try noteProblem(a, n)) |bad| return bad;
+            for (notes) |n| {
+                if (try noteProblem(a, n)) |bad| return bad;
+                // Asked here and not at publish: a merge that is made keeps its note.
+                if (browsersLeftOut(n.text)) |left| return .{
+                    .reason = try std.fmt.allocPrint(a, "the Release-note names a browser and says nothing of {s}", .{left}),
+                    .add = "say what each of Chrome, Firefox and Safari does (or that one was not asked), or say what Crane does and name none",
+                };
+            }
             return null;
         },
     }

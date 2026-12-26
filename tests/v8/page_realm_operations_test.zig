@@ -3915,7 +3915,7 @@ const AgentHost = struct {
     checkpoints: usize = 0,
     agent: ?*protocol.Agent = null,
 
-    fn tracker(host: ?*anyopaque, r: runtime.Context, promise: protocol.Owned, operation: protocol.RejectionOperation, reason: ?protocol.Owned) void {
+    fn tracker(host: ?*anyopaque, r: runtime.Context, promise: protocol.Owned, operation: protocol.RejectionOperation, reason: ?protocol.Owned, _: bool) void {
         const self: *AgentHost = @ptrCast(@alignCast(host.?));
         defer promise.release();
         defer if (reason) |value| value.release();
@@ -4251,6 +4251,37 @@ test "protocol: import() reaches the agent's host with its referrer, and finishe
     try std.testing.expectEqual(@as(usize, 0), reports.count);
 }
 
+test "protocol: what two scripts make of one text imports as the script that made it" {
+    defer test_agent.close();
+    _ = try realm();
+    var host: ImportHost = .{};
+    const hooks: protocol.HostHooks = .{ .loadImportedModule = ImportHost.load, .importMetaUrl = ImportHost.metaUrl };
+    const agent = try protocol.createAgent(.{ .can_block = true, .from_snapshot = false, .hooks = &hooks, .host = &host, .allocator = std.heap.c_allocator });
+    defer protocol.destroyAgent(agent);
+    const in_agent = try AgentRealm.make(agent);
+    defer in_agent.end();
+    const r = in_agent.realm;
+    var reports: ProtocolReports = .{};
+    // V8 keeps what a text compiled to, for the next Function or eval of the same text. Until 16.0 it went by the text alone, so the
+    // second script's import() had the first one's referrer (GitHub #1391).
+    var scripts: [3]u8 = undefined;
+    for ([_][]const u8{
+        "new Function(\"import('./m.js').catch(() => {})\")();",
+        "(0, eval)(\"import('./m.js').catch(() => {})\");",
+        "eval(\"import('./m.js').catch(() => {})\");",
+        "Reflect.construct(Function, [\"import('./m.js').catch(() => {})\"])();",
+        "(() => {}).constructor(\"import('./m.js').catch(() => {})\")();",
+    }) |text| for (&scripts, 0..) |*script, i| {
+        errdefer std.debug.print("script {d} of {s}: {s}\n", .{ i, text, reports.message() });
+        try protocol.runClassicScript(r, .{ .utf8 = text }, "https://example.test/s.js", script, reports.reporter());
+        try std.testing.expect(host.referrer.? == .script);
+        try std.testing.expectEqual(@as(*anyopaque, script), host.referrer.?.script);
+        protocol.finishDynamicImport(try host.takeRequest(), .{ .failure = .{ .number = 1 } });
+        try protocol.performMicrotaskCheckpoint(r.agent.?);
+    };
+    try std.testing.expectEqual(@as(usize, 0), reports.count);
+}
+
 /// The test's host for import.meta.resolve: what it was asked, and its
 /// answer - the specifier appended to the base URL, or failure for "bad".
 const ResolveHost = struct {
@@ -4259,14 +4290,15 @@ const ResolveHost = struct {
     base_buffer: [64]u8 = undefined,
     base_len: usize = 0,
 
-    fn resolve(host: ?*anyopaque, r: runtime.Context, base_url: []const u8, specifier: []const u8, allocator: std.mem.Allocator) ?[]u8 {
+    fn resolve(host: ?*anyopaque, r: runtime.Context, base_url: []const u8, specifier: []const u8, allocator: std.mem.Allocator) ?protocol.MetaResolution {
         const self: *ResolveHost = @ptrCast(@alignCast(host.?));
         self.calls += 1;
         self.realm = r;
         self.base_len = @min(base_url.len, self.base_buffer.len);
         @memcpy(self.base_buffer[0..self.base_len], base_url[0..self.base_len]);
-        if (std.mem.eql(u8, specifier, "bad")) return null;
-        return std.fmt.allocPrint(allocator, "{s}?{s}", .{ base_url, specifier }) catch null;
+        if (std.mem.eql(u8, specifier, "none")) return null;
+        if (std.mem.eql(u8, specifier, "bad")) return .{ .refused = allocator.dupe(u8, "'bad' is in no map") catch return null };
+        return .{ .url = std.fmt.allocPrint(allocator, "{s}?{s}", .{ base_url, specifier }) catch return null };
     }
 };
 
@@ -4310,8 +4342,9 @@ test "protocol: import.meta.resolve is a builtin that asks the host with the mod
     const calls = host.calls;
     try expectEval(r, "try { resolve(Symbol('s')); 'resolved' } catch (e) { e.constructor.name }", "TypeError");
     try std.testing.expectEqual(calls, host.calls);
-    // The host's failure is a TypeError.
-    try expectEval(r, "try { resolve('bad'); 'resolved' } catch (e) { e.constructor.name }", "TypeError");
+    // The host's failure is a TypeError, in the host's words if it has any.
+    try expectEval(r, "try { resolve('bad'); 'resolved' } catch (e) { e.constructor === TypeError && e.message }", "'bad' is in no map");
+    try expectEval(r, "try { resolve('none'); 'resolved' } catch (e) { e.constructor === TypeError && e.message }", "Failed to resolve module specifier");
     try expectEval(r, "delete globalThis.resolve && delete globalThis.meta", "true");
 }
 

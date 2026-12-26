@@ -32,7 +32,8 @@ const std = @import("std");
 // it. The platform maps each thread's alternate stack instead
 // (platform.attachSignalStack, src/platform/kit/posix/signal_stack.zig);
 // build.zig's thread-local block check (tools/thread_local_size.zig) holds it.
-pub const std_options: std.Options = .{ .signal_stack_size = null };
+// And a trace without debug information too (-Dstrip-programs): tools/crane.zig.
+pub const std_options: std.Options = .{ .signal_stack_size = null, .allow_stack_tracing = true };
 const engine = @import("engine");
 const host = @import("host");
 // The server through the `webdriver` module, not by relative path: server.zig

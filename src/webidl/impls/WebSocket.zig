@@ -21,6 +21,7 @@
 
 const std = @import("std");
 const runtime = @import("runtime");
+const exception_text = runtime.exception_text;
 const interfaces = @import("interfaces");
 const typedefs = @import("typedefs");
 const enums = @import("enums");
@@ -573,7 +574,11 @@ fn pump(token: *PollToken, instance: *runtime.Instance) bool {
         // Content); connect to its final URL. A policy or allocation failure
         // fails the connection; the close task fires `error` and `close`.
         if (internal.handshake != .allowed) {
-            if (internal.handshake == .bad_port) connection.tell(.{ .failed = "Error in connection establishment: net::ERR_UNSAFE_PORT" });
+            switch (internal.handshake) {
+                .bad_port => connection.tell(.{ .failed = "Error in connection establishment: net::ERR_UNSAFE_PORT" }),
+                .offline => connection.tell(.{ .failed = "Error in connection establishment: net::ERR_INTERNET_DISCONNECTED" }),
+                .refused, .allowed => {},
+            }
             connection.fail();
         } else {
             const origin = clientOrigin(instance);
@@ -744,6 +749,8 @@ const Handshake = enum {
     allowed,
     /// To a port that no request may go to.
     bad_port,
+    /// A DevTools client keeps the page away from its address.
+    offline,
     /// A policy of the page's refuses it, or it could not be made.
     refused,
 };
@@ -786,6 +793,9 @@ fn prepareHandshakeRequest(instance: *runtime.Instance, connection: *WebSocketCo
     // request carries the client's violation reporter.
     if (fetch.algorithms.csp_check.shouldRequestBeBlockedWithOptions(request, .{ .report_url = url })) return .refused;
     if (try fetch.mixed_content.shouldBlockRequest(request)) return .refused;
+    // As any request that is about to go to the network. A rule's pattern has
+    // the scheme that the page gave, ws or wss, as in Chrome.
+    if ((try fetch.algorithms.http_fetch.networkConditionsAt(allocator, request, url)).offline) return .offline;
 
     // "Obtain a WebSocket connection" uses the request's current URL. Map
     // HTTP(S) back for libcurl; the WebSocket object's constructor URL stays
@@ -1026,7 +1036,7 @@ pub fn call_constructor(instance: *runtime.Instance, url: runtime.USVString, pro
         if (base_record) |*b| b else null,
     ) catch {
         // Step 3. Parse failure is a "SyntaxError" DOMException.
-        return error.SyntaxError;
+        return exception_text.invalidURL(error.SyntaxError, url);
     };
     defer record.deinit();
 
@@ -1041,13 +1051,13 @@ pub fn call_constructor(instance: *runtime.Instance, url: runtime.USVString, pro
 
     // Step 6. The scheme must now be "ws" or "wss".
     if (!std.mem.eql(u8, ws_scheme, "ws") and !std.mem.eql(u8, ws_scheme, "wss")) {
-        return error.SyntaxError;
+        return exception_text.failWith(error.SyntaxError, "The scheme of the URL must be 'ws', 'wss', 'http' or 'https', and {f} is not.", .{exception_text.quoted(scheme)});
     }
 
     // Step 7. A non-null fragment is a "SyntaxError" DOMException - including
     // an EMPTY one, so `ws://host/#` is just as invalid as `ws://host/#x`.
     if (record.has_fragment) {
-        return error.SyntaxError;
+        return exception_text.fail(error.SyntaxError, "The URL of a WebSocket has no fragment, and this one has.");
     }
 
     // Steps 8-9. The string member was normalized to a sequence above.
@@ -1244,13 +1254,13 @@ fn parseProtocols(
 /// Constructor step 9: reject invalid tokens and exactly repeated values.
 fn validateProtocols(protocols: []const []const u8) !void {
     for (protocols, 0..) |value, i| {
-        if (!isHttpToken(value)) return error.SyntaxError;
+        if (!isHttpToken(value)) return exception_text.failWith(error.SyntaxError, "{f} is not a valid subprotocol.", .{exception_text.quoted(value)});
         for (protocols[0..i]) |earlier| {
             // Blink WebSocketCommon::Connect and WebKit WebSocket::connect
             // use case-sensitive string sets. All three stable browsers fail
             // WPT's obsolete Create-protocols-repeated-case-insensitive test
             // (2026-10-14); ["echo", "eCho"] contains distinct values.
-            if (std.mem.eql(u8, earlier, value)) return error.SyntaxError;
+            if (std.mem.eql(u8, earlier, value)) return exception_text.failWith(error.SyntaxError, "The subprotocol {f} is there twice.", .{exception_text.quoted(value)});
         }
     }
 }

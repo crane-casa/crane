@@ -66,15 +66,24 @@ fn importMapMakesCountedRareData() !void {
     try testing.expect(try rareDataOf(document) == null);
     const with_document = reported(page);
 
-    // HTML "merge existing and new import maps": the first mapping makes the
-    // rare data that keeps the map, once; the second reuses it.
-    try dom.document_modules.addImportMapping(document, "lib", "https://example.test/lib.js");
+    // HTML "merge existing and new import maps": the first map makes the
+    // rare data that keeps it, once; the second reuses it, and changes
+    // nothing of what the first says.
+    const modules = dom.document_modules;
+    const allocator = modules.allocator(document) orelse return error.NoDocument;
+    var first: dom.import_map.ImportMap = .{};
+    defer first.deinit(allocator);
+    try first.imports.put(allocator, "lib", "https://example.test/lib.js", .replace);
+    try modules.mergeImportMap(document, &first);
     const rare = (try rareDataOf(document)) orelse return error.NoRareData;
-    try dom.document_modules.addScopedImportMapping(document, "https://example.test/scoped/", "lib", "https://example.test/scoped-lib.js");
-    try dom.document_modules.addImportMapping(document, "lib", "https://example.test/lib2.js");
+    var second: dom.import_map.ImportMap = .{};
+    defer second.deinit(allocator);
+    try second.imports.put(allocator, "lib", "https://example.test/lib2.js", .replace);
+    try (try second.scopeOf(allocator, "https://example.test/scoped/")).put(allocator, "lib", "https://example.test/scoped-lib.js", .replace);
+    try modules.mergeImportMap(document, &second);
     try testing.expectEqual(rare, (try rareDataOf(document)).?);
-    try testing.expectEqualStrings("https://example.test/lib2.js", dom.document_modules.resolveImportSpecifier(document, "lib", "https://example.test/app.js").?);
-    try testing.expectEqualStrings("https://example.test/scoped-lib.js", dom.document_modules.resolveImportSpecifier(document, "lib", "https://example.test/scoped/app.js").?);
+    try testing.expectEqualStrings("https://example.test/lib.js", modules.findImport(document, "lib", "https://example.test/app.js", true).?.address);
+    try testing.expectEqualStrings("https://example.test/scoped-lib.js", modules.findImport(document, "lib", "https://example.test/scoped/app.js", true).?.address);
     try testing.expectEqual(with_document + @sizeOf(dom.document_rare_data.DocumentRareData), reported(page));
 
     // The Document goes, and its rare data with it: the reported total is

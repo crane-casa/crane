@@ -1636,10 +1636,10 @@ pub const GlobalEventHandlers = struct {
         .set_onanimationend = true,
         .get_onanimationcancel = true,
         .set_onanimationcancel = true,
-        .get_onsnapchanged = true,
-        .set_onsnapchanged = true,
-        .get_onsnapchanging = true,
-        .set_onsnapchanging = true,
+        .get_onsnapchanged = false, // off the objects (GitHub #145): wrong_name
+        .set_onsnapchanged = false, // off the objects (GitHub #145): wrong_name
+        .get_onsnapchanging = false, // off the objects (GitHub #145): wrong_name
+        .set_onsnapchanging = false, // off the objects (GitHub #145): wrong_name
         .get_ontransitionrun = true,
         .set_ontransitionrun = true,
         .get_ontransitionstart = true,
@@ -1648,8 +1648,8 @@ pub const GlobalEventHandlers = struct {
         .set_ontransitionend = true,
         .get_ontransitioncancel = true,
         .set_ontransitioncancel = true,
-        .get_onfencedtreeclick = true,
-        .set_onfencedtreeclick = true,
+        .get_onfencedtreeclick = false, // off the objects (GitHub #145): given_up
+        .set_onfencedtreeclick = false, // off the objects (GitHub #145): given_up
         .get_oninstallresult = true,
         .set_oninstallresult = true,
         .get_onpointerover = true,
@@ -1678,15 +1678,19 @@ pub const GlobalEventHandlers = struct {
         .set_onselectstart = true,
         .get_onselectionchange = true,
         .set_onselectionchange = true,
-        .get_ontouchstart = true,
-        .set_ontouchstart = true,
-        .get_ontouchend = true,
-        .set_ontouchend = true,
-        .get_ontouchmove = true,
-        .set_ontouchmove = true,
-        .get_ontouchcancel = true,
-        .set_ontouchcancel = true,
+        .get_ontouchstart = false, // off the objects (GitHub #145): touch
+        .set_ontouchstart = false, // off the objects (GitHub #145): touch
+        .get_ontouchend = false, // off the objects (GitHub #145): touch
+        .set_ontouchend = false, // off the objects (GitHub #145): touch
+        .get_ontouchmove = false, // off the objects (GitHub #145): touch
+        .set_ontouchmove = false, // off the objects (GitHub #145): touch
+        .get_ontouchcancel = false, // off the objects (GitHub #145): touch
+        .set_ontouchcancel = false, // off the objects (GitHub #145): touch
         .get_onbeforexrselect = true,
         .set_onbeforexrselect = true,
     };
+
+    /// GitHub #145: on the object of a page whose tab emulates it alone (codegen
+    /// unshipped_members.zig). Rows as Meta.properties', and what is emulated.
+    pub const emulated_properties = .{ .{ "ontouchstart", "get_ontouchstart", "set_ontouchstart", .touch }, .{ "ontouchend", "get_ontouchend", "set_ontouchend", .touch }, .{ "ontouchmove", "get_ontouchmove", "set_ontouchmove", .touch }, .{ "ontouchcancel", "get_ontouchcancel", "set_ontouchcancel", .touch } };
 };
