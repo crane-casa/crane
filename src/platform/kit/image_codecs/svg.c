@@ -722,6 +722,18 @@ static int shape_gradient(struct crane_svg *self, NSVGshape *shape, float invers
     return 1;
 }
 
+/* The colors without their alpha, which has been worked into them. The library divides
+ * for each pixel that is not empty, also for a covered one, whose color is what it was;
+ * and it goes over the picture once more and gives each empty pixel the color of those
+ * beside it. That was a fifth of all work of a real drawing. */
+static void colors_apart(unsigned char *pixels, size_t count) {
+    for (; count; --count, pixels += 4) {
+        const int alpha = pixels[3];
+        if (alpha == 0 || alpha == 255) continue;
+        for (int i = 0; i < 3; ++i) pixels[i] = (unsigned char)(pixels[i] * 255 / alpha);
+    }
+}
+
 int crane_svg_render(struct crane_svg *self, unsigned char *pixels, int width, int height, double most_steps) {
     if (!width || !height) return CRANE_COMPLETE;
     NSVGshape *const shapes = self->svg->image->shapes;
@@ -754,6 +766,6 @@ int crane_svg_render(struct crane_svg *self, unsigned char *pixels, int width, i
             if (order == NSVG_PAINT_STROKE && shape->stroke.type != NSVG_PAINT_NONE && !raster_draw(self, shape, 1)) return CRANE_CORRUPT;
         }
     }
-    nsvg__unpremultiplyAlpha(pixels, width, height, width * 4);
+    colors_apart(pixels, (size_t)width * (size_t)height);
     return CRANE_COMPLETE;
 }
