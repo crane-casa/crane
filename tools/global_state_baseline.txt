@@ -145,6 +145,7 @@ src/dom/slot_helpers.zig implementation 1 G H decl:3ff874087001da34
 src/dom/slot_helpers.zig looks.counter 1 G H decl:4e4a3f994de56c22
 src/dom/smil/document_animations.zig animation_steps 1 G H decl:2e606c3bfe010a7c
 src/dom/smil/document_animations.zig svg_steps 1 G H decl:8853db032546469f
+src/dom/storage_events.zig clear_steps 1 G H decl:f6a9ab64463821e5
 src/dom/storage_events.zig fire_steps 1 G H decl:b2ed87ec23cc472f
 src/dom/streams_transform.zig generic_transform_getters 1 G H decl:b9fe4837d42aceb8
 src/dom/string_lists.zig implementation 1 G H decl:ff436fb405f84ffb
@@ -202,6 +203,7 @@ src/platform/adapters/darwin/trust_anchors.zig security_framework_lock 1 G P-res
 src/platform/host.zig cached_io 1 G P-res decl:8a34ae78e49428b7
 src/platform/host.zig init_mutex 1 G P-res decl:ee0617868871b920
 src/platform/host.zig threaded 1 G P-res decl:46f2a8444cfc8e17
+src/platform/kit/image_codecs/codec_memory.zig of_this_call 1 TL C decl:55ca1276a32e6c3f
 src/process/start.zig state 1 G P-res decl:9aefe5ce61f3dbd3
 src/runtime/browser_heap.zig graveyard 1 G P-res decl:e02362a20666d9a5
 src/runtime/browser_scope.zig live_scopes 1 G P-res decl:224489c067b5c8fe

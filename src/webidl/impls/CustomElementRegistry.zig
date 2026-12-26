@@ -84,6 +84,9 @@ pub const InternalState = struct {
     /// whenDefined() handed out for it (OWNED capability).
     when_defined: std.StringHashMapUnmanaged(engine.PromiseCapability) = .empty,
 
+    /// The elements in its document that wait for a definition; a scoped registry keeps none. Ended by `deinit(instance)`, which has the Browser.
+    waiting: dom.waiting_elements.List = .{},
+
     pub fn init(allocator: Allocator) !*InternalState {
         const state = try allocator.create(InternalState);
         state.* = .{
@@ -165,7 +168,7 @@ pub fn installHooks() void {
         .definition_for_constructor = definitionForConstructor,
         .create = html.custom_element_creation.create,
         .construct = html.custom_element_creation.construct,
-        .try_upgrade = html.upgrade.tryToUpgrade,
+        .try_upgrade = &tryToUpgrade,
         .enqueue_callback = html.custom_elements.callbackFromMutation,
         .cancel_element = html.custom_elements.cancelElement,
         .is_scoped = &isScoped,
@@ -173,6 +176,14 @@ pub fn installHooks() void {
         .copy_makers = &html.custom_element_copying.interfaces_by_key,
     });
     dom.unloading_cleanup.install(html.custom_elements.clearRealm);
+}
+
+/// HTML 4.13.5 "try to upgrade an element"; one that finds no definition waits for it, on its registry's list if there is one.
+fn tryToUpgrade(element: *runtime.Instance) void {
+    if (@import("html").upgrade.tryToUpgrade(element)) return;
+    const registry = (interfaces.Element.get_customElementRegistry(element) catch return) orelse return;
+    const internal = getInternal(registry) orelse return;
+    internal.waiting.note(internal.allocator, element);
 }
 
 fn isScoped(registry: *runtime.Instance) bool {
@@ -224,6 +235,7 @@ pub fn deinit(instance: *runtime.Instance) void {
     const state = instance.getState(State);
     engine.forgetUnwrappedTracedOwner(instance);
     if (state.own._internal) |internal| {
+        internal.waiting.clear(runtime.BrowserScope.ofInstance(instance), internal.allocator);
         internal.deinit();
     }
     // NOTE: Do NOT call runtime.Instance.deinit() - GC layer handles slab freeing
@@ -388,14 +400,14 @@ pub fn call_define(instance: *runtime.Instance, name: runtime.DOMString, constru
     // Steps 17–18: enqueue matching candidates in shadow-including tree order.
     if (internal.is_scoped) {
         for (internal.scoped_document_set.items) |document| {
-            if (document.isLive()) try @import("html").upgrade.enqueueCandidates(instance, document.instance, def);
+            if (document.isLive()) try @import("html").upgrade.enqueueCandidates(instance, document.instance, def, null);
         }
     } else {
         if (realm.getRealm()) |record| {
             if (record.global_object) |global| {
                 const window: *runtime.Instance = @ptrCast(@alignCast(global));
                 const document = try interfaces.Window.get_document(window);
-                try @import("html").upgrade.enqueueCandidates(instance, document, def);
+                try @import("html").upgrade.enqueueCandidates(instance, document, def, &internal.waiting);
             }
         }
     }

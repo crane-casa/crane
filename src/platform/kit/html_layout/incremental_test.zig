@@ -3017,6 +3017,38 @@ test "a foreignObject that comes to a drawing in an element that was in another 
     try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
 }
 
+test "an element that goes into a new one beside it, right after its parent's children got another style, is laid out in that (GitHub #1125)" {
+    // The new element was in no document and never had a style: nobody is told of what comes into it. And that its old parent's children have another
+    // style is said of those that are there by now.
+    for ([_]bool{ false, true }) |tells_less| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        f.marks = tells_less;
+        _, const body = try test_tree.page(&f.tree);
+        const list = try f.tree.element(body, "div", test_tree.block());
+        const row = try f.tree.element(list, "div", test_tree.block());
+        const word = try f.tree.element(row, "span", test_tree.inlineBox());
+        _ = try f.tree.text(word, "XXXX");
+        const other = try f.tree.element(list, "div", test_tree.block());
+        _ = try f.tree.text(other, "X");
+        try f.start();
+        try testing.expectEqual(@as(f64, 40), (try f.rect(word)).width);
+        const full = f.layout.full_passes;
+        for ([_]u64{ row, word }) |id| f.tree.at(id).style.font_size = 20;
+        f.mutated(list, .inherited);
+        const around = try f.tree.create(.{ .kind = .element, .name = "section", .has_style = true, .style = test_tree.block() });
+        f.tree.remove(row);
+        f.removed(list, row);
+        try f.tree.insertBefore(around, row, 0);
+        f.inserted(around, row);
+        try f.tree.insertBefore(list, around, other);
+        f.inserted(list, around);
+        try f.expectWhole();
+        try testing.expectEqual(@as(f64, 80), (try f.rect(word)).width);
+        try testing.expectEqual(full, f.layout.full_passes);
+    }
+}
+
 test "a details element that was display: contents elsewhere and is in a select now: what leaves it has the select's labels measured again (GitHub #1050)" {
     var f = try Fixture.init();
     defer f.deinit();

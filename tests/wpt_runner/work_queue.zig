@@ -791,6 +791,27 @@ pub fn merge(allocator: Allocator, output_dir: []const u8, total: usize) !Merged
     };
 }
 
+/// The result streams of the runners in `output_dir`, one after the other. The
+/// caller owns them.
+pub fn readStreams(allocator: Allocator, output_dir: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    for (0..max_runners) |i| {
+        const sp = try slotStreamPath(allocator, output_dir, i);
+        defer allocator.free(sp);
+        const bytes = host.cwd().readFileAlloc(host.io(), sp, allocator, .limited(1 << 30)) catch |err| switch (err) {
+            // A runner whose children ended before their first result.
+            error.FileNotFound => continue,
+            else => return err,
+        };
+        defer allocator.free(bytes);
+        try out.appendSlice(allocator, bytes);
+        // A crash can cut a stream's last line off.
+        if (bytes.len > 0 and bytes[bytes.len - 1] != '\n') try out.append(allocator, '\n');
+    }
+    return out.toOwnedSlice(allocator);
+}
+
 pub const MergeCounts = struct { records: usize, duplicates: usize, missing: usize };
 
 /// Fold the runners' journals in `output_dir` into `journal_path`: written
@@ -1432,6 +1453,23 @@ test "the merge counts a file journalled twice, and a file never journalled" {
     try testing.expectEqual(@as(usize, 0), m.records[0].index);
     // The first record of a file stands.
     try testing.expectEqual(journal.Status.ok, m.records[1].status);
+}
+
+test "a run's result streams are its runners', one after the other, and a line that a crash cut off keeps to itself" {
+    var s = try Scratch.init();
+    defer s.deinit();
+    const out = try s.path("out");
+    defer testing.allocator.free(out);
+    try host.cwd().createDirPath(host.io(), out);
+    // Runner 1's child never got as far as a result.
+    for ([_]usize{ 0, 2 }, [_][]const u8{ "{\"test\":\"/a.html\"}\n{\"test\":\"/b.h", "{\"test\":\"/c.html\"}\n" }) |runner, text| {
+        const sp = try slotStreamPath(testing.allocator, out, runner);
+        defer testing.allocator.free(sp);
+        try host.cwd().writeFile(host.io(), .{ .sub_path = sp, .data = text });
+    }
+    const all = try readStreams(testing.allocator, out);
+    defer testing.allocator.free(all);
+    try testing.expectEqualStrings("{\"test\":\"/a.html\"}\n{\"test\":\"/b.h\n{\"test\":\"/c.html\"}\n", all);
 }
 
 test "the run's journal names its build on every record, the ones the supervisor wrote included" {

@@ -283,8 +283,9 @@ const Said = struct {
             task.* = .{ .side = undefined, .said = said, .answer = answer };
             task.said.folder = try side.allocator.dupe(u8, said.folder);
             task.side = side.retain();
-            // A Browser that is gone drops the task, which answers.
-            _ = side.host.post(task, run, drop);
+            // In a pause of the thread's too. A Browser that is gone drops the
+            // task, which answers.
+            _ = host_bridge.postSessionMessage(side.host, task, run, drop);
         }
 
         fn run(context: ?*anyopaque, browser: *host_bridge.Browser) void {
@@ -320,7 +321,7 @@ const CancelTask = struct {
     fn post(side: *browser_side.BrowserSide, guid: [36]u8) error{OutOfMemory}!void {
         const task = try side.allocator.create(CancelTask);
         task.* = .{ .side = side.retain(), .guid = guid };
-        _ = side.host.post(task, run, drop);
+        _ = host_bridge.postSessionMessage(side.host, task, run, drop);
     }
 
     fn run(context: ?*anyopaque, browser: *host_bridge.Browser) void {

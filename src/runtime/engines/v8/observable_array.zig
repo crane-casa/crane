@@ -20,6 +20,15 @@
 //! answers into its return slot with no handle made. A key, and an item of an
 //! ObservableArray<I>, are read where they are (v8_layout_reads.zig).
 //!
+//! A world has an array of its own (engine section 4.2a; `inWorld`): a Proxy and
+//! a handler of its realm, whose list has that world's wrapper of each platform
+//! object. The arrays that several worlds have of one attribute are one backing
+//! list: each knows the next (`beside`), and a change of one is made in the
+//! others at once (`tellOthers`), so a trap reads its own array alone, in a world
+//! as in the page. An array that no other world has read, nearly every one there
+//! is, asks one pointer for that. Blink's Proxies share the backing list object
+//! and wrap an item as they are asked for it (ObservableArrayExoticObject::Wrap).
+//!
 //! Spec: https://webidl.spec.whatwg.org/#es-observable-array
 //! (specs/whatwg/webidl.md 3.10; "is an array index" 3.9.7; the attribute
 //! setter's steps 4.5.10.10). Where the browsers differ from the steps the
@@ -36,11 +45,13 @@ const layout = @import("v8_layout.zig");
 const conversions = @import("conversions.zig");
 const protocol_conversions = @import("protocol_conversions.zig");
 const protocol_support = @import("protocol_support.zig");
+const protocol_worlds = @import("protocol_worlds.zig");
 const Context = runtime.Context;
 const JSValue = runtime.JSValue;
 const EngineError = runtime.EngineError;
 /// The agent records, where each agent's registry lives.
 const protocol_agents = @import("protocol_agents.zig");
+const context_manager = @import("context_manager.zig");
 
 /// A value the set steps were given, converted to the array's T: for an
 /// ObservableArray<I>, its platform object.
@@ -116,6 +127,12 @@ pub const ObservableArrayState = struct {
     owner: ?*runtime.Instance = null,
     owner_generation: u64 = 0,
 
+    /// The world whose the array is (engine.WorldId), and the next of the arrays
+    /// that other worlds have of the same list: a ring, this one in it. Null for an
+    /// array that is alone.
+    world: engine.WorldId = engine.main_world,
+    beside: ?*ObservableArrayState = null,
+
     /// The handle goes with the state (its disposal ends its weak arm); the
     /// values are the list's, in the engine's heap. V8 API calls: never from a
     /// first-pass weak callback.
@@ -125,13 +142,111 @@ pub const ObservableArrayState = struct {
         self.allocator.destroy(self);
     }
 
-    /// The array is gone: its owner forgets the name that it has of it. Inside
-    /// the collection: the hook reads the owner alone.
+    /// The array is gone: its owner forgets the name that it has of it - the
+    /// page's; it has none of another world's. Inside the collection: the hook
+    /// reads the owner alone.
     fn tellCollected(self: *ObservableArrayState) void {
         self.collected = true;
+        if (self.world != engine.main_world) return;
         const hooks = self.hooks orelse return;
         const tell = hooks.collected orelse return;
         tell(self.liveOwner() orelse return);
+    }
+
+    /// The ring goes on without this array.
+    fn leaveOthers(self: *ObservableArrayState) void {
+        const next = self.beside orelse return;
+        var before = next;
+        while (before.beside.? != self) before = before.beside.?;
+        before.beside = if (before == next) null else next;
+        self.beside = null;
+    }
+
+    /// The array of `world` that has this list; null where that world has none.
+    fn arrayOf(self: *ObservableArrayState, world: engine.WorldId) ?*ObservableArrayState {
+        if (self.world == world) return self;
+        var other = self.beside orelse return null;
+        while (other != self) : (other = other.beside.?) if (other.world == world) return other;
+        return null;
+    }
+
+    /// An array of a world, and its Proxy, OWNED, which keeps it.
+    const Own = struct { state: *ObservableArrayState, value: *v8.Value };
+
+    /// The array that `world`, whose realm's context is `context`, has of this list:
+    /// made now, with the list as it is, where it has none. Null where the world is
+    /// the page's and it has none, and for an owner that has gone.
+    fn ownOf(self: *ObservableArrayState, isolate: *v8.Isolate, context: *v8.Context, world: engine.WorldId) error{OutOfMemory}!?Own {
+        if (self.arrayOf(world)) |there| return .{ .state = there, .value = v8.v8_ObservableArray_Value(there.handler) };
+        const owner = self.liveOwner() orelse return null;
+        if (world == engine.main_world) return null;
+        const realm = context_manager.get(context) orelse return null;
+        const made: *ObservableArrayState = @ptrCast(@alignCast(create(realm, .{ .element = self.element, .hooks = self.hooks, .owner = owner }) catch return error.OutOfMemory));
+        const own: Own = .{ .state = made, .value = v8.v8_ObservableArray_Value(made.handler) };
+        made.beside = self.beside orelse self;
+        self.beside = made;
+        made.follow(isolate, self);
+        // It lives as long as the array that it was made for, or its world.
+        protocol_worlds.keepInWorld(context, @ptrCast(self.handler), own.value);
+        return own;
+    }
+
+    /// The list has changed: it is the other worlds' too. The array of a world
+    /// that has ended, or of an owner that has gone, is a list by itself from here
+    /// on.
+    fn tellOthers(self: *ObservableArrayState) void {
+        var other = self.beside orelse return;
+        const isolate = v8.v8_Isolate_GetCurrent() orelse return;
+        while (other != self) {
+            // The collector takes none of it while its values are made.
+            const held = v8.v8_ObservableArray_Value(other.handler);
+            defer v8.v8_Value_Dispose(held);
+            const here = other.isOwners();
+            if (here) other.follow(isolate, self);
+            const next = other.beside.?;
+            if (!here) other.leaveOthers();
+            other = next;
+        }
+    }
+
+    /// Whether the owner has this array yet: it is there, and the array's world.
+    fn isOwners(self: *const ObservableArrayState) bool {
+        const owner = self.liveOwner() orelse return false;
+        return protocol_worlds.worldRealmFor(owner.ctx, self.world) != null;
+    }
+
+    /// This array has the values that `other`, another world's, has, each as this
+    /// one's world has it (protocol_worlds.acrossWorlds). With no memory for them it
+    /// has none, so that the next change brings each.
+    fn follow(self: *ObservableArrayState, isolate: *v8.Isolate, other: *ObservableArrayState) void {
+        const count = self.followed(isolate, other) catch none: {
+            v8.v8_ObservableArray_Shorten(self.handler, self.length(), 0);
+            break :none 0;
+        };
+        self.setCount(count);
+        if (self.element == .platform_object) @memcpy(self.instances.items, other.instances.items[0..count]);
+    }
+
+    fn followed(self: *ObservableArrayState, isolate: *v8.Isolate, other: *ObservableArrayState) error{OutOfMemory}!u32 {
+        const count = other.length();
+        try self.instances.ensureTotalCapacity(self.allocator, other.instances.items.len);
+        const context = v8.v8_Object_GetCreationContext(self.handler) orelse return error.OutOfMemory;
+        defer v8.v8_Context_Dispose(context);
+        const values = try self.allocator.alloc(*v8.Value, count);
+        defer self.allocator.free(values);
+        var kept: u32 = 0;
+        defer for (values[0..kept]) |value| v8.v8_Value_Dispose(value);
+        while (kept < count) : (kept += 1) {
+            const value = v8.v8_ObservableArray_Item(other.handler, kept, count) orelse return error.OutOfMemory;
+            const own = protocol_worlds.acrossWorlds(isolate, value, context) catch |err| {
+                v8.v8_Value_Dispose(value);
+                return err;
+            };
+            if (own != null) v8.v8_Value_Dispose(value);
+            values[kept] = own orelse value;
+        }
+        v8.v8_ObservableArray_KeepValues(self.handler, self.length(), values.ptr, count);
+        return count;
     }
 
     fn liveOwner(self: *const ObservableArrayState) ?*runtime.Instance {
@@ -396,9 +511,11 @@ pub const ObservableArrayState = struct {
         // 6. Return undefined.
     }
 
-    /// The owner's `changed` hook, with the list's values now, of which those
-    /// before `first` are the ones it had there.
+    /// The arrays that other worlds have of the list, and the owner's `changed`
+    /// hook, with the list's values now, of which those before `first` are the ones
+    /// it had there.
     fn notifyChanged(self: *ObservableArrayState, first: u32) void {
+        self.tellOthers();
         const hooks = self.hooks orelse return;
         const changed = hooks.changed orelse return;
         const owner = self.liveOwner() orelse return;
@@ -569,6 +686,7 @@ fn unlinkCollected(data: ?*anyopaque, _: usize) callconv(.c) void {
     const state: *ObservableArrayState = @ptrCast(@alignCast(data orelse return));
     if (state.registry) |registry| registry.remove(state.number);
     state.registry = null;
+    state.leaveOthers();
     state.tellCollected();
 }
 
@@ -601,7 +719,7 @@ pub fn create(ctx: Context, options: engine.ObservableArrayOptions) !*engine.Obs
     var made_traps = false;
     const handler = v8.v8_ObservableArray_New(v8_ctx, @intCast(number), &trap_table, &made_traps) orelse return error.OutOfMemory;
     if (made_traps) protocol_agents.countReadPath(isolate, "observable_array_trap_sets");
-    state.* = .{ .allocator = allocator, .handler = handler, .registry = registry, .number = number, .element = options.element, .hooks = options.hooks };
+    state.* = .{ .allocator = allocator, .handler = handler, .registry = registry, .number = number, .element = options.element, .hooks = options.hooks, .world = protocol_worlds.worldOf(ctx) };
     if (options.owner) |owner| {
         state.owner = owner;
         state.owner_generation = runtime.SlabAllocator.generationOf(owner);
@@ -622,6 +740,23 @@ pub fn createObservableArray(realm: Context, options: engine.ObservableArrayOpti
         error.OutOfMemory => EngineError.OutOfMemory,
         else => EngineError.OperationFailed,
     };
+}
+
+/// `value`, an observable array that reaches script of the realm whose context
+/// `context` is, a realm of `world`, which it is not of (protocol_worlds.
+/// acrossWorlds): that world's own array of the same list. OWNED. Null for a value
+/// that is no observable array, for one whose owner has gone, and where the page's
+/// own is asked for and there is none: its owner makes that one.
+pub fn inWorld(isolate: *v8.Isolate, value: *v8.Value, context: *v8.Context, world: engine.WorldId) error{OutOfMemory}!?*v8.Value {
+    const number = v8.v8_ObservableArray_NumberOf(value);
+    if (number < 0) return null;
+    const registry = protocol_agents.observableArraysOf(isolate) orelse return null;
+    const state = switch (registry.places.items[@intCast(number)]) {
+        .state => |state| state,
+        .free => return null,
+    };
+    const own = try state.ownOf(isolate, context, world) orelse return null;
+    return own.value;
 }
 
 // ============================================================================
@@ -1025,8 +1160,18 @@ pub fn observableArrayItems(array: *engine.ObservableArray, allocator: std.mem.A
 /// observable array type with type argument T (WebIDL 4.5.10.10), given
 /// `value`, V, in the current realm.
 pub fn assignObservableArray(array: *engine.ObservableArray, value: JSValue) engine.Error!void {
-    const state = stateOf(array) orelse return error.OperationFailed;
     const isolate = v8.v8_Isolate_GetCurrent() orelse return error.OperationFailed;
+    const named = stateOf(array) orelse return error.OperationFailed;
+    // The array of the world that sets the attribute: the page's follows it.
+    var own: ?ObservableArrayState.Own = null;
+    defer if (own) |theirs| v8.v8_Value_Dispose(theirs.value);
+    if (named.liveOwner()) |owner| if (protocol_worlds.realmMayHaveWorlds(owner.ctx)) {
+        const context = v8.v8_Isolate_GetCurrentContext(isolate) orelse return error.OperationFailed;
+        defer v8.v8_Context_Dispose(context);
+        const world = protocol_worlds.worldOfContext(context);
+        if (world != named.world) own = try named.ownOf(isolate, context, world);
+    };
+    const state = if (own) |theirs| theirs.state else named;
     // 1. Let newValues be the result of converting V to an IDL value of type
     //    sequence<T>: all of it, before the backing list changes.
     //    1. If V is not an Object, throw a TypeError.

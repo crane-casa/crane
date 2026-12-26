@@ -113,6 +113,19 @@ pub const Fixture = struct {
         };
         for (0..3) |_| try engine.runInRealm(try self.realm(), Collect.steps, self.browser.getAgent() orelse return error.NoAgent);
     }
+
+    /// `collect`, with no compile of the engine's under way: one on another thread holds what the code that it compiles names, a page's
+    /// array of a thousand objects say, through as many collections as it takes. For a test that counts what is left of what its page
+    /// has let go of (GitHub #1384). (A critical notice ends the agent's compiles before it collects.)
+    pub fn collectAll(self: *Fixture) !void {
+        const Notice = struct {
+            fn steps(data: ?*anyopaque) void {
+                engine.notifyMemoryPressure(@ptrCast(@alignCast(data.?)), .critical);
+            }
+        };
+        try engine.runInRealm(try self.realm(), Notice.steps, self.browser.getAgent() orelse return error.NoAgent);
+        try self.collect();
+    }
 };
 
 pub fn ignoreReport(_: ?*anyopaque, _: *const engine.ErrorInfo) void {}

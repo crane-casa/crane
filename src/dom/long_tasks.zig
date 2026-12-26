@@ -172,13 +172,65 @@ pub const Name = enum {
 /// `containerType`: what kind of element the culprit's frame is, or "window" where there is none.
 pub const ContainerType = enum { window, iframe, frame, object, embed };
 
+/// The frame that `attribution` tells of, as it was at the end of the task: it may be another by the time that a page asks. OWNED.
+pub const Container = struct {
+    allocator: std.mem.Allocator,
+    kind: ContainerType,
+    id: []u8 = &.{},
+    name: []u8 = &.{},
+    src: []u8 = &.{},
+
+    /// 4.1 steps 6.4.6.5 to 6.4.6.9: the kind of `element`, its ID, its name, and the attribute that says what it is to show. Null for an
+    /// element that is none of the four.
+    ///
+    /// STATED DEVIATION. An `embed`'s `containerName` is the value of its `name` attribute, as that of the other three kinds is; step
+    /// 6.4.6.9.2 says the empty string. Blink reads the attribute of any kind (core/timing/window_performance.cc, GetFrameAttribute), and
+    /// the web test asks for it (longtask-timing/containerTypes.html): `name` is there to tell one container from another.
+    fn of(allocator: std.mem.Allocator, element: *Instance) !?*Container {
+        const kind: ContainerType = if (element.implements(interfaces.HTMLIFrameElement.State))
+            .iframe
+        else if (element.implements(interfaces.HTMLFrameElement.State))
+            .frame
+        else if (element.implements(interfaces.HTMLObjectElement.State))
+            .object
+        else if (element.implements(interfaces.HTMLEmbedElement.State))
+            .embed
+        else
+            return null;
+        const self = try allocator.create(Container);
+        self.* = .{ .allocator = allocator, .kind = kind };
+        errdefer self.deinit();
+        self.id = try copyOf(allocator, element, "id");
+        self.name = try copyOf(allocator, element, "name");
+        self.src = try copyOf(allocator, element, if (kind == .object) "data" else "src");
+        return self;
+    }
+
+    /// The value of `element`'s attribute called `name`, or the empty string where it has none.
+    fn copyOf(allocator: std.mem.Allocator, element: *Instance, name: []const u8) ![]u8 {
+        var value = (try interfaces.Element.call_getAttribute(element, runtime.DOMString.initInterned(name))) orelse return &.{};
+        defer value.deinit(element.ctx.allocator);
+        return allocator.dupe(u8, value.asSlice());
+    }
+
+    pub fn deinit(self: *Container) void {
+        for ([_][]u8{ self.id, self.name, self.src }) |text| self.allocator.free(text);
+        self.allocator.destroy(self);
+    }
+};
+
 /// A long task as one window is told of it.
 pub const Task = struct {
     name: Name,
     start_ns: i64,
     end_ns: i64,
-    /// The frame that `attribution` tells of: the element, or null for none.
-    container: ?*Instance,
+    /// The frame that `attribution` tells of, or null for none. OWNED.
+    container: ?*Container = null,
+
+    pub fn deinit(self: *Task) void {
+        if (self.container) |container| container.deinit();
+        self.container = null;
+    }
 };
 
 noinline fn report(document: *Instance, task: Current, start_ns: i64, end_ns: i64) void {
@@ -197,13 +249,8 @@ noinline fn report(document: *Instance, task: Current, start_ns: i64, end_ns: i6
 fn tell(destination: *Instance, of_all: ?Name, culprit: ?*Instance, start_ns: i64, end_ns: i64) void {
     const document = (interfaces.Window.get_document(destination) catch null) orelse return;
     if (frame_timing.windowFullyActive(.to(destination))) {
-        var task: Task = .{ .name = of_all orelse .unknown, .start_ns = start_ns, .end_ns = end_ns, .container = null };
-        if (of_all == null) {
-            const found = attribute(destination, culprit.?);
-            task.name = found.name;
-            if (found.told) |told| task.container = navigable_container.of(told);
-        }
-        queue(document, &task);
+        const found: Attributed = if (of_all) |name| .{ .name = name, .told = null } else attribute(destination, culprit.?);
+        queue(document, found, start_ns, end_ns);
     }
     const allocator = destination.ctx.allocator;
     var children = navigables.childNavigablesInAllTreesOf(document, allocator);
@@ -247,16 +294,16 @@ fn sameOrigin(a: *Instance, b: *Instance) bool {
     return frame_timing.documentsSameOrigin(first, second);
 }
 
-/// Steps 6.5 and 6.6: the entry, and "queue the PerformanceEntry".
-fn queue(document: *Instance, task: *const Task) void {
+/// Steps 6.4 to 6.6: what the entry says, and "queue the PerformanceEntry".
+fn queue(document: *Instance, found: Attributed, start_ns: i64, end_ns: i64) void {
     const realm = document.ctx;
     if (!realm.hasEngine()) return;
     const timeline = performance_timeline.timelineOf(realm) orelse return;
     // The two moments as this window's clock has them: the entry's own duration is what is long, or not.
-    if (frame_timing.relativeTimeMs(realm, task.end_ns) - frame_timing.relativeTimeMs(realm, task.start_ns) < threshold_ms) return;
-    const entry = performance_timeline.createLongTask(realm, task) catch return;
-    const generation = runtime.SlabAllocator.generationOf(entry);
-    // One that no buffer and no observer kept is the caller's to free.
-    defer entry.releaseIfUnwrapped(generation);
-    performance_timeline.queueEntry(timeline, entry) catch {};
+    if (frame_timing.relativeTimeMs(realm, end_ns) - frame_timing.relativeTimeMs(realm, start_ns) < threshold_ms) return;
+    var task: Task = .{ .name = found.name, .start_ns = start_ns, .end_ns = end_ns };
+    if (found.told) |told| if (navigable_container.of(told)) |element| {
+        task.container = Container.of(timeline.allocator, element) catch return;
+    };
+    performance_timeline.queueRecord(timeline, .{ .long_task = task });
 }

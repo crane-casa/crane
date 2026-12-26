@@ -5,6 +5,7 @@
 //!   counted_program record <directory>   runs itself, its counters kept there
 //!   counted_program                      sums 2,000 times over 1,000 numbers, and prints the sum
 //!   counted_program refuse               the same, with a length that a check in that loop refuses
+//!   counted_program library              what its library makes of the numbers (counted_library.c), and the last of them
 
 const std = @import("std");
 const edited = @import("options").edited;
@@ -23,14 +24,33 @@ pub fn main(init: std.process.Init) !u8 {
     }
     var numbers: [1000]u32 = undefined;
     for (&numbers, 0..) |*number, i| number.* = @intCast(i);
+    var line: [32]u8 = undefined;
     // A length that the optimizer cannot know.
-    var len: usize = if (args.len > 1) numbers.len + 1 else numbers.len;
+    var len: usize = numbers.len;
     std.mem.doNotOptimizeAway(&len);
+    if (args.len == 2 and std.mem.eql(u8, args[1], "library")) {
+        try std.Io.File.stdout().writeStreamingAll(init.io, try std.fmt.bufPrint(&line, "{d} {d}\n", .{ counted_library(&numbers, @intCast(len)), step(len, &numbers[len - 1], 1) }));
+        return 0;
+    }
+    if (args.len > 1) len += 1;
     var sum: u64 = 0;
     for (0..2000) |round| sum +%= sumOf(&numbers, len, round);
-    var line: [32]u8 = undefined;
     try std.Io.File.stdout().writeStreamingAll(init.io, try std.fmt.bufPrint(&line, "{d}\n", .{sum}));
     return 0;
+}
+
+extern fn counted_library(numbers: [*]const u32, len: u32) u64;
+
+comptime {
+    @export(&step, .{ .name = "counted_step", .visibility = .hidden });
+}
+
+/// What the library calls by its name, and the program too. The first argument
+/// is for nobody: an optimizer that took the function for the program's own
+/// would leave it out, and the library would hand over the others in the wrong
+/// places.
+noinline fn step(_: u64, number: *const u32, times: u64) callconv(.c) u64 {
+    return number.* * times;
 }
 
 noinline fn sumOf(numbers: []const u32, len: usize, round: usize) u64 {

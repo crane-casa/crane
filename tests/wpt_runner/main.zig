@@ -70,6 +70,9 @@
 //! - `--repeat-with=path` - Also run N repetitions of that runner binary (a
 //!   frozen main's), alternating with this one, the other first; the tally's
 //!   second column is its rate.
+//! - `--parallel=M` with `--repeat=N` - The files of a repetition run beside
+//!   each other on M runners, as a sweep's do, and the repetitions follow each
+//!   other: for a verify of many files. Never with `--repeat-with`.
 //! - `--load=K` - Keep K supervisor threads busy for the whole series
 //!   (background CPU load, stated in the tally). Ask the pool for K+1 tokens.
 //!
@@ -2793,6 +2796,8 @@ fn superviseRepeat(
     var tally = repeat.Tally.init(allocator);
     defer tally.deinit();
 
+    const runners = repeat.runnersOf(if (options.parallel) |n| n else null, alternating, paths.len, std.Thread.getCpuCount() catch 1);
+
     var k: usize = 0;
     while (k < runs) : (k += 1) {
         const side = repeat.sideOf(k, alternating);
@@ -2806,29 +2811,43 @@ fn superviseRepeat(
         };
         const run_journal = try layout.runJournal(allocator, k);
         defer allocator.free(run_journal);
-        {
-            var fresh = try journal.Journal.create(allocator, run_journal);
-            fresh.deinit();
-        }
+        const stream_path = try layout.runStream(allocator, k);
+        defer allocator.free(stream_path);
         var run_options = abs_options;
         run_options.output_dir = run_dir;
 
         const label = try std.fmt.allocPrint(allocator, "[repeat {d}/{d} {s}] ", .{ k + 1, runs, @tagName(side) });
         defer allocator.free(label);
-        try runShard(allocator, .{
-            .allocator = allocator,
-            .io = io,
-            .options = &run_options,
-            .self_exe = exe,
-            .worklist_path = worklist_path,
-            .journal_path = run_journal,
-            .paths = paths,
-            .label = label,
-            .cwd = if (side == .with) repeat.runnerRoot(exe) else null,
-        });
+        if (runners > 1) {
+            // Its files beside each other, as a sweep's (repeat.runnersOf). It
+            // leaves what the one child below leaves, a journal and a result
+            // stream of the whole list.
+            print("\n{s}", .{label});
+            if (try runQueue(allocator, io, &run_options, paths, self_exe, run_journal, runners, false) == .stopped) {
+                print("\n=== Series stopped in repetition {d} of {d}: {s} exists; nothing is said of it ===\n", .{ k + 1, runs, options.stop_file.? });
+                return stopped_exit_code;
+            }
+            const streams = try work_queue.readStreams(allocator, run_dir);
+            defer allocator.free(streams);
+            try host.cwd().writeFile(host.io(), .{ .sub_path = stream_path, .data = streams });
+        } else {
+            {
+                var fresh = try journal.Journal.create(allocator, run_journal);
+                fresh.deinit();
+            }
+            try runShard(allocator, .{
+                .allocator = allocator,
+                .io = io,
+                .options = &run_options,
+                .self_exe = exe,
+                .worklist_path = worklist_path,
+                .journal_path = run_journal,
+                .paths = paths,
+                .label = label,
+                .cwd = if (side == .with) repeat.runnerRoot(exe) else null,
+            });
+        }
 
-        const stream_path = try layout.runStream(allocator, k);
-        defer allocator.free(stream_path);
         const journal_bytes = host.cwd().readFileAlloc(host.io(), run_journal, allocator, .limited(64 * 1024 * 1024)) catch |err| switch (err) {
             error.FileNotFound => try allocator.dupe(u8, ""),
             else => return err,

@@ -63,7 +63,8 @@ These are the user's (2026-11-02 and 2026-11-04) and the runner enforces what it
   eight parts at once (GitHub #805, kit_build.zig `optimizeAtLink`): 886 s for the release build alone on
   linux-1 where one thread took 1,048, and the same program to run - the suite's instructions 1.0000, its
   cycles 1.003, no more than two links of one program differ by. BUILD_INFO's `link=whole-8` says
-  so (`perf_bench toolchain`; `whole-1` for an Intel Mac's program, which is made in one part), and
+  so (`perf_bench toolchain`; `whole-1` for a Mac's program, which is made in one part: kit_build.zig
+  `linkTimeParts` says why), and
   `link=plain` where there is none. Such a program's own crash traces are read by tools/crash_symbols.zig, because Zig std's
   reader cannot follow a function inlined from another compile unit. Never the correctness runner, whose Crane modules are Debug. Every
   headline compares this build (journal engine `crane`). Until #549's batch 3b the suite timed
@@ -2881,6 +2882,23 @@ page alone ("What stands"). `DAILY_LINUX_BROWSERS=all` times them all on every p
 Each step's end is one events line through its host's keeper (the relay copies it into held-files.md): a note with
 the round's headline, or an ALERT naming what failed. The rounds are numbered on from 14L: a daily round is the last
 round + 1, labelled `<n>L`, its note generated from the merges.
+
+**When other work ran beside a round** (GitHub #1503). The page is made anew every hour from the rounds' journals, so
+nothing that is written into it by hand stays. What it is to say of one day stands in the round's directory on linux-1,
+in `remark.txt`: the day on the first line (`2026-12-25`), below it a sentence for a reader who knows nothing of how the
+rounds are made. The page has it under "Every round in numbers", for a round that is shown and for one without a journal
+(`linux_report.zig` `Remark`). Launches that ran beside other work are left out by one count that is not their own
+figure, new processes a second on the host beside them, and by one bar for every browser; a launch is never left out
+because its time looks wrong. The kernel numbers processes one by one, and Firefox and Ladybird write theirs into the
+log of each launch (`run/logs/` of the round's own directory), so its counter was read twice a page and run. What the
+launches start themselves goes out against the other runs of the same pages, a minute of them or more, and the launches
+of a page in one run are left out or kept together. The host's own record has two figures for every ten minutes, which
+say whether to look closer: the new processes a second (`sar -w`), and the share of the processor that the builds of
+other lanes took, which run as `nice` (`sar -u`). The journal as it was measured stays beside the one without them as
+`journal.as-measured`, read-only, with its sha256, the bar and the list of the launches in `left-out.txt`; its name
+does not end in `.jsonl` because the report
+reads every such file below a round. Two clean runs of a test are a figure, the value half way between them. The page
+says so, and how often a test ran at least and at most.
 
 **Logs and stopping.** The build job's and the window's output are the keeper's job logs on their hosts
 (`~/crane-work/daily-linux-build/tmp/crane-pool-run-<jid>.log` on linux-2, `~/crane-work/daily-linux/tmp/...` on

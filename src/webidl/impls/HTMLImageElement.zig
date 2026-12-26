@@ -344,6 +344,10 @@ pub const InternalState = struct {
         self.endDecodeJob(instance);
         self.abortPending();
         self.current.deinit(self.allocator);
+        self.forgetDecodes();
+    }
+
+    fn forgetDecodes(self: *InternalState) void {
         for (self.decodes.items) |*decode| engine.releasePromiseCapability(&decode.capability);
         self.decodes.deinit(self.allocator);
         self.decodes = .empty;
@@ -885,14 +889,27 @@ fn discardRealm(realm: runtime.Context) void {
     var iter = Registry.iterator(realm.browserScope() orelse return) orelse return;
     while (iter.next()) |entry| {
         const instance: *runtime.Instance = @ptrCast(@alignCast(entry.instance));
-        if (instance.ctx != realm) continue;
-        entry.internal.cancelFetch();
-        settleDecodes(instance, entry.internal, .reject_all);
-        entry.internal.forgetRequests(instance);
-        entry.internal.load_generation +%= 1;
-        entry.internal.complete = true;
-        entry.internal.event_pending = false;
-        entry.internal.releaseLoad(instance);
+        const internal = entry.internal;
+        // An image is given up with the document that it is in ("in the context of document"), and not with the realm that its object was made in: one
+        // that a script took out of a frame, or made with the frame's constructor, and put into its own page has its picture there still, and what is on
+        // its way comes (Chrome 160, Firefox 162). (That a picture is given up is told nobody here: a document that goes has no layout to hear it.)
+        const home = if (interfaces.Node.get_ownerDocument(instance) catch null) |document| document.ctx else instance.ctx;
+        if (instance.ctx == realm) {
+            settleDecodes(instance, internal, .reject_all);
+            if (home != realm) internal.forgetDecodes();
+        }
+        if (home != realm) continue;
+        if (instance.ctx == realm) {
+            internal.cancelFetch();
+            internal.forgetRequests(instance);
+        } else if (internal.complete and !internal.event_pending) {
+            // Made in another realm, whose scripts may have it: it keeps its picture (Chrome).
+            continue;
+        } else internal.cancelFetch();
+        internal.load_generation +%= 1;
+        internal.complete = true;
+        internal.event_pending = false;
+        internal.releaseLoad(instance);
     }
 }
 
@@ -1915,10 +1932,12 @@ fn fireEventTaskCallback(data: ?*anyopaque) void {
     if (!ctx.fire) return;
 
     // The task runs from the event loop, not from script: it is run as a task
-    // of the element's realm, which enters it. A realm that has gone (the page
+    // of the realm of the element's document, whose element task it is, which
+    // enters it: not of the element's own, which may have gone with the frame
+    // that it was made in (GitHub #1546). A realm that has gone (the page
     // navigated away) runs nothing, and the task has no one to report to: it
     // is dropped, as a task of a document that is not fully active is.
-    engine.runTaskInRealm(instance.ctx, fireEventTaskSteps, ctx) catch {};
+    engine.runTaskInRealm(dom.element_tasks.nodeDocumentRealm(instance), fireEventTaskSteps, ctx) catch {};
 }
 fn releaseLoadHold(instance: *runtime.Instance, instance_generation: u64, load_generation: u64) void {
     if (runtime.SlabAllocator.generationOf(instance) != instance_generation) return;
@@ -1934,16 +1953,18 @@ fn dropImageEvent(context: ?*anyopaque) void {
     releaseLoadHold(task.instance, task.instance_generation, task.generation);
 }
 
-/// The task's steps, inside the element's realm: fire the event.
+/// The task's steps, inside the realm of the element's document: fire the event.
 fn fireEventTaskSteps(data: ?*anyopaque) void {
     const ctx: *FireEventTaskContext = @ptrCast(@alignCast(data.?));
     fireEventOnElement(ctx.instance, @tagName(ctx.event_type)) catch {};
 }
 
-/// DOM "fire an event" named `event_type` at the element: an Event created
-/// in the element's relevant realm with its type initialized, then
-/// dispatched. HTML's image loads fire load and error without bubbles or
-/// cancelable ("fire an event named load at the img element").
+/// DOM "fire an event" named `event_type` at the element: an Event with its
+/// type initialized, then dispatched. HTML's image loads fire load and error
+/// without bubbles or cancelable ("fire an event named load at the img
+/// element"). It is created in the realm of the element's document, as in
+/// Chrome, where the text has the element's relevant realm, which may be that
+/// of a frame that is gone.
 ///
 /// The event is made by the constructor, which gives it its internal state
 /// and its type: `Event.init` makes a bare instance that `initEvent` then
@@ -1952,7 +1973,7 @@ fn fireEventTaskSteps(data: ?*anyopaque) void {
 /// ever fired load or error.
 fn fireEventOnElement(instance: *runtime.Instance, event_type: []const u8) !void {
     const event = try Event.call_constructor(
-        instance.ctx,
+        dom.element_tasks.nodeDocumentRealm(instance),
         runtime.DOMString.initInterned(event_type),
         webidl.Opt(dictionaries.EventInit).passed(.{ .bubbles = false, .cancelable = false, .composed = false }),
     );

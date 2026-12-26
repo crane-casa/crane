@@ -1433,6 +1433,8 @@ pub const WebSocketRequest = extern struct {
     url: Str,
     headers: HeaderList = .{},
     network: WebSocketNetworkOptions = .{},
+    /// `webSocketHandshakeText` will be asked for.
+    keeps_text: bool = false,
 };
 
 pub const WebSocketFrameKind = enum(u8) { text, binary, close, ping, pong };
@@ -1444,6 +1446,18 @@ pub const WebSocketHandshake = extern struct {
     head: HttpResponseHead,
     /// The transport verified its handshake (including h1's Accept key).
     verified: bool,
+};
+
+/// The opening handshake as it was on the wire, for whoever shows it to a
+/// client (CDP's Network.webSocket* events). BORROWED until releaseWebSocket.
+pub const WebSocketHandshakeText = extern struct {
+    /// The request's head, from its request line to the empty line. Empty until
+    /// it went out. Over HTTP/2, which has no such text: its fields alone.
+    request: Str = .{},
+    /// The answer's, in the same form.
+    response: Str = .{},
+    /// Why no request went out: no connection could be made.
+    outcome: TransferOutcome = .ok,
 };
 
 /// One chunk of one RFC6455 frame. Bytes refer to the caller's receive buffer.
@@ -1541,6 +1555,11 @@ pub inline fn openWebSocket(allocator: std.mem.Allocator, request: *const WebSoc
 /// above the platform, and must also be processed on a failed handshake.
 pub inline fn pollWebSocketHandshake(socket: *WebSocket) HttpError!?WebSocketHandshake {
     return impl.pollWebSocketHandshake(socket);
+}
+
+/// Of a socket whose request `keeps_text`: what there is of it so far.
+pub inline fn webSocketHandshakeText(socket: *WebSocket) WebSocketHandshakeText {
+    return impl.webSocketHandshakeText(socket);
 }
 
 /// Accept part of a frame without waiting. Retry the remainder with the same
