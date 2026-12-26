@@ -7,7 +7,7 @@
 //! are Zig").
 //!
 //!     crane_release nightly [--dry-run [--commit=<full sha>] [--tool=<full sha>]] [--targets=<t>,...]
-//!     crane_release changes <nightly tag> [--repo=<git dir>]
+//!     crane_release changes <tag> [--repo=<git dir>]
 //!     crane_release nightly-hold
 //!     crane_release nightly-end
 //!     crane_release build-target <target>,... --tag=<tag> --sha=<short> --out=<dir> [--repo=<dir>] [--hold [--dry-run]]
@@ -265,7 +265,8 @@ const Context = struct {
     env: *const std.process.Environ.Map,
     paths: Paths,
     log: *Log,
-    zig: []const u8,
+    /// Zig's own program. `zigIn` alone starts it.
+    zig_program: []const u8,
     gh: []const u8,
     mac_host: []const u8,
     dry_run: bool = false,
@@ -345,6 +346,12 @@ const Context = struct {
         return error.CommandFailed;
     }
 
+    /// Zig with `args`, after the words of `env`, in `tree`, which it builds
+    /// (targets.zigIn).
+    fn zigIn(c: *Context, tree: []const u8, env: []const []const u8, args: []const []const u8) !targets.Command {
+        return targets.zigIn(c.arena, tree, env, c.zig_program, args);
+    }
+
     /// Run `argv` and answer its stdout, trimmed; error.CommandFailed
     /// unless it exits 0.
     fn capture(c: *Context, cwd: ?[]const u8, argv: []const []const u8) ![]const u8 {
@@ -401,7 +408,7 @@ const SlotLog = struct {
 const usage =
     \\usage: crane_release nightly [--dry-run [--commit=<full sha>] [--tool=<full sha>]] [--targets=<target>,...]
     \\       crane_release release <vX.Y.Z> --commit=<full sha> [--dry-run] [--targets=<target>,...]
-    \\       crane_release changes <nightly tag> [--repo=<git dir>]
+    \\       crane_release changes <tag> [--repo=<git dir>]
     \\       crane_release nightly-hold
     \\       crane_release nightly-end
     \\       crane_release build-target <target>,... --tag=<tag> --sha=<short sha> --out=<dir> [--repo=<dir>] [--hold [--dry-run]]
@@ -448,7 +455,7 @@ pub fn main(init: std.process.Init) !u8 {
             break :paths paths;
         },
         .log = &log,
-        .zig = init.environ_map.get("CRANE_RELEASE_ZIG") orelse "zig",
+        .zig_program = init.environ_map.get("CRANE_RELEASE_ZIG") orelse "zig",
         .gh = init.environ_map.get("CRANE_RELEASE_GH") orelse try std.fs.path.join(arena, &.{ home, ".local", "bin", "gh" }),
         .mac_host = init.environ_map.get("CRANE_MAC_HOST") orelse targets.default_mac_host,
     };
@@ -692,7 +699,7 @@ fn publishRun(c: *Context, what: Run, target_list: ?[]const u8, ref: []const u8,
     defer releaseQueues(c, &holds, ended_note);
 
     // main, fetched into the neutral root's checkout.
-    try prepareRoot(c);
+    try findRoot(c);
     if (Io.Dir.cwd().access(io, try std.fs.path.join(c.arena, &.{ c.paths.repo, ".git" }), .{})) |_| {} else |_| {
         try c.exec(null, &.{ "git", "clone", "--depth", "1", repo_url, c.paths.repo });
     }
@@ -703,6 +710,7 @@ fn publishRun(c: *Context, what: Run, target_list: ?[]const u8, ref: []const u8,
         c.log.line("crane_release: fetched {s}, not --commit={s}", .{ full_sha, ref });
         return 1;
     }
+    try prepareRoot(c, c.paths.repo);
     const short_sha = try c.capture(c.paths.repo, &.{ "git", "rev-parse", "--short=9", "HEAD" });
     c.log.line("{s} is {s} ({s})", .{ if (std.mem.eql(u8, ref, "main")) "main" else "--commit", short_sha, full_sha });
     // Nothing waits for this answer, and none holds nothing up.
@@ -713,6 +721,7 @@ fn publishRun(c: *Context, what: Run, target_list: ?[]const u8, ref: []const u8,
     // A release publishes only the tree that says it is that version
     // (build.zig.zon, the one version string) at the commit its pushed tag
     // names: main tags first, then runs the release.
+    var own_notes: ?ChangesText = null;
     if (what == .release) {
         const zon = try Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(c.arena, &.{ c.paths.repo, "build.zig.zon" }), c.arena, .limited(1 << 20));
         const version = targets.releaseVersion(tag, zon) catch |err| {
@@ -730,6 +739,9 @@ fn publishRun(c: *Context, what: Run, target_list: ?[]const u8, ref: []const u8,
             return 1;
         }
         c.log.line("release {s}: version {s}, build.zig.zon's, at the tag's commit", .{ tag, version });
+        // Its notes are read before the builds, which take an hour: whatever
+        // is missing in them is found here (GitHub #1500).
+        own_notes = try releaseText(c, tag, c.paths.repo, listed) orelse return 1;
     }
 
     const staging = try std.fmt.allocPrint(c.arena, "{s}/{s}.staging", .{ c.paths.builds, tag });
@@ -845,11 +857,10 @@ fn publishRun(c: *Context, what: Run, target_list: ?[]const u8, ref: []const u8,
     var built_buffer: [40]u8 = undefined;
     const built_at = window_common.easternTime(&built_buffer, nowSeconds(io), true);
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(c.arena, &.{ staging, "SHA256SUMS.txt" }), .data = sums.items });
-    // The "Changes since" facts and their written summary; without them
-    // (no earlier nightly, GitHub or git failing) the notes are as before.
-    // A release's window is from the release before it; the first release
-    // points at its CHANGELOG.md section instead.
-    const since = changesFor(c, channel, tag, full_sha, null);
+    // A nightly's "Changes since" facts and their written summary; without
+    // them (no earlier nightly, GitHub or git failing) the notes are as
+    // before. A release's are its section of CHANGELOG.md.
+    const since = own_notes orelse changesFor(c, tag, full_sha, null);
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(c.arena, &.{ staging, "NOTES.md" }), .data = try notes_text.releaseNotesWith(c.arena, tag, short_sha, full_sha, entries.items, built_at, if (since) |s| s.section else null) });
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(c.arena, &.{ lib_staging, "SHA256SUMS.txt" }), .data = lib_sums.items });
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(c.arena, &.{ lib_staging, "NOTES.md" }), .data = try notes_text.libraryNotesWith(c.arena, lib_tag, short_sha, full_sha, lib_entries.items, built_at, if (since) |s| s.pointer else null) });
@@ -1165,7 +1176,7 @@ const HostWork = struct {
     }
 
     fn runner(w: *HostWork) phases.Runner {
-        return .{ .ctx = w, .hold = hold, .release = release, .memory = memory, .waits = waits, .build = build, .finish = finish };
+        return .{ .ctx = w, .hold = hold, .release = release, .memory = memory, .waits = waits, .build = build, .finish = finish, .look_again = .{ .duration = .{ .raw = .fromSeconds(60), .clock = .awake } } };
     }
 
     fn of(ctx: *anyopaque) *HostWork {
@@ -1197,7 +1208,7 @@ const HostWork = struct {
 
     fn waits(ctx: *anyopaque, index: usize, room_mb: u64) void {
         const w = of(ctx);
-        w.c.log.line("{s}: waits for another build to end: it needs {d} GB of memory, and {d} GB are left for it", .{ w.names[index], w.builds[index].memory_mb >> 10, room_mb >> 10 });
+        w.c.log.line("{s}: waits for memory: it needs {d} GB, and {d} GB are left for it", .{ w.names[index], w.builds[index].memory_mb >> 10, room_mb >> 10 });
     }
 
     fn build(ctx: *anyopaque, index: usize) bool {
@@ -1302,16 +1313,39 @@ fn tonightTag(c: *Context) ![]const u8 {
     return c.arena.dupe(u8, try retention.nightlyTag(&tag_buffer, yd.year, md.month.numeric(), md.day_index + 1));
 }
 
-/// The notes' "Changes since" text for tonight's nightly (lane notes1): the
-/// section for the program's release and the one-line pointer for the
-/// library's.
+/// What is new, for the notes: tonight's nightly's "Changes since" (lane
+/// notes1), or a release's section of CHANGELOG.md. The section is for the
+/// program's release, the one-line pointer for the library's.
 const ChangesText = struct { section: []const u8, pointer: []const u8 };
+
+/// A release's own text for its notes, from CHANGELOG.md in `dir`
+/// (`changes.releaseSection`); `listed`: the tags of origin, as `git ls-remote
+/// --tags` lists them. Null when there is none to publish, and the log says
+/// what is missing.
+fn releaseText(c: *Context, tag: []const u8, dir: []const u8, listed: []const u8) !?ChangesText {
+    const a = c.arena;
+    const changelog = Io.Dir.cwd().readFileAlloc(c.io, try std.fs.path.join(a, &.{ dir, "CHANGELOG.md" }), a, .limited(16 << 20)) catch |err| {
+        c.log.line("release {s}: no notes: CHANGELOG.md: {t}", .{ tag, err });
+        return null;
+    };
+    const previous = changes.previousRelease(try targets.tagNames(a, listed), tag);
+    switch (try changes.releaseSection(a, repo_slug, tag, previous, changelog)) {
+        .refused => |why| {
+            c.log.line("release {s}: no notes: {s}", .{ tag, why });
+            return null;
+        },
+        .text => |text| {
+            c.log.line("release {s}: its notes say what is new in {d} characters, from CHANGELOG.md", .{ tag, text.len });
+            return .{ .section = text, .pointer = try changes.releasePointer(a, repo_slug, tag) };
+        },
+    }
+}
 
 /// `changesInner`, but a failure of any kind (GitHub, git, the writer) is
 /// logged and answers null: the notes publish without the section, and the
-/// release is never failed by it.
-fn changesFor(c: *Context, channel: Channel, this_tag: []const u8, this_sha: []const u8, history: ?[]const u8) ?ChangesText {
-    return changesInner(c, channel, this_tag, this_sha, history) catch |err| {
+/// nightly is never failed by it.
+fn changesFor(c: *Context, this_tag: []const u8, this_sha: []const u8, history: ?[]const u8) ?ChangesText {
+    return changesInner(c, this_tag, this_sha, history) catch |err| {
         c.log.line("changes: no \"Changes since\" section ({t}); the notes publish without it", .{err});
         return null;
     };
@@ -1323,24 +1357,14 @@ fn isFullSha(s: []const u8) bool {
     return true;
 }
 
-fn changesInner(c: *Context, channel: Channel, this_tag: []const u8, this_sha: []const u8, history: ?[]const u8) !?ChangesText {
+fn changesInner(c: *Context, this_tag: []const u8, this_sha: []const u8, history: ?[]const u8) !?ChangesText {
     const a = c.arena;
     const listed = try c.capture(null, &.{ c.gh, "release", "list", "--repo", repo_slug, "--limit", "100", "--json", "tagName" });
     const Release = struct { tagName: []const u8 };
     const releases = try std.json.parseFromSliceLeaky([]const Release, a, listed, .{ .ignore_unknown_fields = true });
     var tags: std.ArrayList([]const u8) = .empty;
     for (releases) |r| try tags.append(a, r.tagName);
-    const prev_tag = switch (channel) {
-        .nightly => changes.previousNightly(tags.items, this_tag),
-        .release => changes.previousRelease(tags.items, this_tag),
-    } orelse {
-        if (channel == .release) {
-            c.log.line("changes: no release before {s}: its notes point at CHANGELOG.md", .{this_tag});
-            return .{
-                .section = try changes.firstRelease(a, repo_slug, this_tag),
-                .pointer = try std.fmt.allocPrint(a, "**What Crane {s} delivers:** see the [program's release notes](https://github.com/{s}/releases/tag/{s}).\n\n", .{ this_tag[1..], repo_slug, this_tag }),
-            };
-        }
+    const prev_tag = changes.previousNightly(tags.items, this_tag) orelse {
         c.log.line("changes: no nightly before {s}: the notes carry no \"Changes since\" section", .{this_tag});
         return null;
     };
@@ -1433,6 +1457,10 @@ const CurlTransport = struct {
 /// section the nightly would put in that release's notes, printed (the
 /// dry run of the notes; nothing is published or edited). The window runs
 /// from the nightly before it to that release's commit.
+///
+/// `crane_release changes vX.Y.Z [--repo=<checkout>]`: what a release's notes
+/// will say is new, from that checkout's CHANGELOG.md (the current directory's
+/// without `--repo`), or what is missing there.
 fn changesCommand(c: *Context, args: []const []const u8) !u8 {
     var tag: ?[]const u8 = null;
     var history: ?[]const u8 = null;
@@ -1443,11 +1471,17 @@ fn changesCommand(c: *Context, args: []const []const u8) !u8 {
         }
     }
     const this_tag = tag orelse {
-        c.log.line("usage: crane_release changes <nightly tag> [--repo=<git dir>]", .{});
+        c.log.line("usage: crane_release changes <tag> [--repo=<git dir>]", .{});
         return 2;
     };
+    if (targets.channelOf(this_tag) == .release) {
+        const dir = history orelse ".";
+        const text = try releaseText(c, this_tag, dir, try c.capture(dir, &.{ "git", "ls-remote", "--tags", "origin" })) orelse return 1;
+        try Io.File.stdout().writeStreamingAll(c.io, text.section);
+        return 0;
+    }
     const sha = try c.capture(null, &.{ c.gh, "release", "view", this_tag, "--repo", repo_slug, "--json", "targetCommitish", "-q", ".targetCommitish" });
-    const text = changesFor(c, targets.channelOf(this_tag) orelse .nightly, this_tag, sha, history) orelse return 1;
+    const text = changesFor(c, this_tag, sha, history) orelse return 1;
     try Io.File.stdout().writeStreamingAll(c.io, text.section);
     return 0;
 }
@@ -1822,12 +1856,13 @@ fn installHooks(c: *Context, dir: []const u8) !void {
 /// see the file's comment. `hold`: it holds the host's window queue from here
 /// to the end of the last build.
 fn buildTargets(c: *Context, list: []const targets.Target, repo: []const u8, tag: []const u8, short_sha: []const u8, out: []const u8, hold: bool) !u8 {
-    try prepareRoot(c);
+    const tree = try Io.Dir.cwd().realPathFileAlloc(c.io, repo, c.arena);
+    try prepareRoot(c, tree);
     try Io.Dir.cwd().createDirPath(c.io, out);
     var holds: Holds = .{};
     var host: HostWork = try .init(c, .{
         .targets = list,
-        .repo = try Io.Dir.cwd().realPathFileAlloc(c.io, repo, c.arena),
+        .repo = tree,
         .tag = tag,
         .short_sha = short_sha,
         .out = out,
@@ -1913,19 +1948,18 @@ fn makePart(c: *Context, w: *const TargetWork, part: phases.Part, pid: *std.atom
     };
     const held = try c.slot(try std.fmt.allocPrint(a, "release-{s}-{t}", .{ w.t.name, part }));
     defer c.releaseSlot(held);
-    var argv: std.ArrayList([]const u8) = .empty;
+    var env: std.ArrayList([]const u8) = .empty;
     // Every zig it runs uses the root's lib directory and global cache
     // (targets.Root), through the pool's zig shim (-j budget, QoS).
-    try argv.appendSlice(a, try c.paths.root.zigEnv(a));
+    try env.appendSlice(a, try c.paths.root.zigEnv(a));
     // Under qemu-user the target's C library comes from QEMU_LD_PREFIX:
     // with qemu registered in binfmt_misc the kernel starts a foreign
     // program itself, and the build runner's own `qemu -L` (-fqemu
     // --libc-runtimes) is never used ("qemu-aarch64: Could not open
     // '/lib/ld-linux-aarch64.so.1'", linux-1 2026-11-27).
-    if (w.t.run == .qemu) try argv.append(a, try std.fmt.allocPrint(a, "QEMU_LD_PREFIX={s}", .{try w.t.qemuLdPrefix(a)}));
-    try argv.appendSlice(a, &.{ c.zig, "build", step, "-j2", "--cache-dir", w.cache, "--prefix", w.zig_out });
-    try argv.appendSlice(a, w.args);
-    return c.make(w.repo, argv.items, try std.fmt.allocPrint(a, "{s}/crane-{s}-{s}-{t}.build.log", .{ w.out, w.tag, w.t.name, part }), pid);
+    if (w.t.run == .qemu) try env.append(a, try std.fmt.allocPrint(a, "QEMU_LD_PREFIX={s}", .{try w.t.qemuLdPrefix(a)}));
+    const build = try c.zigIn(w.repo, env.items, try std.mem.concat(a, []const u8, &.{ &.{ "build", step, "-j2", "--cache-dir", w.cache, "--prefix", w.zig_out }, w.args }));
+    return c.make(build.cwd, build.argv, try std.fmt.allocPrint(a, "{s}/crane-{s}-{s}-{t}.build.log", .{ w.out, w.tag, w.t.name, part }), pid);
 }
 
 /// What is left of a target when its program and its library are made: the
@@ -2015,7 +2049,8 @@ fn finishTarget(c: *Context, w: *const TargetWork) !void {
 
     // The asset.
     const name = try std.fmt.allocPrint(a, "crane-{s}-{s}", .{ tag, t.name });
-    const zig_version = c.capture(null, &.{ c.zig, "version" }) catch "?";
+    const asked = try c.zigIn(repo, &.{}, &.{"version"});
+    const zig_version = c.capture(asked.cwd, asked.argv) catch "?";
     const provenance = Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ engine_dir, "PROVENANCE" }), a, .limited(64 << 10)) catch "";
     // Only "V8 <tag> (<commit>)": the first line also names the host that built V8.
     const engine_line = notes_text.v8Line(provenance);
@@ -2236,37 +2271,35 @@ fn libraryConsumerCheck(c: *Context, t: targets.Target, repo: []const u8, out: [
     const root = try std.fs.path.join(a, &.{ dir, try package.topDirectory(a, .lib, tag, t.name) });
     const link_text = try Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ root, "lib", "crane-link.txt" }), a, .limited(64 << 10));
     const exe = try std.fs.path.join(a, &.{ root, "c-consumer" });
-    var argv: std.ArrayList([]const u8) = .empty;
-    var linker: []const u8 = "cc";
-    switch (t.builder) {
-        .macos => {
-            const arch = if (std.mem.startsWith(u8, t.zig_target, "aarch64")) "arm64" else "x86_64";
-            try argv.appendSlice(a, &.{ "cc", "-arch", arch, try std.fmt.allocPrint(a, "-mmacosx-version-min={s}", .{targets.macos_floor}) });
-        },
-        // The host's own C compiler, as a user links it (GitHub #225: zig cc
-        // adds libm by itself, so the check passed while gcc/GNU ld failed
-        // the published line). A target this host's cc does not build for
-        // (linux-arm64 here: no aarch64 C toolchain, only the runtime
-        // libraries qemu needs) is linked with zig cc, and the log says so.
-        .linux => if (t.run == .native) {
-            try argv.append(a, "cc");
-        } else {
-            c.log.line("{s}: library consumer linked with zig cc: no {s} C toolchain on this host (the link line is the native target's code)", .{ t.name, t.zig_target });
-            linker = "zig cc";
-            try argv.appendSlice(a, try c.paths.root.zigEnv(a));
-            try argv.appendSlice(a, &.{ c.zig, "cc", "-target", t.zig_target, try std.fmt.allocPrint(a, "-mcpu={s}", .{t.cpu}) });
-        },
-    }
-    try argv.appendSlice(a, &.{
+    // What the compiler gets, whichever it is.
+    var words: std.ArrayList([]const u8) = .empty;
+    try words.appendSlice(a, &.{
         try std.fs.path.join(a, &.{ repo, "examples", "c-consumer", "main.c" }),
         "-I",
         try std.fs.path.join(a, &.{ root, "include" }),
         try std.fs.path.join(a, &.{ root, "lib", "libcrane.a" }),
     });
-    var words = std.mem.tokenizeAny(u8, link_text, " \t\r\n");
-    while (words.next()) |w| try argv.append(a, w);
-    try argv.appendSlice(a, &.{ "-o", exe });
-    try c.exec(null, argv.items);
+    var system = std.mem.tokenizeAny(u8, link_text, " \t\r\n");
+    while (system.next()) |w| try words.append(a, w);
+    try words.appendSlice(a, &.{ "-o", exe });
+    var linker: []const u8 = "cc";
+    const link: targets.Command = switch (t.builder) {
+        .macos => .{ .cwd = repo, .argv = try std.mem.concat(a, []const u8, &.{
+            &.{ "cc", "-arch", if (std.mem.startsWith(u8, t.zig_target, "aarch64")) "arm64" else "x86_64", try std.fmt.allocPrint(a, "-mmacosx-version-min={s}", .{targets.macos_floor}) },
+            words.items,
+        }) },
+        // The host's own C compiler, as a user links it (GitHub #225: zig cc
+        // adds libm by itself, so the check passed while gcc/GNU ld failed
+        // the published line). A target this host's cc does not build for
+        // (linux-arm64 here: no aarch64 C toolchain, only the runtime
+        // libraries qemu needs) is linked with zig cc, and the log says so.
+        .linux => if (t.run == .native) .{ .cwd = repo, .argv = try std.mem.concat(a, []const u8, &.{ &.{"cc"}, words.items }) } else foreign: {
+            c.log.line("{s}: library consumer linked with zig cc: no {s} C toolchain on this host (the link line is the native target's code)", .{ t.name, t.zig_target });
+            linker = "zig cc";
+            break :foreign try c.zigIn(repo, try c.paths.root.zigEnv(a), try std.mem.concat(a, []const u8, &.{ &.{ "cc", "-target", t.zig_target, try std.fmt.allocPrint(a, "-mcpu={s}", .{t.cpu}) }, words.items }));
+        },
+    };
+    try c.exec(link.cwd, link.argv);
     var run: std.ArrayList([]const u8) = .empty;
     switch (t.run) {
         .native, .rosetta => {},
@@ -2468,7 +2501,8 @@ fn packageCheck(c: *Context, repo: []const u8, source: []const u8, engine_dir: [
     // tarball). The consumer's build fetches the URL itself, and stores it
     // right.
     const fetch_cache = try std.fs.path.join(a, &.{ work, "fetch-cache" });
-    const fetched = try c.capture(consumer, &.{ "env", try std.fmt.allocPrint(a, "ZIG_GLOBAL_CACHE_DIR={s}", .{fetch_cache}), c.zig, "fetch", url });
+    const fetch = try c.zigIn(consumer, &.{ "env", try std.fmt.allocPrint(a, "ZIG_GLOBAL_CACHE_DIR={s}", .{fetch_cache}) }, &.{ "fetch", url });
+    const fetched = try c.capture(fetch.cwd, fetch.argv);
     const hash = std.mem.trim(u8, fetched[(std.mem.lastIndexOfScalar(u8, fetched, '\n') orelse 0)..], " \n");
     c.log.line("package-check: {s} is {s}", .{ url, hash });
     // The example's build.zig.zon, with crane named by URL and hash.
@@ -2478,10 +2512,9 @@ fn packageCheck(c: *Context, repo: []const u8, source: []const u8, engine_dir: [
     const by_hash = try std.fmt.allocPrint(a, ".url = \"{s}\",\n            .hash = \"{s}\",", .{ url, hash });
     const rewritten = try std.mem.concat(a, u8, &.{ zon[0..at], by_hash, zon[at + by_path.len ..] });
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ consumer, "build.zig.zon" }), .data = rewritten });
-    var argv: std.ArrayList([]const u8) = .empty;
-    try argv.appendSlice(a, &.{ c.zig, "build", "test", "-j2", try std.fmt.allocPrint(a, "-Dv8-dir={s}", .{engine_dir}) });
-    if (cache) |dir| try argv.appendSlice(a, &.{ "--cache-dir", dir });
-    const largest_mb = try c.make(consumer, argv.items, try std.fs.path.join(a, &.{ work, "build.log" }), pid);
+    const own_cache: []const []const u8 = if (cache) |dir| &.{ "--cache-dir", dir } else &.{};
+    const build = try c.zigIn(consumer, &.{}, try std.mem.concat(a, []const u8, &.{ &.{ "build", "test", "-j2", try std.fmt.allocPrint(a, "-Dv8-dir={s}", .{engine_dir}) }, own_cache }));
+    const largest_mb = try c.make(build.cwd, build.argv, try std.fs.path.join(a, &.{ work, "build.log" }), pid);
     c.log.line("package-check: OK - crane fetched by URL and hash built both consumers, and both ran", .{});
     Io.Dir.cwd().deleteTree(io, work) catch {};
     return largest_mb;
@@ -2639,28 +2672,33 @@ fn scanCommand(c: *Context, args: []const []const u8) !u8 {
     return if (found == 0) 0 else 1;
 }
 
+/// Refuses to begin without the release root, which root makes once.
+fn findRoot(c: *Context) !void {
+    Io.Dir.cwd().access(c.io, c.paths.root_dir, .{}) catch {
+        c.log.line("crane_release: the release root {s} does not exist; root makes it once: sudo install -d -o $USER {s}", .{ c.paths.root_dir, c.paths.root_dir });
+        return error.NoReleaseRoot;
+    };
+}
+
 /// The neutral root (targets.Root), ready for a build: it exists - root
 /// made it once, owned by this user - and holds the release's caches and
 /// its two links, `zig-lib` to the lib directory of the zig this run uses
 /// (`zig env`) and `v8` to the V8 archives (~/crane-release-assets/v8, or
-/// CRANE_RELEASE_V8). A link already right is kept.
-fn prepareRoot(c: *Context) !void {
+/// CRANE_RELEASE_V8). A link already right is kept. `tree` is the checkout that
+/// is built, at its commit already: the Zig that it pins is the one that is asked.
+fn prepareRoot(c: *Context, tree: []const u8) !void {
     const io = c.io;
     const r = c.paths.root;
-    Io.Dir.cwd().access(io, c.paths.root_dir, .{}) catch {
-        c.log.line("crane_release: the release root {s} does not exist; root makes it once: sudo install -d -o $USER {s}", .{ c.paths.root_dir, c.paths.root_dir });
-        return error.NoReleaseRoot;
-    };
+    try findRoot(c);
     // The toolchain's own lib directory, not one ZIG_LIB_DIR already names.
-    const zig_env = try c.capture(null, &.{ "env", "-u", "ZIG_LIB_DIR", c.zig, "env" });
-    const printed_lib_dir = targets.libDirFromZigEnv(zig_env) orelse {
-        c.log.line("crane_release: `{s} env` names no lib_dir", .{c.zig});
+    const asked = try c.zigIn(tree, &.{ "env", "-u", "ZIG_LIB_DIR" }, &.{"env"});
+    const printed_lib_dir = targets.libDirFromZigEnv(try c.capture(asked.cwd, asked.argv)) orelse {
+        c.log.line("crane_release: `{s}` names no lib_dir", .{try std.mem.join(c.arena, " ", asked.argv)});
         return error.NoZigLibDir;
     };
-    // Relative when the toolchain is under this run's working directory
-    // (targets.absoluteLibDir): `zig env` ran here, so it resolves against it.
-    const cwd = try std.process.currentPathAlloc(c.io, c.arena);
-    const lib_dir = try targets.absoluteLibDir(c.arena, cwd, printed_lib_dir);
+    // Relative when the toolchain is under the directory that `zig env` ran in
+    // (targets.absoluteLibDir).
+    const lib_dir = try targets.absoluteLibDir(c.arena, asked.cwd, printed_lib_dir);
     // CRANE_RELEASE_V8: another directory of <version>/<target>-static
     // archives (a proof build on a host that is not a release host).
     const engine_dir = c.env.get("CRANE_RELEASE_V8") orelse try std.fs.path.join(c.arena, &.{ c.paths.assets, "v8" });
