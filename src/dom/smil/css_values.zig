@@ -149,6 +149,8 @@ pub const Ops = struct {
     /// data, a dash array) only when CSS gives it a smooth interpolation.
     fn requireCombinable(self: Ops, a: CssValue, b: CssValue) Error!void {
         if (simple(a) and simple(b)) return;
+        // (Two `none` are one value, which is all that a transition between them asks; there is no sum of them.)
+        if (isNone(a) and isNone(b)) return error.NotCombinable;
         if (!try interpolation.transitionable(self.allocator, self.longhand, a, b)) return error.NotCombinable;
     }
 
@@ -161,6 +163,10 @@ pub const Ops = struct {
         return .{ .css = try interpolation.interpolate(self.allocator, self.longhand, v.css, doubled, k - 1) };
     }
 };
+
+fn isNone(v: CssValue) bool {
+    return v == .keyword and v.keyword == .none;
+}
 
 fn simple(v: CssValue) bool {
     return switch (v) {
