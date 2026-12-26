@@ -636,6 +636,14 @@ pub const FetchJob = struct {
             }
             self.request.header_list.set(header.name, header.value) catch return FetchError.OutOfMemory;
         }
+        // One that may go on without its page keeps what the page's requests
+        // are held to: a redirect that comes when the page has gone goes
+        // nowhere that the page could not have gone (GitHub #1534).
+        if (self.request.keepalive and self.request.override_snapshot == null) {
+            const said = http_fetch.userAgentOverrideOf(self.request);
+            self.request.setOverrideSnapshotWithNetwork(said.user_agent, said.accept_language, said.extra_headers, said.network_rules) catch return FetchError.OutOfMemory;
+            self.request.setOverrideSnapshotUserAgentMetadata(said.user_agent_metadata) catch return FetchError.OutOfMemory;
+        }
 
         // The Browser's fetch observer hears the fetch begin (Blink's
         // probe::WillSendRequest), and names it. One that a preload answers
@@ -1798,8 +1806,9 @@ pub const FetchJob = struct {
         const whole = if (self.orb_whole) |*w| w else return true;
         if (arriving) |pipe| {
             if (pipe.hasBytes()) {
+                const from = pipe.allocator;
                 const bytes = pipe.take() catch return self.orbOutOfMemory();
-                defer self.allocator.free(bytes);
+                defer from.free(bytes);
                 whole.feed(bytes) catch return self.orbOutOfMemory();
             }
             switch (pipe.state) {
@@ -2096,7 +2105,7 @@ pub const FetchJob = struct {
             // it to the main fetch one level out.
             r = main_fetch.mainFetchFinish(self.params, true, r);
             self.depth -= 1;
-            r = http_fetch.httpRedirectFetchFinish(self.allocator, self.params, r) catch {
+            r = http_fetch.httpRedirectFetchFinish(self.params, r) catch {
                 return FetchError.OutOfMemory;
             };
         }
@@ -3318,6 +3327,41 @@ test "a service worker's redirect is followed by main fetch again, which asks th
     var result = job.takeResult();
     defer result.deinit();
     try std.testing.expectEqual(@as(usize, 2), result.response.url_list.items.len);
+}
+
+test "a response's URL list goes back to the allocator that the response was made with (#1811)" {
+    // A response can come from another allocator than the fetch that takes it: what crosses threads is made with the Browser's, and a
+    // fetch has its agent's. Both count what they give and what they get back.
+    var agents = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    var browsers = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    {
+        const allocator = agents.allocator();
+        var workers: TestServiceWorkers = .{};
+        const request = try InternalRequest.init(allocator, "http://a.test/x");
+        defer request.deinit();
+        try request.setOrigin("http://a.test");
+        request.service_worker = workers.route();
+        const job = try FetchJob.create(allocator, request, false, .{});
+        defer job.destroy();
+        const first = try job.start();
+        const redirect = try InternalResponse.init(browsers.allocator());
+        redirect.status = 302;
+        try redirect.addUrl("http://a.test/x");
+        try redirect.header_list.append("Location", "http://a.test/y");
+        workers.answer(.{ .response = .{ .response = redirect } });
+        const second = try job.resumeServiceWorker(.{ .response = first.service_worker.take().?.response.response });
+        const last = try InternalResponse.init(browsers.allocator());
+        try last.addUrl("http://a.test/y");
+        workers.answer(.{ .response = .{ .response = last } });
+        try std.testing.expect(try job.resumeServiceWorker(.{ .response = second.service_worker.take().?.response.response }) == .done);
+        var result = job.takeResult();
+        defer result.deinit();
+        // The response has the request's URL list now (HTTP-redirect fetch).
+        try std.testing.expectEqual(@as(usize, 2), result.response.url_list.items.len);
+        try std.testing.expectEqualStrings("http://a.test/y", result.response.url().?);
+    }
+    try std.testing.expectEqual(browsers.allocations, browsers.deallocations);
+    try std.testing.expectEqual(agents.allocations, agents.deallocations);
 }
 
 test "a fetch ended while a service worker answers abandons the call: the late answer is freed" {

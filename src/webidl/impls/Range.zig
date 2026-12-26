@@ -489,9 +489,9 @@ fn setBoundary(comptime which: Boundary, range: *runtime.Instance, container: *r
     const internal = getInternal(range) orelse return error.InvalidStateError;
     const node = dom.instance_bridge.getNodeBase(container) orelse return error.InvalidStateError;
     // Step 1: "If node is a doctype, then throw an "InvalidNodeTypeError" DOMException."
-    if (node.node_type == NodeBase.DOCUMENT_TYPE_NODE) return error.InvalidNodeTypeError;
+    if (node.node_type == NodeBase.DOCUMENT_TYPE_NODE) return range_boundaries.doctypeHasNone();
     // Step 2: "If offset is greater than node's length, then throw an "IndexSizeError" DOMException."
-    if (!reaches(node, offset)) return error.IndexSizeError;
+    if (!reaches(node, offset)) return range_boundaries.noPlace(offset);
     const before = selectedBoundaries(internal);
     const previous_start = internal.startNode();
     // Steps 3 and 4, for the start: "If range's root is not node's root or boundaryPoint is after range's end, then set range's end to
@@ -651,11 +651,21 @@ pub fn direct_collapse(state: *State, to_start: ?bool) error{AskGeneric}!void {
     return place(internal, at, at);
 }
 
+/// "If this's root is not the same as ...'s root, then throw a "WrongDocumentError" DOMException."
+fn otherTree() error{WrongDocumentError} {
+    return runtime.exception_text.fail(error.WrongDocumentError, "The two are in different trees, so neither comes before the other.");
+}
+
+/// The steps of the operations that take a place beside a node: "If parent is null, then throw an "InvalidNodeTypeError" DOMException."
+fn noParent() error{InvalidNodeTypeError} {
+    return runtime.exception_text.fail(error.InvalidNodeTypeError, "This node has no parent, so there is no place beside it.");
+}
+
 /// DOM §5.3 - Range.setStartBefore(node)
 /// Sets the start to immediately before the given node
 pub fn call_setStartBefore(instance: *runtime.Instance, node: *runtime.Instance) anyerror!void {
     // Step 1: Let parent be node's parent
-    const parent = (interfaces.Node.get_parentNode(node) catch null) orelse return error.InvalidNodeTypeError;
+    const parent = (interfaces.Node.get_parentNode(node) catch null) orelse return noParent();
 
     // Step 2: If parent is null, throw InvalidNodeTypeError (already checked)
 
@@ -668,7 +678,7 @@ pub fn call_setStartBefore(instance: *runtime.Instance, node: *runtime.Instance)
 /// Sets the start to immediately after the given node
 pub fn call_setStartAfter(instance: *runtime.Instance, node: *runtime.Instance) anyerror!void {
     // Step 1: Let parent be node's parent
-    const parent = (interfaces.Node.get_parentNode(node) catch null) orelse return error.InvalidNodeTypeError;
+    const parent = (interfaces.Node.get_parentNode(node) catch null) orelse return noParent();
 
     // Step 2: If parent is null, throw InvalidNodeTypeError (already checked)
 
@@ -681,7 +691,7 @@ pub fn call_setStartAfter(instance: *runtime.Instance, node: *runtime.Instance) 
 /// Sets the end to immediately before the given node
 pub fn call_setEndBefore(instance: *runtime.Instance, node: *runtime.Instance) anyerror!void {
     // Step 1: Let parent be node's parent
-    const parent = (interfaces.Node.get_parentNode(node) catch null) orelse return error.InvalidNodeTypeError;
+    const parent = (interfaces.Node.get_parentNode(node) catch null) orelse return noParent();
 
     // Step 2: If parent is null, throw InvalidNodeTypeError (already checked)
 
@@ -694,7 +704,7 @@ pub fn call_setEndBefore(instance: *runtime.Instance, node: *runtime.Instance) a
 /// Sets the end to immediately after the given node
 pub fn call_setEndAfter(instance: *runtime.Instance, node: *runtime.Instance) anyerror!void {
     // Step 1: Let parent be node's parent
-    const parent = (interfaces.Node.get_parentNode(node) catch null) orelse return error.InvalidNodeTypeError;
+    const parent = (interfaces.Node.get_parentNode(node) catch null) orelse return noParent();
 
     // Step 2: If parent is null, throw InvalidNodeTypeError (already checked)
 
@@ -721,7 +731,7 @@ pub fn call_collapse(instance: *runtime.Instance, toStart: webidl.Opt(bool)) any
 /// Selects the entire node and its contents
 pub fn call_selectNode(instance: *runtime.Instance, node: *runtime.Instance) anyerror!void {
     // Step 1: Let parent be node's parent
-    const parent = (interfaces.Node.get_parentNode(node) catch null) orelse return error.InvalidNodeTypeError;
+    const parent = (interfaces.Node.get_parentNode(node) catch null) orelse return noParent();
 
     // Step 2: If parent is null, throw InvalidNodeTypeError (already checked)
 
@@ -743,7 +753,7 @@ pub fn call_selectNodeContents(instance: *runtime.Instance, node: *runtime.Insta
     defer notifySelection(instance, internal, before, .range);
 
     // If node is a doctype, throw InvalidNodeTypeError
-    if (baseOf(node).node_type == NodeBase.DOCUMENT_TYPE_NODE) return error.InvalidNodeTypeError;
+    if (baseOf(node).node_type == NodeBase.DOCUMENT_TYPE_NODE) return range_boundaries.doctypeHasNone();
 
     const length = getNodeLength(node);
     startAt(instance, internal, node, 0);
@@ -755,7 +765,7 @@ pub fn call_selectNodeContents(instance: *runtime.Instance, node: *runtime.Insta
 pub fn call_compareBoundaryPoints(instance: *runtime.Instance, how: u16, sourceRange: *runtime.Instance) anyerror!i16 {
     // Step 1: Validate 'how' parameter
     if (how != START_TO_START and how != START_TO_END and how != END_TO_END and how != END_TO_START) {
-        return error.NotSupportedError;
+        return runtime.exception_text.failWith(error.NotSupportedError, "How to compare is one of 0 to 3, the constants of Range, and {d} is not.", .{how});
     }
 
     const internal = getInternal(instance) orelse return error.InvalidStateError;
@@ -787,7 +797,7 @@ pub fn call_compareBoundaryPoints(instance: *runtime.Instance, how: u16, sourceR
 
     // Steps 2 and 4: a range's two nodes have one root, so the two points
     // compared have different ones exactly where the two ranges do.
-    return switch (positionOf(thisPoint.node, thisPoint.offset, otherPoint.node, otherPoint.offset) orelse return error.WrongDocumentError) {
+    return switch (positionOf(thisPoint.node, thisPoint.offset, otherPoint.node, otherPoint.offset) orelse return otherTree()) {
         .before => -1,
         .equal => 0,
         .after => 1,
@@ -1580,7 +1590,7 @@ pub fn call_surroundContents(instance: *runtime.Instance, newParent: *runtime.In
         var node = side[0];
         while (true) : (node = DomTree.parent(node) orelse return error.InvalidStateError) {
             // CDATASection implements Text too (the interface, not just type 3).
-            if (!isText(node)) return error.InvalidStateError;
+            if (!isText(node)) return runtime.exception_text.fail(error.InvalidStateError, "A node that is no text is in the range with a part of it only.");
             if (node == top) break;
         }
     }
@@ -1592,7 +1602,7 @@ pub fn call_surroundContents(instance: *runtime.Instance, newParent: *runtime.In
         new_parent_type == interfaces.Node.get_DOCUMENT_TYPE_NODE() or
         new_parent_type == interfaces.Node.get_DOCUMENT_FRAGMENT_NODE())
     {
-        return error.InvalidNodeTypeError;
+        return runtime.exception_text.fail(error.InvalidNodeTypeError, "A document, a doctype or a fragment cannot be put around what a range holds.");
     }
 
     // Step 3: "Let fragment be the result of extracting this." It is these steps' own: whether they end or throw, it goes.
@@ -1658,10 +1668,10 @@ pub fn call_isPointInRange(instance: *runtime.Instance, node: *runtime.Instance,
     const positionVsStart = positionOf(node, offset, start, internal.start_offset) orelse return false;
 
     // Step 2: If node is a doctype, throw error
-    if (baseOf(node).node_type == NodeBase.DOCUMENT_TYPE_NODE) return error.InvalidNodeTypeError;
+    if (baseOf(node).node_type == NodeBase.DOCUMENT_TYPE_NODE) return range_boundaries.doctypeHasNone();
 
     // Step 3: If offset is greater than node's length, throw error
-    if (!reaches(baseOf(node), offset)) return error.IndexSizeError;
+    if (!reaches(baseOf(node), offset)) return range_boundaries.noPlace(offset);
 
     // Step 4: Check if (node, offset) is before start or after end
     const end = internal.endNode() orelse return error.InvalidStateError;
@@ -1678,13 +1688,13 @@ pub fn call_comparePoint(instance: *runtime.Instance, node: *runtime.Instance, o
 
     // Step 1: Check if node's root is different from this's root
     const start = internal.startNode() orelse return error.InvalidStateError;
-    const positionVsStart = positionOf(node, offset, start, internal.start_offset) orelse return error.WrongDocumentError;
+    const positionVsStart = positionOf(node, offset, start, internal.start_offset) orelse return otherTree();
 
     // Step 2: If node is a doctype, throw error
-    if (baseOf(node).node_type == NodeBase.DOCUMENT_TYPE_NODE) return error.InvalidNodeTypeError;
+    if (baseOf(node).node_type == NodeBase.DOCUMENT_TYPE_NODE) return range_boundaries.doctypeHasNone();
 
     // Step 3: If offset is greater than node's length, throw error
-    if (!reaches(baseOf(node), offset)) return error.IndexSizeError;
+    if (!reaches(baseOf(node), offset)) return range_boundaries.noPlace(offset);
 
     // Step 4: If (node, offset) is before start, return -1
     if (positionVsStart == .before) {
@@ -1693,7 +1703,7 @@ pub fn call_comparePoint(instance: *runtime.Instance, node: *runtime.Instance, o
 
     // Step 5: If (node, offset) is after end, return 1
     const end = internal.endNode() orelse return error.InvalidStateError;
-    const positionVsEnd = positionOf(node, offset, end, internal.end_offset) orelse return error.WrongDocumentError;
+    const positionVsEnd = positionOf(node, offset, end, internal.end_offset) orelse return otherTree();
     if (positionVsEnd == .after) {
         return 1;
     }

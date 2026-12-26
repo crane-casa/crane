@@ -208,6 +208,17 @@ pub const RelativeClock = struct {
     isolated: bool,
 };
 
+/// What the client of a tab emulates that a page can tell by the names on its
+/// objects (GitHub #145).
+pub const Emulates = struct {
+    touch: bool = false,
+    phone: bool = false,
+
+    pub fn any(self: Emulates) bool {
+        return self.touch or self.phone;
+    }
+};
+
 /// Runtime context data structure
 ///
 /// This struct contains all runtime services: logging, memory management,
@@ -267,6 +278,18 @@ pub const ContextData = struct {
     /// no tab; an isolated world's and a ShadowRealm's are read through their
     /// main or principal realm (`TabScope.ofRealm`).
     tab_scope: ?*TabScope = null,
+
+    /// The navigable that this realm's Window shows (html BrowsingContext),
+    /// named while the Window holds it (BrowsingContext.window_holds): set as
+    /// the Window takes it and cleared at the Window's end (webidl Window.zig
+    /// carryNavigable and dropNavigable), so that who asks where a document is
+    /// shown - each step of an update of the rendering, for each document -
+    /// has it in one load, as Blink's DOMWindow has its frame
+    /// (dom.browser_state.navigableShowing). The navigable may show another
+    /// Window by now: whether it shows this one is its to say. Null otherwise,
+    /// and in an isolated world's realm: it is looked for among the Browser's
+    /// navigables then. Opaque here.
+    navigable: ?*anyopaque = null,
 
     /// [window_agent_microtask_queues] The key of the similar-origin window
     /// agent this realm is in (engine.WindowRealmOptions.agent_cluster, as
@@ -343,6 +366,11 @@ pub const ContextData = struct {
     /// (html.secure_context), and a Window realm reused across in-page loads
     /// keeps this creation answer.
     secure_context: bool = true,
+
+    /// What the tab's client emulated when this realm was made for it
+    /// (WindowRealmOptions.emulates): its objects have what a page on such a
+    /// device has.
+    emulates: Emulates = .{},
 
     /// The URL this realm's settings object records as its document's (a
     /// Window) or its script's (a worker): the API base URL that fetch, XHR,
@@ -964,6 +992,10 @@ pub const RealmObjectKind = enum {
     /// flight, from the read method to the read's end - its global's
     /// teardown terminates each and ends its pending activity.
     file_reader_reads,
+    /// html.script_parse: scripts that the speculative parser fetched and
+    /// another thread parses, until an element's fetch takes one or the
+    /// document has been parsed.
+    scripts_parsed_ahead,
 };
 /// How many kinds of object list a realm keeps.
 const object_kind_count = @typeInfo(RealmObjectKind).@"enum".field_names.len;

@@ -10,3 +10,9 @@
 **Fix**: The node leaves its old place before anything else is asked for or written, and then the validity of the call is asked again (src/dom/mutation.zig `askAgain`), with the exceptions of the browser that does the same. The test holds 21 calls with 14 handlers against that browser, and changes trees at random from handlers in handlers. The same program runs in the other browsers first: two mistakes in it, which would have read as Crane's, were found there in a minute.
 
 **Takeaway**: **When a departure runs script, list every algorithm that calls the step and, for each, what it asked before it and uses after it. And write the page that does the thing to itself: a handler that does again what called it.**
+
+## Addendum, 2026-12-26: whether it will run is a question too
+
+The repair asked whether a frame is in the node that moves, and asked the rest again only where one is. It looked among the frames of the node's document. The random test met the case that this leaves out a day later, in one run of some hundred (GitHub #1604): two frames leave with one tree, a handler of the first has another document adopt the tree, and the second, which is still to hear that it leaves, is then a frame of a document that has none.
+
+**Takeaway**: **Ask the thing that will run the script, not the place where it usually is. And let a Debug build end where script runs in a step that said it would not: that needs no unlucky page, only any page.** The check (src/dom/mutation.zig `Unheard`) finds the old mistake in the first few seeds, where the broken tree took hundreds.

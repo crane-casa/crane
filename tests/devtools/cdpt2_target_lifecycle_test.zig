@@ -2,9 +2,12 @@
 //! cdpr's conformance trace, G1, G3 and G7), against Chrome for Testing
 //! 157's own protocol log of Vue's e2e suite under Puppeteer 25.11
 //! (tmp/plans/cdp1-evidence/vue-e2e.protocol.log.gz):
-//! - G1: a created tab's TAB session is told waitingForDebugger, its page
-//!   child is not, and the tab session's runIfWaitingForDebugger lets the
-//!   tab's first navigation go (Puppeteer's page.goto waited forever);
+//! - G1: a created tab's TAB session is told waitingForDebugger, and
+//!   runIfWaitingForDebugger lets the tab's first navigation go (Puppeteer's
+//!   page.goto waited forever). Chrome tells its page child that it does not
+//!   wait, and the tab session's lets it go. Here the page's session waits
+//!   too, and has to run as well, which Puppeteer does: what it tells the
+//!   page before that is there for the page's first request (GitHub #1534);
 //! - G7: a closing tab's page target goes first - the page session's
 //!   detachedFromTarget on the tab session, the page's targetDestroyed -
 //!   then the tab session's detachedFromTarget on the browser session;
@@ -67,7 +70,7 @@ const PuppeteerTab = struct {
         const tab_session = try allocator.dupe(u8, cdp.stringAt(tab.value, "params.sessionId").?);
         errdefer allocator.free(tab_session);
 
-        // The tab session's auto-attach: its page child, NOT waiting.
+        // The tab session's auto-attach: its page child, waiting as well.
         const child = try client.call("Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true,\"filter\":[{}]}", tab_session);
         child.deinit();
         const page = try client.waitEventOn("Target.attachedToTarget", tab_session);
@@ -75,7 +78,7 @@ const PuppeteerTab = struct {
         try testing.expectEqualStrings("page", cdp.stringAt(page.value, "params.targetInfo.type").?);
         try testing.expectEqualStrings(page_id, cdp.stringAt(page.value, "params.targetInfo.targetId").?);
         try testing.expectEqualStrings(tab_session, cdp.stringAt(page.value, "sessionId").?);
-        try testing.expect(!cdp.at(page.value, "params.waitingForDebugger").?.bool);
+        try testing.expect(cdp.at(page.value, "params.waitingForDebugger").?.bool);
         const page_session = try allocator.dupe(u8, cdp.stringAt(page.value, "params.sessionId").?);
         return .{ .page_id = page_id, .tab_session = tab_session, .page_session = page_session };
     }
@@ -87,7 +90,7 @@ const PuppeteerTab = struct {
     }
 };
 
-test "G1: the TAB session waits for the debugger, its page child does not, and the tab session's runIfWaitingForDebugger lets the first navigation go" {
+test "G1: a TAB session and its page child wait for the debugger, and the first navigation goes when both have been let go" {
     var gpa: LeakChecked = .init;
     defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
     const allocator = gpa.allocator();
@@ -111,6 +114,11 @@ test "G1: the TAB session waits for the debugger, its page child does not, and t
 
     const run = try client.call("Runtime.runIfWaitingForDebugger", "{}", tab.tab_session);
     run.deinit();
+    const still = try client.call("Target.getTargetInfo", "{}", tab.page_session);
+    defer still.deinit();
+    try testing.expectEqualStrings("about:blank", cdp.stringAt(still.value, "result.targetInfo.url").?);
+    const page_run = try client.call("Runtime.runIfWaitingForDebugger", "{}", tab.page_session);
+    page_run.deinit();
     // Released: the page commits the URL it was created with (Puppeteer's
     // page.goto then proceeds).
     while (true) {

@@ -129,14 +129,15 @@ pub const Look = struct {
 /// (properties.containsUnsupportedToken).
 pub const unsupported_functions = [_][]const u8{ "attr", "round", "mod", "rem", "abs", "sign", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow", "sqrt", "hypot", "log", "exp", "progress", "calc-size", "if" };
 
-/// Whether the function `name`, with no escape in it, names a resource or may bring one: url(), src(), image-set(), and those that are replaced at
-/// computed-value time (resource_loading.mayHaveResources).
-pub fn mayNameResource(name: []const u8) bool {
-    if (std.mem.startsWith(u8, name, "--")) return name.len > 2;
+/// Whether the function `name`, with no escape in it, names a resource: url(), src(), image-set(). With `given`, also whether it may be given one: those
+/// that are replaced at computed-value time (resource_loading.Asked).
+pub fn mayNameResource(name: []const u8, given: bool) bool {
+    if (std.mem.startsWith(u8, name, "--")) return given and name.len > 2;
     if (name.len > longest) return false;
     var buffer: [longest]u8 = undefined;
     return switch (classes.get(std.ascii.lowerString(&buffer, name)) orelse return false) {
-        .url, .image, .substitution => true,
+        .url, .image => true,
+        .substitution => given,
         .random, .unsupported => false,
     };
 }

@@ -225,6 +225,10 @@ pub fn direct_getItem(state: *const State, key: *dom.CallText) error{AskGeneric}
     return (state.own._internal orelse return error.AskGeneric).storage.getItem(key.bytes());
 }
 
+fn noRoom(key: []const u8) error{QuotaExceededError} {
+    return runtime.exception_text.failWith(error.QuotaExceededError, "The storage of this origin has no room for the value of {f}.", .{runtime.exception_text.quoted(key)});
+}
+
 /// Operation: setItem
 /// Sets the value of the pair identified by key to value.
 /// Throws QuotaExceededError if the new value couldn't be set.
@@ -249,7 +253,7 @@ pub fn call_setItem(instance: *runtime.Instance, key: runtime.DOMString, value: 
 
     internal.storage.setItem(key.asSlice(), value.asSlice()) catch |err| {
         return switch (err) {
-            WebStorageError.QuotaExceededError => error.QuotaExceededError,
+            WebStorageError.QuotaExceededError => noRoom(key.asSlice()),
             WebStorageError.SecurityError => error.SecurityError,
             WebStorageError.OutOfMemory => error.OutOfMemory,
             else => error.InvalidState,
@@ -279,7 +283,7 @@ fn setCached(instance: *runtime.Instance, internal: *InternalState, area: *stora
     const url = try recordURL(allocator, instance, mode);
     defer if (url) |u| allocator.free(u);
     areas.set(area, mode, key, value, internal.storage.quota, url orelse "") catch |err| return switch (err) {
-        error.QuotaExceededError => error.QuotaExceededError,
+        error.QuotaExceededError => noRoom(key),
         error.OutOfMemory => error.OutOfMemory,
     };
     broadcast(instance, key, old_value, value);

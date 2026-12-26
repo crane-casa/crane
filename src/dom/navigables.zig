@@ -26,6 +26,8 @@
 //! lint-impls: hook for HTMLIFrameElement
 
 const std = @import("std");
+const builtin = @import("builtin");
+const invariant = @import("invariant");
 const process_start = @import("process_start.zig");
 const Hook = @import("hook.zig").Hook;
 const runtime = @import("runtime");
@@ -33,6 +35,7 @@ const engine = @import("engine");
 const interfaces = @import("interfaces");
 const html_core = @import("html_core");
 const joint_history = html_core.navigation.joint_history;
+const browser_state = @import("browser_state.zig");
 const navigation_api = @import("navigation_api.zig");
 const document_lifecycle = @import("document_lifecycle.zig");
 const document_fetches = @import("document_fetches.zig");
@@ -621,6 +624,11 @@ fn historyDocumentInfo(document: *anyopaque, allocator: std.mem.Allocator) anyer
 /// "replace" ask again what it may have changed (dom.mutation askAgain;
 /// GitHub #1532, docs/deviations.md).
 pub fn destroyChildNavigable(container: *runtime.Instance, integration: *IFrameIntegration) void {
+    const of_browser = browser_state.existingNavigablesIn(runtime.BrowserScope.ofInstance(container));
+    if (of_browser) |all| all.leaving += 1;
+    defer if (of_browser) |all| {
+        all.leaving -= 1;
+    };
     // Step 4: "Inform the navigation API about child navigable destruction
     // given navigable" - before the unload below, which destroys the
     // documents it unloads (unload step 20: a removed frame's document is not
@@ -641,6 +649,8 @@ pub fn destroyChildNavigable(container: *runtime.Instance, integration: *IFrameI
     }
     if (integration.state != .discarded) {
         if (activeDocumentOf(integration)) |active| {
+            if (builtin.mode == .debug) if (of_browser) |all| if (all.unheard != 0)
+                invariant.fail(@src(), "handlers of a frame run in a removal that found no frame in what it takes away (dom.mutation frameBelow): nothing is asked again after them");
             var documents = inclusiveDescendantDocuments(active, integration.allocator);
             defer documents.deinit(integration.allocator);
             var i = documents.items.len;
@@ -1114,6 +1124,8 @@ pub const DocumentEntry = struct {
     generation: u64,
     /// The navigable whose active document this is; null for the root.
     browsing_context: ?*BrowsingContext,
+    /// How many frames it is in, from the root on.
+    depth: u32 = 0,
 };
 
 /// `document` and the active documents of its descendant navigables, parents
@@ -1144,6 +1156,7 @@ pub fn inclusiveDescendantDocuments(document: *runtime.Instance, allocator: std.
                 .document = child_document,
                 .generation = runtime.SlabAllocator.generationOf(child_document),
                 .browsing_context = child.browsing_context,
+                .depth = out.items[index].depth + 1,
             }) catch break;
         }
     }

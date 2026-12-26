@@ -9,25 +9,31 @@
 // SimplePathBuilderDelegate base) and net/cert/x509_util.cc
 // (DefaultParseCertificateOptions), at tag 157.0.8103.51: BSD-3-Clause,
 // Copyright 2017 and 2012 The Chromium Authors (THIRD_PARTY_NOTICES.md,
-// licence C).
-// What Chrome adds on top and Crane does not (yet): AIA fetching of a
-// missing intermediate (CertIssuerSourceAia), CRLSets and revocation,
-// Certificate Transparency, EV policies, the Chrome Root Store's own
-// constraints. The trust anchors are the platform's (trust.zig).
+// licence C). So is the way it asks its list of refused keys (GitHub #1609;
+// net/cert/internal/revocation_checker.cc CheckChainRevocationUsingCRLSet,
+// Copyright 2017); the list itself is Chromium's file.
+// What Chrome adds on top and Crane does not (yet, GitHub #188): AIA fetching
+// of a missing intermediate (CertIssuerSourceAia), the longer list that it
+// fetches (CRLSets) and revocation, Certificate Transparency, EV policies, the
+// Chrome Root Store's own constraints. The trust anchors are the platform's
+// (trust.zig).
 //
 // Compiled against the C++ standard library the product holds and
 // BoringSSL's own headers, as BoringSSL's pki is (boringssl_build.zig).
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 #include <time.h>
 
+#include <iterator>
 #include <memory>
 #include <new>
 #include <set>
 #include <utility>
 
 #include <openssl/pool.h>
+#include <openssl/sha2.h>
 
 #include "pki/cert_errors.h"
 #include "pki/cert_issuer_source_static.h"
@@ -43,7 +49,21 @@
 #include "pki/trust_store.h"
 #include "pki/trust_store_in_memory.h"
 
+// The one name that Chromium's list takes from elsewhere (crypto/hash.h).
+namespace crypto::hash {
+inline constexpr size_t kSha256Size = SHA256_DIGEST_LENGTH;
+}  // namespace crypto::hash
+
 namespace {
+
+// kSPKIBlockList: the keys no certificate of a path may have, each as the
+// SHA-256 of its SubjectPublicKeyInfo, of certificates that were misissued and
+// of private keys that others have. (Its other list, kKnownInterceptionList,
+// says in Chrome's interface that a known program reads along, and stops
+// nothing there.)
+#include "cert_verify_proc_blocklist.inc"
+
+using KeyHash = uint8_t[SHA256_DIGEST_LENGTH];
 
 // cert_verify_proc_builtin.cc: "The minimum RSA key size for
 // SimplePathBuilderDelegate."
@@ -70,12 +90,67 @@ std::shared_ptr<const bssl::ParsedCertificate> Parse(const uint8_t *der,
       std::move(buffer), DefaultParseCertificateOptions(), &errors);
 }
 
+// PathBuilderDelegateImpl's CheckPathAfterVerification, of which this is the
+// part that asks the list: every certificate of a path, from its trust anchor
+// down to the server's own. The anchor too: a root that the user's own settings
+// trust is refused like any other. A path with such a key is no path, and the
+// builder looks for another one.
+class PathBuilderDelegate final : public bssl::SimplePathBuilderDelegate {
+ public:
+  PathBuilderDelegate(const KeyHash *refused, size_t refused_count)
+      : SimplePathBuilderDelegate(kMinRsaModulusLengthBits,
+                                  DigestPolicy::kStrong),
+        refused_(refused),
+        refused_count_(refused_count) {}
+
+  void CheckPathAfterVerification(
+      const bssl::CertPathBuilder &path_builder,
+      bssl::CertPathBuilderResultPath *path) override {
+    // "If the path is already invalid, don't check revocation status."
+    if (path->errors.ContainsHighSeverityErrors()) {
+      return;
+    }
+    for (size_t i = path->certs.size(); i-- > 0;) {
+      const bssl::der::Input spki = path->certs[i]->tbs().spki_tlv;
+      KeyHash hash;
+      SHA256(spki.data(), spki.size(), hash);
+      if (IsRefused(hash)) {
+        path->errors.GetErrorsForCert(i)->AddError(
+            bssl::cert_errors::kCertificateRevoked);
+        return;
+      }
+    }
+  }
+
+ private:
+  // One after the other, by their first eight bytes. With the hash it is 3,200
+  // instructions for a certificate, and 750,000 go into verifying a path of
+  // three (measured on arm64, December 26, 2026): a sorted list would save
+  // little, and Chromium's is not sorted.
+  bool IsRefused(const KeyHash &hash) const {
+    uint64_t wanted;
+    memcpy(&wanted, hash, sizeof(wanted));
+    for (size_t i = 0; i < refused_count_; i++) {
+      uint64_t first;
+      memcpy(&first, refused_[i], sizeof(first));
+      if (first == wanted && memcmp(refused_[i], hash, sizeof(KeyHash)) == 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  const KeyHash *const refused_;
+  const size_t refused_count_;
+};
+
 // trust.zig's `Verdict`, by value.
 enum Verdict : int {
   kTrusted = 0,
   kUntrusted = 1,
   kDenied = 2,
   kMalformed = 3,
+  kRefusedKey = 4,
 };
 
 }  // namespace
@@ -118,10 +193,13 @@ int crane_trust_store_add(crane_trust_store *store, const uint8_t *der,
 // TryBuildPath: a path from `ders[0]`, the server's certificate, to a trust
 // anchor of `store`, through the server's other certificates (an issuer
 // source: an unordered pool), for TLS server authentication at `now` (POSIX
-// seconds; negative: the current time). A Verdict.
+// seconds; negative: the current time). No certificate of it has a key of
+// `refused`, `refused_count` SHA-256s of 32 bytes; null: Chromium's list. A
+// Verdict.
 int crane_verify_server_chain(const crane_trust_store *store,
                               const uint8_t *const *ders, const size_t *lens,
-                              size_t count, int64_t now) {
+                              size_t count, const uint8_t (*refused)[32],
+                              size_t refused_count, int64_t now) {
   if (store == nullptr || count == 0) {
     return kMalformed;
   }
@@ -145,9 +223,11 @@ int crane_verify_server_chain(const crane_trust_store *store,
           &verification_time)) {
     return kMalformed;
   }
-  bssl::SimplePathBuilderDelegate delegate(
-      kMinRsaModulusLengthBits,
-      bssl::SimplePathBuilderDelegate::DigestPolicy::kStrong);
+  if (refused == nullptr) {
+    refused = kSPKIBlockList;
+    refused_count = std::size(kSPKIBlockList);
+  }
+  PathBuilderDelegate delegate(refused, refused_count);
   // Not an EV verification: any policy will do.
   std::set<bssl::der::Input> user_initial_policy_set = {
       bssl::der::Input(bssl::kAnyPolicyOid)};
@@ -170,6 +250,10 @@ int crane_verify_server_chain(const crane_trust_store *store,
   if (best != nullptr &&
       best->errors.ContainsError(bssl::cert_errors::kDistrustedByTrustStore)) {
     return kDenied;
+  }
+  if (best != nullptr &&
+      best->errors.ContainsError(bssl::cert_errors::kCertificateRevoked)) {
+    return kRefusedKey;
   }
   return kUntrusted;
 }

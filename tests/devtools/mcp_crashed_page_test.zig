@@ -102,7 +102,8 @@ test "a call that did what it was asked, and whose page crashes before it is ove
     try call(&h, "navigate_page", ",\"url\":\"{s}\"", .{plain}, try std.fmt.allocPrint(a, "Successfully navigated to {s}.", .{plain}), false);
     // The script ends when its navigation is on its way, and the page it goes to is held until then. The call waits for that page's load: three
     // seconds times the page's CPU throttling, which is only named here, so that a busy machine has the time to fill a heap.
-    h.mcp_server.session.pages.items[0].emulation.cpu_throttling_rate = 40;
+    h.hold().pages.items[0].emulation.cpu_throttling_rate = 40;
+    h.letGo();
     const function = "async () => { location = '/crash.html?go'; await fetch('/asked'); setTimeout(() => fetch('/go')); return 'gone'; }";
     const r = try h.tool("evaluate_script", "{\"pageId\":1,\"function\":\"" ++ function ++ "\"}");
     errdefer std.debug.print("{s}\n", .{r.text});
