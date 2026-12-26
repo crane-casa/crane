@@ -29,6 +29,8 @@ const CURLOPT_CAINFO: c_uint = 10065;
 const CURLOPT_SSL_VERIFYHOST: c_uint = 81;
 const CURLOPT_NOPROXY: c_uint = 10177;
 const CURLOPT_FRESH_CONNECT: c_uint = 74;
+/// CURLOPTTYPE_LONG + 71.
+const CURLOPT_MAXCONNECTS: c_uint = 71;
 const CURLOPT_FORBID_REUSE: c_uint = 75;
 /// CURLOPTTYPE_SLISTPOINT + 228 and CURLOPTTYPE_VALUES + 229, with
 /// CURLHEADER_SEPARATE (1 << 0): the headers that the proxy alone is told
@@ -353,6 +355,14 @@ pub fn forbidReuse(handle: *anyopaque) void {
 /// retry of a 421. The connection it opens joins the pool as any other.
 pub fn freshConnect(handle: *anyopaque) void {
     _ = curl_easy_setopt(handle, CURLOPT_FRESH_CONNECT, @as(c_long, 1));
+}
+
+/// The pool that `handle`'s transfer joins keeps at most `kept` connections,
+/// also when curl runs the transfer by itself (curl_easy_perform): it does so
+/// with a multi handle of its own, whose number is five otherwise
+/// (CURLOPT_MAXCONNECTS; `Multi.create` says it for the network thread's).
+pub fn keepConnections(handle: *anyopaque, kept: usize) void {
+    _ = curl_easy_setopt(handle, CURLOPT_MAXCONNECTS, @as(c_long, @intCast(kept)));
 }
 
 /// `headers` (a curl_slist, which stays the caller's and outlives the

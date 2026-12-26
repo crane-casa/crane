@@ -72,6 +72,7 @@ const platform = @import("platform");
 const user_agent = @import("../internal/user_agent.zig");
 const Share = @import("kit_curl_share").Share;
 const NetworkThread = @import("scheduler.zig").NetworkThread;
+const Tidier = NetworkThread.Tidier;
 const TrustStore = @import("kit_curl_share").trust.Store;
 const TrustCollector = @import("kit_curl_share").trust.Collector;
 const TrustSource = @import("kit_curl_share").trust.Source;
@@ -118,6 +119,13 @@ pub const NetworkContext = struct {
     pools_guard: TombstoneGuard = .{},
     /// When the idle pools were last looked over (`sweepPools`).
     pools_swept_ns: u64 = 0,
+    /// How many connections the Browser keeps, and for how long. Set before
+    /// its first request (a test's own numbers).
+    keeping: Keeping = .{},
+    /// When the network thread is to look over the connections next
+    /// (`tidy`; the platform's monotonic clock, ns); `Tidier.never`: when a
+    /// transfer has let go of its pool again. Written under `mutex`.
+    tidy_due_ns: std.atomic.Value(u64) = .init(Tidier.never),
     /// curl could not make a share once (out of memory): said once; each
     /// transfer then opens its own connection.
     share_failed: bool = false,
@@ -783,13 +791,100 @@ pub const NetworkContext = struct {
             defer std.Io.Threaded.mutexUnlock(&self.mutex);
             invariant.assert(pool.users > 0, @src());
             pool.users -= 1;
-            if (pool.users == 0) {
-                pool.idle_since_ns = now_ns;
-                self.capIdlePools(&doomed);
-            }
+            pool.idle_since_ns = now_ns;
+            if (pool.users == 0) self.capIdlePools(&doomed);
             self.sweepPools(now_ns, &doomed);
+            self.tidyBy(now_ns +| self.keeping.look_ns);
         }
         destroyPools(self.allocator, doomed);
+    }
+
+    /// Have the network thread look over the connections at `due_ns`, or
+    /// when it does sooner. Under `mutex`.
+    fn tidyBy(self: *NetworkContext, due_ns: u64) void {
+        const before = self.tidy_due_ns.load(.monotonic);
+        if (before <= due_ns) return;
+        self.tidy_due_ns.store(due_ns, .release);
+        // It may be asleep without a limit: a transfer that did not run on it
+        // (a synchronous one's) has let go of its pool.
+        if (before == Tidier.never) if (self.network_thread) |thread| thread.poke();
+    }
+
+    /// The network thread's, when `tidy_due_ns` has come: close the
+    /// connections that no transfer has used for `keeping.idle_ns`, and while
+    /// the Browser has more than `keeping.connections`, the one idle the
+    /// longest, whichever pool keeps it; let go of the pools whose time is up
+    /// (`sweepPools`); and say when to look again. So a Browser at rest ends
+    /// up without a connection, and its thread sleeps on (GitHub #1681).
+    fn tidy(context: *anyopaque, now_ns: u64) void {
+        const self: *NetworkContext = @ptrCast(@alignCast(context));
+        const idle_ms = self.keeping.idle_ns / std.time.ns_per_ms;
+        // A transfer that ends from here on asks for the next look itself.
+        self.tidy_due_ns.store(Tidier.never, .release);
+        var connections: usize = 0;
+        while (self.holdPool(now_ns, unseen)) |pool| {
+            pool.seen_ns = now_ns;
+            pool.kept = pool.share.trim(idle_ms, self.keeping.connections);
+            connections += pool.kept.connections;
+            self.letGoOf(pool);
+        }
+        while (connections > self.keeping.connections) {
+            const pool = self.holdPool(now_ns, older) orelse break;
+            connections -|= pool.kept.connections;
+            pool.kept = pool.share.trim(idle_ms, pool.kept.connections -| 1);
+            connections += pool.kept.connections;
+            self.letGoOf(pool);
+        }
+        var doomed: ?*Pool = null;
+        {
+            std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+            defer std.Io.Threaded.mutexUnlock(&self.mutex);
+            self.capIdlePools(&doomed);
+            self.sweepPools(now_ns, &doomed);
+            var due: u64 = Tidier.never;
+            var it = self.pools.valueIterator();
+            while (it.next()) |pool| {
+                if (pool.*.kept.next_ms) |ms| due = @min(due, now_ns +| ms *| std.time.ns_per_ms);
+                if (pool.*.users == 0) due = @min(due, pool.*.idle_since_ns +| self.keeping.idle_ns);
+            }
+            if (due != Tidier.never) due = @max(due, now_ns +| self.keeping.look_ns);
+            self.tidy_due_ns.store(@min(due, self.tidy_due_ns.load(.monotonic)), .release);
+        }
+        destroyPools(self.allocator, doomed);
+    }
+
+    /// The pool that `before` puts first, held as a transfer holds one: its
+    /// connections are closed outside of the lock, and another thread's
+    /// transfer need not wait for that. Null: `before` wants none.
+    fn holdPool(self: *NetworkContext, now_ns: u64, comptime before: fn (*const Pool, ?*const Pool, u64) bool) ?*Pool {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        var first: ?*Pool = null;
+        var it = self.pools.valueIterator();
+        while (it.next()) |pool| {
+            if (before(pool.*, first, now_ns)) first = pool.*;
+        }
+        if (first) |pool| pool.users += 1;
+        return first;
+    }
+
+    /// `tidy` has not looked at `pool` in the look that began at `now_ns`.
+    fn unseen(pool: *const Pool, _: ?*const Pool, now_ns: u64) bool {
+        return pool.seen_ns != now_ns;
+    }
+
+    /// `pool` keeps an idle connection, and none of `other`'s has been idle
+    /// for as long as its oldest.
+    fn older(pool: *const Pool, other: ?*const Pool, _: u64) bool {
+        const next_ms = pool.kept.next_ms orelse return false;
+        const other_ms = (other orelse return true).kept.next_ms orelse return true;
+        return next_ms < other_ms;
+    }
+
+    fn letGoOf(self: *NetworkContext, pool: *Pool) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        pool.users -= 1;
     }
 
     /// Fetch 2.6 "obtain a connection" step 1.2: "Let connections be a set
@@ -873,7 +968,7 @@ pub const NetworkContext = struct {
     }
 
     /// The idle pools whose connections curl would no longer reuse
-    /// (`pool_idle_ns`) go onto `doomed`, out of the map; looked over at
+    /// (`keeping.idle_ns`) go onto `doomed`, out of the map; looked over at
     /// most once a second. Under `mutex`.
     fn sweepPools(self: *NetworkContext, now_ns: u64, doomed: *?*Pool) void {
         if (now_ns -| self.pools_swept_ns < std.time.ns_per_s) return;
@@ -881,7 +976,7 @@ pub const NetworkContext = struct {
         while (true) {
             var it = self.pools.valueIterator();
             const expired = while (it.next()) |pool| {
-                if (pool.*.users == 0 and now_ns -| pool.*.idle_since_ns >= pool_idle_ns) break pool.*;
+                if (pool.*.users == 0 and now_ns -| pool.*.idle_since_ns >= self.keeping.idle_ns) break pool.*;
             } else break;
             self.dropPool(expired, doomed);
         }
@@ -926,7 +1021,10 @@ pub const NetworkContext = struct {
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
         if (self.network_thread) |thread| return thread;
         if (self.network_thread_failed) return null;
-        self.network_thread = NetworkThread.create(self.allocator) catch |err| {
+        self.network_thread = NetworkThread.create(self.allocator, .{
+            .kept_connections = self.keeping.connections,
+            .tidier = .{ .context = self, .due_ns = &self.tidy_due_ns, .tidy = tidy },
+        }) catch |err| {
             log.warn("no network thread ({s}): the Browser's transfers fail", .{@errorName(err)});
             self.network_thread_failed = true;
             return null;
@@ -1051,9 +1149,13 @@ pub const Pool = struct {
     /// up: curl's own count of the share's handles (a share with one is
     /// never cleaned up: curl_share_cleanup refuses, CURLSHE_IN_USE).
     users: usize = 0,
-    /// When its last user let go (the platform's monotonic clock, ns),
-    /// while `users` is 0.
+    /// When a transfer last let go of it (the platform's monotonic clock,
+    /// ns): it is idle since then while `users` is 0.
     idle_since_ns: u64 = 0,
+    /// The network thread's (`NetworkContext.tidy`): what the share kept as
+    /// it last looked, and when that look began.
+    kept: Share.Kept = .{},
+    seen_ns: u64 = 0,
     /// Pools on their way out of the map, to be destroyed outside its lock.
     next: ?*Pool = null,
 
@@ -1068,6 +1170,43 @@ pub const Pool = struct {
         allocator.free(self.key);
         allocator.destroy(self);
     }
+};
+
+/// What a Browser keeps of the connections that no transfer uses (GitHub
+/// #1681, [ruling curl1590-8], [ruling curl1590-9]). RFC 9112 9.3 and 9.4
+/// leave the number and the time to the client.
+///
+///              at most   one that is idle       which it closes
+///   Chrome 160   256     5 minutes              when a request comes or ends
+///   Firefox 162  900     115 s (HTTP/2: 170 s)  by a timer
+///   Safari 27.3  not known: CFNetwork's, whose source is closed; a page
+///                with 60 servers found its connections again after 3 s
+///   Crane        256     2 minutes              by a timer
+///
+/// (Chromium net/socket/client_socket_pool_manager.cc
+/// g_socket_soft_cap_per_pool and client_socket_pool.cc
+/// g_used_idle_socket_timeout_s, at 160.0.8195.19; Gecko
+/// modules/libpref/init/all.js network.http.max-connections and
+/// network.http.keep-alive.timeout, StaticPrefList.yaml
+/// network.http.http2.timeout, and netwerk/protocol/http/
+/// nsHttpConnectionMgr.cpp PruneDeadConnectionsAfter, at 162.0.) All three
+/// have at most six to one server over HTTP/1.1, as Crane has
+/// (`max_connections_per_host`).
+///
+/// Crane keeps as many as Chrome, for the time after which curl would not use
+/// one again. An idle one holds about 58 KB over HTTP/2 and 23 KB over
+/// HTTP/1.1, and with the timer a tab that is left alone holds none. A server
+/// may close one sooner: that costs the next request a new connection, and
+/// nothing else (curl looks before it takes one; a request that crosses the
+/// server's end is `retryEmptyResponse`'s and curl_backend's `mayGoOutAgain`'s).
+pub const Keeping = struct {
+    /// How many connections at most, those in use among them.
+    connections: usize = 256,
+    /// How long one is kept that no transfer uses.
+    idle_ns: u64 = pool_idle_ns,
+    /// How long after a transfer's end, or after the last look, the network
+    /// thread looks over them, at the soonest (`NetworkContext.tidy`).
+    look_ns: u64 = 5 * std.time.ns_per_s,
 };
 
 /// How long a pool with no transfer is kept: curl's own age past which an
