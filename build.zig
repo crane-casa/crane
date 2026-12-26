@@ -3915,6 +3915,7 @@ pub fn build(b: *std.Build) void {
                     options.addOptionPath("changelog", b.path("CHANGELOG.md"));
                     options.addOptionPath("releasing", b.path("docs/releasing.md"));
                     options.addOptionPath("c_consumer", b.path("examples/c-consumer/main.c"));
+                    options.addOptionPath("release_tool", b.path("tools/release/main.zig"));
                     options.addOptionPath("nightly_unit", b.path("tools/release/systemd/crane-nightly.service"));
                     options.addOptionPath("entitlements", b.path("tools/release/crane.entitlements"));
                     options.addOptionPath("engine_licenses", b.path("tools/release/engine_licenses.txt"));

@@ -267,7 +267,8 @@ const Context = struct {
     env: *const std.process.Environ.Map,
     paths: Paths,
     log: *Log,
-    zig: []const u8,
+    /// Zig's own program. `zigIn` alone starts it.
+    zig_program: []const u8,
     gh: []const u8,
     mac_host: []const u8,
     dry_run: bool = false,
@@ -345,6 +346,12 @@ const Context = struct {
         }
         c.log.say(try std.fmt.allocPrint(c.arena, "FAILED after {d} min: {f}. It wrote", .{ minutes, ended.term }), ended.text);
         return error.CommandFailed;
+    }
+
+    /// Zig with `args`, after the words of `env`, in `tree`, which it builds
+    /// (targets.zigIn).
+    fn zigIn(c: *Context, tree: []const u8, env: []const []const u8, args: []const []const u8) !targets.Command {
+        return targets.zigIn(c.arena, tree, env, c.zig_program, args);
     }
 
     /// Run `argv` and answer its stdout, trimmed; error.CommandFailed
@@ -451,7 +458,7 @@ pub fn main(init: std.process.Init) !u8 {
             break :paths paths;
         },
         .log = &log,
-        .zig = init.environ_map.get("CRANE_RELEASE_ZIG") orelse "zig",
+        .zig_program = init.environ_map.get("CRANE_RELEASE_ZIG") orelse "zig",
         .gh = init.environ_map.get("CRANE_RELEASE_GH") orelse try std.fs.path.join(arena, &.{ home, ".local", "bin", "gh" }),
         .mac_host = init.environ_map.get("CRANE_MAC_HOST") orelse targets.default_mac_host,
     };
@@ -676,7 +683,7 @@ fn publishRun(c: *Context, what: Run, target_list: ?[]const u8, ref: []const u8,
     defer releaseQueues(c, &holds, ended_note);
 
     // main, fetched into the neutral root's checkout.
-    try prepareRoot(c);
+    try findRoot(c);
     if (Io.Dir.cwd().access(io, try std.fs.path.join(c.arena, &.{ c.paths.repo, ".git" }), .{})) |_| {} else |_| {
         try c.exec(null, &.{ "git", "clone", "--depth", "1", repo_url, c.paths.repo });
     }
@@ -687,6 +694,7 @@ fn publishRun(c: *Context, what: Run, target_list: ?[]const u8, ref: []const u8,
         c.log.line("crane_release: fetched {s}, not --commit={s}", .{ full_sha, ref });
         return 1;
     }
+    try prepareRoot(c, c.paths.repo);
     const short_sha = try c.capture(c.paths.repo, &.{ "git", "rev-parse", "--short=9", "HEAD" });
     c.log.line("{s} is {s} ({s})", .{ if (std.mem.eql(u8, ref, "main")) "main" else "--commit", short_sha, full_sha });
     // A release publishes only the tree that says it is that version
@@ -1861,12 +1869,13 @@ fn installHooks(c: *Context, dir: []const u8) !void {
 /// see the file's comment. `hold`: it holds the host's window queue from here
 /// to the end of the last build.
 fn buildTargets(c: *Context, list: []const targets.Target, repo: []const u8, tag: []const u8, short_sha: []const u8, out: []const u8, hold: bool) !u8 {
-    try prepareRoot(c);
+    const tree = try Io.Dir.cwd().realPathFileAlloc(c.io, repo, c.arena);
+    try prepareRoot(c, tree);
     try Io.Dir.cwd().createDirPath(c.io, out);
     var holds: Holds = .{};
     var host: HostWork = try .init(c, .{
         .targets = list,
-        .repo = try Io.Dir.cwd().realPathFileAlloc(c.io, repo, c.arena),
+        .repo = tree,
         .tag = tag,
         .short_sha = short_sha,
         .out = out,
@@ -1952,19 +1961,18 @@ fn makePart(c: *Context, w: *const TargetWork, part: phases.Part, pid: *std.atom
     };
     const held = try c.slot(try std.fmt.allocPrint(a, "release-{s}-{t}", .{ w.t.name, part }));
     defer c.releaseSlot(held);
-    var argv: std.ArrayList([]const u8) = .empty;
+    var env: std.ArrayList([]const u8) = .empty;
     // Every zig it runs uses the root's lib directory and global cache
     // (targets.Root), through the pool's zig shim (-j budget, QoS).
-    try argv.appendSlice(a, try c.paths.root.zigEnv(a));
+    try env.appendSlice(a, try c.paths.root.zigEnv(a));
     // Under qemu-user the target's C library comes from QEMU_LD_PREFIX:
     // with qemu registered in binfmt_misc the kernel starts a foreign
     // program itself, and the build runner's own `qemu -L` (-fqemu
     // --libc-runtimes) is never used ("qemu-aarch64: Could not open
     // '/lib/ld-linux-aarch64.so.1'", linux-1 2026-11-27).
-    if (w.t.run == .qemu) try argv.append(a, try std.fmt.allocPrint(a, "QEMU_LD_PREFIX={s}", .{try w.t.qemuLdPrefix(a)}));
-    try argv.appendSlice(a, &.{ c.zig, "build", step, "-j2", "--cache-dir", w.cache, "--prefix", w.zig_out });
-    try argv.appendSlice(a, w.args);
-    return c.make(w.repo, argv.items, try std.fmt.allocPrint(a, "{s}/crane-{s}-{s}-{t}.build.log", .{ w.out, w.tag, w.t.name, part }), pid);
+    if (w.t.run == .qemu) try env.append(a, try std.fmt.allocPrint(a, "QEMU_LD_PREFIX={s}", .{try w.t.qemuLdPrefix(a)}));
+    const build = try c.zigIn(w.repo, env.items, try std.mem.concat(a, []const u8, &.{ &.{ "build", step, "-j2", "--cache-dir", w.cache, "--prefix", w.zig_out }, w.args }));
+    return c.make(build.cwd, build.argv, try std.fmt.allocPrint(a, "{s}/crane-{s}-{s}-{t}.build.log", .{ w.out, w.tag, w.t.name, part }), pid);
 }
 
 /// What is left of a target when its program and its library are made: the
@@ -2054,7 +2062,8 @@ fn finishTarget(c: *Context, w: *const TargetWork) !void {
 
     // The asset.
     const name = try std.fmt.allocPrint(a, "crane-{s}-{s}", .{ tag, t.name });
-    const zig_version = c.capture(null, &.{ c.zig, "version" }) catch "?";
+    const asked = try c.zigIn(repo, &.{}, &.{"version"});
+    const zig_version = c.capture(asked.cwd, asked.argv) catch "?";
     const provenance = Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ engine_dir, "PROVENANCE" }), a, .limited(64 << 10)) catch "";
     // Only "V8 <tag> (<commit>)": the first line also names the host that built V8.
     const engine_line = notes_text.v8Line(provenance);
@@ -2275,37 +2284,35 @@ fn libraryConsumerCheck(c: *Context, t: targets.Target, repo: []const u8, out: [
     const root = try std.fs.path.join(a, &.{ dir, try package.topDirectory(a, .lib, tag, t.name) });
     const link_text = try Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ root, "lib", "crane-link.txt" }), a, .limited(64 << 10));
     const exe = try std.fs.path.join(a, &.{ root, "c-consumer" });
-    var argv: std.ArrayList([]const u8) = .empty;
-    var linker: []const u8 = "cc";
-    switch (t.builder) {
-        .macos => {
-            const arch = if (std.mem.startsWith(u8, t.zig_target, "aarch64")) "arm64" else "x86_64";
-            try argv.appendSlice(a, &.{ "cc", "-arch", arch, try std.fmt.allocPrint(a, "-mmacosx-version-min={s}", .{targets.macos_floor}) });
-        },
-        // The host's own C compiler, as a user links it (GitHub #225: zig cc
-        // adds libm by itself, so the check passed while gcc/GNU ld failed
-        // the published line). A target this host's cc does not build for
-        // (linux-arm64 here: no aarch64 C toolchain, only the runtime
-        // libraries qemu needs) is linked with zig cc, and the log says so.
-        .linux => if (t.run == .native) {
-            try argv.append(a, "cc");
-        } else {
-            c.log.line("{s}: library consumer linked with zig cc: no {s} C toolchain on this host (the link line is the native target's code)", .{ t.name, t.zig_target });
-            linker = "zig cc";
-            try argv.appendSlice(a, try c.paths.root.zigEnv(a));
-            try argv.appendSlice(a, &.{ c.zig, "cc", "-target", t.zig_target, try std.fmt.allocPrint(a, "-mcpu={s}", .{t.cpu}) });
-        },
-    }
-    try argv.appendSlice(a, &.{
+    // What the compiler gets, whichever it is.
+    var words: std.ArrayList([]const u8) = .empty;
+    try words.appendSlice(a, &.{
         try std.fs.path.join(a, &.{ repo, "examples", "c-consumer", "main.c" }),
         "-I",
         try std.fs.path.join(a, &.{ root, "include" }),
         try std.fs.path.join(a, &.{ root, "lib", "libcrane.a" }),
     });
-    var words = std.mem.tokenizeAny(u8, link_text, " \t\r\n");
-    while (words.next()) |w| try argv.append(a, w);
-    try argv.appendSlice(a, &.{ "-o", exe });
-    try c.exec(null, argv.items);
+    var system = std.mem.tokenizeAny(u8, link_text, " \t\r\n");
+    while (system.next()) |w| try words.append(a, w);
+    try words.appendSlice(a, &.{ "-o", exe });
+    var linker: []const u8 = "cc";
+    const link: targets.Command = switch (t.builder) {
+        .macos => .{ .cwd = repo, .argv = try std.mem.concat(a, []const u8, &.{
+            &.{ "cc", "-arch", if (std.mem.startsWith(u8, t.zig_target, "aarch64")) "arm64" else "x86_64", try std.fmt.allocPrint(a, "-mmacosx-version-min={s}", .{targets.macos_floor}) },
+            words.items,
+        }) },
+        // The host's own C compiler, as a user links it (GitHub #225: zig cc
+        // adds libm by itself, so the check passed while gcc/GNU ld failed
+        // the published line). A target this host's cc does not build for
+        // (linux-arm64 here: no aarch64 C toolchain, only the runtime
+        // libraries qemu needs) is linked with zig cc, and the log says so.
+        .linux => if (t.run == .native) .{ .cwd = repo, .argv = try std.mem.concat(a, []const u8, &.{ &.{"cc"}, words.items }) } else foreign: {
+            c.log.line("{s}: library consumer linked with zig cc: no {s} C toolchain on this host (the link line is the native target's code)", .{ t.name, t.zig_target });
+            linker = "zig cc";
+            break :foreign try c.zigIn(repo, try c.paths.root.zigEnv(a), try std.mem.concat(a, []const u8, &.{ &.{ "cc", "-target", t.zig_target, try std.fmt.allocPrint(a, "-mcpu={s}", .{t.cpu}) }, words.items }));
+        },
+    };
+    try c.exec(link.cwd, link.argv);
     var run: std.ArrayList([]const u8) = .empty;
     switch (t.run) {
         .native, .rosetta => {},
@@ -2730,9 +2737,13 @@ const StepsWorld = struct {
         try Io.Dir.cwd().createDirPath(io, checkout);
         // A tree of the commit of its own: the nightly's stays as it is.
         _ = try c.capture(null, &.{ "bash", "-o", "pipefail", "-c", "git -C \"$1\" archive \"$2\" | tar -xf - -C \"$3\"", "tree", c.paths.repo, w.commit, checkout });
-        const fetch = [_][]const u8{ c.zig, "build", "--fetch=all", "-j2" };
-        const first = try std.fmt.allocPrint(a, "ZIG_GLOBAL_CACHE_DIR={s}/first", .{tmp});
-        try c.exec(checkout, try std.mem.concat(a, []const u8, &.{ &.{ "env", first, try std.fmt.allocPrint(a, "ZIG_LOCAL_PKG_DIR={s}/first-trees", .{tmp}) }, &fetch }));
+        const fetch = [_][]const u8{ "build", "--fetch=all", "-j2" };
+        const from_network = try c.zigIn(checkout, &.{
+            "env",
+            try std.fmt.allocPrint(a, "ZIG_GLOBAL_CACHE_DIR={s}/first", .{tmp}),
+            try std.fmt.allocPrint(a, "ZIG_LOCAL_PKG_DIR={s}/first-trees", .{tmp}),
+        }, &fetch);
+        try c.exec(from_network.cwd, from_network.argv);
 
         const fetched = try std.fs.path.join(a, &.{ tmp, "first", "p" });
         var names: std.ArrayList([]const u8) = .empty;
@@ -2765,7 +2776,8 @@ const StepsWorld = struct {
         for (names.items) |name| {
             const file = try std.fs.path.join(a, &.{ fetched, name });
             Io.Dir.cwd().deleteTree(io, try std.fs.path.join(a, &.{ own, "p" })) catch {};
-            const hash = try c.capture(tmp, &.{ "env", try std.fmt.allocPrint(a, "ZIG_GLOBAL_CACHE_DIR={s}", .{own}), c.zig, "fetch", file });
+            const asked = try c.zigIn(checkout, &.{ "env", try std.fmt.allocPrint(a, "ZIG_GLOBAL_CACHE_DIR={s}", .{own}) }, &.{ "fetch", file });
+            const hash = try c.capture(asked.cwd, asked.argv);
             if (!std.mem.eql(u8, hash, name[0 .. name.len - ".tar.gz".len])) {
                 c.log.line("the package {s} gives back another hash: {s}", .{ name, hash });
                 return false;
@@ -2777,12 +2789,17 @@ const StepsWorld = struct {
         }
         // Nobody listens on port 9: whatever still asks the network fails.
         const dead = "http://127.0.0.1:9";
-        try c.exec(checkout, try std.mem.concat(a, []const u8, &.{ &.{
-            "env",                                                                "https_proxy=" ++ dead,
-            "http_proxy=" ++ dead,                                                "HTTPS_PROXY=" ++ dead,
-            "HTTP_PROXY=" ++ dead,                                                "ALL_PROXY=" ++ dead,
-            try std.fmt.allocPrint(a, "ZIG_GLOBAL_CACHE_DIR={s}/second", .{tmp}), try std.fmt.allocPrint(a, "ZIG_LOCAL_PKG_DIR={s}/second-trees", .{tmp}),
-        }, &fetch }));
+        const from_cache = try c.zigIn(checkout, &.{
+            "env",
+            "https_proxy=" ++ dead,
+            "http_proxy=" ++ dead,
+            "HTTPS_PROXY=" ++ dead,
+            "HTTP_PROXY=" ++ dead,
+            "ALL_PROXY=" ++ dead,
+            try std.fmt.allocPrint(a, "ZIG_GLOBAL_CACHE_DIR={s}/second", .{tmp}),
+            try std.fmt.allocPrint(a, "ZIG_LOCAL_PKG_DIR={s}/second-trees", .{tmp}),
+        }, &fetch);
+        try c.exec(from_cache.cwd, from_cache.argv);
         try Io.Dir.cwd().rename(second, Io.Dir.cwd(), made, io);
         try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ made, "SHA256SUMS" }), .data = sums.items });
         c.log.line("{d} packages in {s}: each has its own hash, and a build finds them all with no network", .{ names.items.len, made });
@@ -2920,7 +2937,8 @@ fn packageCheck(c: *Context, repo: []const u8, source: []const u8, engine_dir: [
     // tarball). The consumer's build fetches the URL itself, and stores it
     // right.
     const fetch_cache = try std.fs.path.join(a, &.{ work, "fetch-cache" });
-    const fetched = try c.capture(consumer, &.{ "env", try std.fmt.allocPrint(a, "ZIG_GLOBAL_CACHE_DIR={s}", .{fetch_cache}), c.zig, "fetch", url });
+    const fetch = try c.zigIn(consumer, &.{ "env", try std.fmt.allocPrint(a, "ZIG_GLOBAL_CACHE_DIR={s}", .{fetch_cache}) }, &.{ "fetch", url });
+    const fetched = try c.capture(fetch.cwd, fetch.argv);
     const hash = std.mem.trim(u8, fetched[(std.mem.lastIndexOfScalar(u8, fetched, '\n') orelse 0)..], " \n");
     c.log.line("package-check: {s} is {s}", .{ url, hash });
     // The example's build.zig.zon, with crane named by URL and hash.
@@ -2930,10 +2948,9 @@ fn packageCheck(c: *Context, repo: []const u8, source: []const u8, engine_dir: [
     const by_hash = try std.fmt.allocPrint(a, ".url = \"{s}\",\n            .hash = \"{s}\",", .{ url, hash });
     const rewritten = try std.mem.concat(a, u8, &.{ zon[0..at], by_hash, zon[at + by_path.len ..] });
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ consumer, "build.zig.zon" }), .data = rewritten });
-    var argv: std.ArrayList([]const u8) = .empty;
-    try argv.appendSlice(a, &.{ c.zig, "build", "test", "-j2", try std.fmt.allocPrint(a, "-Dv8-dir={s}", .{engine_dir}) });
-    if (cache) |dir| try argv.appendSlice(a, &.{ "--cache-dir", dir });
-    const largest_mb = try c.make(consumer, argv.items, try std.fs.path.join(a, &.{ work, "build.log" }), pid);
+    const own_cache: []const []const u8 = if (cache) |dir| &.{ "--cache-dir", dir } else &.{};
+    const build = try c.zigIn(consumer, &.{}, try std.mem.concat(a, []const u8, &.{ &.{ "build", "test", "-j2", try std.fmt.allocPrint(a, "-Dv8-dir={s}", .{engine_dir}) }, own_cache }));
+    const largest_mb = try c.make(build.cwd, build.argv, try std.fs.path.join(a, &.{ work, "build.log" }), pid);
     c.log.line("package-check: OK - crane fetched by URL and hash built both consumers, and both ran", .{});
     Io.Dir.cwd().deleteTree(io, work) catch {};
     return largest_mb;
@@ -3091,28 +3108,33 @@ fn scanCommand(c: *Context, args: []const []const u8) !u8 {
     return if (found == 0) 0 else 1;
 }
 
+/// Refuses to begin without the release root, which root makes once.
+fn findRoot(c: *Context) !void {
+    Io.Dir.cwd().access(c.io, c.paths.root_dir, .{}) catch {
+        c.log.line("crane_release: the release root {s} does not exist; root makes it once: sudo install -d -o $USER {s}", .{ c.paths.root_dir, c.paths.root_dir });
+        return error.NoReleaseRoot;
+    };
+}
+
 /// The neutral root (targets.Root), ready for a build: it exists - root
 /// made it once, owned by this user - and holds the release's caches and
 /// its two links, `zig-lib` to the lib directory of the zig this run uses
 /// (`zig env`) and `v8` to the V8 archives (~/crane-release-assets/v8, or
-/// CRANE_RELEASE_V8). A link already right is kept.
-fn prepareRoot(c: *Context) !void {
+/// CRANE_RELEASE_V8). A link already right is kept. `tree` is the checkout that
+/// is built, at its commit already: the Zig that it pins is the one that is asked.
+fn prepareRoot(c: *Context, tree: []const u8) !void {
     const io = c.io;
     const r = c.paths.root;
-    Io.Dir.cwd().access(io, c.paths.root_dir, .{}) catch {
-        c.log.line("crane_release: the release root {s} does not exist; root makes it once: sudo install -d -o $USER {s}", .{ c.paths.root_dir, c.paths.root_dir });
-        return error.NoReleaseRoot;
-    };
+    try findRoot(c);
     // The toolchain's own lib directory, not one ZIG_LIB_DIR already names.
-    const zig_env = try c.capture(null, &.{ "env", "-u", "ZIG_LIB_DIR", c.zig, "env" });
-    const printed_lib_dir = targets.libDirFromZigEnv(zig_env) orelse {
-        c.log.line("crane_release: `{s} env` names no lib_dir", .{c.zig});
+    const asked = try c.zigIn(tree, &.{ "env", "-u", "ZIG_LIB_DIR" }, &.{"env"});
+    const printed_lib_dir = targets.libDirFromZigEnv(try c.capture(asked.cwd, asked.argv)) orelse {
+        c.log.line("crane_release: `{s}` names no lib_dir", .{try std.mem.join(c.arena, " ", asked.argv)});
         return error.NoZigLibDir;
     };
-    // Relative when the toolchain is under this run's working directory
-    // (targets.absoluteLibDir): `zig env` ran here, so it resolves against it.
-    const cwd = try std.process.currentPathAlloc(c.io, c.arena);
-    const lib_dir = try targets.absoluteLibDir(c.arena, cwd, printed_lib_dir);
+    // Relative when the toolchain is under the directory that `zig env` ran in
+    // (targets.absoluteLibDir).
+    const lib_dir = try targets.absoluteLibDir(c.arena, asked.cwd, printed_lib_dir);
     // CRANE_RELEASE_V8: another directory of <version>/<target>-static
     // archives (a proof build on a host that is not a release host).
     const engine_dir = c.env.get("CRANE_RELEASE_V8") orelse try std.fs.path.join(c.arena, &.{ c.paths.assets, "v8" });
