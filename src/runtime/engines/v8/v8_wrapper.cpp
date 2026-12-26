@@ -11383,7 +11383,8 @@ extern "C" bool v8_NodeWrapper_TakeYoung(const FunctionCallbackInfo<Value>* info
 extern "C" bool v8_Debug_IsCopy(Isolate* isolate, const Global<Object>* prepared, internal::Address address) {
     HandleScope scope(isolate);
     const internal::Address* word = &address;
-    Local<Object> object = Local<Object>::New(isolate, *reinterpret_cast<const Local<Object>*>(&word));
+    // (In parentheses: a handle, for which nothing is allocated - collects.h.)
+    Local<Object> object = (Local<Object>::New)(isolate, *reinterpret_cast<const Local<Object>*>(&word));
     Local<Object> pattern = prepared->Get(isolate);
     if (!object->IsApiWrapper() || object == pattern || object->GetPrototype() != pattern->GetPrototype()) return false;
     if (object->InternalFieldCount() != pattern->InternalFieldCount() || tableEntryOf(address) != 0) return false;
@@ -11399,7 +11400,7 @@ extern "C" bool v8_Debug_IsCopy(Isolate* isolate, const Global<Object>* prepared
 extern "C" bool v8_Debug_IsYoungWrapper(Isolate* isolate, const Global<Object>* prepared, internal::Address address, void* slot) {
     HandleScope scope(isolate);
     const internal::Address* word = &address;
-    Local<Object> object = Local<Object>::New(isolate, *reinterpret_cast<const Local<Object>*>(&word));
+    Local<Object> object = (Local<Object>::New)(isolate, *reinterpret_cast<const Local<Object>*>(&word));
     if (!object->IsApiWrapper() || object->InternalFieldCount() != 0) return false;
     if (prepared) {
         Local<Object> pattern = prepared->Get(isolate);
