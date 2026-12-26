@@ -266,8 +266,8 @@ pub const PageFonts = struct {
 };
 
 /// A length of a font size of 1 px in 1/2048 em.
-fn inUnits(length: f32) u16 {
-    return @intFromFloat(@round(std.math.clamp(length * units_per_em, 0, 65535)));
+fn inUnits(length: f64) f64 {
+    return std.math.clamp(length * units_per_em, 0, 65535);
 }
 
 fn scaledBetween(face: *const platform.LayoutFace, units: i16) i16 {

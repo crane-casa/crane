@@ -2697,9 +2697,9 @@ pub const LayoutFace = struct {
     /// Of its lines, with what its rule says in the font's place
     /// (ascent-override, descent-override, line-gap-override). Below the baseline is
     /// positive.
-    ascent: f32,
-    descent: f32,
-    line_gap: f32,
+    ascent: f64,
+    descent: f64,
+    line_gap: f64,
     x_height: f32,
     cap_height: f32,
     /// unicode-range.

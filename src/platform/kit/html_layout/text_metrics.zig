@@ -40,11 +40,12 @@ const PageFonts = @import("page_fonts.zig").PageFonts;
 pub const units_per_em: f64 = 2048;
 
 /// A face's metrics: hhea's ascender, descender (positive) and line gap,
-/// and the advances of U+0020..U+00FF, all in 1/2048 em.
+/// and the advances of U+0020..U+00FF, all in 1/2048 em. (The first three with
+/// their fractions, where the font has another em.)
 pub const Face = struct {
-    ascent: u16,
-    descent: u16,
-    line_gap: u16,
+    ascent: f64,
+    descent: f64,
+    line_gap: f64,
     /// How high its small letters and its capitals are: OS/2 sxHeight and
     /// sCapHeight, and in DejaVu's, which have neither, the tops of "x" and "H",
     /// as Skia takes them. (Ahem's em is 1,000 units of its own.)
@@ -129,21 +130,35 @@ pub const Font = struct {
         return @as(f32, @floatCast(@min(style.font_size * style.font_size_adjust * units_per_em / own, platform.max_layout_length)));
     }
 
+    /// How far the font goes above the baseline and below it, the A and the D of CSS 2 10.8.1: as the font says, and no whole px (GitHub #1664). So has WebKit
+    /// them; Chrome 160 rounds each, and Firefox 162 rounds each up, and the lines of a long page are pixels away from where they are by the specification.
     pub fn ascent(self: Font) f64 {
-        return @round(@as(f64, @floatFromInt(self.face.ascent)) * self.size / units_per_em);
+        return exact(self.face.ascent * self.size / units_per_em);
     }
 
     pub fn descent(self: Font) f64 {
-        return @round(@as(f64, @floatFromInt(self.face.descent)) * self.size / units_per_em);
+        return exact(self.face.descent * self.size / units_per_em);
+    }
+
+    /// To a 4096th of a px. What a font of 2048 units an em says at a whole size stands as it is then, and so does its half, and every sum of such numbers is
+    /// exact: letters as high as their line stand at its top and not a hair beside it, in a font of 1000 units too, whose tenths no sum has.
+    fn exact(length: f64) f64 {
+        return @round(length * 4096) / 4096;
+    }
+
+    /// The two in whole px, each by itself: as high as a line of the letters alone, without the gap that the font wants between two lines.
+    pub fn wholeAscent(self: Font) f64 {
+        return @round(self.face.ascent * self.size / units_per_em);
+    }
+
+    pub fn wholeDescent(self: Font) f64 {
+        return @round(self.face.descent * self.size / units_per_em);
     }
 
     /// How much of the em is over the baseline (CSS Inline 3 A.1): "the ascent and descent are both proportionally augmented or reduced to add up to
-    /// exactly 1em". Of the face's own, before they are rounded for a line.
+    /// exactly 1em".
     pub fn emAscent(self: Font) f64 {
-        // (Ahem's em is 1,000 units of its own.)
-        if (self.face.square) return 0.8 * self.size;
-        const over: f64 = @floatFromInt(self.face.ascent);
-        return self.size * over / (over + @as(f64, @floatFromInt(self.face.descent)));
+        return self.size * self.face.ascent / (self.face.ascent + self.face.descent);
     }
 
     /// The x-height (CSS Values 4's ex).
@@ -151,10 +166,10 @@ pub const Font = struct {
         return self.face.x_height * self.size / units_per_em;
     }
 
-    /// `line-height: normal` (Blink's LineSpacing: each part rounded).
+    /// `line-height: normal`: what the font wants, each part of it in whole px. So in Chrome 160 and in WebKit (Blink's and WebKit's `lineSpacing`); Firefox 162
+    /// has it to a 60th of a px.
     pub fn normalLineHeight(self: Font) f64 {
-        const gap = @round(@as(f64, @floatFromInt(self.face.line_gap)) * self.size / units_per_em);
-        return self.ascent() + self.descent() + gap;
+        return self.wholeAscent() + self.wholeDescent() + @round(self.face.line_gap * self.size / units_per_em);
     }
 
     /// How wide an average character is, in whole px where that is more, and the
@@ -614,9 +629,9 @@ pub fn metricsOf(family: []const u8, generic: platform.LayoutGenericFamily, bold
     const face = if (family.len != 0) (named(family) orelse return null).face(bold) else ofGeneric(generic, bold) orelse return null;
     return .{
         .units_per_em = 2048,
-        .ascent = @floatFromInt(face.ascent),
-        .descent = @floatFromInt(face.descent),
-        .line_gap = @floatFromInt(face.line_gap),
+        .ascent = @floatCast(face.ascent),
+        .descent = @floatCast(face.descent),
+        .line_gap = @floatCast(face.line_gap),
         .x_height = .of(@floatCast(face.x_height)),
         .cap_height = .of(@floatCast(face.cap_height)),
         .zero_advance = .of(@floatFromInt(face.advances['0' - 0x20])),
@@ -670,8 +685,8 @@ pub fn named(name: []const u8) ?*const Name {
 /// WPT's Ahem (tests/wpt/fonts/Ahem.ttf): every glyph a 1 em square,
 /// ascent 0.8 em, descent 0.2 em, no line gap.
 pub const ahem: Face = .of(.{
-    .ascent = 1638,
-    .descent = 410,
+    .ascent = 1638.4,
+    .descent = 409.6,
     .line_gap = 0,
     .x_height = 1638.4,
     .cap_height = 1638.4,
@@ -986,11 +1001,19 @@ pub const dejavu_sans_mono: Face = .of(.{
 
 const testing = std.testing;
 
-test "a 16px paragraph of the default face is 18px of line: 14 + 3 + 1, as Chrome measured" {
+test "a 16px paragraph of the default face is 18px of line, 14 + 3 + 1, and its letters are as high as the font says" {
     const font: Font = .{ .face = &liberation_serif, .size = 16 };
-    try testing.expectEqual(@as(f64, 14), font.ascent());
-    try testing.expectEqual(@as(f64, 3), font.descent());
-    try testing.expectEqual(@as(f64, 18), font.normalLineHeight());
+    try testing.expectEqual(1825.0 / 128.0, font.ascent());
+    try testing.expectEqual(443.0 / 128.0, font.descent());
+    try testing.expectEqual(18, font.normalLineHeight());
+    try testing.expectEqual([2]f64{ 14, 3 }, [2]f64{ font.wholeAscent(), font.wholeDescent() });
+    // A font of 1,000 units an em has tenths, of which no sum is exact: those here are.
+    for ([_]f64{ 13, 13.3333, 16, 17, 21.7 }) |size| {
+        const tenths: Font = .{ .face = &ahem, .size = size };
+        const leading = 40 - tenths.ascent() - tenths.descent();
+        try testing.expectApproxEqAbs(0.8 * size, tenths.ascent(), 1.0 / 8192.0);
+        try testing.expectEqual(40, (tenths.ascent() + leading / 2) + (tenths.descent() + leading / 2));
+    }
 }
 
 test "Ahem is exact: every glyph 1 em, ascent 0.8 em, descent 0.2 em" {

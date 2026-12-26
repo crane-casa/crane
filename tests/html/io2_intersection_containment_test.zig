@@ -17,7 +17,7 @@
 //! box with an area: `<b>x</b>` in an inline root, whose root intersection
 //! rectangle is the root's bounding box (Intersection Observer 3.2.4, an
 //! element root with no content clip) - one glyph of the UA's 16px serif,
-//! 8x17, with the HTML headless renderer's layout (#511); 0x0 built without
+//! 8 px by the 17.72 px of the font (#1664), with the HTML headless renderer's layout (#511); 0x0 built without
 //! layout. An empty block in flow (t1, t15) has no area but keeps its width:
 //! its intersectionRect is that width by 0, as Chrome, Firefox and Safari
 //! all report - a probe of lane lazy635 (tmp/probes/lazy635/pages/io0.html,
@@ -119,7 +119,7 @@ test "explicit-root targets outside the root's document or containing block chai
     // child through display:contents; an absolute box whose container is a
     // positioned box below the root.
     try page.expect("results.t1", if (platform.capabilities.layout == .unsupported) "true 1 0x0" else "true 1 1008x0");
-    try page.expect("results.t16", if (platform.capabilities.layout == .unsupported) "true 1 0x0" else "true 1 8x17");
+    try page.expect("results.t16", if (platform.capabilities.layout == .unsupported) "true 1 0x0" else "true 1 8x17.71875");
     try page.expect("results.t15", if (platform.capabilities.layout == .unsupported) "true 1 0x0" else "true 1 1008x0");
     try page.expect("results.t5", "true 1 0x0");
     // A sibling (not-in-containing-block-chain.html).

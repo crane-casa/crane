@@ -244,9 +244,9 @@ fn fieldLine(style: *const platform.LayoutStyle, font: text_metrics.Font) f64 {
 /// How high the line of a text field's text is, in a content box `height` px high.
 /// Where the page says that the field is higher than its line, the line is as high
 /// as its letters ask for, so that these are in the middle whatever its line height
-/// is, to half a pixel; where it is not, or only has a `min-height`, the line is in
-/// the middle and the letters on whole pixels of it, as anywhere
-/// (`style_mod.leadingAbove`). Blink's TextControlInnerEditorElement::
+/// is; where it is not, or only has a `min-height`, the line is in the middle and
+/// the letters where they stand on it (`style_mod.leadingAbove`), which is the same
+/// but for the font's line gap. Blink's TextControlInnerEditorElement::
 /// CreateInnerEditorStyle, which asks the declared height, whatever it is a
 /// percentage of; Gecko and WebKit have the letters in the middle of both.
 pub fn textLine(style: *const platform.LayoutStyle, height: f64, font: text_metrics.Font) f64 {
@@ -268,9 +268,9 @@ fn fileLine(style: *const platform.LayoutStyle, font: text_metrics.Font) [2]f64 
 }
 
 /// How high what a drop-down box says is. (Without the font's line gap, which
-/// `line-height: normal` has.)
+/// `line-height: normal` has: in whole px, as Chrome 160 and Safari 27.3 have the box.)
 fn labelHeight(style: *const platform.LayoutStyle, font: text_metrics.Font) f64 {
-    return if (style.line_height.kind == .normal) font.ascent() + font.descent() else style_mod.lineHeight(style, font);
+    return if (style.line_height.kind == .normal) font.wholeAscent() + font.wholeDescent() else style_mod.lineHeight(style, font);
 }
 
 /// How high a drop-down box is that nothing says the height of.

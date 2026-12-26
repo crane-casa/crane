@@ -734,6 +734,9 @@ pub const Item = struct {
     /// Something in it has, or had, a percentage of its height: its contents are
     /// laid out again when that is another one (block.readsHeight).
     reads_height: bool = false,
+    /// It is a subgrid, and something in its first row stands by its first line there: the items
+    /// of the row that it is in share that line where they stand by theirs (grid.zig `lends`).
+    lends_line: bool = false,
 
     const nan = std.math.nan(f64);
 

@@ -315,15 +315,15 @@ pub const Line = struct {
     /// How large the font is drawn (CSS Fonts 5 4.2, size-adjust): it is of the letters and of everything else that the font says, what the rule says in its
     /// place too, and is in the others already.
     scale: f32,
-    ascent: f32,
-    descent: f32,
-    line_gap: f32,
+    ascent: f64,
+    descent: f64,
+    line_gap: f64,
 
     pub fn of(face: *const font_loading.Face, metrics: *const platform.FontMetrics) Line {
-        const em: f32 = @floatFromInt(metrics.units_per_em);
-        const scale: f32 = percent(face, "size-adjust") orelse 1;
+        const em: f64 = @floatFromInt(metrics.units_per_em);
+        const scale: f64 = percent(face, "size-adjust") orelse 1;
         return .{
-            .scale = scale,
+            .scale = @floatCast(scale),
             .ascent = scale * (percent(face, "ascent-override") orelse metrics.ascent / em),
             .descent = scale * (percent(face, "descent-override") orelse metrics.descent / em),
             .line_gap = scale * (percent(face, "line-gap-override") orelse metrics.line_gap / em),
@@ -352,10 +352,10 @@ fn layoutFace(arena: Allocator, face: *const font_loading.Face, font: *const Loa
 }
 
 /// What the face's rule says for `name`; null for `normal`, and for nothing.
-fn percent(face: *const font_loading.Face, comptime name: []const u8) ?f32 {
+fn percent(face: *const font_loading.Face, comptime name: []const u8) ?f64 {
     var stream = css.properties.Stream.init(face.getDescriptor(name));
     const token = stream.next();
-    return if (token.token_type == .percentage) @floatCast((token.numeric_value orelse return null) / 100) else null;
+    return if (token.token_type == .percentage) (token.numeric_value orelse return null) / 100 else null;
 }
 
 /// `axes` as far as the rule of `face` lets them go, with what the rule sets itself (CSS Fonts 4 7.2, steps 2 and 6). One that says nothing of an axis leaves it to

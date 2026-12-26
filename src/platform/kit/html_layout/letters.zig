@@ -152,8 +152,9 @@ pub fn ink(style: *const LayoutStyle, text: []const u8) platform.TextInk {
     }
     return .{
         .width = read.width(font),
-        .ascent = font.ascent(),
-        .descent = font.descent(),
+        // (HTML 4.12.5.1.12 has no rounding of `fontBoundingBoxAscent`; Chrome 160, Firefox 162 and Safari 27.3 all have whole px, Firefox larger ones.)
+        .ascent = font.wholeAscent(),
+        .descent = font.wholeDescent(),
         .em_ascent = font.emAscent(),
         .ink = if (right < left) .{} else .{ .x = left, .y = -highest, .width = right - left, .height = highest - lowest },
     };

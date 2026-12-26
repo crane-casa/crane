@@ -773,9 +773,10 @@ const Metrics = struct { above: f64, below: f64, ascent: f64, descent: f64 };
 fn metricsOf(style: *const LayoutStyle, font: Font) Metrics {
     const ascent = font.ascent();
     const descent = font.descent();
-    const leading = style_mod.lineHeight(style, font) - (ascent + descent);
-    const over = style_mod.leadingAbove(leading);
-    return .{ .above = ascent + over, .below = descent + leading - over, .ascent = ascent, .descent = descent };
+    const height = style_mod.lineHeight(style, font);
+    // (So the two make up `height` to the last digit.)
+    const above = ascent + style_mod.leadingAbove(height - (ascent + descent));
+    return .{ .above = above, .below = height - above, .ascent = ascent, .descent = descent };
 }
 
 /// Where vertical-align puts a box on its line: how far its baseline is below

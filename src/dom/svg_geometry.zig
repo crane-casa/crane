@@ -2936,9 +2936,9 @@ const TextCollector = struct {
         return measured;
     }
 
-    /// How much larger than in its own coordinates the text is on the page. Its letters are measured as large as they are there: a renderer has
-    /// whole pixels for the height of a font (Blink's LayoutSVGInlineText::ComputeNewScaledFontForStyle, WebKit's RenderSVGInlineText the
-    /// same; Gecko's SVGTextFrame keeps the size between 8 and 200). 1 with `text-rendering: geometricPrecision`, and in a box that a
+    /// How much larger than in its own coordinates the text is on the page. Its letters are measured as large as they are there, for a renderer may
+    /// have them in whole pixels (Blink's LayoutSVGInlineText::ComputeNewScaledFontForStyle, WebKit's RenderSVGInlineText the same; Gecko's
+    /// SVGTextFrame keeps the size between 8 and 200). 1 with `text-rendering: geometricPrecision`, and in a box that a
     /// transform turns around: that has no place on the page yet.
     fn scaleOf(self: *TextCollector, style: *const ComputedStyle) Error!f64 {
         if (self.drawing.finding or style.keyword(.text_rendering) == .geometricprecision) return 1;

@@ -357,6 +357,7 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
     _ = try block.layoutBlockLevel(ctx, index, offer, .shrink);
     const now = tree.get(index);
     if (now.width != box.width or now.height != box.height or !box_tree.Item.same(now.baseline, box.baseline)) return false;
+    if (tree.itemOf(index).?.lends_line != before.lends_line) return false;
     // The automatic ones are the container's to say.
     now.margin = box.margin;
     return true;
