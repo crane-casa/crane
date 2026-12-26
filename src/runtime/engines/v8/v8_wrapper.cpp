@@ -11256,6 +11256,37 @@ extern "C" void v8_test_Isolate_MinorGC(Isolate* isolate, uint32_t n) {
     }
 }
 
+/// Tests alone: empty `isolate`'s young generation (entered by the caller) and
+/// fill it again but for its last `room` bytes, so that the first allocation
+/// they are too few for begins a young collection. A test that goes through
+/// `room` has one at every allocation of a call, one after the other
+/// (tests/v8/every_allocation.zig; GitHub #1632), which filling by the
+/// thousand meets by chance. Whole words. What is left is V8's own count
+/// (SemiSpaceNewSpace::Available: the page's rest and the pages after it).
+/// False, with no more filled in, when `room` cannot be reached.
+extern "C" bool v8_test_Isolate_LeaveYoung(Isolate* isolate, uint32_t room) {
+    v8_test_Isolate_MinorGC(isolate, 2);
+    HeapSpaceStatistics statistics;
+    size_t space = 0;
+    while (isolate->GetHeapSpaceStatistics(&statistics, space) && strcmp(statistics.space_name(), "new_space") != 0) space++;
+    // A one-byte String is its header - map, hash, length - and its
+    // characters, in whole words; one of fewer than three is V8's own. The
+    // longest is far from what V8 would keep a page's rest for.
+    constexpr size_t kHeader = 12, kLeast = 16, kMost = 1024;
+    uint8_t text[kMost];
+    memset(text, 'x', sizeof text);
+    while (isolate->GetHeapSpaceStatistics(&statistics, space)) {
+        const size_t left = statistics.space_available_size();
+        if (left == room) return true;
+        if (left < room + kLeast) return false;
+        const size_t over = left - room;
+        const size_t size = over <= kMost ? over : std::min(kMost, over - kLeast);
+        HandleScope scope(isolate);
+        (void)String::NewFromOneByte(isolate, text, NewStringType::kNormal, static_cast<int>(size - kHeader));
+    }
+    return false;
+}
+
 /// The bytes of the objects alive on `isolate`'s C++ heap, counted object by
 /// object (cppgc's detailed statistics: it finishes a running sweep and
 /// gives back the linear allocation buffers first, so freed objects, free

@@ -4512,6 +4512,11 @@ pub extern fn v8_test_NodeWrapper_DropAsYoung(isolate: *Isolate, slot: *anyopaqu
 /// tests/v8: at least `n` young-generation collections of `isolate`
 /// (entered), by filling its young generation with unreachable arrays.
 pub extern fn v8_test_Isolate_MinorGC(isolate: *Isolate, n: u32) void;
+/// tests/v8/every_allocation.zig: `isolate`'s young generation (entered)
+/// emptied, and filled again but for its last `room` bytes: the first
+/// allocation they are too few for begins a young collection. Whole words;
+/// false when `room` cannot be reached.
+pub extern fn v8_test_Isolate_LeaveYoung(isolate: *Isolate, room: u32) bool;
 /// tests/v8/wr8_anchor_free_test.zig: a full collection V8 does not force
 /// (critical memory pressure), after which the C++ heap sweeps lazily; whether
 /// the C++ heap is still collecting when it returns.
