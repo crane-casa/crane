@@ -2141,7 +2141,7 @@ test "the page's head says what the first two charts say, and names and tells th
     try testing.expect(has(page, "<title>Crane performance: round 26L</title>"));
     const time = "Crane 5.00 s, Chrome 10.00 s, Firefox 15.00 s, Ladybird 20.00 s, Lightpanda 25.00 s";
     const memory = "Crane 20 MB, Chrome 40 MB, Firefox 60 MB, Ladybird 80 MB, Lightpanda 100 MB";
-    const description = "Crane beside Chrome, Firefox, Ladybird and Lightpanda in plain numbers. 2 tests take " ++ time ++ ". A typical page takes " ++ memory ++ ". Round 26L, on Linux; lower is better.";
+    const description = "Crane beside Chrome, Firefox, Ladybird and Lightpanda in plain numbers. 2 tests take " ++ time ++ ". A typical page takes " ++ memory ++ ". Round 26L, on Linux, where Safari does not run; lower is better.";
     try testing.expectEqualStrings(description, try metaOf(a, page, "name=\"description\""));
     try testing.expectEqualStrings(description, try metaOf(a, page, "property=\"og:description\""));
     try testing.expectEqualStrings(description, try metaOf(a, page, "name=\"twitter:description\""));
@@ -2324,21 +2324,31 @@ test "how a browser was started is read from a test that it ran: one that it was
     try expectSays(try textOf(a, try sectionOf((try render(a, .{ .linux = &m }, .{})).index_html, "method")), "Chrome runs with --no-sandbox ,");
 }
 
-test "one call beside Chrome's says of which round Chrome's is" {
+test "one call beside Chrome's and Firefox's says of which round each is, and why one of them has none (GitHub #1639)" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     var recs: std.ArrayList(journal.Record) = .empty;
-    try recs.append(a, try rec(a, .{ .round = 26, .name = .crane, .ms = 3 }));
-    try recs.append(a, try rec(a, .{ .round = 26, .name = .chrome, .version = "160", .ms = 1 }));
+    // Chrome is ahead of Crane on dom.a, where Firefox gives no result, and Firefox on dom.b, where Chrome is behind Crane.
+    for ([_]struct { []const u8, f64, ?f64 }{ .{ "dom.a", 1, null }, .{ "dom.b", 4, 1 } }) |t| {
+        try recs.append(a, try rec(a, .{ .round = 26, .name = .crane, .workload = t[0], .ms = 3 }));
+        try recs.append(a, try rec(a, .{ .round = 26, .name = .chrome, .version = "160", .workload = t[0], .ms = t[1] }));
+        try recs.append(a, try rec(a, if (t[2]) |ms| .{ .round = 26, .name = .firefox, .version = "162", .workload = t[0], .ms = ms } else .{ .round = 26, .name = .firefox, .version = "162", .workload = t[0], .status = .timeout, .samples = &.{}, .instr = null }));
+    }
     const own = try report.build(a, recs.items);
     const same_day = try panelOf(try sectionOf((try render(a, .{ .linux = &own }, .{})).index_html, "behind"), "t");
+    try expectSays(try textOf(a, same_day), "in how many of 2 tests Crane 2 Chrome 1 Firefox 0 Each of Crane’s gaps to the better of the two, for one call. dom.a Crane 3,000 ns Chrome 1,000 ns Firefox timed out dom.b Crane 3,000 ns Chrome 4,000 ns Firefox 1,000 ns");
     try testing.expect(has(same_day, "data-tip=\"Chrome|1,000 ns\""));
-    try recs.append(a, try rec(a, .{ .round = 27, .name = .crane, .version = "2", .ms = 3 }));
+    try testing.expect(has(same_day, "data-tip=\"Firefox|timed out\""));
+    // What has no figure has no bar: three count, two and three are calls.
+    try testing.expectEqual(@as(usize, 3 + 2 + 3), std.mem.count(u8, same_day, "<span class=\"bar\""));
+    // The next day runs Crane alone.
+    for ([_][]const u8{ "dom.a", "dom.b" }) |workload| try recs.append(a, try rec(a, .{ .round = 27, .name = .crane, .version = "2", .workload = workload, .ms = 3 }));
     const m = try report.build(a, recs.items);
     const behind = try panelOf(try sectionOf((try render(a, .{ .linux = &m }, .{})).index_html, "behind"), "t");
     try testing.expect(has(behind, "data-tip=\"Crane|3,000 ns\""));
     try testing.expect(has(behind, "data-tip=\"Chrome, round 26L|1,000 ns\""));
+    try testing.expect(has(behind, "data-tip=\"Firefox, round 26L|1,000 ns\""));
 }
 
 test "a figure of a page that has changed since, of another version, or of a test that is gone does not stand beside Crane's" {
@@ -2500,18 +2510,19 @@ test "every test: a row of one call's numbers in one unit, and in words why a br
     try expectSays(try textOf(a, try panelOf(every, "i")), "dom.a 1,000,000 2,000,000 3,000,000 4,000,000 5,000,000");
     // In no sum and in no comparison.
     try expectSays(try textOf(a, try sectionOf(page, "headline")), "Wall time to run 2 tests once Crane 5.00 s");
-    try expectSays(try textOf(a, try panelOf(try sectionOf(page, "behind"), "t")), "Where Crane is slower than Chrome None of 3 tests.");
+    try expectSays(try textOf(a, try panelOf(try sectionOf(page, "behind"), "t")), "Where Crane is slower than Chrome or Firefox Slower than one of the other two in how many of 3 tests Crane 0 Chrome 3 Firefox 3");
     const left = try textOf(a, try sectionOf(page, "method"));
     try expectSays(left, "Tests that a browser did not finish Crane : url.reflect crashed Chrome : a11y.snapshot-docs not run");
     try expectSays(left, "Lightpanda : a11y.snapshot-docs not run, query.c timed out");
 }
 
-test "where Crane is behind Chrome: the eight widest gaps, the widest first, one call's numbers in one unit for both, a test's plain words over its name" {
+test "where Crane is behind Chrome or Firefox: how often each of the three is behind another, and Crane's eight widest gaps to the better of the two, the widest first, with all three in one unit (GitHub #1639)" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     var recs: std.ArrayList(journal.Record) = .empty;
-    // Ten tests behind by 11, 10, ... 2 times, one as fast, one ahead.
+    // Ten tests behind by 11, 10, ... 2 times, one as fast as Chrome, one ahead of both. Firefox takes twice what Chrome
+    // takes, but on dom.g10: there it alone is ahead of Crane, and Chrome is the slowest.
     const names = [_][]const u8{ "signals.any", "dom.g10", "dom.g9", "dom.g8", "dom.g7", "dom.g6", "dom.g5", "dom.g4", "dom.g3", "dom.g2", "dom.even", "dom.ahead" };
     for (names, 0..) |name, i| {
         const crane: f64 = switch (i) {
@@ -2520,18 +2531,147 @@ test "where Crane is behind Chrome: the eight widest gaps, the widest first, one
             else => 0.2 * @as(f64, @floatFromInt(11 - i)),
         };
         try recs.append(a, try rec(a, .{ .round = 26, .name = .crane, .version = "d7333c983ce", .workload = name, .ms = crane }));
-        try recs.append(a, try rec(a, .{ .round = 26, .name = .chrome, .version = "160.0.8195.19", .workload = name, .ms = 0.2 }));
+        try recs.append(a, try rec(a, .{ .round = 26, .name = .chrome, .version = "160.0.8195.19", .workload = name, .ms = if (i == 1) 4 else 0.2 }));
+        try recs.append(a, try rec(a, .{ .round = 26, .name = .firefox, .version = "162.0", .workload = name, .ms = if (i == 1) 0.2 else 0.4 }));
     }
     const m = try report.build(a, recs.items);
-    const behind = try sectionOf((try render(a, .{ .linux = &m }, .{})).index_html, "behind");
+    const page = (try render(a, .{ .linux = &m }, .{})).index_html;
+    const behind = try sectionOf(page, "behind");
     const time = try panelOf(behind, "t");
-    try expectSays(try textOf(a, time), "Where Crane is slower than Chrome 10 of 12 tests. The eight widest gaps, each for one call. AbortSignal.any() of two signals signals.any Crane 2,200 ns Chrome 200 ns dom.g10 Crane 2,000 ns Chrome 200 ns dom.g9 Crane 1,800 ns");
+    try expectSays(try textOf(a, time), "Where Crane is slower than Chrome or Firefox Slower than one of the other two in how many of 12 tests Crane 10 Chrome 2 Firefox 11 Crane’s eight widest gaps to the better of the two, each for one call. AbortSignal.any() of two signals signals.any Crane 2,200 ns Chrome 200 ns Firefox 400 ns dom.g10 Crane 2,000 ns Chrome 4,000 ns Firefox 200 ns dom.g9 Crane 1,800 ns");
     try testing.expectEqual(@as(usize, 8), std.mem.count(u8, time, "<figure class=\"pair\">"));
+    try testing.expect(has(time, "data-tip=\"Chrome|2 of 12 tests\""));
     try testing.expect(has(time, "dom.g4"));
     try testing.expect(!has(time, "dom.g3"));
-    // As many instructions and as much memory in both.
-    try expectSays(try textOf(a, try panelOf(behind, "i")), "Where Crane runs more instructions than Chrome None of 12 tests.");
-    try expectSays(try textOf(a, try panelOf(behind, "m")), "Where Crane uses more memory than Chrome None of 12 tests.");
+    // As many instructions and as much memory in all three: nobody is behind, and there is no list.
+    try expectSays(try textOf(a, try panelOf(behind, "i")), "Where Crane runs more instructions than Chrome or Firefox More instructions than one of the other two in how many of 12 tests Crane 0 Chrome 0 Firefox 0");
+    try expectSays(try textOf(a, try panelOf(behind, "m")), "Where Crane uses more memory than Chrome or Firefox More memory than one of the other two in how many of 12 tests Crane 0 Chrome 0 Firefox 0");
+    try expectSays(try textOf(a, try panelOf(behind, "c")), "Where Crane takes more CPU cycles than Chrome or Firefox Not measured in this round.");
+    inline for (.{ "m", "i", "c" }) |key| try testing.expectEqual(@as(usize, 0), std.mem.count(u8, try panelOf(behind, key), "<figure class=\"pair\">"));
+    // The filter of the table and the order that it gives go by the better of the two as well.
+    const every = try sectionOf(page, "round");
+    try expectSays(try textOf(a, every), "Only where Crane is behind Chrome or Firefox");
+    const table = try panelOf(every, "t");
+    for ([_][2][]const u8{ .{ "signals.any", "11.0000" }, .{ "dom.g10", "10.0000" }, .{ "dom.even", "1.0000" }, .{ "dom.ahead", "0.5000" } }) |row| {
+        const at = std.mem.indexOf(u8, table, try std.fmt.allocPrint(a, "<code>{s}</code>", .{row[0]})) orelse return error.NoSuchRow;
+        const line = table[std.mem.lastIndexOf(u8, table[0..at], "<tr") orelse return error.NoSuchRow .. at];
+        if (!std.mem.startsWith(u8, line, try std.fmt.allocPrint(a, "<tr data-gap=\"{s}\">", .{row[1]}))) {
+            std.debug.print("{s}: {s}\n", .{ row[0], line });
+            return error.AnotherGap;
+        }
+    }
+}
+
+/// The first piece of the page that names Chrome and not Firefox, or null: a heading, a sentence, an item, a label, a row,
+/// a list of bars (which names each browser once), what stands between two of these, or a text of an attribute. What one
+/// browser did not finish and how each was started are lists of each browser's own, and left out.
+fn chromeAlone(a: Allocator, page: []const u8) !?[]const u8 {
+    const blocks = [_][]const u8{ "title", "header", "section", "details", "summary", "figure", "table", "tr", "ul", "ol", "li", "h1", "h2", "h3", "h4", "p", "label", "legend", "footer", "body" };
+    const own = [_][]const u8{ "<details class=\"more\" id=\"left-out\">", "<details class=\"more\" id=\"engine-list\">" };
+    const said = [_][]const u8{ "content", "aria-label", "placeholder", "title", "alt", "data-tip" };
+    var start: usize = 0;
+    var i: usize = 0;
+    // Inside a list of bars or a table's row: one piece, tips and all.
+    var whole_of: ?[]const u8 = null;
+    while (std.mem.indexOfScalarPos(u8, page, i, '<')) |at| {
+        const end = std.mem.indexOfScalarPos(u8, page, at, '>') orelse page.len - 1;
+        const tag = page[at .. end + 1];
+        i = end + 1;
+        const closes = std.mem.startsWith(u8, tag, "</");
+        const from: usize = if (closes) 2 else 1;
+        const name = tag[from .. std.mem.indexOfAnyPos(u8, tag, from, " >/") orelse tag.len];
+        for ([_][2][]const u8{ .{ "script", "</script>" }, .{ "style", "</style>" } }) |code| if (!closes and std.mem.eql(u8, name, code[0])) {
+            i = std.mem.indexOfPos(u8, page, i, code[1]) orelse page.len;
+        };
+        if (whole_of) |outer| {
+            if (!closes or !std.mem.eql(u8, name, outer)) continue;
+            whole_of = null;
+        }
+        const is_block = for (blocks) |b| {
+            if (std.mem.eql(u8, b, name)) break true;
+        } else false;
+        if (is_block) {
+            if (chromeOnly(try textOf(a, page[start..at]))) return page[start..at];
+            start = i;
+            for (own) |o| if (std.mem.startsWith(u8, page[at..], o)) {
+                i = std.mem.indexOfPos(u8, page, at, "</details>") orelse page.len;
+                start = i;
+            };
+            if (!closes and (std.mem.eql(u8, name, "tr") or std.mem.startsWith(u8, tag, "<ol class=\"bars\""))) {
+                whole_of = name;
+                continue;
+            }
+        }
+        for (said) |attribute| {
+            const key = try std.fmt.allocPrint(a, " {s}=\"", .{attribute});
+            const value = (std.mem.indexOf(u8, tag, key) orelse continue) + key.len;
+            const text = tag[value .. std.mem.indexOfScalarPos(u8, tag, value, '"') orelse continue];
+            if (chromeOnly(text)) return text;
+        }
+    }
+    return null;
+}
+
+fn chromeOnly(text: []const u8) bool {
+    return has(text, "Chrome") and !has(text, "Firefox");
+}
+
+test "no heading, sentence, label or text of the head names Chrome without Firefox: Crane is measured against both, never against one (GitHub #1639)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // The page with all that it can say: two rounds of the five, the first on another kernel; a day of Crane alone; a day
+    // of Crane and one changed page, with the build before beside it, another way of measuring and a counted profile; tests
+    // in which Crane is behind; a day's own words; and a week of Safari.
+    var recs = try fiveBrowsers(a, 25, "2026-12-22T10:00:00Z");
+    for (recs.items) |*r| r.host.os = "Ubuntu 26.04.1 LTS (Linux 7.0.0-40-generic)";
+    try recs.appendSlice(a, (try threeRounds(a)).items);
+    try addEngine(a, &recs, 28, "2026-12-25T10:00:00Z", .{ .crane_control, "6d1c8ba7b60" }, 7, &three);
+    for ([_][5]f64{ .{ 5, 1, 2, 3, 4 }, .{ 5, 7, 2, 3, 4 }, .{ 5, 1, 9, 3, 4 } }, [_][]const u8{ "dom.x", "query.y", "style.z" }) |ms, workload| for (five, ms) |b, x| {
+        try recs.append(a, try rec(a, .{ .round = 28, .time = "2026-12-25T10:00:00Z", .name = b[0], .version = b[1], .workload = workload, .ms = x, .instr = @intFromFloat(x * 1e6), .cycles = @intFromFloat(x * 5e5), .steady = @intFromFloat(x * 1e7), .peak = @intFromFloat(x * 1e7) }));
+    };
+    for (five[1..]) |b| try recs.append(a, try rec(a, .{ .round = 28, .time = "2026-12-25T10:00:00Z", .name = b[0], .version = b[1], .workload = "a11y.snapshot-docs", .status = .unsupported, .samples = &.{}, .instr = null }));
+    for (recs.items) |*r| if (r.engine.name == .crane_control) {
+        r.engine.binary_sha256 = sha_b;
+    } else if (r.round >= 27 and r.engine.name == .crane) {
+        r.own_tasks = true;
+        if (r.round == 28) r.engine.optimize = "root ReleaseSafe, Crane modules ReleaseSafe, C libraries ReleaseSafe, sanitize_c trap, libc malloc, counted profile";
+    };
+    const linux = try report.build(a, recs.items);
+    var week: std.ArrayList(journal.Record) = .empty;
+    for ([_]EngineName{ .crane, .safari }, 1..) |e, times| try addEngine(a, &week, 1, "2026-12-20T10:00:00Z", .{ e, "27.2" }, times, &three);
+    for (week.items) |*r| r.host = mac_host;
+    const safari = try report.build(a, week.items);
+    const remarks = [_]Remark{ .{ .round = 28, .day = easternDay("2026-12-25T17:00:00Z").?, .text = "Other tests ran on the same machine." }, .{ .round = 24, .day = easternDay("2026-12-20T17:00:00Z").?, .text = "The machine was off." } };
+    const page = (try render(a, .{ .linux = &linux, .safari = &safari, .remarks = &remarks }, .{})).index_html;
+    // Each of its sentences that is not always there is.
+    const text = try textOf(a, page);
+    for ([_][]const u8{ "Before round 26L the machine changed", "From round 27L on, each repeat", "From round 28L on, Crane is built with a counted profile", "round 28L: Other tests ran", "round 24L is not shown", "What changed since", "Beside Safari, on a Mac", "Another browser runs a test again", "Chrome runs with --no-sandbox", "Tests that a browser did not finish" }) |sentence| try expectSays(text, sentence);
+    for (measures) |m| try testing.expect(std.mem.count(u8, try panelOfMeasure(try sectionOf(page, "behind"), m), "<figure class=\"pair\">") > 0);
+    if (try chromeAlone(a, page)) |piece| {
+        std.debug.print("Chrome without Firefox: {s}\n", .{piece[0..@min(piece.len, 400)]});
+        return error.ChromeAlone;
+    }
+    // What the walk over the page finds, each of its kinds.
+    for ([_][]const u8{
+        "<section><h2>Where Crane is slower than Chrome</h2><p>Firefox is another sentence.</p></section>",
+        "<p>Firefox</p><li>as Chrome&rsquo;s is</li>",
+        "<label><input type=\"checkbox\"> Only where Crane is behind Chrome</label>",
+        "<div>Crane beside Chrome<p>and Firefox</p></div>",
+        "<meta name=\"description\" content=\"Crane 5 s, Chrome 10 s\"><meta content=\"Firefox\">",
+        "<ol class=\"bars\"><li>Crane</li><li>Chrome</li></ol><p>Firefox</p>",
+        "<table><tr><th>Crane</th><th>Chrome</th></tr><tr><td>Firefox</td></tr></table>",
+    }) |one| if (try chromeAlone(a, one) == null) {
+        std.debug.print("not found: {s}\n", .{one});
+        return error.NotFound;
+    };
+    try testing.expect(try chromeAlone(a, "<h2>Chrome or Firefox</h2><ol class=\"bars\"><li data-tip=\"Chrome|1\">Chrome</li><li>Firefox</li></ol><script>\"Chrome\"</script><tr><td>Chrome</td><td>Firefox</td></tr>") == null);
+}
+
+fn panelOfMeasure(sec: []const u8, m: Measure) ![]const u8 {
+    return switch (m) {
+        inline else => |k| panelOf(sec, comptime k.key()),
+    };
 }
 
 test "what changed since the build before: one call's instructions before and now, four each way, and a round's name only for the build that round timed" {
@@ -2570,6 +2710,33 @@ test "Safari's latest week in plain numbers beside that day's Crane, over the te
     const text = try textOf(a, try sectionOf((try render(a, .{ .linux = &linux, .safari = &safari }, .{})).index_html, "safari"));
     try expectSays(text, "Safari runs only on macOS, so it is measured on a Mac once a week: December 20, 2026, Safari 27.2 beside that day’s Crane ( 83955295f67 ) on an Apple M4 Pro.");
     try expectSays(text, "Wall time 2 tests Crane 10.00 s Safari 30.00 s Memory used middle of 2 pages Crane 40.0 MB Safari 120 MB Instructions 2 tests Crane 6.00 billion Safari 18.0 billion CPU cycles 2 tests Crane 2.40 billion Safari 7.20 billion");
+    try expectSays(text, "Crane is slower than Safari in 0 of 2 tests, uses more memory in 0 of 2, runs more instructions in 0 of 2 and takes more CPU cycles in 0 of 2.");
+    // Another week, in which Crane takes three times what Safari takes, but on dom.a.
+    for (recs.items) |*r| if (r.round == 2 and !std.mem.eql(u8, r.workload, "dom.a")) {
+        r.engine.name = if (r.engine.name == .crane) .safari else .crane;
+    };
+    const slower = try report.build(a, recs.items);
+    try expectSays(try textOf(a, try sectionOf((try render(a, .{ .linux = &linux, .safari = &slower }, .{})).index_html, "safari")), "Crane is slower than Safari in 1 of 2 tests, uses more memory in 1 of 2, runs more instructions in 1 of 2 and takes more CPU cycles in 1 of 2.");
+}
+
+test "Safari, which runs only on macOS, is named at the page's top and in its head as not measured in the round, with a link to its section where there is one (GitHub #1639)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const linux = try report.build(a, (try fiveBrowsers(a, 26, "2026-12-23T18:50:00Z")).items);
+    var week: std.ArrayList(journal.Record) = .empty;
+    for ([_]EngineName{ .crane, .safari }) |e| try week.append(a, try rec(a, .{ .round = 1, .time = "2026-12-20T10:00:00Z", .name = e, .host = mac_host }));
+    const safari = try report.build(a, week.items);
+    for ([_]?*const Model{ &safari, null }) |of| {
+        const page = (try render(a, .{ .linux = &linux, .safari = of }, .{})).index_html;
+        // Over the four charts, which do not have it.
+        const top = page[std.mem.indexOf(u8, page, "<header").?..std.mem.indexOf(u8, page, "<section id=\"headline\"").?];
+        const line = "Safari runs only on macOS, so it is not measured in this round.";
+        try expectSays(try textOf(a, top), if (of != null) line ++ " Safari beside Crane on a Mac, December 20, 2026" else line);
+        try testing.expectEqual(of != null, has(top, "<a href=\"#safari\">"));
+        try testing.expectEqual(of != null, has(page, "<section id=\"safari\">"));
+        inline for (.{ "name=\"description\"", "property=\"og:description\"", "name=\"twitter:description\"" }) |tag| try expectSays(try metaOf(a, page, tag), "Round 26L, on Linux, where Safari does not run; lower is better.");
+    }
 }
 
 test "the way of measuring changed between two days of the chart: the page says that this day's step is not all Crane's" {
@@ -2713,7 +2880,7 @@ test "the sections in their order, and how it is measured: the runs in words, th
     const method = try textOf(a, try sectionOf(page, "method"));
     try expectSays(method, "Each browser runs every test three times on one idle machine: AMD RYZEN AI MAX+ 395 w/ Radeon 8060S, 32 cores, Ubuntu 26.04.1 LTS (Linux 7.0.0-44-generic). A bar shows the middle run.");
     try expectSays(method, "add up the tests that both browsers finished.");
-    try expectSays(method, "Chrome runs with --no-sandbox , because the machine lets no other program make the namespaces that its sandbox needs.");
+    try expectSays(method, "Chrome runs with --no-sandbox , because the machine lets no other program make the namespaces that its sandbox needs. Firefox needs no such flag.");
     // Behind the last summary, what each engine is and how it was started.
     try expectSays(method, "Chrome 160.0.8195.19 stable --headless=new --no-sandbox");
     for ([_][]const u8{ "srvq", "/b/x", "/home/" }) |private| try testing.expect(!has(page, private));
@@ -2736,8 +2903,9 @@ test "the page's own sentences are few and short: one line over each chart, no t
         }
         captions += 1;
     }
-    // One in each panel of the four sections, one under the rounds and one under the method.
-    try testing.expectEqual(@as(usize, 4 * 4 + 2), captions);
+    // One in each panel of three sections, one under the rounds, one under the method and one on Safari over the charts.
+    // Where Crane is behind, a chart says how often, and there is a line where there is a list: here it is nowhere behind.
+    try testing.expectEqual(@as(usize, 3 * 4 + 3), captions);
     try testing.expect(!has(page, "<details open"));
 }
 
