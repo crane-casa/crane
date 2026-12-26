@@ -2708,7 +2708,7 @@ important things people will give a fuck about"): one line over each chart, whic
 **Crane is measured against every major browser, never against one alone** (the user, 2026-12-26, GitHub #1639). Wherever
 the page says how Crane compares, it asks Chrome and Firefox (`linux_report.zig` `majors`) in each test: a sentence that
 names Chrome names Firefox as well, and says the same of each of them as of Crane. Safari runs only on macOS, so the page's
-top and its head say that this round does not have it, and its own section says in how many tests Crane is behind it. One
+top and its head say that this round does not have it, and the Mac's section has the same count for it. One
 test makes the page with everything on it that it can say, and fails on a heading, a sentence, a label, a row, a list of bars
 or a text of the head that names Chrome without Firefox. In order:
 1. **Four charts**: wall time, memory, instructions, CPU cycles; Crane, Chrome, Firefox, Ladybird and Lightpanda in
@@ -2739,8 +2739,10 @@ or a text of the head that names Chrome without Firefox. In order:
    retires 15 M instructions or more (`change_floor_instructions`: the harness's own mark-to-mark is about 1.44 M,
    overhead.empty) and that moved 1% or more. The numbers before are of the build that ran beside Crane, so they carry a
    round's name only where a round timed that build: round 26L's ran beside a build made two days after 25L's.
-4. **Safari's latest week**, on a Mac beside that day's Crane: the four totals over the tests both finished, and in how
-   many of them Crane is behind. A line over the first four charts says that Safari is not in them and links to it.
+4. **The week on a Mac**, where Safari runs (`writeMac`): that day's Crane, Safari, and each other major browser that ran
+   there. Of each measure the total over the tests that all of them finished, and beside it how often each is behind
+   another. Where that day's Crane is not the round's, it says that Crane has changed since. A line over the first four
+   charts says that Safari is not in them and links to it.
 5. **How it is measured**: how often each test ran, from which rounds the other browsers' figures are, the machine (its
    CPU, cores, OS, never its name), what each figure is; behind summaries, what each browser did not finish, and the
    engines with version, build and flags. Crane's runs and the others' are two numbers where they differ (`runsText`): a
