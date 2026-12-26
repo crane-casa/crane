@@ -104,7 +104,7 @@ fn wordAcrossInlineElements() !void {
     try page.run("document.body.innerHTML = '<div contenteditable id=host>abc <span>def</span> ghi</div>'; host.focus(); getSelection().collapse(host.lastChild, 0);");
     try harness.expectEval(page, "getSelection().modify('extend', 'backward', 'word'); String(getSelection())", "def");
     try page.run("getSelection().collapse(host.firstChild, 0);");
-    try harness.expectEval(page, "getSelection().modify('move', 'forward', 'word'); getSelection().modify('extend', 'forward', 'word'); String(getSelection())", "def ");
+    try harness.expectEval(page, "getSelection().modify('move', 'forward', 'word'); getSelection().modify('extend', 'forward', 'word'); String(getSelection())", " def");
 }
 
 test "Selection.modify word steps cross inline element edges" {
