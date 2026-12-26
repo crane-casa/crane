@@ -82,6 +82,12 @@ pub const RememberedSizes = struct {
     /// How many of them have a `relevance` that applies: no more than there are. And how many of these are relevant by what is in them.
     relevances: usize = 0,
     held: usize = 0,
+    /// Which layouts these were looked at in last, and how far they were scrolled (html.layout_reads.boxesAround), 0 before that, and whether what was
+    /// found then has not taken effect yet (html.relevant_contents `look`, `settle`).
+    looked_at: u64 = 0,
+    is_found: bool = false,
+    /// How many times they were looked at.
+    looks: u32 = 0,
 
     pub const Moment = struct {
         /// The layout's number (platform.currentLayout).

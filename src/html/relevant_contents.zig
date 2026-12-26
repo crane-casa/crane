@@ -63,6 +63,12 @@ pub fn look(document: *Instance) bool {
     if (dom.style.engine.rememberedSizes(document) == null or !layout_reads.forStyles(document, .make_current)) return false;
     const sizes = listOf(document) orelse return false;
     layout_reads.asked(document);
+    // (Where no box is elsewhere, none is nearer or farther away.)
+    const now = layout_reads.boxesAround(document);
+    if (now != 0 and sizes.looked_at == now) return false;
+    sizes.looked_at = now;
+    sizes.is_found = true;
+    sizes.looks +%= 1;
     var again = false;
     for (0..sizes.elements.count()) |at| {
         if (!sizes.elements.values()[at].relevance.applies) continue;
@@ -84,6 +90,8 @@ pub fn look(document: *Instance) bool {
 pub fn settle(document: *Instance) void {
     if (platform.capabilities.layout == .unsupported) return;
     const sizes = listOf(document) orelse return;
+    if (!sizes.is_found) return;
+    sizes.is_found = false;
     judge(document, sizes, .all) catch return;
 }
 

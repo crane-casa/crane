@@ -5,6 +5,7 @@
 const std = @import("std");
 const testing = std.testing;
 const platform = @import("platform");
+const dom = @import("dom");
 const helpers = @import("edges_node_holders_helpers.zig");
 
 const answers = [_][2][]const u8{
@@ -60,6 +61,32 @@ fn everyOne() !void {
     const names = try page.evaluate("relevant.names.length + ''");
     defer testing.allocator.free(names);
     try testing.expectEqual(answers.len, try std.fmt.parseInt(usize, names, 10));
+}
+
+fn looks() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(
+        \\document.head.innerHTML = '<style>.a { content-visibility: auto; contain-intrinsic-size: 50px 100px }</style>';
+        \\document.body.innerHTML = '<p id=p>x</p>' + '<div class=a>text</div>'.repeat(100);
+        \\globalThis.frames = async (n) => { for (let i = 0; i < n; i++) await new Promise((r) => requestAnimationFrame(r)); };
+    );
+    try page.settle();
+    const sizes = dom.style.engine.rememberedSizes(page.browser.current_context.?.document_instance.?) orelse return error.NoneRemembered;
+    const before = sizes.looks;
+    try testing.expect(before != 0);
+    // Frames in which the page changes a color, and nothing is elsewhere.
+    try page.run("(async () => { for (let i = 0; i < 20; i++) { document.getElementById('p').style.color = `rgb(${i}, 0, 0)`; await frames(1); } })();");
+    try page.settle();
+    try testing.expectEqual(before, sizes.looks);
+    try page.run("scrollTo(0, 3000);");
+    try page.settle();
+    try testing.expect(sizes.looks > before and sizes.looks <= before + 4);
+}
+
+test "a hundred such elements are looked at where a box may be elsewhere, and not in each frame" {
+    try helpers.onFreshThread(looks);
 }
 
 test "what an element with `content-visibility: auto` has in it is there while the element is near the window, or has the focus, the selection or an element of the top layer in it" {
