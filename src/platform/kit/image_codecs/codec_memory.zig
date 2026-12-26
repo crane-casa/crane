@@ -22,6 +22,9 @@ pub const CodecMemory = struct {
     /// Whose decode ran on this thread before: one below another leaves the
     /// outer one's as it was.
     outer: ?*CodecMemory = null,
+    /// The adapter's own word for where its library is left when there is no
+    /// memory (codec_memory.h).
+    escape: ?*anyopaque = null,
 
     pub fn begin(self: *CodecMemory) void {
         self.outer = of_this_call;
@@ -110,7 +113,101 @@ export fn crane_codec_free(block: ?*anyopaque) callconv(.c) void {
     header.allocator.rawFree(start[0..header.len], .@"1", @returnAddress());
 }
 
+export fn crane_codec_escape_to(jump: ?*anyopaque) callconv(.c) void {
+    if (of_this_call) |memory| memory.escape = jump;
+}
+
+export fn crane_codec_escape() callconv(.c) ?*anyopaque {
+    return if (of_this_call) |memory| memory.escape else null;
+}
+
+/// An allocator for one decode whose library may be left in the middle of its
+/// work: no more than `left` bytes at a time, and whatever is still out at the
+/// end is given back by `deinit`.
+pub const Bounded = struct {
+    child: std.mem.Allocator,
+    left: usize,
+    /// More was asked for than there was left: the file is at fault, and not the
+    /// machine.
+    exceeded: bool = false,
+    blocks: std.DoublyLinkedList = .{},
+
+    const Block = struct {
+        node: std.DoublyLinkedList.Node = .{},
+        len: usize,
+
+        fn all(self: *Block) []align(@alignOf(Block)) u8 {
+            return @as([*]align(@alignOf(Block)) u8, @ptrCast(self))[0..self.len];
+        }
+    };
+
+    pub fn allocator(self: *Bounded) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
+    }
+
+    pub fn deinit(self: *Bounded) void {
+        while (self.blocks.pop()) |node| self.child.rawFree(Block.all(@fieldParentPtr("node", node)), .of(Block), @returnAddress());
+        self.* = undefined;
+    }
+
+    /// (Of the smallest alignment alone, which is what `allocate` asks for.)
+    fn alloc(context: *anyopaque, len: usize, alignment: std.mem.Alignment, return_address: usize) ?[*]u8 {
+        const self: *Bounded = @ptrCast(@alignCast(context));
+        if (alignment.toByteUnits() > @alignOf(Block)) return null;
+        const with_block = std.math.add(usize, len, @sizeOf(Block)) catch std.math.maxInt(usize);
+        if (with_block > self.left) {
+            self.exceeded = true;
+            return null;
+        }
+        const bytes = self.child.rawAlloc(with_block, .of(Block), return_address) orelse return null;
+        self.left -= with_block;
+        const block: *Block = @ptrCast(@alignCast(bytes));
+        block.* = .{ .len = with_block };
+        self.blocks.append(&block.node);
+        return bytes + @sizeOf(Block);
+    }
+
+    fn resize(_: *anyopaque, _: []u8, _: std.mem.Alignment, _: usize, _: usize) bool {
+        return false;
+    }
+
+    fn remap(_: *anyopaque, _: []u8, _: std.mem.Alignment, _: usize, _: usize) ?[*]u8 {
+        return null;
+    }
+
+    fn free(context: *anyopaque, memory: []u8, _: std.mem.Alignment, return_address: usize) void {
+        const self: *Bounded = @ptrCast(@alignCast(context));
+        const block: *Block = @ptrCast(@alignCast(memory.ptr - @sizeOf(Block)));
+        self.blocks.remove(&block.node);
+        self.left += block.len;
+        self.child.rawFree(block.all(), .of(Block), return_address);
+    }
+};
+
 const testing = std.testing;
+
+test "a bounded memory gives no more than it has, counts what comes back, and leaves nothing out" {
+    var bounded: Bounded = .{ .child = testing.allocator, .left = 1000 };
+    const allocator = bounded.allocator();
+    const one = allocator.rawAlloc(400, .@"1", 0).?;
+    try testing.expect(!bounded.exceeded);
+    try testing.expectEqual(null, allocator.rawAlloc(600, .@"1", 0));
+    try testing.expect(bounded.exceeded);
+    const left = bounded.left;
+    _ = allocator.rawAlloc(100, .@"1", 0).?;
+    allocator.rawFree(one[0..400], .@"1", 0);
+    const again = allocator.rawAlloc(left, .@"1", 0).?;
+    @memset(again[0..left], 0xff);
+    try testing.expectEqual(null, allocator.rawAlloc(std.math.maxInt(usize), .@"1", 0));
+    // Two are still out: `testing.allocator` says if they stay.
+    bounded.deinit();
+    // The machine's own refusal is not the bound's.
+    var none: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = 0 });
+    var other: Bounded = .{ .child = none.allocator(), .left = 1000 };
+    defer other.deinit();
+    try testing.expectEqual(null, other.allocator().rawAlloc(10, .@"1", 0));
+    try testing.expect(!other.exceeded);
+}
 
 test "a library's block comes from the decode's allocator, any size and count of them, and zeroed where that is asked" {
     var memory: CodecMemory = .{ .allocator = testing.allocator };

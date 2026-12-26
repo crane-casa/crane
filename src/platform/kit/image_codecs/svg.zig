@@ -1,0 +1,116 @@
+//! kit/image_decoding's decoder of SVG pictures: Expat reads the XML, and pinned
+//! NanoSVG the geometry and the paints (svg.c, which has what stands around them,
+//! and the rows). Paths, shapes, fills, strokes, transforms and gradients are
+//! drawn; README.md has what is not.
+//!
+//! A drawing is the one picture whose size says nothing of its work and memory: a
+//! hundred bytes can ask for any amount of both. So both have a bound (GitHub
+//! #1541), of the kind that a picture's pixels have:
+//!
+//! - Memory: `most_memory`, and so much more for each byte of the file. It is the
+//!   decode's own, as libwebp's and dav1d's is (codec_memory.zig).
+//! - Work: `most_steps`, and so many more for each pixel. A step is a nanosecond or
+//!   a few: an edge that crosses a line of the raster, a pixel that is covered. They
+//!   are counted before they are done, so the bound is the same on every machine.
+//!
+//! Beyond either while it is read a drawing is no picture; while it is drawn, it is
+//! one with nothing in it, as one whose numbers the raster cannot hold is.
+
+const std = @import("std");
+const platform = @import("platform");
+const codec_memory = @import("codec_memory.zig");
+const CodecMemory = codec_memory.CodecMemory;
+// image_codecs.h, translated by build.zig (addCImport).
+const c = @import("image_codecs_c");
+
+const ImageError = platform.ImageError;
+const DecodedImage = platform.DecodedImage;
+
+const most_memory = 128 << 20;
+const memory_per_byte = 64;
+const most_steps = 1 << 28;
+const steps_per_pixel = 32;
+
+/// The memory of one decode, set up in place: `CodecMemory` is found by its address.
+const Memory = struct {
+    bounded: codec_memory.Bounded,
+    codec: CodecMemory,
+
+    fn begin(self: *Memory, allocator: std.mem.Allocator, len: usize) void {
+        self.bounded = .{ .child = allocator, .left = most_memory +| memory_per_byte *| len };
+        self.codec = .{ .allocator = self.bounded.allocator() };
+        self.codec.begin();
+    }
+
+    fn end(self: *Memory) void {
+        self.codec.end();
+        self.bounded.deinit();
+    }
+
+    /// Whether the machine had no memory, which is no word of the file.
+    fn failed(self: *const Memory) bool {
+        return self.codec.failed and !self.bounded.exceeded;
+    }
+};
+
+const Drawing = struct {
+    codec: *c.struct_crane_svg,
+    width: u32,
+    height: u32,
+    /// Less than 0: the file gives a size (platform.ImageMetadata).
+    ratio: f64,
+};
+
+/// The file read, its size held to the limits: `decode`'s first step and all of
+/// `metadata`, so that both fail at the same places.
+fn open(memory: *const Memory, bytes: []const u8, limits: platform.ImageLimits) ImageError!Drawing {
+    var width: f64 = 0;
+    var height: f64 = 0;
+    var ratio: f64 = 0;
+    var result: c_int = 0;
+    const codec = c.crane_svg_open(bytes.ptr, bytes.len, most_steps, &width, &height, &ratio, &result) orelse
+        return if (memory.failed()) error.OutOfMemory else error.Corrupt;
+    const size = try pixels(width, height, limits);
+    return .{ .codec = codec, .width = size[0], .height = size[1], .ratio = ratio };
+}
+
+/// An SVG's size in whole pixels, checked as the rasterizer needs it.
+fn pixels(width_f: f64, height_f: f64, limits: platform.ImageLimits) ImageError!struct { u32, u32 } {
+    if (!std.math.isFinite(width_f) or !std.math.isFinite(height_f) or width_f < 0 or height_f < 0) return error.Corrupt;
+    if (width_f > @as(f64, @floatFromInt(@min(limits.max_dimension, std.math.maxInt(c_int) / 4))) or
+        height_f > @as(f64, @floatFromInt(@min(limits.max_dimension, std.math.maxInt(c_int))))) return error.TooLarge;
+    const width: u32 = @intFromFloat(@ceil(width_f));
+    const height: u32 = @intFromFloat(@ceil(height_f));
+    const count = @as(u64, width) * height;
+    // NanoSVG indexes rows with signed int arithmetic.
+    if (width > limits.max_dimension or height > limits.max_dimension or count > limits.max_pixels or count > std.math.maxInt(c_int) / 4) return error.TooLarge;
+    return .{ width, height };
+}
+
+/// decodeImageMetadata's SVG ([ruling imgdecode1-1]): the file is read, for its
+/// size, and nothing is drawn. The memory is given back before this returns, and
+/// nobody's allocator is named for it here.
+pub fn metadata(bytes: []const u8, limits: platform.ImageLimits) ImageError!platform.ImageMetadata {
+    var memory: Memory = undefined;
+    memory.begin(std.heap.c_allocator, bytes.len);
+    defer memory.end();
+    const drawing = try open(&memory, bytes, limits);
+    return .{ .width = drawing.width, .height = drawing.height, .sizeless = drawing.ratio >= 0, .ratio = @max(0, drawing.ratio) };
+}
+
+/// The pixels are OWNED by `allocator`.
+pub fn decode(allocator: std.mem.Allocator, bytes: []const u8, limits: platform.ImageLimits) ImageError!DecodedImage {
+    var memory: Memory = undefined;
+    memory.begin(allocator, bytes.len);
+    defer memory.end();
+    const drawing = try open(&memory, bytes, limits);
+    const count = @as(u64, drawing.width) * drawing.height;
+    const output = try DecodedImage.allocPixels(allocator, @intCast(count * 4));
+    errdefer DecodedImage.freePixels(allocator, output);
+    @memset(output, 0);
+    const steps = most_steps + steps_per_pixel * count;
+    const whole = c.crane_svg_render(drawing.codec, output.ptr, @intCast(drawing.width), @intCast(drawing.height), @floatFromInt(steps)) == c.CRANE_COMPLETE;
+    if (memory.failed()) return error.OutOfMemory;
+    if (!whole) @memset(output, 0);
+    return .{ .width = drawing.width, .height = drawing.height, .pixels = .from(output), .status = if (whole) .complete else .corrupt, .empty = !whole };
+}

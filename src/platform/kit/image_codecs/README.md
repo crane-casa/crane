@@ -56,10 +56,10 @@ checks for undefined behaviour, which stay on, cost its C alone. The build
 (`av1_build.zig`) makes NASM from its pinned source for the machine that builds
 and asks nothing of the host; NASM is in no program that is shipped.
 
-Neither libwebp nor dav1d takes an allocator, so their malloc is Crane's
+libwebp, dav1d and NanoSVG take no allocator, so their malloc is Crane's
 (`codec_memory.h`, `codec_memory.zig`): each block comes from the allocator of the
-decode that runs on the thread, and says whose it is. A failed allocation is
-OutOfMemory.
+decode that runs on the thread, and says whose it is. Expat is given the same one.
+A failed allocation is OutOfMemory.
 
 SVG uses Expat's namespace-aware parser to feed NanoSVG's pinned private parser
 entry points, followed by its rasterizer. Malformed XML and a non-SVG root fail.
@@ -68,19 +68,26 @@ text, filters, masks, embedded images, animation and full CSS/layout are not a
 complete SVG browser renderer. Scripts never execute and external resources
 never load. Intrinsic/default sizing follows SVG2 8.12 and CSS Images 3 4.3.
 The interface currently supplies no host viewport, so the fallback is 300x150.
-NanoSVG uses signed fixed-point raster edges. Coordinates or flattened edge
-slopes outside that representation return a corrupt, transparent partial
-image with its known dimensions; they never reach its float-to-int conversion.
+NanoSVG uses signed fixed-point raster edges. Coordinates outside that
+representation return a corrupt, transparent partial image with its known
+dimensions; they never reach its float-to-int conversion.
 Its other conversions take what pow, roundf, fabsf, floorf and ceilf give, and
 `svg.c` has forms of its own of those five for it, whose results an int holds: a
 color is at most 255, an arc whose radii are too large is a straight line
 (GitHub #1535). A line in dashes too small to be seen, or too many, is drawn
 whole; the library would go along it for ever.
 
-The native contexts of libjpeg-turbo, Expat and NanoSVG use their own malloc/free
-and are destroyed on every return; the returned RGBA8 storage uses the platform
-caller's allocator. Tests
-check size limits before pixel allocation and cleanup when that allocation
+A drawing's size says nothing of what it asks for, so its memory and its work have
+a bound of their own (`svg.zig`; GitHub #1541), ten times and more what the
+largest of 2,100 real ones takes. The work is counted in steps before it is done,
+which NanoSVG's own rasterizer does not allow: it sorts the edges of a row by
+exchanging neighbours. So the rows are drawn by a loop of `svg.c`, in the same
+arithmetic and to the same pixels. NanoSVG goes on after a failed allocation with
+a null pointer; its malloc does not return then, and it is left by a jump.
+
+The native context of libjpeg-turbo uses its own malloc/free and is destroyed on
+every return; the returned RGBA8 storage uses the platform caller's allocator.
+Tests check size limits before pixel allocation and cleanup when that allocation
 fails. Native allocations additionally require `leaks --atExit` verification.
 
 kit/image_decoding selects these decoders for every built-in platform -
