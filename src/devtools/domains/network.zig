@@ -48,21 +48,19 @@ pub const State = struct {
     /// requests carry it only while Network is enabled (`applyHeaders`).
     /// OWNED (session.allocator).
     extra_headers: []host_overrides.ExtraHeader = &.{},
-    /// The session's emulateNetworkConditionsByRule / emulateNetworkConditions
-    /// rules, kept while Network is disabled too: the tab's requests follow
-    /// them only while Network is enabled (`applyRules`), and
-    /// Network.disable clears them. Chrome 157: rules set before enable
-    /// take effect at enable without being sent again, and disable clears
-    /// them (NetworkHandler::Disable's SetNetworkConditions({}, false); the
-    /// renderer tags a request with its throttling profile only through an
-    /// enabled Network agent) - raw-CDP probe, lane mcp4 F1-follow-up
-    /// ([ruling mcp4-F1b]), tmp/probes/mcp4-workers/result-3.txt. Only the
-    /// record's network rules are used; OWNED (session.allocator).
+    /// The session's rules. Those of emulateNetworkConditionsByRule hold from
+    /// the command on ([ruling cmds1-28], GitHub #1534): a client that keeps
+    /// its pages away from an address tells a popup so before it lets it go,
+    /// and Puppeteer enables this domain only for a page that somebody works
+    /// with. In Chrome 160 they hold for navigations from then on, and for
+    /// what the page itself asks for only while the domain is enabled. The one
+    /// rule of emulateNetworkConditions, the page's connection, holds while it
+    /// is (Chrome 157: raw-CDP probe, lane mcp4 F1-follow-up,
+    /// tmp/probes/mcp4-workers/result-3.txt). Network.disable clears either,
+    /// as in Chrome (NetworkHandler::Disable's SetNetworkConditions({},
+    /// false)). Only the record's network rules are used; OWNED
+    /// (session.allocator).
     rules: host_overrides.HostOverrides = .{},
-    /// Whether they came by rule, and so keep the browser away from an address
-    /// (`holdTheRestTo`). emulateNetworkConditions is about its page's
-    /// connection alone.
-    are_by_rule: bool = false,
     /// What the client loads through a frame (network_resource.zig), each OWNED, and the
     /// list (session.allocator). They end with the session, not with the domain.
     loads: std.ArrayListUnmanaged(*network_resource.Load) = .empty,
@@ -82,17 +80,21 @@ fn clear(session: *PageSession) void {
 /// Clear this session's network emulation overrides on its tab, firing a
 /// trusted `online` event if navigator.onLine transitioned back to online.
 fn dropNetworkEmulation(session: *PageSession) void {
-    holdTheRestTo(session, &.{}) catch {};
+    dropRules(session);
     const bc = frames.navigable(session, session.tab) orelse return;
     const owner: host_overrides.Owner = @intFromPtr(session);
-    if (bc.host_overrides.network_conditions_owner == owner) {
-        bc.host_overrides.freeNetworkConditions(bc.allocator);
-    }
     if (bc.host_overrides.network_state_owner == owner) {
         if (bc.host_overrides.setNetworkStateOffline(0, false)) {
             fireOnlineOfflineEvent(session, bc, "online");
         }
     }
+}
+
+/// The session's rules off its tab.
+fn dropRules(session: *PageSession) void {
+    holdTheRestTo(session, &.{}) catch {};
+    const bc = frames.navigable(session, session.tab) orelse return;
+    if (bc.host_overrides.network_conditions_owner == @intFromPtr(session)) bc.host_overrides.freeNetworkConditions(bc.allocator);
 }
 
 /// The session's extra headers onto its tab, which every request of its
@@ -106,13 +108,13 @@ fn applyHeaders(session: *PageSession) !void {
     try bc.host_overrides.setExtraHeaders(bc.allocator, @intFromPtr(session), session.states.Network.extra_headers);
 }
 
-/// The session's kept rules onto its tab (or, with none, the session's
-/// rules off it), while Network is enabled.
+/// The session's rules onto its tab (or, with none, the session's rules off
+/// it).
 fn applyRules(session: *PageSession) !void {
     const bc = frames.navigable(session, session.tab) orelse return;
-    const state = &session.states.Network;
-    try bc.host_overrides.setNetworkConditions(bc.allocator, @intFromPtr(session), state.rules.network_rules);
-    try holdTheRestTo(session, if (state.are_by_rule) state.rules.network_rules else &.{});
+    const rules = session.states.Network.rules.network_rules;
+    try bc.host_overrides.setNetworkConditions(bc.allocator, @intFromPtr(session), rules);
+    try holdTheRestTo(session, if (rules_mod.nameAddresses(rules)) rules else &.{});
 }
 
 /// The rules that keep its page away from an address onto the requests of its
@@ -313,11 +315,10 @@ pub fn emulateNetworkConditionsByRule(session: *PageSession, params: N.emulateNe
     // The compiled patterns go when the call ends: the session's record
     // keeps copies of them.
     defer rules_mod.freeRules(session.allocator, rules);
-    // Kept on the session; on the tab only while Network is enabled.
-    const state = &session.states.Network;
-    try state.rules.setNetworkConditions(session.allocator, @intFromPtr(session), rules);
-    state.are_by_rule = true;
-    if (state.enabled) try applyRules(session);
+    // Kept on the session, and on the tab from now on, whether Network is
+    // enabled or not (State.rules).
+    try session.states.Network.rules.setNetworkConditions(session.allocator, @intFromPtr(session), rules);
+    try applyRules(session);
     return .{ .ruleIds = try rules_mod.ruleIds(arena, params.matchedNetworkConditions.len) };
 }
 
@@ -341,8 +342,8 @@ pub fn emulateNetworkConditions(session: *PageSession, params: N.emulateNetworkC
         const one = [_]host_overrides.NetworkRule{.{ .url_pattern = "", .conditions = cond }};
         try state.rules.setNetworkConditions(session.allocator, owner, &one);
     }
-    state.are_by_rule = false;
-    if (state.enabled) try applyRules(session);
+    // Rules by address that this one replaces go in any case.
+    if (state.enabled) try applyRules(session) else dropRules(session);
     if (changed) fireOnlineOfflineEvent(session, bc, if (params.offline) "offline" else "online");
     return .{};
 }

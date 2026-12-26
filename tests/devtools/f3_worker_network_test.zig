@@ -1,14 +1,14 @@
 //! CDP Network on worker sessions (lane cdpworker1 batch F3b, GH #87): what
 //! Puppeteer's NetworkManager.addClient sends a worker target's session -
 //! Network.enable, its request rules, its extra headers, its user agent -
-//! reaches that worker's own requests, and only while Network is enabled;
-//! the page session's do not. Chrome for Testing 157.0.8103.78's answers,
+//! reaches that worker's own requests; the page session's do not. Chrome for Testing 157.0.8103.78's answers,
 //! from lane cdpworker1's raw-CDP probes (tmp/probes/cdpworker1/probe2.mjs
 //! -> result-chrome-1.txt, probe3.mjs -> result-chrome-3.txt) and lane
 //! mcp4's (tmp/probes/mcp4-workers/result-3.txt):
 //! - rules on a worker's session block its fetch; the page's do not;
-//! - rules with no Network.enable do not apply; Network.disable clears
-//!   rules and headers;
+//! - Network.disable clears rules and headers. (Rules with no
+//!   Network.enable do not apply there; in Crane they do: [ruling cmds1-28],
+//!   docs/deviations.md);
 //! - setExtraHTTPHeaders, Network.setUserAgentOverride and
 //!   Emulation.setUserAgentOverride reach the worker's requests, not its
 //!   navigator.userAgent;
