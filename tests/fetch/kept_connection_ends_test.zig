@@ -29,6 +29,12 @@ const server_file = setup_file.server_file;
 const network = @import("fetch").network;
 const NetworkRequest = network.NetworkRequest;
 
+test "kit/curl's question before a request goes out again is the curl fork's CURLOPT_RESENDFUNCTION" {
+    const kit = @import("kit_curl_share");
+    if (!kit.trust.enabled) return error.SkipZigTest;
+    try testing.expectEqual(@as(c_uint, network.curl_ffi.c.CURLOPT_RESENDFUNCTION), kit.options.CURLOPT_RESENDFUNCTION);
+}
+
 const Version = enum { http_2, http_1_1 };
 
 /// The methods, and a body for one that has a body.

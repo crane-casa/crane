@@ -975,11 +975,10 @@ pub const FetchJob = struct {
         self.network_requests_sent = 0;
         // A proxy that could not be reached: the same request again through
         // the next proxy of its URL's list (fallBackToNextProxy). Otherwise a
-        // connection that closed with no response byte: the request once
-        // more, on a new connection, when the browsers' majority would
-        // (retryEmptyResponse).
+        // connection that closed with no response byte: a GET, HEAD or
+        // OPTIONS once more, on a new connection (retryEmptyResponse).
         if (result) |_| {} else |err| if (self.client_failure == null) {
-            if (self.fallBackToNextProxy(err) or self.retryEmptyResponse(err, requests_sent)) {
+            if (self.fallBackToNextProxy(err, requests_sent) or self.retryEmptyResponse(err, requests_sent)) {
                 return .{ .network = .{ .request = &self.network_request.? } };
             }
         }
@@ -1948,7 +1947,15 @@ pub const FetchJob = struct {
     /// (ProxyRetryInfo, NetworkContext.proxyFailed) and the request takes the
     /// next proxy of its URL's list - direct:// when listed. False: it went
     /// direct, the error is no such failure, or no proxy is left.
-    fn fallBackToNextProxy(self: *FetchJob, err: NetworkError) bool {
+    ///
+    /// A POST, or any other request that is not safe, that has gone out
+    /// through this proxy goes no further: what became of it nobody says
+    /// (RFC 9110 9.2.2; GitHub #1682, [ruling curl1590-8]). Two proxies of
+    /// which the first takes the request and closes without an answer:
+    /// Chrome 160 and Safari 27.3's WebKit end the fetch with an error,
+    /// Firefox 162 sends a POST through the second as well. A GET goes on, as
+    /// in Firefox; Chrome and Safari end that one too.
+    fn fallBackToNextProxy(self: *FetchJob, err: NetworkError, requests_sent: u32) bool {
         switch (err) {
             NetworkError.DnsResolutionFailed,
             NetworkError.ConnectionRefused,
@@ -1961,22 +1968,13 @@ pub const FetchJob = struct {
             else => return false,
         }
         const request = if (self.network_request) |*r| r else return false;
+        if (requests_sent > 0 and !request.isSafe()) return false;
         const proxy = request.proxy orelse return false;
         if (proxy.url.len == 0) return false;
         const context = request.network orelse return false;
         const next = context.proxyFailed(request.url, proxy.url) orelse return false;
         request.proxy = .{ .url = next, .no_proxy = proxy.no_proxy };
         return true;
-    }
-
-    /// The methods a request on a FRESH connection that closed with no
-    /// response byte is sent again for: the safe methods Fetch can send
-    /// (Gecko's nsHttpRequestHead::IsSafeMethod is GET, HEAD, OPTIONS and
-    /// TRACE; TRACE is a forbidden method). See `retryEmptyResponse`.
-    fn resentOnEmptyClose(method: []const u8) bool {
-        return std.mem.eql(u8, method, "GET") or
-            std.mem.eql(u8, method, "HEAD") or
-            std.mem.eql(u8, method, "OPTIONS");
     }
 
     /// A request whose connection closed before any response byte
@@ -2006,9 +2004,11 @@ pub const FetchJob = struct {
     /// up to network.http.request.max-attempts (10); Safari's are CFNetwork's
     /// (closed source, the probe is the evidence). So:
     /// 1. A REUSED connection's request that received nothing is sent again
-    ///    whatever its method (Chrome, Firefox): libcurl does it below this
-    ///    layer (Curl_retry_request), pinned by
-    ///    tests/fetch/net_nav1_empty_response_retry_test.zig.
+    ///    below this layer (curl_backend.zig mayGoOutAgain, asked by
+    ///    libcurl): GET, HEAD and OPTIONS whatever happened, and any other
+    ///    method only when the server cannot have applied it, pinned by
+    ///    tests/fetch/kept_connection_ends_test.zig and
+    ///    net_nav1_empty_response_retry_test.zig.
     /// 2. A FRESH connection's request is sent again for GET, HEAD and
     ///    OPTIONS (Firefox, Safari) - never PUT, DELETE, PATCH or POST
     ///    (Chrome and Safari; Firefox for PUT and POST) - and only when its
@@ -2034,7 +2034,7 @@ pub const FetchJob = struct {
         const request = if (self.network_request) |*r| r else return false;
         if (request.proxy) |proxy| if (proxy.url.len > 0) return false;
         if (request.force_new_connection) return false;
-        if (!resentOnEmptyClose(request.method)) return false;
+        if (!request.isSafe()) return false;
         if (self.request.body) |body| if (body == .body and body.body.source == .none) return false;
         self.empty_response_retried = true;
         self.network_request_is_retry = true;

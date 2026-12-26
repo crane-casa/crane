@@ -1,10 +1,11 @@
 //! A request whose connection closed with no response (`EmptyResponse`): sent
 //! once more on a new connection for GET, HEAD and OPTIONS (user ruling
 //! 2026-11-28, the browsers' majority per mechanism; FetchJob
-//! retryEmptyResponse has the evidence), and resent by libcurl whatever its
-//! method when the connection was a reused one - which is the one resend:
-//! libcurl's resend that closes empty again is not sent a third time (lane
-//! smalls5, ruling smalls5-2; RFC 9110 9.2.2).
+//! retryEmptyResponse has the evidence), and resent by libcurl when the
+//! connection was a reused one and the request may go out again
+//! (kept_connection_ends_test.zig) - which is the one resend: libcurl's
+//! resend that closes empty again is not sent a third time (lane smalls5,
+//! ruling smalls5-2; RFC 9110 9.2.2).
 
 const std = @import("std");
 const testing = std.testing;
@@ -210,7 +211,9 @@ test "a connection that always closes empty fails after one resend (RFC 9110 9.2
 //   POST, fresh                     1        1       1
 //   GET, reused keep-alive conn     resent on a new connection, in all three
 //   POST, reused keep-alive conn    Chrome resent; Safari not; Firefox opened
-//                                   a new connection for it (not exercised)
+//                                   a new connection for it (not exercised;
+//                                   on 2026-12-26 Firefox 162 resent it, over
+//                                   HTTP/1.1 and HTTP/2, as Chrome 160 did)
 //
 // Engine code: Chromium net/http/http_network_transaction.cc HandleIOError ->
 // ShouldResendRequest (`stream_->IsConnectionReused() &&
@@ -356,13 +359,12 @@ const KeepAliveServer = struct {
     }
 };
 
-test "netnav2: a request on a reused keep-alive connection that closes with no response is resent on a new connection, POST included" {
-    // Mechanism (1): a reused connection's request that received nothing is
-    // sent again on a new connection, whatever its method - Chromium
-    // ShouldResendRequest and Gecko's `connReused` clause; libcurl, Crane's
-    // HTTP/1.1 client, does it itself (Curl_retry_request, a reused
-    // connection with no byte received). Safari resends a GET but not a POST
-    // (the 2-of-3 majority: any method).
+test "a GET that a reused keep-alive connection's end left without a response is sent again on a new one, and a POST that the server had read is not" {
+    // Mechanism (1): libcurl asks whether a reused connection's request that
+    // received nothing may go out again (curl_backend.zig mayGoOutAgain). A
+    // GET may, in every browser. A POST that the server has acknowledged may
+    // not: the server may have applied it (RFC 9110 9.2.2, GitHub #1669).
+    // Chrome and Firefox send it again, Safari does not.
     const allocator = testing.allocator;
     const server = try KeepAliveServer.start(allocator);
     defer server.stop();
@@ -373,27 +375,27 @@ test "netnav2: a request on a reused keep-alive connection that closes with no r
     const target_url = try server.url(&target_buf, "/reused-close");
 
     for ([_][]const u8{ "GET", "POST" }) |method| {
+        const posts = std.mem.eql(u8, method, "POST");
         var ctx = NetworkContext.init(allocator);
         defer ctx.deinit();
         const primed = try doRequest(allocator, &ctx, "GET", prime_url, null);
         defer allocator.free(primed.body);
         try testing.expectEqualStrings("primed", primed.body);
 
-        const r = try doRequest(allocator, &ctx, method, target_url, if (std.mem.eql(u8, method, "POST")) "payload" else null);
+        const r = try doRequest(allocator, &ctx, method, target_url, if (posts) "payload" else null);
         defer allocator.free(r.body);
-        try testing.expect(!r.is_error);
-        try testing.expectEqualStrings("recovered", r.body);
+        try testing.expectEqual(posts, r.is_error);
+        if (!posts) try testing.expectEqualStrings("recovered", r.body);
     }
-    // Each target went first on its primed connection (index 2, closed),
+    // Each went first on its primed connection (index 2, closed), and the GET
     // then on a new one (index 1, answered).
     var hits_buf: [8]KeepAliveServer.Hit = undefined;
     const hits = server.hitsOn("/reused-close", &hits_buf);
-    try testing.expectEqual(@as(usize, 4), hits.len);
-    for (0..2) |i| {
-        try testing.expectEqual(@as(u32, 2), hits[2 * i].index);
-        try testing.expectEqual(@as(u32, 1), hits[2 * i + 1].index);
-        try testing.expect(hits[2 * i].connection != hits[2 * i + 1].connection);
-    }
+    try testing.expectEqual(@as(usize, 3), hits.len);
+    try testing.expectEqual(@as(u32, 2), hits[0].index);
+    try testing.expectEqual(@as(u32, 1), hits[1].index);
+    try testing.expect(hits[0].connection != hits[1].connection);
+    try testing.expectEqual(@as(u32, 2), hits[2].index);
 }
 
 test "a POST that one proxy has taken is not sent through the next one; a GET is, and so is a POST that the first proxy never had" {
