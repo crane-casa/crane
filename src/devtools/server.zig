@@ -1400,6 +1400,14 @@ pub const Server = struct {
     /// on `parent` (Target.attachedToTarget). `waiting`: reported
     /// waitingForDebugger (a new target under waitForDebuggerOnStart).
     pub fn attach(self: *Server, parent: *targets.Session, target: *targets.Target, waiting: bool) !*targets.Session {
+        const session = try self.announce(parent, target, waiting);
+        self.begin(session, target);
+        return session;
+    }
+
+    /// `attach` as far as the client's side: the session is there and has been
+    /// told of, and nothing is said on it before `begin`.
+    pub fn announce(self: *Server, parent: *targets.Session, target: *targets.Target, waiting: bool) !*targets.Session {
         const id = self.freshToken();
         const connection = self.connectionById(parent.connection_id) orelse return error.ConnectionGone;
         const link = try outbound.SessionLink.create(self.allocator, connection.outbound, id.slice());
@@ -1439,9 +1447,14 @@ pub const Server = struct {
             .targetInfo = targets.targetInfo(target),
             .waitingForDebugger = wait_now,
         });
+        return session;
+    }
+
+    /// The other side of a session that was announced: its half on the thread
+    /// of its page or worker, which says what it has to say from then on.
+    pub fn begin(self: *Server, session: *targets.Session, target: *targets.Target) void {
         if (session.kind == .page) self.attachPage(session, target);
         if (session.kind == .worker) self.attachWorker(session, target);
-        return session;
     }
 
     /// Target.attachToBrowserTarget: another browser session on `parent`'s
@@ -1482,7 +1495,7 @@ pub const Server = struct {
         try self.sessions.append(self.allocator, session);
         self.noteAttached(target);
         connection.implicit_session = session;
-        if (session.kind == .worker) self.attachWorker(session, target) else self.attachPage(session, target);
+        self.begin(session, target);
     }
 
     /// A worker session's worker-thread half, attached through the worker's
