@@ -1708,6 +1708,46 @@ const Pass = struct {
         for (changed.items) |node| if (try self.changedKind(node)) try self.remade.put(self.scratch, node);
     }
 
+    /// The boxes of `index`'s level that are not offered to the new one, a child list having changed: those whose node is in no flat tree now,
+    /// which no level lists, and those whose node is in another element that is to be made without them.
+    ///
+    /// One that went into an element of this level may have its box there (`Builder.takeOffered`): an element that is put around what was
+    /// there. Nobody says that it has another style. That its old parent's children may have one is said of those that are there by now, and
+    /// of what comes into an element that was in no document the layout is not told (protocol 6.9 invalidateLayout): so its style is read here,
+    /// as one is that changed.
+    ///
+    /// (A question to the source for every child, so asked only where one can have left: one row hidden among a thousand paid a fifth more for it.)
+    noinline fn goneFrom(self: *Pass, index: Index) Error!std.AutoHashMapUnmanaged(Index, void) {
+        const tree = self.tree;
+        const node = tree.get(index).node;
+        const leaves_none = self.leavesNone();
+        var gone: std.AutoHashMapUnmanaged(Index, void) = .empty;
+        var moved: std.ArrayList(LayoutNode) = .empty;
+        var it = tree.children(index);
+        var inner: box_tree.ChildIterator = .{ .tree = tree, .at = box_tree.none };
+        while (inner.next() orelse it.next()) |child| {
+            const c = tree.get(child);
+            // (What is in an anonymous block is the level's too.)
+            if (c.node.id == 0 and c.node_kind == .none) {
+                inner = tree.children(child);
+                continue;
+            }
+            if (c.node_kind != .element or self.stale(child)) continue;
+            const parent = self.reader.parent(c.node);
+            if (parent.id == node.id) continue;
+            if (parent.id == 0 or (leaves_none and !self.lists(index, child))) {
+                try gone.put(self.scratch, child, {});
+            } else if (!self.checked.contains(c.node.id)) try moved.append(self.scratch, c.node);
+        }
+        // By their nodes: what one of them has to do here may make boxes.
+        for (moved.items) |other| {
+            const at = tree.of(other) orelse continue;
+            if ((try self.checked.getOrPut(self.scratch, other.id)).found_existing) continue;
+            if (try self.check(at)) try self.remade.put(self.scratch, other);
+        }
+        return gone;
+    }
+
     /// Whether the node of `child`, a box of `index`'s level, is in that level
     /// still. One that the batch put elsewhere is read there, by its own
     /// report, and its box here goes with the level's old ones.
@@ -1771,6 +1811,8 @@ const Pass = struct {
         if (tree.get(index).isChildless() and !(self.reads_drawings and tree.get(index).isDrawing())) return self.relabel(index);
         const node = tree.get(index).node;
         try self.readLevel(index);
+        const can_reuse = reuse and tree.get(index).node_kind == .element and !tree.get(index).style.base_select;
+        const gone = if (can_reuse and self.lists_moved) try self.goneFrom(index) else std.AutoHashMapUnmanaged(Index, void).empty;
         // What one of its reports did gave its node another box, whose level is
         // the source's now, or none.
         if (tree.of(node) != index) return;
@@ -1796,7 +1838,6 @@ const Pass = struct {
         // parents (a box whose parent changes lays out again); the others go.
         var offered: box_tree.Offered = .{ .level = index, .has_fixed = tree.has_fixed };
         var dropped: std.ArrayList(Index) = .empty;
-        const can_reuse = reuse and box.node_kind == .element and !style.base_select;
         for (old.items) |child| {
             const c = tree.get(child);
             const kept = kept: {
@@ -1817,12 +1858,8 @@ const Pass = struct {
                 // Nor one that is another box now.
                 if (self.remade.take(c.node)) break :kept false;
                 if (!can_reuse or c.node_kind != .element) break :kept false;
-                // Nor one whose node is in no flat tree now: no level lists it.
-                // A question to the source for every child, so asked only where
-                // one can have left (one row hidden among a thousand paid a fifth
-                // more for it).
-                if (!self.lists_moved) break :kept true;
-                break :kept if (self.leavesNone()) self.lists(index, child) else self.reader.parent(c.node).id != 0;
+                // Nor one whose node is none of the level's now.
+                break :kept !gone.contains(child);
             };
             if (kept) {
                 try offered.entries.append(self.scratch, .{ .node = c.node.id, .box = child, .parent = c.parent, .around = .of(tree.get(c.parent)), .deeper = @intFromBool(c.parent != index and tree.get(c.parent).isCounted()), .held = offered.has_fixed and offered.held_before.of(tree, c.parent) });
