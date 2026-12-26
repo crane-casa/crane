@@ -1,7 +1,6 @@
 //! The style sheets of an SVG picture (GitHub #1566). The library that draws these pictures took a declaration for an attribute, whatever its name was, and so a
-//! class whose style names the class was read for ever, and the browser ended. Crane reads the styles itself now. Which rules an element has is still the
-//! library's choice, which is not always CSS's (svg_styles.zig says where). The answers here are those of Chrome 159, Firefox 161 and Safari 27.3, which were
-//! asked for each of these drawings.
+//! class whose style names the class was read for ever, and the browser ended. Crane reads the styles itself now, and gives each element what CSS gives it: the
+//! answers here are those of Chrome 159, Firefox 161 and Safari 27.3, which were asked for each of these drawings.
 
 const std = @import("std");
 const platform = @import("platform");
@@ -105,14 +104,28 @@ test "what stands in itself ten thousand times does not make the reader call its
     }
 }
 
-test "a sheet holds for what stands before it, and what is said last in a style counts" {
+test "of all that an element has for a property CSS says what it is given" {
     for (comptime [_][]const u8{
-        square("fill=\"red\" class=\"a\"") ++ "<style>.a{fill:lime}</style>",
+        // Of two rules the later one, whatever the order of the names.
+        "<style>.a{fill:red}.a{fill:lime}</style>" ++ square("class=\"a\""),
+        "<style>.a{fill:red}.b{fill:lime}</style>" ++ square("class=\"b a\""),
         "<style>.a{fill:red;fill:lime}</style>" ++ square("class=\"a\""),
-        "<style>.a,.b{fill:lime}</style>" ++ square("class=\"b\""),
+        "<style>.a{fill:red}</style><style>.a{fill:lime}</style>" ++ square("class=\"a\""),
+        "<style>.a,.b{fill:red}.b{fill:lime}.c{stroke:red}</style>" ++ square("class=\"b\""),
+        "<style>.a,.b{fill:lime}.b{fill:red}</style>" ++ square("class=\"a\""),
+        // An attribute stands before every rule, and the element's own style behind them.
+        "<style>.a{fill:lime}</style>" ++ square("class=\"a\" fill=\"red\""),
         "<style>.a{fill:lime}</style>" ++ square("fill=\"red\" class=\"a\""),
-        "<style>.a{fill:lime ! IMPORTANT ;}</style>" ++ square("fill=\"red\" class=\"a\""),
+        "<style>.a{fill:red}</style>" ++ square("style=\"fill:lime\" class=\"a\""),
+        square("style=\"fill:lime\" fill=\"red\""),
+        // What is important stands behind that.
+        "<style>.a{fill:lime!important}.a{fill:red}</style>" ++ square("class=\"a\" style=\"fill:red\""),
+        "<style>.a{fill:lime ! IMPORTANT ;}</style>" ++ square("class=\"a\" style=\"fill:red\""),
+        "<style>.a{fill:red!important}</style>" ++ square("class=\"a\" style=\"fill:lime!important\""),
         "<style>.a{fill:lime}.a{fill:red!imported}</style>" ++ square("class=\"a\""),
+        // A sheet holds for what stands before it.
+        square("class=\"a\" fill=\"red\"") ++ "<style>.a{fill:lime}</style>",
+        // Property names have no case, class names do.
         "<style>.a{FILL:lime}.A{fill:red}</style>" ++ square("class=\"a\""),
     }) |content| try expectColor(content, lime);
 }
@@ -158,13 +171,131 @@ test "the six shapes of W3C's test of ancestors, children and neighbours are gre
     }) |content| try expectColor(content, lime);
 }
 
-test "a rule that asks for more than one class is not one for the last of them" {
+/// A group with these attributes, and what stands in it.
+fn group(comptime with: []const u8, comptime in: []const u8) []const u8 {
+    return "<g " ++ with ++ ">" ++ in ++ "</g>";
+}
+
+const a = "class=\"a\"";
+const b = "class=\"b\"";
+
+test "a rule holds for what its whole selector asks for, wherever that stands" {
     for (comptime [_][]const u8{
-        "<style>.b{fill:lime}.a .b{fill:red}</style>" ++ square("class=\"b\""),
-        "<style>.b{fill:lime}.a>.b{fill:red}</style><g><g class=\"a\"/>" ++ square("class=\"b\"") ++ "</g>",
-        "<style>.b{fill:lime}.a + .b{fill:red}</style><g class=\"a\">" ++ square("class=\"b\"") ++ "</g>",
+        // What an element is: its name, any, its id, its classes, and several of them.
+        "<style>rect{fill:lime}</style>" ++ square(""),
+        "<style>*{fill:lime}</style>" ++ square("fill=\"red\""),
+        "<style>svg{fill:lime}</style>" ++ square(""),
+        "<style>g{fill:lime}</style>" ++ group("", square("")),
+        "<style>#a{fill:lime}</style>" ++ square("id=\"a\""),
+        "<style>.a.b{fill:lime}</style>" ++ square("class=\"b c a\""),
+        "<style>rect.a#b{fill:lime}</style>" ++ square("id=\"b\" class=\"a\""),
+        "<style>*.a{fill:lime}</style>" ++ square(a),
+        "<style>RECT{fill:red}rect{fill:lime}Rect{fill:red}</style>" ++ square(""),
+        "<style>.\xc3\xa9-1_x{fill:lime}</style>" ++ square("class=\"\xc3\xa9-1_x\""),
+        // What it stands in, at any depth or right above it.
+        "<style>.a .b{fill:lime}</style>" ++ group(a, group("", square(b))),
+        "<style>.a>.b{fill:lime}</style>" ++ group(a, square(b)),
+        "<style>svg > g\n>\trect{fill:lime}</style>" ++ group("", square("")),
+        "<style>.a .b .c{fill:lime}</style>" ++ group(a, group(b, group("", square("class=\"c\"")))),
+        // The nearest .b stands in no .a, and one farther up does.
+        "<style>.a>.b .c{fill:lime}</style>" ++ group(a, group(b, group("", group(b, square("class=\"c\""))))),
+        "<style>.a .a{fill:lime}</style>" ++ group(a, square(a)),
+        // What stands before it, right before or at any distance, drawn or not.
+        "<style>.a+.b{fill:lime}</style><g class=\"a\"/>" ++ square(b),
+        "<style>.a + .b{fill:lime}</style><g class=\"a\"><g/></g>\ntext " ++ square(b),
+        "<style>.a~.b{fill:lime}</style><g class=\"a\"/><g/><g/>" ++ square(b),
+        "<style>title+rect{fill:lime}</style><title>x</title>" ++ square(""),
+        "<style>z+rect{fill:lime}</style><y:z xmlns:y=\"y\"/>" ++ square(""),
+        "<style>style+rect{fill:lime}</style>" ++ square(""),
+        "<style>.a+g>.b{fill:lime}</style><g class=\"a\"/>" ++ group("", square(b)),
+        "<style>.a~.b+.c rect{fill:lime}</style><g class=\"a\"/><g/><g class=\"b\"/>" ++ group("class=\"c\"", group("", square(""))),
+        // The root, whose color is handed down as any other.
+        "<style>:root{fill:lime}</style>" ++ square(""),
+        "<style>:root{color:lime}</style>" ++ square("fill=\"currentColor\""),
+        "<style>svg:root>rect{fill:lime}</style>" ++ square(""),
+        // The first of those that stand in one.
+        "<style>rect:first-child{fill:lime}</style>" ++ group("", "text" ++ square("")),
+        "<style>.a :FIRST-CHILD{fill:lime}</style>" ++ group(a, square("")),
+        "<style>g>:first-child~.b{fill:lime}</style>" ++ group("", "<g/><g/>" ++ square(b)),
+        // Of several selectors any one will do.
+        "<style>#x,.y z,.a>.b,circle{fill:lime}</style>" ++ group(a, square(b)),
+        // The stops of a gradient, which stands where nothing is drawn.
+        "<style>stop{stop-color:lime}</style><linearGradient id=\"g\"><stop/></linearGradient>" ++ square("fill=\"url(#g)\""),
+        "<style>#g>stop:first-child{stop-color:lime}</style><defs><g><linearGradient id=\"g\"><stop/></linearGradient></g></defs>" ++ square("fill=\"url(#g)\""),
+        "<style>defs linearGradient stop+stop{stop-color:lime}</style><defs><linearGradient id=\"g\"><stop stop-color=\"lime\"/><stop offset=\".1\"/></linearGradient></defs>" ++ square("fill=\"url(#g)\""),
+    }) |content| try expectColor(content, lime);
+}
+
+test "a rule does not hold where a part of its selector asks for something else" {
+    for (comptime [_][]const u8{
+        "<style>.b{fill:lime}.a .b{fill:red}</style>" ++ square(b),
+        "<style>.b{fill:lime}.a>.b{fill:red}</style><g><g class=\"a\"/>" ++ square(b) ++ "</g>",
+        "<style>.b{fill:lime}.a + .b{fill:red}</style>" ++ group(a, square(b)),
         "<style>.b{fill:lime}.a~.b{fill:red}</style>" ++ square("class=\"a b\""),
-        "<style>.b{fill:lime}rect .b,#a>.b{fill:red}</style>" ++ square("class=\"b\""),
+        "<style>.b{fill:lime}rect .b,#a>.b{fill:red}</style>" ++ square(b),
+        "<style>.b{fill:lime}.a>.b{fill:red}</style>" ++ group(a, group("", square(b))),
+        "<style>.b{fill:lime}.a+.b{fill:red}</style><g class=\"a\"/><g/>" ++ square(b),
+        "<style>.b{fill:lime}.a~.b{fill:red}</style>" ++ square(b) ++ "<g class=\"a\"/>",
+        "<style>.b{fill:lime}.a~.b{fill:red}</style><g><g class=\"a\"/></g>" ++ square(b),
+        "<style>.a{fill:lime}.a.b,.a.a.b{fill:red}</style>" ++ square(a),
+        "<style>.a{fill:lime}.a .a,.a+.a,.a~.a{fill:red}</style>" ++ square(a),
+        "<style>rect{fill:lime}#a,#A,.x,g rect,circle{fill:red}</style>" ++ square("id=\"aa\""),
+        "<style>rect{fill:lime}rect:first-child{fill:red}</style>" ++ group("", "<title/>" ++ square("")),
+        "<style>rect{fill:lime}rect:root,:root :root,:root>:root rect{fill:red}</style><svg>" ++ square("") ++ "</svg>",
+        "<style>.a{fill:lime}.a.b.c{fill:red}</style>" ++ square("class=\"b a\""),
+        "<style>.a{fill:lime}.a .b .c{fill:red}</style>" ++ group(b, group("", square("class=\"a c\""))),
+    }) |content| try expectColor(content, lime);
+}
+
+test "of two rules that hold the one that asks for more goes before the later one" {
+    for (comptime [_][]const u8{
+        // By ids, then by classes and what is like them, then by names (Selectors 4, 15).
+        "<style>rect.a{fill:lime}.a{fill:red}</style>" ++ square(a),
+        "<style>.a{fill:lime}rect,g rect,svg g rect{fill:red}</style>" ++ group("", square(a)),
+        "<style>#a{fill:lime}.a.b.c{fill:red}</style>" ++ square("id=\"a\" class=\"a b c\""),
+        "<style>g rect{fill:lime}rect{fill:red}</style>" ++ group("", square("")),
+        "<style>.a{fill:lime}*{fill:red}</style>" ++ square(a),
+        "<style>rect{fill:lime}*{fill:red}</style>" ++ square(""),
+        "<style>:first-child{fill:lime}g rect{fill:red}</style>" ++ group("", square("")),
+        "<style>.a .b{fill:lime}.b{fill:red}</style>" ++ group(a, square(b)),
+        "<style>.a.a{fill:lime}.a{fill:red}</style>" ++ square(a),
+        // Those that ask for as much: the later one, whichever way they ask.
+        "<style>.b{fill:red}rect{fill:red}.a{fill:lime}</style>" ++ square("class=\"a b\""),
+        "<style>.a .b{fill:red}.b.b{fill:lime}</style>" ++ group(a, square(b)),
+        "<style>g>rect{fill:red}g rect{fill:lime}</style>" ++ group("", square("")),
+        // One rule counts by the selector that holds, and of two by the one that asks for more.
+        "<style>rect,#x{fill:red}.a{fill:lime}</style>" ++ square(a),
+        "<style>rect,.a.a{fill:lime}.a{fill:red}</style>" ++ square(a),
+        // What is important, and an element's own style, go before all of that.
+        "<style>rect{fill:lime!important}#a{fill:red}</style>" ++ square("id=\"a\""),
+        "<style>#a.a.a{fill:red}</style>" ++ square("id=\"a\" class=\"a\" style=\"fill:lime\""),
+        "<style>*{fill:lime}</style>" ++ square("fill=\"red\""),
+    }) |content| try expectColor(content, lime);
+}
+
+test "a selector that is none makes its whole rule none, and one that is not read here is left out alone" {
+    for (comptime [_][]const u8{
+        "<style>.a{fill:lime}.a,{fill:red}</style>" ++ square(a),
+        "<style>.a{fill:lime},.a{fill:red}</style>" ++ square(a),
+        "<style>.a{fill:lime}.a,,.b{fill:red}</style>" ++ square(a),
+        "<style>.a{fill:lime}.a,.1{fill:red}</style>" ++ square(a),
+        "<style>.a{fill:lime}.a,.-1,.b{fill:red}</style>" ++ square(a),
+        "<style>.a{fill:lime}.a,#{fill:red}</style>" ++ square(a),
+        "<style>.a{fill:lime}.a,g>{fill:red}</style>" ++ square(a),
+        "<style>.a{fill:lime}.a,>g{fill:red}</style>" ++ square(a),
+        "<style>.a{fill:lime}.a,g>>g{fill:red}</style>" ++ square(a),
+        "<style>.a{fill:lime}.a,.b*{fill:red}</style>" ++ square(a),
+        "<style>.a{fill:lime}.a,g!{fill:red}</style>" ++ square(a),
+        "<style>.a{fill:lime}.a,g . b{fill:red}</style>" ++ square(a),
+        "<style>.a{fill:lime};.a{fill:red}</style>" ++ square(a),
+        // (All that stands in a bracket is one selector's, and a comma in it too.)
+        "<style>.a{fill:lime}.x:is(.b,.a,.c){fill:red}</style>" ++ square(a),
+        "<style>.a{fill:lime}.x:not(:is(.b,.a,.c),.a){fill:red}</style>" ++ square(a),
+        "<style>.a{fill:lime}[x=\",.a,\"]{fill:red}</style>" ++ square(a),
+        "<style>.a{fill:red}[x=\"]\"],.a,.a:hover,.a::before{fill:lime}</style>" ++ square(a),
+        // What once hid a sheet from browsers that knew none.
+        "<style><![CDATA[<!-- .a{fill:lime} -->]]></style>" ++ square(a),
+        "<style><![CDATA[<!--\n.a{fill:red}--> <!--.a{fill:lime}\n-->]]></style>" ++ square(a),
     }) |content| try expectColor(content, lime);
 }
 

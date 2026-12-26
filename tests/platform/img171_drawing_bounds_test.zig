@@ -307,6 +307,38 @@ test "the names in a file are gathered as a part of the drawing's work" {
     }
 }
 
+test "what the rules of a sheet ask of each element is the drawing's work, whether it is drawn or not" {
+    // Each part of a selector is held against each element: of these files, none larger than 200 KB, that would be hundreds of millions of times.
+    for ([_][]const u8{ "*>", "g ", ".a~", "*,", "x:first-child+" }) |part| {
+        errdefer std.debug.print("{s}\n", .{part});
+        for ([_]usize{ 20, 20_000 }) |count| {
+            var text = try begin(10, 10);
+            defer text.deinit(testing.allocator);
+            try append(&text, "<style>", 1);
+            for (0..5_000) |_| try text.appendSlice(testing.allocator, part);
+            try append(&text, "x{fill:lime}</style><mask>", 1);
+            try append(&text, "<x/>", count);
+            try append(&text, "</mask>" ++ seen, 1);
+            if (count == 20) try expectWhole(text.items) else try testing.expectError(error.Corrupt, draw(text.items));
+        }
+    }
+    // What stands in itself keeps what is known of each part, and that is the drawing's memory.
+    try expectNoSquare(manyParts, 500);
+}
+
+/// One selector of so many parts, and a hundred groups in each other.
+fn manyParts(count: usize) anyerror!Text {
+    var text = try begin(10, 10);
+    errdefer text.deinit(testing.allocator);
+    try append(&text, "<style>", 1);
+    for (0..count) |_| try text.appendSlice(testing.allocator, "g ");
+    try append(&text, "{fill:red}</style>", 1);
+    try append(&text, "<g>", 100);
+    try append(&text, "</g>", 100);
+    try append(&text, seen, 1);
+    return text;
+}
+
 test "the text of an entity is no more than ten times the file, or eight megabytes" {
     // Drawings are made of entities in entities: 10,000 squares of 700 bytes.
     var honest: Text = .empty;
