@@ -6385,6 +6385,17 @@ pub fn build(b: *std.Build) void {
     });
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = symbolizer_module }), "tools-symbolizer", null).step);
 
+    // `crash-symbols` (below), which the CLI's tests give the crashes of a fixture.
+    const crash_lines_module = b.createModule(.{
+        .root_source_file = b.path("tools/crash_lines.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        // Its tests name frames of themselves (`stripTests`).
+        .strip = false,
+        .link_libc = true,
+    });
+    const crash_lines_exe = b.addExecutable(.{ .name = "crash_lines", .root_module = crash_lines_module });
+
     // tests/cli/ (below): the shipped crane CLI. Selected with the Browser's
     // own spec name, -Dspec=browser (tests/console/ is the Console
     // Standard's suite, without the engine). The retired browser console's
@@ -6422,13 +6433,16 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = .ReleaseSafe,
         });
-        const crash_fixture_exe = b.addExecutable(.{
-            .name = "cli_crash_fixture",
+        // Its names and its lines, and the same program without them, as
+        // -Dstrip-programs makes those that run Crane.
+        var crash_fixtures: [2]*std.Build.Step.Compile = undefined;
+        for (&crash_fixtures, [_][]const u8{ "cli_crash_fixture", "cli_crash_fixture_stripped" }, [_]bool{ false, true }) |*exe, name, strip| exe.* = b.addExecutable(.{
+            .name = name,
             .root_module = b.createModule(.{
                 .root_source_file = b.path("tests/cli/crash_fixture.zig"),
                 .target = target,
                 .optimize = .ReleaseSafe,
-                .strip = false,
+                .strip = strip,
                 .link_libc = true,
                 .imports = &.{
                     .{ .name = "crash_handler", .module = crash_fixture_handler_mod },
@@ -6439,7 +6453,7 @@ pub fn build(b: *std.Build) void {
         // ID where the platform gives one, which a crash log entry's
         // `Images:` line names and crash_handler_test.zig reads back from the
         // file. The install step is never run: nothing installs a fixture.
-        platform_build.installDebugInfo(b, crash_fixture_exe, b.addInstallArtifact(crash_fixture_exe, .{}));
+        for (crash_fixtures) |fixture| platform_build.installDebugInfo(b, fixture, b.addInstallArtifact(fixture, .{}));
         // The report fixture (lane cli3): the crash handler, the crash log
         // and the opt-in reporter wired as the front ends wire them, on the
         // testing platform, whose host requests reach loopback servers only.
@@ -6473,7 +6487,9 @@ pub fn build(b: *std.Build) void {
         if (shared_c.compilesFull()) report_fixture_exe.bundle_ubsan_rt = true;
         platform_build.installDebugInfo(b, report_fixture_exe, b.addInstallArtifact(report_fixture_exe, .{}));
         const cli_fixtures_options = b.addOptions();
-        cli_fixtures_options.addOptionPath("crash_fixture", crash_fixture_exe.getEmittedBin());
+        cli_fixtures_options.addOptionPath("crash_fixture", crash_fixtures[0].getEmittedBin());
+        cli_fixtures_options.addOptionPath("stripped_crash_fixture", crash_fixtures[1].getEmittedBin());
+        cli_fixtures_options.addOptionPath("crash_lines", crash_lines_exe.getEmittedBin());
         cli_fixtures_options.addOptionPath("report_fixture", report_fixture_exe.getEmittedBin());
         const cli_test_imports = [_]std.Build.Module.Import{
             .{ .name = "crane", .module = crane_cli_test_mod },
@@ -6961,15 +6977,7 @@ pub fn build(b: *std.Build) void {
     // tools/crash_lines.zig names each frame of a crash log's entry - the
     // function, the file, the line - from the program and its symbols, and
     // from the list of the engine's checks where one of those ended the process.
-    const crash_lines_module = b.createModule(.{
-        .root_source_file = b.path("tools/crash_lines.zig"),
-        .target = b.graph.host,
-        .optimize = .ReleaseSafe,
-        // Its tests name frames of themselves (`stripTests`).
-        .strip = false,
-        .link_libc = true,
-    });
-    const run_crash_lines = b.addRunArtifact(b.addExecutable(.{ .name = "crash_lines", .root_module = crash_lines_module }));
+    const run_crash_lines = b.addRunArtifact(crash_lines_exe);
     // What it is given is no input of the build.
     run_crash_lines.has_side_effects = true;
     run_crash_lines.addPassthruArgs();

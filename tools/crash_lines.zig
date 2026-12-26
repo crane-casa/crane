@@ -304,6 +304,31 @@ test "parseEntry: Crane's own frames, those of the system, and those of nobody" 
     try testing.expectEqual(@as(usize, 0), (try parseEntry(arena_state.allocator(), "no entry\n")).frames.len);
 }
 
+test "parseEntry: a trace of std's, with the line that says where the program was loaded" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const entry = try parseEntry(arena_state.allocator(),
+        \\TEST-START | /dom/nodes/a.html
+        \\Program: macho aarch64 63b8c294d6793a5ca8f77a24b17d8a54 loaded at 0x102310000
+        \\thread 9223 panic: index out of bounds: index 3, len 3
+        \\???:?:?: 0x102312514 in ??? (wpt_runner)
+        \\???:?:?: 0x1026fa99b in ??? (wpt_runner)
+        \\???:?:?: 0x18f2b1d54 in _pthread_start (libsystem_pthread.dylib)
+        \\???:?:?: 0x10 in ??? (???)
+        \\TEST-END | 0x1 in all
+        \\Program: macho aarch64 - loaded at 0x100000000
+        \\???:?:?: 0x100000010 in ??? (wpt_runner)
+        \\
+    );
+    try testing.expectEqualStrings("63b8c294d6793a5ca8f77a24b17d8a54", entry.build_id);
+    try testing.expectEqual(std.Target.Cpu.Arch.aarch64, entry.arch.?);
+    try testing.expectEqual(@as(usize, 4), entry.frames.len);
+    try testing.expectEqual(@as(u64, 0x2514), entry.frames[0].crane);
+    try testing.expectEqual(@as(u64, 0x3ea99b), entry.frames[1].crane);
+    try testing.expectEqual(@as(u64, 0x8cfa1d54), entry.frames[2].crane);
+    try testing.expectEqualStrings("in no module", entry.frames[3].elsewhere);
+}
+
 test "findCheck: by its function and its offset, or the byte after an int3" {
     const list =
         "# crane-v8-checks/1 15.7.112.43 linux x64: where V8 ends the process, 3 places\n" ++
