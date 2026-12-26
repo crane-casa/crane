@@ -1,0 +1,140 @@
+//! engine.killAgent (GitHub #1587) that meets a callback which native code calls from a microtask, as a stream calls its source. The kill ends that call. The
+//! native code goes on, and its next call of V8 that prepares for script clears what is pending, the end that was asked for among it. The rest of the checkpoint
+//! does not run either, though it is script that queues itself for ever: a killed agent asks again after each microtask of the host's (`runHostMicrotasks`).
+//!
+//! The kill is asked for inside the callback, by a function of the host's, and what runs on counts itself and ends after a while: no other thread, no clock.
+const std = @import("std");
+const test_process = @import("test_process.zig");
+const testing = std.testing;
+const runtime = @import("runtime");
+const protocol = @import("engine");
+const interfaces = @import("interfaces");
+
+const no_hooks: protocol.HostHooks = .{};
+
+const WindowHost = struct {
+    fn createGlobalObject(realm: runtime.Context, global_this: runtime.JSValue, host: ?*anyopaque) ?*runtime.Instance {
+        _ = global_this;
+        _ = host;
+        return interfaces.Window.init(std.heap.c_allocator, realm) catch null;
+    }
+};
+
+/// As many turns as script that nobody ends makes.
+const enough = 100_000;
+
+/// The host's functions that the page calls, BORROWED by its realm until it ends.
+const Page = struct {
+    agent: *protocol.Agent = undefined,
+    realm: runtime.Context = undefined,
+    kill: runtime.BuiltinFunction = undefined,
+    tick: runtime.BuiltinFunction = undefined,
+    queue: runtime.BuiltinFunction = undefined,
+    callback: ?protocol.Owned = null,
+    turns: usize = 0,
+    /// The host's microtasks that called the callback, and those whose call was ended or refused.
+    called: usize = 0,
+    ended: usize = 0,
+
+    fn open(self: *Page) !void {
+        test_process.start();
+        self.agent = try protocol.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = &no_hooks, .host = null, .allocator = std.heap.c_allocator });
+        errdefer protocol.destroyAgent(self.agent);
+        self.realm = try protocol.createWindowRealm(&.{
+            .agent_cluster_cross_origin_isolated = true,
+            .agent = self.agent,
+            .allocator = std.heap.c_allocator,
+            .from_snapshot = false,
+            .timer = null,
+            .origin = "https://example.test",
+            .create_global_object = WindowHost.createGlobalObject,
+        });
+        errdefer protocol.destroyWindowRealm(self.realm, .global_detached);
+        self.kill = .{ .steps = killSteps, .data = self };
+        self.tick = .{ .steps = tickSteps, .data = self };
+        self.queue = .{ .steps = queueSteps, .data = self };
+        inline for (.{ "kill", "tick", "queue" }) |name| try protocol.defineBuiltinFunction(self.realm, name, 0, &@field(self, name));
+    }
+
+    fn close(self: *Page) void {
+        if (self.callback) |callback| callback.release();
+        protocol.destroyWindowRealm(self.realm, .global_detached);
+        protocol.destroyAgent(self.agent);
+    }
+
+    fn of(data: ?*anyopaque) *Page {
+        return @ptrCast(@alignCast(data.?));
+    }
+
+    fn killSteps(data: ?*anyopaque, _: []const runtime.JSValue) runtime.EngineError!runtime.JSValue {
+        protocol.killAgent(of(data).agent);
+        return .undefined;
+    }
+
+    /// Whether the script that asks goes on.
+    fn tickSteps(data: ?*anyopaque, _: []const runtime.JSValue) runtime.EngineError!runtime.JSValue {
+        of(data).turns += 1;
+        return runtime.JSValue.fromBoolean(of(data).turns < enough);
+    }
+
+    fn queueSteps(data: ?*anyopaque, _: []const runtime.JSValue) runtime.EngineError!runtime.JSValue {
+        protocol.queueRealmMicrotask(of(data).realm, &.{ .fulfilled = call, .dropped = dropped }, data) catch return error.OutOfMemory;
+        return .undefined;
+    }
+
+    fn call(data: ?*anyopaque, _: runtime.JSValue) void {
+        const self = of(data);
+        self.called += 1;
+        const operation: protocol.CallbackInterface = .{ .object = self.callback.?, .context = self.realm };
+        if (protocol.callUserObjectOperation(self.realm, "", &operation, "handleEvent", .undefined, &.{}, .{ .report = .{ .report = ignoreReport } })) |completion| {
+            switch (completion) {
+                inline else => |owned| owned.release(),
+            }
+        } else |_| self.ended += 1;
+        // What a stream does next: a promise of its own settles.
+        var promise = protocol.createPromise(self.realm) catch return;
+        defer protocol.releasePromiseCapability(&promise);
+        protocol.resolvePromise(&promise, .undefined) catch {};
+    }
+
+    fn dropped(_: ?*anyopaque) void {}
+
+    fn ignoreReport(_: ?*anyopaque, _: *const protocol.ErrorInfo) void {}
+
+    fn run(self: *const Page, source: []const u8) !protocol.Owned {
+        return protocol.evaluateClassicScript(self.realm, .{ .utf8 = source }, "https://example.test/", null, .{ .report = ignoreReport });
+    }
+
+    /// `script` is evaluated, and the checkpoint at its end has the microtasks that it queued: how many turns it made in all.
+    fn turnsOf(self: *Page, callback: []const u8, script: []const u8) !usize {
+        self.callback = try self.run(callback);
+        if (self.run(script)) |value| value.release() else |_| {}
+        // What a checkpoint of the event loop's would still find.
+        protocol.performMicrotaskCheckpoint(self.agent) catch {};
+        return self.turns;
+    }
+};
+
+test "bst598 kill: a checkpoint ends though the kill meets a callback that native code calls from one of its microtasks" {
+    if (comptime protocol.capabilities.agent_kill == .unsupported) return error.SkipZigTest;
+    // One of the host's microtasks before the script's, and a run of three.
+    inline for (.{ "queue(); ", "queue(); queue(); queue(); " }) |begin| {
+        var page: Page = .{};
+        try page.open();
+        defer page.close();
+        const turns = try page.turnsOf("(() => { kill(); for (;;) {} })", begin ++ "(async () => { await null; while (tick()) await null; })(); (async () => { await null; while (tick()) await null; })();");
+        // (The others of a run may go with the first.)
+        try testing.expect(page.called > 0 and page.called == page.ended);
+        if (turns != 0) std.debug.print("{s}: {d} turns after the kill\n", .{ begin, turns });
+        try testing.expectEqual(@as(usize, 0), turns);
+    }
+}
+
+test "bst598 kill: the same checkpoint runs to its end in an agent that nobody kills" {
+    var page: Page = .{};
+    try page.open();
+    defer page.close();
+    try testing.expectEqual(@as(usize, enough), try page.turnsOf("(() => 1)", "queue(); (async () => { while (tick()) await null; })();"));
+    try testing.expectEqual(@as(usize, 1), page.called);
+    try testing.expectEqual(@as(usize, 0), page.ended);
+}
