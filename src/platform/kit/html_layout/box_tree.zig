@@ -895,8 +895,6 @@ pub const Tree = struct {
     across: std.AutoArrayHashMapUnmanaged(Index, Index) = .empty,
     /// How far a box can be scrolled is asked without those of its columns that are in it (`columns.measure`).
     leaves_across: bool = false,
-    /// How often a positioned box was placed (`block.placePositioned`): since the same number none was.
-    placings: u32 = 0,
     /// How many layouts there were of it, or of a part of it.
     passes: u32 = 0,
     /// What the items said that were asked more than once (`Answers`).

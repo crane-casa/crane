@@ -255,10 +255,9 @@ pub const Moves = struct {
     /// cell. In a block Chrome has what is in the first column in the middle of that, or at its end; in a cell Safari has it where the one column has it, and
     /// Firefox parts none.)
     shifts: []const Dropped = &.{},
-    /// The positioned boxes in the container, and where they were: those may be elsewhere with nothing laid out in it, if one was placed since
-    /// (`Tree.placings`). `taken`: those that are where a box in it has them, whatever is done with what is around them in the containers in it.
+    /// The positioned boxes in the container, and where they were: those may be elsewhere with nothing laid out in it, if one was placed since, or if the
+    /// columns around have one elsewhere. `taken`: those that are where a box in it has them, whatever is done with what is around them in the containers in it.
     positioned: []const Stood = &.{},
-    placings: u32,
     taken: []const Index = &.{},
     /// The containers in its columns, whose contents were moved with those of this one; and whether it is in none itself.
     inner: []const Index = &.{},
@@ -282,10 +281,8 @@ pub const Moves = struct {
     }
 
     /// Whether everything in the container is where it was when they were made. (It was not laid out since, or they would be gone.)
-    fn hold(self: *Moves, tree: *const Tree) bool {
-        if (self.placings == tree.placings) return true;
+    fn hold(self: *const Moves, tree: *const Tree) bool {
         for (self.positioned) |*one| if (!std.meta.eql(one.rect, rectOf(tree.get(one.box)))) return false;
-        self.placings = tree.placings;
         return true;
     }
 
@@ -1801,7 +1798,6 @@ const Moving = struct {
             .areas = try general.dupe(Moves.Moved, areas.items),
             .shifts = try general.dupe(Moves.Dropped, shifts.items),
             .positioned = try general.dupe(Moves.Stood, self.placed.items),
-            .placings = tree.placings,
             .taken = try general.dupe(Index, self.taken.keys()),
             .farthest = self.farthest,
         };

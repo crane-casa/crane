@@ -3115,7 +3115,6 @@ fn scrollableTo(tree: *const Tree, holder: Index, axis: Axis, length: f64) [2]f6
 
 pub fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
     const tree = ctx.tree;
-    tree.placings +%= 1;
     const cb = roomOf(tree, ctx.viewport, index);
     const box = tree.get(index);
     const old = .{ box.x, box.y, box.width, box.height };
