@@ -547,7 +547,7 @@ Crane's Compression Streams layer applies the format's trailing-data policy.
 The caller owns the context until `destroyBrotliDecoder` or
 `destroyBrotliEncoder`. Calls on one context must not overlap; independent
 contexts are safe on different threads. The supplied allocator owns all C
-allocations too. The built-ins use the hash-pinned MIT Google Brotli v1.2.0
+allocations too. The built-ins use the hash-pinned MIT Google Brotli v1.2.1
 codec in `kit/brotli`, for matching semantics and no OS-version dependency.
 `-Dplatform-without=brotli` removes it; `-Dplatform-static=brotli` is already the
 default. Fetch's "br" content coding uses the same decoder
