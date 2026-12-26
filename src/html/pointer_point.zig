@@ -213,11 +213,12 @@ fn isPositioned(element: *Instance) bool {
     return held.style.keyword(.position) != .static;
 }
 
-/// Where the content box of `container` starts in its border box.
+/// Where the content box of `container` starts in its border box. (By its border, and not by its client box: that of a field of one line begins behind its padding.)
 fn contentStart(container: *Instance) ?Point {
-    const size = layout_reads.boxSize(container) orelse return null;
+    const used = layout_reads.usedBox(container, .none) orelse return null;
     const inner = layout_reads.contentBox(container) orelse return null;
-    return .{ .x = size.client.x + inner.content.x, .y = size.client.y + inner.content.y };
+    // (Top, right, bottom, left.)
+    return .{ .x = used.border[3] + inner.content.x, .y = used.border[0] + inner.content.y };
 }
 
 /// `rect` of the viewport of `container`'s document from the corner of its content box: what a frame's own page has there. Null where it has no

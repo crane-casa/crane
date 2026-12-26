@@ -61,6 +61,7 @@ pub const InternalState = struct {
     inserted_stamp: ?InsertionStamp = null,
     typeahead: std.ArrayListUnmanaged(u8) = .empty,
     last_typeahead_time: f64 = -std.math.inf(f64),
+    choosing: controls.Choosing = .{},
     selectedcontent_interest: bool = false,
     /// HTML 4.10.7 "pending selectedcontent update", initially false.
     selectedcontent_pending: bool = false,
@@ -187,6 +188,7 @@ pub fn installHooks() void {
         .option_owner_unchanged = &optionOwnerUnchanged,
         .selection_invariant = &selectionInvariant,
         .select_typeahead = &typeaheadInput,
+        .choosing = &choosing,
         .picker_open = &pickerOpen,
         .set_picker_open = &setPickerOpen,
         .selectedcontent_interest = &selectedcontentInterest,
@@ -255,12 +257,13 @@ fn setHasSelectedOption(instance: *runtime.Instance, value: bool) !void {
     (try internalState(instance)).has_selected_option = value;
 }
 
-fn typeaheadInput(instance: *runtime.Instance, text: []const u8) ![]const u8 {
+fn typeaheadInput(instance: *runtime.Instance, text: []const u8, begins: bool) ![]const u8 {
     const internal = try internalState(instance);
     const now = @import("dom").user_activation_state.sharedCurrentTime();
     // Blink TypeAhead's one-second session. Repeated identical characters
     // cycle matches instead of extending the prefix (kCycleFirstChar).
     if (now - internal.last_typeahead_time > 1000 or now < internal.last_typeahead_time) internal.typeahead.clearRetainingCapacity();
+    if (!begins and internal.typeahead.items.len == 0) return "";
     internal.last_typeahead_time = now;
     var repeated = text.len != 0 and internal.typeahead.items.len != 0 and internal.typeahead.items.len % text.len == 0;
     if (repeated) {
@@ -276,6 +279,10 @@ fn typeaheadInput(instance: *runtime.Instance, text: []const u8) ![]const u8 {
     // Cycling searches one character without discarding the session: after
     // "cc", a following "a" searches "cca", not "ca" (Blink TypeAhead).
     return if (repeated) internal.typeahead.items[0..text.len] else internal.typeahead.items;
+}
+
+fn choosing(instance: *runtime.Instance) !*controls.Choosing {
+    return &(try internalState(instance)).choosing;
 }
 
 fn pickerOpen(instance: *runtime.Instance) bool {

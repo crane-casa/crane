@@ -9,6 +9,7 @@ const associated = @import("../form_associated.zig");
 const focus = @import("../focus.zig");
 const pointer_point = @import("../pointer_point.zig");
 const popover = @import("../popover.zig");
+const select_keys = @import("select_keys.zig");
 const selected_content = @import("selected_content.zig");
 const Weak = @import("../user_input.zig").Weak;
 const Instance = runtime.Instance;
@@ -148,15 +149,10 @@ pub const PressInput = struct {
     toggle: bool = false,
     /// Shift is held.
     range: bool = false,
-    /// The option the input device last picked without Shift: a range's
-    /// other end.
-    anchor: ?*Instance = null,
 };
 
 /// What a mousedown did.
 pub const Pressed = struct {
-    /// The option that it picked without Shift: the next range's anchor.
-    anchor: ?*Instance = null,
     /// It opened the picker of a drop-down box.
     opened: bool = false,
 };
@@ -166,7 +162,10 @@ pub const Pressed = struct {
 /// In a native (appearance:auto) list box it picks the option pressed.
 pub fn mouseDown(target: *Instance, button: u3, input: PressInput) Pressed {
     if (button != 0) return .{};
-    if (optionOfTarget(target)) |option| return .{ .anchor = nativeListboxPick(option, input) };
+    if (optionOfTarget(target)) |option| {
+        nativeListboxPick(option, input);
+        return .{};
+    }
     const select = selectOfTarget(target) orelse return .{};
     if (target != select and buttonSelectOfTarget(target) != select) return .{};
     if (!baseOptions(select) or isListbox(select)) return .{};
@@ -218,30 +217,29 @@ pub const OpeningPress = struct {
 /// it to the user agent, and Chrome's is the behaviour WPT encodes (the
 /// integrator's ruling, 2026-11-14).
 ///
-/// Stated deviation: the range's anchor is the last option this pointing
-/// device picked without Shift (`PressInput.anchor`); the engines keep it per
-/// select (Blink's active_selection_anchor_), so a keyboard pick or another
-/// device does not move it here.
-fn nativeListboxPick(option: *Instance, input: PressInput) ?*Instance {
-    const select = ownerSelect(option) orelse return null;
-    if (!isListbox(select) or baseAppearance(select)) return null;
-    if (associated.isDisabled(select) or options.isDisabled(option)) return null;
+/// The range's anchor is the select's, which the keys have too
+/// (select_keys.anchorOf).
+fn nativeListboxPick(option: *Instance, input: PressInput) void {
+    const select = ownerSelect(option) orelse return;
+    if (!isListbox(select) or baseAppearance(select)) return;
+    if (associated.isDisabled(select) or options.isDisabled(option)) return;
     const multiple = associated.hasAttribute(select, "multiple");
     if (!multiple) {
         pick(select, option, false);
-        return option;
+        return select_keys.cameTo(select, option, option);
     }
     if (input.touch or input.toggle) {
         pick(select, option, true);
-        return option;
+        return select_keys.cameTo(select, option, option);
     }
+    const anchor = if (input.range) select_keys.anchorOf(select) else null;
     var list: std.ArrayListUnmanaged(*Instance) = .empty;
     defer list.deinit(select.ctx.allocator);
-    options.collect(select, select.ctx.allocator, &list) catch return null;
-    const at = std.mem.indexOfScalar(*Instance, list.items, option) orelse return null;
+    options.collect(select, select.ctx.allocator, &list) catch return;
+    const at = std.mem.indexOfScalar(*Instance, list.items, option) orelse return;
     var first = at;
     var last = at;
-    if (input.range) if (input.anchor) |anchor| if (std.mem.indexOfScalar(*Instance, list.items, anchor)) |from| {
+    if (anchor) |start| if (std.mem.indexOfScalar(*Instance, list.items, start)) |from| {
         first = @min(from, at);
         last = @max(from, at);
     };
@@ -255,7 +253,7 @@ fn nativeListboxPick(option: *Instance, input: PressInput) ?*Instance {
     }
     // HTML 4.10.7: input and change only when the selectedness changed.
     if (changed) sendSelectUpdateNotifications(select);
-    return if (input.range and input.anchor != null) input.anchor else option;
+    select_keys.cameTo(select, option, anchor orelse option);
 }
 
 pub fn mouseUp(target: *Instance, button: u3) void {
@@ -292,6 +290,26 @@ pub fn sendSelectUpdateNotifications(select: *Instance) void {
     _ = SelectUpdateTask.queue(.{select}, .{});
 }
 
+/// The same at once, for a key that the browser itself has taken: `input` and `change` come before its keyup, as in Chrome, Firefox and Safari.
+pub fn tellOfChange(select: *Instance) void {
+    // 1. Set element's user validity to true.
+    dom.form_controls.setUserValidity(select, true) catch {};
+    // 2. Update a select's descendant selectedcontent elements given
+    // element.
+    selected_content.updateAll(select) catch {};
+    // 3. "Clone selected option into select button" sets the select
+    // fallback button text, a node of the select's UA shadow tree that
+    // Crane does not build (nothing script reads; HTML 15.5.16).
+    // 4. Fire an event named input at element, with the bubbles and
+    // composed attributes initialized to true.
+    associated.fireSimpleEvent(select, "input", .{ .bubbles = true, .composed = true }) catch {};
+    // (A listener may have taken the frame away that the select is in: nobody hears an event there.)
+    if (!@import("../user_input.zig").isInFullyActiveDocument(select)) return;
+    // 5. Fire an event named change at element, with the bubbles
+    // attribute initialized to true.
+    associated.fireSimpleEvent(select, "change", .{ .bubbles = true }) catch {};
+}
+
 const SelectUpdate = struct {
     pub const held_count = 1;
     /// HTML "send select update notifications" (html.md:81487): an element task on the user
@@ -300,21 +318,7 @@ const SelectUpdate = struct {
 
     pub fn steps(_: *SelectUpdate, held: []const dom.node_holds.TaskHold) void {
         // A teardown freed the select: nothing to notify.
-        const select = held[0].get() orelse return;
-        // 1. Set element's user validity to true.
-        dom.form_controls.setUserValidity(select, true) catch {};
-        // 2. Update a select's descendant selectedcontent elements given
-        // element.
-        selected_content.updateAll(select) catch {};
-        // 3. "Clone selected option into select button" sets the select
-        // fallback button text, a node of the select's UA shadow tree that
-        // Crane does not build (nothing script reads; HTML 15.5.16).
-        // 4. Fire an event named input at element, with the bubbles and
-        // composed attributes initialized to true.
-        associated.fireSimpleEvent(select, "input", .{ .bubbles = true, .composed = true }) catch {};
-        // 5. Fire an event named change at element, with the bubbles
-        // attribute initialized to true.
-        associated.fireSimpleEvent(select, "change", .{ .bubbles = true }) catch {};
+        tellOfChange(held[0].get() orelse return);
     }
 };
 
@@ -413,7 +417,7 @@ pub fn keyDown(target: *Instance, key: []const u8, shortcut: bool) bool {
 
 /// Blink GetFocusDirectionFromKeyboardEvent, also shipped by WebKit:
 /// Up/Down always work; horizontal arrows follow the block writing direction.
-fn arrowDirection(select: *Instance, key: []const u8) i2 {
+pub fn arrowDirection(select: *Instance, key: []const u8) i2 {
     if (keyIs(key, "ArrowUp")) return -1;
     if (keyIs(key, "ArrowDown")) return 1;
     if (!keyIs(key, "ArrowLeft") and !keyIs(key, "ArrowRight")) return 0;
@@ -438,14 +442,16 @@ fn arrowDirection(select: *Instance, key: []const u8) i2 {
 /// list box. HTML leaves the mechanism to the UA ("through any other
 /// mechanism"); select-user-selection-dirtiness.html's typing subtest passes
 /// in Chrome, Firefox and Safari Technology Preview (wpt.fyi 2358bd4835 and
-/// 2841b52d24). A native multiple select keeps no typeahead here: "pick an
-/// option" returns for it (step 1), and Blink's deselect-others is a UA
-/// choice HTML does not describe.
+/// 2841b52d24). In a native list box of many choices the match is selected
+/// alone (Chrome 160, Firefox 162 and WebKit 27.2; HTML's "pick an option"
+/// has nothing for it). A letter that comes to what is selected already
+/// changes nothing, and fires nothing: "blue" typed for "blueberry" is one
+/// change, as in all three (GitHub #1692).
 pub fn typeAhead(target: *Instance, typed: []const u8) bool {
     const select = selectOfTarget(target) orelse return false;
-    if (typed.len == 0 or !isControlTarget(target, select)) return false;
+    // (A client's Enter has a text too, a carriage return, and is no letter: what it does comes after this.)
+    if (typed.len == 0 or std.ascii.isControl(typed[0]) or !isControlTarget(target, select)) return false;
     const base = baseOptions(select);
-    if (!base and associated.hasAttribute(select, "multiple")) return false;
     if (associated.isDisabled(select)) return true;
     var list: std.ArrayListUnmanaged(*Instance) = .empty;
     defer list.deinit(select.ctx.allocator);
@@ -460,13 +466,16 @@ pub fn typeAhead(target: *Instance, typed: []const u8) bool {
             break;
         };
     }
-    const prefix = dom.form_controls.selectTypeahead(select, typed) catch return true;
+    // A space opens a drop-down box, and is a letter only of a word that is begun ("new york"); in a list box it is one always (Chrome 160 and WebKit 27.2; in
+    // Firefox 162 it chooses the row that has been come to).
+    const prefix = dom.form_controls.selectTypeahead(select, typed, isListbox(select) or !std.mem.eql(u8, typed, " ")) catch return true;
+    if (prefix.len == 0) return true;
     // A longer prefix first searches the current match; one character
     // (including repeated-character cycling) starts after it and wraps once.
     const start = if (current) |i| (i + @as(usize, if (prefix.len > typed.len) 0 else 1)) % list.items.len else 0;
     for (0..list.items.len) |offset| {
         const item = list.items[(start + offset) % list.items.len];
-        if (if (closed) options.isDisabled(item) else !optionFocusable(item)) continue;
+        if (!closed and !optionFocusable(item)) continue;
         var label = interfaces.HTMLOptionElement.get_label(item) catch continue;
         defer label.deinit(select.ctx.allocator);
         const value = std.mem.trimStart(u8, label.asSlice(), " \t\n\r\x0c");
@@ -475,10 +484,12 @@ pub fn typeAhead(target: *Instance, typed: []const u8) bool {
         // the existing HTML label algorithm and this match are ASCII only.
         if (value.len < prefix.len or !std.ascii.eqlIgnoreCase(value[0..prefix.len], prefix)) continue;
         if (closed) {
+            // (No letter comes to an option that is hidden, as in Firefox: nobody sees it. Chrome and WebKit choose it.)
+            if (!select_keys.isOffered(item, select)) continue;
             // HTML "pick an option" through another mechanism, with its
             // queued notifications (step 6).
-            dom.form_controls.pickOption(select, item, false) catch {};
-            sendSelectUpdateNotifications(select);
+            if (select_keys.pickAlone(select, item)) sendSelectUpdateNotifications(select);
+            if (isListbox(select)) @import("option_view.zig").show(select, item);
         } else focus.focusInView(item, null, .other);
         break;
     }

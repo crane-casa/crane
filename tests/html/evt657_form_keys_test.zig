@@ -225,3 +225,36 @@ fn pressesAndKeys() !void {
 test "a press and a key in a list box go on from each other (GitHub #1692)" {
     try helpers.onFreshThread(pressesAndKeys);
 }
+
+/// The page takes away the frame that a control is in as soon as it hears of a change there: nobody hears of the rest.
+fn frameTakenAway() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    var hands: Hands = .{};
+    var wrong: usize = 0;
+    for ([_][2][]const u8{
+        .{ "<select id=a><option>apple<option>banana</select>", "ArrowDown" },
+        .{ "<select id=a><option>apple<option>banana</select>", "b" },
+        .{ "<select id=a size=3><option>apple<option>banana</select>", "ArrowDown" },
+        .{ "<select id=a multiple><option>apple<option>banana</select>", "Control+a" },
+        .{ "<input id=a type=number value=1>", "ArrowUp" },
+        .{ "<input id=a type=range value=1>", "ArrowUp" },
+    }) |row| {
+        const markup, const key = row;
+        const source = try std.fmt.allocPrint(testing.allocator,
+            \\document.body.innerHTML = '<iframe id=frame></iframe>'; globalThis.heard = [];
+            \\{{ const frame = document.getElementById('frame'), d = frame.contentDocument; d.body.innerHTML = `{s}`; const a = d.getElementById('a'); a.focus();
+            \\  for (const type of ['input', 'change']) a.addEventListener(type, () => {{ heard.push(type); frame.remove(); }}); }}
+        , .{markup});
+        defer testing.allocator.free(source);
+        try page.run(source);
+        try press(page, &hands, key);
+        try page.settle();
+        wrong += try expect(page, "heard.join() + ' ' + document.querySelectorAll('iframe').length", "input 0", markup, key);
+    }
+    try testing.expectEqual(@as(usize, 0), wrong);
+}
+
+test "a listener of input that takes the control's frame away ends what the key does (GitHub #1692)" {
+    try helpers.onFreshThread(frameTakenAway);
+}
