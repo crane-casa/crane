@@ -1837,6 +1837,88 @@ test "a block beside a float that starts a formatting context of its own narrows
     try testing.expectEqual(@as(f64, 150), rect.width);
 }
 
+/// `parent` gets two floats on the left, the lower one wider, and a box beside them with a formatting context of its own.
+fn betweenTwo(f: *Fixture, parent: u64, widths: [2]f64) !struct { upper: u64, lower: u64, beside: u64 } {
+    var upper = sized(test_tree.block(), widths[0], 20);
+    upper.float = .left;
+    var lower = sized(test_tree.block(), widths[1], 50);
+    lower.float = .left;
+    lower.clear = .left;
+    var beside = test_tree.block();
+    beside.overflow_x = .hidden;
+    beside.overflow_y = .hidden;
+    return .{ .upper = try f.tree.element(parent, "div", upper), .lower = try f.tree.element(parent, "div", lower), .beside = try f.tree.element(parent, "div", beside) };
+}
+
+test "a box beside two floats, too high for the room beside the upper one, is laid out again where it or that room is another one, and not for a word in a float (GitHub #1819)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var holds = sized(test_tree.block(), 400, null);
+    holds.overflow_x = .hidden;
+    holds.overflow_y = .hidden;
+    const container = try f.tree.element(body, "div", holds);
+    const all = try betweenTwo(&f, container, .{ 100, 200 });
+    const word = try f.tree.text(all.lower, "XX");
+    var texts: [40]u64 = undefined;
+    for (&texts) |*text| text.* = try f.tree.text(try f.tree.element(all.beside, "p", test_tree.block()), "XX XX XX");
+    try f.start();
+    try testing.expectEqual(@as(f64, 200), (try f.rect(all.beside)).x);
+    // It is offered the wider room first, and nobody lays it out in that again to see that it is too high.
+    f.tree.at(word).text = "XY";
+    try testing.expect(try laidOutBy(&f, word, .text) <= 4);
+    // Another room beside the lower one: it is laid out in that alone.
+    f.tree.at(all.lower).style.width = LayoutLength.fixed(250);
+    try testing.expect(try laidOutBy(&f, all.lower, .style) <= 50);
+    try testing.expectEqual(@as(f64, 250), (try f.rect(all.beside)).x);
+    // Another one beside the upper one, in which nobody knows how high it is.
+    f.tree.at(all.upper).style.width = LayoutLength.fixed(370);
+    _ = try laidOutBy(&f, all.upper, .style);
+    try testing.expectEqual(@as(f64, 370), (try f.rect(all.beside)).x);
+    f.tree.at(all.upper).style.width = LayoutLength.fixed(100);
+    _ = try laidOutBy(&f, all.upper, .style);
+    // Lower, and it has room above the lower float; higher again, and it has not.
+    var shown = f.tree.at(all.beside).style;
+    f.tree.at(all.beside).style.height = LayoutLength.fixed(20);
+    _ = try laidOutBy(&f, all.beside, .style);
+    try testing.expectEqual(@as(f64, 100), (try f.rect(all.beside)).x);
+    f.tree.at(all.beside).style = shown;
+    _ = try laidOutBy(&f, all.beside, .style);
+    try testing.expectEqual(@as(f64, 250), (try f.rect(all.beside)).x);
+    // Without the lower float, and with it.
+    shown = f.tree.at(all.lower).style;
+    f.tree.at(all.lower).style.display.box = .none;
+    f.restyled(all.lower);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 100), (try f.rect(all.beside)).x);
+    f.tree.at(texts[7]).text = "XX XX XX XX XX XX XX XX XX XX XX XX XX XX";
+    f.mutated(texts[7], .text);
+    try f.expectWhole();
+    f.tree.at(all.lower).style = shown;
+    f.restyled(all.lower);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 250), (try f.rect(all.beside)).x);
+}
+
+test "boxes in one another that stand beside two floats each cost each level as many layouts as the next, however deep (GitHub #1819)" {
+    var counts: [3]u64 = undefined;
+    for ([_]usize{ 10, 20, 40 }, &counts) |deep, *count| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var at = body;
+        // (No two of them are as wide as another, so that no answer is one of before.)
+        for (0..deep) |i| at = (try betweenTwo(&f, at, .{ 1 + 0.37 * @as(f64, @floatFromInt(i)), 3 + 0.71 * @as(f64, @floatFromInt(i)) })).beside;
+        _ = try f.tree.text(at, "X XX XXX");
+        try f.start();
+        count.* = f.doc().tree.layouts;
+    }
+    // Sixteen times each, with its two floats, but for the first few.
+    if (2 * (counts[1] - counts[0]) == counts[2] - counts[1] and counts[2] - counts[1] <= 20 * 16 * 3) return;
+    std.debug.print("10, 20 and 40 deep: {any}\n", .{counts});
+    return error.TestUnexpectedResult;
+}
+
 test "display: none to block generates the element's boxes; back to none frees them" {
     var f = try Fixture.init();
     defer f.deinit();
