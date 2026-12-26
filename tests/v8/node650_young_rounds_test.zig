@@ -167,6 +167,68 @@ test "node650: a young collection that found little dead has the next wait, for 
     try testing.expect(pace.mayAsk(collection +% 1, 100));
 }
 
+/// Script makes events until the agent's objects hold `bytes` more than after the last collection: hundreds of bytes each, and next to
+/// nothing on V8's heap, which has no collection of its own for them.
+fn eventsOf(page: *Page, bytes: usize, comptime kept: bool) !void {
+    const before = collections(page);
+    // counted wait: a round is 500 events.
+    for (0..400) |_| {
+        if (ffi.v8_Isolate_YoungInstanceBytes(isolateOf(page)) >= bytes) return;
+        try ok(page.realm, "for (let i = 0; i < 500; i++) " ++ (if (kept) "kept[at++] = new Event('x');" else "new Event('x');") ++ " 'ok'");
+        if (collections(page) != before) return error.V8HadOneOfItsOwn;
+    }
+    return error.TheyNeverHoldSoMuch;
+}
+
+/// A full collection of V8's own, and what it found dead has gone.
+fn full(page: *Page) void {
+    ffi.v8_Isolate_RequestGarbageCollection(isolateOf(page));
+    _ = ffi.v8_Isolate_RunQueuedFinalizers(isolateOf(page));
+}
+
+/// Whether a turn of the event loop asks for a young collection: script makes nothing in it, and V8 has none of its own there.
+fn asks(page: *Page) bool {
+    const before = collections(page);
+    _ = engine.runEngineTasks(page.agent);
+    return collections(page) != before;
+}
+
+test "node650: a page that keeps what it makes is asked about it no more while V8's own collections find it alive, and has its young collections back when one of them finds much dead" {
+    var page = try Page.make();
+    defer page.end();
+    const isolate = isolateOf(&page);
+    const most = v8.young_rounds.most_grown;
+    try ok(page.realm, "globalThis.kept = new Array(400000).fill(null); globalThis.at = 0; 'ok'");
+    try collected(&page);
+    // counted wait: a round is one more collection of V8's own, in a task after those that made what it finds alive.
+    for (0..6) |round| {
+        errdefer std.debug.print("round {d}\n", .{round});
+        try eventsOf(&page, most / 4, true);
+        try testing.expect(!asks(&page));
+        // The last two are full ones, which would have found them dead if any had been.
+        if (round < 4) ffi.v8_test_Isolate_MinorGC(isolate, 1) else full(&page);
+        try eventsOf(&page, most, true);
+        try testing.expect(!asks(&page));
+    }
+    // One with next to nothing to look at says nothing, and the waiting is over. The next that is asked for is to say whether they are
+    // worth it again, for which a few are enough.
+    full(&page);
+    try testing.expect(!asks(&page));
+    full(&page);
+    try testing.expect(!asks(&page));
+    try eventsOf(&page, most / 4, true);
+    try testing.expect(asks(&page));
+    // The page begins to drop what it makes, and V8's next one finds that.
+    try eventsOf(&page, most / 4, false);
+    ffi.v8_test_Isolate_MinorGC(isolate, 1);
+    for (0..3) |round| {
+        errdefer std.debug.print("dropping, round {d}\n", .{round});
+        try testing.expect(!asks(&page));
+        try eventsOf(&page, most, false);
+        try testing.expect(asks(&page));
+    }
+}
+
 test "node650: a young collection says what it found of the objects that are no nodes, and which one it was" {
     var page = try Page.make();
     defer page.end();
