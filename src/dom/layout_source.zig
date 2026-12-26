@@ -1268,7 +1268,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     }
     if (showsItsText(resolved.node)) asItsText(resolved.node, out);
     if (out.size_containment == .none and isOnALine(out.display)) containAtomic(held.style, resolved.node, out);
-    if (source.isAskedForSize(id, held.style)) rememberedSize(source, id, resolved, held.style, out) catch {
+    if (source.isAskedForSize(id, held.style)) rememberedSize(id, resolved, held.style, out) catch {
         noteOutOfMemory(source);
         return false;
     };
@@ -1283,7 +1283,7 @@ fn saysAuto(value: Value) bool {
 /// CSS Sizing 4 5.1 and 5.2.1, of the element that `resolved` names, whose box `out` describes: from now on it remembers how large it is on the axes whose
 /// `contain-intrinsic-size` says `auto`, and is that large on them while it skips its contents, instead of what the property has beside that word. One without
 /// a box says nothing: what it remembers stays (dom.style.remembered_sizes).
-fn rememberedSize(source: *Source, id: LayoutNode, resolved: Resolved, values: *const ComputedStyle, out: *LayoutStyle) std.mem.Allocator.Error!void {
+fn rememberedSize(id: LayoutNode, resolved: Resolved, values: *const ComputedStyle, out: *LayoutStyle) std.mem.Allocator.Error!void {
     if (out.display.box == .none or out.display.box == .contents) return;
     const computed: Read = .{ .style = values };
     const width = saysAuto(computed.get(.contain_intrinsic_width));
@@ -1296,7 +1296,7 @@ fn rememberedSize(source: *Source, id: LayoutNode, resolved: Resolved, values: *
     // One that has size containment remembers how large it is with that, which the text has it not: "but does not have size containment". It would jump from there
     // to the size of long ago when it begins to skip its contents, and what is around it with it. (All three, and auto-012.html: docs/deviations.md.)
     const boxed = !isOnALine(out.display) or content_visibility.isReplaced(resolved.node);
-    const its = (try sizes.read(source.allocator, id.id, .{
+    const its = (try sizes.read(id.id, .{
         .auto = if (vertical) .{ height, width } else .{ width, height },
         .records = boxed and !out.content_visibility_hidden,
         .vertical = vertical,

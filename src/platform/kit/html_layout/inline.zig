@@ -1247,8 +1247,8 @@ const Breaker = struct {
                     p.skipped = false;
                     switch (p.kind) {
                         .forced_break, .block => {
-                            // (The spaces before them collapse, whatever edges are behind those.)
-                            if (x - opened.spaces > band_right + grain) {
+                            // (The spaces before them collapse, whatever edges are behind those, and kept ones behind the last edge hang.)
+                            if (x - @max(spaces, opened.spaces) > band_right + grain) {
                                 // (Behind an image that is too wide the line may end before the box that the line break is in: Chrome and Firefox.)
                                 const image = if (opened.begun and p.kind == .forced_break) opened.behind(self.ctx.tree, pieces, .atomic) else null;
                                 if (image orelse if (opened.wide) opened.beforeBreak(self.ctx.tree, pieces, last_break) orelse last_split orelse last_hyphen else null) |at| {
@@ -1380,7 +1380,7 @@ const Breaker = struct {
                     }
                 } else {
                     end = pieces.len;
-                    if (opened.wide and !has_content and !stays and x - opened.spaces > band_right + grain) if (self.roomBelow(y, band_left, band_right)) |lower| {
+                    if (opened.wide and !has_content and !stays and x - @max(spaces, opened.spaces) > band_right + grain) if (self.roomBelow(y, band_left, band_right)) |lower| {
                         y = lower;
                         continue :line;
                     };

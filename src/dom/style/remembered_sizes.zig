@@ -50,28 +50,30 @@ pub const Read = struct {
 };
 
 pub const RememberedSizes = struct {
+    /// The style engine's, whoever writes here.
+    allocator: Allocator,
     /// By the number that the layout has for the element (layout_source.idOf).
     elements: std.AutoArrayHashMapUnmanaged(u64, Remembered) = .empty,
 
     pub fn create(allocator: Allocator) Allocator.Error!*RememberedSizes {
         const self = try allocator.create(RememberedSizes);
-        self.* = .{};
+        self.* = .{ .allocator = allocator };
         return self;
     }
 
-    pub fn destroy(self: *RememberedSizes, allocator: Allocator) void {
-        self.elements.deinit(allocator);
-        allocator.destroy(self);
+    pub fn destroy(self: *RememberedSizes) void {
+        self.elements.deinit(self.allocator);
+        self.allocator.destroy(self);
     }
 
     /// The layout reads the style of element `id`: what it remembers on the axes that say `auto`, null where neither does. On the others it forgets what it
     /// remembered, at once (Chrome, css-sizing/contain-intrinsic-size/auto-006.html; the text has it at the next update).
-    pub fn read(self: *RememberedSizes, allocator: Allocator, id: u64, style: Read) Allocator.Error!?*Remembered {
+    pub fn read(self: *RememberedSizes, id: u64, style: Read) Allocator.Error!?*Remembered {
         if (!style.auto[0] and !style.auto[1]) {
             if (self.elements.count() != 0) _ = self.elements.swapRemove(id);
             return null;
         }
-        const entry = try self.elements.getOrPut(allocator, id);
+        const entry = try self.elements.getOrPut(self.allocator, id);
         if (!entry.found_existing) entry.value_ptr.* = .{};
         const its = entry.value_ptr;
         its.vertical = style.vertical;
@@ -85,24 +87,23 @@ pub const RememberedSizes = struct {
 };
 
 test "an element remembers its size on the axes that say `auto`, and forgets it where one does not any more" {
-    const allocator = std.testing.allocator;
-    const sizes: *RememberedSizes = try .create(allocator);
-    defer sizes.destroy(allocator);
-    const its = (try sizes.read(allocator, 1, .{ .auto = .{ true, true }, .records = true, .vertical = false })).?;
+    const sizes: *RememberedSizes = try .create(std.testing.allocator);
+    defer sizes.destroy();
+    const its = (try sizes.read(1, .{ .auto = .{ true, true }, .records = true, .vertical = false })).?;
     try std.testing.expectEqual(@as(?f64, null), its.axes[0].size);
     its.record(100, 50);
     // While it skips its contents it is what it was.
-    const held = (try sizes.read(allocator, 1, .{ .auto = .{ true, true }, .records = false, .vertical = false })).?;
+    const held = (try sizes.read(1, .{ .auto = .{ true, true }, .records = false, .vertical = false })).?;
     held.record(7, 8);
     try std.testing.expectEqual(@as(?f64, 100), held.axes[0].size);
     try std.testing.expectEqual(@as(?f64, 50), held.axes[1].size);
     // Of a text from top to bottom the width is the block axis.
-    const turned = (try sizes.read(allocator, 1, .{ .auto = .{ true, true }, .records = true, .vertical = true })).?;
+    const turned = (try sizes.read(1, .{ .auto = .{ true, true }, .records = true, .vertical = true })).?;
     turned.record(30, 40);
     try std.testing.expectEqual(@as(?f64, 40), turned.axes[0].size);
-    const one = (try sizes.read(allocator, 1, .{ .auto = .{ false, true }, .records = true, .vertical = false })).?;
+    const one = (try sizes.read(1, .{ .auto = .{ false, true }, .records = true, .vertical = false })).?;
     try std.testing.expectEqual(@as(?f64, null), one.axes[0].size);
     try std.testing.expectEqual(@as(?f64, 30), one.axes[1].size);
-    try std.testing.expectEqual(@as(?*Remembered, null), try sizes.read(allocator, 1, .{ .auto = .{ false, false }, .records = true, .vertical = false }));
+    try std.testing.expectEqual(@as(?*Remembered, null), try sizes.read(1, .{ .auto = .{ false, false }, .records = true, .vertical = false }));
     try std.testing.expectEqual(@as(usize, 0), sizes.elements.count());
 }
