@@ -18,9 +18,9 @@
 //! A piece ("case") is a few elements in a formatting context of its own, 320 px wide: floats, margins, `clear`, inline boxes
 //! and lists, and with `--parts=2` tables, flex containers, more inline-blocks, percentages, least and largest sizes and
 //! positioned boxes too; `--parts=3` adds what flex containers and grids do with their items, ratios, sizes by contents,
-//! canvases, lines from right to left and spaces that are kept, and `--parts=4` fieldsets and legends. Its lengths are whole
-//! 64ths of a pixel, in which Chrome counts, and its letters are Ahem's squares, so two layouts that are right agree but for a
-//! 64th; a difference of no more is none. (Firefox counts in 60ths, and what it adds up is at times a few of them away.)
+//! canvases, lines from right to left and spaces that are kept, `--parts=4` fieldsets and legends, and `--parts=5` columns. Its
+//! lengths are whole 64ths of a pixel, in which Chrome counts, and its letters are Ahem's squares, so two layouts that are right
+//! agree but for a 64th; a difference of no more is none. (Firefox counts in 60ths, and what it adds up is at times a few of them away.)
 //!
 //! Many cases stand on one page. The page writes the rectangles of all of their elements into itself, and the browser is started
 //! with `--dump-dom`: nothing else is asked of either. A case that differs is taken apart (`smaller`): an element, a declaration or
@@ -130,6 +130,13 @@ const properties = [_]Property{
     .{ .name = "display", .values = &.{ "inline", "flex", "inline-block", "table" }, .on = .{ .legend = true }, .of = 8, .since = 4 },
     .{ .name = "align", .values = &.{ "center", "right", "left" }, .on = .{ .legend = true }, .of = 5, .since = 4, .is_attribute = true },
     .{ .name = "justify-self", .values = &.{ "center", "end" }, .on = .{ .legend = true }, .of = 12, .since = 4 },
+    // (With a height that is filled from the first column on no browser has to look for one, in which each has a way of its own.)
+    .{ .name = "columns", .values = &.{ "2;column-fill:auto;height:60px", "3;column-fill:auto;height:40px;column-gap:10px", "2", "3;column-gap:10px", "60px" }, .on = .{ .block = true }, .of = 4, .since = 5 },
+    .{ .name = "break-before", .values = &.{ "column", "avoid" }, .on = .{ .block = true, .legend = true }, .of = 12, .since = 5 },
+    .{ .name = "break-after", .values = &.{ "column", "avoid" }, .on = .{ .block = true, .legend = true }, .of = 16, .since = 5 },
+    .{ .name = "break-inside", .values = &.{"avoid"}, .on = .{ .block = true }, .of = 10, .since = 5 },
+    .{ .name = "column-span", .values = &.{"all"}, .on = .{ .block = true, .legend = true }, .of = 12, .since = 5 },
+    .{ .name = "orphans", .values = &.{ "1;widows:1", "3", "1" }, .on = .{ .block = true }, .of = 10, .since = 5 },
 };
 
 const Declaration = struct { property: u8, value: u8 };
