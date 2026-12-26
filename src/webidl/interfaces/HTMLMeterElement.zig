@@ -231,6 +231,7 @@ pub const HTMLMeterElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };

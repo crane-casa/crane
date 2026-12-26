@@ -12,6 +12,7 @@
 
 const std = @import("std");
 const infra = @import("infra");
+const exception_text = @import("runtime").exception_text;
 
 const namespaces = infra.namespaces;
 
@@ -79,6 +80,20 @@ pub fn isValidElementLocalName(name: []const u8) bool {
 
     // Step 5: "Return true."
     return true;
+}
+
+/// "If `name` is not a valid attribute local name, then throw an "InvalidCharacterError" DOMException."
+pub inline fn checkAttributeLocalName(name: []const u8) error{InvalidCharacterError}!void {
+    if (!isValidAttributeLocalName(name)) return notAName(name, .attribute);
+}
+
+/// The same of an element's.
+pub inline fn checkElementLocalName(name: []const u8) error{InvalidCharacterError}!void {
+    if (!isValidElementLocalName(name)) return notAName(name, .element);
+}
+
+noinline fn notAName(name: []const u8, context: Context) error{InvalidCharacterError} {
+    return exception_text.failWith(error.InvalidCharacterError, "{f} is not a valid {t} name.", .{ exception_text.quoted(name), context });
 }
 
 /// HTML's "valid custom element name". It sits with the DOM name checks
@@ -161,7 +176,7 @@ pub fn validateAndExtract(namespace_arg: ?[]const u8, qualified_name: []const u8
 
         // Step 4.3: "If prefix is not a valid namespace prefix, then throw an
         // "InvalidCharacterError" DOMException."
-        if (!isValidNamespacePrefix(prefix.?)) return error.InvalidCharacterError;
+        if (!isValidNamespacePrefix(prefix.?)) return notAName(qualified_name, context);
     }
 
     // Step 5 asserts what step 4.3 just established.
@@ -173,27 +188,30 @@ pub fn validateAndExtract(namespace_arg: ?[]const u8, qualified_name: []const u8
         .attribute => isValidAttributeLocalName(local_name),
         .element => isValidElementLocalName(local_name),
     };
-    if (!valid) return error.InvalidCharacterError;
+    if (!valid) return notAName(qualified_name, context);
 
     // Step 8: "If prefix is non-null and namespace is null, then throw a
     // "NamespaceError" DOMException."
-    if (prefix != null and namespace == null) return error.NamespaceError;
+    if (prefix != null and namespace == null) return exception_text.failWith(error.NamespaceError, "{f} has a prefix, which needs a namespace.", .{exception_text.quoted(qualified_name)});
 
     // Step 9: "If prefix is "xml" and namespace is not the XML namespace, then
     // throw a "NamespaceError" DOMException."
     if (prefix) |p| {
-        if (std.mem.eql(u8, p, "xml") and !eqlOpt(namespace, namespaces.XML_NAMESPACE)) return error.NamespaceError;
+        if (std.mem.eql(u8, p, "xml") and !eqlOpt(namespace, namespaces.XML_NAMESPACE))
+            return exception_text.fail(error.NamespaceError, "The prefix 'xml' is for the namespace '" ++ namespaces.XML_NAMESPACE ++ "' only.");
     }
 
     // Step 10: "If either qualifiedName or prefix is "xmlns" and namespace is
     // not the XMLNS namespace, then throw a "NamespaceError" DOMException."
     const names_xmlns = std.mem.eql(u8, qualified_name, "xmlns") or
         (if (prefix) |p| std.mem.eql(u8, p, "xmlns") else false);
-    if (names_xmlns and !eqlOpt(namespace, namespaces.XMLNS_NAMESPACE)) return error.NamespaceError;
+    if (names_xmlns and !eqlOpt(namespace, namespaces.XMLNS_NAMESPACE))
+        return exception_text.fail(error.NamespaceError, "'xmlns' is for the namespace '" ++ namespaces.XMLNS_NAMESPACE ++ "' only.");
 
     // Step 11: "If namespace is the XMLNS namespace and neither qualifiedName
     // nor prefix is "xmlns", then throw a "NamespaceError" DOMException."
-    if (eqlOpt(namespace, namespaces.XMLNS_NAMESPACE) and !names_xmlns) return error.NamespaceError;
+    if (eqlOpt(namespace, namespaces.XMLNS_NAMESPACE) and !names_xmlns)
+        return exception_text.failWith(error.NamespaceError, "The namespace '" ++ namespaces.XMLNS_NAMESPACE ++ "' is for 'xmlns' and names with that prefix only, and {f} is none.", .{exception_text.quoted(qualified_name)});
 
     // Step 12: "Return (namespace, prefix, localName)."
     return .{ .namespace = namespace, .prefix = prefix, .local_name = local_name };

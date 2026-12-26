@@ -225,6 +225,7 @@ pub const HTMLDivElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };

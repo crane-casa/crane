@@ -40,6 +40,7 @@ test "credentials.get() with two types that go together in no request says which
         \\const names = Object.keys(all), lines = [];
         \\for (let i = 0; i < names.length; i++) for (let j = i + 1; j < names.length; j++) {
         \\  const error = await navigator.credentials.get({ [names[i]]: all[names[i]], [names[j]]: all[names[j]] }).then(() => 'resolved', e => e);
+        \\  if (error === 'resolved') { lines.push(names[i] + ' and ' + names[j]); continue; }
         \\  if (error.name !== 'NotSupportedError') lines.push(names[i] + ' ' + names[j] + ': ' + error);
         \\  const named = error.message.match(/'[a-z-]+'/g) || [];
         \\  lines.push(named.join(' '));
@@ -49,7 +50,7 @@ test "credentials.get() with two types that go together in no request says which
         \\lines.push(alone.name, (alone.message.match(/'[a-z-]+'/g) || ['one type']).join(' '));
         \\return lines.join('\n');
     ,
-        // Of the registry's pairs, password with federated alone is allowed.
+        // Of the registry's pairs, password with federated alone is allowed; there is no such credential to choose from.
         \\'digital-credential' 'federated'
         \\'digital-credential' 'identity'
         \\'digital-credential' 'otp'
@@ -57,7 +58,7 @@ test "credentials.get() with two types that go together in no request says which
         \\'digital-credential' 'public-key'
         \\'federated' 'identity'
         \\'federated' 'otp'
-        \\
+        \\federated and password
         \\'federated' 'public-key'
         \\'identity' 'otp'
         \\'identity' 'password'

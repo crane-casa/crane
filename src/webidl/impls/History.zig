@@ -23,6 +23,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
+const exception_text = runtime.exception_text;
 const interfaces = @import("interfaces");
 const typedefs = @import("typedefs");
 const enums = @import("enums");
@@ -216,12 +217,16 @@ pub fn direct_length(state: *const State) error{AskGeneric}!u32 {
     return history.viewLength(navigable.id) orelse error.AskGeneric;
 }
 
+fn notActive() error{SecurityError} {
+    return exception_text.fail(error.SecurityError, "The document of this history is not active.");
+}
+
 /// Getter for length: "1. If this's relevant global object's associated
 /// Document is not fully active, then throw a SecurityError DOMException.
 /// 2. Return this's length."
 pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const bc = activeNavigable(internal) orelse return error.SecurityError;
+    const bc = activeNavigable(internal) orelse return notActive();
     const history = try ensureEntries(bc);
     // This's length: the view of the session history its document last had
     // written (joint_history View).
@@ -231,7 +236,7 @@ pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
 /// Getter for scrollRestoration: the active entry's scroll restoration mode.
 pub fn get_scrollRestoration(instance: *runtime.Instance) anyerror!enums.ScrollRestoration {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const bc = activeNavigable(internal) orelse return error.SecurityError;
+    const bc = activeNavigable(internal) orelse return notActive();
     const history = try ensureEntries(bc);
     const entry = history.currentEntry(bc.id) orelse return ._auto_;
     return if (entry.scroll_restoration_manual) ._manual_ else ._auto_;
@@ -240,7 +245,7 @@ pub fn get_scrollRestoration(instance: *runtime.Instance) anyerror!enums.ScrollR
 /// Setter for scrollRestoration: sets the active entry's mode.
 pub fn set_scrollRestoration(instance: *runtime.Instance, value: enums.ScrollRestoration) anyerror!void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const bc = activeNavigable(internal) orelse return error.SecurityError;
+    const bc = activeNavigable(internal) orelse return notActive();
     const history = try ensureEntries(bc);
     const entry = history.currentEntry(bc.id) orelse return;
     entry.scroll_restoration_manual = value == ._manual_;
@@ -252,7 +257,7 @@ pub fn set_scrollRestoration(instance: *runtime.Instance, value: enums.ScrollRes
 /// API state, deserialized once per entry.
 pub fn get_state(instance: *runtime.Instance) anyerror!runtime.JSValue {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const bc = activeNavigable(internal) orelse return error.SecurityError;
+    const bc = activeNavigable(internal) orelse return notActive();
     const history = try ensureEntries(bc);
     const entry = history.currentEntry(bc.id) orelse return runtime.JSValue.jsNull;
     // The History keeps the state; the binding gets a hold of its own.
@@ -295,7 +300,7 @@ fn stateValue(history: *runtime.Instance, internal: *InternalState, entry: *join
 /// navigable, delta, and with sourceDocument set to document."
 pub fn call_go(instance: *runtime.Instance, delta: webidl.Opt(i32)) anyerror!void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const bc = activeNavigable(internal) orelse return error.SecurityError;
+    const bc = activeNavigable(internal) orelse return notActive();
     // Delta traverse step 3: "If history's relevant global object's
     // navigable's allowed to perform a navigation or history update returns
     // blocked, then return."
@@ -674,13 +679,13 @@ const max_push_replace_depth = 16;
 fn sharedPushReplaceState(instance: *runtime.Instance, data: runtime.JSValue, url: webidl.Opt(?runtime.USVString), handling: joint_history.HistoryHandling) !void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     // Step 3: "Optionally, throw a SecurityError DOMException."
-    if (internal.push_replace_depth >= max_push_replace_depth) return error.SecurityError;
+    if (internal.push_replace_depth >= max_push_replace_depth) return exception_text.fail(error.SecurityError, "The history is changed from within its own changes, again and again.");
     internal.push_replace_depth += 1;
     defer internal.push_replace_depth -= 1;
     // Step 1: "Let document be history's associated Document. If document is
     // not fully active, then throw a SecurityError DOMException."
-    const navigable = activeNavigable(internal) orelse return error.SecurityError;
-    const window = internal.window orelse return error.SecurityError;
+    const navigable = activeNavigable(internal) orelse return notActive();
+    const window = internal.window orelse return notActive();
     const document = try interfaces.Window.get_document(window);
     const allocator = internal.allocator;
 
@@ -707,10 +712,10 @@ fn sharedPushReplaceState(instance: *runtime.Instance, data: runtime.JSValue, ur
     if (url.wasPassed()) {
         if (url.getValue()) |given| {
             if (given.len > 0) {
-                const parsed = (try @import("dom").encoding_parse.encodingParseAndSerializeWithAllocator(allocator, document, given)) orelse return error.SecurityError;
+                const parsed = (try @import("dom").encoding_parse.encodingParseAndSerializeWithAllocator(allocator, document, given)) orelse return exception_text.invalidURL(error.SecurityError, given);
                 if (!navigate_steps.canHaveUrlRewritten(document_url, parsed)) {
-                    allocator.free(parsed);
-                    return error.SecurityError;
+                    defer allocator.free(parsed);
+                    return exception_text.failWith(error.SecurityError, "The document {f} cannot have the URL {f}.", .{ exception_text.quoted(document_url), exception_text.quoted(parsed) });
                 }
                 allocator.free(new_url);
                 new_url = parsed;

@@ -13,7 +13,7 @@ pub const FederatedCredentialInit = struct {
 
     name: ?runtime.USVString = null,
     iconURL: ?runtime.USVString = null,
-    origin: runtime.USVString,
     provider: runtime.USVString,
     protocol: ?runtime.DOMString = null,
+    origin: ?runtime.USVString = null,
 };

@@ -47,6 +47,39 @@ pub const Measured = struct {
     }
 };
 
+/// A point where a line or a curve of a path begins or ends, and how far along the path it is.
+pub const Stop = struct { distance: f64, place: Place };
+
+/// The points that `commands` name one after another: where the path begins, and where each line and curve ends, `Z`'s with it. A `moveto`
+/// within the path is none (SVG Animations 2 2.15). In memory of `allocator`; none for a path of nothing.
+///
+/// The way of one is where the path goes from there: "if the given distance along the path occurs at a path segment boundary, then the
+/// direction of the path is the direction at the start of the segment at the given distance" (SVG 2 9.4), and that of the last one is where
+/// the path came from.
+pub fn stopsOf(allocator: std.mem.Allocator, commands: []const Command) std.mem.Allocator.Error![]Stop {
+    var stops: std.ArrayList(Stop) = .empty;
+    errdefer stops.deinit(allocator);
+    const first = startOf(commands) orelse return stops.toOwnedSlice(allocator);
+    try stops.append(allocator, .{ .distance = 0, .place = .{ .point = first, .angle = 0 } });
+    var distance: f64 = 0;
+    var angle: f64 = 0;
+    // The ones whose way is that of the next line or curve that goes anywhere.
+    var open: usize = 0;
+    var pieces: Pieces = .{ .commands = commands };
+    while (pieces.next()) |piece| {
+        const length = piece.length(0, 1);
+        if (length > 0) {
+            const away = Place.of(first, piece.wayAt(0)).angle;
+            for (stops.items[open..]) |*stop| stop.place.angle = away;
+            open = stops.items.len;
+            distance += length;
+            angle = Place.of(first, piece.wayAt(1)).angle;
+        }
+        try stops.append(allocator, .{ .distance = distance, .place = .{ .point = piece.at(1), .angle = angle } });
+    }
+    return stops.toOwnedSlice(allocator);
+}
+
 /// A point of a path, and the way that the path goes there, in degrees from the x axis: 0 where it goes nowhere.
 pub const Place = struct {
     point: Point,
@@ -63,6 +96,11 @@ pub const Place = struct {
         return .{ .point = point, .angle = angle };
     }
 };
+
+/// The point at `distance` along the path and the way that it goes there; null for a path of nothing.
+pub fn placeAt(commands: []const Command, distance: f64) ?Place {
+    return placeAlong(commands, null, distance);
+}
 
 /// The point at `distance` along the path, where one below 0 is 0 and one beyond the end is the end; null for a path of nothing. Where a
 /// subpath ends and the next begins it is the end (Chrome 160 and Safari 27.3; Firefox 162 has the beginning).

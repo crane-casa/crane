@@ -226,6 +226,7 @@ pub const HTMLLIElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };

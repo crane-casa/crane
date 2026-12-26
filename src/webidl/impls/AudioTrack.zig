@@ -1,83 +1,49 @@
 //! Implementation for AudioTrack interface
+//!
+//! HTML 4.8.11.10.1: a track of a media element's resource, as its decoder told it (html.resource_tracks).
 
-const std = @import("std");
-const runtime = @import("runtime");
 const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
-const enums = @import("enums");
-const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
+const runtime = @import("runtime");
+const resource_tracks = @import("html").resource_tracks;
+const tracks = resource_tracks.audio;
 const AudioTrack = interfaces.AudioTrack;
 
 pub const State = AudioTrack.State;
 
-pub const ImplError = error{
-    NotImplemented,
-};
+pub const InternalState = resource_tracks.Track;
+pub const initOwn = tracks.initTrack;
+pub const deinitOwn = tracks.deinitTrack;
 
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
-
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
-}
-
-/// Getter for id
 pub fn get_id(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    _ = instance;
-    return error.NotImplemented;
+    return tracks.idOf(instance);
 }
 
-/// Getter for kind
 pub fn get_kind(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    _ = instance;
-    return error.NotImplemented;
+    return tracks.kindOf(instance);
 }
 
-/// Getter for label
+/// spec: "the label of the track, if it has one, or the empty string otherwise", and no decoder says one.
 pub fn get_label(instance: *runtime.Instance) anyerror!runtime.DOMString {
     _ = instance;
-    return error.NotImplemented;
+    return .initEmpty();
 }
 
-/// Getter for language
+/// spec: "the BCP 47 language tag of the language of the track, if it has one, or the empty string otherwise", and no decoder says one.
 pub fn get_language(instance: *runtime.Instance) anyerror!runtime.DOMString {
     _ = instance;
-    return error.NotImplemented;
+    return .initEmpty();
 }
 
-/// Getter for enabled
 pub fn get_enabled(instance: *runtime.Instance) anyerror!bool {
-    _ = instance;
-    return error.NotImplemented;
+    return tracks.isOn(instance);
 }
 
-/// Getter for sourceBuffer
+pub fn set_enabled(instance: *runtime.Instance, value: bool) anyerror!void {
+    return tracks.set(instance, value);
+}
+
+/// spec: Media Source Extensions 11: null for a track that no SourceBuffer made, and none makes one here (there is no MediaSource that a media element plays).
 pub fn get_sourceBuffer(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;
-}
-
-/// Setter for enabled
-pub fn set_enabled(instance: *runtime.Instance, value: bool) anyerror!void {
-    _ = instance;
-    _ = value;
-    return error.NotImplemented;
 }

@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const runtime = @import("runtime");
+const exception_text = runtime.exception_text;
 const engine = @import("engine");
 const interfaces = @import("interfaces");
 const typedefs = @import("typedefs");
@@ -422,7 +423,7 @@ pub fn get_responseText(instance: *runtime.Instance) anyerror!runtime.USVString 
 
     // Step 1: Check response type
     if (xhr_state.response_type != .empty and xhr_state.response_type != .text) {
-        return error.InvalidStateError;
+        return exception_text.fail(error.InvalidStateError, "The responseType of this request is neither '' nor 'text'.");
     }
 
     // Step 2: Check state
@@ -465,7 +466,7 @@ pub fn get_responseXML(instance: *runtime.Instance) anyerror!?*runtime.Instance 
     const xhr_state = getXHRState(instance);
     // 1. If this's response type is not the empty string or "document",
     //    then throw an "InvalidStateError" DOMException.
-    if (xhr_state.response_type != .empty and xhr_state.response_type != .document) return error.InvalidStateError;
+    if (xhr_state.response_type != .empty and xhr_state.response_type != .document) return exception_text.fail(error.InvalidStateError, "The responseType of this request is neither '' nor 'document'.");
     // 2. If this's state is not done, then return null.
     if (xhr_state.ready_state != .DONE) return null;
     // responseXML is [Exposed=Window]: a worker's XHR has no such member,
@@ -587,7 +588,7 @@ pub fn set_timeout(instance: *runtime.Instance, value: u32) anyerror!void {
 
     // Step 1: If the current global object is a Window object and this's
     // synchronous flag is set, then throw an "InvalidAccessError".
-    if (xhr_state.synchronous_flag and currentGlobalIsWindow()) return error.InvalidAccessError;
+    if (xhr_state.synchronous_flag and currentGlobalIsWindow()) return exception_text.fail(error.InvalidAccessError, not_for_synchronous);
 
     // Step 2: Set timeout
     xhr_state.timeout = value;
@@ -620,6 +621,17 @@ pub fn set_withCredentials(instance: *runtime.Instance, value: bool) anyerror!vo
     xhr_state.cross_origin_credentials = value;
 }
 
+/// What a window's request that is not asynchronous does not have.
+const not_for_synchronous = "A request of a window that is not asynchronous has no timeout and no responseType.";
+
+/// "If this's state is not opened, or this's send() flag is set, then throw an "InvalidStateError" DOMException."
+fn notOpen(xhr_state: anytype) error{InvalidStateError} {
+    return if (xhr_state.ready_state != .OPENED)
+        exception_text.fail(error.InvalidStateError, "This request is not open: open() comes first.")
+    else
+        exception_text.fail(error.InvalidStateError, "This request was sent already.");
+}
+
 /// Setter for responseType
 ///
 /// Spec: "The responseType setter steps are:
@@ -636,12 +648,12 @@ pub fn set_responseType(instance: *runtime.Instance, value: enums.XMLHttpRequest
 
     // Step 2: Check state
     if (xhr_state.ready_state == .LOADING or xhr_state.ready_state == .DONE) {
-        return error.InvalidStateError;
+        return exception_text.fail(error.InvalidStateError, "The response of this request is here already, or on its way.");
     }
 
     // Step 3: If the current global object is a Window object and this's
     // synchronous flag is set, then throw an "InvalidAccessError".
-    if (xhr_state.synchronous_flag and currentGlobalIsWindow()) return error.InvalidAccessError;
+    if (xhr_state.synchronous_flag and currentGlobalIsWindow()) return exception_text.fail(error.InvalidAccessError, not_for_synchronous);
 
     // Step 4: Set response type
     xhr_state.response_type = switch (value) {
@@ -740,11 +752,11 @@ fn openSteps(
         if (relevantDocument(instance)) |document| encoding.getEncoding(@import("dom").document_internals.getEncoding(document) orelse "UTF-8") else null,
     ) catch |err| {
         return switch (err) {
-            open_algo.OpenError.SecurityError => error.SecurityError,
-            open_algo.OpenError.InvalidURL => error.SyntaxError,
-            open_algo.OpenError.InvalidMethod => error.SyntaxError,
+            open_algo.OpenError.SecurityError => exception_text.failWith(error.SecurityError, "{f} is not a method that a page can use.", .{exception_text.quoted(method)}),
+            open_algo.OpenError.InvalidURL => exception_text.invalidURL(error.SyntaxError, url),
+            open_algo.OpenError.InvalidMethod => exception_text.failWith(error.SyntaxError, "{f} is not a method.", .{exception_text.quoted(method)}),
             open_algo.OpenError.InvalidState => error.InvalidStateError,
-            open_algo.OpenError.InvalidAccess => error.InvalidAccessError,
+            open_algo.OpenError.InvalidAccess => exception_text.fail(error.InvalidAccessError, not_for_synchronous),
             open_algo.OpenError.OutOfMemory => error.OutOfMemory,
         };
     };
@@ -1058,7 +1070,7 @@ pub fn call_send(instance: *runtime.Instance, body: webidl.Opt(?typedefs.Documen
     // decides (golden rule 2; integrator ruling at the row 44 merge, review
     // S1), so send() proceeds as Safari's does.
     // Steps 1-3 precede Document serialization. GET/HEAD discard it.
-    if (xhr_state.ready_state != .OPENED or xhr_state.send_flag) return error.InvalidStateError;
+    if (xhr_state.ready_state != .OPENED or xhr_state.send_flag) return notOpen(xhr_state);
     const method = xhr_state.request_method orelse "";
     var body_read_failed = false;
     if (!std.mem.eql(u8, method, "GET") and !std.mem.eql(u8, method, "HEAD")) {
@@ -2075,8 +2087,8 @@ pub fn call_setRequestHeader(instance: *runtime.Instance, name: runtime.ByteStri
         value,
     ) catch |err| {
         return switch (err) {
-            headers_algo.HeaderError.InvalidStateError => error.InvalidStateError,
-            headers_algo.HeaderError.SyntaxError => error.SyntaxError,
+            headers_algo.HeaderError.InvalidStateError => notOpen(xhr_state),
+            headers_algo.HeaderError.SyntaxError => @import("dom").script_headers.notAHeader(error.SyntaxError, name, value),
             headers_algo.HeaderError.OutOfMemory => error.OutOfMemory,
         };
     };

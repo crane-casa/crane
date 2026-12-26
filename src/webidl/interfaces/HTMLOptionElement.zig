@@ -234,6 +234,7 @@ pub const HTMLOptionElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };

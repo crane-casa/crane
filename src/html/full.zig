@@ -218,6 +218,8 @@ pub const style_sheet_loading = @import("style_sheet_loading.zig");
 pub const style_block = @import("style_block.zig");
 // Media owner tasks, events and incremental resource fetching.
 pub const media_runtime = @import("media/runtime.zig");
+/// The audio and the video tracks of a media element's resource.
+pub const resource_tracks = @import("media/resource_tracks.zig");
 /// The WebVTT parser (WebVTT 6.1-6.3): what a <track> element's resource is
 /// passed to.
 pub const webvtt = @import("media/webvtt.zig");
@@ -230,6 +232,8 @@ pub const platform_state = @import("platform_state.zig");
 pub const layout_reads = @import("layout_reads.zig");
 pub const scrolling = @import("scrolling.zig");
 pub const visible_area = @import("visible_area.zig");
+/// What is next to an element in a direction (GitHub #223).
+pub const spatial_navigation = @import("spatial_navigation.zig");
 
 /// What an object or embed element represents, and its fetch, events and
 /// child navigable (HTML 4.8.6, 4.8.7).
@@ -292,6 +296,12 @@ pub const worklet_host = @import("worklet_host.zig");
 /// The Web Locks API's lock managers (a BrowserScope supplement) and the hook
 /// LockManager makes Lock objects through.
 pub const web_locks = @import("web_locks/root.zig");
+/// Web NFC's messages and records.
+pub const web_nfc = @import("web_nfc.zig");
+/// The Generic Sensor API's sensors, on a platform that has none.
+pub const sensors = @import("sensors.zig");
+/// What a canvas says of the size of a text (GitHub #1442).
+pub const canvas_text = @import("canvas_text.zig");
 
 /// HTML 6.4 user activation.
 pub const user_activation = @import("user_activation.zig");

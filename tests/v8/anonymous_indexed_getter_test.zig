@@ -25,9 +25,8 @@ comptime {
     std.debug.assert(interfaces.TextTrackList.Meta.special_operations.indexed_getter.?.implemented);
     std.debug.assert(std.mem.eql(u8, specialBinding(interfaces.TextTrackList).indexed_getter.?, "call_getter"));
     // Not implemented yet: no indexed access, and the gated delegate compiles.
-    std.debug.assert(!interfaces.AudioTrackList.Meta.special_operations.indexed_getter.?.implemented);
     std.debug.assert(!interfaces.SourceBufferList.Meta.special_operations.indexed_getter.?.implemented);
-    std.debug.assert(specialBinding(interfaces.AudioTrackList).indexed_getter == null);
+    std.debug.assert(specialBinding(interfaces.SourceBufferList).indexed_getter == null);
     // A named `item` getter is no gated delegate.
     std.debug.assert(interfaces.HTMLCollection.Meta.special_operations.indexed_getter.?.implemented);
     std.debug.assert(!@hasDecl(interfaces.HTMLCollection.Meta, "indexed_getter_implemented"));

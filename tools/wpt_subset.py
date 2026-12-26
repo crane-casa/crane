@@ -112,6 +112,7 @@ INCLUDE = [
      'display: contents keeps an element\'s role and label (computed role and label, no box)'),
     ('html/semantics/popovers/popover-minimum-role.html',
      'a popover\'s minimum role (HTML-AAM): computed role only; the rest of html/semantics/popovers/ stays out'),
+    ('html/canvas/', 'how wide a text is in a canvas\'s font: the files that EXCLUSION_EXCEPTIONS names (#1442)'),
     ('mathml/relations/html5-tree/', 'MathML DOM integration, focus, hyperlinks and attributes; no MathML layout'),
     ('svg/struct/scripted/autofocus-attribute.svg', 'autofocus on an SVG element (row 111)'),
     # SVG 2 (#1096, #721; [ruling parse2-88]): every file that two of the three browsers pass whole, those that block
@@ -776,6 +777,7 @@ INCLUDE = [
     # Authentication Level 3 against virtual authenticators (testdriver's WebAuthn WebDriver extension
     # commands); the two .tentative files stay out by the blanket tentative exclusion.
     ('webauthn/',      'Web Authentication L3: navigator.credentials, PublicKeyCredential, virtual authenticators'),
+    ('credential-management/', 'Credential Management 1: the container, a password and an account of a provider that a page made (#223)'),
     ('webstorage/',    'localStorage / sessionStorage and storage events'),
     ('domxpath/',      'document.evaluate / XPath'),
     ('domparsing/',    'DOMParser, XMLSerializer, innerHTML/outerHTML, insertAdjacentHTML'),
@@ -1095,6 +1097,12 @@ INCLUDE = [
 # Substring or prefix -> why it is out. Only the two tentative rules below
 # allow an exact-path INCLUDE exception; every other exclusion wins.
 EXCLUDE = [
+    # Credential Management 1 (#223, [ruling parse2-120]): the files that pass whole are in.
+    ('credential-management/otpcredential-', 'the code of a text message (WebOTP): only Chrome has it, and the files bring a telephone for Chrome alone'),
+    ('credential-management/credentialscontainer-create-basics.https.html',
+     'no browser passes it whole: 16 of 17 in Chrome and in Crane; the last wants the reason of an abort() that comes after the promise is rejected'),
+    ('credential-management/credentialscontainer-get-basics.https.html',
+     'no browser passes it whole: 1 of 7 in Chrome, 3 of 6 in Firefox, 4 of 6 in Safari and in Crane; two want a rejection that no specification has'),
     # Lane evt657 (GitHub #58; [ruling evt657-67], 2026-12-24): two files of longtask-timing/ that no browser passes at this pin.
     ('longtask-timing/idlharness.window.js', 'fetches /interfaces/longtasks.idl, which upstream took out of interfaces/ before the pin of 2026-11-14'),
     ('longtask-timing/longtask-in-childiframe-crossorigin.html', "asks for an empty container of a frame of another origin, where Long Tasks 4.1 step 6.4.6 gives the frame's own (Chrome 159 times out on it)"),
@@ -1901,6 +1909,13 @@ EXCLUSION_EXCEPTIONS = {
     # The key formats raw-secret and raw-public for the algorithms of the Web Cryptography specification itself (#728):
     # Chrome and Firefox pass it whole.
     'WebCryptoAPI/modern-algos/import_export/raw_format_aliases.https.any.js': 'WebCryptoAPI/modern-algos/',
+    # measureText() and the letters' and the words' spacing in it (#1442). The others of html/canvas/ read pixels, or a font file of the page's (#1448).
+    **{f'html/canvas/{canvas}/text/2d.text.{name}.{kind}': '/canvas/'
+       for canvas, kinds in (('element', ('html',)), ('offscreen', ('html', 'worker.js')))
+       for kind in kinds
+       for name in ('drawing.style.letterSpacing.change.font', 'drawing.style.letterSpacing.measure', 'drawing.style.measure.direction',
+                    'drawing.style.measure.rtl.text', 'drawing.style.measure.textAlign', 'drawing.style.wordSpacing.change.font',
+                    'drawing.style.wordSpacing.measure', 'measure.fontBoundingBox.ahem', 'measure.width.empty', 'measure.width.nullCharacter')},
     # What a table's attributes make of its computed styles (#1374, #1375).
     'html/rendering/non-replaced-elements/tables/table-border-attributes-computed-style.html': 'html/rendering/',
     'html/rendering/non-replaced-elements/tables/table-border-color-not-inherited.html': 'html/rendering/',

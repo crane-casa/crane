@@ -228,6 +228,7 @@ pub const HTMLProgressElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };

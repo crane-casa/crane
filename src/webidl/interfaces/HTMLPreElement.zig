@@ -225,6 +225,7 @@ pub const HTMLPreElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };

@@ -130,7 +130,7 @@ fn convertPrefix(
             if (k == prefix.entry) {
                 inline for (@typeInfo(field_type).@"struct".field_types, 0..) |arg_field_type, i| {
                     if (i < prefix.d) {
-                        const value = try interface_mod.convertArgChecked(arg_field_type, comptime variantArgMode(interface_arguments, restricted_floats, field_name, i), allocator, isolate, context, info.get(@intCast(i)));
+                        const value = try interface_mod.convertCallArg(arg_field_type, comptime variantArgMode(interface_arguments, restricted_floats, field_name, i), allocator, isolate, context, info.get(@intCast(i)), @intCast(i));
                         interface_mod.freeArgument(arg_field_type, allocator, value);
                     }
                 }
@@ -199,13 +199,14 @@ fn buildVariant(
         // argument rule (interface.convertArgReleasing), or every call
         // leaked one.
         const v8_arg = info.get(0);
-        const arg_value = try interface_mod.convertArgChecked(
+        const arg_value = try interface_mod.convertCallArg(
             VariantType,
             comptime variantArgMode(interface_arguments, restricted_floats, field.name, 0),
             allocator,
             isolate,
             context,
             v8_arg,
+            0,
         );
 
         // Build union with this variant
@@ -226,13 +227,14 @@ fn buildVariant(
     // Convert each JavaScript argument to corresponding struct field
     inline for (type_info.@"struct".field_names, type_info.@"struct".field_types, 0..) |struct_field_name, struct_field_type, i| {
         const v8_arg = info.get(@intCast(i));
-        const field_value = try interface_mod.convertArgChecked(
+        const field_value = try interface_mod.convertCallArg(
             struct_field_type,
             comptime variantArgMode(interface_arguments, restricted_floats, field.name, i),
             allocator,
             isolate,
             context,
             v8_arg,
+            @intCast(i),
         );
         @field(variant_struct, struct_field_name) = field_value;
         converted += 1;
