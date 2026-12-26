@@ -330,6 +330,16 @@ An asset is never replaced: another profile is another number. One a day would b
 
 Each release build writes how much of the profile its program still has beside it (`zig-out/bin/crane.counted`) and names the functions that weigh the most among those that lost their counts. Below 75 % it says so in capitals, and so do the daily performance check and the notes of a nightly built that way. It never stops a build, a merge or a nightly: an old profile costs speed and nothing else. `zig build check-counted-profile` is the same as a check: it fails below 75 %.
 
+### The form of a profile
+
+A profile directory outlives the program: the next version opens it, and after `--rollback` the version before does. What is out does not learn any more, so the new version has to keep to what the old one can take ([a lesson](lessons/testing-go-back-after-the-new-version-has-written.md)). In this order:
+
+1. **A record keeps its form.** A new field stands at its end, and the old version has to read past it.
+2. **Else the record gets another key**, one that the version before does not look at. It is not there then for the older one. That is right for a cache, whose entries a page fetches again (Cache Storage, GitHub #1697), and wrong for what cannot be had again.
+3. **Else the number goes up:** `form` in [`src/browser/profile_stores.zig`](../src/browser/profile_stores.zig), which a profile says in its file `CRANE_VERSION` (GitHub #1699). Each Crane that knows only a lower number stays away from the profile and says why. Without that it would delete the cookies that it cannot read, and open databases empty. Whoever goes back needs another directory then, so the release's notes say it under "Breaking".
+
+0.1.0 looks at no number. It is of form 1, and so is 0.2.0. `step check` tries it before each release's page says that both versions use one directory: there, back and there again, and each of them writes.
+
 ### The list of public suffixes
 
 Mozilla's [Public Suffix List](https://publicsuffix.org/) says which hosts are one site: `a.example.com` and `b.example.com` are, two customers of a shared host are not. Cookies, `SameSite` and the partitions of storage go by it, and the cookie standard asks for a recent one (RFC 6265bis, 8.9). Crane compiles it in: [`src/url/public_suffix_data.zig`](../src/url/public_suffix_data.zig), with its version and its commit at the top. From November 8, 2025 to December 23, 2026, 797 rules came and 129 went (GitHub #1627).

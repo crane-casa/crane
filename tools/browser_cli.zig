@@ -1736,6 +1736,27 @@ pub fn defaultProfile(allocator: std.mem.Allocator, options: Options) !?*browser
     return try browser_mod.Profile.create(allocator, .{ .profile_dir = profile_dir, .enable_test_utils = options.enable_test_utils });
 }
 
+/// Says why the browser could not start, and answers the exit status. A client that
+/// starts this program, as Playwright and Puppeteer do, shows its user the line.
+pub fn couldNotStart(allocator: std.mem.Allocator, program: []const u8, options: Options, err: anyerror, err_out: *std.Io.Writer) !u8 {
+    const directory = options.user_data_dir orelse "";
+    const way_out = "Give this one a directory of its own: --user-data-dir=<directory>\n";
+    switch (err) {
+        // GitHub #1699.
+        error.ProfileTooNew => {
+            const last = browser_mod.Profile.lastUsedBy(allocator, directory) catch null;
+            defer if (last) |version| allocator.free(version);
+            try err_out.print("{s}: a newer Crane", .{program});
+            if (last) |version| try err_out.print(", {s},", .{version});
+            try err_out.print(" has used the profile directory {s}, and keeps it in a form that this one does not know. Nothing in it was changed. " ++ way_out, .{directory});
+        },
+        error.ProfileInUse => try err_out.print("{s}: another Crane has the profile directory {s} open. " ++ way_out, .{ program, directory }),
+        else => try err_out.print("{s}: the browser could not start: {t}\n", .{ program, err }),
+    }
+    try err_out.flush();
+    return 1;
+}
+
 /// The origins --remote-allow-origins lists (comma-separated), at most 32.
 pub fn allowedOrigins(options: Options, out: *[32][]const u8) []const []const u8 {
     const list = options.remote_allow_origins orelse return out[0..0];
@@ -2017,14 +2038,10 @@ const DumpRun = struct {
 pub fn runDump(allocator: std.mem.Allocator, program: []const u8, options: Options, out: *std.Io.Writer, err_out: *std.Io.Writer) !u8 {
     var proxy_rules = try chromeProxyRules(allocator, options);
     defer if (proxy_rules) |*rules| rules.deinit();
-    const default_profile = try defaultProfile(allocator, options);
+    const default_profile = defaultProfile(allocator, options) catch |err| return couldNotStart(allocator, program, options, err, err_out);
     defer if (default_profile) |p| options.ending.ofProfile(p);
     const config = browserConfigWith(options, if (proxy_rules) |*rules| rules else null, default_profile);
-    const browser = Browser.init(allocator, config) catch |err| {
-        try err_out.print("{s}: the browser could not start: {t}\n", .{ program, err });
-        try err_out.flush();
-        return 1;
-    };
+    const browser = Browser.init(allocator, config) catch |err| return couldNotStart(allocator, program, options, err, err_out);
     defer switch (options.ending) {
         .apart => browser.deinit(),
         .with_the_process => browser.leave(),
@@ -2419,14 +2436,10 @@ pub fn serveMcpStdio(allocator: std.mem.Allocator, program: []const u8, options:
     var proxy_rules = try chromeProxyRules(allocator, options);
     defer if (proxy_rules) |*rules| rules.deinit();
     // Let go after the server and the Browser below have stopped.
-    const default_profile = try defaultProfile(allocator, options);
+    const default_profile = defaultProfile(allocator, options) catch |err| return couldNotStart(allocator, program, options, err, err_out);
     defer if (default_profile) |p| options.ending.ofProfile(p);
     const config = browserConfigWith(options, if (proxy_rules) |*rules| rules else null, default_profile);
-    const host = browser_mod.BrowserHost.start(allocator, config) catch |err| {
-        try err_out.print("{s}: the browser could not start: {t}\n", .{ program, err });
-        try err_out.flush();
-        return 1;
-    };
+    const host = browser_mod.BrowserHost.start(allocator, config) catch |err| return couldNotStart(allocator, program, options, err, err_out);
     defer host.stop();
     crash_handler.setEntry(.mcp);
     countTabsOf(host);

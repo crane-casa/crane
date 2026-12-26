@@ -202,7 +202,9 @@ fully supported) is `BrowserConfig.profile_dir`, which the console's `--user-dat
 set and the platform receives as `BrowserOptions.profile_dir`. The Browser holds `<dir>/LOCK` under
 an exclusive advisory lock for its life (kit/posix `ProfileLock`: flock, released by the kernel if the
 process dies, so a crash leaves no stale lock); a second live Browser on the directory fails to start
-with `error.ProfileInUse`. Its stores open through the platform's storage engine (platform protocol
+with `error.ProfileInUse`. `<dir>/CRANE_VERSION` says the form of the profile and the Crane that used it last
+(profile_stores.zig `claim`, GitHub #1699): one of a form that this Crane does not know is
+`error.ProfileTooNew`, before a store is opened and with nothing changed. Its stores open through the platform's storage engine (platform protocol
 6.6) under the directory - SQLite on every platform with a profile directory (the user's ruling,
 2026-11-21) - and kit/memory_store stays the engine of a Browser with none. What persists (lane prof1,
 D6 steps 2-5): localStorage (Chromium's batched commits), persistent cookies, IndexedDB (which runs on

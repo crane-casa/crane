@@ -543,7 +543,7 @@ fn serveDaemon(allocator: std.mem.Allocator, options: Options, mcp_token: browse
     defer if (proxy_rules) |*rules| rules.deinit();
     // The default context's Profile (--renderer-process-limit): let go
     // after the server and the Browser below have stopped.
-    const default_profile = try browser_cli.defaultProfile(allocator, options);
+    const default_profile = browser_cli.defaultProfile(allocator, options) catch |err| return browser_cli.couldNotStart(allocator, "crane", options, err, err_out);
     defer if (default_profile) |p| options.ending.ofProfile(p);
     const config = browser_cli.browserConfigWith(options, if (proxy_rules) |*rules| rules else null, default_profile);
 
@@ -578,11 +578,7 @@ fn serveDaemon(allocator: std.mem.Allocator, options: Options, mcp_token: browse
         std.posix.sigaction(.TERM, &old_term, null);
     }
 
-    const host = BrowserHost.start(allocator, config) catch |err| {
-        try err_out.print("crane: the browser could not start: {t}\n", .{err});
-        try err_out.flush();
-        return 1;
-    };
+    const host = BrowserHost.start(allocator, config) catch |err| return browser_cli.couldNotStart(allocator, "crane", options, err, err_out);
     defer host.stop();
     // The crash log entry's Context line (queue 270): how this process was
     // started - the CLI (which serves CDP and MCP on its default ports), or

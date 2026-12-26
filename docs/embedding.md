@@ -38,6 +38,15 @@ defer result.deinit();
 
 The C ABI ([`include/crane.h`](../include/crane.h)) is thread-safe: every call blocks until the Browser's thread answers, and each options struct begins with `struct_size`.
 
+### A profile directory
+
+With `.profile_dir` a Browser keeps what its pages store for the next one on that directory. Two errors say that it cannot have it:
+
+- `error.ProfileInUse`: another live Browser has it, in this process or in another one.
+- `error.ProfileTooNew`: a newer Crane used it, and keeps it in a form that this one does not know. Nothing in it was changed. `Profile.lastUsedBy(allocator, directory)` says which Crane it was, or null. The way out is another directory.
+
+In C they are `CRANE_ERR_PROFILE_IN_USE` and `CRANE_ERR_PROFILE_TOO_NEW`; the directory's file `CRANE_VERSION` has the Crane's version on its second line.
+
 ### The back/forward cache
 
 A Browser keeps up to 8 pages its tabs left, for 600 s, so that going back shows one again without loading it (Firefox's cap, Blink's time to live). Under memory pressure it gives them back: all of them at the OS's critical level, all but the newest 3 at its warning, and it keeps no more than that until the level drops - the level the platform reads (macOS's memory-pressure source; on Linux, `/proc/meminfo` and the process's cgroup) or a CDP client simulates (`Memory.simulatePressureNotification`). An embedder that never goes back - a crawler, a page dump - can turn the cache off, or size it:
