@@ -2692,8 +2692,8 @@ pub const Builder = struct {
             .canvas => .{
                 .has_width = true,
                 .has_height = true,
-                .width = try self.number(node, "width", 300),
-                .height = try self.number(node, "height", 150),
+                .width = try self.integer(node, "width") orelse 300,
+                .height = try self.integer(node, "height") orelse 150,
             },
             .text_input => .{ .width = try self.number(node, "size", 20) },
             // Which of them it is.
@@ -2710,18 +2710,22 @@ pub const Builder = struct {
         };
     }
 
-    /// HTML's rules for parsing non-negative integers, for a size attribute;
-    /// `default` when absent or invalid (or zero, which these attributes
-    /// reject).
+    /// `integer` for an attribute that takes no zero; `default` when absent or
+    /// invalid.
     fn number(self: *Builder, node: LayoutNode, name: []const u8, default: f64) Allocator.Error!f64 {
-        const raw = (try self.reader.attribute(node, name)) orelse return default;
+        const parsed = (try self.integer(node, name)) orelse return default;
+        return if (parsed == 0) default else parsed;
+    }
+
+    /// HTML's rules for parsing non-negative integers; null when the attribute is
+    /// absent or invalid.
+    fn integer(self: *Builder, node: LayoutNode, name: []const u8) Allocator.Error!?f64 {
+        const raw = (try self.reader.attribute(node, name)) orelse return null;
         const value = std.mem.trimStart(u8, raw, " \t\n\r\x0c");
         var end: usize = 0;
         while (end < value.len and std.ascii.isDigit(value[end])) end += 1;
-        if (end == 0) return default;
-        const parsed = std.fmt.parseInt(u32, value[0..end], 10) catch return default;
-        if (parsed == 0) return default;
-        return @floatFromInt(parsed);
+        if (end == 0) return null;
+        return @floatFromInt(std.fmt.parseInt(u32, value[0..end], 10) catch return null);
     }
 
     /// CSS 2 9.2.1.1's anonymous block boxes through the subtree of `index`.
