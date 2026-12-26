@@ -191,6 +191,7 @@ pub const SVGGElement = struct {
             "releasePointerCapture",
             "hasPointerCapture",
             "requestPointerLock",
+            "scrollIntoViewIfNeeded",
             "getRegionFlowRanges",
             "getBoxQuads",
             "convertQuadFromNode",

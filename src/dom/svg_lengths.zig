@@ -178,6 +178,11 @@ fn figure(element: ?*runtime.Instance, of_root: bool, metric: @import("css").fon
     return style_engine.fontFigureOf(element orelse return assumed, of_root, metric) orelse assumed;
 }
 
+/// How high a line of `element` is, or of the root element, as the same length is in CSS; 1.2 em of the initial font for an element without a style.
+fn lineHeight(element: ?*runtime.Instance, of_root: bool) f64 {
+    return style_engine.lineHeightOf(element orelse return initial_font_size * 1.2, of_root) orelse initial_font_size * 1.2;
+}
+
 /// The document's viewport, for the viewport-percentage units.
 fn viewportUnits(element: ?*runtime.Instance) [2]f64 {
     const el = element orelse return .{ 0, 0 };
@@ -201,8 +206,8 @@ fn unitPixels(unit: LengthUnit, ctx: Context, depth: u8) ?f64 {
         .ric => rootFontSize(ctx.element),
         .cap => fontSize(ctx.element) * figure(ctx.element, false, .cap_height, 0.9),
         .rcap => rootFontSize(ctx.element) * figure(ctx.element, true, .cap_height, 0.9),
-        .lh => fontSize(ctx.element) * 1.2,
-        .rlh => rootFontSize(ctx.element) * 1.2,
+        .lh => lineHeight(ctx.element, false),
+        .rlh => lineHeight(ctx.element, true),
         .vw, .vi, .svw, .svi, .lvw, .lvi, .dvw, .dvi => viewportUnits(ctx.element)[0] / 100,
         .vh, .vb, .svh, .svb, .lvh, .lvb, .dvh, .dvb => viewportUnits(ctx.element)[1] / 100,
         .vmin, .svmin, .lvmin, .dvmin => @min(viewportUnits(ctx.element)[0], viewportUnits(ctx.element)[1]) / 100,

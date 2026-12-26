@@ -385,6 +385,23 @@ inline fn bytesAt(text: []const u8, at: usize) Bytes {
     return last;
 }
 
+/// Whether `text`, a value's, has to be read for a resource that it names: one of its `(` stands behind the name of a function that takes one
+/// (`takesResource`), or it has an escape, with which no name is seen. Of a hundred values of today's sheets with a function in them - var(), calc(),
+/// rgb() - a few do.
+pub fn mayNameResource(text: []const u8) bool {
+    var at: usize = 0;
+    while (at < text.len) : (at += 16) {
+        const bytes = bytesAt(text, at);
+        var found: u16 = @bitCast((bytes == @as(Bytes, @splat('('))) | (bytes == @as(Bytes, @splat('\\'))) | (bytes == @as(Bytes, @splat('@'))));
+        while (found != 0) {
+            const i = at + @ctz(found);
+            found &= found - 1;
+            if (text[i] != '(' or takesResource(text[0..i])) return true;
+        }
+    }
+    return false;
+}
+
 /// Whether `before`, up to a `(`, ends with the name of a function that takes a resource, or with a longer one that ends as they do.
 fn takesResource(before: []const u8) bool {
     if (before.len < 3) return false;
@@ -419,6 +436,30 @@ pub fn mayAnimate(text: []const u8) bool {
     return false;
 }
 
+/// Whether a declaration in `text`, a block's or a sheet's, may be one of contain-intrinsic-* that says `auto`: it has the word in it, in any case, and
+/// before the next `;` or `}` that keyword, or what may stand for it: a function, an escape, a comment. (A name with an escape in it is not seen here.)
+pub fn mayRemember(text: []const u8) bool {
+    const name = "contain-intrinsic-";
+    if (text.len < name.len + "size:auto 0".len) return false;
+    // It has an `ins` at 12, and few other words of a sheet have one.
+    const before = 12;
+    var at: usize = 0;
+    while (at < text.len) : (at += 16) {
+        const lower: Bytes = @splat(0x20);
+        var found: u16 = @bitCast(((bytesAt(text, at) | lower) == @as(Bytes, @splat('i'))) & ((bytesAt(text, at + 1) | lower) == @as(Bytes, @splat('n'))) &
+            ((bytesAt(text, at + 2) | lower) == @as(Bytes, @splat('s'))));
+        while (found != 0) {
+            const i = at + @ctz(found);
+            found &= found - 1;
+            if (i < before or !std.ascii.startsWithIgnoreCase(text[i - before ..], name)) continue;
+            const rest = text[i - before + name.len ..];
+            const value = rest[0 .. std.mem.indexOfAny(u8, rest, ";}") orelse rest.len];
+            if (std.ascii.findIgnoreCase(value, "auto") != null or std.mem.indexOfAny(u8, value, "(\\/") != null) return true;
+        }
+    }
+    return false;
+}
+
 /// Whether a declaration in `text`, a block's or a sheet's, may be one of scroll-margin-* or scroll-padding-*, or of the shorthand of either: it has
 /// the word in it, in any case. (`all` takes keywords alone, which put none; a name with an escape in it is not seen here.)
 pub fn mayPutScrollSides(text: []const u8) bool {
@@ -445,10 +486,10 @@ fn declaresAll(text: []const u8, start: usize) bool {
     return at < text.len and (text[at] == ':' or text[at] == '/');
 }
 
-/// Whether the tokens of `text`, a sheet's, have a function that names a resource or may stand for one - url(), src(), an image-set(), and any that is
-/// replaced at computed-value time, var() - or an @font-face: found sixteen bytes at a time, what is in strings and comments stepped over. Null where the
-/// tokens have to say: an escape in such a name, a letter that is not ASCII or a `!` before it, a string or a comment with no end.
-pub fn namesResource(text: []const u8) ?bool {
+/// Whether the tokens of `text`, a sheet's, have a function that names a resource - url(), src(), an image-set() - or an @font-face; with `given`, also
+/// one that may be given a resource, being replaced at computed-value time, var(). Found sixteen bytes at a time, what is in strings and comments stepped
+/// over. Null where the tokens have to say: an escape in such a name, a letter that is not ASCII or a `!` before it, a string or a comment with no end.
+pub fn namesResource(text: []const u8, given: bool) ?bool {
     var at: usize = 0;
     // As far as the last escape reaches: six digits, and a space.
     var escaped: usize = 0;
@@ -471,7 +512,7 @@ pub fn namesResource(text: []const u8) ?bool {
                         if (text[start - 1] == '#' or text[start - 1] == '@') continue;
                     }
                     const name = text[start..i];
-                    if (name.len == 0 or !tokenizer.startsPlainIdent(name) or !value_text.mayNameResource(name)) continue;
+                    if (name.len == 0 or !tokenizer.startsPlainIdent(name) or !value_text.mayNameResource(name, given)) continue;
                     // (`url(a b)` is no url, and takes what comes up to its `)` with it.)
                     return if (std.ascii.eqlIgnoreCase(name, "url") and urlAt(text, i) == .unknown) null else true;
                 },

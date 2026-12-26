@@ -337,48 +337,51 @@ test "what may animate says so before it is read" {
 
 test "a sheet's text says of the resources in it what its tokens do" {
     const loading = dom.style.engine.resource_loading;
-    // Whether it may load one, and whether the bytes say so by themselves.
-    for ([_]struct { bool, bool, []const u8 }{
-        .{ false, true, "a{color:red}b{color:rgb(1,2,3);width:calc(1px + (2px * 3))}" },
-        .{ true, true, "a{background:url(b.png)}" },
-        .{ true, true, "a{background:URL('b.png')}" },
-        .{ true, true, "a{background:-webkit-image-set('b.png' 1x)}" },
-        .{ true, true, "a{--x:src('b.png')}" },
-        .{ true, true, "a{color:Var(--x)}" },
-        .{ true, true, "a{width:--mine(1px)}" },
-        .{ true, true, "@font-face{font-family:x}" },
-        .{ true, true, "@FONT-FACE {}" },
-        .{ true, true, "a{}@font-face" },
-        .{ false, true, "@font-face-of-another{}@font-feature-values x{}@media (x){a{top:0}}" },
+    // Whether it names one, or only a function that may be given one, and whether the bytes say so by themselves.
+    for ([_]struct { enum { no, given, names }, bool, []const u8 }{
+        .{ .no, true, "a{color:red}b{color:rgb(1,2,3);width:calc(1px + (2px * 3))}" },
+        .{ .names, true, "a{background:url(b.png)}" },
+        .{ .names, true, "a{background:URL('b.png')}" },
+        .{ .names, true, "a{background:-webkit-image-set('b.png' 1x)}" },
+        .{ .names, true, "a{--x:src('b.png')}" },
+        .{ .given, true, "a{color:Var(--x)}" },
+        .{ .given, true, "a{width:--mine(1px)}" },
+        .{ .names, true, "@font-face{font-family:x}" },
+        .{ .names, true, "@FONT-FACE {}" },
+        .{ .names, true, "a{}@font-face" },
+        .{ .no, true, "@font-face-of-another{}@font-feature-values x{}@media (x){a{top:0}}" },
         // None of these is a function of that name.
-        .{ false, true, "a{b:myurl(1) 1var(2) #var(3) --(4) -url(5) 2.5src(6)}@var(7);" },
-        .{ false, true, "a{content:'url(b.png)'}/* url(b.png) @font-face */b{content:\"var(--x) \\\" url(1)\"}" },
-        .{ false, true, ".md\\:w-1\\/2{top:0}.\\@font-face{left:0}.a\\(b{width:calc(1px)}" },
+        .{ .no, true, "a{b:myurl(1) 1var(2) #var(3) --(4) -url(5) 2.5src(6)}@var(7);" },
+        .{ .no, true, "a{content:'url(b.png)'}/* url(b.png) @font-face */b{content:\"var(--x) \\\" url(1)\"}" },
+        .{ .no, true, ".md\\:w-1\\/2{top:0}.\\@font-face{left:0}.a\\(b{width:calc(1px)}" },
         // The tokens' to say.
-        .{ true, true, "a{background:url( b.png )}" },
-        .{ true, false, "a{background:u\\72l(b.png)}" },
-        .{ false, false, "a{background:url(b c)}" },
-        .{ false, false, "a{background:url(b 'c')}" },
-        .{ true, false, "a{color:\\76 ar(--x)}" },
-        .{ true, false, "@f\\6fnt-face{}" },
-        .{ true, false, "@font-f\\61 ce{}" },
-        .{ false, false, "@font-face\\73{}" },
-        .{ false, false, "a{b:\u{e9}url(c)}" },
-        .{ false, false, "a{b:\x00url(c)}" },
-        .{ false, false, "<!--a(b)" },
-        .{ true, false, "<!--url(b)" },
-        .{ false, false, "a{content:'b" },
-        .{ true, false, "a{content:'b\n;color:var(--x)" },
-        .{ false, false, "/* url(b.png)" },
+        .{ .names, true, "a{background:url( b.png )}" },
+        .{ .names, false, "a{background:u\\72l(b.png)}" },
+        .{ .no, false, "a{background:url(b c)}" },
+        .{ .no, false, "a{background:url(b 'c')}" },
+        .{ .given, false, "a{color:\\76 ar(--x)}" },
+        .{ .names, false, "@f\\6fnt-face{}" },
+        .{ .names, false, "@font-f\\61 ce{}" },
+        .{ .no, false, "@font-face\\73{}" },
+        .{ .no, false, "a{b:\u{e9}url(c)}" },
+        .{ .no, false, "a{b:\x00url(c)}" },
+        .{ .no, false, "<!--a(b)" },
+        .{ .names, false, "<!--url(b)" },
+        .{ .no, false, "a{content:'b" },
+        .{ .given, false, "a{content:'b\n;color:var(--x)" },
+        .{ .no, false, "/* url(b.png)" },
     }) |row| for (0..34) |before| {
-        const may, const certain, const text = row;
+        const says, const certain, const text = row;
         errdefer std.debug.print("{s}, {d} behind the start\n", .{ text, before });
         const space: [34]u8 = @splat(' ');
         const moved = try std.mem.concat(testing.allocator, u8, &.{ space[0..before], text });
         defer testing.allocator.free(moved);
-        try testing.expectEqual(may, loading.mayHaveResources(moved));
-        try testing.expectEqual(may, loading.sheetTextMayHaveResources(moved));
-        try testing.expectEqual(@as(?bool, if (certain) may else null), css.block_text.namesResource(moved));
+        try testing.expectEqual(says != .no, loading.mayHaveResources(moved));
+        try testing.expectEqual(says != .no, loading.sheetTextMayHaveResources(moved));
+        try testing.expectEqual(says == .names, loading.namesResource(moved));
+        try testing.expectEqual(says == .names, loading.sheetTextNamesResource(moved));
+        try testing.expectEqual(@as(?bool, if (certain) says != .no else null), css.block_text.namesResource(moved, true));
+        try testing.expectEqual(@as(?bool, if (certain) says == .names else null), css.block_text.namesResource(moved, false));
     };
 }
 

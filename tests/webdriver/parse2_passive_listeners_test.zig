@@ -26,7 +26,8 @@ const rows = [_]struct { []const u8, []const u8 }{
     .{ "for (const type of all) on.addEventListener(type, tell)", "touchstart true, touchmove true, wheel true" },
     .{ "hear(on, true, ...all); hear(window, false, 'touchmove')", "touchstart false, touchmove true, touchmove true, wheel false" },
     .{ "hear(on, true, ...all); around.addEventListener('wheel', () => {}, {capture: true})", "touchstart false, touchmove false, wheel true" },
-    .{ "on.ontouchstart = tell; on.onwheel = tell; document.ontouchmove = tell", "touchstart true, touchmove false, wheel true" },
+    // Handlers. On a computer the touch events have theirs as content attributes alone (GitHub #145).
+    .{ "on.setAttribute('ontouchstart', 'tell(event)'); on.onwheel = tell; document.body.setAttribute('ontouchmove', 'tell(event)')", "touchstart true, touchmove false, wheel true" },
     // Where the event leaves a shadow tree.
     .{ "const root = on.attachShadow({mode: 'open'}); root.innerHTML = '<p style=\"height: 100%\"></p>'; hear(root.firstChild, true, ...all); hear(around, false, 'touchstart')", "touchstart true, touchstart true, touchmove false, wheel false" },
 };

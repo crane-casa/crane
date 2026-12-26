@@ -1,0 +1,8 @@
+<!doctype html><meta charset=utf-8><title>stores</title>
+<!-- The stores of one profile, asked from many tabs, frames and workers at once: databases, caches, locks, channels, files, cookies (store.js). -->
+<body><script src=/store.js?page></script><script>
+addEventListener('storage', () => { if (any(9) === 0) localStorage.x = any(9); });
+for (let i = 0; i < 3; i++) { const w = new Worker('/store.js?' + any(1e6)); w.onmessage = () => {}; later(() => { if (any(2)) w.terminate(); }, any(2000)); }
+quietly(() => { const s = new SharedWorker('/store.js?shared'); s.port.start(); });
+forever(async () => { const f = document.createElement('iframe'); f.src = '/store.html?' + any(99); document.body.append(f); await new Promise((done) => later(done, any(700))); f.remove(); });
+</script></body>

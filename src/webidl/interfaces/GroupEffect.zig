@@ -29,6 +29,10 @@ pub const GroupEffect = struct {
         /// Global contexts where this interface is exposed
         pub const exposed_in = .{ .Window = true };
 
+        /// Globals with no interface object for this interface, until GitHub #1637 brings it back
+        /// (src/webidl/codegen/interface_object_removals.zig); "*" is every global.
+        pub const no_interface_object_in = .{"*"};
+
         /// Property binding hints for V8Interface (JS name, getter fn name, setter fn name or null) - ONLY own properties,
         /// and only those implemented (GH #216: webidl.exposure)
         pub const properties = webidl.exposure.attributes("GroupEffect", implemented, .{
@@ -253,12 +257,12 @@ pub const GroupEffect = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_children = false, // GroupEffectImpl.get_children is a NotImplemented stub
+        .get_children = @hasDecl(GroupEffectImpl, "get_children"),
         .get_firstChild = @hasDecl(GroupEffectImpl, "get_firstChild"),
         .get_lastChild = @hasDecl(GroupEffectImpl, "get_lastChild"),
-        .call_prepend = false, // GroupEffectImpl.call_prepend is a NotImplemented stub
-        .call_clone = false, // GroupEffectImpl.call_clone is a NotImplemented stub
-        .call_append = false, // GroupEffectImpl.call_append is a NotImplemented stub
+        .call_prepend = @hasDecl(GroupEffectImpl, "call_prepend"),
+        .call_clone = @hasDecl(GroupEffectImpl, "call_clone"),
+        .call_append = @hasDecl(GroupEffectImpl, "call_append"),
         .call_constructor = @hasDecl(GroupEffectImpl, "call_constructor"),
     };
 };

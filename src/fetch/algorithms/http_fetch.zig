@@ -810,18 +810,13 @@ pub fn httpRedirectFetchStart(
 
 /// HTTP-redirect fetch after its recursive main fetch returned `response`,
 /// whose ownership passes in. Returns what HTTP-redirect fetch returns.
-pub fn httpRedirectFetchFinish(
-    allocator: Allocator,
-    params: *FetchParams,
-    response: *InternalResponse,
-) HttpFetchError!*InternalResponse {
+pub fn httpRedirectFetchFinish(params: *FetchParams, response: *InternalResponse) HttpFetchError!*InternalResponse {
     const request = params.request;
 
     // A response's URL list is the request's: it is what makes `redirected`
     // true and `url` the final URL. Network errors keep theirs empty.
     if (response.response_type != .@"error") {
-        for (response.url_list.items) |u| allocator.free(u);
-        response.url_list.clearRetainingCapacity();
+        response.clearUrls();
         for (request.url_list.items) |u| {
             response.addUrl(u) catch {
                 response.deinit();
@@ -1945,9 +1940,21 @@ pub fn userAgentOverrideOf(request: *const InternalRequest) UserAgentOverride {
 /// first rule whose URL pattern matches it. With no rule installed (no
 /// DevTools emulation) nothing is parsed or allocated; a pattern's match
 /// takes its temporaries from `allocator`.
+///
+/// Whatever goes to the network is asked about here, a WebSocket's handshake
+/// too (`networkConditionsAt`): these rules are what keeps a browser away from
+/// an address (GitHub #1534).
 pub fn networkConditionsOf(allocator: Allocator, request: *const InternalRequest) Allocator.Error!NetworkConditions {
-    const ov = userAgentOverrideOf(request);
-    return internal_request.resolveNetworkConditions(allocator, ov.network_rules, request.currentUrl());
+    return networkConditionsAt(allocator, request, request.currentUrl());
+}
+
+/// `networkConditionsOf` with `url` for `request`'s.
+pub fn networkConditionsAt(allocator: Allocator, request: *const InternalRequest, url: []const u8) Allocator.Error!NetworkConditions {
+    // One that says of no page and of no worker that it is theirs is held to
+    // whatever is in force in its browser context (rules_in_force.zig).
+    const is_somebodys = request.override_snapshot != null or request.user_agent_client != null or request.traversable_for_user_prompts == .traversable;
+    if (!is_somebodys) return if (request.network) |context| context.rules_in_force.conditionsOf(allocator, url) else .{};
+    return internal_request.resolveNetworkConditions(allocator, userAgentOverrideOf(request).network_rules, url);
 }
 
 /// What the connection of `request` may be to: Local Network Access 3.1.1's

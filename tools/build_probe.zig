@@ -28,6 +28,9 @@
 //!         `zig build test-verify -Dverify-files=<them> <arguments>`. Which
 //!         test executables test-verify builds depends on the list, so the
 //!         list is that build's command line, not this configuration's.
+//!     build_probe same-bytes <file> <file>
+//!         Fails unless the two files hold the same bytes, and says where they
+//!         part: what the build writes in two ways that must agree.
 //!
 //! std-only; `zig build test` runs its tests (tools-build_probe).
 
@@ -86,6 +89,10 @@ pub fn main(init: std.process.Init) !void {
         }
         return verifyBase(arena, io, ref orelse usage(), zig orelse usage(), passthrough);
     }
+    if (std.mem.eql(u8, mode, "same-bytes")) {
+        if (rest.items.len != 2) usage();
+        return sameBytes(arena, io, rest.items[0], rest.items[1]);
+    }
     usage();
 }
 
@@ -94,6 +101,7 @@ fn usage() noreturn {
         \\usage: build_probe curl-websockets
         \\       build_probe sdk-root --target=<zig triple> --option=<build option> <out dir>
         \\       build_probe verify-base --ref=<ref> --zig=<zig> -- <zig build arguments>
+        \\       build_probe same-bytes <file> <file>
         \\
     , .{});
     std.process.exit(2);
@@ -105,6 +113,33 @@ fn say(io: std.Io, comptime format: []const u8, args: anytype) void {
     var writer = std.Io.File.stderr().writerStreaming(io, &buffer);
     writer.interface.print(format, args) catch {};
     writer.interface.flush() catch {};
+}
+
+// ============================================================================
+// same-bytes
+// ============================================================================
+
+/// How `a` and `b` differ, in words for the person building; null when they hold
+/// the same bytes. The text is the caller's to free.
+pub fn difference(allocator: std.mem.Allocator, a: []const u8, b: []const u8) !?[]u8 {
+    if (std.mem.eql(u8, a, b)) return null;
+    const shared = @min(a.len, b.len);
+    var differing: usize = 0;
+    var first: usize = shared;
+    for (a[0..shared], b[0..shared], 0..) |x, y, i| if (x != y) {
+        if (differing == 0) first = i;
+        differing += 1;
+    };
+    return try std.fmt.allocPrint(allocator, "{d} and {d} bytes, {d} of the first {d} differ, from byte {d} on", .{ a.len, b.len, differing, shared, first });
+}
+
+fn sameBytes(arena: std.mem.Allocator, io: std.Io, a: []const u8, b: []const u8) !void {
+    const limit: std.Io.Limit = .limited(1 << 30);
+    const one = try std.Io.Dir.cwd().readFileAlloc(io, a, arena, limit);
+    const other = try std.Io.Dir.cwd().readFileAlloc(io, b, arena, limit);
+    const how = try difference(arena, one, other) orelse return;
+    say(io, "error: two files that must hold the same bytes do not: {s}\n  {s}\n  {s}\n", .{ how, a, b });
+    std.process.exit(1);
 }
 
 // ============================================================================
@@ -385,4 +420,20 @@ test "verifyFiles and verifyArgv free what they made when an allocation fails" {
             allocator.free(argv);
         }
     }.run, .{});
+}
+
+test "same-bytes: nothing to say of equal files, and where others part" {
+    try std.testing.expectEqual(@as(?[]u8, null), try difference(std.testing.allocator, "crane", "crane"));
+    try std.testing.expectEqual(@as(?[]u8, null), try difference(std.testing.allocator, "", ""));
+    const cases = [_]struct { a: []const u8, b: []const u8, says: []const u8 }{
+        .{ .a = "crane", .b = "crone", .says = "5 and 5 bytes, 1 of the first 5 differ, from byte 2 on" },
+        // One is the start of the other.
+        .{ .a = "crane", .b = "cranes", .says = "5 and 6 bytes, 0 of the first 5 differ, from byte 5 on" },
+        .{ .a = "", .b = "c", .says = "0 and 1 bytes, 0 of the first 0 differ, from byte 0 on" },
+    };
+    for (cases) |case| {
+        const text = (try difference(std.testing.allocator, case.a, case.b)) orelse return error.SaidNothing;
+        defer std.testing.allocator.free(text);
+        try std.testing.expectEqualStrings(case.says, text);
+    }
 }

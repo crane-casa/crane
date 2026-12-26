@@ -185,7 +185,9 @@ src/webidl/*/HTMLGeolocationElement.zig	geolocation	geolocation
 src/webidl/*/Clipboard*.zig	clipboard-apis,editing	clipboard
 src/webidl/*/ScreenOrientation*.zig	screen-orientation	screen
 src/webidl/*/Screen.zig	screen-orientation,css/cssom-view	screen
-src/webidl/*/Credential*.zig	webauthn	credentials
+src/webidl/*/Credential*.zig	webauthn,credential-management	credentials
+src/webidl/*/PasswordCredential*.zig	credential-management,webauthn	credentials
+src/webidl/*/FederatedCredential*.zig	credential-management,webauthn	credentials
 src/webidl/*/PublicKeyCredential*.zig	webauthn	credentials
 src/webidl/*/Authenticator*.zig	webauthn	credentials
 src/webidl/*/Permission*.zig	permissions,geolocation,clipboard-apis	permissions
@@ -433,6 +435,7 @@ src/dom/activation.zig	dom/events,html/semantics,html/interaction	activation beh
 src/dom/ancestor_revealing.zig	html/dom,html/semantics/interactive-elements,html/browsers	hidden=until-found
 src/dom/bitmap_serialization.zig	html/semantics/embedded-content,webmessaging,html/webappapis	image bitmaps
 src/dom/image_bitmaps.zig	html/semantics/embedded-content,webmessaging,html/webappapis	image bitmaps
+src/dom/import_map.zig	import-maps,html/semantics/scripting-1,subresource-integrity	import maps
 src/dom/blob_*.zig	FileAPI,fetch,xhr,url,IndexedDB,webmessaging,streams	Blob
 src/dom/file_lists.zig	FileAPI,html/semantics/forms	FileList
 src/dom/boundary_points.zig	dom/ranges,selection,editing,dom/nodes	ranges
@@ -528,7 +531,7 @@ src/referrer_policy/**	referrer-policy,fetch,xhr,html/semantics,html/browsers,se
 src/service_worker/**	service-workers,fetch,workers,xhr,cookiestore,resource-timing,navigation-timing,webmessaging,html/cross-origin-embedder-policy,html/cross-origin-opener-policy,mixed-content,referrer-policy,content-security-policy,upgrade-insecure-requests,html/browsers	fetch's controller check
 src/storage/**	IndexedDB,webstorage,cookies,cookiestore,web-locks,service-workers,workers,html/browsers	the stores
 src/cookiestore/**	cookiestore,cookies,service-workers	cookies
-src/credentials/**	webauthn	credentials
+src/credentials/**	webauthn,credential-management	credentials
 src/webcrypto/**	WebCryptoAPI	crypto
 src/websocket/**	websockets,content-security-policy,mixed-content,cookies,workers	WebSocket
 src/eventsource/**	eventsource,cors,content-security-policy,workers	EventSource
@@ -600,7 +603,6 @@ src/html/simple_dialogs.zig	html/webappapis	alert, confirm, prompt
 src/html/base64_utility.zig	html/webappapis	atob, btoa
 src/html/find_in_page.zig	html/dom	find in page
 src/html/origin_domain.zig	html/browsers	document.domain
-src/html/document_abort.zig	html/browsers,html/webappapis,fetch	document abort
 src/html/permissions_policy.zig	html/semantics/embedded-content,html/browsers,permissions,geolocation,clipboard-apis,fullscreen,screen-orientation	permissions policy
 src/html/user_agent_override.zig	html/webappapis,html/dom	the user agent string
 src/html/**	*	script execution, the parser, navigation, the window, workers, the microtask checkpoint: every page

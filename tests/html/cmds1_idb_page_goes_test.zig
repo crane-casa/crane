@@ -55,6 +55,7 @@ const helpers =
     \\const settled = r => new Promise((done, fail) => { r.onsuccess = () => done(r.result); r.onerror = () => fail(r.error); });
     \\const count = async name => { const q = indexedDB.open(name); let made = false; q.onupgradeneeded = () => { made = true; }; const db = await settled(q);
     \\  if (made) { db.close(); return 'no database'; }
+    \\  const has = [...db.objectStoreNames]; if (has.length < 2) { db.close(); return 'half of the stores: ' + has; }
     \\  const t = db.transaction(['s', 'other']), s = t.objectStore('s');
     \\  const all = await Promise.all([settled(s.count()), settled(s.index('i').count()), settled(t.objectStore('other').count())]); db.close();
     \\  return all.join(' '); };
@@ -156,6 +157,38 @@ test "a worker that closes itself, and a window that closes itself, as their las
         try expectOf(browser, body, want);
     }
     try expectOf(browser, "const name = 'popup', w = open('about:blank'); w.eval(lib + `const name = '${name}'; openDb(name).then(db => { three(begin(db)[1], i => { if (i === 3) { opener.postMessage('go', '*'); close(); } }); });`); await heard(); return count(name);", "3 3 0");
+}
+
+test "a worker that is terminated while it runs what its transaction called has done no part of it: neither of an upgrade nor of its writes" {
+    const browser = try start();
+    defer browser.deinit();
+    // It says that it is there, and never comes back. (GitHub #1581: a handler that is ended looked like one that had asked for all it wanted.)
+    const worker = "const name = 'cut' + Math.random(); const w = new Worker(URL.createObjectURL(new Blob([lib, `const name = '${name}', hang = () => { postMessage('go'); for (;;); };`, `CODE`]))); await new Promise(done => { w.onmessage = done; }); w.terminate(); return count(name);";
+    var wrong: usize = 0;
+    for ([_]Case{
+        .{ "before the upgrade", "openDb(name); hang();", "no database" },
+        .{ "in upgradeneeded, one of two stores made", "indexedDB.open(name, 1).onupgradeneeded = e => { e.target.result.createObjectStore('s'); hang(); };", "no database" },
+        .{ "in upgradeneeded, both made", "openDb(name, hang);", "no database" },
+        .{ "in a microtask of it", "openDb(name, () => { Promise.resolve().then(hang); });", "no database" },
+        .{ "in a write's event", "openDb(name, q => { q.transaction.objectStore('s').put({ x: 1 }, 1).onsuccess = hang; });", "no database" },
+        .{ "in the second listener of it", "openDb(name, q => { const r = q.transaction.objectStore('s').put({ x: 1 }, 1); r.addEventListener('success', () => {}); r.addEventListener('success', hang); });", "no database" },
+        .{ "in a microtask of a write's event", "openDb(name, q => { q.transaction.objectStore('s').put({ x: 1 }, 1).onsuccess = async () => { await 0; hang(); }; });", "no database" },
+        .{ "in the event of a write that failed, which it lets pass", "openDb(name, q => { const s = q.transaction.objectStore('s'); s.put({ x: 1 }, 1); s.add({ x: 2 }, 1).onerror = e => { e.preventDefault(); hang(); }; });", "no database" },
+        .{ "in the last event of a later transaction", "openDb(name).then(db => { three(begin(db)[1], i => { if (i === 3) hang(); }); });", "0 0 0" },
+        .{ "in a microtask of that", "openDb(name).then(db => { three(begin(db)[1], i => { if (i === 3) Promise.resolve().then(hang); }); });", "0 0 0" },
+        // What was over before is there, and what commit() was called on.
+        .{ "in complete", "openDb(name, q => { q.transaction.oncomplete = hang; });", "0 0 0" },
+        .{ "behind commit()", "openDb(name, q => { q.transaction.objectStore('s').put({ x: 1 }, 1); q.transaction.commit(); hang(); });", "1 1 0" },
+    }) |case| {
+        const what, const code, const want = case;
+        const body = try std.mem.replaceOwned(u8, testing.allocator, worker, "CODE", code);
+        defer testing.allocator.free(body);
+        expectOf(browser, body, want) catch |err| {
+            std.debug.print("{s}: {t}\n", .{ what, err });
+            wrong += 1;
+        };
+    }
+    try testing.expectEqual(@as(usize, 0), wrong);
 }
 
 test "the events of a transaction that commit() was called on come one by one and in order, before those of the next" {

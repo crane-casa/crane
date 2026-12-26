@@ -56,15 +56,15 @@ fn text() !void {
     try expect(browser,
         \\const m = ctx.measureText('Hello'), n = ctx.measureText('Hello');
         \\const names = ['width', 'actualBoundingBoxLeft', 'actualBoundingBoxRight', 'fontBoundingBoxAscent', 'fontBoundingBoxDescent', 'actualBoundingBoxAscent', 'actualBoundingBoxDescent', 'emHeightAscent', 'emHeightDescent', 'hangingBaseline', 'alphabeticBaseline', 'ideographicBaseline'];
-        \\[m instanceof TextMetrics, m !== n, names.every((k) => m[k] === 0)].join(',')
-    , "true,true,true");
-    try expect(browser, "new OffscreenCanvas(1, 1).getContext('2d').measureText('x').width", "0");
+        \\[m instanceof TextMetrics, m !== n, names.every((k) => typeof m[k] === 'number'), m.width > 22 && m.width < 23].join(',')
+    , "true,true,true,true");
+    try expect(browser, "new OffscreenCanvas(1, 1).getContext('2d').measureText('x').width", "5");
     // drawFocusIfNeeded: both overloads; a focused descendant, another
     // element, and a Path2D.
     try expect(browser, "document.getElementById('b').focus(); [() => ctx.drawFocusIfNeeded(document.getElementById('b')), () => ctx.drawFocusIfNeeded(document.getElementById('out')), () => ctx.drawFocusIfNeeded(new Path2D('M0 0 h5'), document.getElementById('b')), () => ctx.drawFocusIfNeeded({})].map(throws).join(',')", "none,none,none,TypeError");
 }
 
-test "canvas1 drawing: text paints nothing and measures zero; drawFocusIfNeeded runs its steps" {
+test "canvas1 drawing: text paints nothing and is measured; drawFocusIfNeeded runs its steps" {
     try onFreshThread(text);
 }
 

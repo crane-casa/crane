@@ -402,7 +402,7 @@ const Collector = struct {
         const text_allowed = if (svg_context and !foreign_object) in_svg_text else true;
         try self.frames.append(self.allocator, .{
             .node = node,
-            .renders_text = text_allowed and style.keyword(.visibility) == .visible and style.keyword(.interactivity) != .inert,
+            .renders_text = text_allowed and style.keyword(.visibility) == .visible and !dom.style.engine.isInertByStyle(instance, style),
             .white_space = whiteSpaceOf(style.keyword(.white_space_collapse)),
             .block = block,
             .in_svg = svg_context and !foreign_object,

@@ -12,14 +12,13 @@ src/devtools/ids.zig unreachable 3
 src/devtools/mcp/client.zig unreachable 1
 src/devtools/mcp/heap_formatter.zig unreachable 1
 src/devtools/mcp/json_error.zig unreachable 1
-src/devtools/network_resources.zig unreachable 1
 src/devtools/node_ids.zig std.debug.assert 1
 src/devtools/outbound.zig std.debug.assert 1
 src/devtools/page_session.zig std.debug.assert 1
 src/devtools/server.zig unreachable 3
 src/devtools/websocket_server.zig unreachable 1
 src/devtools/worker_session.zig std.debug.assert 1
-src/dom/style/available_images.zig std.debug.assert 6
+src/dom/style/available_images.zig std.debug.assert 5
 src/dom/style/engine.zig std.debug.assert 4
 src/dom/style/font_hints.zig unreachable 1
 src/dom/style/font_loading.zig std.debug.assert 10

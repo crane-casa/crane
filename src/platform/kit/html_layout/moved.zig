@@ -51,7 +51,7 @@ pub const Moves = struct {
     /// By box: what the source said of it. One that is not here is asked for
     /// again - out of memory, each time.
     kept: std.AutoArrayHashMapUnmanaged(Index, platform.BoxTransforms) = .empty,
-    /// The source is asked right now.
+    /// The source is asked something about one of the boxes right now (`ask`).
     asking: bool = false,
     /// It said then that a transform is another one, or of an element with no box
     /// of its own: nothing here and no extent stands, and the next read begins
@@ -60,6 +60,18 @@ pub const Moves = struct {
 
     pub fn deinit(self: *Moves, allocator: Allocator) void {
         self.kept.deinit(allocator);
+    }
+
+    /// From here until `asking` is what this answers, the source is asked something about a box that somebody is reading or that a point is looked for in: what
+    /// moves it, how round its corners are, what its clip path leaves. Crane's reads a style for that, which a page may have made stale, and one that depends
+    /// on how large a size container is wants a layout first (dom.style.engine `readUnsized`). It has this one as it stands: another pass would free the boxes
+    /// and the painting order under the read that asks (`Layout.ensure`; GitHub #1646). What the read found changed is laid out by the next one.
+    ///
+    /// The engines read no style there: each has the styles and the layout made current first, and then reads what its boxes have (Blink's LayoutView::HitTest,
+    /// whose own comment names the danger; Gecko's QueryNodesFromRect, DocumentOrShadowRoot.cpp; WebKit's nodesFromPoint, TreeScope.cpp).
+    pub fn ask(self: *Moves) bool {
+        defer self.asking = true;
+        return self.asking;
     }
 
     /// The boxes were laid out again: they may be larger, and others.
@@ -292,8 +304,7 @@ fn transformsOf(tree: *const Tree, index: Index) ?platform.BoxTransforms {
     content.x += border[style_mod.left];
     content.y += border[style_mod.top];
     var out: platform.BoxTransforms = .{};
-    const outer = moves.asking;
-    moves.asking = true;
+    const outer = moves.ask();
     _ = ask(src.context, box.node, &.{ .width = box.width, .height = box.height, .content = content }, &out);
     moves.asking = outer;
     moves.keep(index, out);
@@ -315,8 +326,7 @@ noinline fn foreignIn(tree: *const Tree, moves: *Moves, src: platform.LayoutSour
         }
     };
     var found: Found = .{ .moves = moves, .index = index };
-    const outer = moves.asking;
-    moves.asking = true;
+    const outer = moves.ask();
     foreign.eachMatrix(tree, src, allocator, tree.get(index).parent, &found, Found.keep);
     moves.asking = outer;
     return found.out;
