@@ -43,6 +43,18 @@ pub const MetricResolver = struct {
     /// capability, and the cascade skips that candidate before computation.
     /// The selected face's absent-metric fallback belongs to this provider.
     resolve: *const fn (?*anyopaque, request.View, Metric) ?f64,
+    /// How high a line of a font is, that many px large, where `line-height` is
+    /// `normal`; and one of the root element's font.
+    line: *const fn (?*anyopaque, request.View, f64) ?f64 = noLine,
+    rootLine: *const fn (?*anyopaque) ?f64 = noRootLine,
+
+    fn noLine(_: ?*anyopaque, _: request.View, _: f64) ?f64 {
+        return null;
+    }
+
+    fn noRootLine(_: ?*anyopaque) ?f64 {
+        return null;
+    }
 };
 
 /// The caller owns value; unavailable carries no computed value.

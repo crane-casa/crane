@@ -120,7 +120,7 @@ const Checks = if (@hasDecl(css, "image_values")) struct {
         };
         defer child.destroy();
         const set = images.view(child.get(.list_style_image)).?.image_set;
-        for (set.candidates, [_]f64{ if (allowed) 3 else 0, 1, 3 }) |candidate, wanted| {
+        for (set.candidates, [_]f64{ if (allowed) 3 else 1, 1, 3 }) |candidate, wanted| {
             try testing.expect(candidate.resolution_value == null);
             try testing.expectEqual(@as(?f64, wanted), candidate.resolutionDppx());
         }

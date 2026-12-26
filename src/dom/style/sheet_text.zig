@@ -461,7 +461,10 @@ const Reader = struct {
         invariant.assert(close == its.to, @src());
         style.block = other.declared;
         invariant.assert(!@import("resource_loading.zig").ruleMayHaveResources(rule), @src());
-        invariant.assert(!other.declared.kind.animated or css.block_text.mayAnimate(self.text[its.from..its.to]), @src());
+        for (other.declared.entries.items) |*entry| {
+            invariant.assert(!entry.animates() or css.block_text.mayAnimate(self.text[its.from..its.to]), @src());
+            invariant.assert(!entry.remembers() or css.block_text.mayRemember(self.text[its.from..its.to]), @src());
+        }
         self.check(options, text, rule);
     }
 

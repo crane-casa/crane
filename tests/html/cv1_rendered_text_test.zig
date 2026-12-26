@@ -96,14 +96,14 @@ test "UA defaults suppress input buttons while ordinary buttons keep auto" {
     , "[\"none\",\"none\",\"none\",\"auto\",\"auto\",\"auto\"]");
 }
 
-test "a contents root inside skipped content uses innerText raw-text fallback" {
+test "an element inside skipped content has no innerText, whatever its display (Chrome 160, Firefox 162; GitHub #1405)" {
     try fresh(
         \\target.style.contentVisibility = 'hidden';
         \\target.innerHTML = '<span style="display:contents;text-transform:uppercase">raw</span>';
         \\const hidden = target.firstChild.innerText;
         \\target.style.contentVisibility = 'visible';
         \\JSON.stringify([hidden, target.firstChild.innerText]);
-    , "[\"raw\",\"RAW\"]");
+    , "[\"\",\"RAW\"]");
 }
 
 test "inherited editability does not turn every descendant into a selection host" {

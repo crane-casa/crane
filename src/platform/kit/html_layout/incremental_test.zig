@@ -941,6 +941,34 @@ test "... and what is in a details element there, whose contents get a new box i
     try f.expectWhole();
 }
 
+test "the last block in an inline-block puts the baseline on its bottom edge from when it scrolls, and back on its last line when it does no longer, though it is as large as before (GitHub #1439)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const line = try f.tree.element(body, "div", test_tree.block());
+    // It stands on the line with its bottom edge.
+    _ = try f.tree.element(line, "span", sized(test_tree.inlineBlock(), 10, 30));
+    const chip = try f.tree.element(line, "span", sized(test_tree.inlineBlock(), 30, null));
+    const label = try f.tree.element(try f.tree.element(chip, "div", test_tree.block()), "div", sized(test_tree.block(), null, 15));
+    _ = try f.tree.text(label, "XX");
+    try f.start();
+    const style = &f.tree.at(label).style;
+    // The baseline of its text is 7 px above its bottom edge; any line goes 2 px below its own.
+    for ([_]struct { platform.LayoutStyle.Overflow, platform.LayoutStyle.BaselineSource, f64 }{
+        .{ .visible, .auto, 37 },
+        .{ .hidden, .auto, 32 },
+        .{ .hidden, .last, 37 },
+        .{ .hidden, .auto, 32 },
+        .{ .visible, .auto, 37 },
+    }) |step| {
+        style.overflow_x, style.baseline_source, _ = step;
+        style.overflow_y = style.overflow_x;
+        f.restyled(label);
+        try testing.expectEqual(step[2], (try f.rect(line)).height);
+        try f.expectWhole();
+    }
+}
+
 test "a node that went to another document and came back has the boxes of what is in it then, which nobody told: where it was, elsewhere, or a child of it alone" {
     for ([_]enum { box, contents }{ .box, .contents }) |makes| for ([_]enum { back, last, new_parent, child }{ .back, .last, .new_parent, .child }) |place| {
         var f = try Fixture.init();
@@ -2959,6 +2987,70 @@ test "a foreignObject that left its drawing and came back has another box there:
     try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
 }
 
+test "a foreignObject that comes to a drawing in an element that was in another drawing's one, which leaves that in the same batch, has its box there (GitHub #1117)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    f.tree.draws = true;
+    _, const body = try test_tree.page(&f.tree);
+    // (A document with a size container: what a node left in another place is of no use there.)
+    _ = try f.tree.element(body, "div", sizeContainer(200));
+    // The drawing that it comes to is asked before the one that it was in.
+    const to = try f.tree.element(body, "svg", test_tree.block());
+    const from = try f.tree.element(body, "svg", test_tree.block());
+    const holder = try f.tree.element(from, "foreignObject", test_tree.block());
+    const group = try f.tree.element(holder, "g", test_tree.block());
+    const shown = try f.tree.element(group, "foreignObject", test_tree.block());
+    for ([_]u64{ to, from }) |drawing| f.tree.at(drawing).namespace = .svg;
+    for ([_]u64{ holder, shown }) |foreign| f.tree.at(foreign).foreign = .{ .width = 100, .height = 50, .matrix = .{ .a = 1, .b = 0, .c = 0, .d = 1, .e = 0, .f = 0 } };
+    const elsewhere = try f.tree.element(body, "div", test_tree.block());
+    try f.start();
+    f.tree.remove(group);
+    f.removed(holder, group);
+    try f.tree.insertBefore(to, group, 0);
+    f.inserted(to, group);
+    f.tree.remove(holder);
+    f.removed(from, holder);
+    try f.tree.insertBefore(elsewhere, holder, 0);
+    f.inserted(elsewhere, holder);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 100), (try f.rect(shown)).width);
+    try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
+}
+
+test "an element that goes into a new one beside it, right after its parent's children got another style, is laid out in that (GitHub #1125)" {
+    // The new element was in no document and never had a style: nobody is told of what comes into it. And that its old parent's children have another
+    // style is said of those that are there by now.
+    for ([_]bool{ false, true }) |tells_less| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        f.marks = tells_less;
+        _, const body = try test_tree.page(&f.tree);
+        const list = try f.tree.element(body, "div", test_tree.block());
+        const row = try f.tree.element(list, "div", test_tree.block());
+        const word = try f.tree.element(row, "span", test_tree.inlineBox());
+        _ = try f.tree.text(word, "XXXX");
+        const other = try f.tree.element(list, "div", test_tree.block());
+        _ = try f.tree.text(other, "X");
+        try f.start();
+        // What is in the row has another style because the row has: that is said when the row's is read.
+        f.reportWhatResolves();
+        try testing.expectEqual(@as(f64, 40), (try f.rect(word)).width);
+        const full = f.layout.full_passes;
+        for ([_]u64{ row, word }) |id| f.tree.at(id).style.font_size = 20;
+        f.mutated(list, .inherited);
+        const around = try f.tree.create(.{ .kind = .element, .name = "section", .has_style = true, .style = test_tree.block() });
+        f.tree.remove(row);
+        f.removed(list, row);
+        try f.tree.insertBefore(around, row, 0);
+        f.inserted(around, row);
+        try f.tree.insertBefore(list, around, other);
+        f.inserted(list, around);
+        try f.expectWhole();
+        try testing.expectEqual(@as(f64, 80), (try f.rect(word)).width);
+        try testing.expectEqual(full, f.layout.full_passes);
+    }
+}
+
 test "a details element that was display: contents elsewhere and is in a select now: what leaves it has the select's labels measured again (GitHub #1050)" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -3116,7 +3208,9 @@ const Fuzz = struct {
     /// the largest size of some is what is in them, and the height of some a part of
     /// another's; 28: and positioned boxes are aligned in their containing blocks, in
     /// grids too; 29: and a fifth of the elements are svg elements, in which half of the
-    /// others are foreignObjects, which the drawing makes larger, turns and moves).
+    /// others are foreignObjects, which the drawing makes larger, turns and moves; 30: and
+    /// some sizes are `stretch`, and what is in some blocks stands in their middle or at
+    /// their end).
     version: u8 = 2,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
@@ -3382,10 +3476,29 @@ const Fuzz = struct {
             s.display.list_item = false;
             if (r.boolean()) s.align_items = self.alignment();
         }
-        if (s.position != .absolute and s.position != .fixed) return s;
-        if (r.uintLessThan(u8, 4) != 0) s.justify_self = self.alignment();
-        if (r.uintLessThan(u8, 4) != 0) s.align_self = self.alignment();
+        if (s.position == .absolute or s.position == .fixed) {
+            if (r.uintLessThan(u8, 4) != 0) s.justify_self = self.alignment();
+            if (r.uintLessThan(u8, 4) != 0) s.align_self = self.alignment();
+        }
+        if (self.version < 30) return s;
+        self.asStretched(&s);
         return s;
+    }
+
+    /// Sizes that fill what the box is in, and contents that stand in the middle of their
+    /// block or at its end.
+    fn asStretched(self: *Fuzz, s: *LayoutStyle) void {
+        const r = self.rand;
+        // (Most boxes are in one whose height is automatic, which has nothing to fill.)
+        if (s.height.kind == .auto and r.uintLessThan(u8, 3) == 0) s.height = LayoutLength.fixed(@floatFromInt(40 + r.uintLessThan(u32, 100)));
+        for ([_]*LayoutLength{ &s.width, &s.height, &s.min_width, &s.max_width, &s.min_height, &s.max_height }, [_]u8{ 5, 3, 10, 10, 8, 8 }) |size, each| {
+            if (r.uintLessThan(u8, each) == 0) size.* = .{ .kind = .stretch };
+        }
+        if (r.uintLessThan(u8, 3) == 0) s.align_content = self.alignment();
+        // (A table's rounds are drawn after these.)
+        if (self.version != 30 or r.uintLessThan(u8, 5) != 0) return;
+        s.aligns_blocks = true;
+        s.text_align = ([_]LayoutStyle.TextAlign{ .left, .right, .center })[r.uintLessThan(usize, 3)];
     }
 
     /// Some transform, of a box and of what is in it.
@@ -4206,6 +4319,10 @@ test "fuzz rounds that once differed (version 2): a positioned box kept from a p
     try fuzzRound(0xb47a78f2ec492cac, 2);
 }
 
+test "a fuzz round that once differed (version 2, an inserted element reported by its style too): the last block of an inline-block, which scrolls no longer (GitHub #1439)" {
+    try fuzzRoundModel(0x12f33c92acc163c2, 2, true);
+}
+
 test "fuzz rounds that once differed (version 3): a display: contents element made a box by a report before its removal's, in the level it was moved to" {
     try fuzzRound(0x4ce800fa0c6ee957, 3);
 }
@@ -4556,6 +4673,32 @@ test "an item in which something is another one is measured again where a change
     try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
 }
 
+test "what is a flex container's item now is as high as what is in it, where a box below a block that did not change has one more child, and something deeper in the container changed too" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const container = try f.tree.element(body, "div", test_tree.contents());
+    const item = try f.tree.element(container, "div", itemStyle());
+    const inner = try f.tree.element(try f.tree.element(item, "div", test_tree.block()), "div", test_tree.block());
+    _ = try f.tree.element(inner, "p", sized(test_tree.block(), 10, 10));
+    var deep = try f.tree.element(container, "div", itemStyle());
+    for (0..6) |_| deep = try f.tree.element(deep, "div", test_tree.block());
+    const deeper = try f.tree.element(deep, "p", sized(test_tree.block(), 10, 10));
+    try f.start();
+    try testing.expectEqual(@as(f64, 10), (try f.rect(item)).height);
+    // This one is laid out first, and the container with it.
+    f.tree.at(deeper).style.height = LayoutLength.fixed(20);
+    f.restyled(deeper);
+    // A column as wide as the page was, so that the block in the item is asked for nothing new. Nobody
+    // knows of a box that is an item now whether what is in it goes by its height: it is asked how
+    // high it is, and a second time with that.
+    f.tree.at(container).style = sized(flexbox(.column), null, 200);
+    f.restyled(container);
+    f.inserted(inner, try f.tree.element(inner, "p", sized(test_tree.block(), 10, 30)));
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 40), (try f.rect(item)).height);
+}
+
 test "an item that is a size container and has another text in its ::before, laid out with that in a round that does not read it yet: its container hears how high it is (GitHub #512)" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -4753,4 +4896,9 @@ test "fuzz (version 29): drawings whose foreignObjects come and go, grow, turn a
 test "fuzz (version 26), of few changes: what a container keeps of its items is old once something in one of them is another one (GitHub #512)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1512);
     for (0..60) |_| try fuzzRoundWith(prng.random().int(u64), 26, .{ .changes = 1 });
+}
+
+test "fuzz (version 30): boxes that fill what they are in, blocks whose contents stand in their middle or at their end, and boxes that align the blocks in them: every one is where the whole layout has it (GitHub #1395, #1390, #1489)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1395);
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 30, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
 }

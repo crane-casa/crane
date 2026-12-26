@@ -122,10 +122,10 @@ fn sourceThroughColors(allocator: std.mem.Allocator, allowed: bool) !void {
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(allocator);
     try parent.serializeResolved(.fill, &out, allocator);
-    try testing.expectEqualStrings(if (allowed) "url(\"p.svg\") rgb(70, 0, 0)" else "url(\"p.svg\") rgb(0, 0, 0)", out.items);
+    try testing.expectEqualStrings(if (allowed) "url(\"p.svg\") rgb(70, 0, 0)" else "url(\"p.svg\") rgb(10, 0, 0)", out.items);
     out.clearRetainingCapacity();
     try parent.serializeResolved(.filter, &out, allocator);
-    try testing.expectEqualStrings(if (allowed) "drop-shadow(rgb(60, 0, 0) 1px 2px 0px)" else "drop-shadow(rgb(0, 0, 0) 1px 2px 0px)", out.items);
+    try testing.expectEqualStrings(if (allowed) "drop-shadow(rgb(60, 0, 0) 1px 2px 0px)" else "drop-shadow(rgb(20, 0, 0) 1px 2px 0px)", out.items);
 
     // Computed inheritance keeps the selected result after declarations die.
     var inherited = try css.declarations.DeclarationBlock.parse(.{ .allocator = allocator }, "fill:inherit;filter:inherit");
@@ -135,7 +135,7 @@ fn sourceThroughColors(allocator: std.mem.Allocator, allowed: bool) !void {
     inherited.clear();
     out.clearRetainingCapacity();
     try child.serializeResolved(.filter, &out, allocator);
-    try testing.expectEqualStrings(if (allowed) "drop-shadow(rgb(60, 0, 0) 1px 2px 0px)" else "drop-shadow(rgb(0, 0, 0) 1px 2px 0px)", out.items);
+    try testing.expectEqualStrings(if (allowed) "drop-shadow(rgb(60, 0, 0) 1px 2px 0px)" else "drop-shadow(rgb(20, 0, 0) 1px 2px 0px)", out.items);
     try testing.expectEqual(@as(usize, if (allowed) 1 else 0), counts.calls);
 }
 

@@ -50,7 +50,7 @@ pub const TextSheet = struct {
     active: ActiveUses = .{},
 
     /// What is asked of every sheet of a document, by `SheetRecord`'s own names.
-    pub const Question = enum { mayLoad, mayAnimate, maySetScrollSides };
+    pub const Question = enum { mayLoad, mayAnimate, mayRemember, maySetScrollSides };
 
     /// `record`'s own, which had its text alone and has no holder left: it is what is `read` from here.
     fn of(record: *SheetRecord) Allocator.Error!*TextSheet {

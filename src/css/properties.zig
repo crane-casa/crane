@@ -2708,6 +2708,9 @@ pub fn parseLonghand(options: ParseOptions, l: Longhand, stream: *Stream) Alloca
             if (def.grammar == .flex_basis) if (takeKeyword(stream, &.{.content})) |keyword| return Value.kw(keyword);
             if (takeKeyword(stream, &.{def.initial.keyword})) |k| return Value.kw(k);
             if (takeKeyword(stream, &.{ .min_content, .max_content, .fit_content, .stretch })) |k| return Value.kw(k);
+            // (No `-moz-available`: style sheets that say it say this too, and pages ask
+            // for it to know Firefox. Chrome and Safari have none of these for flex-basis.)
+            if (def.grammar != .flex_basis) if (takeKeyword(stream, &.{ ._webkit_min_content, ._webkit_max_content, ._webkit_fit_content, ._webkit_fill_available })) |k| return Value.kw(k);
             if (stream.peek().token_type == .function and tokenizer_mod.nameEql(stream.peek().value, "fit-content")) {
                 _ = stream.next();
                 if (stream.next().token_type != .left_paren) return null;

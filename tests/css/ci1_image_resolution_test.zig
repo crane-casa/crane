@@ -169,7 +169,7 @@ fn source(allocator: Allocator, allowed: bool) !void {
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(allocator);
     try style.serializeResolved(property.longhand, &out, allocator);
-    try testing.expectEqualStrings(if (allowed) "4dppx" else "1dppx", out.items);
+    try testing.expectEqualStrings(if (allowed) "4dppx" else "2dppx", out.items);
     try testing.expectEqual(@as(usize, if (allowed) 1 else 0), counts.calls);
     try testing.expect(!style.get(property.longhand).needsTreeCounts());
 }

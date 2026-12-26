@@ -96,6 +96,14 @@ pub fn intoView(target: *Instance, along: Align, across: Align, nearest_only: bo
     _ = reveal(target, how);
 }
 
+/// scrollIntoViewIfNeeded() (specs/supplementary/scroll-into-view-if-needed.idl; Blink's
+/// Element::scrollIntoViewIfNeeded): `target` is brought to the nearest edge on each axis
+/// where a part of it is in view or, with `to_center`, to the middle where none is.
+pub fn intoViewIfNeeded(target: *Instance, to_center: bool) void {
+    const how: Align = if (to_center) .if_needed else .nearest;
+    _ = reveal(target, .{ .x = how, .y = how, .enough_across = std.math.inf(f64), .by = .script });
+}
+
 /// An area of a page, in its viewport's coordinates.
 pub const Area = struct {
     left: f64,
@@ -263,15 +271,18 @@ fn distance(position: Align, from: f64, to: f64, start: f64, end: f64, enough: ?
             // height is less than scrolling box height, or element edge B is
             // outside scrolling box edge B and element height is greater than
             // scrolling box height: align element edge A with scrolling box edge
-            // A."
-            if ((near < 0 and length < size) or (far > size and length > size)) return near;
+            // A." The text has nothing for one that is as large as the box, which
+            // fits where its two edges are the box's: Chrome, Firefox and Safari
+            // put it there (WPT css/cssom-view/
+            // scrollIntoView-horizontal-partially-visible.html; GitHub #1405).
+            if ((near < 0 and length <= size) or (far > size and length >= size)) return near;
             // "If element edge A is outside scrolling box edge A and element
             // height is greater than scrolling box height, or element edge B is
             // outside scrolling box edge B and element height is less than
             // scrolling box height: align element edge B with scrolling box edge
             // B."
             if ((near < 0 and length > size) or (far > size and length < size)) return far - size;
-            // Inside the box already (or as tall as it): stay.
+            // Inside the box already: stay.
             return 0;
         },
         .if_needed => {
