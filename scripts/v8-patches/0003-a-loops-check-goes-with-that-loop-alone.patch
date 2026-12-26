@@ -1,0 +1,120 @@
+Crane's own (GitHub #1613).
+
+LoopStackCheckElisionReducer takes the check for interrupts out of a loop that is known to make fewer than 5,000 turns. It remembered that
+it had come to the header of such a loop, and dropped the next loop's check that it met. A loop that the compiler made itself has no check:
+the one that fills `new Array(100)` with holes, or an array of WebAssembly. The next check was then another loop's, the one around it or one
+after it. Where a short loop has another inside, the inner one's check came first and was the one dropped. An endless loop that lost its
+check could not be ended by anything: not by Isolate::TerminateExecution, not at the heap's limit.
+
+LoopUnrollingAnalyzer notes the blocks of the short loops now, each block by the innermost loop around it, and a check goes if it is in one
+of them. The short loop itself still has none.
+
+Goes with the first V8 in which V8 has repaired it. V8's main had the fault on December 26, 2026.
+Tested by tests/v8/rel1613_loop_interrupt_test.zig and tests/v8/oom418_memory_limit_test.zig.
+
+diff --git a/src/compiler/turboshaft/graph.h b/src/compiler/turboshaft/graph.h
+index faefa53..f2c9d1e 100644
+--- a/src/compiler/turboshaft/graph.h
++++ b/src/compiler/turboshaft/graph.h
+@@ -1276,8 +1276,8 @@ class Graph {
+ 
+   LoopUnrollingAnalyzer* loop_unrolling_analyzer_ = nullptr;
+ 
+-  // {stack_checks_to_remove_} contains the BlockIndex of loop headers whose
+-  // stack checks should be removed.
++  // {stack_checks_to_remove_} contains the BlockIndex of the blocks (headers
++  // included) whose innermost loop should have its stack check removed.
+   // TODO(dmercadier): using the Zone for a resizable structure is not great
+   // (because it tends to waste memory), but using a newed/malloced structure in
+   // the Graph means that we have to remember to delete/free it, which isn't
+diff --git a/src/compiler/turboshaft/loop-unrolling-reducer.cc b/src/compiler/turboshaft/loop-unrolling-reducer.cc
+index 6674944..6c8ce88 100644
+--- a/src/compiler/turboshaft/loop-unrolling-reducer.cc
++++ b/src/compiler/turboshaft/loop-unrolling-reducer.cc
+@@ -44,6 +44,19 @@ void LoopUnrollingAnalyzer::DetectUnrollableLoops() {
+       stack_checks_to_remove_.insert(start->index().id());
+     }
+   }
++
++  // The other blocks of these loops, which a stack check can be in: a block
++  // goes by the innermost loop around it, so that neither a loop around a
++  // marked one nor a loop inside it loses its own check.
++  if (stack_checks_to_remove_.empty()) return;
++  for (const Block& block : input_graph_->blocks()) {
++    if (block.IsLoop()) continue;
++    const Block* header = loop_finder_.GetLoopHeader(&block);
++    if (header != nullptr &&
++        stack_checks_to_remove_.contains(header->index().id())) {
++      stack_checks_to_remove_.insert(block.index().id());
++    }
++  }
+ }
+ 
+ IterationCount LoopUnrollingAnalyzer::GetLoopIterationCount(
+diff --git a/src/compiler/turboshaft/loop-unrolling-reducer.h b/src/compiler/turboshaft/loop-unrolling-reducer.h
+index 23f0a75..61829bd 100644
+--- a/src/compiler/turboshaft/loop-unrolling-reducer.h
++++ b/src/compiler/turboshaft/loop-unrolling-reducer.h
+@@ -312,25 +312,10 @@ class LoopStackCheckElisionReducer : public Next {
+  public:
+   TURBOSHAFT_REDUCER_BOILERPLATE(LoopStackCheckElision)
+ 
+-  void Bind(Block* new_block) {
+-    Next::Bind(new_block);
+-    if (!remove_stack_checks_) return;
+-
+-    if (new_block->IsLoop()) {
+-      const Block* origin = new_block->OriginForBlockEnd();
+-      if (origin) {
+-        if (stack_checks_to_remove_.contains(origin->index().id())) {
+-          skip_next_stack_check_ = true;
+-        }
+-      }
+-    }
+-  }
+-
+   V<None> REDUCE_INPUT_GRAPH(JSStackCheck)(V<None> ig_idx,
+                                            const JSStackCheckOp& stack_check) {
+-    if (skip_next_stack_check_ &&
+-        stack_check.kind == JSStackCheckOp::Kind::kLoop) {
+-      skip_next_stack_check_ = false;
++    if (stack_check.kind == JSStackCheckOp::Kind::kLoop &&
++        IsInLoopWithoutStackCheck()) {
+       return {};
+     }
+     return Next::ReduceInputGraphJSStackCheck(ig_idx, stack_check);
+@@ -339,9 +324,8 @@ class LoopStackCheckElisionReducer : public Next {
+ #if V8_ENABLE_WEBASSEMBLY
+   V<None> REDUCE_INPUT_GRAPH(WasmStackCheck)(
+       V<None> ig_idx, const WasmStackCheckOp& stack_check) {
+-    if (skip_next_stack_check_ &&
+-        stack_check.kind == WasmStackCheckOp::Kind::kLoop) {
+-      skip_next_stack_check_ = false;
++    if (stack_check.kind == WasmStackCheckOp::Kind::kLoop &&
++        IsInLoopWithoutStackCheck()) {
+       return V<None>::Invalid();
+     }
+     return Next::ReduceInputGraphWasmStackCheck(ig_idx, stack_check);
+@@ -349,11 +333,19 @@ class LoopStackCheckElisionReducer : public Next {
+ #endif
+ 
+  private:
+-  bool skip_next_stack_check_ = false;
++  // Whether the innermost loop around the current input block is one whose
++  // stack check should be removed. A loop that the compiler made itself (one
++  // that fills a new array, for instance) has no stack check, so the next one
++  // after a loop's header can be the check of another loop.
++  bool IsInLoopWithoutStackCheck() {
++    return remove_stack_checks_ &&
++           stack_checks_to_remove_.contains(
++               __ current_input_block()->index().id());
++  }
+ 
+   // The analysis should have ran before the CopyingPhase starts, and stored in
+-  // `PipelineData::Get().stack_checks_to_remove()` the loops whose stack checks
+-  // should be removed.
++  // `PipelineData::Get().stack_checks_to_remove()` the blocks of the loops
++  // whose stack checks should be removed.
+   const ZoneAbslFlatHashSet<uint32_t>& stack_checks_to_remove_ =
+       __ input_graph().stack_checks_to_remove();
+   bool remove_stack_checks_ = !stack_checks_to_remove_.empty();

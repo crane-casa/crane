@@ -1,0 +1,65 @@
+Crane's own: three places of Chromium's build files as they were in the checkout of V8 15.7.112.43 (build/ and buildtools/ at its DEPS).
+
+Since V8 16.0 Chromium takes the C++ exception runtime, libc++abi, from macOS itself (buildtools/third_party/libc++/BUILD.gn: "so that ABI
+state (type_info, dynamic_cast, and exceptions) is shared with system frameworks"). A program linked that way loads /usr/lib/libc++.1.dylib.
+A release of Crane has all external libraries inside (tools/release/linkage.zig), and nothing of it throws across a framework: so libc++abi
+of the same LLVM revision is compiled and archived with libc++ on a Mac as well, as it always was on Linux.
+
+Stays for as long as Crane's own rule does.
+Tested by the release tool's check of what a program loads, which crane-smoke asks on both systems, and by the step `verify`.
+Copyright 2023 The Chromium Authors, BSD-3-Clause (Chromium's LICENSE).
+
+diff --git a/build/config/c++/BUILD.gn b/build/config/c++/BUILD.gn
+index bcb4df5..8975d68 100644
+--- a/build/config/c++/BUILD.gn
++++ b/build/config/c++/BUILD.gn
+@@ -26,7 +26,7 @@ config("runtime_library") {
+   if (!libcxx_is_shared) {
+     # Don't leak any symbols on a static build.
+     defines += [ "_LIBCPP_DISABLE_VISIBILITY_ANNOTATIONS" ]
+-    if (!export_libcxxabi_from_executables && !is_win && !is_apple) {
++    if (!export_libcxxabi_from_executables && !is_win) {
+       defines += [ "_LIBCXXABI_DISABLE_VISIBILITY_ANNOTATIONS" ]
+     }
+   }
+diff --git a/buildtools/third_party/libc++/BUILD.gn b/buildtools/third_party/libc++/BUILD.gn
+index 7eaf563..fb94eee 100644
+--- a/buildtools/third_party/libc++/BUILD.gn
++++ b/buildtools/third_party/libc++/BUILD.gn
+@@ -615,13 +615,7 @@ target(libcxx_target_type, "libc++") {
+ 
+   if (!is_win) {
+     defines += [ "LIBCXX_BUILDING_LIBCXXABI" ]
+-    if (is_apple) {
+-      # On Apple platforms, link against the system libc++abi.dylib rather than
+-      # building a hermetic copy so that ABI state (type_info, dynamic_cast,
+-      # and exceptions) is shared with system frameworks and compiler-rt's
+-      # dynamic UBSan runtime.
+-      public_configs = [ ":libcxxabi" ]
+-    } else if (!export_libcxxabi_from_executables) {
++    if (!export_libcxxabi_from_executables) {
+       deps += [ "//buildtools/third_party/libc++abi" ]
+     }
+   }
+diff --git a/buildtools/third_party/libc++abi/BUILD.gn b/buildtools/third_party/libc++abi/BUILD.gn
+index 6ec1ff1..e04e7af 100644
+--- a/buildtools/third_party/libc++abi/BUILD.gn
++++ b/buildtools/third_party/libc++abi/BUILD.gn
+@@ -6,8 +6,6 @@ import("//build/config/android/config.gni")
+ import("//build/config/c++/c++.gni")
+ import("//build/config/unwind.gni")
+ 
+-assert(!is_apple, "Apple builds use the system libc++abi.")
+-
+ target(libcxxabi_target_type, "libc++abi") {
+   if (export_libcxxabi_from_executables) {
+     visibility = [ "//build/config:executable_deps" ]
+@@ -65,7 +63,7 @@ target(libcxxabi_target_type, "libc++abi") {
+     defines += [ "_LIBCXXABI_USE_FUTEX" ]
+   }
+ 
+-  if (is_fuchsia || is_posix) {
++  if (is_fuchsia || (is_posix && !is_apple)) {
+     sources += [ "//third_party/libc++abi/src/src/cxa_thread_atexit.cpp" ]
+ 
+     # Android's bionic libc added support for '__cxa_thread_atexit_impl' as of
