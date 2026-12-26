@@ -3290,13 +3290,15 @@ pub fn build(b: *std.Build) void {
         "crane-git-sha",
         "Git commit SHA embedded in the crane CLI, crash reports and CDP's Browser.getVersion revision (default: unknown)",
     ) orelse "unknown";
-    // -Dstrip-programs: the programs that run Crane, for a machine that reads
-    // no trace of theirs (`checkStrippedPrograms`, `refuseToStripWhatShips`).
-    const strip_programs = b.option(
+    // -Dstrip-programs: the programs that run Crane, for a machine that only runs
+    // them (`checkStrippedPrograms`, `refuseToStripWhatShips`). The thread checker
+    // names what it finds, so its builds keep the names.
+    const strip_programs_option = b.option(
         bool,
         "strip-programs",
-        "Build the programs that run Crane without debug information: crane, crane-release, wpt-runner, wpt-runner-bug-finding, gc-bench, crane-webdriver. A third of the work and half of the memory (GitHub #1453), and the same machine code: a crash's trace is bare addresses, which `zig build crash-symbols` reads with a build of the same commit made without this option (docs/building.md, \"A crash of a stripped program\"). Never for what ships (default: false)",
+        "Build the programs that run Crane without debug information: crane, crane-release, wpt-runner, wpt-runner-bug-finding, gc-bench, crane-webdriver. The compiler does far less work in less memory (GitHub #1453) and writes the same machine code. A crash's trace is bare addresses, which `zig build crash-symbols` reads with a build of the same commit made without this option (docs/building.md, \"A crash of a stripped program\"). Never for what ships (default: false)",
     ) orelse false;
+    const strip_programs = strip_programs_option and !sanitize_thread_option;
     // -Dchannel: the release channel the crane CLI is built for
     // (tools/crane_channel.zig). A nightly is `crane-nightly` - its binary,
     // its dSYM, its share/ directory and its profile directory named apart
@@ -9265,7 +9267,7 @@ pub fn build(b: *std.Build) void {
     };
 
     if (launch.strip_tests and !launch.sanitize_thread) stripTests(b, launch, &.{ test_step, launch.step, launch.check_tests, test_browser_step, eventsource_test_step });
-    if (strip_programs and !launch.sanitize_thread) {
+    if (strip_programs) {
         checkStrippedPrograms(b, launch, &checked_builds);
         if (b.top_level_steps.get("crane-lib-release")) |top| refuseToStripWhatShips(b, &top.step, "libcrane.a");
         if (channel_given != null) for ([_][]const u8{ "crane", "crane-release", "recording-crane" }) |name| {
