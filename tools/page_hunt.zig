@@ -1,8 +1,8 @@
 //! page_hunt: pages that do again, in a handler, what the handler has just heard of, and a client that takes them away meanwhile.
 //!
 //!     zig build crane page-hunt
-//!     ./zig-out/bin/page_hunt --crane=<binary> --out=<dir> [--runs=<n>] [--jobs=<n>] [--seed=<n>] [--first=<n>] [--pages=<a,b>] [--ways=<a,b>]
-//!                             [--limit=<seconds>] [--flag=<crane's own>]...
+//!     ./zig-out/bin/page_hunt --crane=<binary> --out=<dir> [--runs=<n>] [--jobs=<n>] [--seed=<n>] [--first=<n>]
+//!                             [--pages=<a,b>] [--without=<a,b>] [--ways=<a,b>] [--limit=<seconds>] [--flag=<crane's own>]...
 //!
 //! A test does one thing after another. A page does the next thing from an event of the first one, and its tab, its frame or its
 //! worker goes in the middle of either; what a step still holds then is freed under it. These pages do nothing else: every act of
@@ -12,6 +12,9 @@
 //! What a run asks is only that the crane goes on: it answers, it ends when it is told to, with 0, and nothing that it wrote says a
 //! panic, a race or a leak. So the crane to give it is one that looks: a Debug build (memory is filled when it is freed, handles and
 //! allocations are counted, and the engine's own rules are checked), or one with `-Dsanitize-thread`. A release build finds less.
+//!
+//! Where a find that is known already ends most runs, the pages that bring it are left out (`--without=popups,embeds`), so that it does not
+//! hide the next one.
 //!
 //! A run's draws come from the seed and the run's number alone: `--seed=<s> --first=<n> --runs=1` has the same pages, the same acts
 //! and the same client again. Threads still take their turns as they like, so one that ended the crane may have to be asked twice.
@@ -686,7 +689,7 @@ fn writeReport(arena: Allocator, w: *Io.Writer, options: Options, verdicts: []co
         try w.print("\n{d}. {s}\n    {d} runs:", .{ n, cause.text, cause.runs.items.len });
         for (cause.runs.items[0..@min(cause.runs.items.len, 12)]) |verdict| try w.print(" {d} ({t})", .{ verdict.run, verdict.way });
         // The pages and the way of a run follow from the lists as well.
-        try w.print("\n    again: page_hunt --crane={s} --out=<dir> --seed={d} --first={d} --runs=1, with the same --pages and --ways\n", .{ options.crane, options.seed, cause.runs.items[0].run });
+        try w.print("\n    again: page_hunt --crane={s} --out=<dir> --seed={d} --first={d} --runs=1, with the same --pages, --without and --ways\n", .{ options.crane, options.seed, cause.runs.items[0].run });
     }
     return bad;
 }
@@ -696,13 +699,14 @@ fn writeReport(arena: Allocator, w: *Io.Writer, options: Options, verdicts: []co
 // ============================================================================
 
 const usage =
-    \\usage: page_hunt --crane=<binary> --out=<dir> [--runs=<n>] [--jobs=<n>] [--seed=<n>] [--first=<n>] [--pages=<a,b>] [--ways=<a,b>] [--limit=<seconds>] [--flag=<crane's own>]...
+    \\usage: page_hunt --crane=<binary> --out=<dir> [--runs=<n>] [--jobs=<n>] [--seed=<n>] [--first=<n>] [--pages=<a,b>] [--without=<a,b>] [--ways=<a,b>] [--limit=<seconds>] [--flag=<crane's own>]...
     \\
 ;
 
 fn parseOptions(arena: Allocator, args: []const []const u8) !Options {
     var options: Options = .{};
     var pages: std.ArrayList([]const u8) = .empty;
+    var without: std.ArrayList([]const u8) = .empty;
     var ways: std.ArrayList(Way) = .empty;
     var flags: std.ArrayList([]const u8) = .empty;
     for (args) |arg| {
@@ -718,6 +722,9 @@ fn parseOptions(arena: Allocator, args: []const []const u8) !Options {
         else if (std.mem.eql(u8, name, "--pages")) {
             var names = std.mem.tokenizeScalar(u8, value, ',');
             while (names.next()) |wanted| try pages.append(arena, pageNamed(wanted) orelse return error.UnknownPage);
+        } else if (std.mem.eql(u8, name, "--without")) {
+            var names = std.mem.tokenizeScalar(u8, value, ',');
+            while (names.next()) |unwanted| try without.append(arena, pageNamed(unwanted) orelse return error.UnknownPage);
         } else if (std.mem.eql(u8, name, "--ways")) {
             var names = std.mem.tokenizeScalar(u8, value, ',');
             while (names.next()) |wanted| try ways.append(arena, std.meta.stringToEnum(Way, wanted) orelse return error.UnknownWay);
@@ -726,6 +733,11 @@ fn parseOptions(arena: Allocator, args: []const []const u8) !Options {
     if (options.crane.len == 0 or options.out.len == 0) return error.OptionMissing;
     if (options.runs == 0 or options.jobs == 0) return error.OptionMissing;
     if (pages.items.len == 0) for (files) |file| if (file.opened) try pages.append(arena, file.path);
+    for (without.items) |unwanted| for (pages.items, 0..) |page, i| if (std.mem.eql(u8, page, unwanted)) {
+        _ = pages.orderedRemove(i);
+        break;
+    };
+    if (pages.items.len == 0) return error.NoPageLeft;
     if (ways.items.len == 0) try ways.appendSlice(arena, std.enums.values(Way));
     options.pages = pages.items;
     options.ways = ways.items;
@@ -778,6 +790,11 @@ test "the options name pages and ways that there are, and all of them when they 
     try testing.expectEqualSlices(Way, &.{.quit}, some.ways);
     try testing.expectEqualStrings("--viewport=800x600", some.flags[0]);
     try testing.expectEqual(@as(u64, 9), some.seed);
+    const fewer = try parseOptions(arena.allocator(), &.{ "--crane=c", "--out=o", "--without=popups,embeds" });
+    try testing.expectEqual(@as(usize, 7), fewer.pages.len);
+    for (fewer.pages) |page| try testing.expect(!std.mem.eql(u8, page, "/popups.html") and !std.mem.eql(u8, page, "/embeds.html"));
+    try testing.expectError(error.NoPageLeft, parseOptions(arena.allocator(), &.{ "--crane=c", "--out=o", "--pages=nav", "--without=nav" }));
+    try testing.expectError(error.UnknownPage, parseOptions(arena.allocator(), &.{ "--crane=c", "--out=o", "--without=popup" }));
     try testing.expectError(error.UnknownPage, parseOptions(arena.allocator(), &.{ "--crane=c", "--out=o", "--pages=leaf" }));
     try testing.expectError(error.UnknownWay, parseOptions(arena.allocator(), &.{ "--crane=c", "--out=o", "--ways=walk" }));
     try testing.expectError(error.OptionMissing, parseOptions(arena.allocator(), &.{"--crane=c"}));
@@ -883,11 +900,11 @@ test "the report has each cause once, the most frequent first, and says how to h
         \\
         \\1. panic: a
         \\    2 runs: 3 (quit) 4 (tabs)
-        \\    again: page_hunt --crane=./crane --out=<dir> --seed=7 --first=3 --runs=1, with the same --pages and --ways
+        \\    again: page_hunt --crane=./crane --out=<dir> --seed=7 --first=3 --runs=1, with the same --pages, --without and --ways
         \\
         \\2. it did not end
         \\    1 runs: 2 (tabs)
-        \\    again: page_hunt --crane=./crane --out=<dir> --seed=7 --first=2 --runs=1, with the same --pages and --ways
+        \\    again: page_hunt --crane=./crane --out=<dir> --seed=7 --first=2 --runs=1, with the same --pages, --without and --ways
         \\
     , out.written());
 }
