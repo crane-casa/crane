@@ -3,7 +3,7 @@
 //!
 //! The expected numbers are those of another reader: fontTools 4.62's tables of the same files, with the rules of the feature `kern` applied as HarfBuzz
 //! applies them (the first subtable of a lookup that has both letters ends it, and lookups add up), and HVAR's deltas by its VarStoreInstancer. The fonts are
-//! WPT's own.
+//! WPT's own, and `inter`.
 
 const std = @import("std");
 const platform = @import("platform");
@@ -11,9 +11,10 @@ const platform = @import("platform");
 const testing = std.testing;
 const limits: platform.FontLimits = .{ .max_bytes = 128 << 20, .max_sfnt_bytes = 128 << 20 };
 
-fn readWpt(path: []const u8) ![]u8 {
+/// A font of WPT's, by its path there, or `inter`.
+fn readFont(path: []const u8) ![]u8 {
     var name: [256]u8 = undefined;
-    return std.Io.Dir.cwd().readFileAlloc(testing.io, try std.fmt.bufPrint(&name, "tests/wpt/{s}", .{path}), testing.allocator, .limited(16 << 20));
+    return std.Io.Dir.cwd().readFileAlloc(testing.io, if (path.ptr == inter.ptr) path else try std.fmt.bufPrint(&name, "tests/wpt/{s}", .{path}), testing.allocator, .limited(16 << 20));
 }
 
 /// Of all numbers in the order of their characters.
@@ -37,14 +38,21 @@ fn advancesOf(advances: *const platform.FontAdvances) Sum {
 
 fn pairsOf(pairs: *const platform.FontPairs) !Sum {
     var sum: Sum = .{};
-    for (pairs.firsts, pairs.rows) |first, row| for (pairs.seconds[pairs.starts[row]..pairs.starts[row + 1]], pairs.units[pairs.starts[row]..pairs.starts[row + 1]]) |second, units| {
-        sum.add(units);
-        try testing.expectEqual(units, pairs.between(first, second));
-    };
+    for (pairs.firsts) |first| {
+        const row = pairs.of(first);
+        for (row.seconds, 0..) |second, i| {
+            const units = row.unitsAt(i);
+            try testing.expectEqual(units, pairs.between(first, second));
+            // (One that moves may come to nothing where the axes stand.)
+            if (units != 0) sum.add(units);
+        }
+    }
     return sum;
 }
 
 const support = "css/css-fonts/support/fonts/";
+/// A piece of Google's Inter, whose kerning goes by the size of the text too (its README).
+const inter: []const u8 = "tests/platform/fixtures/fonts/inter-headline.ttf";
 const warp = "css/css-fonts/resources/avar/DesignSpaceWarpTestAvar1[opsz,wdth,wght].ttf";
 /// The same font, whose axes move one another (the second version of `avar`).
 const warp_together = "css/css-fonts/resources/avar/DesignSpaceWarpTestAvar2[opsz,wdth,wght].ttf";
@@ -84,7 +92,7 @@ const fonts = [_]Font{
 test "a font's advances, its kerning and its ligatures are those that another reader finds" {
     for (fonts) |font| {
         errdefer std.debug.print("{s}\n", .{font.path});
-        const file = try readWpt(font.path);
+        const file = try readFont(font.path);
         defer testing.allocator.free(file);
         var face = try platform.decodeFont(testing.allocator, .from(file), .{}, limits);
         defer face.deinit(testing.allocator);
@@ -118,22 +126,22 @@ const Case = struct { path: []const u8, axes: platform.FontAxes = .{}, advances:
 const cases = [_]Case{
     // Variable fonts, with the axes' own map (`avar`) and without.
     .{ .path = warp, .axes = .{ .size = 14 }, .advances = .{ .count = 8, .all = 8690, .hash = 0xa96d53e7 }, .pairs = .{ .count = 4, .all = -1000, .hash = 0xffed3607 } },
-    .{ .path = warp, .axes = .{ .weight = 850, .width = 80, .size = 100 }, .advances = .{ .count = 8, .all = 8540, .hash = 0xed0a1587 }, .pairs = .{ .count = 4, .all = -1000, .hash = 0xffed3607 } },
-    .{ .path = warp_together, .axes = .{ .weight = 850, .width = 80, .size = 100 }, .advances = .{ .count = 8, .all = 8540, .hash = 0xed0a1587 }, .pairs = .{ .count = 4, .all = -1000, .hash = 0xffed3607 } },
-    .{ .path = warp_together, .axes = .{ .weight = 200, .size = 14 }, .advances = .{ .count = 8, .all = 8496, .hash = 0x79a79807 }, .pairs = .{ .count = 4, .all = -1000, .hash = 0xffed3607 } },
+    .{ .path = warp, .axes = .{ .weight = 850, .width = 80, .size = 100 }, .advances = .{ .count = 8, .all = 8540, .hash = 0xed0a1587 }, .pairs = .{ .count = 4, .all = -816, .hash = 0x2d187 } },
+    .{ .path = warp_together, .axes = .{ .weight = 850, .width = 80, .size = 100 }, .advances = .{ .count = 8, .all = 8540, .hash = 0xed0a1587 }, .pairs = .{ .count = 4, .all = -816, .hash = 0x2d187 } },
+    .{ .path = warp_together, .axes = .{ .weight = 200, .size = 14 }, .advances = .{ .count = 8, .all = 8496, .hash = 0x79a79807 }, .pairs = .{ .count = 4, .all = -1020, .hash = 0xffeadcc7 } },
     .{ .path = support ++ "RobotoExtremo-VF.subset.ttf", .axes = .{ .weight = 100, .size = 12 }, .advances = .{ .count = 3, .all = 2413, .hash = 0x10dc90 } },
     .{ .path = support ++ "RobotoExtremo-VF.subset.ttf", .axes = .{ .weight = 900, .width = 150, .size = 12 }, .advances = .{ .count = 3, .all = 3343, .hash = 0x178658 } },
     .{ .path = support ++ "Inter-VF.subset.ttf", .advances = .{ .count = 3, .all = 3043, .hash = 0x150b8a }, .pairs = .{ .count = 3, .all = -88, .hash = 0x2c019 } },
-    .{ .path = support ++ "Inter-VF.subset.ttf", .axes = .{ .weight = 700 }, .advances = .{ .count = 3, .all = 3195, .hash = 0x15865c }, .pairs = .{ .count = 3, .all = -88, .hash = 0x2c019 } },
+    .{ .path = support ++ "Inter-VF.subset.ttf", .axes = .{ .weight = 700 }, .advances = .{ .count = 3, .all = 3195, .hash = 0x15865c }, .pairs = .{ .count = 3, .all = -73, .hash = 0x2e5a8 } },
     // What font-variation-settings says goes before the weight.
-    .{ .path = support ++ "Inter-VF.subset.ttf", .axes = .{ .weight = 400, .settings = &.{ .{ .tag = 0x77676874, .value = 100 }, .{ .tag = 0x77676874, .value = 700 } } }, .advances = .{ .count = 3, .all = 3195, .hash = 0x15865c }, .pairs = .{ .count = 3, .all = -88, .hash = 0x2c019 } },
-    .{ .path = support ++ "NotoSansJP.subset.ttf", .axes = .{ .weight = 900 }, .advances = .{ .count = 3, .all = 3176, .hash = 0x159819 }, .pairs = .{ .count = 5, .all = -159, .hash = 0xa9901c2 } },
+    .{ .path = support ++ "Inter-VF.subset.ttf", .axes = .{ .weight = 400, .settings = &.{ .{ .tag = 0x77676874, .value = 100 }, .{ .tag = 0x77676874, .value = 700 } } }, .advances = .{ .count = 3, .all = 3195, .hash = 0x15865c }, .pairs = .{ .count = 3, .all = -73, .hash = 0x2e5a8 } },
+    .{ .path = support ++ "NotoSansJP.subset.ttf", .axes = .{ .weight = 900 }, .advances = .{ .count = 3, .all = 3176, .hash = 0x159819 }, .pairs = .{ .count = 5, .all = -260, .hash = 0x9afb6dd } },
 };
 
 test "a variable font's advances and its kerning are those that another reader finds, at each place of its axes" {
     for (cases) |case| {
         errdefer std.debug.print("{s} at weight {d}\n", .{ case.path, case.axes.weight });
-        const file = try readWpt(case.path);
+        const file = try readFont(case.path);
         defer testing.allocator.free(file);
         var face = try platform.decodeFont(testing.allocator, .from(file), .{}, limits);
         defer face.deinit(testing.allocator);
@@ -146,11 +154,36 @@ test "a variable font's advances and its kerning are those that another reader f
     }
 }
 
+test "the kerning of a variable font goes by its axes, as another reader finds" {
+    const file = try readFont(inter);
+    defer testing.allocator.free(file);
+    var face = try platform.decodeFont(testing.allocator, .from(file), .{}, limits);
+    defer face.deinit(testing.allocator);
+    const letters = face.letters orelse return error.NoLetters;
+    // (The font is drawn itself for a text of 14 px. Some pairs have something between them in a larger text alone, others nothing any more.)
+    const rows = [_]struct { f32, f32, Sum }{
+        .{ 400, 16, .{ .count = 228, .all = -14868, .hash = 0xbfa1c14f } },
+        .{ 400, 32, .{ .count = 220, .all = -18190, .hash = 0x3c64152d } },
+        .{ 700, 32, .{ .count = 228, .all = -18696, .hash = 0x2afa8fc1 } },
+        .{ 100, 14, .{ .count = 190, .all = -15070, .hash = 0xc0e9d953 } },
+        .{ 900, 20, .{ .count = 229, .all = -17875, .hash = 0xaae315da } },
+        .{ 550, 24, .{ .count = 235, .all = -17000, .hash = 0x64cedbc9 } },
+    };
+    for (rows) |row| {
+        errdefer std.debug.print("weight {d}, {d} px\n", .{ row[0], row[1] });
+        try testing.expectEqual(row[2], try pairsOf(&(try letters.at(.{ .weight = row[0], .size = row[1] })).pairs));
+    }
+    // Its pairs are noted once, whatever a page asks for.
+    const small, const large = .{ &(try letters.at(.{ .size = 14 })).pairs, &(try letters.at(.{ .size = 32 })).pairs };
+    try testing.expectEqual(small.units.ptr, large.units.ptr);
+    try testing.expectEqual(0, small.moved.len);
+}
+
 test "a font that has no HVAR has the advances that the phantom points of its outlines say" {
     var moved: usize = 0;
     for (cases) |case| {
         errdefer std.debug.print("{s} at weight {d}\n", .{ case.path, case.axes.weight });
-        const file = try readWpt(case.path);
+        const file = try readFont(case.path);
         defer testing.allocator.free(file);
         if (file[0] == 'w') continue;
         const table = tableOf(file, "HVAR") orelse continue;
@@ -167,7 +200,7 @@ test "a font that has no HVAR has the advances that the phantom points of its ou
 }
 
 test "a font whose axes a page moves without end keeps so many of its instances" {
-    const file = try readWpt(support ++ "Inter-VF.subset.ttf");
+    const file = try readFont(support ++ "Inter-VF.subset.ttf");
     defer testing.allocator.free(file);
     var face = try platform.decodeFont(testing.allocator, .from(file), .{}, limits);
     defer face.deinit(testing.allocator);
@@ -183,7 +216,7 @@ test "a font whose axes a page moves without end keeps so many of its instances"
 
 // The letters outlive the face when they are taken.
 test "the letters are the taker's" {
-    const file = try readWpt("fonts/Ahem.ttf");
+    const file = try readFont("fonts/Ahem.ttf");
     defer testing.allocator.free(file);
     var face = try platform.decodeFont(testing.allocator, .from(file), .{}, limits);
     const letters = face.takeLetters().?;
@@ -233,7 +266,7 @@ fn makeSymbols(file: []u8) !void {
 test "a symbol font's characters from U+F000 on are those of Latin-1 too" {
     for ([_][]const u8{ "fonts/Lato-Medium-Liga.ttf", "css/css-text/hyphens/resources/roboto_hyphenation_subset.ttf" }) |path| {
         errdefer std.debug.print("{s}\n", .{path});
-        const file = try readWpt(path);
+        const file = try readFont(path);
         defer testing.allocator.free(file);
         var plain = try platform.decodeFont(testing.allocator, .from(file), .{}, limits);
         defer plain.deinit(testing.allocator);
@@ -257,8 +290,10 @@ fn askAll(advances: *const platform.FontAdvances, random: std.Random) !void {
     for (advances.tops) |top| try testing.expect(top <= advances.pages.len);
     _ = advancesOf(advances);
     const pairs = &advances.pairs;
-    try testing.expect((pairs.seconds.len + pairs.firsts.len + pairs.starts.len) * 4 <= (128 << 10) + 64);
+    try testing.expect((pairs.seconds.len + pairs.firsts.len + pairs.starts.len) * 4 <= (160 << 10) + 64);
     try testing.expectEqual(pairs.firsts.len, pairs.rows.len);
+    try testing.expect(pairs.moves.len == 0 or pairs.moves.len == pairs.seconds.len);
+    if (pairs.moved.len != 0) for (pairs.moves) |move| try testing.expect(move <= pairs.moved.len);
     if (pairs.firsts.len > 1) for (1..pairs.firsts.len) |i| try testing.expect(pairs.firsts[i - 1] < pairs.firsts[i]);
     _ = try pairsOf(pairs);
     for (0..200) |_| _ = pairs.between(random.uintLessThan(u21, 0x3000), random.uintLessThan(u21, 0x3000));
@@ -270,6 +305,7 @@ fn askAll(advances: *const platform.FontAdvances, random: std.Random) !void {
 }
 
 const fuzzed = [_][]const u8{
+    inter,
     warp,
     warp_together,
     support ++ "Inter-VF.subset.ttf",
@@ -289,7 +325,7 @@ test "fuzz: a font that was cut or changed has letters within their bounds, or n
     const random = prng.random();
     var with_letters: usize = 0;
     for (fuzzed) |path| {
-        const file = try readWpt(path);
+        const file = try readFont(path);
         defer testing.allocator.free(file);
         const changed = try testing.allocator.alloc(u8, file.len);
         defer testing.allocator.free(changed);
@@ -301,7 +337,7 @@ test "fuzz: a font that was cut or changed has letters within their bounds, or n
             if (hidden) |table| changed[table.record + 3] = 'Q';
             for (0..1 + random.uintLessThan(usize, 4)) |_| {
                 // Mostly in the tables that no sanitizer reads.
-                const tags = [_]*const [4]u8{ "GPOS", "GPOS", "GPOS", "HVAR", "HVAR", "fvar", "avar", "kern", "hmtx", "cmap", "hhea", "GSUB", "GSUB", "GSUB" };
+                const tags = [_]*const [4]u8{ "GPOS", "GPOS", "GPOS", "HVAR", "HVAR", "fvar", "avar", "kern", "hmtx", "cmap", "hhea", "GSUB", "GSUB", "GSUB", "GDEF", "GDEF" };
                 const table = tableOf(file, if (hidden != null and random.boolean()) "gvar" else tags[random.uintLessThan(usize, tags.len)]) orelse continue;
                 if (table.len < 4) continue;
                 // (Its beginning has the offsets of everything else.)
@@ -336,8 +372,8 @@ test "fuzz: a font that was cut or changed has letters within their bounds, or n
 }
 
 test "a font's letters with no memory for a part of them leave nothing behind" {
-    for ([_][]const u8{ warp, support ++ "Inter-VF.subset.ttf" }) |path| {
-        const file = try readWpt(path);
+    for ([_][]const u8{ warp, support ++ "Inter-VF.subset.ttf", inter }) |path| {
+        const file = try readFont(path);
         defer testing.allocator.free(file);
         try testing.checkAllAllocationFailures(testing.allocator, struct {
             fn run(allocator: std.mem.Allocator, bytes: []const u8) !void {

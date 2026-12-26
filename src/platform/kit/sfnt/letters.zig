@@ -7,7 +7,7 @@
 //! cost has an end: `most_page_bytes` here, and as much in each of the others (variation.zig, pairs.zig, ligatures.zig).
 //!
 //! Left out: what a letter looks like beside others (`GSUB`, but for the ligatures: ligatures.zig), a mark's place over its letter, and the variation of the
-//! kerning, of the ligatures and of the lines' metrics.
+//! ligatures and of the lines' metrics.
 //! (HarfBuzz, by which Blink, Gecko and WebKit's ports shape a text, does all of that; Crane draws nothing, and measures.)
 
 const std = @import("std");
@@ -52,9 +52,9 @@ pub fn read(allocator: Allocator, face: sfnt.Face, checked: tables.Checked) erro
     if (face.find(tag("GPOS")) != null or face.find(tag("kern")) != null or face.find(tag("GSUB")) != null) {
         try eachCharacter(&whole, &few, Few.take);
     }
-    self.pairs = try pairs.read(arena, allocator, face, self.units, checked.num_glyphs, few.list.items);
-    self.ligatures = try ligatures.read(arena, allocator, face, checked.num_glyphs, few.list.items, whole.advances(self.units));
     const variation: ?Variation = if (face.find(tag("fvar"))) |fvar| Variation.of(face, fvar) catch null else null;
+    self.kerning = try pairs.read(arena, allocator, face, self.units, checked.num_glyphs, few.list.items, if (variation) |*its| its.count else 0);
+    self.ligatures = try ligatures.read(arena, allocator, face, checked.num_glyphs, few.list.items, whole.advances(self.units));
     if (variation) |*found| {
         // Another instance is made when a style asks for it: what that takes stays.
         var glyphs: Glyphs = .{ .allocator = allocator, .seen = try .initEmpty(allocator, checked.num_glyphs) };
@@ -132,7 +132,7 @@ const Letters = struct {
     average: i32 = 0,
     widest: i32 = 0,
     zero: ?u16 = null,
-    pairs: Pairs = .{},
+    kerning: pairs.Kerning = .{},
     ligatures: platform.FontLigatures = .{},
     /// Of a variable font: what an instance is made of.
     variation: ?Variation = null,
@@ -187,10 +187,11 @@ const Letters = struct {
         try self.instances.ensureUnusedCapacity(self.allocator, 1);
         const arena = self.arena.allocator();
         const advances = try arena.create(Advances);
-        advances.* = .{ .pairs = self.pairs, .ligatures = self.ligatures };
+        advances.* = .{ .pairs = self.kerning.pairs, .ligatures = self.ligatures };
         const scalars: []f32 = if (self.variation) |*variation| try variation.scalars(self.allocator, place) else &.{};
         defer self.allocator.free(scalars);
         var steps: usize = Variation.most_steps;
+        if (self.kerning.moves) |*moves| advances.pairs.moved = try moves.at(arena, self.allocator, place, &steps);
         advances.average, advances.widest = self.ofFields(if (self.zero) |glyph| self.unitsOf(&characters, scalars, glyph, &steps) else null);
         var pages: Pages = .{ .allocator = self.allocator };
         defer pages.deinit();

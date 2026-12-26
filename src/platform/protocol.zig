@@ -4355,17 +4355,37 @@ pub const FontPairs = struct {
     /// In a row, the characters that end a pair, in the order of their code points.
     seconds: []const u16 = &.{},
     units: []const i16 = &.{},
+    /// Of a variable font whose kerning goes by its axes too: which of `moved` is added
+    /// to the units of each pair, by its place there and one more; 0 for none. All of the
+    /// above is the font's, and `moved` is that of one place of its axes: empty where the
+    /// font stands as it is drawn itself.
+    moves: []const u16 = &.{},
+    moved: []const i16 = &.{},
 
-    /// The pairs that begin with `first`.
-    pub fn of(self: *const FontPairs, first: u21) struct { seconds: []const u16 = &.{}, units: []const i16 = &.{} } {
+    /// The pairs that begin with one character.
+    pub const Row = struct {
+        seconds: []const u16 = &.{},
+        units: []const i16 = &.{},
+        moves: []const u16 = &.{},
+        moved: []const i16 = &.{},
+
+        /// Of the pair with `seconds[i]`.
+        pub fn unitsAt(self: *const Row, i: usize) i16 {
+            const units = self.units[i];
+            if (self.moves.len == 0 or self.moves[i] == 0) return units;
+            return units +| self.moved[self.moves[i] - 1];
+        }
+    };
+
+    pub fn of(self: *const FontPairs, first: u21) Row {
         const row = self.rows[find(self.firsts, first) orelse return .{}];
         const from, const to = .{ self.starts[row], self.starts[row + 1] };
-        return .{ .seconds = self.seconds[from..to], .units = self.units[from..to] };
+        return .{ .seconds = self.seconds[from..to], .units = self.units[from..to], .moves = if (self.moved.len == 0) &.{} else self.moves[from..to], .moved = self.moved };
     }
 
     pub fn between(self: *const FontPairs, first: u21, second: u21) i16 {
         const its = self.of(first);
-        return its.units[find(its.seconds, second) orelse return 0];
+        return its.unitsAt(find(its.seconds, second) orelse return 0);
     }
 
     fn find(sorted: []const u16, character: u21) ?usize {

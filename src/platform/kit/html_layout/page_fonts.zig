@@ -130,10 +130,10 @@ pub const PageFonts = struct {
             switch (self.list[owner]) {
                 .page => |face| {
                     const pairs = face.advances.pairs.of(@intCast(begins));
-                    for (pairs.seconds, pairs.units) |second, one| {
+                    for (pairs.seconds, 0..) |second, i| {
                         if (second >= 0x80) break;
                         follow.set(second);
-                        between_[second] = one;
+                        between_[second] = pairs.unitsAt(i);
                     }
                     if (face.ligatures) for (face.advances.ligatures.pairsOf(@intCast(begins))) |pair| {
                         const second = pair.letters & 0xFFFF;

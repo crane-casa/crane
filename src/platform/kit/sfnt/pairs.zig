@@ -4,28 +4,36 @@
 //! Most first letters have the rules of another one, as "a" and "\u{e0}" do. So the rules of each are looked for, and what they say of every second letter is read
 //! once for all that have the same; and of that no more than what is not 0, since a class of letters that stands beside another as it is says so for hundreds.
 //!
+//! In a variable font a pair's number may go by the axes too, by a row of the deltas in `GDEF`. The pairs are noted once, as the font is drawn itself, with the row
+//! of each; what a row comes to where the axes stand is counted for each instance of the font (`Moves`), and there are few: 417 for Inter's 13,000 pairs.
+//!
 //! The file is a stranger's, and letters.zig says how it is read: each number within its table or not at all. What it can cost has an end (`most_steps`,
-//! `most_rules`), and so has what is kept of it (`most_bytes`).
+//! `most_rules`), and so has what is kept of it (`most_bytes`, `most_moves`).
 
 const std = @import("std");
 const platform = @import("platform");
 const bytes = @import("bytes.zig");
 const sfnt = @import("sfnt.zig");
 const lookups = @import("lookups.zig");
+const variation = @import("variation.zig");
 
 const Allocator = std.mem.Allocator;
 const Pairs = platform.FontPairs;
 const tag = bytes.tag;
 const u16At = bytes.u16At;
 const i16At = bytes.i16At;
+const u32At = bytes.u32At;
 const from = bytes.from;
 
-/// Of the kerning of one face. (That of all characters of Exo 2 has 78 KB, Lato's 320 KB, and that of Lato's European letters 55 KB.)
-pub const most_bytes = 128 << 10;
+/// Of the kerning of one face. (That of all characters of Exo 2 has 78 KB, Lato's 320 KB, and that of Lato's European letters 55 KB; the European ones of Spotify's
+/// titles have 109 KB, and 141 KB with the pairs that are there at another weight alone.)
+pub const most_bytes = 160 << 10;
 /// What the kerning of one face may take to read, in looks at a pair or at a glyph.
 const most_steps = 6_000_000;
 /// How many rules the first letters of a face may have together. (24 bytes each, as long as they are read.)
 const most_rules = 200_000;
+/// How many deltas the kerning of a variable font may go by; a pair that asks for one more stays as the font is drawn itself. (Spotify's titles have 8,743.)
+const most_moves = 16_384;
 
 const units_per_em = 2048;
 
@@ -61,11 +69,55 @@ const Script = enum {
     }
 };
 
+/// The kerning of a face as the font is drawn itself, and what the axes of a variable font do to it.
+pub const Kerning = struct { pairs: Pairs = .{}, moves: ?Moves = null };
+
+/// Which deltas are added to the pairs of a variable font: `GDEF`'s item variation store, and the rows of it that the pairs go by (OpenType 1.9.1, "Device and
+/// VariationIndex tables"). `FontPairs.moves` counts `list`.
+pub const Moves = struct {
+    /// `GDEF` from the store on.
+    store: []const u8,
+    axes: usize,
+    units: u16,
+    list: []const Move,
+
+    /// A row of the store, by its part and its place there; or the sum of two that stand before it in the list, where two lookups have the same pair.
+    const Move = struct { parts: [2]u16, is_sum: bool = false };
+
+    /// `FontPairs.moved` at `place`, the axes' places between -1 and 1 in 1/16384; none where nothing moves. `steps`: what is left of `Variation.most_steps`.
+    pub fn at(self: *const Moves, arena: Allocator, gpa: Allocator, place: []const i16, steps: *usize) error{OutOfMemory}![]const i16 {
+        const store: variation.Store = .{ .rows = self.store, .map = null, .axes = self.axes };
+        const regions = store.regions() catch return &.{};
+        const counted = try gpa.alloc(f32, regions.len / (6 * self.axes));
+        defer gpa.free(counted);
+        var is_moved = false;
+        for (counted, 0..) |*its, region| {
+            its.* = store.shareOf(regions, region, place) catch return &.{};
+            is_moved = is_moved or its.* != 0;
+        }
+        if (!is_moved) return &.{};
+        const counts: struct {
+            counted: []const f32,
+
+            pub fn of(its: @This(), region: usize) error{Corrupt}!f32 {
+                return if (region < its.counted.len) its.counted[region] else error.Corrupt;
+            }
+        } = .{ .counted = counted };
+        const em = units_per_em / @as(f32, @floatFromInt(self.units));
+        const moved = try arena.alloc(i16, self.list.len);
+        for (moved, self.list) |*out, move| {
+            const a, const b = move.parts;
+            out.* = if (move.is_sum) moved[a] +| moved[b] else @intFromFloat(@round(std.math.clamp((store.deltaOf(a, b, counts, steps) catch 0) * em, -32768, 32767)));
+        }
+        return moved;
+    }
+};
+
 /// The kerning of `face`, whose `characters` are those that may make a pair, in their order: of all of them, or of the European ones, where all would take too
-/// much. None of a face that says of it what cannot be.
-pub fn read(arena: Allocator, gpa: Allocator, face: sfnt.Face, units: u16, num_glyphs: u16, characters: []const Character) error{OutOfMemory}!Pairs {
+/// much. None of a face that says of it what cannot be. `axes`: how many a variable font has, 0 for none.
+pub fn read(arena: Allocator, gpa: Allocator, face: sfnt.Face, units: u16, num_glyphs: u16, characters: []const Character, axes: usize) error{OutOfMemory}!Kerning {
     if (characters.len == 0 or face.find(tag("GPOS")) == null and face.find(tag("kern")) == null) return .{};
-    if (readOf(arena, gpa, face, units, num_glyphs, characters)) |pairs| return pairs else |err| switch (err) {
+    if (readOf(arena, gpa, face, units, num_glyphs, characters, axes)) |kerning| return kerning else |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Corrupt => return .{},
         error.TooMuch => {},
@@ -76,19 +128,43 @@ pub fn read(arena: Allocator, gpa: Allocator, face: sfnt.Face, units: u16, num_g
         0...0x017F, 0x2010...0x203F, 0x20AC, 0x2122 => try european.append(gpa, one),
         else => {},
     };
-    return readOf(arena, gpa, face, units, num_glyphs, european.items) catch |err| switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        error.Corrupt, error.TooMuch => .{},
-    };
+    // Where these are too many with what the axes do to them, they are taken as the font is drawn itself.
+    for ([_]usize{ axes, 0 }, 0..) |by_axes, i| {
+        if (i == 1 and axes == 0) break;
+        if (readOf(arena, gpa, face, units, num_glyphs, european.items, by_axes)) |kerning| return kerning else |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Corrupt => break,
+            error.TooMuch => {},
+        }
+    }
+    return .{};
 }
 
-fn readOf(arena: Allocator, gpa: Allocator, face: sfnt.Face, units: u16, num_glyphs: u16, characters: []const Character) Error!Pairs {
+/// The deltas that `GPOS` goes by, of a variable font that has some: `GDEF`'s from the store on (the table's version 1.3).
+fn storeOf(face: sfnt.Face, axes: usize) ?[]const u8 {
+    if (axes == 0) return null;
+    const table = face.find(tag("GDEF")) orelse return null;
+    if ((u32At(table, 0) catch 0) < 0x00010003) return null;
+    const at = u32At(table, 14) catch return null;
+    return if (at == 0) null else from(table, at) catch null;
+}
+
+fn readOf(arena: Allocator, gpa: Allocator, face: sfnt.Face, units: u16, num_glyphs: u16, characters: []const Character, axes: usize) Error!Kerning {
     var room: std.heap.ArenaAllocator = .init(gpa);
     defer room.deinit();
     var reader: Reader = try .init(room.allocator(), units, num_glyphs, characters);
     if (face.find(tag("GPOS"))) |table| {
+        const store = storeOf(face, axes);
+        if (store != null) {
+            reader.moves_of = try room.allocator().alloc(u16, characters.len);
+            @memset(reader.moves_of, 0);
+        }
         if (reader.readGpos(table)) |found| {
-            if (found) return reader.finish(arena);
+            if (found) {
+                const pairs = try reader.finish(arena);
+                if (pairs.moves.len == 0) return .{ .pairs = pairs };
+                return .{ .pairs = pairs, .moves = .{ .store = try arena.dupe(u8, store.?), .axes = axes, .units = units, .list = try arena.dupe(Moves.Move, reader.list.items) } };
+            }
         } else |err| switch (err) {
             error.OutOfMemory, error.TooMuch => |its| return its,
             // Its table `kern` may be sound.
@@ -96,7 +172,11 @@ fn readOf(arena: Allocator, gpa: Allocator, face: sfnt.Face, units: u16, num_gly
         }
     }
     if (face.find(tag("kern"))) |table| try reader.readKern(table);
-    return reader.finish(arena);
+    return .{ .pairs = try reader.finish(arena) };
+}
+
+fn scaledTo(units_of_font: u16, units: i32) i16 {
+    return @intCast(std.math.clamp(@divFloor(@as(i64, units) * units_per_em * 2 + units_of_font, @as(i64, units_of_font) * 2), -32768, 32767));
 }
 
 /// (Everything of it is in one arena, which goes when the face is read.)
@@ -115,11 +195,17 @@ const Reader = struct {
     is_between: []u64,
     said: []u32,
     lookup: u32 = 0,
+    /// Of a variable font: which of `list` is added to `between`, by its number and one more, 0 for none; empty for another font.
+    moves_of: []u16 = &.{},
 
     rows: std.ArrayList(Row) = .empty,
     starts: std.ArrayList(u32) = .empty,
     seconds: std.ArrayList(u16) = .empty,
     values: std.ArrayList(i16) = .empty,
+    moves: std.ArrayList(u16) = .empty,
+    list: std.ArrayList(Moves.Move) = .empty,
+    // tombstones: nothing is taken out, and it lives as long as one font is read.
+    numbers: std.AutoHashMapUnmanaged(u64, u16) = .empty,
 
     const Row = struct { first: u16, row: u16 };
     const none = std.math.maxInt(u16);
@@ -163,16 +249,39 @@ const Reader = struct {
         return if (glyph < self.first_of.len) self.first_of[glyph] else 0;
     }
 
-    /// `units` are between the first letter and the character at `place`, which the lookup that is read says once.
-    inline fn say(self: *Reader, place: usize, units: i32) void {
+    /// `units` are between the first letter and the character at `place`, and `move` with them, which the lookup that is read says once.
+    inline fn say(self: *Reader, place: usize, units: i32, move: u16) Error!void {
         if (self.said[place] == self.lookup) return;
         self.said[place] = self.lookup;
-        if (units != 0) self.add(place, units);
+        if (units != 0 or move != 0) try self.add(place, units, move);
     }
 
-    inline fn add(self: *Reader, place: usize, units: i32) void {
+    inline fn add(self: *Reader, place: usize, units: i32, move: u16) Error!void {
         self.between[place] +|= units;
         self.is_between[place / 64] |= @as(u64, 1) << @intCast(place % 64);
+        if (move == 0) return;
+        const before = self.moves_of[place];
+        self.moves_of[place] = if (before == 0) move else try self.numberOf(.{ .parts = .{ before - 1, move - 1 }, .is_sum = true });
+    }
+
+    /// The delta that the table at `at` of `parent` names, by its number and one more; 0 for none. (Another table there is for one size in px each, and is of the
+    /// time before the axes: no browser goes by it.)
+    fn moveOf(self: *Reader, parent: []const u8, at: u16) Error!u16 {
+        if (at == 0) return 0;
+        const table = bytes.slice(parent, at, 6) catch return 0;
+        if (try u16At(table, 4) != 0x8000) return 0;
+        return self.numberOf(.{ .parts = .{ try u16At(table, 0), try u16At(table, 2) } });
+    }
+
+    fn numberOf(self: *Reader, move: Moves.Move) Error!u16 {
+        const name = @as(u64, @intFromBool(move.is_sum)) << 32 | @as(u64, move.parts[0]) << 16 | move.parts[1];
+        if (self.list.items.len == most_moves) return self.numbers.get(name) orelse 0;
+        const entry = try self.numbers.getOrPut(self.room, name);
+        if (!entry.found_existing) {
+            try self.list.append(self.room, move);
+            entry.value_ptr.* = @intCast(self.list.items.len);
+        }
+        return entry.value_ptr.*;
     }
 
     /// The row of what was said since the last one, by its number; `none` where that is nothing.
@@ -182,6 +291,7 @@ const Reader = struct {
         for (self.is_between) |word| most += @popCount(word);
         try self.seconds.ensureUnusedCapacity(self.room, most);
         try self.values.ensureUnusedCapacity(self.room, most);
+        if (self.moves_of.len != 0) try self.moves.ensureUnusedCapacity(self.room, most);
         // (The letters of a class stand as far from the first one.)
         var last: struct { units: i32 = 0, scaled: i16 = 0 } = .{};
         for (self.is_between, 0..) |*word, i| while (word.* != 0) {
@@ -189,10 +299,13 @@ const Reader = struct {
             word.* &= word.* - 1;
             const units = self.between[place];
             self.between[place] = 0;
-            if (units != last.units) last = .{ .units = units, .scaled = self.scaled(units) };
-            if (last.scaled == 0) continue;
+            if (units != last.units) last = .{ .units = units, .scaled = scaledTo(self.units, units) };
+            const move = if (self.moves_of.len == 0) 0 else self.moves_of[place];
+            if (move != 0) self.moves_of[place] = 0;
+            if (last.scaled == 0 and move == 0) continue;
             self.seconds.appendAssumeCapacity(self.characters[place].character);
             self.values.appendAssumeCapacity(last.scaled);
+            if (self.moves_of.len != 0) self.moves.appendAssumeCapacity(move);
         };
         if (self.seconds.items.len == start) return none;
         if (self.bytesKept() > most_bytes) return error.TooMuch;
@@ -202,10 +315,7 @@ const Reader = struct {
         return row;
     }
 
-    fn scaled(self: *const Reader, units: i32) i16 {
-        return @intCast(std.math.clamp(@divFloor(@as(i64, units) * units_per_em * 2 + self.units, @as(i64, self.units) * 2), -32768, 32767));
-    }
-
+    /// (The pairs' alone: their moves have half as much, and `most_moves`.)
     fn bytesKept(self: *const Reader) usize {
         return 4 * (self.seconds.items.len + self.rows.items.len + self.starts.items.len);
     }
@@ -225,6 +335,7 @@ const Reader = struct {
             .starts = try arena.dupe(u32, self.starts.items),
             .seconds = try arena.dupe(u16, self.seconds.items),
             .units = try arena.dupe(i16, self.values.items),
+            .moves = if (self.list.items.len == 0) &.{} else try arena.dupe(u16, self.moves.items),
         };
     }
 
@@ -236,8 +347,9 @@ const Reader = struct {
         /// The lookup that it is of, counted through the ones that are read.
         lookup: u16,
         by_class: bool,
-        /// Where a record says what is added to the first letter's advance, if it does, and how large the records are.
+        /// Where a record says what is added to the first letter's advance, if it does, and which table moves that; and how large the records are.
         advance_at: ?usize,
+        device_at: ?usize,
         record: usize,
         /// By class: how many there are of the second.
         classes: usize = 0,
@@ -317,6 +429,7 @@ const Reader = struct {
             .by_class = format == 2,
             // The third of the numbers that a record can have.
             .advance_at = if (first & 4 != 0) 2 * @as(usize, @popCount(first & 3)) else null,
+            .device_at = if (first & 0x40 != 0 and self.moves_of.len != 0) 2 * @as(usize, @popCount(first & 0x3F)) else null,
             .record = 2 * (@as(usize, @popCount(first)) + @popCount(second)),
         };
         const count: usize = try u16At(data, if (format == 1) 8 else 12);
@@ -433,13 +546,14 @@ const Reader = struct {
                 const row = try bytes.slice(subtable.data, rule.at, subtable.classes * subtable.record);
                 for (0..subtable.classes) |class| {
                     const units = if (subtable.advance_at) |at| try i16At(row, class * subtable.record + at) else 0;
-                    if (units == 0 and subtable.is_last) continue;
+                    const move = if (subtable.device_at) |at| try self.moveOf(subtable.data, try u16At(row, class * subtable.record + at)) else 0;
+                    if (units == 0 and move == 0 and subtable.is_last) continue;
                     const members = subtable.members[subtable.member_starts[class]..subtable.member_starts[class + 1]];
                     try self.spend(members.len);
                     // (Mostly one subtable alone says all of a letter, and each second one is in one class.)
                     if (is_first and subtable.is_last) {
-                        for (members) |place| if (self.isOf(place, rule.script)) self.add(place, units);
-                    } else for (members) |place| if (self.isOf(place, rule.script)) self.say(place, units);
+                        for (members) |place| if (self.isOf(place, rule.script)) try self.add(place, units, move);
+                    } else for (members) |place| if (self.isOf(place, rule.script)) try self.say(place, units, move);
                 }
                 is_over = subtable.is_last;
             } else {
@@ -450,10 +564,10 @@ const Reader = struct {
                 const records = try bytes.slice(pairs, 2, count * size);
                 for (0..count) |i| {
                     var next = self.placeOf(try u16At(records, i * size));
-                    while (next != 0) : (next = self.next_of[next - 1]) {
-                        if (!self.isOf(next - 1, rule.script)) continue;
-                        self.say(next - 1, if (subtable.advance_at) |at| try i16At(records, i * size + 2 + at) else 0);
-                    }
+                    if (next == 0) continue;
+                    const units = if (subtable.advance_at) |at| try i16At(records, i * size + 2 + at) else 0;
+                    const move = if (subtable.device_at) |at| try self.moveOf(pairs, try u16At(records, i * size + 2 + at)) else 0;
+                    while (next != 0) : (next = self.next_of[next - 1]) if (self.isOf(next - 1, rule.script)) try self.say(next - 1, units, move);
                 }
             }
         }
@@ -493,7 +607,7 @@ const Reader = struct {
                 self.lookup += 1;
                 while (i < count and try u16At(pairs, 6 * i) == first) : (i += 1) if (place != 0) {
                     var next = self.placeOf(try u16At(pairs, 6 * i + 2));
-                    while (next != 0) : (next = self.next_of[next - 1]) self.say(next - 1, try i16At(pairs, 6 * i + 4));
+                    while (next != 0) : (next = self.next_of[next - 1]) try self.say(next - 1, try i16At(pairs, 6 * i + 4), 0);
                 };
                 if (place == 0) continue;
                 const row = try self.addRow();

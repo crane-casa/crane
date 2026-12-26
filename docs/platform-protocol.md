@@ -680,7 +680,8 @@ and a text is measured in the installed fonts of the list, as it is shown until 
 A renderer sets a character in the first face whose `ranges` have it and whose `advances` do, and in an installed font of
 `font_family` where a face stands behind it (`behind` counts the names before it). `FontAdvances` gives a character's advance
 and what stands between two of them (the feature `kern`, or the table), at the place where the style puts the axes of a
-variable font. Its `ligatures` are what the font shows as one glyph where nobody says otherwise (`rlig`, `liga`, `clig`): two
+variable font. The pairs are one list for all places of the axes, with what each place adds beside it, so they are read by
+`FontPairs.between`, or a row at a time by `of` and `Row.unitsAt`. Its `ligatures` are what the font shows as one glyph where nobody says otherwise (`rlig`, `liga`, `clig`): two
 letters, by how much wider the glyph is than both, and whole words, which is how a font of symbols has an arrow for
 "arrow_forward", each of whose letters is as wide as the arrow. Where `LayoutFace.ligatures` is false - the style has a
 letter-spacing, or says no - only those count that are required (`are_required`). What a text field counts as one character is there as well, and how wide the widest letter is (`average`,

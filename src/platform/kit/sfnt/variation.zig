@@ -193,9 +193,9 @@ fn share(start: i32, peak: i32, end: i32, now: i32) f32 {
     return @as(f32, @floatFromInt(end - now)) / @as(f32, @floatFromInt(end - peak));
 }
 
-/// What an item of a font - a glyph's advance, an axis' place - has added where the axes stand: the "item variation store", and the map that says which of its rows
-/// is the item's (OpenType 1.9.1, "OpenType font variations common table formats").
-const Store = struct {
+/// What an item of a font - a glyph's advance, an axis' place, a pair's kerning - has added where the axes stand: the "item variation store", and the map that says
+/// which of its rows is the item's (OpenType 1.9.1, "OpenType font variations common table formats").
+pub const Store = struct {
     rows: []const u8,
     /// None: the row of an item is that of its number.
     map: ?[]const u8,
@@ -208,14 +208,14 @@ const Store = struct {
     }
 
     /// The regions of the axes that the rows go by: three places on each axis for each.
-    fn regions(self: *const Store) Error![]const u8 {
+    pub fn regions(self: *const Store) Error![]const u8 {
         const list = try from(self.rows, try u32At(self.rows, 2));
         if (try u16At(list, 0) != self.axes) return error.Corrupt;
         return bytes.slice(list, 4, @as(usize, try u16At(list, 2)) * self.axes * 6);
     }
 
     /// How much one of `all`, the regions, counts at `place`.
-    fn shareOf(self: *const Store, all: []const u8, region: usize, place: []const i16) Error!f32 {
+    pub fn shareOf(self: *const Store, all: []const u8, region: usize, place: []const i16) Error!f32 {
         var product: f32 = 1;
         for (place[0..self.axes], 0..) |now, axis| {
             const at = (region * self.axes + axis) * 6;
@@ -227,6 +227,11 @@ const Store = struct {
     /// What is added to `item`, where `counts.of` says how much a region counts.
     fn delta(self: *const Store, item: u16, counts: anytype, steps: *usize) (Error || error{TooMuch})!i32 {
         const outer, const inner = try self.rowOf(item);
+        return @intFromFloat(@round(std.math.clamp(try self.deltaOf(outer, inner, counts, steps), -1e6, 1e6)));
+    }
+
+    /// `delta` of the item whose row is `inner` in the part `outer` of the store.
+    pub fn deltaOf(self: *const Store, outer: usize, inner: usize, counts: anytype, steps: *usize) (Error || error{TooMuch})!f32 {
         if (outer >= try u16At(self.rows, 6)) return 0;
         const data = try from(self.rows, try u32At(self.rows, 8 + 4 * outer));
         if (inner >= try u16At(data, 0)) return 0;
@@ -249,7 +254,7 @@ const Store = struct {
             else if (is_long) try i16At(row, at) else @as(i8, @bitCast(row[at]));
             all += counted * @as(f32, @floatFromInt(value));
         }
-        return @intFromFloat(@round(std.math.clamp(all, -1e6, 1e6)));
+        return all;
     }
 
     /// The row of `item`: which part of the store it is in, and where there.
