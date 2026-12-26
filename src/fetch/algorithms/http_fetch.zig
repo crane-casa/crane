@@ -892,7 +892,8 @@ pub const LocationError = error{ OutOfMemory, InvalidLocation };
 ///
 /// Returns null when there is no `Location` header, an owned serialized URL
 /// otherwise, and `error.InvalidLocation` for the spec's "failure": more than
-/// one `Location` value, or one that does not parse against the response's URL.
+/// one `Location` value, or one that does not parse against the response's URL
+/// (`request_url`, the request's current one, for a response with none).
 pub fn locationUrl(allocator: Allocator, response: *InternalResponse, request_url: []const u8) LocationError!?[]u8 {
     // Step 1: If response's status is not a redirect status, return null.
     if (!internal_response.isRedirectStatus(response.status)) return null;
@@ -908,12 +909,13 @@ pub fn locationUrl(allocator: Allocator, response: *InternalResponse, request_ur
     }
     const raw = value orelse return null;
 
-    // Step 3: parse location with response's URL.
-    var base_record: ?url_record.URLRecord = null;
+    // Step 3: parse location with response's URL. The response that a service
+    // worker's script makes has none, and by the letter an address that is not
+    // whole fails there. It is taken below the request's current URL, as the
+    // script means it and as Chrome 160, Firefox 162 and WebKit 27.2 do
+    // ([ruling cmds1-46], GitHub #1748; docs/deviations.md).
+    var base_record: ?url_record.URLRecord = basic_parser.parse(allocator, response.url() orelse request_url, null) catch null;
     defer if (base_record) |*b| b.deinit();
-    if (response.url()) |base| {
-        base_record = basic_parser.parse(allocator, base, null) catch null;
-    }
 
     var parsed = basic_parser.parse(
         allocator,
