@@ -70,7 +70,7 @@ pub const Error = Allocator.Error || error{Whole};
 /// the styles in one in the middle of its layout: StyleEngine::
 /// UpdateStyleAndLayoutTreeForSizeContainer. Gecko lays all of it out first and then
 /// again: nsPresContext::UpdateContainerQueryStyles.)
-pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platform.LayoutSource, document: LayoutNode, rechecks: *root_mod.Rechecks, verify_numbers: bool) Error!void {
+pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platform.LayoutSource, document: LayoutNode, rechecks: *root_mod.Rechecks, verify_numbers: bool) Error!bool {
     const scratch = doc.scratch.allocator();
     const reader: source_mod.Reader = .{ .source = src, .scratch = scratch };
     // The viewport and the mode are the document part of the revision,
@@ -132,6 +132,7 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platfo
     rechecks.placed += pass.ctx.placed;
     try pass.tree.compactFragments(allocator);
     if (pass.paint_order_stale) pass.tree.invalidatePaintOrder(allocator);
+    return pass.is_another or pass.paint_order_stale or pass.ctx.placed != 0;
 }
 
 const Pass = struct {
@@ -157,6 +158,9 @@ const Pass = struct {
     /// The styles it read, until it ends.
     read: box_tree.ReadStyles = .{},
     paint_order_stale: bool = false,
+    /// Some box may be another one than before, or elsewhere: something was laid out or
+    /// made, or the pass was told of more than a style, or of one that is another to it.
+    is_another: bool = false,
     /// How many size containers what this call reads is in (`relayout`).
     level: u32 = 0,
     /// The nodes whose level of boxes this pass has generated from the
@@ -218,6 +222,13 @@ const Pass = struct {
     };
 
     fn process(self: *Pass, report: root_mod.Report) Error!void {
+        switch (report.reason) {
+            .style, .inherited, .transform => {},
+            .inserted, .removed => if (report.child.id != 0) {
+                self.is_another = true;
+            },
+            .text, .tree, .attribute, .adopted => self.is_another = true,
+        }
         if (self.leavesNone()) if (self.tree.of(report.node)) |boxed| if (!try self.stands(boxed)) return;
         switch (report.reason) {
             .text => try self.textChanged(report.node),
@@ -331,6 +342,7 @@ const Pass = struct {
         const tree = self.tree;
         const at = if (tree.get(index).isFrame()) index else tree.frameOf(index);
         if (at == none) return error.Whole;
+        self.is_another = true;
         if (builtin.mode == .debug) {
             self.rechecks.marks += 1;
             self.rechecks.marked_read += 1;
@@ -1147,6 +1159,7 @@ const Pass = struct {
             if (builtin.mode == .debug) try self.verifyUnchanged(index);
             return false;
         }
+        self.is_another = true;
         self.rechecks.full += 1;
         // No style now: out of the flat tree, or under display: none.
         const read = (try self.builder.styleOf(node)) orelse return true;

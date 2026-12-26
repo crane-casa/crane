@@ -160,8 +160,14 @@ pub const DocumentLayout = struct {
     /// What the tree, its boxes and the viewport were made at, or a box was
     /// moved by its transform since (`Layout.boxMoved`): a number of the
     /// Browser's (`Layout.numbers`). No two layouts have one number, a document's
-    /// that was discarded and laid out again included (`currentNumber`).
+    /// that was discarded and laid out again included.
     epoch: u64 = 0,
+    /// The epoch of the last one that has another box than the one before it, or the
+    /// same one elsewhere (`currentNumber`): a pass that was told of a colour, and
+    /// found that nothing which it knows of is another, leaves this as it was.
+    boxes_epoch: u64 = 0,
+    /// A box was moved by its transform while a pass was running (`Layout.boxMoved`).
+    moved_in_pass: bool = false,
     /// The epoch `scroll` and `positions` were last clamped at (`frameOf`): a
     /// read after no pass clamps nothing again [ruling lazy635-36].
     clamped_epoch: u64 = 0,
@@ -470,7 +476,10 @@ pub const Layout = struct {
     fn boxMoved(self: *Layout, doc: *DocumentLayout, node: LayoutNode) void {
         const tree = &doc.tree;
         // (A pass that is running has its own number.)
-        if (!doc.in_pass) doc.epoch = self.nextNumber();
+        if (!doc.in_pass) {
+            doc.epoch = self.nextNumber();
+            doc.boxes_epoch = doc.epoch;
+        } else doc.moved_in_pass = true;
         const index = tree.of(node) orelse {
             // One with `display: contents` has no box and may have such in it, and
             // so may an element of a drawing (foreign.zig). Any other's next box asks
@@ -635,8 +644,9 @@ pub const Layout = struct {
         return self.pass(doc, src, document, now);
     }
 
-    /// Protocol 6.9 currentLayout: the number of the kept layout of
-    /// `document` if `ensure` would answer with it - its own tests, and never
+    /// Protocol 6.9 currentLayout: the number of the kept layout of `document`,
+    /// or of the last one before it that had other boxes (`DocumentLayout.
+    /// boxes_epoch`), if `ensure` would answer with it - its own tests, and never
     /// a pass, nor one of the document around it, whose layout a framed
     /// document's viewport is read from. 0 for a document never laid out,
     /// whose pass is running, or of which something was reported since.
@@ -657,7 +667,7 @@ pub const Layout = struct {
             // `revision`).
             if (doc.reports.items.len != 0 or doc.reports_overflowed) return 0;
         }
-        return if (self.would_pass) 0 else @intCast(1 + doc.epoch % std.math.maxInt(u32));
+        return if (self.would_pass) 0 else @intCast(1 + doc.boxes_epoch % std.math.maxInt(u32));
     }
 
     /// `document`'s layout, made empty if it has none yet; null when it
@@ -726,6 +736,7 @@ pub const Layout = struct {
         defer doc.in_pass = false;
         self.passes += 1;
         doc.epoch = self.nextNumber();
+        doc.moved_in_pass = false;
         doc.moves.clear();
         sticky.unstick(&doc.tree);
         // One pass, one extent of reads (protocol 6.9 LayoutSource.beginPass;
@@ -745,6 +756,7 @@ pub const Layout = struct {
         // report (a change went unreported: the net).
         var whole = doc.revision == null or doc.revision.?.document != now.document or doc.reports_overflowed or doc.reports.items.len == 0 or doc.tree.root == box_tree.none;
         var made_whole = false;
+        var is_another = false;
         // One round, but where there are size containers: what is in one is
         // read, or read again, once the source knows how large it is.
         var rounds: usize = 0;
@@ -754,7 +766,7 @@ pub const Layout = struct {
                 made_whole = true;
                 layOut(doc, self.allocator, src, document, self.verify_incremental) catch return self.failed(doc);
                 forgetReports(doc);
-            } else incremental.relayout(doc, self.allocator, src, document, &self.rechecks, self.verify_incremental) catch |err| switch (err) {
+            } else is_another = (incremental.relayout(doc, self.allocator, src, document, &self.rechecks, self.verify_incremental) catch |err| switch (err) {
                 // What the pass met is the whole document's to lay out.
                 error.Whole => {
                     if (doc.reports_overflowed) self.outgrown_passes += 1;
@@ -763,7 +775,7 @@ pub const Layout = struct {
                     continue;
                 },
                 error.OutOfMemory => return self.failed(doc),
-            };
+            }) or is_another;
             // A read ran out of memory and answered "nothing" (protocol 6.9
             // passRanOutOfMemory): not the document's layout.
             if (ranOutOfMemory(src, document)) return self.failed(doc);
@@ -782,6 +794,7 @@ pub const Layout = struct {
                 whole = true;
             }
         }
+        if (made_whole or is_another or doc.moved_in_pass) doc.boxes_epoch = doc.epoch;
         if (self.verify_incremental and (!made_whole or rounds > 0)) {
             // (Before the other layout, which reads everything.)
             if (doc.heldBack(src, document)) |node| std.debug.panic("html_layout: a layout of document {d} keeps boxes of what node {d} has, and its next change would not be told", .{ document.id, node.id });
