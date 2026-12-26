@@ -2081,7 +2081,8 @@ const Pass = struct {
     /// WebKit mark so for every change, up to the root (LayoutObject::MarkContainerChainForLayout,
     /// RenderObject::markContainingBlocksForLayout). Here it is for what is still to come when a
     /// climb goes on: what came before moved nothing around it. (Nor does what is in a
-    /// positioned box, which is placed after them all.)
+    /// positioned box, which is placed after them all. But one in columns has its place before
+    /// these have their height, which is of it: columns.zig `takePlaced`.)
     noinline fn markAround(self: *Pass, waiting: []const Root) Error!void {
         const tree = self.tree;
         for (waiting) |root| {
@@ -2090,7 +2091,8 @@ const Pass = struct {
             while (!tree.get(at).out_of_flow.isPositioned()) {
                 at = tree.frameOf(at);
                 // (Around one that is marked they are too, or will be: it waits itself.)
-                if (at == none or tree.get(at).flags.needs_layout or tree.get(at).out_of_flow.isPositioned()) break;
+                if (at == none or tree.get(at).flags.needs_layout) break;
+                if (tree.get(at).out_of_flow.isPositioned() and (!tree.has_columns or columns.containerAround(tree, at) == none)) break;
                 tree.mark(at);
                 try self.around.put(self.scratch, at, {});
             }
