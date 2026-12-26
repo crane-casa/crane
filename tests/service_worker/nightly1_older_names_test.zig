@@ -22,14 +22,14 @@ const Session = struct {
 
     /// `self` stays where it is until `end`.
     fn start(self: *Session, directory: []const u8) !void {
-        return self.startWith(directory, testing.allocator);
+        return self.startWith(directory, testing.allocator, testing.allocator);
     }
 
-    /// `platforms` is the platform's allocator.
-    fn startWith(self: *Session, directory: []const u8, platforms: std.mem.Allocator) !void {
+    /// `platforms` is the platform's allocator, and `caches` that of the caches.
+    fn startWith(self: *Session, directory: []const u8, platforms: std.mem.Allocator, caches: std.mem.Allocator) !void {
         self.* = .{
             .browser = try platform.createBrowserPlatform(platforms, &.{ .profile_dir = platform.Str.from(directory) }, .{ .context = null, .post = ignoreEvent }),
-            .caches = .init(testing.allocator),
+            .caches = .init(caches),
             .sequence = .init(testing.allocator),
         };
         try self.sequence.start();
@@ -148,11 +148,36 @@ test "a page that has no caches asks the store once, however many names it could
         _ = try session.caches.openCache(session.browser, with_rule, "v1");
     }
     var made: testing.FailingAllocator = .init(testing.allocator, .{});
-    try session.startWith(directory, made.allocator());
+    try session.startWith(directory, made.allocator(), testing.allocator);
     defer session.end();
     _ = try asksOf(&session, &made, widget_in_shop);
     // Inside another site's page it has one name, and three more in its own.
     const one = try asksOf(&session, &made, "https://www.books.example.co.uk https://shop.abyme.dev 1");
     const four = try asksOf(&session, &made, "https://www.books.example.co.uk https://example.co.uk 0");
     try testing.expectEqual(one, four);
+}
+
+test "what a look says of a page that has no caches is known for its next question" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const directory = try profilePath(&tmp);
+    defer testing.allocator.free(directory);
+    var made: testing.FailingAllocator = .init(testing.allocator, .{});
+    var session: Session = undefined;
+    try session.startWith(directory, testing.allocator, made.allocator());
+    defer session.end();
+    // What the caches make for a second question. With one name, inside another
+    // site's page, there is nothing to look for.
+    var second: [2]usize = undefined;
+    for ([_][]const u8{ "https://www.books.example.co.uk https://shop.abyme.dev 1", "https://www.books.example.co.uk https://example.co.uk 0" }, &second) |key, *count| {
+        try testing.expect(!try session.caches.hasCache(session.browser, key, "v1"));
+        const before = made.allocations;
+        try testing.expect(!try session.caches.hasCache(session.browser, key, "v1"));
+        count.* = made.allocations - before;
+    }
+    try testing.expectEqual(second[0], second[1]);
+    // And what it puts then is under its own name.
+    const kept = "https://www.books.example.co.uk https://example.co.uk 0";
+    _ = try session.caches.openCache(session.browser, kept, "v1");
+    try session.expectNames(kept, &.{"v1"});
 }

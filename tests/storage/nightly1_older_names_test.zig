@@ -333,9 +333,9 @@ test "a page that has nothing stored asks each store once, however many names it
     const four = try asksOf(&session, &made, .initBorrowed(books, "https://example.co.uk", false));
     try testing.expectEqual(one[0], four[0]);
     try testing.expectEqual(one[1], four[1]);
-    // The entry of one database can be read without a walk, which makes nothing.
-    // One walk may stand in its place, and no more.
-    try testing.expect(four[2] <= one[2] + 1);
+    // The list has looked for the names. Nobody else writes to the profile as long
+    // as this browser has it, so a database's opening does not look again.
+    try testing.expectEqual(one[2], four[2]);
 }
 
 test "the names that a page's storage may have had: its own origin's, with each site that a list can give its host" {
