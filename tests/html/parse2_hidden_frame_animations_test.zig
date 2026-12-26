@@ -1,6 +1,6 @@
 //! Nothing runs where nothing can show it (GitHub #1158): a document whose frame has no box - the frame is `display: none`, or below one that
 //! is, or in no slot of its host, or in a frame of that kind - has no CSS animation and no CSS transition. They end with the box, and begin anew
-//! with it; what a script made with `animate()` goes on.
+//! with it; what a script made with `animate()` goes on. So it is with what a slot does not show, since the slot has a node assigned to it.
 //!
 //! CSS Animations 1 section 3: "setting the display property to none will terminate any running animation applied to the element and its
 //! descendants"; CSS Transitions 2 section 3 says the same of an element that is not being rendered. Every answer here is Chrome 159's to the
@@ -118,4 +118,25 @@ fn heard() !void {
 
 test "parse2 hidden frame: a frame hears that what ran in it was cancelled when it was hidden, and that it began when it was shown" {
     try helpers.onFreshThread(heard);
+}
+
+/// Chrome 160 the same. Firefox 162 runs on what the slot shows no longer, but for what never was shown.
+fn inASlot() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try expectOk(page,
+        \\const inner = '<style>@keyframes k { to { left: 9px } } p { position: relative; animation: k 100s infinite } b { position: relative; left: 0; transition: left 100s } b.on { left: 90px }</style><slot><p>x</p><b>y</b></slot>';
+        \\const make = (text) => { const host = document.body.appendChild(document.createElement('div')); host.append(...text); const root = host.attachShadow({ mode: 'open' }); root.innerHTML = inner; return root; };
+        \\const root = make([]), p = root.querySelector('p'), b = root.querySelector('b'), runs = (e) => e.getAnimations().length;
+        \\say('what a slot shows of its own', runs(p), 1); getComputedStyle(b).left; b.className = 'on'; getComputedStyle(b).left; say('a transition', runs(b), 1);
+        \\const [first] = p.getAnimations(), [moving] = b.getAnimations(), made = p.animate({ opacity: [0, 1] }, 100000);
+        \\const given = root.host.appendChild(document.createElement('i')); say('the slot has a node', runs(p), 1); say('what is left', p.getAnimations()[0] === made, true); say('its state', made.playState, 'running');
+        \\say('the animation', first.playState, 'idle'); say('no transition', runs(b), 0); say('and its state', moving.playState, 'idle');
+        \\given.remove(); say('the node goes', runs(p), 2); say('another animation', p.getAnimations().includes(first), false); say('the transition does not come back', runs(b), 0); say('its value is there', getComputedStyle(b).left, '90px');
+        \\const never = make(['text']); say('never shown', runs(never.querySelector('p')), 0); say('in the whole tree', never.getAnimations().length, 0);
+    );
+}
+
+test "parse2 hidden frame: what a slot does not show, since it has a node, has no CSS animation and no transition" {
+    try helpers.onFreshThread(inASlot);
 }
