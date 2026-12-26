@@ -47,17 +47,20 @@ pub const Target = struct {
     cpu: []const u8,
     run: Run,
     /// The memory that is kept free for the program's build, from its start to
-    /// its end (tools/release/phases.zig): the most that a process of it held,
-    /// a tenth more, in whole GB. What each holds is in the nightly's log
-    /// ("its largest process held"), which warns when it is more than this.
+    /// its end (tools/release/phases.zig): the most that a process of it held
+    /// and a twentieth more or a tenth, in whole GB. A GB too many has a library
+    /// wait for a program's end. What each holds is in the nightly's log ("its
+    /// largest process held"), which warns when it is more than this.
     /// The most is the step that optimizes the program as a whole at its link,
     /// with the counted profile (GitHub #790; docs/releasing.md). On the hosts
-    /// that make nightlies it held, by 2026-12-25, in MB: linux-x86_64 28,037,
-    /// linux-arm64 31,657, macos-arm64 28,030, macos-x86_64 14,519.
+    /// that make nightlies it held, by 2026-12-26, in MB: linux-x86_64 28,037,
+    /// linux-arm64 33,788, macos-arm64 25,864, macos-x86_64 14,819. A Mac's
+    /// program is made in one part since GitHub #1394 (kit_build.zig
+    /// `linkTimeParts`), which takes longer and holds less than eight did.
     program_memory_gb: u64,
     /// The same for the library's build, which has no such step: its compile
-    /// writes the machine code itself. In that order: 20,823, 32,500, 18,878
-    /// and 16,360.
+    /// writes the machine code itself. In that order: 21,902, 33,554, 25,456
+    /// and 16,904.
     library_memory_gb: u64,
     /// Where qemu-user finds the target's C library: the directory holding
     /// `<arch>-linux-gnu/` (the build runner's --libc-runtimes; qemu-aarch64
@@ -84,7 +87,7 @@ pub const Target = struct {
 pub const all = [_]Target{
     .{ .name = "linux-x86_64", .builder = .linux, .zig_target = "x86_64-linux-gnu." ++ glibc_floor, .cpu = "baseline", .run = .native, .program_memory_gb = 31, .library_memory_gb = 23 },
     .{ .name = "linux-arm64", .builder = .linux, .zig_target = "aarch64-linux-gnu." ++ glibc_floor, .cpu = "baseline", .run = .qemu, .program_memory_gb = 35, .library_memory_gb = 35, .libc_runtimes = "/usr" },
-    .{ .name = "macos-arm64", .builder = .macos, .zig_target = "aarch64-macos." ++ macos_floor, .cpu = "apple_m1", .run = .native, .program_memory_gb = 31, .library_memory_gb = 21 },
+    .{ .name = "macos-arm64", .builder = .macos, .zig_target = "aarch64-macos." ++ macos_floor, .cpu = "apple_m1", .run = .native, .program_memory_gb = 28, .library_memory_gb = 27 },
     .{ .name = "macos-x86_64", .builder = .macos, .zig_target = "x86_64-macos." ++ macos_floor, .cpu = "baseline", .run = .rosetta, .program_memory_gb = 16, .library_memory_gb = 18 },
 };
 
@@ -242,6 +245,21 @@ pub fn tagCommit(ls_remote: []const u8, tag: []const u8) ?[]const u8 {
     return direct;
 }
 
+/// The names of the tags that `git ls-remote --tags` listed.
+pub fn tagNames(a: std.mem.Allocator, ls_remote: []const u8) ![]const []const u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+    var lines = std.mem.splitScalar(u8, ls_remote, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trimEnd(u8, raw, "\r");
+        const tab = std.mem.indexOfScalar(u8, line, '\t') orelse continue;
+        const ref = line[tab + 1 ..];
+        // `^{}`: the commit of an annotated tag, listed a line before by name.
+        if (!std.mem.startsWith(u8, ref, "refs/tags/") or std.mem.endsWith(u8, ref, "^{}")) continue;
+        try names.append(a, ref["refs/tags/".len..]);
+    }
+    return names.toOwnedSlice(a);
+}
+
 /// Where a release is built from when CRANE_RELEASE_ROOT does not say:
 /// a directory the release host's user owns (made once, by root:
 /// `sudo install -d -o <user> /opt/crane`), named for nothing on the
@@ -303,6 +321,20 @@ pub const Root = struct {
         return env;
     }
 };
+
+/// A command, and the directory that it runs in.
+pub const Command = struct { cwd: []const u8, argv: []const []const u8 };
+
+/// Zig, `program`, with `args`, after the words of `env`: in `tree`, the
+/// checkout or the package that it builds, and in no other directory (GitHub
+/// #1591). On a release host the program is the Zig that the tree around it
+/// pins. And what it builds for itself and keeps in the root's cache - glibc's
+/// start files for arm64 - has the name of the directory that it ran in: a
+/// program that takes them from there names the build machine, and its archive
+/// is refused.
+pub fn zigIn(allocator: std.mem.Allocator, tree: []const u8, env: []const []const u8, program: []const u8, args: []const []const u8) std.mem.Allocator.Error!Command {
+    return .{ .cwd = tree, .argv = try std.mem.concat(allocator, []const u8, &.{ env, &.{program}, args }) };
+}
 
 /// Makes the root ready to build in: its `zig-lib` link to the toolchain's
 /// lib directory `lib_dir` and its `v8` link to the archives' directory
