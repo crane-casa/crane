@@ -507,6 +507,10 @@ pub fn rememberSizes(document: *runtime.Instance) void {
     const sizes = dom.style.engine.rememberedSizes(document) orelse return;
     // The layout reads the styles, which say who remembers (dom.layout_source).
     if (!forStyles(document, .make_current)) return;
+    asked(document);
+    const now: @TypeOf(sizes.*).Moment = .{ .layout = currentLayout(document), .tree = dom.refcount.treeVersion(document) orelse 0, .is_shown = dom.style.documentIsShown(document) };
+    if (now.layout != 0 and std.meta.eql(sizes.gone_over, now)) return;
+    sizes.gone_over = now;
     var at: usize = 0;
     while (at < sizes.elements.count()) {
         const element = dom.layout_source.nodeOf(document, .{ .id = sizes.elements.keys()[at] });
@@ -520,7 +524,6 @@ pub fn rememberSizes(document: *runtime.Instance) void {
         };
         at += 1;
     }
-    asked(document);
 }
 
 /// Tell the platform's layout that `element`'s box changed with nothing

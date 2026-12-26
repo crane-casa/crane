@@ -54,6 +54,17 @@ pub const RememberedSizes = struct {
     allocator: Allocator,
     /// By the number that the layout has for the element (layout_source.idOf).
     elements: std.AutoArrayHashMapUnmanaged(u64, Remembered) = .empty,
+    /// What the document was like when they were gone over last: until it is another, each remembers what it did then, and none left.
+    gone_over: ?Moment = null,
+
+    pub const Moment = struct {
+        /// The layout's number (platform.currentLayout).
+        layout: u32,
+        /// Moves with every change of the document's tree (refcount.treeVersion).
+        tree: u64,
+        /// The document is seen: what is around its frame may skip it.
+        is_shown: bool,
+    };
 
     pub fn create(allocator: Allocator) Allocator.Error!*RememberedSizes {
         const self = try allocator.create(RememberedSizes);
