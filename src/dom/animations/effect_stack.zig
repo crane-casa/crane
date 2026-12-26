@@ -8,9 +8,11 @@
 //! runs per frame. The style engine asks when it resolves an element's
 //! style and that element's key moved (`component`):
 //! - `component(element, pseudo)` is 0 for an element no effect targets,
-//!   and the registry's values revision while effects target it - so a
-//!   frame moves only the animated elements' keys (their descendants follow
-//!   through the parent's style serial), never the whole document's.
+//!   and else the values revision since which its effects have the same
+//!   values (`TargetIndex.Stack.since`) - so a frame moves only the keys of
+//!   the elements whose animations move (their descendants follow through the
+//!   parent's style serial), never the whole document's, nor those of an
+//!   element whose animations stand still.
 //! - `animatedBlock` evaluates the stack over the element's base style.
 //!
 //! Computed keyframe values come from THE cascade: the caller's `Cascader`
@@ -25,6 +27,7 @@
 //!
 //! Spec: https://drafts.csswg.org/web-animations-1/#combining-effects
 const std = @import("std");
+const builtin = @import("builtin");
 const sorting = @import("sorting");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
@@ -63,9 +66,7 @@ pub const Cascader = struct {
 /// read asks after the values revision moved. OWNED by the Registry.
 pub const TargetIndex = struct {
     revision: u64 = 0,
-    /// Effects as generation-checked links: an effect collected since the
-    /// index was built is skipped, never read.
-    map: std.AutoHashMapUnmanaged(Key, std.ArrayListUnmanaged(model.Link)) = .empty,
+    map: std.AutoHashMapUnmanaged(Key, Stack) = .empty,
     /// Targets leave `map` as their animations end (`finish`): the
     /// tombstones they leave are bounded before each insert
     /// (src/infra/tombstones.zig).
@@ -78,11 +79,22 @@ pub const TargetIndex = struct {
 
     pub const Key = struct { address: usize, generation: u64 };
 
+    /// The effects on one element and on its pseudo-elements.
+    pub const Stack = struct {
+        /// Effects as generation-checked links: an effect collected since the
+        /// index was built is skipped, never read.
+        effects: std.ArrayListUnmanaged(model.Link) = .empty,
+        /// What their values are made from (`madeFrom`), and the values revision
+        /// since which that is the same.
+        made_from: u64 = 0,
+        since: u64 = 0,
+    };
+
     const scan_max = 8;
 
     pub fn deinit(self: *TargetIndex, allocator: Allocator) void {
         var it = self.map.valueIterator();
-        while (it.next()) |list| list.deinit(allocator);
+        while (it.next()) |stack| stack.effects.deinit(allocator);
         self.map.deinit(allocator);
         self.addresses.deinit(allocator);
         self.* = .{};
@@ -102,15 +114,15 @@ pub const TargetIndex = struct {
         self.revision = 0;
         self.addresses.clearRetainingCapacity();
         var it = self.map.valueIterator();
-        while (it.next()) |list| list.clearRetainingCapacity();
+        while (it.next()) |stack| stack.effects.clearRetainingCapacity();
     }
 
     /// `link` applies to the target `key` names.
     pub fn add(self: *TargetIndex, allocator: Allocator, key: Key, link: model.Link) Allocator.Error!void {
         self.guard.beforeInsert(&self.map);
         const entry = try self.map.getOrPut(allocator, key);
-        if (!entry.found_existing) entry.value_ptr.* = .empty;
-        try entry.value_ptr.append(allocator, link);
+        if (!entry.found_existing) entry.value_ptr.* = .{};
+        try entry.value_ptr.effects.append(allocator, link);
     }
 
     /// The rebuild ends: each target's effects in composite order, and a
@@ -118,12 +130,13 @@ pub const TargetIndex = struct {
     pub fn finish(self: *TargetIndex, allocator: Allocator, context: anytype, comptime lessThan: fn (@TypeOf(context), model.Link, model.Link) bool) Allocator.Error!void {
         var it = self.map.iterator();
         while (it.next()) |entry| {
-            if (entry.value_ptr.items.len != 0) {
-                sorting.stable(model.Link, entry.value_ptr.items, context, lessThan);
+            const effects = &entry.value_ptr.effects;
+            if (effects.items.len != 0) {
+                sorting.stable(model.Link, effects.items, context, lessThan);
                 try self.addresses.append(allocator, entry.key_ptr.address);
                 continue;
             }
-            entry.value_ptr.deinit(allocator);
+            effects.deinit(allocator);
             // Removal leaves a tombstone and never rehashes: the iterator
             // goes on over the same slots.
             self.map.removeByPtr(entry.key_ptr);
@@ -134,35 +147,66 @@ pub const TargetIndex = struct {
     /// The effects that apply to `key`'s target, in composite order; null
     /// when none does.
     pub fn effectsOf(self: *const TargetIndex, key: Key) ?[]const model.Link {
+        return (self.stackOf(key) orelse return null).effects.items;
+    }
+
+    fn stackOf(self: *const TargetIndex, key: Key) ?*const Stack {
         if (self.map.count() == 0) return null;
         if (self.addresses.items.len <= scan_max) {
             for (self.addresses.items) |address| {
                 if (address == key.address) break;
             } else return null;
         }
-        const list = self.map.getPtr(key) orelse return null;
-        if (list.items.len == 0) return null;
-        return list.items;
+        const stack = self.map.getPtr(key) orelse return null;
+        return if (stack.effects.items.len == 0) null else stack;
     }
 };
 
 /// 5.4.2: the effects in the stack - keyframe effects of animations whose
 /// replace state is not removed, with a target, in effect.
 fn applies(registry: *registry_mod.Registry, animation: *model.Animation, effect: *model.Effect) bool {
-    if (registry.commit) |commit| {
+    if (!effect.keyframe_effect) return false;
+    if (effect.targetElement() == null) return false;
+    if (committing(registry, effect)) |commit| {
         // 6.4 "commit computed styles" steps 5.1-5.3: the partial stack - up
         // to and including the committing animation, which counts even when
         // removed - with the endpoint-inclusive active interval.
         if (animation != commit.animation and registry_mod.compositeOrderLessThan({}, commit.animation, animation)) return false;
         if (animation.replace_state == .removed and animation != commit.animation) return false;
-        if (!effect.keyframe_effect) return false;
-        if (effect.targetElement() == null) return false;
         return effect.computedWith(true).active_time != null;
     }
     if (animation.replace_state == .removed) return false;
-    if (!effect.keyframe_effect) return false;
-    if (effect.targetElement() == null) return false;
     return effect.isInEffect();
+}
+
+/// The commit that asks for the stack which `effect` is in: its target's own.
+/// What the element inherits is computed with every animation of the elements
+/// above it.
+fn committing(registry: *registry_mod.Registry, effect: *const model.Effect) ?*Commit {
+    const commit = registry.commit orelse return null;
+    return if (effect.targetElement() == commit.target and effect.pseudo == null) commit else null;
+}
+
+/// What the values of `effects`, one target's, are made from besides the styles
+/// of their element and what is above it, as one number, never 0: which effects
+/// they are and in which order, what each was given (`Effect.given`), and where
+/// it is. (Now, not in the last frame: the time of a document moves for all its
+/// animations at once, and a script may ask before a frame has come to each,
+/// `registry.updateAnimationsAndSendEvents`. Gecko asks for another style where
+/// the last two moved: KeyframeEffect::NotifyAnimationTimingUpdated,
+/// HasComputedTimingChanged.)
+fn madeFrom(effects: []const model.Link) u64 {
+    var number: u64 = effects.len;
+    for (effects) |link| {
+        const effect = hooks.effectOf(link.instance).?;
+        const place = effect.place();
+        const at: u64 = if (place.at) |at| @bitCast(at) else std.math.maxInt(u64);
+        for ([_]u64{ @intFromPtr(link.instance), link.generation, effect.given, @backingInt(place.phase), at, @bitCast(place.iteration) }) |part| {
+            number = (number ^ part) *% 0x9e37_79b9_7f4a_7c15;
+            number ^= number >> 32;
+        }
+    }
+    return if (number == 0) 1 else number;
 }
 
 fn linkLessThan(_: void, a: model.Link, b: model.Link) bool {
@@ -185,10 +229,34 @@ fn current(registry: *registry_mod.Registry) ?*TargetIndex {
         index.add(registry.allocator, keyOf(target), model.Link.to(effect.instance)) catch return null;
     }
     // Before those that no effect targets any more leave it.
-    layoutHears(index);
+    var gone = index.map.iterator();
+    while (gone.next()) |entry| if (entry.value_ptr.effects.items.len == 0) layoutHears(entry.key_ptr.*);
     index.finish(registry.allocator, {}, linkLessThan) catch return null;
+    var stacks = index.map.iterator();
+    while (stacks.next()) |entry| {
+        const stack = entry.value_ptr;
+        // A commit's stack is evaluated for the commit, and again after it.
+        const made_from = if (registry.commit != null and keyOf(registry.commit.?.target).address == entry.key_ptr.address) 0 else madeFrom(stack.effects.items);
+        if (made_from != 0 and made_from == stack.made_from) continue;
+        stack.made_from = made_from;
+        stack.since = registry.values_revision;
+        layoutHears(entry.key_ptr.*);
+    }
     index.revision = registry.values_revision;
     return index;
+}
+
+/// Debug builds: `effect`, which a frame leaves as it is (`Animation.timeMoved`), is in the index where it applies, and nowhere else.
+/// Whatever has it apply or not says so (`registry.valuesChanged`): its element would stay without it for good, or with it.
+pub fn assertIndexed(registry: *registry_mod.Registry, animation: *model.Animation, effect: *model.Effect) void {
+    if (comptime builtin.mode != .debug) return;
+    const index = &registry.targets;
+    if (index.revision != registry.values_revision) return;
+    const target = effect.targetElement() orelse return;
+    const found = for (index.effectsOf(keyOf(target)) orelse &.{}) |link| {
+        if (link.instance == effect.instance) break true;
+    } else false;
+    invariant.assert(found == applies(registry, animation, effect), @src());
 }
 
 /// Goes over the effects that apply now to an element, of any document of the tab whose realm `realm` is, and that `asks` says
@@ -216,17 +284,16 @@ pub const Applying = struct {
     }
 };
 
-/// Each target's style may be another than when the index was last built, one's
-/// that no effect is for any more too: the layout of its document reads it
-/// again. (The browsers push it: Blink's KeyframeEffect::ApplyEffects calls the
-/// target's SetNeedsAnimationStyleRecalc(), Gecko's EffectCompositor::
+/// The style of a target may be another than when the index was last built, or
+/// no effect is for it any more: the layout of its document reads it again. Of
+/// one whose animations stand still nothing is said: a page with an animation
+/// that is over was laid out in every frame of any other animation of its tab
+/// (GitHub #1598). (The browsers push it: Blink's KeyframeEffect::ApplyEffects
+/// calls the target's SetNeedsAnimationStyleRecalc(), Gecko's EffectCompositor::
 /// RequestRestyle, WebKit's KeyframeEffect::invalidate.)
-fn layoutHears(index: *const TargetIndex) void {
-    var it = index.map.keyIterator();
-    while (it.next()) |key| {
-        const link: model.Link = .{ .instance = @ptrFromInt(key.address), .generation = key.generation };
-        if (link.get()) |element| layout_source.changed(element, .style);
-    }
+fn layoutHears(key: TargetIndex.Key) void {
+    const link: model.Link = .{ .instance = @ptrFromInt(key.address), .generation = key.generation };
+    if (link.get()) |element| layout_source.changed(element, .style);
 }
 
 /// The layout of a document of `realm` is about to be read: what the
@@ -315,28 +382,27 @@ pub fn setStyleSerialForTest(realm: runtime.Context, serial: u64) void {
 }
 
 /// The style-key component of (element, pseudo): 0 when no effect applies
-/// to it, else the values revision (which moves on every change that can
-/// move an effect value).
+/// to it, else the values revision since which the effects on the element and
+/// its pseudo-elements have had the values that they have.
 pub fn component(element: *runtime.Instance, pseudo: ?[]const u8) u64 {
     return reader(element).component(element, pseudo);
 }
 
 /// One style read's view of the effect stack (StyleEngine.computedStyle):
-/// the registry, the index for the current revision and its revision,
+/// the index for the current revision,
 /// found once for the read's whole lineage - every ancestor of every read
 /// asks `component`, and nearly all of them are targeted by nothing.
 pub const Reader = struct {
     index: ?*const TargetIndex = null,
-    revision: u64 = 0,
 
     /// `component` (above) of `element`, which is in the same event loop
     /// as the element the reader was made for.
     pub fn component(self: Reader, element: *runtime.Instance, pseudo: ?[]const u8) u64 {
         const index = self.index orelse return 0;
-        const effects = index.effectsOf(keyOf(element)) orelse return 0;
-        for (effects) |link| {
+        const stack = index.stackOf(keyOf(element)) orelse return 0;
+        for (stack.effects.items) |link| {
             const effect = liveEffect(link) orelse continue;
-            if (samePseudo(effect, pseudo)) return self.revision;
+            if (samePseudo(effect, pseudo)) return stack.since;
         }
         return 0;
     }
@@ -355,7 +421,7 @@ pub fn readerOn(found: ?*registry_mod.Registry) Reader {
     if (registry.animations.items.len == 0) return .{};
     const index = current(registry) orelse return .{};
     if (index.map.count() == 0) return .{};
-    return .{ .index = index, .revision = registry.values_revision };
+    return .{ .index = index };
 }
 
 fn keyOf(element: *runtime.Instance) TargetIndex.Key {
@@ -718,7 +784,7 @@ fn roundDeclares(block: *const DeclarationBlock, round: Round) bool {
 /// the underlying value so far, which it replaces.
 fn applyEffect(allocator: Allocator, effect: *model.Effect, base: *const ComputedStyle, cascader: Cascader, under: ?*const DeclarationBlock, round: Round, composited: *Composited, composited_customs: *Customs, typed: *TypedCustoms) Allocator.Error!void {
     const registry = registry_mod.of(effect.instance.ctx);
-    const commit = if (registry) |r| r.commit else null;
+    const commit = if (registry) |r| committing(r, effect) else null;
     const timing = effect.computedWith(commit != null);
     if (timing.progress == null) return;
     // 5.3.3: the computed keyframes.
