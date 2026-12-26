@@ -281,7 +281,7 @@ fn unlinkRegistered(registered: *Registered) void {
 /// is counted (WrapperCache.inspector_lookups) - when one does, and for a
 /// realm with no wrapper cache (a context a test made by hand, one already
 /// retired), which has no count.
-fn mayBeRegistered(realm: Context) bool {
+pub fn mayBeRegistered(realm: Context) bool {
     const list = realm_finalizers.listOf(realm) orelse return true;
     const cache = cacheOfList(list);
     if (cache.inspector_registrations == 0) return false;
@@ -634,6 +634,8 @@ pub fn inspectorResetGroup(agent: *engine.Agent, group: engine.InspectorGroup) v
 
 /// engine.inspectorContextId.
 pub fn inspectorContextId(realm: Context) ?i64 {
+    // With no lock where no registration stands (`mayBeRegistered`).
+    if (!mayBeRegistered(realm)) return null;
     const inspector = existingOfRealm(realm) orelse return null;
     const registered = inspector.registeredOf(realm) orelse return null;
     return registered.id;
@@ -829,7 +831,7 @@ pub fn inspectorExceptionThrown(realm: Context, exception: JSValue, details: *co
     const detailed = details.detailed_message orelse details.message;
     // An `engine.ErrorInfo` of this adapter's is of V8's record (protocol_scripts.protocolErrorInfo).
     const thrown: ?*const ffi.V8ErrorInfo = if (details.thrown_at) |site| @ptrCast(@alignCast(site)) else null;
-    return ffi.v8_Inspector_ExceptionThrown(inspector.native, entered.context(), held, details.message.ptr, details.message.len, detailed.ptr, detailed.len, details.url.ptr, details.url.len, details.line, details.column, stack, thrown);
+    return ffi.v8_Inspector_ExceptionThrown(inspector.native, entered.context(), held, details.message.ptr, details.message.len, detailed.ptr, detailed.len, details.url.ptr, details.url.len, details.page_url.ptr, details.page_url.len, details.line, details.column, stack, thrown);
 }
 
 /// What engine.inspectorCaptureStack hands out: V8's stack (C++, freed by

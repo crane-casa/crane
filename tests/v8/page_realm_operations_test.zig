@@ -3915,7 +3915,7 @@ const AgentHost = struct {
     checkpoints: usize = 0,
     agent: ?*protocol.Agent = null,
 
-    fn tracker(host: ?*anyopaque, r: runtime.Context, promise: protocol.Owned, operation: protocol.RejectionOperation, reason: ?protocol.Owned) void {
+    fn tracker(host: ?*anyopaque, r: runtime.Context, promise: protocol.Owned, operation: protocol.RejectionOperation, reason: ?protocol.Owned, _: bool) void {
         const self: *AgentHost = @ptrCast(@alignCast(host.?));
         defer promise.release();
         defer if (reason) |value| value.release();
