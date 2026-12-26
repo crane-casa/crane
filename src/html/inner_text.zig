@@ -74,6 +74,8 @@ const Buffers = struct {
 
 fn renderedText(buffers: *Buffers, element: *runtime.Instance, stats: ?*Stats) !runtime.DOMString {
     const node = dom.instance_bridge.getNodeBase(element) orelse return .empty;
+    // What `content-visibility: auto` skips while nobody sees it has no text either (as below), and is rendered for all else.
+    if (dom.style.content_visibility.isInIrrelevant(element) and try dom.style.engine.isSkipped(element)) return .empty;
     // GitHub #598: a walk whose every style, and everything a style read
     // reads, is where the last one left it: nothing is prepared and no
     // reader opened. Debug builds walk again prepared, and compare.
@@ -85,8 +87,8 @@ fn renderedText(buffers: *Buffers, element: *runtime.Instance, stats: ?*Stats) !
     return .initOwned((try preparedText(buffers, element, node, stats, null)) orelse {
         // What `content-visibility: hidden` or a closed details skips is not being
         // rendered, and its text content is no text that anybody sees: it is empty in
-        // Chrome and Firefox (WPT css/css-contain/content-visibility/
-        // content-visibility-029.html; GitHub #1405).
+        // Chrome 160, Firefox 162 and Safari 27.3 (WPT css/css-contain/
+        // content-visibility/content-visibility-029.html; GitHub #1405).
         if (try dom.style.engine.isSkipped(element)) return .empty;
         return (try interfaces.Node.get_textContent(element)) orelse .empty;
     });
@@ -702,9 +704,9 @@ const Style = struct {
     inline fn ofFacts(element: *runtime.Instance, facts: TextFacts) Style {
         return .{
             .facts = facts,
-            // Only content-visibility: hidden skips, and not every box's
-            // contents (CSS Contain 2 section 4).
-            .skips_contents = facts.contents_hidden and dom.style.content_visibility.applies(element, facts.display()),
+            // Only content-visibility skips, `auto` while nobody sees the element, and
+            // not every box's contents (CSS Contain 2 section 4).
+            .skips_contents = (facts.contents_hidden or (facts.contents_auto and dom.style.content_visibility.isIrrelevant(element))) and dom.style.content_visibility.applies(element, facts.display()),
         };
     }
 };
@@ -1274,7 +1276,7 @@ const Collector = struct {
             // GitHub #598: from its node, its instance not asked.
             .unprepared => style: {
                 const facts = self.styles.?.textFacts(node) orelse return error.NotProven;
-                break :style if (facts.contents_hidden) .ofFacts(instanceOf(node) orelse return, facts) else .{ .facts = facts };
+                break :style if (facts.contents_hidden or facts.contents_auto) .ofFacts(instanceOf(node) orelse return, facts) else .{ .facts = facts };
             },
             .bounded, .reader => style: {
                 const element = instanceOf(node) orelse return;

@@ -548,7 +548,10 @@ pub fn forgetFrames(document: *runtime.Instance) void {
 ///    (dom.animations.commitPendingAnimations; Blink
 ///    PendingAnimations::Update after the style and layout update).
 ///
-/// 4. The elements whose `contain-intrinsic-size` says `auto` remember how large
+/// 4. 16.2.2-16.2.4: the elements whose `content-visibility` says `auto` are looked
+///    at, whether they are near the viewport (CSS Contain 2 4; html.relevant_contents),
+///    and the page is laid out again while one is there that nobody had looked at.
+///    Those whose `contain-intrinsic-size` says `auto` remember how large
 ///    they are (CSS Sizing 4 5.2.1; html.layout_reads.rememberSizes), which Blink
 ///    has its first ResizeObserver do. Then
 ///    16.2.5-16.3, Resize Observer: gather the active resize observations
@@ -556,10 +559,10 @@ pub fn forgetFrames(document: *runtime.Instance) void {
 ///    callbacks), then report the loop error for any skipped
 ///    (dom.resize_observations, which ResizeObserver installs). Blink runs
 ///    them after its style and layout update and the pending animations
-///    (LocalFrameView::RunResizeObserverSteps).
+///    (LocalFrameView::RunResizeObserverSteps). What else was found of the viewport's
+///    proximity takes effect behind them, for the next frame.
 ///
-/// 16.2.2-16.2.4 (content-visibility proximity) join this sequence in the
-/// spec's order when Crane has them. The steps may run script (a ready
+/// The steps may run script (a ready
 /// promise's `then` getter, an observer's callback): the list checks every
 /// document again before the next one.
 ///
@@ -585,8 +588,11 @@ pub fn styleAndLayout(document: *runtime.Instance, frame: Frame) void {
     @import("fragment_scroll.zig").grown(document);
     @import("scroll_events.zig").settle(document);
     // 4.
-    @import("html").layout_reads.rememberSizes(document);
+    const html = @import("html");
+    while (html.relevant_contents.look(document)) {}
+    html.layout_reads.rememberSizes(document);
     @import("resize_observations.zig").run(document);
+    html.relevant_contents.settle(document);
 }
 
 /// The styles of `document`, brought up to date apart from its frames, and what

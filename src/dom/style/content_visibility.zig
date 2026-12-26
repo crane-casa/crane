@@ -41,11 +41,51 @@ fn isInDrawing(element: *runtime.Instance, namespace: []const u8) bool {
     return std.mem.eql(u8, names.namespace orelse "", svg_namespace);
 }
 
-/// CSS Contain 2 §4: whether already-computed style skips these contents.
-/// Shared with rendering, rendered text and font eligibility. This reads
+/// CSS Contain 2 §4: whether already-computed style skips these contents,
+/// `content-visibility: hidden`, so that nobody is to find them. Shared with
+/// font eligibility, the focus and a search of the page: what `auto` skips
+/// is there for these (4.3), and only not drawn (`skipsNow`). This reads
 /// only the supplied style and native element facts; it never cascades.
 pub fn contentsSkipped(element: *runtime.Instance, style: *const ComputedStyle) bool {
     return style.keyword(.content_visibility) == .hidden and applies(element, style.display());
+}
+
+/// Whether what is in `element`, whose style is `style`, has no box now: `contentsSkipped`, or it says `auto` and nobody sees it
+/// (html.relevant_contents), nor has yet.
+pub fn skipsNow(element: *runtime.Instance, style: *const ComputedStyle) bool {
+    return switch (style.keyword(.content_visibility)) {
+        .hidden => applies(element, style.display()),
+        .auto => isIrrelevant(element) and applies(element, style.display()),
+        else => false,
+    };
+}
+
+/// Whether `element`, whose `content-visibility` says `auto`, is not relevant to the user, as far as its document was looked at. Where nothing in that ever says `auto`
+/// to a layout nobody looks, and it is.
+pub fn isIrrelevant(element: *runtime.Instance) bool {
+    if (@import("platform").capabilities.layout == .unsupported) return false;
+    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return false;
+    const sizes = @import("engine.zig").rememberedSizes(document) orelse return false;
+    return sizes.relevances != 0 and sizes.isSkipped(@import("../layout_source.zig").nodeId(element).id);
+}
+
+/// Whether `element` is in the contents of one whose `content-visibility` says `auto` and that is not relevant to the user.
+pub fn isInIrrelevant(element: *runtime.Instance) bool {
+    if (@import("platform").capabilities.layout == .unsupported) return false;
+    const engine = @import("engine.zig");
+    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return false;
+    const sizes = engine.rememberedSizes(document) orelse return false;
+    if (sizes.relevances == 0) return false;
+    var at = engine.flatTreeParentElement(element);
+    while (at) |around| : (at = engine.flatTreeParentElement(around)) {
+        const its = sizes.elements.getPtr(@import("../layout_source.zig").nodeId(around).id) orelse continue;
+        if (!its.relevance.isSkipped()) continue;
+        // (Its style may be another one since a layout read it.)
+        const held = (engine.computedStyle(around, null) catch null) orelse continue;
+        defer held.release();
+        if (skipsNow(around, held.style)) return true;
+    }
+    return false;
 }
 
 /// Whether `element` is a replaced one: an atomic box on a line too, so that containment has its effect on it there (CSS Contain 2 2).

@@ -11304,11 +11304,12 @@ pub fn isBeingRenderedOrDelegating(element: *runtime.Instance) Error!bool {
 }
 
 /// Whether `element` is in what something skips - `content-visibility: hidden` (CSS
-/// Contain 2 4), or a closed details (dom.details_contents) -, and nothing else in its
-/// document keeps it from being rendered.
+/// Contain 2 4), or `auto` while nobody sees that (html.relevant_contents), or a closed
+/// details (dom.details_contents) -, and nothing else in its document keeps it from being
+/// rendered.
 pub fn isSkipped(element: *runtime.Instance) Error!bool {
-    return try renderedInFlatTree(null, element, .{ .delegates = true, .skipped = .boxed, .in_document = true }) and
-        !try renderedInFlatTree(null, element, .{ .delegates = true, .in_document = true });
+    if (!try renderedInFlatTree(null, element, .{ .delegates = true, .skipped = .boxed, .in_document = true })) return false;
+    return @import("content_visibility.zig").isInIrrelevant(element) or !try renderedInFlatTree(null, element, .{ .delegates = true, .in_document = true });
 }
 
 /// HTML focusability and CSS UI 4 §6.3. Reuse the target's style read for

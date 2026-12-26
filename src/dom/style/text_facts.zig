@@ -36,6 +36,8 @@ pub const TextFacts = packed struct(u32) {
     /// `content-visibility: hidden`: whether it skips the contents is the
     /// element's to say too (content_visibility.applies).
     contents_hidden: bool = false,
+    /// `content-visibility: auto`, which skips them while nobody sees the element (content_visibility.isIrrelevant).
+    contents_auto: bool = false,
     /// `position: absolute` or `fixed`.
     out_of_flow: bool = false,
     /// `float` other than `none`.
@@ -68,7 +70,7 @@ pub const TextFacts = packed struct(u32) {
     /// makes no box (CSS Tables 3's anonymous boxes).
     table_container: bool = false,
 
-    _: u4 = 0,
+    _: u3 = 0,
 
     pub const Whitespace = enum(u3) { collapse, discard, preserve, preserve_breaks, preserve_spaces, break_spaces };
     const Case = enum(u2) { none, capitalize, uppercase, lowercase };
@@ -100,7 +102,7 @@ pub const TextFacts = packed struct(u32) {
         return make(
             style.at(.display).display,
             style.keywordAt(.visibility) == .visible,
-            style.keywordAt(.content_visibility) == .hidden,
+            style.keywordAt(.content_visibility),
             same(Whitespace, style.keywordAt(.white_space_collapse)) orelse .collapse,
             position == .absolute or position == .fixed,
             style.keywordAt(.float) != .none,
@@ -108,13 +110,14 @@ pub const TextFacts = packed struct(u32) {
         );
     }
 
-    fn make(display_: Display, visible: bool, contents_hidden: bool, whitespace: Whitespace, out_of_flow: bool, floating: bool, transform_: TextTransform) TextFacts {
+    fn make(display_: Display, visible: bool, contents: Keyword, whitespace: Whitespace, out_of_flow: bool, floating: bool, transform_: TextTransform) TextFacts {
         const normal = display_.box == .normal;
         return .{
             .known = true,
             .visible = visible,
             .whitespace = whitespace,
-            .contents_hidden = contents_hidden,
+            .contents_hidden = contents == .hidden,
+            .contents_auto = contents == .auto,
             .out_of_flow = out_of_flow,
             .floating = floating,
             .case = same(Case, transform_.case).?,
@@ -124,7 +127,7 @@ pub const TextFacts = packed struct(u32) {
             .outer = same(Outer, display_.outer).?,
             .inner = same(Inner, display_.inner).?,
             .internal = same(Internal, display_.internal).?,
-            .ordinary = normal and display_.inner != .table and !contents_hidden,
+            .ordinary = normal and display_.inner != .table and contents == .visible,
             .block = display_.isBlockLevel(),
             .atomic = normal and display_.outer == .inline_ and display_.inner != .flow and display_.inner != .ruby,
             .flex_or_grid = normal and (display_.inner == .flex or display_.inner == .grid),
@@ -138,7 +141,8 @@ pub const TextFacts = packed struct(u32) {
     /// These, of an element whose box is a block whatever its style says (Display 4 2.7;
     /// rendered_legend.zig).
     pub fn blockified(self: TextFacts) TextFacts {
-        return make(self.display().blockified(), self.visible, self.contents_hidden, self.whitespace, self.out_of_flow, self.floating, self.transform());
+        const contents: Keyword = if (self.contents_hidden) .hidden else if (self.contents_auto) .auto else .visible;
+        return make(self.display().blockified(), self.visible, contents, self.whitespace, self.out_of_flow, self.floating, self.transform());
     }
 
     /// `display`, but for the parts no text asks (`list-item`, the legacy
@@ -245,11 +249,11 @@ pub const Code = packed struct(u8) {
                 .preserve_breaks => .preserve_breaks,
                 .unseen => {
                     const display_ = unseen_displays[code.display] orelse continue;
-                    word.* = .make(display_, false, false, .collapse, code.out_of_flow, code.floating, .{});
+                    word.* = .make(display_, false, .visible, .collapse, code.out_of_flow, code.floating, .{});
                     continue;
                 },
             };
-            word.* = .make(displays[code.display], true, false, whitespace, code.out_of_flow, code.floating, .{});
+            word.* = .make(displays[code.display], true, .visible, whitespace, code.out_of_flow, code.floating, .{});
         }
         break :words made;
     };
@@ -284,7 +288,8 @@ test "a style's text facts are its values, every one of each" {
     inline for (.{ Keyword.visible, .auto, .hidden }) |keyword| {
         try style.set(.content_visibility, .{ .keyword = keyword });
         try testing.expectEqual(keyword == .hidden, TextFacts.of(style).contents_hidden);
-        try testing.expectEqual(keyword != .hidden, TextFacts.of(style).ordinary);
+        try testing.expectEqual(keyword == .auto, TextFacts.of(style).contents_auto);
+        try testing.expectEqual(keyword == .visible, TextFacts.of(style).ordinary);
     }
     try style.set(.content_visibility, .{ .keyword = .visible });
     inline for (.{ Keyword.visible, .hidden, .collapse }) |keyword| {

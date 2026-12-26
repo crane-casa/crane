@@ -306,6 +306,8 @@ pub const State = struct {
         if (styles.declaresAnimations(self.owner)) @import("update_the_rendering.zig").requestFrame(self.owner);
         // And what is shown now may use pictures and fonts that nothing did (GitHub #1718).
         styles.resource_loading.stale(self.owner);
+        // What one is in is relevant to the user for as long (CSS Contain 2 4).
+        @import("html").relevant_contents.heed(self.owner);
     }
 
     /// `entry`, a pin, is a showing popover's or an open picker's from now on: its
