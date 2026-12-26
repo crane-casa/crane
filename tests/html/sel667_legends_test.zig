@@ -41,3 +41,43 @@ fn points() !void {
 test "at the border of a fieldset there is the legend that stands on it" {
     try helpers.onFreshThread(points);
 }
+
+fn scrolls() !void {
+    try expectAnswer("legendScrolls()",
+        \\0 15,0 15,30 legend fieldset fieldset fieldset div fieldset
+        \\17 15,0 15,13 legend fieldset div div div fieldset
+        \\75 15,0 15,-45 legend fieldset div div fieldset fieldset
+        \\120 120 legend
+    );
+}
+
+test "a fieldset that scrolls or clips leaves its legend where it is" {
+    try helpers.onFreshThread(scrolls);
+}
+
+fn texts() !void {
+    try expectAnswer("legendTexts()",
+        \\["XX\n\none","one\ntwo\nthree"]
+    );
+}
+
+test "the text of a fieldset has its legend where the document has it" {
+    try helpers.onFreshThread(texts);
+}
+
+fn observed() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(@embedFile("sel667_shared_rules.js"));
+    try page.run(@embedFile("sel667_legends.js"));
+    try page.run("legendObserved().then((said) => { globalThis.said = said; });");
+    try page.settle();
+    const answer = try page.evaluate("said");
+    defer testing.allocator.free(answer);
+    try testing.expectEqualStrings("10 10 570 35 35 65", answer);
+}
+
+test "a ResizeObserver hears of a fieldset's height with the room of its legend in it" {
+    try helpers.onFreshThread(observed);
+}

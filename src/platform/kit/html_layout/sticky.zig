@@ -135,8 +135,8 @@ fn shiftOf(tree: *Tree, frame: fragments.Frame, index: Index) Point {
     var sticks = false;
     for (style.inset) |inset| sticks = sticks or inset.kind != .auto;
     if (!sticks) return .{};
-    var scroller = tree.containingBlock(index);
-    while (scroller != box_tree.none and !fragments.isScrollContainer(tree, scroller)) scroller = tree.containingBlock(scroller);
+    var scroller = tree.scrolledIn(index);
+    while (scroller != box_tree.none and !fragments.isScrollContainer(tree, scroller)) scroller = tree.scrolledIn(scroller);
     const view = viewOf(tree, frame, index, scroller);
     const holder = holderOf(tree, index);
     if (holder == box_tree.none) return .{};
@@ -189,7 +189,7 @@ fn contentArea(tree: *const Tree, index: Index) [2]Span {
     const box = tree.get(index);
     const border = box.border();
     const x, const y = tree.absolute(index);
-    const content = fragments.contentOf(tree, index).content;
+    const content = if (box.isFrame()) fragments.contentBox(tree, index) else platform.Rect{};
     return .{ .of(x + border[left] + content.x, content.width), .of(y + border[top] + content.y, content.height) };
 }
 
@@ -197,10 +197,10 @@ fn contentArea(tree: *const Tree, index: Index) [2]Span {
 /// it stays in.
 fn scrolledArea(tree: *Tree, index: Index) [2]Span {
     const width, const height, _ = fragments.scrollingArea(tree, index);
-    const box = tree.get(index);
+    const padding = tree.ownPaddings(index);
     const content = contentArea(tree, index);
     return .{
-        .{ .from = content[0].from, .to = content[0].from + @max(content[0].to - content[0].from, width - box.padding[left] - box.padding[right]) },
-        .{ .from = content[1].from, .to = content[1].from + @max(content[1].to - content[1].from, height - box.padding[top] - box.padding[bottom]) },
+        .{ .from = content[0].from, .to = content[0].from + @max(content[0].to - content[0].from, width - padding[left] - padding[right]) },
+        .{ .from = content[1].from, .to = content[1].from + @max(content[1].to - content[1].from, height - padding[top] - padding[bottom]) },
     };
 }

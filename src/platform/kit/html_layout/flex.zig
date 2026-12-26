@@ -383,7 +383,7 @@ pub fn isMeasuredOtherwise(tree: *const Tree, index: Index) bool {
 pub fn isStretched(tree: *const Tree, index: Index) bool {
     const box = tree.get(index);
     const style = box.style;
-    if (box.parent == box_tree.none or (style.height.kind != .auto and style.height.kind != .stretch) or box.out_of_flow.isPositioned()) return false;
+    if (box.parent == box_tree.none or (style.height.kind != .auto and style.height.kind != .stretch) or box.out_of_flow.isApart()) return false;
     const container = tree.get(box.parent);
     if (!container.isFlexContainer() or container.style.flex_wrap != .nowrap or !Axes.of(container.style).across) return false;
     if (style.height.kind == .stretch) return true;
@@ -594,7 +594,7 @@ const Flex = struct {
         };
         var count: usize = 0;
         var it = tree.children(index);
-        while (it.next()) |child| count += @intFromBool(!tree.get(child).out_of_flow.isPositioned());
+        while (it.next()) |child| count += @intFromBool(!tree.get(child).out_of_flow.isApart());
         self.items = try allocator.alloc(Item, count);
         var in_order = true;
         var i: usize = 0;
@@ -602,7 +602,7 @@ const Flex = struct {
         while (it.next()) |child| {
             // (A container of items cuts none of them off: one that comes from elsewhere may have been.)
             tree.showAll(child);
-            if (tree.get(child).out_of_flow.isPositioned()) continue;
+            if (tree.get(child).out_of_flow.isApart()) continue;
             _ = try tree.keepItem(ctx.allocator, child);
             self.items[i] = self.describe(child);
             if (self.items[i].order != self.items[0].order) in_order = false;

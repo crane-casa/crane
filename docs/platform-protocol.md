@@ -720,6 +720,13 @@ wrapper, around the table and its captions (CSS 2 17.4): `layoutBox`, `boxSize` 
 client box is all of it, since it has no border, and `usedBox` and `contentBox` with the table's own content box. Of a cell
 whose table's borders collapse the border is half of what stands on each side.
 
+**Fieldsets** (HTML 15.3.12; GitHub #1432). A renderer knows a `fieldset` and a `legend` by their names. The first
+`legend` in the box of a fieldset that neither floats nor is absolutely positioned is the rendered legend: it stands on the
+border, takes no part in the layout of the contents, and is not scrolled or clipped with them. The `align` attribute, which
+the renderer reads of the legend, says on which side it is; a change comes as an `.attribute` report. The room that it takes
+below the border is a part of the height that `usedBox` and `contentBox` answer, as `height: 100px` has it in it, and of no
+padding; the client box of a fieldset that scrolls begins below it.
+
 **Grids** (CSS Grid 2; GitHub #512). What a grid container says of its tracks, the names of their lines, its areas and the
 way that its items go is in `LayoutStyle.grid`, null for one that says nothing and for any other box; where a box is to
 be in a grid is in `LayoutStyle.placement`, null for one that says nothing, and in the style of any box, as what an item

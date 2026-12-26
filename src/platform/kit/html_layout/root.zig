@@ -1257,8 +1257,8 @@ pub const Layout = struct {
         const doc, const index = self.boxOf(document, node) orelse return null;
         const tree = &doc.tree;
         const last = if (within.id != 0) tree.of(within) orelse box_tree.none else box_tree.none;
-        var at = tree.containingBlock(index);
-        while (at != box_tree.none and at != last) : (at = tree.containingBlock(at)) {
+        var at = tree.scrolledIn(index);
+        while (at != box_tree.none and at != last) : (at = tree.scrolledIn(at)) {
             const box = tree.get(at);
             if (box.parent == box_tree.none and !box.style.paint_containment) break;
             const shown = scroll.shows(tree, at) orelse continue;

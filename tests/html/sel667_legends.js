@@ -83,6 +83,59 @@ globalThis.legendRows = [
   ['a legend with overflow', '<fieldset style="margin:0; padding:10px; border:5px solid"><legend style="padding:0; overflow:hidden; width:10px">XXXX</legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 600x65 | legend 15,0 10x20 | div 15,30 570x20 | all 65'],
   ['a fieldset in a legend', '<fieldset style="margin:0; padding:10px; border:5px solid"><legend style="padding:0"><fieldset style="margin:0; padding:10px; border:5px solid"><legend style="padding:0">Y</legend>z</fieldset></legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 600x110 | legend 15,0 39.6x65 | fieldset 15,0 39.6x65 | legend 30,0 9.6x20 | div 15,75 570x20 | all 110'],
   ['a legend as a div', '<div style="margin:0; padding:10px; border:5px solid"><legend style="padding:0">XX</legend><div style="height:20px"></div></div>', 'div 0,0 600x70 | legend 15,15 570x20 | div 15,35 570x20 | all 70', 'S: div 0,0 600x70 | legend 15,15 19.2x20 | div 15,35 570x20 | all 70.'],
+  ['a floated legend in a flex container', '<fieldset style="margin:0; padding:10px; border:5px solid; display:flex"><legend style="padding:0; float:left">XX</legend><i style="width:20px;height:10px"></i></fieldset>', 'fieldset 0,0 600x50 | legend 15,15 19.3x20 | i 34.3,15 20x10 | all 50', 'S: fieldset 0,0 600x55 | legend 15,0 19.2x20 | i 15,30 20x10 | all 55.'],
+  ['an automatic aspect ratio', '<fieldset style="margin:0; padding:10px; border:5px solid; width:100px; aspect-ratio:auto 1"><legend style="padding:0">XX</legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 130x130 | legend 15,0 19.3x20 | div 15,30 100x20 | all 130', 'S: fieldset 0,0 130x145 | legend 15,0 19.2x20 | div 15,30 100x20 | all 145.'],
+  ['an aspect ratio, border-box', '<fieldset style="margin:0; padding:10px; border:5px solid; width:100px; aspect-ratio:1; box-sizing:border-box"><legend style="padding:0">XX</legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 100x100 | legend 15,0 19.3x20 | div 15,30 70x20 | all 100'],
+  ['a legend half as high', '<fieldset style="margin:0; padding:10px; border:5px solid; height:100px"><legend style="padding:0; height:50%">XX</legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 600x130 | legend 15,0 19.3x50 | div 15,60 570x20 | all 130'],
+  ['a legend that is a cell', '<fieldset style="margin:0; padding:10px; border:5px solid"><legend style="padding:0; display:table-cell">XX</legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 600x65 | legend 15,0 19.3x20 | div 15,30 570x20 | all 65'],
+  ['a legend that is an inline block', '<fieldset style="margin:0; padding:10px; border:5px solid"><legend style="padding:0; display:inline-block; height:30px">XX</legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 600x75 | legend 15,0 19.3x30 | div 15,40 570x20 | all 75'],
+  ['a legend that is a grid', '<fieldset style="margin:0; padding:10px; border:5px solid"><legend style="padding:0; display:inline-grid; grid-template-columns:20px 30px"><i style="height:10px"></i><i style="height:10px"></i></legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 600x55 | legend 15,0 50x10 | i 15,0 20x10 | i 35,0 30x10 | div 15,20 570x20 | all 55'],
+  ['a legend with the display of its contents', '<fieldset style="margin:0; padding:10px; border:5px solid"><legend style="padding:0; display:contents">XX</legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 600x70 | legend 0,0 0x0 | div 15,35 570x20 | all 70'],
+  ['a legend that is a list item', '<fieldset style="margin:0; padding:10px; border:5px solid"><legend style="padding:0; display:list-item">XX</legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 600x65 | legend 15,0 19.3x20 | div 15,30 570x20 | all 65'],
+  ['a second legend on the line', '<fieldset style="margin:0; padding:10px; border:5px solid"><legend style="padding:0">XX</legend>a<legend style="padding:0; display:inline-block">YYY</legend>b</fieldset>', 'fieldset 0,0 600x65 | legend 15,0 19.3x20 | legend 24.6,30 28.9x20 | all 65', 'C: fieldset 0,0 600x105 | legend 15,0 19.3x20 | legend 15,50 570x20 | all 105. S: fieldset 0,0 600x105 | legend 15,0 19.2x20 | legend 15,50 28.8x20 | all 105.'],
+  ['an item before all others', '<fieldset style="margin:0; padding:10px; border:5px solid; display:flex"><legend style="padding:0; order:3">XX</legend><i style="width:20px;height:10px"></i><b style="width:30px;height:10px; order:-1"></b></fieldset>', 'fieldset 0,0 600x55 | legend 15,0 19.3x20 | i 45,30 20x10 | b 15,30 30x10 | all 55'],
+  ['a legend wider than its place, centred', '<fieldset style="margin:0; padding:10px; border:5px solid; width:60px; min-width:0"><legend style="padding:0; margin:0 auto">XXXXXXXXXXXXX</legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 90x65 | legend 15,0 125.2x20 | div 15,30 60x20 | all 65'],
+  ['align=center, wider than its place', '<fieldset style="margin:0; padding:10px; border:5px solid; width:60px; min-width:0"><legend align=center style="padding:0">XXXXXXXXXXXXX</legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 90x65 | legend 15,0 125.2x20 | div 15,30 60x20 | all 65', 'S: fieldset 0,0 90x65 | legend -17.4,0 124.8x20 | div 15,30 60x20 | all 65.'],
+  ['align=right, wider than its place', '<fieldset style="margin:0; padding:10px; border:5px solid; width:60px; min-width:0"><legend align=right style="padding:0">XXXXXXXXXXXXX</legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 90x65 | legend 15,0 125.2x20 | div 15,30 60x20 | all 65', 'S: fieldset 0,0 90x65 | legend -49.8,0 124.8x20 | div 15,30 60x20 | all 65.'],
+  ['align=center, margins', '<fieldset style="margin:0; padding:10px; border:5px solid"><legend align=center style="padding:0; margin: 0 30px 0 10px">XX</legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 600x65 | legend 280.4,0 19.3x20 | div 15,30 570x20 | all 65', 'C: fieldset 0,0 600x65 | legend 300.4,0 19.3x20 | div 15,30 570x20 | all 65. S: fieldset 0,0 600x65 | legend 290.4,0 19.2x20 | div 15,30 570x20 | all 65.'],
+  ['align=right, margins', '<fieldset style="margin:0; padding:10px; border:5px solid"><legend align=right style="padding:0; margin: 0 30px 0 10px">XX</legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 600x65 | legend 535.7,0 19.3x20 | div 15,30 570x20 | all 65', 'C: fieldset 0,0 600x65 | legend 545.7,0 19.3x20 | div 15,30 570x20 | all 65. S: fieldset 0,0 600x65 | legend 565.8,0 19.2x20 | div 15,30 570x20 | all 65.'],
+  ['align=right, an automatic right margin', '<fieldset style="margin:0; padding:10px; border:5px solid"><legend align=right style="padding:0; margin-right: auto">XX</legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 600x65 | legend 15,0 19.3x20 | div 15,30 570x20 | all 65', 'S: fieldset 0,0 600x65 | legend 565.8,0 19.2x20 | div 15,30 570x20 | all 65.'],
+  ['align=justify', '<fieldset style="margin:0; padding:10px; border:5px solid"><legend align=justify style="padding:0">XX</legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 600x65 | legend 15,0 19.3x20 | div 15,30 570x20 | all 65'],
+  ['align=CENTER', '<fieldset style="margin:0; padding:10px; border:5px solid"><legend align=CENTER style="padding:0">XX</legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 600x65 | legend 290.4,0 19.3x20 | div 15,30 570x20 | all 65'],
+  ['align=center and justify-self', '<fieldset style="margin:0; padding:10px; border:5px solid"><legend align=center style="padding:0; justify-self:right">XX</legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 600x65 | legend 290.4,0 19.3x20 | div 15,30 570x20 | all 65'],
+  ['align=center and text-align', '<fieldset style="margin:0; padding:10px; border:5px solid"><legend align=center style="padding:0; text-align:right">XX</legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 600x65 | legend 290.4,0 19.3x20 | div 15,30 570x20 | all 65', 'C: fieldset 0,0 600x65 | legend 565.7,0 19.3x20 | div 15,30 570x20 | all 65. S: fieldset 0,0 600x65 | legend 565.8,0 19.2x20 | div 15,30 570x20 | all 65.'],
+  ['padding in percent of the legend', '<fieldset style="margin:0; padding:10px; border:5px solid"><legend style="padding: 0 10%">XX</legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 600x65 | legend 15,0 133.3x20 | div 15,30 570x20 | all 65', 'S: fieldset 0,0 600x65 | legend 15,0 114x20 | div 15,30 570x20 | all 65.'],
+  ['a side margin in percent', '<fieldset style="margin:0; padding:10px; border:5px solid"><legend style="padding:0; margin-left:10%">XX</legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 600x65 | legend 72,0 19.3x20 | div 15,30 570x20 | all 65'],
+  ['all of the width', '<fieldset style="margin:0; padding:10px; border:5px solid"><legend style="width:100%; padding:0 7px; box-sizing:border-box">XX</legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 600x65 | legend 15,0 570x20 | div 15,30 570x20 | all 65'],
+  ['a greatest width of the legend', '<fieldset style="margin:0; padding:10px; border:5px solid"><legend style="padding:0; max-width:40px">XX XXXX XXX</legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 600x105 | legend 15,0 40x60 | div 15,70 570x20 | all 105'],
+  ['width of the least of its contents', '<fieldset style="margin:0; padding:10px; border:5px solid"><legend style="padding:0; width:min-content">XX XXXX XXX</legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 600x105 | legend 15,0 38.5x60 | div 15,70 570x20 | all 105'],
+  ['width that fills', '<fieldset style="margin:0; padding:10px; border:5px solid"><legend style="padding:0; width:stretch; width:-webkit-fill-available; width:-moz-available">XX</legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 600x65 | legend 15,0 570x20 | div 15,30 570x20 | all 65'],
+  ['a float in the contents', '<fieldset style="margin:0; padding:10px; border:5px solid"><legend style="padding:0">XX</legend><b style="float:left; width:20px; height:30px"></b>one</fieldset>', 'fieldset 0,0 600x75 | legend 15,0 19.3x20 | b 15,30 20x30 | all 75'],
+  ['a float in the legend', '<fieldset style="margin:0; padding:10px; border:5px solid"><legend style="padding:0"><b style="float:left; width:20px; height:30px"></b>one</legend>two</fieldset>', 'fieldset 0,0 600x75 | legend 15,0 48.9x30 | b 15,0 20x30 | all 75', 'S: fieldset 0,0 600x65 | legend 15,0 48.8x20 | b 15,0 20x30 | all 65.'],
+  ['margins in the legend', '<fieldset style="margin:0; padding:10px; border:5px solid"><legend style="padding:0"><p style="margin:7px 3px">XX</p></legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 600x79 | legend 15,0 25.3x34 | p 18,7 19.3x20 | div 15,44 570x20 | all 79', 'S: fieldset 0,0 600x65 | legend 15,0 25.2x20 | p 18,0 19.2x20 | div 15,30 570x20 | all 65.'],
+  ['a sticky legend', '<fieldset style="margin:0; padding:10px; border:5px solid"><legend style="padding:0; position:sticky; top:0">XX</legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 600x65 | legend 15,0 19.3x20 | div 15,30 570x20 | all 65'],
+  ['as wide as its contents', '<fieldset style="margin:0; padding:10px; border:5px solid; width:max-content"><legend style="padding:0">XX XXXX</legend>one</fieldset>', 'fieldset 0,0 97.4x65 | legend 15,0 67.4x20 | all 65'],
+  ['the least of its contents', '<fieldset style="margin:0; padding:10px; border:5px solid; width:min-content"><legend style="padding:0">XX XXXX</legend>one</fieldset>', 'fieldset 0,0 68.5x85 | legend 15,0 38.5x40 | all 85'],
+  ['a flex item', '<div style="display:flex; width:200px"><fieldset style="margin:0; padding:10px; border:5px solid; flex:1"><legend style="padding:0">XX</legend><div style="height:20px"></div></fieldset><fieldset style="margin:0; padding:10px; border:5px solid; flex:1; height:80px"><legend style="padding:0">Y</legend><div style="height:20px"></div></fieldset></div>', 'div 0,0 200x110 | fieldset 0,0 100x110 | legend 15,0 19.3x20 | div 15,30 70x20 | fieldset 100,0 100x110 | legend 115,0 9.6x20 | div 115,30 70x20 | all 110'],
+  ['a stretched item with half as high a box', '<div style="display:flex; height:120px"><fieldset style="margin:0; padding:10px; border:5px solid; width:50px"><legend style="padding:0">XX</legend><div style="height:50%"></div></fieldset></div>', 'div 0,0 600x120 | fieldset 0,0 80x120 | legend 15,0 19.3x20 | div 15,30 50x37.5 | all 120'],
+  ['in a grid', '<div style="display:grid; grid-template-columns:100px 100px; grid-template-rows:90px"><fieldset style="margin:0; padding:10px; border:5px solid"><legend style="padding:0">XX</legend><div style="height:20px"></div></fieldset><fieldset style="margin:0; padding:10px; border:5px solid; align-self:end"><legend style="padding:0">Y</legend><div style="height:20px"></div></fieldset></div>', 'div 0,0 600x90 | fieldset 0,0 100x90 | legend 15,0 19.3x20 | div 15,30 70x20 | fieldset 100,25 100x65 | legend 115,25 9.6x20 | div 115,55 70x20 | all 90'],
+  ['contents in the middle', '<fieldset style="margin:0; padding:10px; border:5px solid; height:100px; align-content:center"><legend style="padding:0">XX</legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 600x130 | legend 15,0 19.3x20 | div 15,62.5 570x20 | all 130', 'S: fieldset 0,0 600x130 | legend 15,32.5 19.2x20 | div 15,62.5 570x20 | all 130.'],
+  ['margin-trim and first margin', '<fieldset style="margin:0; padding:10px; border:5px solid"><legend style="padding:0">XX</legend><p style="margin:15px 0">a</p></fieldset>', 'fieldset 0,0 600x95 | legend 15,0 19.3x20 | p 15,45 570x20 | all 95'],
+  ['an inline fieldset in a text', '<div>a <fieldset style="margin:0; padding:10px; border:5px solid; display:inline-block; vertical-align:top"><legend style="padding:0">XX</legend><div style="height:20px"></div></fieldset> b</div>', 'div 0,0 600x65 | fieldset 19.3,0 49.3x65 | legend 34.3,0 19.3x20 | div 34.3,30 19.3x20 | all 65'],
+  ['a rtl legend', '<fieldset style="margin:0; padding:10px; border:5px solid"><legend dir=rtl style="padding:0">XX</legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 600x65 | legend 15,0 19.3x20 | div 15,30 570x20 | all 65'],
+  ['a legend of size containment', '<fieldset style="margin:0; padding:10px; border:5px solid"><legend style="padding:0; contain:size; width:30px; height:12px">XX</legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 600x57 | legend 15,0 30x12 | div 15,22 570x20 | all 57'],
+  ['a fieldset of size containment', '<fieldset style="margin:0; padding:10px; border:5px solid; contain:size"><legend style="padding:0">XX</legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 600x30 | legend 15,0 19.3x20 | div 15,30 570x20 | all 30'],
+  ['a table in it', '<fieldset style="margin:0; padding:10px; border:5px solid"><legend style="padding:0">XX</legend><table style="border-spacing:0"><tr><td style="padding:0">a</td></tr></table></fieldset>', 'fieldset 0,0 600x65 | legend 15,0 19.3x20 | table 15,30 9.6x20 | tbody 15,30 9.6x20 | tr 15,30 9.6x20 | td 15,30 9.6x20 | all 65'],
+  ['a fixed box where it stands', '<fieldset style="margin:0; padding:10px; border:5px solid"><legend style="padding:0">XX</legend><div style="height:20px"></div><i style="position:fixed; width:5px; height:5px"></i></fieldset>', 'fieldset 0,0 600x65 | legend 15,0 19.3x20 | div 15,30 570x20 | i 15,50 5x5 | all 65'],
+  ['an absolute box in the legend', '<fieldset style="margin:0; padding:10px; border:5px solid; position:relative"><legend style="padding:0">XX<i style="position:absolute; top:0; left:0; width:5px; height:5px"></i></legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 600x65 | legend 15,0 19.3x20 | i 5,20 5x5 | div 15,30 570x20 | all 65', 'C: fieldset 0,0 600x65 | legend 15,0 19.3x20 | i 5,5 5x5 | div 15,30 570x20 | all 65.'],
+  ['an absolute box half as high', '<fieldset style="margin:0; padding:10px; border:5px solid; position:relative"><legend style="padding:0">XX</legend><div style="height:20px"></div><i style="position:absolute; top:50%; left:0; width:50%; height:50%"></i></fieldset>', 'fieldset 0,0 600x65 | legend 15,0 19.3x20 | div 15,30 570x20 | i 5,40 295x20 | all 65'],
+  ['an absolute box in a grid', '<fieldset style="margin:0; padding:10px; border:5px solid; position:relative; display:grid"><legend style="padding:0">XX</legend><div style="height:20px"></div><i style="position:absolute; width:5px; height:5px; align-self:end; justify-self:end"></i></fieldset>', 'fieldset 0,0 600x65 | legend 15,0 19.3x20 | div 15,30 570x20 | i 590,55 5x5 | all 65'],
+  ['an absolute box in a flex container', '<fieldset style="margin:0; padding:10px; border:5px solid; position:relative; display:flex; align-items:flex-end; height:60px"><legend style="padding:0">XX</legend><i style="position:absolute; width:5px; height:5px"></i></fieldset>', 'fieldset 0,0 600x90 | legend 15,0 19.3x20 | i 15,70 5x5 | all 90'],
+  ['a column from its end', '<fieldset style="margin:0; padding:10px; border:5px solid; display:flex; flex-direction:column-reverse; height:60px"><legend style="padding:0">XX</legend><i style="width:20px; height:10px"></i></fieldset>', 'fieldset 0,0 600x90 | legend 15,0 19.3x20 | i 15,65 20x10 | all 90', 'S: fieldset 0,0 600x90 | legend 15,0 570x20 | i 15,65 20x10 | all 90.'],
+  ['a box that fills', '<fieldset style="margin:0; padding:10px; border:5px solid; display:grid; height:60px"><legend style="padding:0">XX</legend><i></i></fieldset>', 'fieldset 0,0 600x90 | legend 15,0 19.3x20 | i 15,30 570x45 | all 90'],
+  ['a summary', '<details open><summary style="list-style:none">s</summary><fieldset style="margin:0; padding:10px; border:5px solid"><legend style="padding:0">XX</legend><div style="height:20px"></div></fieldset></details>', 'details 0,0 600x85 | summary 0,0 600x20 | fieldset 0,20 600x65 | legend 15,20 19.3x20 | div 15,50 570x20 | all 85'],
+  ['a legend with a border of its own box', '<fieldset style="margin:0; padding:10px; border:5px solid; border-style:none"><legend style="padding:0">XX</legend><div style="height:20px"></div></fieldset>', 'fieldset 0,0 600x60 | legend 10,0 19.3x20 | div 10,30 580x20 | all 60'],
+  ['a least width', '<div style="width:20px"><fieldset style="margin:0; padding:10px; border:5px solid"><legend style="padding:0">XXXX XX</legend><div style="height:20px"></div></fieldset></div>', 'div 0,0 20x85 | fieldset 0,0 68.5x85 | legend 15,0 38.5x40 | div 15,50 38.5x20 | all 85'],
 ];
 
 // What `clientLeft`, `clientTop`, `clientWidth`, `clientHeight`, `scrollWidth` and `scrollHeight` say. The client area is within the border as it is drawn, but for a fieldset that scrolls or
@@ -94,6 +147,21 @@ globalThis.legendSizes = [
   ['less height than the contents', 'height: 20px', '5 5 590 40 590 45'],
   ['it clips', 'height: 20px; overflow: hidden', '5 20 590 25 590 40'],
   ['it scrolls', 'height: 20px; overflow: auto', '5 20 590 25 590 40'],
+  ['a higher border, and it scrolls', 'border-top-width: 40px; height: 20px; overflow: auto', '5 40 590 40 590 40'],
+  ['it is scrolled up', 'height: 20px; overflow: auto; display: flex; flex-direction: column-reverse', '5 20 590 25 590 25'],
+  ['no legend', '', '5 5 590 40 590 40', '', (f) => f.firstElementChild.remove()],
+];
+
+// What getComputedStyle() says of the fieldset's width, height, top padding and top border, and of the legend's width, height and side margins. The height of a fieldset has the legend's
+// room in it, as in Chrome and Firefox: `height: 100px` is 100px (85px in Safari). An automatic margin is what the layout made of it, as in Firefox and Safari (0 in Chrome).
+globalThis.legendValues = [
+  ['plain', '', '', '570px 35px 10px 5px 19.3px 20px 0px 0px'],
+  ['a height', 'height: 100px', '', '570px 100px 10px 5px 19.3px 20px 0px 0px'],
+  ['a height, border-box', 'height: 100px; box-sizing: border-box', '', '600px 100px 10px 5px 19.3px 20px 0px 0px'],
+  ['a higher border', 'border-top-width: 40px', '', '570px 20px 10px 40px 19.3px 20px 0px 0px'],
+  ['padding in percent', 'padding: 5%', '', '530px 35px 30px 5px 19.3px 20px 0px 0px'],
+  ['automatic margins', '', 'margin: 0 auto', '570px 35px 10px 5px 19.3px 20px 275.4px 275.4px'],
+  ['an automatic left margin', '', 'margin-left: auto', '570px 35px 10px 5px 19.3px 20px 550.7px 0px'],
 ];
 
 globalThis.legends = () => {
@@ -101,10 +169,17 @@ globalThis.legends = () => {
   const same = (a, b) => { const x = numbers(a), y = numbers(b); return said(a) === said(b) && x.every((v, i) => Math.abs(v - y[i]) < 0.15); };
   let wrong = '';
   for (const [name, html, answer] of legendRows) { const found = boxesOf(html); if (!same(found, answer)) wrong += `${name}: ${found} (and not ${answer})\n`; }
-  for (const [name, style, answer] of legendSizes) {
+  for (const [name, style, answer, , change] of legendSizes) {
     boxesOf(`<fieldset style="margin: 0; padding: 10px; border: 5px solid; ${style}"><legend style="padding: 0">XX</legend><div style="height: 20px"></div></fieldset>`);
-    const f = document.querySelector('#place fieldset'), found = [f.clientLeft, f.clientTop, f.clientWidth, f.clientHeight, f.scrollWidth, f.scrollHeight].join(' ');
+    const f = document.querySelector('#place fieldset'); change?.(f);
+    const found = [f.clientLeft, f.clientTop, f.clientWidth, f.clientHeight, f.scrollWidth, f.scrollHeight].join(' ');
     if (found !== answer) wrong += `${name}: ${found} (and not ${answer})\n`;
+  }
+  for (const [name, style, its, answer] of legendValues) {
+    boxesOf(`<fieldset style="margin: 0; padding: 10px; border: 5px solid; ${style}"><legend style="padding: 0; ${its}">XX</legend><div style="height: 20px"></div></fieldset>`);
+    const s = getComputedStyle(document.querySelector('#place fieldset')), l = getComputedStyle(document.querySelector('#place legend'));
+    const found = [s.width, s.height, s.paddingTop, s.borderTopWidth, l.width, l.height, l.marginLeft, l.marginRight].join(' ');
+    if (!same(found, answer)) wrong += `${name}: ${found} (and not ${answer})\n`;
   }
   return wrong || 'ok';
 };
@@ -155,4 +230,37 @@ globalThis.legendPoints = () => {
   boxesOf(legendRows[0][1]);
   const o = document.querySelector('#place fieldset').getBoundingClientRect();
   return [[2, 12], [20, 1], [20, 18], [50, 12], [100, 22], [300, 35]].map(([x, y]) => document.elementFromPoint(o.left + x, o.top + y).localName).join(' ');
+};
+
+// A legend is on the border of its fieldset, which neither scrolls it nor clips it: where it, and what is scrolled, are, and what is at some points. (Safari scrolls it with the contents,
+// and has it where it was all the same when it is asked what is there.)
+globalThis.legendScrolls = () => {
+  boxesOf('<fieldset style="margin: 0; padding: 10px; border: 5px solid; overflow: auto; height: 20px"><legend style="padding: 0">XX</legend><div style="height: 80px">c</div></fieldset>');
+  const f = document.querySelector('#place fieldset'), [l, d] = f.children, o = f.getBoundingClientRect(), out = [];
+  for (const to of [0, 17, 1000]) {
+    f.scrollTop = to;
+    out.push([f.scrollTop, ...[l, d].map((e) => { const r = e.getBoundingClientRect(); return `${r.left - o.left},${r.top - o.top}`; }),
+      ...[[20, 5], [100, 10], [20, 24], [100, 24], [100, 44], [100, 49]].map(([x, y]) => document.elementFromPoint(o.left + x, o.top + y).localName)].join(' '));
+  }
+  // It is no wider to scroll for a long legend, all of which is seen.
+  boxesOf('<fieldset style="margin: 0; padding: 10px; border: 5px solid; overflow: hidden; height: 20px; width: 100px; min-width: 0"><legend style="padding: 0; white-space: nowrap">XXXXXXXXXXXXXXXXXXXXXXXXX</legend><div style="height: 30px">c</div></fieldset>');
+  const g = document.querySelector('#place fieldset'), at = g.getBoundingClientRect();
+  out.push([g.scrollWidth, g.clientWidth, document.elementFromPoint(at.left + 170, at.top + 5).localName].join(' '));
+  return out.join('\n');
+};
+
+// What a ResizeObserver says: the height has the legend's room in it, and the contents are said to begin at the padding.
+globalThis.legendObserved = async () => {
+  boxesOf(legendRows[0][1]);
+  const f = document.querySelector('#place fieldset');
+  const [entry] = await new Promise((done) => new ResizeObserver(done).observe(f));
+  const r = entry.contentRect;
+  return [r.left, r.top, r.width, r.height, entry.contentBoxSize[0].blockSize, entry.borderBoxSize[0].blockSize].join(' ');
+};
+
+// The text of a page has the legend where the document has it.
+globalThis.legendTexts = () => {
+  const said = [];
+  for (const inner of ['<legend>XX</legend><p style="margin: 0">one</p>', 'one<legend>two</legend>three']) { boxesOf(`<fieldset>${inner}</fieldset>`); said.push(document.querySelector('#place fieldset').innerText); }
+  return JSON.stringify(said);
 };

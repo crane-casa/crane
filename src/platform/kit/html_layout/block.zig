@@ -1002,6 +1002,58 @@ pub fn readsHeight(ctx: *const Context, index: Index) void {
     }
 }
 
+/// The rendered legend of fieldset `index`, if it has one, laid out in `width`, that of the contents, and put on the border (HTML 15.3.12): how much room it takes below
+/// that (`Tree.legend_rooms`).
+///
+/// Across it is where a block of its width would be, but that of `justify-self` counts what the `align` attribute stands for alone: an author's has no effect on a legend
+/// in Chrome 160, Firefox 162 and Safari 27.3 (docs/deviations.md). Down it is in the middle of the border that is higher than its margin box, and is its margin away from
+/// the fieldset's edge otherwise, as in Firefox; the text has "its border box [...] centered over the border", and the room for that at least as high as the margin box.
+/// (In Chrome the margin above it counts for nothing, and in Safari it is outside of the fieldset.)
+noinline fn layOutLegend(ctx: *Context, index: Index, width: f64, height: ?f64, quirk_height: ?f64) Allocator.Error!f64 {
+    const tree = ctx.tree;
+    const legend = tree.legendOf(index);
+    if (legend == box_tree.none) {
+        try tree.setLegendRoom(ctx.allocator, index, 0);
+        return 0;
+    }
+    _ = try layoutBlockLevel(ctx, legend, .{ .width = width, .height = height, .quirk_height = quirk_height }, .shrink);
+    const box = tree.get(index);
+    const own = tree.get(legend);
+    const margins = style_mod.margins(own.style, width);
+    const rest = width - own.width - (margins[left] orelse 0) - (margins[right] orelse 0);
+    const rtl = box.style.direction == .rtl;
+    var before: f64 = 0;
+    if ((margins[left] == null or margins[right] == null) and rest >= 0) {
+        if (margins[left] == null) own.margin[left] = if (margins[right] == null) rest / 2 else rest;
+        if (margins[right] == null) own.margin[right] = rest - own.margin[left];
+    } else {
+        // (One that is wider than the contents begins where they do, whatever side it is asked to be at: else nobody could scroll to its beginning.)
+        const side: LegendSide = if (rest < 0) .start else try legendSide(ctx, legend);
+        before = switch (side) {
+            .start => if (rtl) rest else 0,
+            .left => 0,
+            .center => rest / 2,
+            .right => rest,
+        };
+    }
+    const border_top = box.border()[top];
+    const taken = (margins[top] orelse 0) + own.height + (margins[bottom] orelse 0);
+    const room = @max(0, taken - border_top);
+    own.x = own.margin[left] + before;
+    own.y = (if (room == 0) (border_top - own.height) / 2 else margins[top] orelse 0) - border_top - box.padding[top] - room;
+    try tree.setLegendRoom(ctx.allocator, index, room);
+    return room;
+}
+
+const LegendSide = enum { start, left, center, right };
+
+/// Which side of the contents `legend` is at (HTML 15.3.12's rules for its `align` attribute).
+fn legendSide(ctx: *Context, legend: Index) Allocator.Error!LegendSide {
+    const named = (try ctx.reader.attribute(ctx.tree.get(legend).node, "align")) orelse return .start;
+    inline for (.{ .left, .center, .right }) |side| if (std.ascii.eqlIgnoreCase(named, @tagName(side))) return side;
+    return .start;
+}
+
 /// A box's layout while its contents are laid out: what its end needs of its
 /// beginning.
 ///
@@ -1082,9 +1134,9 @@ pub const Midway = struct {
         const is_cell = part == .cell;
         const margins: [4]?f64 = if (is_cell) @splat(0) else style_mod.margins(style, cb_width);
         const extra_h = style_mod.sizingExtra(style, box.padding, border, true);
-        const extra_v = style_mod.sizingExtra(style, box.padding, border, false);
+        var extra_v = style_mod.sizingExtra(style, box.padding, border, false);
         const frame_h = box.padding[left] + box.padding[right] + border[left] + border[right];
-        const frame_v = box.padding[top] + box.padding[bottom] + border[top] + border[bottom];
+        var frame_v = box.padding[top] + box.padding[bottom] + border[top] + border[bottom];
         box.flags.shrink = false;
 
         var content_width: f64 = undefined;
@@ -1106,8 +1158,8 @@ pub const Midway = struct {
         // a percentage in it is of that.
         const height_basis = percentHeightBasis(ctx, box, available);
         level.pressed = isPressed(ctx, box);
-        const own_height: ?f64 = if (given_height) |h| @max(0, h - frame_v) else if (given.by_contents) null else if (level.pressed) 0 else style_mod.contentSize(style, style.height, height_basis, extra_v) orelse placed_height;
-        const known_height: ?f64 = if (given_height != null) (if (given.definite) own_height else null) else if (own_height) |h| style_mod.clamp(style, h, style.min_height, style.max_height, height_basis, extra_v) else null;
+        var own_height: ?f64 = if (given_height) |h| @max(0, h - frame_v) else if (given.by_contents) null else if (level.pressed) 0 else style_mod.contentSize(style, style.height, height_basis, extra_v) orelse placed_height;
+        var known_height: ?f64 = if (given_height != null) (if (given.definite) own_height else null) else if (own_height) |h| style_mod.clamp(style, h, style.min_height, style.max_height, height_basis, extra_v) else null;
         // (An anonymous box is ignored by a percentage in it, CSS 2 9.2.1.1: that is of
         // what the box is in.)
         const ignored = box.kind == .anonymous_block;
@@ -1167,6 +1219,19 @@ pub const Midway = struct {
         if (sizes != null) box.flags.shrink = true;
         level.grid_width = content_width;
         if (part == .table) content_width = try table.shownWidth(ctx, index, content_width, &known);
+        var legend_room: f64 = 0;
+        if (box.html_role == .fieldset) {
+            // "if the computed 'block-size' is not 'auto', the space allocated for the rendered legend's margin box that spills out past the border, if any, is
+            // expected to be subtracted from the 'block-size'. If the content box's block-size would be negative, then let the content box's block-size be 0"
+            // (HTML 15.3.12). So with each other height that its style says.
+            // (What is a percentage of its height in the legend is of all of that.)
+            legend_room = try layOutLegend(ctx, index, content_width, known_height, known.quirk_height);
+            box.padding[top] += legend_room;
+            frame_v += legend_room;
+            extra_v += legend_room;
+            if (own_height) |h| own_height = @max(0, h - legend_room);
+            if (known_height) |h| known_height = @max(0, h - legend_room);
+        }
         // 10.3.3's constraint: auto margins take what is left (both: centred), and
         // are 0 where that is less than nothing; over-constrained, the end margin
         // gives (ltr: the right one).
@@ -1195,7 +1260,9 @@ pub const Midway = struct {
         // height with a preferred aspect ratio is the width's through it (CSS
         // Sizing 4), as a minimum the content may exceed (its automatic minimum).
         // One that is called after its contents (`max-content`) is an automatic one.
-        const ratio_height = if (replaced_height == null and own_height == null and !is_cell) ratioHeight(style, content_width, extra_h, extra_v) else null;
+        // (`auto` with a ratio is of the content box, whatever `box-sizing` says, and that has the room of a legend in it.)
+        const by_ratio = if (replaced_height == null and own_height == null and !is_cell) ratioHeight(style, content_width, extra_h, extra_v) else null;
+        const ratio_height = if (by_ratio) |h| (if (style.aspect_ratio_auto) @max(0, h - legend_room) else h) else null;
         const specified_height = replaced_height orelse own_height;
         const bfc = establishesBfc(tree, box);
         const shares = !bfc and available.floats != null;
@@ -1405,10 +1472,17 @@ pub const Midway = struct {
             box.baseline += shift;
         }
         try tree.setContentShift(ctx.allocator, index, shift);
+        // (A legend is none of the contents.)
+        if (shift != 0 and box.html_role == .fieldset) {
+            const legend = tree.legendOf(index);
+            if (legend != box_tree.none) tree.get(legend).y -= shift;
+        }
         if (no_baseline) box.baseline = std.math.nan(f64);
         const ends: box_tree.ContentEnd = .{ .all = content_end + shift, .lines = (level.lines_end orelse content_end) + shift, .cut = style.line_clamp != 0 and level.cutOff(index) != null };
         try tree.setContentEnd(ctx.allocator, index, if (box.replaced == .no and ends.all > content_height) ends else null);
         box.height = content_height + frame_v;
+        // (One that is as high as if nothing were in it has no legend either: Chrome 160, Firefox 162 and Safari 27.3.)
+        if (box.html_role == .fieldset and level.specified_height == null and style_mod.holdsHeight(style)) box.height -= tree.legendRoom(index);
         if (style_mod.isScrollContainer(style) and box.replaced == .no and !std.math.isNan(box.baseline)) box.baseline = onItself(box, box.baseline);
         if (box.height > 0 or frame_v > 0) result.collapses_through = false;
         box.flags.placed_floats = level.shares and available.floats.?.count > level.floats_before;
@@ -1922,7 +1996,7 @@ const Children = struct {
                 return .float;
             }
             if (c.out_of_flow != .no) {
-                try meetPositioned(ctx, self.child, index, available, self.stack.next());
+                if (c.out_of_flow != .legend) try meetPositioned(ctx, self.child, index, available, self.stack.next());
                 continue;
             }
             if (no_floats and self.unchanged != null and self.unchanged.?.holds(c)) {
@@ -2530,11 +2604,18 @@ pub fn intrinsicContent(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
         var beside: BesideFloats = .{};
         var it = ctx.tree.children(index);
         while (it.next()) |child| {
-            if (ctx.tree.get(child).out_of_flow.isPositioned()) continue;
+            if (ctx.tree.get(child).out_of_flow.isApart()) continue;
             const outer = try intrinsicOuter(ctx, child);
             out.min = @max(out.min, outer.min);
             out.max = @max(out.max, beside.widthOf(ctx.tree, child, outer.max));
         }
+    }
+    // "use the greater of the [...] inline size of the rendered legend and the [...] inline size of the anonymous fieldset content box" (HTML 15.3.12).
+    const legend = ctx.tree.legendOf(index);
+    if (legend != box_tree.none) {
+        const outer = try intrinsicOuter(ctx, legend);
+        out.min = @max(out.min, outer.min);
+        out.max = @max(out.max, outer.max);
     }
     return try remembered(ctx, index, out);
 }
@@ -2826,7 +2907,9 @@ pub fn roomOf(tree: *const Tree, viewport: platform.Size, index: Index) Room {
             if (!holds(a, placed_as)) continue;
             if (a.kind == .inline_box) return roomOfInline(tree, at);
             const x, const y = tree.absolute(at);
-            const edges = a.edges();
+            var edges = a.edges();
+            // (Of a fieldset it is the box of its contents, which begins below the legend.)
+            edges[top] += tree.legendRoom(at);
             var room: Room = .{
                 .x = x + edges[left],
                 .y = y + edges[top],
@@ -3005,7 +3088,7 @@ fn standsIn(tree: *const Tree, index: Index, static: box_tree.Static) box_tree.S
         // its padding box, where those say nothing (CSS Grid 1 9).
         const border = container.border();
         const is_held = holderOf(tree, index) == static.origin_box;
-        const pad: [4]f64 = if (is_held) container.padding else @splat(0);
+        const pad: [4]f64 = if (is_held) tree.ownPaddings(static.origin_box) else @splat(0);
         room = .{
             .x = -pad[left],
             .y = -pad[top],

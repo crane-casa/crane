@@ -834,6 +834,8 @@ const Pass = struct {
         // select's, a details element's: the level as before.
         if (parent_box.node_kind != .element or parent_box.holdsNoBox() or parent_box.style.content_visibility_hidden or parent_box.style.base_select or parent_box.style.details)
             return self.regenerateLevel(p, true);
+        // Which legend of a fieldset is the rendered one may be another now.
+        if (parent_box.html_role == .fieldset and self.isHtml(child, "legend")) return self.regenerateLevel(p, true);
         const part = parent_box.part();
         // The parts of a table stand in it with others: beside one of nobody's, or in the line that one is on.
         if (part == .column_group or (parent_box.kind == .inline_box and self.holdsWrapper(p))) return self.regenerateLevel(p, true);
@@ -905,6 +907,9 @@ const Pass = struct {
             // level: after the last of them.
             if (reader.kind(sibling) == .element and try self.displayOf(sibling) == .contents) return self.regenerateLevel(p, true);
         }
+        // (That one is before them all, wherever it is among them.)
+        const legend = tree.legendOf(p);
+        if (legend != none and (anchor == none or anchor == legend)) return self.regenerateLevel(p, true);
         self.paint_order_stale = true;
         const last = tree.get(p).last_child;
         var builder = self.builder;
@@ -990,6 +995,8 @@ const Pass = struct {
             return self.regenerateLevel(up, true);
         if (parent_box.kind == .inline_box and self.holdsWrapper(up)) return self.regenerateLevel(up, true);
         const box = tree.get(index);
+        // Another legend may be the rendered one of the fieldset then.
+        if (box.out_of_flow == .legend) return self.regenerateLevel(up, true);
         // Between two texts of a flex container, which are one item then; or between two
         // parts of tables, which are in one then.
         if (!box.inFlow() and parent_box.isItemContainer() and parent_box.flags.level_inline) return self.regenerateLevel(up, true);
@@ -2171,7 +2178,7 @@ const Pass = struct {
             // An item: its container is laid out again where it answers one of the
             // container's questions in another way, and else it is as it was. (Its
             // container has heard the new answers when it asks.)
-            if (tree.get(box.parent).isItemContainer()) {
+            if (tree.get(box.parent).isItemContainer() and box.out_of_flow != .legend) {
                 const container = box.parent;
                 if (try flex.answersAsBefore(&self.ctx, x)) {
                     tree.invalidateOverflow(container);

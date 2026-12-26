@@ -229,6 +229,7 @@ pub const Collector = struct {
         const c = tree.get(child);
         tree.showAll(child);
         if (c.out_of_flow != .no) {
+            if (c.out_of_flow == .legend) return .passed;
             try self.emit(.{ .kind = .out_of_flow, .box = child });
             if (!c.out_of_flow.isFloat()) return .passed;
             inside.* = self.available;
@@ -2300,7 +2301,7 @@ noinline fn flattenOne(collector: *Collector, child: Index) Allocator.Error!enum
     const c = collector.ctx.tree.get(child);
     if (c.out_of_flow != .no) {
         if (c.out_of_flow.isFloat()) return .measured;
-        try collector.emit(.{ .kind = .out_of_flow, .box = child });
+        if (c.out_of_flow != .legend) try collector.emit(.{ .kind = .out_of_flow, .box = child });
         return .passed;
     }
     switch (c.kind) {

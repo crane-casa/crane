@@ -3265,7 +3265,8 @@ const Fuzz = struct {
     /// others are foreignObjects, which the drawing makes larger, turns and moves; 30: and
     /// some sizes are `stretch`, and what is in some blocks stands in their middle or at
     /// their end; 31: and half of those that were flex containers are grids, which say
-    /// something of their tracks, and some of the boxes say where they are to be in one).
+    /// something of their tracks, and some of the boxes say where they are to be in one;
+    /// 34: and half of the elements are fieldsets and legends).
     version: u8 = 2,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
@@ -3305,6 +3306,7 @@ const Fuzz = struct {
     fn styleOf(self: *Fuzz, local: []const u8) LayoutStyle {
         var s = self.style();
         if (!self.skipsContents()) return s;
+        if (std.mem.eql(u8, local, "fieldset")) asFieldset(&s);
         if (std.mem.eql(u8, local, "details")) {
             s.details = true;
             s.details_open = self.rand.boolean();
@@ -3318,9 +3320,24 @@ const Fuzz = struct {
         return s;
     }
 
+    /// The `display` that the layout is told for a fieldset (dom.layout_source `asFieldset`).
+    fn asFieldset(s: *LayoutStyle) void {
+        const display = &s.display;
+        if (display.box == .none or display.box == .contents or (display.box == .normal and (display.inner == .flex or display.inner == .grid))) return;
+        const on_a_line = display.box == .normal and display.outer == .inline_;
+        display.* = .{ .outer = if (on_a_line) .inline_ else .block, .inner = .flow_root, .list_item = display.list_item, .was_inline = display.was_inline };
+    }
+
+    /// On which side of its fieldset legend `id` is.
+    fn alignLegend(self: *Fuzz, id: u64) !void {
+        const sides = [_][]const u8{ "left", "center", "right", "Right", "justify", "" };
+        try self.f.tree.setAttribute(id, "align", sides[self.rand.uintLessThan(usize, sides.len)]);
+    }
+
     /// What a new element is called.
     fn newName(self: *Fuzz) []const u8 {
         if (!self.skipsContents()) return "div";
+        if (self.version >= 34 and self.rand.boolean()) return if (self.rand.boolean()) "fieldset" else "legend";
         if (self.drawsTables() and self.rand.boolean()) return ([_][]const u8{ "td", "th", "td", "col", "colgroup", "table" })[self.rand.uintLessThan(usize, 6)];
         if (self.version >= 29 and self.rand.uintLessThan(u8, 5) == 0) return "svg";
         if (self.version >= 22 and self.rand.uintLessThan(u8, 5) == 0) return "wbr";
@@ -3704,6 +3721,7 @@ const Fuzz = struct {
             const n = self.f.tree.at(id);
             if (std.mem.eql(u8, n.name, "svg")) n.namespace = .svg else if (self.rand.boolean()) self.draw(id);
         }
+        if (std.mem.eql(u8, self.f.tree.at(id).name, "legend")) return if (self.rand.uintLessThan(u8, 3) == 0) self.alignLegend(id);
         if (std.mem.eql(u8, self.f.tree.at(id).name, "select") and self.rand.uintLessThan(u8, 3) == 0) return self.f.tree.setAttribute(id, "size", "2");
         if (self.version < 15 or !std.mem.eql(u8, self.f.tree.at(id).name, "input")) return;
         if (self.rand.boolean()) return;
@@ -3882,6 +3900,11 @@ const Fuzz = struct {
         if (self.drawsTables() and self.elements.items.len != 0 and r.uintLessThan(u8, 6) == 0) {
             const element = self.elements.items[r.uintLessThan(usize, self.elements.items.len)];
             try self.span(element);
+            return f.mutated(element, .attribute);
+        }
+        if (self.version >= 34 and self.elements.items.len != 0 and r.uintLessThan(u8, 8) == 0) {
+            const element = self.elements.items[r.uintLessThan(usize, self.elements.items.len)];
+            try self.alignLegend(element);
             return f.mutated(element, .attribute);
         }
         switch (r.uintLessThan(u8, if (self.version >= 2) 7 else 6)) {
@@ -5225,4 +5248,9 @@ test "fuzz rounds that once differed (version 31): something in an item was stil
     try fuzzRoundWith(0x486bbde63741b9d5, 31, .{ .marks = false, .changes = 40 });
     // (The insets of a positioned box made its width no more, since the lines of its containing block go another way: block.zig `placePositioned`.)
     try fuzzRoundWith(0x607bebd8cfbd630b, 31, .{ .marks = true, .changes = 40 });
+}
+
+test "fuzz (version 34): fieldsets and legends in one another and in anything else: every box is where the whole layout has it (GitHub #1432)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1432);
+    for (0..90) |n| try fuzzRoundWith(prng.random().int(u64), 34, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }

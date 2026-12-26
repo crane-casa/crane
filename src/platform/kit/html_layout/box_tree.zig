@@ -138,6 +138,8 @@ pub const OutOfFlow = enum(u8) {
     no,
     float_left,
     float_right,
+    /// The rendered legend of a fieldset (HTML 15.3.12), which stands on the border of the box that it is in and in none of its contents (`Tree.legendOf`).
+    legend,
     // The positioned ones stand last: one comparison says it is one.
     absolute,
     fixed,
@@ -153,6 +155,11 @@ pub const OutOfFlow = enum(u8) {
 
     pub fn isFloat(self: OutOfFlow) bool {
         return self == .float_left or self == .float_right;
+    }
+
+    /// Whether it has no part in how the contents of the box that it is in are laid out, not as a float has: it is positioned, or a legend.
+    pub fn isApart(self: OutOfFlow) bool {
+        return @backingInt(self) >= @backingInt(OutOfFlow.legend);
     }
 };
 
@@ -438,7 +445,9 @@ pub const Box = struct {
         if (!self.isFrame() or self.kind == .anonymous_block or self.replaced != .no) return .none;
         switch (self.html_role) {
             .button, .input_button, .alternative, .drawing, .frameset, .foreign_object => return .none,
-            .other, .root, .body, .table, .cell, .column, .word_break => {},
+            // ("The 'display' value is expected to behave as if its computed value was blockified", HTML 15.3.12.)
+            .legend => if (self.out_of_flow == .legend and self.style.display.box == .internal) return .none,
+            .other, .root, .body, .table, .cell, .column, .word_break, .fieldset => {},
         }
         return .ofDisplay(&self.style.display);
     }
@@ -650,6 +659,9 @@ pub const HtmlRole = enum(u8) {
     /// An img or an image button that shows its text in the place of a picture
     /// that is not there (HTML 15.4.2): `Builder.alternativeIn`.
     alternative,
+    /// A `<fieldset>`, whose first `<legend>` stands on its border (HTML 15.3.12).
+    fieldset,
+    legend,
 
     /// Whether the element uses HTML 15.5.3's button layout (block.zig).
     pub fn isButton(self: HtmlRole) bool {
@@ -908,6 +920,10 @@ pub const Tree = struct {
     /// than they are (block.zig). What is in such a box is placed from there
     /// (`contentOrigin`).
     content_shifts: std.AutoArrayHashMapUnmanaged(Index, f64) = .empty,
+    /// How much of the room over the contents of each fieldset is its legend's, below the border: "the space allocated for the element's border on the
+    /// block-start side is expected to be the element's 'border-block-start-width' or the rendered legend's margin box size [...], whichever is greater" (HTML
+    /// 15.3.12). It is in the box's top padding, which every layout of contents begins behind; what is about the padding or the border itself takes it off.
+    legend_rooms: std.AutoArrayHashMapUnmanaged(Index, f64) = .empty,
     /// How wide the room was for the margin box of each box that was laid out
     /// between floats (block.zig `besideFloats`; `Flags.beside_floats`): it is laid out
     /// again when that is another one.
@@ -1052,6 +1068,7 @@ pub const Tree = struct {
         self.offsets.deinit(allocator);
         self.content_ends.deinit(allocator);
         self.content_shifts.deinit(allocator);
+        self.legend_rooms.deinit(allocator);
         self.rooms.deinit(allocator);
         self.line_areas.deinit(allocator);
         self.suppressed.deinit(allocator);
@@ -1106,6 +1123,7 @@ pub const Tree = struct {
         self.offsets.clearRetainingCapacity();
         self.content_ends.clearRetainingCapacity();
         self.content_shifts.clearRetainingCapacity();
+        self.legend_rooms.clearRetainingCapacity();
         self.rooms.clearRetainingCapacity();
         self.line_areas.clearRetainingCapacity();
         self.suppressed.clearRetainingCapacity();
@@ -1470,6 +1488,7 @@ pub const Tree = struct {
         if (box.flags.offset) _ = self.offsets.swapRemove(index);
         if (box.flags.block_line) _ = self.line_areas.swapRemove(index);
         if (box.more.contents_shifted) _ = self.content_shifts.swapRemove(index);
+        if (box.html_role == .fieldset) _ = self.legend_rooms.swapRemove(index);
         if (box.flags.beside_floats) _ = self.rooms.swapRemove(index);
         // `keepItem` made room.
         if (self.itemOf(index) != null) {
@@ -1754,7 +1773,7 @@ pub const Tree = struct {
     pub fn containingBlock(self: *const Tree, index: Index) Index {
         const box = self.get(index);
         switch (box.out_of_flow) {
-            .no, .float_left, .float_right => return box.parent,
+            .no, .float_left, .float_right, .legend => return box.parent,
             .fixed, .page => return none,
             .absolute => {
                 var at = box.parent;
@@ -1763,6 +1782,13 @@ pub const Tree = struct {
             },
             .fixed_held => return self.holderOfFixed(box.parent),
         }
+    }
+
+    /// The next box around `index`'s that moves it when it is scrolled, and that shows of it what it shows of its contents: its containing block. But a rendered
+    /// legend is on the border of its fieldset, not in the contents that are scrolled or clipped (HTML 15.3.12: 'overflow' is the anonymous content box's).
+    pub fn scrolledIn(self: *const Tree, index: Index) Index {
+        const holder = self.containingBlock(index);
+        return if (self.get(index).out_of_flow == .legend) self.containingBlock(holder) else holder;
     }
 
     /// The box that holds a fixed box whose parent is `parent` (`Box.
@@ -1879,6 +1905,41 @@ pub const Tree = struct {
     /// `rooms` of `index`; null for a box that stands beside no float.
     pub fn setRoom(self: *Tree, allocator: Allocator, index: Index, room: ?f64) Allocator.Error!void {
         if (room) |width| try self.rooms.put(allocator, index, width) else _ = self.rooms.swapRemove(index);
+    }
+
+    /// The rendered legend of fieldset `index` goes before all that is before it: "that element is expected to be the first child box" (HTML 15.3.12).
+    fn raiseLegend(self: *Tree, index: Index) void {
+        var it = self.children(index);
+        const legend = while (it.next()) |child| {
+            if (self.get(child).out_of_flow == .legend) break child;
+        } else return;
+        if (self.get(index).first_child == legend) return;
+        _ = self.unlink(legend);
+        self.linkAfter(index, none, legend);
+    }
+
+    /// The rendered legend of `index`, a fieldset that has one; `none` for every other box.
+    pub fn legendOf(self: *const Tree, index: Index) Index {
+        const box = self.get(index);
+        if (box.html_role != .fieldset or box.first_child == none) return none;
+        return if (self.get(box.first_child).out_of_flow == .legend) box.first_child else none;
+    }
+
+    /// `legend_rooms` of fieldset `index`.
+    pub fn setLegendRoom(self: *Tree, allocator: Allocator, index: Index, room: f64) Allocator.Error!void {
+        if (room != 0) try self.legend_rooms.put(allocator, index, room) else _ = self.legend_rooms.swapRemove(index);
+    }
+
+    /// How much room `index`'s legend takes below its border; 0 for a box that is no fieldset.
+    pub fn legendRoom(self: *const Tree, index: Index) f64 {
+        return if (self.get(index).html_role == .fieldset) self.legend_rooms.get(index) orelse 0 else 0;
+    }
+
+    /// The paddings of `index`'s box without that.
+    pub fn ownPaddings(self: *const Tree, index: Index) [4]f64 {
+        var own = self.get(index).padding;
+        own[0] -= self.legendRoom(index);
+        return own;
     }
 
     /// `content_shifts` of `index`.
@@ -2380,6 +2441,7 @@ pub const Builder = struct {
         switch (what) {
             .line_break => return .{ .line_break, .no },
             .word_break => return .{ .inline_box, .no },
+            .legend => return .{ .block, .legend },
             .other, .button => {},
         }
         var kind: Kind = undefined;
@@ -2403,7 +2465,18 @@ pub const Builder = struct {
     }
 
     /// What decides an element's kind besides its style.
-    pub const What = enum { other, line_break, word_break, button };
+    pub const What = enum { other, line_break, word_break, button, legend };
+
+    /// Whether a legend of `style` is the rendered one of the box that it is in, `parent`: the first in a fieldset of those that are neither floated nor out of the flow
+    /// (HTML 15.3.12). It is made as such, or as one block among others, and made again where it is the other one then (`takeOffered`).
+    fn isRendered(self: *const Builder, parent: Index, style: *const LayoutStyle) bool {
+        const tree = self.tree;
+        if (parent == none or tree.get(parent).html_role != .fieldset) return false;
+        if (style.float != .none or style.position == .absolute or style.position == .fixed) return false;
+        var it = tree.children(parent);
+        while (it.next()) |child| if (tree.get(child).out_of_flow == .legend) return false;
+        return true;
+    }
 
     /// Whether `node` is a `<br>` or a `<wbr>`, for who asks `kindOf` about one that has no box yet.
     pub fn breakIn(self: *Builder, node: LayoutNode) What {
@@ -2416,7 +2489,7 @@ pub const Builder = struct {
     /// decide (a replaced element or a form control): an attribute change
     /// generates it again (incremental.zig).
     fn readsAttributes(local: []const u8) bool {
-        const names = [_][]const u8{ "img", "video", "canvas", "iframe", "embed", "object", "audio", "textarea", "select", "meter", "progress", "svg", "input", "frameset" };
+        const names = [_][]const u8{ "img", "video", "canvas", "iframe", "embed", "object", "audio", "textarea", "select", "meter", "progress", "svg", "input", "frameset", "legend" };
         for (names) |name| if (std.mem.eql(u8, local, name)) return true;
         return false;
     }
@@ -2459,7 +2532,7 @@ pub const Builder = struct {
         const is_br = html and std.mem.eql(u8, local, "br");
         const is_input = html and std.mem.eql(u8, local, "input");
         const is_image = html and std.mem.eql(u8, local, "img");
-        var role: HtmlRole = if (!html) .other else if (parent == none) .root else if (std.mem.eql(u8, local, "body")) .body else if (std.mem.eql(u8, local, "table")) .table else if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) .cell else if (std.mem.eql(u8, local, "col") or std.mem.eql(u8, local, "colgroup")) .column else if (std.mem.eql(u8, local, "button")) .button else if (std.mem.eql(u8, local, "wbr")) .word_break else if (std.mem.eql(u8, local, "frameset")) .frameset else .other;
+        var role: HtmlRole = if (!html) .other else if (parent == none) .root else if (std.mem.eql(u8, local, "body")) .body else if (std.mem.eql(u8, local, "table")) .table else if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) .cell else if (std.mem.eql(u8, local, "col") or std.mem.eql(u8, local, "colgroup")) .column else if (std.mem.eql(u8, local, "button")) .button else if (std.mem.eql(u8, local, "wbr")) .word_break else if (std.mem.eql(u8, local, "frameset")) .frameset else if (std.mem.eql(u8, local, "fieldset")) .fieldset else if (std.mem.eql(u8, local, "legend")) .legend else .other;
         const svg = !html and node_kind == .element and std.mem.eql(u8, local, "svg");
         const foreign_svg = svg and parent != none;
         if (svg and parent == none) role = .drawing;
@@ -2482,7 +2555,7 @@ pub const Builder = struct {
             self.tree.has_foreign = true;
         }
         const floats = parent == none or !self.tree.get(parent).isItemContainer();
-        const kind, var out_of_flow = kindOf(style, replaced, if (is_br) .line_break else if (role == .word_break) .word_break else if (role.isButton() or role == .alternative) .button else .other, floats);
+        const kind, var out_of_flow = kindOf(style, replaced, if (is_br) .line_break else if (role == .word_break) .word_break else if (role.isButton() or role == .alternative) .button else if (role == .legend and self.isRendered(parent, style)) .legend else .other, floats);
         if (style.top_layer) self.tree.has_top_layer = true;
         if (style.clip_path) self.tree.has_clip_paths = true;
         if (style.transformed) self.tree.any_moved = true;
@@ -2904,6 +2977,8 @@ pub const Builder = struct {
         if ((kept.replaced == .frame) != (around.html_role == .frameset and kept.html_role != .frameset)) return null;
         // And in a group of columns there is nothing but these.
         if (around.part() == .column_group and kept.part() != .column) return null;
+        // Nor is every legend the rendered one of a fieldset.
+        if (kept.html_role == .legend and (kept.out_of_flow == .legend) != self.isRendered(parent, kept.style)) return null;
         // Deeper in the tree than it was: an element around it that had
         // display: contents makes a box now.
         const wrappers = around.part().wrappersAround(kept.part());
@@ -3070,6 +3145,7 @@ pub const Builder = struct {
         const tree = self.tree;
         const box = tree.get(index);
         if (box.kind == .text or box.kind == .line_break or box.replaced != .no) return;
+        if (box.html_role == .fieldset) tree.raiseLegend(index);
         if (box.part().isTabular()) return self.fixupTable(index);
         var shape = shapeOf(tree, index);
         if (shape.has_part) {
@@ -3284,6 +3360,8 @@ pub const Builder = struct {
 
     /// Whether child `box` stands beside a run of inline-level boxes, and in none.
     fn endsRun(box: *const Box, items: bool) bool {
+        // (The rendered legend is on the border, beside the contents: `raiseLegend`.)
+        if (box.out_of_flow == .legend) return true;
         return if (box.inFlow()) box.isBlockLevel() else items;
     }
 
