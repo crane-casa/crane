@@ -8,9 +8,9 @@
 const std = @import("std");
 const epoch = std.time.epoch;
 
-/// Chrome and Firefox take a new list into each release, and theirs are weeks
-/// apart; Safari has the system's (WebKit asks CFNetwork). It is made anew by hand
-/// here, before each release of Crane.
+/// The list is made anew by hand, before each release of Crane, and late after so
+/// many days. The browsers have no common rate: of the 10,637 rules of December 23,
+/// 2026 Chrome 160 lacked 369, Firefox 162 123 and Safari 27.3 373 (GitHub #1627).
 pub const most_days = 60;
 
 pub const Age = struct {
