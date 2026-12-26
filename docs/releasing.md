@@ -22,6 +22,7 @@ Times are US Eastern. `<sha>` is the release commit's full 40-digit SHA, `X.Y.Z`
 - **The milestone is closed:** `gh issue list --repo crane-casa/crane --milestone X.Y --state open` prints nothing.
 - **Main is green at `<sha>`:** its merge's gates (`merge_gate` for the last merge), the full worklist sweep of that commit, and the release smoke (`zig build crane-release -j2 -Dcpu=apple_m1`, then `crane --dump-dom 'data:text/html,<body><script>document.body.textContent=6*7</script>'` prints exactly `<html><head></head><body>42</body></html>`; AGENTS.md "The release crane runs before every merge").
 - **Code freeze, then the release numbers, measured at the release commit:** once the last change for the release has merged, main's head is the release commit `<sha>`, and nothing else merges until it is tagged. **Release numbers are always measured at the release commit** (the user, 2026-12-15 5:10 AM ET): a fresh WPT generation of `<sha>` (`zig build wpt-progress -j2`, `gh-pages` pushed) and a fresh performance round of `<sha>` (the performance site), after the freeze and before tagging - never an earlier generation's or round's. For 0.1.0 also the Lightpanda per-area comparison at that generation (the user's 0.1 goal, 2026-10-20). Their numbers fill the `{{GEN_*}}`, `{{LP_*}}` and `{{PERF_*}}` placeholders of README.md, CHANGELOG.md and crane-www in one final docs commit, which is the commit tagged. WPT subtests are the WPT files' alone: Crane's own tests (`tests/wpt/crane/`) are reported apart and never added to them.
+- **A million damaged pictures of each format** have ended nothing at `<sha>` ([how](#damaged-pictures)).
 - **What is open against each library has been read** since the last release, and nothing in it that a page can reach is left as it is ([the lists](#what-is-open-against-each-library)).
 - **The nightly of `<sha>` built:** a nightly or `crane_release nightly --dry-run --commit=<sha>` passed every target and the package check.
 
@@ -144,6 +145,22 @@ A library that Crane ships has a public list of what is wrong with it, and whoev
 | Expat, a commit of its main branch and no release: 2.11.0 has not the repair of CVE-2026-141595. **It goes to 2.12.0 when that is out** | [libexpat/libexpat](https://github.com/libexpat/libexpat/issues), and [#1160](https://github.com/libexpat/libexpat/issues/1160), which counts the faults that it does not name | its Changes, by version |
 | NanoSVG. Open there and repaired here, around the library: [#288](https://github.com/memononen/nanosvg/issues/288), [#290](https://github.com/memononen/nanosvg/issues/290), [#295](https://github.com/memononen/nanosvg/issues/295), [#296](https://github.com/memononen/nanosvg/issues/296), [#303](https://github.com/memononen/nanosvg/issues/303), [#304](https://github.com/memononen/nanosvg/issues/304) | [memononen/nanosvg](https://github.com/memononen/nanosvg/issues) | the same list |
 | Zig, whose standard library and compiler runtime are in the program | [ziglang/zig](https://codeberg.org/ziglang/zig/issues), and [the older ones](https://github.com/ziglang/zig/issues) | the same lists |
+
+### Damaged pictures
+
+A picture is a stranger's file, and one that ends its decoder ends the browser. The suite tries a thousand changed files of each format in each run (`tests/platform/damaged_pictures_test.zig`); a release tries a million, on the code, the modes and the checks that it ships, and so does a change of a decoder or of a decoder's pin. On an x86-64 and on an arm64 Linux host:
+
+```bash
+zig build damaged-pictures -j2 -Dtarget=<x86_64|aarch64>-linux-gnu.2.31 -Dcpu=baseline
+./zig-out/bin/damaged_pictures --out=<a new directory> --seed=<a new number> --jobs=<n> tests/wpt tests/platform/fixtures <the suites below>
+./zig-out/bin/damaged_pictures_guarded --out=<another> --seed=<another> --turns=250000 --jobs=<n> tests/wpt tests/platform/fixtures <the same>
+```
+
+It exits 0 when each file was a picture or none, in less than ten seconds, in the memory that its picture may take, and the same picture twice, with other memory below it. Else `report.txt` says what ended, where, and names the smallest file that does it: that is an issue at once, and the file goes into the tests with the repair. The second program has blocks of memory that end where a page may not be touched, and finds who reads or writes behind them. On 32 cores the first takes about an hour and the second half of one.
+
+The decoders' own suites have what no page has. By their commits: [libavif](https://github.com/AOMediaCodec/libavif) `5fe987bb5a79` (`tests/data`), libjpeg-turbo's [seed-corpora](https://github.com/libjpeg-turbo/seed-corpora) `4721f5ca25f5`, [pygif](https://github.com/robert-ancell/pygif) `741b282047e0`, [bmpsuite](https://github.com/jsummers/bmpsuite) `555e43af40c3`.
+
+What changing real files does not reach is what nobody writes: three million changed drawings had shown nothing of GitHub #1566. The tool has the words that each reader knows, and makes drawings of nothing else; a new format, or a new word that a reader takes, goes into its lists (`tests/platform/picture_damage.zig`).
 
 ## Branches and tags
 
