@@ -69,7 +69,8 @@ test "tools/list has the tool, and says of it what an agent has to know" {
     try testing.expect(annotations.get("readOnlyHint").?.bool);
     const properties = tool.get("inputSchema").?.object.get("properties").?.object;
     try testing.expect(properties.get("events").?.object.get("items").?.object.get("properties").?.object.get("type").?.object.get("enum").?.array.items.len == 12);
-    try testing.expect(tool.get("outputSchema") != null);
+    // Its text is the whole answer (cmds1_mcp_one_answer_test.zig).
+    try testing.expect(tool.get("outputSchema") == null);
 }
 
 test "what a page did since the last tool that acted on it counts, in the order in which it came, and once" {
