@@ -159,7 +159,7 @@ pub const Runner = struct {
     /// one behind it. (Above the first one there is none.) `is_flat`: what begins there has no height, and has room at the very end of one.
     pub fn settled(self: *const Runner, at: Place, is_flat: bool) Place {
         var out = at;
-        while (out.y < 0 and out.column > 0) {
+        while (out.y < -tiny and out.column > 0) {
             const above = self.heightAt(.{ .row = out.row, .column = out.column - 1 });
             if (above == inf) break;
             out.column -= 1;
@@ -257,7 +257,7 @@ pub const Runner = struct {
     pub fn sticksOut(self: *const Runner, first: u32, room: f64) bool {
         for (self.stuck.items) |unit| switch (self.list.units.items[unit].kind) {
             .begin, .end => {},
-            else => if (unit >= first and self.places[unit].column == 0 and self.places[unit].y <= 0 and self.ends[unit].y > room + tiny) return true,
+            else => if (unit >= first and self.places[unit].column == 0 and self.places[unit].y <= tiny and self.ends[unit].y > room + tiny) return true,
         };
         return false;
     }
@@ -563,7 +563,7 @@ pub const Runner = struct {
         if (by == inf) return place;
         var out = place;
         var rest = @max(0, by);
-        while (rest > out.y and out.column > 0) {
+        while (rest > out.y + tiny and out.column > 0) {
             rest -= out.y;
             out.column -= 1;
             out.y = self.heightAt(out);
@@ -597,7 +597,7 @@ pub const Runner = struct {
         const box = self.list.tree.get(unit.box);
         if (!box.style.avoids_break and box.replaced == .no) return false;
         const ends = here.y + box.margin[top] + box.height;
-        return here.y > 0 and box.margin[bottom] > 0 and ends <= height + tiny and ends + box.margin[bottom] > height + tiny;
+        return here.y > tiny and box.margin[bottom] > 0 and ends <= height + tiny and ends + box.margin[bottom] > height + tiny;
     }
 
     /// Where something begins that is at `y` of the one column, below the floats that end there, and
@@ -623,7 +623,7 @@ pub const Runner = struct {
     /// the column ends. Null where nothing is above that: another column has no more room.
     fn choose(self: *const Runner, id: u32, i: u32, here: Place, height: f64, fresh: u32, pushed: u32, early: Choice) ?Choice {
         const units = self.list.units.items;
-        if (self.steps >= self.most_steps) return if (here.y <= units[i].marginKept()) null else .{ .unit = i, .appeal = .last_resort };
+        if (self.steps >= self.most_steps) return if (here.y <= units[i].marginKept() + tiny) null else .{ .unit = i, .appeal = .last_resort };
         var out = self.ownPlace(i, fresh, pushed);
         var y = if (out.unit == i) here.y else self.places[out.unit].y;
         // What begins at the very end of the column has nothing in it. (And no column ends between the top of a container and its own columns, where it has
@@ -633,7 +633,7 @@ pub const Runner = struct {
             const is_bare = units[out.unit].kind == .columns and units[parent].size() <= 0;
             if (parent == no_unit or parent < fresh or (self.places[parent].y < height - tiny and !is_bare)) break;
             // (But for a box that nothing is above: that is parted before anything of it.)
-            if (self.places[parent].y <= units[parent].marginKept()) {
+            if (self.places[parent].y <= units[parent].marginKept() + tiny) {
                 if (is_bare) return null;
                 break;
             }
@@ -644,9 +644,9 @@ pub const Runner = struct {
         if (units[out.unit].kind == .line) {
             var first = out.unit;
             while (first > fresh and units[first - 1].kind == .beside and units[first - 1].on_line) first -= 1;
-            if (first != fresh or self.places[first].y > 0) out.unit = first;
+            if (first != fresh or self.places[first].y > tiny) out.unit = first;
         }
-        if (y <= units[out.unit].marginKept() or units[out.unit].stays) return null;
+        if (y <= units[out.unit].marginKept() + tiny or units[out.unit].stays) return null;
         if (out.appeal == .last_resort and self.isAtTop(id, y, height)) return null;
         return if (self.isBetter(early, out)) self.asEarly(early, i) else out;
     }
@@ -893,7 +893,7 @@ const Walk = struct {
         // (There is no gap above the first one if the float is not in this column: it is where a break above the first thing in a box would be.)
         const last_resort: Choice = .{ .unit = self.i, .appeal = .last_resort };
         const float = self.i -| 1;
-        if (unit.count == 0 and self.units[float].kind == .beside and self.runner.places[float].column > self.at.column and self.at.y > 0 and self.runner.isBetter(self.early, last_resort)) return self.runner.asEarly(self.early, self.i);
+        if (unit.count == 0 and self.units[float].kind == .beside and self.runner.places[float].column > self.at.column and self.at.y > tiny and self.runner.isBetter(self.early, last_resort)) return self.runner.asEarly(self.early, self.i);
         const choice = self.choose(self.at, height) orelse return null;
         return if (choice.unit == self.i) null else choice;
     }
@@ -978,7 +978,7 @@ const Walk = struct {
         self.i += 1;
         // (No box that is all here is parted later for what comes after it, but between two that are in it.)
         switch (unit.kind) {
-            .begin, .solid, .frame => if (here.y > unit.marginKept() and !unit.stays) self.offer(.{ .unit = i, .appeal = unit.appeal }),
+            .begin, .solid, .frame => if (here.y > unit.marginKept() + tiny and !unit.stays) self.offer(.{ .unit = i, .appeal = unit.appeal }),
             .line => if (runner.amongLines(i, self.fresh)) |place| self.offer(place),
             else => {},
         }
@@ -1079,7 +1079,7 @@ const Walk = struct {
         const out = try inner.fold(runner, here);
         if (runner.measuring) runner.tallest = @max(runner.tallest, inner.tallest);
         const lack = out.lack;
-        if ((out.folds != 0 or out.appeal != .perfect) and here.y > 0 and runner.steps < runner.most_steps) {
+        if ((out.folds != 0 or out.appeal != .perfect) and here.y > tiny and runner.steps < runner.most_steps) {
             // Before all of it, if nothing of it has room here, or if there is a better place than those in it.
             const inside: Choice = .{ .unit = i, .appeal = out.appeal };
             if (out.appeal == .last_resort or runner.isBetter(self.early, inside)) if (self.choose(here, height)) |choice| return self.endColumn(.{ .here = here, .choice = choice, .lack = lack });
@@ -1128,7 +1128,7 @@ const Walk = struct {
         const box = runner.list.tree.get(unit.box);
         var here = from;
         // One whose margin is not all there begins in the next one, with all of it; and one that nothing of has room, if there is something of it.
-        if (here.y > 0 and (here.y + @max(0, box.margin[top]) > height + tiny or (here.y >= height - tiny and box.margin[top] + box.height + box.margin[bottom] > 0))) {
+        if (here.y > tiny and (here.y + @max(0, box.margin[top]) > height + tiny or (here.y >= height - tiny and box.margin[top] + box.height + box.margin[bottom] > 0))) {
             try runner.tally(here, runner.lackOfFloat(unit, height), .perfect);
             here = here.nextColumn();
         }
@@ -1153,7 +1153,7 @@ const Walk = struct {
     fn putBeside(self: *Walk, unit: *const Unit, here: Place, height: f64) Allocator.Error!void {
         const runner = self.runner;
         // (Before the first of them, if that is as good.)
-        if (here.y > 0) self.offer(.{ .unit = self.i, .appeal = unit.appeal });
+        if (here.y > tiny) self.offer(.{ .unit = self.i, .appeal = unit.appeal });
         const before = .{ if (here.column < runner.tallies.items.len) runner.tallies.items[here.column] else Runner.Tally{}, runner.used };
         const endless = runner.endless;
         defer runner.endless = endless;

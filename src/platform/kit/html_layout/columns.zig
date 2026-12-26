@@ -1361,7 +1361,8 @@ const Moving = struct {
     }
 
     fn pieceAt(self: *Moving, place: Place, x: f64, width: f64, height: f64) Rect {
-        return .{ .x = self.leftOf(place) + x + self.slide.x, .y = self.filling.absolute(place), .width = width, .height = @max(0, height) };
+        // (One that is a hair high has no area: the box is not as wide as two columns for it.)
+        return .{ .x = self.leftOf(place) + x + self.slide.x, .y = self.filling.absolute(place), .width = width, .height = if (height > column_units.tiny) height else 0 };
     }
 
     /// What stands on the lines of a block container goes where they go.
