@@ -1656,6 +1656,8 @@ const Grid = struct {
         const frame = pad[near] + pad[near ^ 2] + border[near] + border[near ^ 2];
         const area = if (s == 0) width else height.?;
         var own = @max(0, area - (margins[near] orelse 0) - (margins[near ^ 2] orelse 0) - frame);
+        // (One whose least size is `stretch` is no less, whatever the largest one is: CSS Sizing 4 4.2, CSS 2 10.4.)
+        if ((if (s == 0) style.min_width.kind else style.min_height.kind) == .stretch) return frame + own;
         // The limits of its other size are those of this one too, by its aspect ratio; but not
         // of one that says `stretch`, which "can distort the aspect ratio of an item with a
         // preferred aspect ratio" (6.2), nor of a height that is its area's. (Chrome 160 the

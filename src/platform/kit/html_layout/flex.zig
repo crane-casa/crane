@@ -1099,6 +1099,8 @@ const Flex = struct {
         const box = self.ctx.tree.get(item.box);
         const style = box.style;
         const own = @max(0, room - self.axes.crossOf(&item.margin) - item.crossFrame(self.axes));
+        // (One whose least size is `stretch` is no less, whatever the largest one is: CSS Sizing 4 4.2, CSS 2 10.4.)
+        if ((if (self.axes.across) style.min_height.kind else style.min_width.kind) == .stretch) return own + item.crossFrame(self.axes);
         if (self.axes.across) return item.frame_height + block.withinHeight(style, own, self.height, item.extra_height, self.ofItself(box, item, item.main));
         return item.frame_width + block.within(style, own, self.width, item.extra_width, self.widthsOf(box, item, item.main), own);
     }
