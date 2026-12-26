@@ -28,15 +28,15 @@
 //! little each time does not rest, and has no wake-up for it either, for the timer comes sooner: what it drops waits until it comes to
 //! `most_grown`, and goes between two of its tasks.
 //!
+//! THEN THE LISTS that its collections write (node_wrappers.zig, young_nodes.zig). They keep their room while the page works: ten megabytes in
+//! one that makes three hundred thousand nodes from one full collection to the next. An agent that has rested gives it back.
+//!
 //! AND THEN ALL OF IT. Something is left by each young collection that comes in the middle of a task: the node that script has in hand is
 //! alive, and is old from there on. It is one, but the storage around it is not given back while it lives, and only a full collection finds
 //! it dead. So it is with the anchors that wait for the next wrappers, as many as died together, and with V8's young generation at its full
 //! size. A page whose young collections have dropped much (`much_dropped`) since the last full one has one when it has rested for longer
-//! (`long_rest_ns`): V8 marks beside the page for it and reduces what it holds, as for a moderate memory pressure.
-//!
-//! AND THE LISTS that its collections write (node_wrappers.zig, young_nodes.zig). They keep their room while the page works, a megabyte or two
-//! in one that makes a hundred thousand nodes from one collection to the next. An agent that has rested and has nothing to collect gives it
-//! back.
+//! (`long_rest_ns`): V8 marks beside the page for it and reduces what it holds, as for a moderate memory pressure. (What that one wrote goes
+//! in turn.)
 //!
 //! JavaScriptCore has a timer for each kind of collection, the sooner the more was made (Source/JavaScriptCore/heap/GCActivityCallback.cpp
 //! didAllocate, EdenGCActivityCallback.cpp, FullGCActivityCallback.cpp), and Gecko collects a nursery that a page has not filled for a while
@@ -149,10 +149,10 @@ pub const Pace = struct {
         objects: Objects = .{},
         /// When the agent will have rested, by the monotonic clock; 0 when it does not rest, and `over` when it was looked at.
         due: u64 = 0,
-        /// What is looked at then: its young objects, all of them, or the lists of its collections.
+        /// What is looked at then: its young objects, the lists of its collections, or all that it has.
         what: What = .young,
 
-        pub const What = enum(u8) { young, all, lists };
+        pub const What = enum(u8) { young, lists, all };
 
         const over = std.math.maxInt(u64);
     };
@@ -228,7 +228,7 @@ pub const Pace = struct {
     /// Null: for as long as it likes. Not at the young ones alone where those that the agent asked for found little dead. (What V8's own
     /// found while a page was loaded says nothing of what is left of that, and it is looked at once.)
     pub fn untilRest(self: *Pace, objects: Objects, dropped: u64, lists: bool, now: u64) ?u64 {
-        const what: Rest.What = if (objects.grown >= least_at_rest and (self.waits != .for_ours or self.isOver())) .young else if (dropped >= much_dropped) .all else if (lists) .lists else {
+        const what: Rest.What = if (objects.grown >= least_at_rest and (self.waits != .for_ours or self.isOver())) .young else if (lists) .lists else if (dropped >= much_dropped) .all else {
             self.rest = .{};
             return null;
         };

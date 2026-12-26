@@ -468,24 +468,37 @@ test "node650: an agent rests from the first time that its loop has nothing to d
     try testing.expectEqual(@as(?u64, null), pace.untilRest(.{ .grown = 0 }, 0, false, now + 9 * long));
 }
 
-test "node650: the lists of an agent's collections are looked at when it has rested, behind what there is to collect" {
+test "node650: the lists of an agent's collections are looked at when it has rested, once its young objects were, and before all that it has" {
     const rounds = v8.young_rounds;
     const least = rounds.least_at_rest;
+    const much = rounds.much_dropped;
     var pace: rounds.Pace = .{};
-    const now: u64 = 1_000_000_000;
+    var now: u64 = 1_000_000_000;
     // Nothing to collect: the lists, after as long as young objects would wait.
     try testing.expectEqual(@as(?u64, rounds.rest_ns), pace.untilRest(.{}, 0, true, now));
     try testing.expect(pace.hasRested(.{}, now + rounds.rest_ns) and pace.rest.what == .lists);
     pace.looked();
     // Once, whatever came of it.
     try testing.expectEqual(@as(?u64, null), pace.untilRest(.{}, 0, true, now + 9 * rounds.rest_ns));
-    // Young objects go first, and what the young collections dropped, and from each of these it rests anew.
-    try testing.expectEqual(@as(?u64, rounds.rest_ns), pace.untilRest(.{ .grown = least }, 0, true, now));
+    // Young objects go first; a page that waits for all of it to be looked at, which is a second, has given its lists back by then.
+    pace = .{};
+    try testing.expectEqual(@as(?u64, rounds.rest_ns), pace.untilRest(.{ .grown = least }, much, true, now));
     try testing.expect(pace.rest.what == .young);
-    try testing.expectEqual(@as(?u64, rounds.long_rest_ns), pace.untilRest(.{ .collection = 1 }, rounds.much_dropped, true, now));
-    try testing.expect(pace.rest.what == .all);
+    now += rounds.rest_ns;
+    pace.looked();
+    try testing.expectEqual(@as(?u64, rounds.rest_ns), pace.untilRest(.{ .collection = 1 }, much, true, now));
+    try testing.expect(pace.hasRested(.{ .collection = 1 }, now + rounds.rest_ns) and pace.rest.what == .lists);
+    now += rounds.rest_ns;
+    pace.looked();
+    try testing.expectEqual(@as(?u64, rounds.long_rest_ns), pace.untilRest(.{ .collection = 1 }, much, false, now));
+    try testing.expect(pace.hasRested(.{ .collection = 1 }, now + rounds.long_rest_ns) and pace.rest.what == .all);
+    now += rounds.long_rest_ns;
+    pace.looked();
+    // What that collection wrote, in turn; and then nothing brings the loop back.
     try testing.expectEqual(@as(?u64, rounds.rest_ns), pace.untilRest(.{ .collection = 2 }, 0, true, now));
     try testing.expect(pace.rest.what == .lists);
+    pace.looked();
+    try testing.expectEqual(@as(?u64, null), pace.untilRest(.{ .collection = 2 }, 0, false, now + 9 * rounds.rest_ns));
 }
 
 const most_of_all = v8.young_rounds.most_grown - 1;
