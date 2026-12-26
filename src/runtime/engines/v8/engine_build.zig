@@ -111,8 +111,9 @@ pub const Options = struct {
     /// (build/snapshot_generator_mode.zig, `addStartupData`).
     snapshot_generator_optimize: ?std.builtin.OptimizeMode,
     /// `-Dsnapshot-generator-strip`: the snapshot generator without debug
-    /// information, or with it; null, not given, is without, but in a
-    /// thread-checked build (build/snapshot_generator_mode.zig `strips`).
+    /// information, or with it; null, not given, is without, but in the one
+    /// that `check-startup-data` compiles with the thread checker
+    /// (build/snapshot_generator_mode.zig `strips`).
     snapshot_generator_strip: ?bool,
     /// The identity of the V8 build this build links (`engineBuildId`): the
     /// snapshot generator writes it into every blob's stamp and the loader
@@ -228,7 +229,7 @@ pub fn declareOptions(b: *std.Build, target: std.Build.ResolvedTarget) Options {
         .snapshot_generator_strip = b.option(
             bool,
             "snapshot-generator-strip",
-            "Build the V8 snapshot generator without debug information, which costs most of its compile and changes nothing it writes (default: true; false under -Dsanitize-thread, whose race reports name lines); false: a generator that fails names its lines",
+            "Build the V8 snapshot generator without debug information, which costs most of its compile and changes nothing it writes (default: true; false for the thread-checked one of check-startup-data, whose race reports name lines); false: a generator that fails names its lines",
         ),
     };
     options.build_id = engineBuildId(b, target, options);

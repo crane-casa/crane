@@ -51,9 +51,14 @@
 //! x86-64, which runs the generator under qemu.) What is lost is the line
 //! numbers of a generator that fails; its log names the step that failed all
 //! the same (../snapshot_generator_log.zig), and
-//! -Dsnapshot-generator-strip=false brings the numbers back. A
-//! -Dsanitize-thread build keeps them, because a race report names lines (its
-//! tests keep theirs too, whatever -Dstrip-tests says).
+//! -Dsnapshot-generator-strip=false brings the numbers back.
+//!
+//! A -Dsanitize-thread build runs this same generator, compiled without the
+//! thread checker: what the checker would find in it, one thread that writes
+//! one file, the tests find in their own programs. Its checked form took 19 GB
+//! and 20 minutes there (GitHub #1751); it is compiled for
+//! `check-startup-data` alone, which holds the two files to the same bytes, and
+//! keeps its debug information, because a race report names lines.
 //!
 //! std-only, so the test step pins it (v8-build-snapshot_generator_mode:
 //! the adapter's `facts.build_tests`).
@@ -83,8 +88,8 @@ pub fn sanitizeC(mode: Mode) ?std.zig.SanitizeC {
 }
 
 /// Whether the generator is built without debug information. `option`:
-/// -Dsnapshot-generator-strip, if given. `thread_checked`: the build is a
-/// -Dsanitize-thread one.
+/// -Dsnapshot-generator-strip, if given. `thread_checked`: it is the one that
+/// `check-startup-data` compiles with the thread checker.
 pub fn strips(option: ?bool, thread_checked: bool) bool {
     return option orelse !thread_checked;
 }
@@ -118,11 +123,11 @@ test "the snapshot generator is built without debug information unless asked oth
     try testing.expect(strips(null, false));
 }
 
-test "a thread-checked build's generator keeps its debug information: a race report names lines" {
+test "a thread-checked generator keeps its debug information: a race report names lines" {
     try testing.expect(!strips(null, true));
 }
 
-test "-Dsnapshot-generator-strip brings the debug information back, or leaves it out of a thread-checked build too" {
+test "-Dsnapshot-generator-strip brings the debug information back, or leaves it out of a thread-checked generator too" {
     try testing.expect(!strips(false, false));
     try testing.expect(!strips(false, true));
     try testing.expect(strips(true, false));
