@@ -1,26 +1,30 @@
 //! Only a few files at once have the test server hand messages about (GitHub #1580).
 //!
 //! WPT's dispatcher (tests/wpt/common/dispatcher/) takes messages from page to page through the server: a page that waits for one asks
-//! `dispatcher.py` for it, is told "not ready", and asks again 10 to 100 ms later. Each of these answers holds the one lock of the server's
-//! stash and asks the stash's own process four times (tests/wpt/tools/wptserve/wptserve/stash.py), so all of them stand in one line, whatever
-//! processors the host has: a server gives 250 to 1,000 of them in a second, to all the tests of the host together. One test asks for up to
-//! 120 (nine pages in html/browsers/windows/browsing-context-names/duplicate-name-order.html).
+//! `dispatcher.py` for it, is told "not ready", and asks again 10 to 100 ms later. The server is one Python process for each port, and one
+//! such answer costs it about a millisecond of processor time, whatever processors the host has: it gives 250 to 1,400 of them in a second,
+//! to all the tests of the host together. One test asks 240 times, and 60 of these requests wait for the one before (the nine pages of
+//! html/browsers/windows/browsing-context-names/duplicate-name-order.html).
 //!
-//! 233 files of the list do it, and they stand together: of 32 files in a row in html/cross-origin-opener-policy/ all 32. Runners that take
+//! 224 files of the list do it, and they stand together: of 32 files in a row in html/cross-origin-opener-policy/ all 32. Runners that take
 //! their files from one queue (work_queue.zig) come there together, up to 32 of them, and an A/B has two such runs on one server. Past what
-//! the server gives, everybody waits longer for each answer: 360 ms and more instead of 3, and a test that needs a hundred of them one after
-//! the other was not done in its 10 seconds. Nothing was lost on the way: every request had its answer, too late.
+//! the server gives, everybody waits longer for each answer: 255 ms instead of 3, and a test that needs 60 of them one after the other was
+//! not done in its 10 seconds. Nothing was lost on the way: every request had its answer, too late. Chrome asks as often, and waits as long.
 //!
 //! wptrunner gives all files of a directory to one process where it is told to (`--run-by-dir`, testloader.py PathGroupedSource). Here a
 //! runner takes one of a few places before it runs such a file, and gives it back after its last run; every other file goes on meanwhile. A
 //! place is a lock file in the host's temporary directory, so that all runs on a host share them, as they share the server, and one that a
 //! runner died with is free again (flock(2), as file_lock.zig's).
+//!
+//! This is no repair of the server, which would give more than twice as much if it compiled `dispatcher.py` once and not for each request, and
+//! sent the headers of an answer in one piece and not in 34. WPT has both proposed. When we take a WPT in that has them, the places go
+//! ([ruling cmds1-32]).
 
 const std = @import("std");
 const clock = @import("clock");
 
-/// How many files at once: what they ask for together is less than the server gives when it is slowest.
-pub const places = 6;
+/// How many files at once, unless a run says another number (`--server-places=N`; 0: as many as there are).
+pub const places: u32 = 12;
 
 /// Whether the pages of a test whose file is `source` send messages by the server: the file names the script itself, or the helper that is
 /// built on it, in every one of the list's but one (which names a page that does).
