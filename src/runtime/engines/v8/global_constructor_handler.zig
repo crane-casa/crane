@@ -71,7 +71,9 @@ pub fn lazyConstructGetter(
     info.setReturnValue(@ptrCast(constructor));
 }
 
+/// It, by name, for the table that V8 reads the snapshot by
+/// (external_references.zig): Window's template has one lazy data property for
+/// each construct.
 pub fn registerExternalReferences() void {
-    const ext_refs = @import("external_references.zig");
-    ext_refs.registerPointer(@intFromPtr(&lazyConstructGetter));
+    @import("external_references.zig").register("global_constructor_handler.lazyConstructGetter", @intFromPtr(&lazyConstructGetter));
 }

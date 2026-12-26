@@ -492,26 +492,24 @@ fn setDescriptorField(isolate: *v8.Isolate, context: *v8.Context, desc: *v8.Obje
     _ = v8.v8_Object_Set(desc, context, @ptrCast(key_str), value);
 }
 
-/// Register WindowProperties callbacks as external references for V8 snapshots
-///
-/// This MUST be called before creating or loading a V8 snapshot.
-/// Named property callbacks must be registered so V8 can resolve them at load time.
+/// The callbacks of the named properties object's template, by name, for the
+/// table that V8 reads the snapshot by (external_references.zig).
 pub fn registerExternalReferences() void {
-    const ext_refs = @import("external_references.zig");
-
-    // Register named property handler callbacks
-    ext_refs.registerPointer(@intFromPtr(&namedPropertyGetter));
-    ext_refs.registerPointer(@intFromPtr(&namedPropertySetter));
-    ext_refs.registerPointer(@intFromPtr(&namedPropertyQuery));
-    ext_refs.registerPointer(@intFromPtr(&namedPropertyDeleter));
-    ext_refs.registerPointer(@intFromPtr(&namedPropertyEnumerator));
-    ext_refs.registerPointer(@intFromPtr(&namedPropertyDefiner));
-    ext_refs.registerPointer(@intFromPtr(&namedPropertyDescriptor));
-    // And the indexed ones (array-index property names).
-    ext_refs.registerPointer(@intFromPtr(&indexedPropertyGetter));
-    ext_refs.registerPointer(@intFromPtr(&indexedPropertyQuery));
-    ext_refs.registerPointer(@intFromPtr(&indexedPropertyDescriptor));
-    ext_refs.registerPointer(@intFromPtr(&indexedPropertySetter));
-    ext_refs.registerPointer(@intFromPtr(&indexedPropertyDeleter));
-    ext_refs.registerPointer(@intFromPtr(&indexedPropertyDefiner));
+    const external_references = @import("external_references.zig");
+    inline for (.{
+        "namedPropertyGetter",
+        "namedPropertySetter",
+        "namedPropertyQuery",
+        "namedPropertyDeleter",
+        "namedPropertyEnumerator",
+        "namedPropertyDefiner",
+        "namedPropertyDescriptor",
+        // And the indexed ones (array-index property names).
+        "indexedPropertyGetter",
+        "indexedPropertyQuery",
+        "indexedPropertyDescriptor",
+        "indexedPropertySetter",
+        "indexedPropertyDeleter",
+        "indexedPropertyDefiner",
+    }) |name| external_references.register("window_properties." ++ name, @intFromPtr(&@field(@This(), name)));
 }

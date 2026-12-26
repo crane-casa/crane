@@ -139,22 +139,19 @@ test "a blob whose snapshot templates are in another order is refused, naming th
     try std.testing.expect(std.mem.indexOf(u8, try refusalOf(&buffer, bytes), "snapshot templates") != null);
 }
 
-/// The layout of a table two registrants fill with `first` and `second`
-/// callbacks.
-fn layoutOf(first: usize, second: usize) u64 {
+/// The layout of a table of the callbacks `names`.
+fn layoutOf(names: []const []const u8) u64 {
     var registration: external_references.Registration = .{};
-    registration.begin("A", .interface_constructor);
-    registration.count += first;
-    registration.begin("B", .interface_constructor);
-    registration.count += second;
+    for (names) |name| registration.add(name);
     return registration.layoutDigest();
 }
 
 test "the same number of callbacks in another layout has another layout digest" {
     // A registers one callback more and B one less: the same length, and
     // every callback of B's at another index.
-    try std.testing.expectEqual(layoutOf(2, 1), layoutOf(2, 1));
-    try std.testing.expect(layoutOf(2, 1) != layoutOf(1, 2));
+    const two_and_one = [_][]const u8{ "A.f", "A.g", "B.f" };
+    try std.testing.expectEqual(layoutOf(&two_and_one), layoutOf(&two_and_one));
+    try std.testing.expect(layoutOf(&two_and_one) != layoutOf(&.{ "A.f", "B.f", "B.g" }));
 }
 
 test "a blob made against as many callbacks in another layout is refused, naming the layout" {
@@ -163,7 +160,7 @@ test "a blob made against as many callbacks in another layout is refused, naming
     var other = try identityOf(bytes);
     // The same count and engine build: only the layout differs, as when
     // one interface gains a callback that another loses.
-    other.tables.references = layoutOf(1, 2);
+    other.tables.references = layoutOf(&.{ "A.f", "B.f", "B.g" });
     restamp(bytes, other);
 
     try std.testing.expectError(error.OperationFailed, offer(bytes));

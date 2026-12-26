@@ -129,7 +129,7 @@ test "snapshot validation - invalid data" {
 //     defer v8.ffi.v8_Platform_Dispose();
 //
 //     // Register external references (must match snapshot creation order)
-//     v8.snapshot_loader.registerExternalReferences();
+//     v8.external_references.registerAllExternalReferences();
 //
 //     // Load snapshot file
 //     const file = try std.Io.Dir.cwd().openFile(io, snapshot_path, .{});
@@ -181,10 +181,10 @@ test "the external reference table keeps a callback registered twice, in its pla
     refs.clearRuntimeReferences();
     defer refs.clearRuntimeReferences();
 
-    refs.registerPointer(0x1000);
-    refs.registerPointer(0x2000);
-    refs.registerPointer(0x1000); // a second callback the optimizer merged with the first
-    refs.registerPointer(0x3000);
+    refs.register("A.first", 0x1000);
+    refs.register("A.second", 0x2000);
+    refs.register("B.first", 0x1000); // a second callback the optimizer merged with the first
+    refs.register("B.second", 0x3000);
 
     try std.testing.expectEqualSlices(isize, &.{ 0x1000, 0x2000, 0x1000, 0x3000, 0 }, refs.getRuntimeExternalReferences());
 }
@@ -195,9 +195,9 @@ test "the external reference table is the same length however often it is regist
     const refs = v8.external_references;
     defer refs.clearRuntimeReferences();
     refs.registerAllExternalReferences();
-    const first = refs.getRuntimeCount();
+    const first = refs.getExternalReferenceCount();
     refs.registerAllExternalReferences();
-    try std.testing.expectEqual(first, refs.getRuntimeCount());
+    try std.testing.expectEqual(first, refs.getExternalReferenceCount());
     try std.testing.expect(first > 0);
 }
 

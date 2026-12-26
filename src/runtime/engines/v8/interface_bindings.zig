@@ -760,10 +760,6 @@ pub fn initializeBindings(
     //
     // Instead, namespaces are registered at runtime via registerNamespacesGeneric()
     // in browser/Context.zig, which uses the runtime binary's callback addresses.
-    //
-    // NOTE: We still need to register namespace external references so V8 knows
-    // about them during snapshot creation for interface method callbacks that
-    // might reference namespace types.
 
     // NOTE: Window properties as own properties on the global are registered
     // in createChildContext AFTER the Window instance is bound to the global.

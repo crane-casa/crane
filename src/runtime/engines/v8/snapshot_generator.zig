@@ -110,14 +110,12 @@ fn generate(init: std.process.Init, log: *Log) !void {
     v8.snapshot_loader.initializePlatformForSnapshots();
     log.print("  V8 platform initialized\n\n", .{});
 
-    // Step 2: Register all external references and create SnapshotCreator
-    // External references are REQUIRED for V8 snapshots - they allow V8 to
-    // resolve callback function pointers when restoring context from snapshot.
+    // Step 2: The callbacks that the snapshot names (external_references.zig),
+    // and a SnapshotCreator that writes each as its place among them.
     log.print("Step 2: Registering external references...\n", .{});
     v8.external_references.registerAllExternalReferences();
-    const stats = v8.external_references.getExternalReferenceStats();
-    log.print("  Registered {d} external references\n", .{stats.count});
-    log.print("  Reference hash: 0x{x:0>16} (for determinism verification)\n", .{stats.hash});
+    const reference_count = v8.external_references.getExternalReferenceCount();
+    log.print("  Registered {d} external references\n", .{reference_count});
 
     const ext_refs = v8.external_references.getRuntimeExternalReferencesPtr();
     log.print("Step 2b: Creating SnapshotCreator with external references...\n", .{});
@@ -352,9 +350,9 @@ fn generate(init: std.process.Init, log: *Log) !void {
     // templates, the external-reference layout registered in step 2 - and
     // against as many external references (snapshot_loader.splitStamp).
     var stamp: [v8.snapshot_loader.stamp_len]u8 = undefined;
-    v8.snapshot_loader.writeStamp(&stamp, stats.count, v8.snapshot_loader.build_id);
+    v8.snapshot_loader.writeStamp(&stamp, reference_count, v8.snapshot_loader.build_id);
     const tables = v8.snapshot_loader.tablesHere();
-    log.print("  Stamp: engine build {s}, constructs {x:0>16} ({d} entries), templates {x:0>16}, reference layout {x:0>16}, {d} references\n", .{ v8.snapshot_loader.build_id, tables.constructs, tables.constructs_count, tables.templates, tables.references, stats.count });
+    log.print("  Stamp: engine build {s}, constructs {x:0>16} ({d} entries), templates {x:0>16}, reference layout {x:0>16}, {d} references\n", .{ v8.snapshot_loader.build_id, tables.constructs, tables.constructs_count, tables.templates, tables.references, reference_count });
     try file.writeStreamingAll(io, &stamp);
 
     // Free snapshot data

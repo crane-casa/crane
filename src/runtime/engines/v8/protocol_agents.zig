@@ -146,7 +146,7 @@ fn usableSnapshot(stamped_data: []const u8) Error![]const u8 {
     // Registered in the order the generator registered them: V8 resolves a
     // callback by its index.
     external_references.registerAllExternalReferences();
-    const count = external_references.getExternalReferenceStats().count;
+    const count = external_references.getExternalReferenceCount();
     // Another engine build's blob is refused before V8 sees it: V8 compares
     // only its version and would abort deserializing it (snapshot_loader.zig
     // stamp_magic).

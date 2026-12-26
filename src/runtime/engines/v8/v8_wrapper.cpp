@@ -24304,49 +24304,6 @@ bool v8_Snapshot_CanBeRehashed(const char* snapshot_data, int snapshot_size) {
 }
 
 // ============================================================================
-// C++ Callback Pointers for External References
-// ============================================================================
-//
-// These functions return pointers to C++ callbacks that are used by V8
-// FunctionTemplates. For V8 snapshots to work correctly, ALL callback
-// function pointers must be registered in the external references array.
-//
-// Since C++ static functions aren't directly accessible from Zig FFI,
-// we expose them through these getter functions.
-
-/// Get pointer to AsyncIteratorNextCallback
-///
-/// This callback is used when creating async iterator objects via
-/// v8_CreateAsyncIterator. It wraps the Zig next function and handles
-/// the V8-specific Promise wrapping.
-///
-/// @return Function pointer to AsyncIteratorNextCallback
-void* v8_GetAsyncIteratorNextCallback() {
-    return reinterpret_cast<void*>(&AsyncIteratorNextCallback);
-}
-
-/// Get pointer to AsyncIteratorReturnCallback
-///
-/// This callback is used when creating async iterator objects via
-/// v8_CreateAsyncIterator. It wraps the Zig return function and handles
-/// the V8-specific Promise wrapping.
-///
-/// @return Function pointer to AsyncIteratorReturnCallback
-void* v8_GetAsyncIteratorReturnCallback() {
-    return reinterpret_cast<void*>(&AsyncIteratorReturnCallback);
-}
-
-/// Get pointer to AsyncIteratorSelfCallback
-///
-/// This callback is used for Symbol.asyncIterator on async iterator objects.
-/// It simply returns 'this', making the iterator both an iterator and iterable.
-///
-/// @return Function pointer to AsyncIteratorSelfCallback
-void* v8_GetAsyncIteratorSelfCallback() {
-    return reinterpret_cast<void*>(&AsyncIteratorSelfCallback);
-}
-
-// ============================================================================
 // V8 Locker/Unlocker API - Thread Safety for Multi-Threaded Access
 // ============================================================================
 //
@@ -33348,36 +33305,37 @@ void v8_FunctionTemplate_SetAcceptAnyReceiver(Global<FunctionTemplate>* tpl, boo
     tpl->Get(isolate)->SetAcceptAnyReceiver(value);
 }
 
+/// A callback by its name here (ffi.zig NamedCallback, field for field).
+struct NamedCallback {
+    const char* name;
+    uintptr_t address;
+};
+
 /// The callbacks v8_ObjectTemplate_SetCrossOriginAccessCheck puts in a
 /// template, for the snapshot's external references, in a fixed order.
 /// Writes at most `capacity` and answers how many there are.
-size_t v8_CrossOrigin_ExternalReferences(uintptr_t* out, size_t capacity) {
-    const uintptr_t refs[] = {
-        reinterpret_cast<uintptr_t>(&CrossOriginAccessCheck),
-        reinterpret_cast<uintptr_t>(&LocationGetPrototype),
-        reinterpret_cast<uintptr_t>(&LocationSetPrototype),
-        reinterpret_cast<uintptr_t>(&LocationPreventExtensions),
-        reinterpret_cast<uintptr_t>(&LocationOwnKeys),
-        reinterpret_cast<uintptr_t>(&LocationOwnDescriptor),
-        reinterpret_cast<uintptr_t>(&LocationDefineProperty),
-        reinterpret_cast<uintptr_t>(&LocationTrapLookup),
-        reinterpret_cast<uintptr_t>(&CrossOriginNamedGetter),
-        reinterpret_cast<uintptr_t>(&CrossOriginNamedSetter),
-        reinterpret_cast<uintptr_t>(&CrossOriginNamedQuery),
-        reinterpret_cast<uintptr_t>(&CrossOriginNamedDeleter),
-        reinterpret_cast<uintptr_t>(&CrossOriginNamedEnumerator),
-        reinterpret_cast<uintptr_t>(&CrossOriginNamedDefiner),
-        reinterpret_cast<uintptr_t>(&CrossOriginNamedDescriptor),
-        reinterpret_cast<uintptr_t>(&CrossOriginIndexedGetter),
-        reinterpret_cast<uintptr_t>(&CrossOriginIndexedSetter),
-        reinterpret_cast<uintptr_t>(&CrossOriginIndexedQuery),
-        reinterpret_cast<uintptr_t>(&CrossOriginIndexedDeleter),
-        reinterpret_cast<uintptr_t>(&CrossOriginIndexedEnumerator),
-        reinterpret_cast<uintptr_t>(&CrossOriginIndexedDefiner),
-        reinterpret_cast<uintptr_t>(&CrossOriginIndexedDescriptor),
+size_t v8_CrossOrigin_ExternalReferences(NamedCallback* out, size_t capacity) {
+#define CRANE_NAMED(callback) {"v8_wrapper." #callback, reinterpret_cast<uintptr_t>(&callback)}
+    const NamedCallback callbacks[] = {
+        CRANE_NAMED(CrossOriginAccessCheck),
+        CRANE_NAMED(CrossOriginNamedGetter),
+        CRANE_NAMED(CrossOriginNamedSetter),
+        CRANE_NAMED(CrossOriginNamedQuery),
+        CRANE_NAMED(CrossOriginNamedDeleter),
+        CRANE_NAMED(CrossOriginNamedEnumerator),
+        CRANE_NAMED(CrossOriginNamedDefiner),
+        CRANE_NAMED(CrossOriginNamedDescriptor),
+        CRANE_NAMED(CrossOriginIndexedGetter),
+        CRANE_NAMED(CrossOriginIndexedSetter),
+        CRANE_NAMED(CrossOriginIndexedQuery),
+        CRANE_NAMED(CrossOriginIndexedDeleter),
+        CRANE_NAMED(CrossOriginIndexedEnumerator),
+        CRANE_NAMED(CrossOriginIndexedDefiner),
+        CRANE_NAMED(CrossOriginIndexedDescriptor),
     };
-    size_t count = sizeof(refs) / sizeof(refs[0]);
-    for (size_t i = 0; i < count && i < capacity; i++) out[i] = refs[i];
+#undef CRANE_NAMED
+    size_t count = sizeof(callbacks) / sizeof(callbacks[0]);
+    for (size_t i = 0; i < count && i < capacity; i++) out[i] = callbacks[i];
     return count;
 }
 

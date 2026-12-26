@@ -1838,20 +1838,18 @@ pub fn markInstanceCleanedUp(instance: *runtime.Instance) void {
 // External Reference Registration for V8 Snapshots
 // ============================================================================
 
-/// Register Window indexed property callbacks as external references
-///
-/// This MUST be called before creating or loading a V8 snapshot.
-/// Indexed property callbacks must be registered so V8 can resolve them at load time.
+/// The indexed property callbacks of a Window's global, by name, for the table
+/// that V8 reads the snapshot by (external_references.zig).
 pub fn registerExternalReferences() void {
-    const ext_refs = @import("external_references.zig");
-
-    // Register indexed property handler callbacks for Window global objects
-    ext_refs.registerPointer(@intFromPtr(&windowIndexedPropertyGetter));
-    ext_refs.registerPointer(@intFromPtr(&windowIndexedPropertyQuery));
-    ext_refs.registerPointer(@intFromPtr(&windowIndexedPropertyDeleter));
-    ext_refs.registerPointer(@intFromPtr(&windowIndexedPropertyEnumerator));
-    ext_refs.registerPointer(@intFromPtr(&windowIndexedPropertySetter));
-    ext_refs.registerPointer(@intFromPtr(&windowIndexedPropertyDefiner));
+    const external_references = @import("external_references.zig");
+    inline for (.{
+        "windowIndexedPropertyGetter",
+        "windowIndexedPropertyQuery",
+        "windowIndexedPropertyDeleter",
+        "windowIndexedPropertyEnumerator",
+        "windowIndexedPropertySetter",
+        "windowIndexedPropertyDefiner",
+    }) |name| external_references.register("context_manager." ++ name, @intFromPtr(&@field(@This(), name)));
     // No named handler on the global: a Window's named properties are its
     // WindowProperties object's (window_properties.zig, HTML 7.3.3). The
     // global named getter and query that were registered here were installed
