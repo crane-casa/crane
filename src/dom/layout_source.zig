@@ -2129,7 +2129,9 @@ pub const layout_longhands = [_]Longhand{
     .border_spacing,       .caption_side,        .grid_template_columns,   .grid_template_rows,
     .grid_auto_columns,    .grid_auto_rows,      .grid_template_areas,     .grid_auto_flow,
     .grid_row_start,       .grid_row_end,        .grid_column_start,       .grid_column_end,
-    .font_size_adjust,
+    .column_count,         .column_width,        .column_fill,             .column_span,
+    .break_before,         .break_after,         .break_inside,            .orphans,
+    .widows,               .font_size_adjust,
 };
 
 const Longhand = css.properties.Longhand;
@@ -2620,6 +2622,7 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
     };
     out.appearance_none = computed.keyword(.appearance) == .none;
     out.table_layout_fixed = computed.keyword(.table_layout) == .fixed;
+    try inColumns(computed, calculations, out);
     out.border_collapse = computed.keyword(.border_collapse) == .collapse;
     out.caption_bottom = computed.keyword(.caption_side) == .bottom;
     const spacing = computed.get(.border_spacing);
@@ -2688,6 +2691,43 @@ fn alignsContents(computed: Read, calculations: Calculations, out: *LayoutStyle)
     if (column_gap != .keyword) out.column_gap = try calculations.size(column_gap);
     const row_gap = computed.get(.row_gap);
     if (row_gap != .keyword) out.row_gap = try calculations.size(row_gap);
+}
+
+/// What a multi-column container says of its columns, and a box in one of the breaks between them (CSS Multi-column Layout 1 3 and 7, CSS Fragmentation 3 3).
+/// `always` and `all` ask for a break of the columns too: they are "of all types" (CSS Fragmentation 4 3.1). Chrome 160 and Safari 27.3 know neither, and
+/// Firefox 162 has `always` for pages alone.
+fn inColumns(computed: Read, calculations: Calculations, out: *LayoutStyle) std.mem.Allocator.Error!void {
+    if (computed.hasOwn(.column_count) or computed.hasOwn(.column_width)) {
+        const count = computed.get(.column_count);
+        if (count == .integer) out.column_count = @intCast(std.math.clamp(count.integer, 1, std.math.maxInt(u16)));
+        const width = computed.get(.column_width);
+        if (width != .keyword) out.column_width = @max(0, px(width));
+        // (A flex and a grid container are none of columns, and `normal` is no gap at all in them: CSS Box Alignment 3 8.)
+        const is_container = out.display.inner != .flex and out.display.inner != .grid;
+        if (is_container and (out.column_count != 0 or width != .keyword)) {
+            const gap = computed.get(.column_gap);
+            out.column_gap = if (gap == .keyword) .fixed(out.font_size) else try calculations.size(gap);
+        }
+    }
+    if (computed.hasOwn(.column_fill)) out.column_fill_auto = computed.keyword(.column_fill) == .auto;
+    if (computed.hasOwn(.column_span)) out.column_span = computed.keyword(.column_span) == .all;
+    if (computed.hasOwn(.break_before)) out.break_before = columnBreak(computed.keyword(.break_before));
+    if (computed.hasOwn(.break_after)) out.break_after = columnBreak(computed.keyword(.break_after));
+    if (computed.hasOwn(.break_inside)) out.avoids_break = columnBreak(computed.keyword(.break_inside)) == .avoid;
+    if (computed.hasOwn(.orphans)) out.orphans = lineCount(computed.get(.orphans));
+    if (computed.hasOwn(.widows)) out.widows = lineCount(computed.get(.widows));
+}
+
+fn columnBreak(keyword: css.style_values.Keyword) LayoutStyle.ColumnBreak {
+    return switch (keyword) {
+        .column, .always, .all => .always,
+        .avoid, .avoid_column => .avoid,
+        else => .auto,
+    };
+}
+
+fn lineCount(value: Value) u16 {
+    return if (value == .integer) @intCast(std.math.clamp(value.integer, 1, std.math.maxInt(u16))) else 1;
 }
 
 /// `display: -webkit-box` is a flex container that the older properties speak of
