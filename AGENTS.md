@@ -194,7 +194,7 @@ Every section moved out of this file kept its heading there: a comment citing `A
 | `src/webidl/`, codegen, an impl, code that reaches another type | [src/webidl/AGENTS.md](src/webidl/AGENTS.md) | WebIDL codegen; Never edit generated files directly; New interfaces; Names are the binding map; The impls boundary |
 | the JavaScript engine, `src/runtime/`, `tests/v8/` | [src/runtime/AGENTS.md](src/runtime/AGENTS.md) | The engine boundary (rules 1-8) |
 | `src/platform/`, anything that touches the OS | [src/platform/AGENTS.md](src/platform/AGENTS.md) | The platform boundary |
-| `tests/`, a test, the launcher | [tests/AGENTS.md](tests/AGENTS.md) | Tests come first (A test directory is one executable; Seeds; Shapes; Two variants; Two kinds: Memory, Comptime predicates); Regression protocol for handle-ownership changes; Verify mode |
+| `tests/`, a test, the launcher | [tests/AGENTS.md](tests/AGENTS.md) | Tests come first (A test directory is one executable; Seeds; Shapes; Three variants; Two kinds: Memory, Comptime predicates); Regression protocol for handle-ownership changes; Verify mode |
 | `tools/`, a lint, a baseline | [tools/AGENTS.md](tools/AGENTS.md) | Tools are Zig; lint-impls; lint-engine; The other lints; Known debt — do not add to it |
 | a spec, `specs/` | [specs/AGENTS.md](specs/AGENTS.md) | Know what kind of work you're doing (Spec work; Specs are cached in `specs/`); WHATWG specifications |
 | WPT: a failure, a run, the report, the runner | [.claude/rules/wpt-workflow.md](.claude/rules/wpt-workflow.md) | Fixing a WPT failure; Keep the progress report current (The 0.1 gate; Keep the roadmap current); The two runs: production and bug-finding; The runner's build modes |
