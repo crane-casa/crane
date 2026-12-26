@@ -424,6 +424,11 @@ pub const ScriptSource = union(enum) {
     /// An inline script's text (`utf8`), which starts at `start` in its
     /// document: what it reports, it reports in the document's lines.
     embedded: struct { utf8: []const u8, start: SourcePosition },
+    /// A text that another thread has parsed (`scriptStreamBegin`): `utf8` is
+    /// exactly what was pushed. The script is made from that parse where it
+    /// has ended, and from `utf8` here where it was rejected or has not. The
+    /// stream stays its owner's, who releases it after the call.
+    parsed: struct { utf8: []const u8, stream: *ScriptStream },
 };
 
 /// HTML "getting the current value of the event handler", step 3: an event
@@ -873,6 +878,14 @@ pub const AgentClock = extern struct {
     wall_now: *const fn (context: ?*anyopaque) callconv(.c) i64,
 };
 
+/// What `HostHooks.importMetaResolve` answers, OWNED (the allocator it was given).
+pub const MetaResolution = union(enum) {
+    /// The URL, serialized.
+    url: []u8,
+    /// The message of the TypeError.
+    refused: []u8,
+};
+
 /// The host's side of the ECMAScript host hooks, installed per agent. A hook
 /// whose capability the engine lacks is never called.
 pub const HostHooks = struct {
@@ -897,16 +910,22 @@ pub const HostHooks = struct {
     /// serialization of url." Resolving reads only moduleScript's settings
     /// object - `realm`'s - and its base URL, which import.meta.url
     /// serializes: the engine passes those. The result is OWNED
-    /// (`allocator`); null is the failure "resolve a module specifier"
-    /// throws, which the engine throws as a TypeError. An engine that does
-    /// not call this makes no `resolve` on import.meta.
-    importMetaResolve: ?*const fn (host: ?*anyopaque, realm: Context, base_url: []const u8, specifier: []const u8, allocator: std.mem.Allocator) ?[]u8 = null,
+    /// (`allocator`): the URL, or the message of the TypeError "resolve a
+    /// module specifier" throws, which the engine makes and throws. Null - the
+    /// host has no memory, or no settings object for the realm - is a
+    /// TypeError in the engine's words. An engine that does not call this
+    /// makes no `resolve` on import.meta.
+    importMetaResolve: ?*const fn (host: ?*anyopaque, realm: Context, base_url: []const u8, specifier: []const u8, allocator: std.mem.Allocator) ?MetaResolution = null,
     /// HostPromiseRejectionTracker [promise_rejection_tracking]. `promise`
     /// OWNED. `reason` OWNED: on "reject" the rejection value - the promise's
     /// [[PromiseResult]] from then on, which the host keeps beside the promise
     /// because no operation reads [[PromiseResult]] (JavaScriptCore has none);
-    /// null on "handle".
-    promiseRejectionTracker: ?*const fn (host: ?*anyopaque, realm: Context, promise: Owned, operation: RejectionOperation, reason: ?Owned) void = null,
+    /// null on "handle". `muted`: the running script is a classic script whose
+    /// errors are muted, and HTML's step 2 returns: the host fires no event for
+    /// this one and tells the agent's inspector alone, as Blink does
+    /// (RejectedPromises::Message::Report); an engine calls this for one only
+    /// where the realm is registered with an inspector.
+    promiseRejectionTracker: ?*const fn (host: ?*anyopaque, realm: Context, promise: Owned, operation: RejectionOperation, reason: ?Owned, muted: bool) void = null,
     /// HTML HostEnqueuePromiseJob step 2.4: a
     /// promise job itself ended with an exception - a capability's reject
     /// function threw, which only a species constructor's own can - and the
@@ -1347,6 +1366,12 @@ pub const WindowRealmOptions = struct {
     /// interface object or member (WebIDL 3.3.13). True, the default, keeps
     /// every construct exposed, as before.
     secure_context: bool = true,
+    /// What the tab that the realm is made for emulates, now. The realm
+    /// records it (ContextData.emulates); its objects have the members that
+    /// codegen keeps off every other page's (`emulated_properties`; GitHub
+    /// #145): with touch the touch events' handlers (Touch Events, "expose
+    /// legacy touch event APIs"), on a phone `orientation` and its handler.
+    emulates: runtime.Emulates = .{},
     /// HTML "create a new realm" step 5: whether the agent cluster of the
     /// agent the realm is made in has a cross-origin isolation mode other
     /// than "none" ("logical" or "concrete") - a Window's: its browsing
@@ -1900,6 +1925,27 @@ pub inline fn resumeScripts(agent: *Agent) void {
     impl.resumeScripts(agent);
 }
 
+/// How often a callback or a microtask checkpoint of `agent` did not run to
+/// its end because of its host: an abort ended it (`abortRunningScript`,
+/// `abortInterruptedScript`, `killAgent`, its memory limit), or it was not
+/// begun, the agent being killed or the scripts of its tab switched off. What
+/// script itself ends early, by a throw, does not count. On the agent's own
+/// thread.
+///
+/// It is for steps that act on what script has done by the time that it
+/// returns: they read the number before and after, and when it is another one,
+/// something that they called has stopped in the middle. IndexedDB commits a
+/// transaction at the end of an event only when everything that the event
+/// called was run (dom.fire_event.dispatchTrustedWithThrows; GitHub #1581).
+/// A callback's own answer says it as well (`error.ScriptAborted`), but nobody
+/// hears of the promise reactions behind it, which a checkpoint that an abort
+/// ends drops. Only a change means something: one abort counts for the
+/// callback that it ended and for the checkpoint which that ran in, and the
+/// number wraps. An engine that cannot be aborted answers 0.
+pub inline fn scriptsCutShort(agent: *Agent) u32 {
+    return impl.scriptsCutShort(agent);
+}
+
 /// End `agent` for good, as a browser ends a content process at shutdown,
 /// never waiting for the page's script. In Gecko this operation is the
 /// first step: the parent has the child's hang-monitor thread call
@@ -2391,8 +2437,9 @@ pub const InspectorGroup = u64;
 /// an event - as UTF-8 JSON, BORROWED for the call. Called on the agent's
 /// thread from inside the engine (a dispatch, a script that logs, a microtask
 /// checkpoint): the host queues the message and calls no engine operation of
-/// this session from it. An agent that is killed (`killAgent`, [memory_limit])
-/// sends none any more: a command it was running then stays unanswered.
+/// this session from it. A tab's agent that is killed (`killAgent`,
+/// [memory_limit]) sends none any more: a command it was running then stays
+/// unanswered. A worker's answers until its end.
 pub const InspectorChannel = struct {
     context: ?*anyopaque,
     send: *const fn (context: ?*anyopaque, message: []const u8) void,
@@ -2462,6 +2509,10 @@ pub const InspectorExceptionDetails = struct {
     /// two).
     detailed_message: ?[]const u8 = null,
     url: []const u8 = "",
+    /// The realm's own address, the report's URL where neither `url`, `stack`
+    /// nor the exception names a script: what the browser itself rejects, as
+    /// Blink's SourceLocation::FromMessage takes the execution context's Url().
+    page_url: []const u8 = "",
     line: u32 = 0,
     column: u32 = 0,
     /// Where it happened, captured then (`inspectorCaptureStack`): the
@@ -4090,15 +4141,20 @@ pub inline fn parseTextAsScript(agent: *Agent, source_text: []const u8) error{ N
 /// text's end. OWNED by the caller from `scriptStreamBegin` until
 /// `scriptStreamRelease`.
 ///
+/// And the parse of a script that is going to run (`ScriptSource.parsed`): the
+/// agent's thread then only finishes it, however large it is. V8: 5 M
+/// instructions for 42 scripts of 5.9 MB, against 653 M compiled here.
+///
 /// Threading: every operation on the agent's thread. The parse itself runs
 /// on a thread of the adapter's own (V8: ScriptStreamingTask::Run on a
 /// platform thread, which waits for text inside V8's parked region, so a
 /// parse waiting for text never holds up a collection), and at most four run
-/// in the process: a fifth `scriptStreamBegin` is Busy until one is
-/// released, which may be another agent's and tells nobody. The end of a
+/// in the process: a fifth `scriptStreamBegin` is Busy until one has stopped,
+/// which tells nobody but its own agent's owner of it. The end of a
 /// parse, whatever it is, wakes the agent's loop from that thread
 /// (AgentOptions.engine_task_sink), as a task of the engine's does: who waits
-/// for it asks `scriptStreamState` at each turn. No stream outlives its agent: the agent's end ends every parse
+/// for it is told (`ScriptStreamEnded`), or asks `scriptStreamState` at each
+/// turn. No stream outlives its agent: the agent's end ends every parse
 /// still running and waits for it, a bounded wait; a stream its owner holds
 /// past that is a shell, rejected, that only `scriptStreamRelease` frees.
 pub const ScriptStream = opaque {};
@@ -4113,16 +4169,31 @@ pub const ScriptStreamState = enum(u8) {
     ended,
 };
 
-/// Start a streaming parse of a classic Script for `agent`. Busy: the
-/// process runs as many as it allows (four) - ask again later.
+/// Who is told that a parse has stopped, read to its text's end or not
+/// (`scriptStreamState` says which).
+pub const ScriptStreamEnded = struct {
+    context: *anyopaque,
+    /// Once, on the agent's thread, from `runEngineTasks`: never from inside
+    /// an operation of the stream, never after its release. The agent's loop
+    /// is woken for it (AgentOptions.engine_task_sink), and has pending work
+    /// until then. The steps may begin and release streams, this one too.
+    steps: *const fn (context: *anyopaque) void,
+};
+
+/// Start a streaming parse of a classic Script for `agent`, and tell `ended`
+/// when it has stopped; null for an owner that asks (`scriptStreamState`).
+/// Busy: the process runs as many as it allows (four) - ask again later.
 /// NotSupported where the adapter has none (JavaScriptCore with no engine
 /// linked, QuickJS, the test adapter): the caller parses the whole text with
-/// `parseTextAsScript`.
-pub inline fn scriptStreamBegin(agent: *Agent) error{ NotSupported, Busy, OutOfMemory }!*ScriptStream {
-    return impl.scriptStreamBegin(agent);
+/// `parseTextAsScript`, or where it runs.
+pub inline fn scriptStreamBegin(agent: *Agent, ended: ?ScriptStreamEnded) error{ NotSupported, Busy, OutOfMemory }!*ScriptStream {
+    return impl.scriptStreamBegin(agent, ended);
 }
 
-/// More text: UTF-8 in whole code points, copied. Never blocks.
+/// More text: UTF-8 in whole code points, copied. Never blocks. A stream that
+/// tells its owner is refused the text (OutOfMemory) with which the copies of
+/// the process's parses would pass 16 MB together: the script is compiled
+/// where it runs.
 pub inline fn scriptStreamPush(stream: *ScriptStream, utf8: []const u8) error{OutOfMemory}!void {
     return impl.scriptStreamPush(stream, utf8);
 }
@@ -4227,6 +4298,14 @@ pub inline fn getCopyOfAllowSharedBufferSourceBytes(realm: Context, value: JSVal
 /// a non-shared buffer in place the same way (DOMArrayPiece).
 pub inline fn borrowBufferSourceBytes(realm: Context, value: JSValue) ?[]const u8 {
     return impl.borrowBufferSourceBytes(realm, value);
+}
+
+/// WebIDL "write" `bytes` into a buffer source, from its beginning: an
+/// ArrayBuffer, a SharedArrayBuffer, or a view over either, which has its own
+/// window. False, and nothing is written, where there is room for fewer (a
+/// detached buffer has room for none), and for any other value.
+pub inline fn writeIntoBufferSource(realm: Context, value: JSValue, bytes: []const u8) bool {
+    return impl.writeIntoBufferSource(realm, value, bytes);
 }
 
 /// WebIDL sequence<any>. OWNED slice of OWNED values.

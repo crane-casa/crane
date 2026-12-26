@@ -22,6 +22,7 @@
 #include <libplatform/libplatform.h>
 #include <v8-profiler.h>
 #include <v8-inspector.h>  // engine.evaluateReplScript (lane console1)
+#include <inspector/Runtime.h>  // the type of a wrapped object: engine.inspectorWrap (GitHub #1416)
 // Each agent's C++ heap (cppgc), the wrapper redesign's P3
 // (tmp/redesign/wrapper-redesign-design.md 4.12): build.zig compiles this file
 // with the archive's cppgc defines, so these headers agree with the library.
@@ -89,6 +90,9 @@ public:
 }  // namespace v8::internal
 
 using namespace v8;
+
+// (Behind V8's own headers, whose names it takes.)
+#include "collects.h"
 
 #if defined(CRANE_V8_WRAPPER_APART_FOR_TSAN) && defined(__linux__)
 // -Dsanitize-thread on Linux (build.zig addV8Source, V8Link.wrapper_apart): the test executable links Zig's
@@ -228,9 +232,13 @@ struct PlatformStart {
     int64_t flag_writes = 0;
     /// How many streaming parses (engine.scriptStream*, lane orb1) hold one
     /// of the process's kScriptStreamSlots: claimed by v8_ScriptStream_New,
-    /// freed by v8_ScriptStream_Delete after the parse's thread is joined -
-    /// so at most that many parse threads exist ([ruling orb1-18]).
+    /// given back by the parse's own thread when the parse has stopped
+    /// (v8_ScriptStream_Run) - so at most that many parses run ([ruling
+    /// orb1-18]), beside threads that have only their end left.
     std::atomic<int> script_streams = 0;
+    /// The bytes of text that these parses hold copies of, until each stops
+    /// (kScriptStreamBytes).
+    std::atomic<size_t> script_stream_bytes = 0;
 };
 // process-wide: V8's platform - V8::InitializePlatform once per process, never again after V8::Dispose; its start, flags and end are ordered by its own mutex, and `started` is read with acquire.
 static PlatformStart g_platform;
@@ -1441,6 +1449,16 @@ static bool namesMutedScript(Local<Message> message) {
     return message->IsOpaque() && !message->IsSharedCrossOrigin();
 }
 
+/// Where the exception that `try_catch` caught was thrown: the message that V8 made at the
+/// throw. There is none of an exception that the browser made ("AN EXCEPTION KNOWS WHERE IT
+/// WAS THROWN"), and V8 reads one off its calls here. Empty where nothing was caught that
+/// script could catch.
+static Local<Message> messageOf(Isolate* isolate, const TryCatch& try_catch) {
+    Local<Message> message = try_catch.Message();
+    if (!message.IsEmpty() || !try_catch.HasCaught() || !try_catch.CanContinue()) return message;
+    return Exception::CreateMessage(isolate, try_catch.Exception());
+}
+
 /// Extract exception information from a TryCatch
 ///
 /// This function extracts all available information from a V8 exception:
@@ -1472,7 +1490,7 @@ static V8ErrorInfo* extractException(Isolate* isolate, TryCatch* try_catch) {
     }
     
     // Extract detailed message information
-    Local<Message> message = try_catch->Message();
+    Local<Message> message = messageOf(isolate, *try_catch);
     if (!message.IsEmpty()) {
         Local<Context> ctx = isolate->GetCurrentContext();
         
@@ -5227,7 +5245,7 @@ static PlatformAnchor* platformAnchorAt(Isolate* isolate, uintptr_t address) {
 uintptr_t v8_Debug_ArrayItem(Isolate* isolate, uintptr_t address, uint32_t index, uint32_t* length) {
     HandleScope handle_scope(isolate);
     uintptr_t* slot = &address;
-    Local<Value> object = Local<Value>::New(isolate, *reinterpret_cast<const Local<Value>*>(&slot));
+    Local<Value> object = (Local<Value>::New)(isolate, *reinterpret_cast<const Local<Value>*>(&slot));
     if (!object->IsArray()) return 0;
     *length = object.As<Array>()->Length();
     Local<Context> context;
@@ -5856,6 +5874,19 @@ struct Region {
 };
 
 struct IsolateData {
+#if CRANE_COLLECTS
+    /// What `collects` goes by (collects.h).
+    struct {
+        /// How many places are left to the one where a test wants a collection: 1 is the next one, 0 none.
+        uint32_t left = 0;
+        /// Whether that is a full one.
+        bool full = false;
+        /// What a collection does here is no place.
+        bool within = false;
+        /// The last number that a build drew which collects by itself: the same ones in each run.
+        uint64_t drawn = 0x9E3779B97F4A7C15;
+    } collects;
+#endif
     /// The adapter's microtask suppression scopes open on the isolate's
     /// stack (SuppressHostMicrotasks): while not 0, the host performs no
     /// checkpoint of any of the isolate's queues - the default and each
@@ -5979,6 +6010,12 @@ struct IsolateData {
     /// The traces that exceptions of this isolate's scripts hold (ScriptTraces,
     /// "WHERE A SCRIPT MADE AN EXCEPTION"), and the stacks that are known.
     ScriptTraces script_traces;
+    /// Exceptions that were thrown with no v8::Message ("AN EXCEPTION KNOWS WHERE IT
+    /// WAS THROWN"; COUNT_FOR_TESTS).
+    uint64_t throws_with_no_message = 0;
+    /// How many commands of DevTools clients V8's inspector is at, one inside the other
+    /// (InspectorAnswers).
+    uint32_t inspector_commands = 0;
     /// The interfaces whose objects have no state (stateless_objects.zig): how
     /// many there are, and the instance that stands for those of the one
     /// numbered `number`, from 1 on, in the realm registered as `realm_entry`.
@@ -10719,10 +10756,10 @@ static void* scriptFunctionRealmEntry(Isolate* isolate, Local<Value> value);
 extern "C" void* v8_TracedHold_NewCallback(Isolate* isolate, Global<Value>* source, void** script_realm) {
     *script_realm = nullptr;
     if (!source || source->IsEmpty()) return nullptr;
-    HoldSlab* slab = holdSlabOf(isolate);
     HandleScope scope(isolate);
+    // Before the slab, as v8_TracedHold_New reads it.
     Local<Value> value = source->Get(isolate);
-    void* hold = slab->make(isolate, value);
+    void* hold = holdSlabOf(isolate)->make(isolate, value);
     *script_realm = scriptFunctionRealmEntry(isolate, value);
     return hold;
 }
@@ -11287,6 +11324,37 @@ extern "C" void v8_test_Isolate_MinorGC(Isolate* isolate, uint32_t n) {
     }
 }
 
+/// Tests alone: empty `isolate`'s young generation (entered by the caller) and
+/// fill it again but for its last `room` bytes, so that the first allocation
+/// they are too few for begins a young collection. A test that goes through
+/// `room` has one at every allocation of a call, one after the other
+/// (tests/v8/every_allocation.zig; GitHub #1632), which filling by the
+/// thousand meets by chance. Whole words. What is left is V8's own count
+/// (SemiSpaceNewSpace::Available: the page's rest and the pages after it).
+/// False, with no more filled in, when `room` cannot be reached.
+extern "C" bool v8_test_Isolate_LeaveYoung(Isolate* isolate, uint32_t room) {
+    v8_test_Isolate_MinorGC(isolate, 2);
+    HeapSpaceStatistics statistics;
+    size_t space = 0;
+    while (isolate->GetHeapSpaceStatistics(&statistics, space) && strcmp(statistics.space_name(), "new_space") != 0) space++;
+    // A one-byte String is its header - map, hash, length - and its
+    // characters, in whole words; one of fewer than three is V8's own. The
+    // longest is far from what V8 would keep a page's rest for.
+    constexpr size_t kHeader = 12, kLeast = 16, kMost = 1024;
+    uint8_t text[kMost];
+    memset(text, 'x', sizeof text);
+    while (isolate->GetHeapSpaceStatistics(&statistics, space)) {
+        const size_t left = statistics.space_available_size();
+        if (left == room) return true;
+        if (left < room + kLeast) return false;
+        const size_t over = left - room;
+        const size_t size = over <= kMost ? over : std::min(kMost, over - kLeast);
+        HandleScope scope(isolate);
+        (void)String::NewFromOneByte(isolate, text, NewStringType::kNormal, static_cast<int>(size - kHeader));
+    }
+    return false;
+}
+
 /// The bytes of the objects alive on `isolate`'s C++ heap, counted object by
 /// object (cppgc's detailed statistics: it finishes a running sweep and
 /// gives back the linear allocation buffers first, so freed objects, free
@@ -11797,14 +11865,13 @@ extern "C" bool v8_test_Isolate_CppHeapIsMarking(Isolate* isolate) {
 /// tests/v8: `isolate`'s concurrent optimizing compiles have ended and are
 /// disposed when this returns - V8's test API Isolate::ClearCachesForTesting,
 /// AbortConcurrentOptimization(kBlock) over TurboFan's and Maglev's
-/// dispatchers (it clears the compilation cache too, which Crane starts V8
-/// without). A compile job in flight holds its function through persistent
-/// handles, and with it the function's context: a page left while one runs
-/// survives the collection that should take it (GitHub #542). The product
-/// waits the same way before a critical notice (endConcurrentCompiles, GitHub
-/// #546); a test calls this hook to end the compiles at other points, or after
-/// it lets a held job go. Never called from product code. On the isolate's
-/// thread, the isolate entered.
+/// dispatchers (it clears the compilation cache too). A compile job in flight
+/// holds its function through persistent handles, and with it the function's
+/// context: a page left while one runs survives the collection that should take
+/// it (GitHub #542). The product waits the same way before a critical notice
+/// (endConcurrentCompiles, GitHub #546); a test calls this hook to end the
+/// compiles at other points, or after it lets a held job go. Never called from
+/// product code. On the isolate's thread, the isolate entered.
 extern "C" void v8_test_Isolate_FinishConcurrentCompiles(Isolate* isolate) {
     if (!isolate) return;
     isolate->ClearCachesForTesting();
@@ -13323,13 +13390,17 @@ void v8_Context_KeepEndedOrigin(Global<Context>* context_handle, const uint8_t* 
     if (g_snapshot_mode) return;
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
+    // Before the String, which can collect: a detached realm has its context
+    // by a weak handle.
+    Local<Context> context = context_handle->Get(isolate);
+    if (context.IsEmpty()) return;
     Local<Value> kept = True(isolate);
     if (origin) {
         Local<String> bytes;
         if (!String::NewFromOneByte(isolate, origin, NewStringType::kNormal, static_cast<int>(len)).ToLocal(&bytes)) return;
         kept = bytes;
     }
-    keepInRealm(isolate, isolateData(isolate), context_handle->Get(isolate), kKeptEndedOrigin, kept);
+    keepInRealm(isolate, isolateData(isolate), context, kKeptEndedOrigin, kept);
 }
 
 void v8_Isolate_ThrowException(Isolate* isolate, Global<Value>* exception) {
@@ -15882,7 +15953,7 @@ static bool readsMapFacts(Isolate* isolate, Local<Context> context, IsolateData*
     const auto smiAt = [](Local<Value> array, uint32_t i) { return internal::Internals::SmiValue(elementAt(taggedAddress(array), i)); };
     Local<Value> smis;
     if (!JSON::Parse(context, String::NewFromUtf8Literal(isolate, "[5, 6]")).ToLocal(&smis)) return false;
-    Local<Value> hole = Local<Value>::New(isolate, Array::New(isolate, 3));
+    Local<Value> hole = (Local<Value>::New)(isolate, Array::New(isolate, 3));
     const internal::Address nothing = elementAt(taggedAddress(hole), 1);
     right = right && elementsKindOf(taggedAddress(packed)) == kPacked && elementAt(taggedAddress(packed), 0) == taggedAddress(a) && smiAt(packed, 1) == -7 &&
             elementsKindOf(taggedAddress(smis)) == kPackedSmis && smiAt(smis, 0) == 5 && smiAt(smis, 1) == 6 && elementsKindOf(taggedAddress(hole)) == kHoley &&
@@ -15952,11 +16023,13 @@ V8_INLINE static DictionaryShape& shapeAt(DictionaryType* type, uint32_t map) {
 
 /// shapeOf for a map that is not known, or not since the last collection.
 static const DictionaryShape* learnShape(Isolate* isolate, Local<Context> context, IsolateData* record, DictionaryType* type, const Dictionary* dictionary, Local<Object> object) {
-    const internal::Address map = mapOf(taggedAddress(object));
     // V8's JS_OBJECT_TYPE: a literal's object, or an instance of a class of the page's own.
     if (dictionary->count > 64 || internal::Internals::GetInstanceType(taggedAddress(object)) != internal::Internals::kJSObjectType) return nullptr;
     NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
     if (!readsMapFacts(isolate, context, record)) return nullptr;
+    // Read after that, which makes objects to ask V8 by, the first time in an agent: a full collection there may move
+    // the map, whose address is no handle (GitHub #1645).
+    const internal::Address map = mapOf(taggedAddress(object));
     const MapFacts facts = MapFacts::of(map);
     if (facts.inDictionary() || facts.ownNames() > kMostNames) return nullptr;
     if (dictionary->count <= kFewMembers && (type->seen != static_cast<uint32_t>(map) || type->seen_collection != record->collection_serial)) {
@@ -16063,7 +16136,7 @@ static int readGiven(Isolate* isolate, Local<Context> context, const DictionaryT
             const internal::Address field = place ? fieldOf(taggedAddress(object), place) : 0;
             // The box of a number is the object's: V8 gives a copy of it.
             if (place && !(internal::Internals::HasHeapObjectTag(field) && lookAt(&field)->IsNumber())) {
-                got = Local<Value>::New(isolate, lookAt(&field));
+                got = (Local<Value>::New)(isolate, lookAt(&field));
                 COUNT_FOR_TESTS(isolateData(isolate)->dictionary_members_in_place, 1);
             } else if (!object->Get(context, type.keys[static_cast<size_t>(i)].Get(isolate)).ToLocal(&got)) {
                 // A data property: only an agent that is ending has no answer.
@@ -16335,7 +16408,7 @@ struct TextRoom {
             // Its characters are in the object, a byte each.
             memcpy(to, reinterpret_cast<const char*>(value - internal::kHeapObjectTag + internal::Internals::kStringResourceOffset), count);
         } else {
-            Local<String> text = Local<Value>::New(isolate, lookAt(&value)).As<String>();
+            Local<String> text = (Local<Value>::New)(isolate, lookAt(&value)).As<String>();
             if (!text->IsOneByte()) return false;
             text->WriteOneByte(isolate, 0, count, reinterpret_cast<uint8_t*>(to));
         }
@@ -16413,7 +16486,7 @@ static int readListedPairs(Isolate* isolate, Local<Context> context, IsolateData
         // One that iterates as the list does, of the same realm.
         if (!internal::Internals::HasHeapObjectTag(item) || !lookAt(&item)->IsArray() || prototypeOf(mapOf(item)) != prototypeOf(mapOf(taggedAddress(list)))) return kNotPlain;
         if (elementsKindOf(item) > kHoley) return kNotPlain;
-        Local<Array> pair = Local<Value>::New(isolate, lookAt(&item)).As<Array>();
+        Local<Array> pair = (Local<Value>::New)(isolate, lookAt(&item)).As<Array>();
         if (pair->Length() != 2) return kNotPlain;
         if (!room->take(isolate, elementAt(taggedAddress(pair), 0), &pairs[i].name, &pairs[i].name_length) ||
             !room->take(isolate, elementAt(taggedAddress(pair), 1), &pairs[i].value, &pairs[i].value_length)) return kNotPlain;
@@ -16584,7 +16657,7 @@ bool v8_FunctionCallbackInfo_ReadPlainDictionary(const FunctionCallbackInfo<Valu
             read.number = got.As<Number>()->Value();
             read.state = kMemberNumber;
         } else if (member.kind == kDictionaryAny || member.kind == kDictionaryValue) {
-            read.lent = reinterpret_cast<uintptr_t>(*(place ? Local<Value>::New(isolate, got) : got));
+            read.lent = reinterpret_cast<uintptr_t>(*(place ? (Local<Value>::New)(isolate, got) : got));
             read.state = kMemberLent;
         } else {
             return false;
@@ -19280,11 +19353,15 @@ bool v8_FunctionCallbackInfo_ReturnHeldInRealm(const FunctionCallbackInfo<Value>
 }
 
 /// `v8_FunctionCallbackInfo_ReturnHeld`'s object, by a handle, of the platform
-/// object whose wrapper `wrapper` is. OWNED.
+/// object whose wrapper `wrapper` is. BORROWED, and maybe the node's own slot,
+/// which keeps nothing: it is read before the copy is made, whose allocation
+/// may collect the wrapper (GitHub #1632). OWNED; null for an empty `wrapper`.
 Global<Object>* v8_Object_NewHeld(Isolate* isolate, Global<Object>* prepared, Global<Object>* wrapper) {
     HandleScope scope(isolate);
+    Local<Object> of = wrapper->Get(isolate);
+    if (of.IsEmpty()) return nullptr;
     Local<Object> made = prepared->Get(isolate)->Clone(isolate);
-    made->SetInternalField(0, wrapper->Get(isolate));
+    made->SetInternalField(0, of);
     return trackHandle(new Global<Object>(isolate, made));
 }
 
@@ -25902,7 +25979,7 @@ void v8_ObservableArray_KeepItems(Global<Object>* handler, uint32_t had, Global<
         for (uint32_t i = 0; i < count; i++) {
             const uintptr_t word = cage + items[i];
             const uintptr_t* slot = &word;
-            kept[i] = Local<Value>::New(isolate, ObservableArrayValueAt(slot));
+            kept[i] = (Local<Value>::New)(isolate, ObservableArrayValueAt(slot));
         }
         return ObservableArrayKeepArray(isolate, keeper, had, kept);
     }
@@ -27673,6 +27750,11 @@ bool v8_Isolate_CurrentScriptHasMutedErrors(Isolate* isolate) {
            array->Get(isolate, 2)->IsTrue();
 }
 
+struct CraneScriptStream;
+static ScriptCompiler::StreamedSource* streamedSourceOf(CraneScriptStream* stream);
+static V8ScriptCompileResult* compileClassicScript(Global<Context>* context, Global<String>* source, Global<String>* resource_name,
+                                                   int line_offset, int column_offset, void* host_defined, bool muted_errors, CraneScriptStream* stream);
+
 /// Compile a classic script with a ScriptOrigin naming `resource_name` (null:
 /// the empty string), at `line_offset` / `column_offset` in it (0-based: an
 /// inline script's start in its document, the engine protocol's
@@ -27688,6 +27770,35 @@ V8ScriptCompileResult* v8_Script_CompileWithHostDefined_Safe(
     int column_offset,
     void* host_defined,
     bool muted_errors
+) {
+    return compileClassicScript(context, source, resource_name, line_offset, column_offset, host_defined, muted_errors, nullptr);
+}
+
+/// v8_Script_CompileWithHostDefined_Safe of a text that `stream` has parsed to
+/// its end (v8_ScriptStream_State 2), once: `source` is that text.
+V8ScriptCompileResult* v8_Script_CompileStreamed_Safe(
+    Global<Context>* context,
+    Global<String>* source,
+    Global<String>* resource_name,
+    void* host_defined,
+    bool muted_errors,
+    CraneScriptStream* stream
+) {
+    return compileClassicScript(context, source, resource_name, 0, 0, host_defined, muted_errors, stream);
+}
+
+} // extern "C"
+
+/// The two above: made here from `source`, or from the parse that `stream` has of it.
+static V8ScriptCompileResult* compileClassicScript(
+    Global<Context>* context,
+    Global<String>* source,
+    Global<String>* resource_name,
+    int line_offset,
+    int column_offset,
+    void* host_defined,
+    bool muted_errors,
+    CraneScriptStream* stream
 ) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
@@ -27714,7 +27825,9 @@ V8ScriptCompileResult* v8_Script_CompileWithHostDefined_Safe(
     ScriptOrigin origin(local_resource_name, line_offset, column_offset, !muted_errors, -1, Local<Value>(), muted_errors, false, false, host_defined_options);
 
     TryCatch try_catch(isolate);
-    MaybeLocal<Script> maybe_script = Script::Compile(local_context, local_source, &origin);
+    MaybeLocal<Script> maybe_script = stream
+        ? ScriptCompiler::Compile(local_context, streamedSourceOf(stream), local_source, origin)
+        : Script::Compile(local_context, local_source, &origin);
     if (try_catch.HasCaught()) {
         result->error = extractException(isolate, &try_catch);
         return result;
@@ -27733,6 +27846,8 @@ V8ScriptCompileResult* v8_Script_CompileWithHostDefined_Safe(
     result->script = trackHandle(new Global<Script>(isolate, maybe_script.ToLocalChecked()));
     return result;
 }
+
+extern "C" {
 
 /// HTML "run a classic script" with rethrow errors true (steps 5-8), for the
 /// engine protocol's runClassicScriptRethrowingErrors: compile `source` as a
@@ -28438,9 +28553,10 @@ typedef void (*ProtocolDynamicImportDispatch)(
     Global<Promise::Resolver>* resolver
 );
 typedef const char* (*ProtocolImportMetaUrlDispatch)(Isolate* isolate, Global<Module>* module, int identity_hash, size_t* len);
-/// import.meta.resolve's steps after ToString: the serialized URL (malloc'd,
-/// the caller frees it) or null for failure.
-typedef char* (*ProtocolImportMetaResolveDispatch)(Isolate* isolate, Global<Context>* context, const char* base_url, size_t base_url_len, const char* specifier, size_t specifier_len, size_t* len);
+/// import.meta.resolve's steps after ToString: the serialized URL, or with
+/// `refused` set the message of the TypeError (malloc'd, the caller frees it);
+/// or null.
+typedef char* (*ProtocolImportMetaResolveDispatch)(Isolate* isolate, Global<Context>* context, const char* base_url, size_t base_url_len, const char* specifier, size_t specifier_len, size_t* len, bool* refused);
 
 // process-wide: the one Zig dispatcher (protocol_modules.onDynamicImport) every agent's isolate calls, finding its agent by isolate; set at process start (protocol_agents.initializeEngine), never per agent (createAgent wrote it on each agent's thread: tsanfix1, F1). Atomic, as g_protocol_promise_dispatch.
 static std::atomic<ProtocolDynamicImportDispatch> g_protocol_dynamic_import{nullptr};
@@ -28525,18 +28641,25 @@ static void ProtocolImportMetaResolve(const FunctionCallbackInfo<Value>& info) {
     String::Utf8Value specifier_utf8(isolate, specifier);
     Global<Context> realm(isolate, context);
     size_t len = 0;
-    char* url = dispatch
-        ? dispatch(isolate, &realm, *base_utf8 ? *base_utf8 : "", base_utf8.length(), *specifier_utf8 ? *specifier_utf8 : "", specifier_utf8.length(), &len)
+    bool refused = false;
+    char* text = dispatch
+        ? dispatch(isolate, &realm, *base_utf8 ? *base_utf8 : "", base_utf8.length(), *specifier_utf8 ? *specifier_utf8 : "", specifier_utf8.length(), &len, &refused)
         : nullptr;
-    if (!url) {
+    if (!text) {
         isolate->ThrowException(Exception::TypeError(String::NewFromUtf8Literal(isolate, "Failed to resolve module specifier")));
         return;
     }
-    // Step 4.3: return the serialization of url.
     Local<String> result;
-    bool made = String::NewFromUtf8(isolate, url, NewStringType::kNormal, static_cast<int>(len)).ToLocal(&result);
-    free(url);
-    if (made) info.GetReturnValue().Set(result);
+    bool made = String::NewFromUtf8(isolate, text, NewStringType::kNormal, static_cast<int>(len)).ToLocal(&result);
+    free(text);
+    if (!made) return;
+    // "Resolve a module specifier" throws a TypeError, whose words are the host's.
+    if (refused) {
+        isolate->ThrowException(Exception::TypeError(result));
+        return;
+    }
+    // Step 4.3: return the serialization of url.
+    info.GetReturnValue().Set(result);
 }
 
 /// HostGetImportMetaProperties: import.meta.url, from the host's module
@@ -28795,9 +28918,8 @@ static V8ErrorInfo* errorInfoOf(Isolate* isolate, Local<Context> ctx, Local<Mess
 /// v8::Exception::CreateMessage, asked after the call has returned, can only
 /// read a stack an Error object captured when it was made: a thrown string or
 /// number has none, and no frame is left to capture. `exception` is null.
-/// Null when the TryCatch has no message.
 static V8ErrorInfo* errorInfoAtThrowSite(Isolate* isolate, Local<Context> ctx, TryCatch& try_catch) {
-    Local<Message> message = try_catch.Message();
+    Local<Message> message = messageOf(isolate, try_catch);
     if (message.IsEmpty()) return nullptr;
     return errorInfoOf(isolate, ctx, message, try_catch.Exception());
 }
@@ -30634,6 +30756,26 @@ void v8_Isolate_RequestInterrupt(Isolate* isolate, v8::InterruptCallback callbac
     if (isolate && callback) isolate->RequestInterrupt(callback, data);
 }
 
+// [agent_kill] One call of the host's on a thread of the platform's (ffi.zig).
+// The platform is the process's and is never deleted (PlatformStart); a call
+// that is due when the process exits does not come.
+void v8_Platform_CallOnWorkerThread(void (*call)(void*), void* data, uint32_t milliseconds) {
+    class Call final : public Task {
+     public:
+        // The fields go to the other thread with `data_`: V8 hands the task on
+        // under a lock that ThreadSanitizer does not see.
+        Call(void (*call)(void*), void* data) : call_(call) { data_.store(data, std::memory_order_release); }
+        void Run() override {
+            void* data = data_.load(std::memory_order_acquire);
+            call_(data);
+        }
+     private:
+        void (*call_)(void*);
+        std::atomic<void*> data_;
+    };
+    g_platform.platform->PostDelayedTaskOnWorkerThread(TaskPriority::kUserVisible, std::make_unique<Call>(call, data), milliseconds / 1000.0);
+}
+
 // engine.abortInterruptedScript (lane cdpworker1, GH #130): the callback V8
 // runs once the outermost API call into script has returned (call depth back
 // at zero), as V8's inspector ends Runtime.terminateExecution
@@ -31836,6 +31978,78 @@ V8_NOINLINE static CraneScriptTrace* makeTrace(Isolate* isolate, IsolateData* re
     return &trace->held;
 }
 
+// ---- AN EXCEPTION KNOWS WHERE IT WAS THROWN (node650, GitHub #928) ----
+//
+// V8 makes a v8::Message of what is thrown, which says where that was: it goes over the
+// calls that are under way and makes an object for it (15.7.112.43 src/execution/
+// isolate.cc ThrowInternal, ComputeLocation). Whoever reports an exception that nobody
+// caught reads it, and a page that catches one drops it. An exception that the browser
+// makes for a member that it throws from has gone over the same calls a moment before,
+// for its `stack` (v8_PlatformWrapper_CaptureStack; Exception::TypeError): 3,000 of the
+// 14,300 instructions of a call that fails were for hearing it again. So such a one is
+// thrown with no message, and the report asks V8 for one of the calls that the exception
+// has (Exception::CreateMessage, messageOf): the first with a script's place is the one that
+// ComputeLocation finds.
+//
+// Not where the exception has no calls, since the page asked for none
+// (Error.stackTraceLimit). Nor for what a script throws, or throws again: that may be a
+// text, or an exception from elsewhere. Nor while V8's inspector does what a DevTools
+// client asked for: it evaluates in a catch of its own, and what it answers of an exception
+// is what the message says (src/inspector/injected-script.cc createExceptionDetails). What a
+// page does by itself is as ever while a client is there, which it is in each page that
+// Puppeteer opens; and every agent of a Browser has an inspector, client or none.
+//
+// Blink throws with a message, always (platform/bindings/v8_throw_exception.cc). Gecko
+// keeps one place for both, the exception's (js/src/jsexn.cpp ErrorObject, from the saved
+// frame), and so does WebKit (JSC ErrorInstance).
+//
+// The message is not made when the innermost TryCatch around the script asks for none
+// (TryCatch::SetCaptureMessage), and that one is asked for the length of the throw. V8
+// knows which it is, and its header keeps the link to it private, and what it was told:
+// the names in an explicit instantiation's arguments are not access-checked
+// ([temp.spec.general]), as in V8FrameConstant.
+extern "C++" {
+using CatchLink = TryCatch* TryCatch::*;
+using CatchQuestion = bool (TryCatch::*)() const;
+struct OfACatch {
+    friend CatchLink theOneAround(OfACatch);
+    friend CatchQuestion wantsMessage(OfACatch);
+};
+template <typename Of, CatchLink kAround, CatchQuestion kWantsMessage>
+struct PrivateOfACatch {
+    friend CatchLink theOneAround(Of) { return kAround; }
+    friend CatchQuestion wantsMessage(Of) { return kWantsMessage; }
+};
+template struct PrivateOfACatch<OfACatch, &TryCatch::next_, &TryCatch::capture_message>;
+}  // extern "C++"
+
+/// Isolate::ThrowException of an exception that was made a moment ago, for the throw, in
+/// `isolate`'s current realm or another, by a member that the script called.
+extern "C" void v8_Isolate_ThrowMade(Isolate* isolate, Global<Value>* exception) {
+    HandleScope scope(isolate);
+    Local<Value> thrown = exception->Get(isolate);
+    IsolateData* record = isolateData(isolate);
+    TryCatch* around = nullptr;
+    Local<Context> its;
+    KeptMember kept;
+    if (record && record->inspector_commands == 0 && thrown->IsObject() && thrown.As<Object>()->GetCreationContext(isolate).ToLocal(&its) &&
+        stackTraceLimit(isolate, record, its, &kept) > 0) {
+        TryCatch here(isolate);
+        around = here.*theOneAround(OfACatch{});
+        // Nor is the message of an earlier exception left, which would be taken for this one's.
+        here.Reset();
+    }
+    // (A verbose one hears of all that passes it, by the message.)
+    if (!around || around->IsVerbose() || !(around->*wantsMessage(OfACatch{}))()) {
+        isolate->ThrowException(thrown);
+        return;
+    }
+    COUNT_FOR_TESTS(record->throws_with_no_message, 1);
+    around->SetCaptureMessage(false);
+    isolate->ThrowException(thrown);
+    around->SetCaptureMessage(true);
+}
+
 /// The calls that led to the construct call `info`, for the exception that it makes, whose
 /// COUNT they are given with. Null when there are none to tell of.
 extern "C" CraneScriptTrace* v8_FunctionCallbackInfo_TakeTrace(const FunctionCallbackInfo<Value>* info) {
@@ -31863,11 +32077,13 @@ extern "C" CraneScriptTrace* v8_FunctionCallbackInfo_TakeTrace(const FunctionCal
 }
 
 /// The traces that V8 made for exceptions of `isolate`'s scripts (0), the exceptions that took
-/// one that was there (1; both COUNT_FOR_TESTS), and the traces that live (2).
+/// one that was there (1), the traces that live (2), and the exceptions that the browser
+/// threw with no message (3; COUNT_FOR_TESTS, as the first two).
 extern "C" uint64_t v8_Debug_ScriptTraces(Isolate* isolate, int which) {
     IsolateData* record = isolateData(isolate);
     if (!record) return 0;
     const ScriptTraces& traces = record->script_traces;
+    if (which == 3) return record->throws_with_no_message;
     if (which != 2) return which == 0 ? traces.made : traces.shared;
     uint64_t alive = 0;
     for (const ScriptTraces::Trace* trace = traces.first; trace; trace = trace->next) alive++;
@@ -33451,7 +33667,23 @@ class CraneScriptSourceStream final : public ScriptCompiler::ExternalSourceStrea
     CraneScriptStream* owner_;
 };
 
+/// At most this many streaming parses in the process ([ruling orb1-18]).
+static constexpr int kScriptStreamSlots = 4;
+/// The most text that the process's parses hold copies of together, but for a stream whose owner has no other way (Fetch's check): V8 owns what it is
+/// handed and keeps it until the parse stops, and whoever runs the script needs the text after that, so a parse takes its text twice while it runs.
+static constexpr size_t kScriptStreamBytes = 16 * 1024 * 1024;
+/// The most text in one of the pieces that GetMoreData hands over: a parse that is cancelled has at most this much left to read.
+static constexpr size_t kScriptStreamPiece = 64 * 1024;
+
 struct CraneScriptStream {
+    /// Refused the text with which the copies would pass kScriptStreamBytes.
+    bool bounded = false;
+    /// It holds one of the process's slots. Under `mutex`, or with nobody else there.
+    bool holds_slot = true;
+    /// Text was pushed: what comes is not the text's beginning. The agent's thread alone.
+    bool begun = false;
+    /// The text pushed, in bytes, that is part of the process's `script_stream_bytes`: until the parse stops.
+    size_t counted = 0;
     /// Orders everything below between the agent's thread and the parse's.
     std::mutex mutex;
     std::condition_variable cv;
@@ -33482,15 +33714,31 @@ size_t CraneScriptSourceStream::GetMoreData(const uint8_t** src) {
     return 0;
 }
 
-/// At most this many streaming parses in the process ([ruling orb1-18]).
-static constexpr int kScriptStreamSlots = 4;
+static ScriptCompiler::StreamedSource* streamedSourceOf(CraneScriptStream* stream) {
+    return stream->source.get();
+}
+
+/// The slot goes back, once.
+static void giveBackSlot(CraneScriptStream* stream) {
+    if (!stream->holds_slot) return;
+    stream->holds_slot = false;
+    g_platform.script_streams.fetch_sub(1, std::memory_order_acq_rel);
+}
+
+/// No copy of the text is left: V8 has freed what it took (its parse is over), and the rest goes here. With the stream's mutex, or with nobody else there.
+static void forgetText(CraneScriptStream* stream) {
+    stream->chunks.clear();
+    g_platform.script_stream_bytes.fetch_sub(stream->counted, std::memory_order_acq_rel);
+    stream->counted = 0;
+}
 
 extern "C" {
 
 /// A streaming parse of a classic Script in `isolate` (entered), its task
-/// made and not yet run. `*status`: 1 made; -1 busy (kScriptStreamSlots
+/// made and not yet run; `bounded`: under kScriptStreamBytes with the others.
+/// `*status`: 1 made; -1 busy (kScriptStreamSlots
 /// parses hold the process's slots); -2 out of memory.
-CraneScriptStream* v8_ScriptStream_New(Isolate* isolate, int* status) {
+CraneScriptStream* v8_ScriptStream_New(Isolate* isolate, bool bounded, int* status) {
     int used = g_platform.script_streams.load(std::memory_order_relaxed);
     do {
         if (used >= kScriptStreamSlots) {
@@ -33504,6 +33752,7 @@ CraneScriptStream* v8_ScriptStream_New(Isolate* isolate, int* status) {
         *status = -2;
         return nullptr;
     }
+    stream->bounded = bounded;
     stream->source = std::make_unique<ScriptCompiler::StreamedSource>(
         std::make_unique<CraneScriptSourceStream>(stream), ScriptCompiler::StreamedSource::UTF8);
     {
@@ -33525,20 +33774,52 @@ CraneScriptStream* v8_ScriptStream_New(Isolate* isolate, int* status) {
 void v8_ScriptStream_Run(CraneScriptStream* stream) {
     stream->task->Run();
     std::lock_guard<std::mutex> lock(stream->mutex);
+    forgetText(stream);
+    // Another may begin: what this parse made of a script that waits for its turn holds nothing of the process's.
+    giveBackSlot(stream);
     stream->run_returned = true;
     stream->cv.notify_all();
 }
 
-/// More text, copied; dropped once the input ended. 1 queued; -2 out of
-/// memory.
+/// More text, copied, in pieces of kScriptStreamPiece at most; dropped once
+/// the input ended or the parse stopped. 1 queued; -2 out of memory, or a
+/// bounded stream's text would pass kScriptStreamBytes: none of it is queued.
 int v8_ScriptStream_Push(CraneScriptStream* stream, const uint8_t* data, size_t len) {
     if (len == 0) return 1;
-    std::unique_ptr<uint8_t[]> copy(new (std::nothrow) uint8_t[len]);
-    if (!copy) return -2;
-    memcpy(copy.get(), data, len);
+    // V8 passes over a byte order mark that a stream begins with. The text has none any more: what it begins with is its own, and V8 is handed one to pass over.
+    static constexpr uint8_t kMark[] = {0xEF, 0xBB, 0xBF};
+    const bool marked = !stream->begun && len >= sizeof(kMark) && memcmp(data, kMark, sizeof(kMark)) == 0;
+    stream->begun = true;
+    const size_t held = g_platform.script_stream_bytes.fetch_add(len, std::memory_order_acq_rel) + len;
+    std::deque<std::pair<std::unique_ptr<uint8_t[]>, size_t>> pieces;
+    if (marked) {
+        pieces.emplace_back(new uint8_t[sizeof(kMark)], sizeof(kMark));
+        memcpy(pieces.back().first.get(), kMark, sizeof(kMark));
+    }
+    size_t at = 0;
+    if (!stream->bounded || held <= kScriptStreamBytes) {
+        while (at < len) {
+            size_t size = std::min(kScriptStreamPiece, len - at);
+            // Whole code points: a piece ends before one's first byte.
+            while (at + size < len && size > 1 && (data[at + size] & 0xC0) == 0x80) --size;
+            std::unique_ptr<uint8_t[]> copy(new (std::nothrow) uint8_t[size]);
+            if (!copy) break;
+            memcpy(copy.get(), data + at, size);
+            pieces.emplace_back(std::move(copy), size);
+            at += size;
+        }
+    }
+    if (at < len) {
+        g_platform.script_stream_bytes.fetch_sub(len, std::memory_order_acq_rel);
+        return -2;
+    }
     std::lock_guard<std::mutex> lock(stream->mutex);
-    if (stream->input_ended) return 1;
-    stream->chunks.emplace_back(std::move(copy), len);
+    if (stream->input_ended || stream->run_returned) {
+        g_platform.script_stream_bytes.fetch_sub(len, std::memory_order_acq_rel);
+        return 1;
+    }
+    stream->counted += len;
+    for (auto& piece : pieces) stream->chunks.push_back(std::move(piece));
     stream->cv.notify_all();
     return 1;
 }
@@ -33593,13 +33874,19 @@ int v8_ScriptStream_Finish(Isolate* isolate, PatternMatcher* matcher, CraneScrip
     return 0;
 }
 
-/// Free `stream` and its slot: its parse has stopped and its thread is
+/// Free `stream`, and its slot if it has one still: its parse has stopped and its thread is
 /// joined, or it never ran.
 void v8_ScriptStream_Delete(CraneScriptStream* stream) {
     stream->task.reset();
     stream->source.reset();
+    forgetText(stream);
+    giveBackSlot(stream);
     delete stream;
-    g_platform.script_streams.fetch_sub(1, std::memory_order_acq_rel);
+}
+
+/// The bytes of text that the process's parses hold copies of (tests).
+size_t v8_ScriptStream_BytesHeld() {
+    return g_platform.script_stream_bytes.load(std::memory_order_acquire);
 }
 
 /// How many of the process's slots streaming parses hold (tests).
@@ -34097,18 +34384,23 @@ private:
     std::unordered_map<int, Known> contexts_;
 };
 
-/// A value handed to a session for the command line API's `$0`
-/// (V8InspectorSession::addInspectedObject): how a host wraps a value as a
-/// RemoteObject of that session without V8's generated protocol types,
-/// which the prebuilt does not ship.
-class CraneInspectable final : public v8_inspector::V8InspectorSession::Inspectable {
+/// While V8's inspector does what a client asked for: what it evaluates it evaluates in a
+/// catch of its own, whose message it answers with (v8_Isolate_ThrowMade).
+class InspectorAnswers {
+    CPPGC_STACK_ALLOCATED();
+
 public:
-    CraneInspectable(Isolate* isolate, Local<Value> value) : isolate_(isolate), value_(isolate, value) {}
-    Local<Value> get(Local<Context>) override { return value_.Get(isolate_); }
+    explicit InspectorAnswers(Isolate* isolate) : record_(isolateData(isolate)) {
+        if (record_) record_->inspector_commands += 1;
+    }
+    ~InspectorAnswers() {
+        if (record_) record_->inspector_commands -= 1;
+    }
+    InspectorAnswers(const InspectorAnswers&) = delete;
+    InspectorAnswers& operator=(const InspectorAnswers&) = delete;
 
 private:
-    Isolate* isolate_;
-    Global<Value> value_;
+    IsolateData* const record_;
 };
 
 /// A command of the inspector, whose script's microtasks are part of it
@@ -34298,6 +34590,7 @@ public:
         std::vector<uint16_t> wide;
         InspectorRegion region(owner_, group_);
         InspectorCommandScope command(isolate);
+        InspectorAnswers answers(isolate);
         session_->dispatchProtocolMessage(CraneMessageView(utf8, length, wide));
     }
 
@@ -34309,37 +34602,27 @@ public:
         std::vector<uint16_t> wide;
         InspectorRegion region(owner_, group_);
         NativeStepScope native_step(owner_->isolate());
+        InspectorAnswers answers(owner_->isolate());
         session_->dispatchProtocolMessage(CraneMessageView(utf8, length, wide));
     }
 
-    /// `value`, of the context known as `context_id`, as a Runtime.RemoteObject
-    /// of THIS session in `object_group`: the command line API's `$0`, which
-    /// Runtime.evaluate with includeCommandLineAPI answers with the session's
-    /// last inspected object. The whole response, as the channel gets one, goes
-    /// to `sink`; false when there is none.
-    bool Wrap(int context_id, Local<Value> value, const uint8_t* group, size_t group_length, Send sink, void* sink_host) {
+    /// `value`, of `context`, as a Runtime.RemoteObject of THIS session in
+    /// `object_group` (UTF-8), in the protocol's binary form, to `sink`; false
+    /// when the inspector does not know the context. Blink's ResolveNode
+    /// (core/inspector/resolve_node.cc): the value goes to the session itself,
+    /// and no name of the page's stands between the two (GitHub #1416).
+    bool Wrap(Local<Context> context, Local<Value> value, const uint8_t* group, size_t group_length, Send sink, void* sink_host) {
         if (!session_ || closing_) return false;
         CommandScope in_command(this);
-        session_->addInspectedObject(std::make_unique<CraneInspectable>(owner_->isolate(), value));
-        std::string request = "{\"id\":";
-        const int id = --next_internal_id_;
-        request += std::to_string(id);
-        request += ",\"method\":\"Runtime.evaluate\",\"params\":{\"expression\":\"$0\",\"includeCommandLineAPI\":true,\"silent\":true,\"generatePreview\":false,\"contextId\":";
-        request += std::to_string(context_id);
-        request += ",\"objectGroup\":\"";
-        for (size_t i = 0; i < group_length; ++i) {
-            const char c = static_cast<char>(group[i]);
-            if (c == '"' || c == '\\') request.push_back('\\');
-            request.push_back(c);
-        }
-        request += "\"}}";
-        capture_id_ = id;
-        captured_.clear();
-        captured_any_ = false;
-        DispatchAsStep(reinterpret_cast<const uint8_t*>(request.data()), request.size());
-        capture_id_ = 0;
-        if (!captured_any_) return false;
-        sink(sink_host, captured_.data(), captured_.size());
+        NativeStepScope native_step(owner_->isolate());
+        InspectorAnswers answers(owner_->isolate());
+        std::vector<uint16_t> wide;
+        std::unique_ptr<v8_inspector::protocol::Runtime::API::RemoteObject> object =
+            session_->wrapObject(context, value, CraneMessageView(group, group_length, wide), /*generatePreview=*/false);
+        if (!object) return false;
+        std::vector<uint8_t> bytes;
+        object->AppendSerialized(&bytes);
+        sink(sink_host, bytes.data(), bytes.size());
         return true;
     }
 
@@ -34369,12 +34652,6 @@ public:
 
     void sendResponse(int call_id, std::unique_ptr<v8_inspector::StringBuffer> message) override {
         if (closing_ || !message) return;
-        if (capture_id_ != 0 && call_id == capture_id_) {
-            const v8_inspector::StringView bytes = message->string();
-            captured_.assign(bytes.characters8(), bytes.characters8() + bytes.length());
-            captured_any_ = true;
-            return;
-        }
         Forward(message->string());
     }
     void sendNotification(std::unique_ptr<v8_inspector::StringBuffer> message) override {
@@ -34413,12 +34690,6 @@ private:
     /// The commands of this session on the stack: one whose script the
     /// debugger paused, and what the pause's loop ran inside it.
     int commands_ = 0;
-    /// The internal request whose response is captured (Wrap), never
-    /// forwarded: ids below zero, which a client never sends.
-    int capture_id_ = 0;
-    int next_internal_id_ = 0;
-    std::vector<uint8_t> captured_;
-    bool captured_any_ = false;
     std::shared_ptr<v8_inspector::V8InspectorSession> session_;
 };
 
@@ -34492,7 +34763,9 @@ bool v8_Inspector_CanDispatch(const uint8_t* method, size_t length) {
 
 /// V8Inspector::exceptionThrown in `context`, for `exception` (BORROWED); the
 /// exception id (0 on failure). The stack is the current one when script
-/// runs, else the exception's own.
+/// runs, else the exception's own. `page_url`: the address where neither `url`,
+/// `site` nor the exception names a script, as Blink's SourceLocation::
+/// FromMessage takes the execution context's Url() (GitHub #1463).
 // A stack the inspector captured for a later report (engine.inspectorCaptureStack).
 struct CraneInspectorStack {
     std::unique_ptr<v8_inspector::V8StackTrace> trace;
@@ -34514,6 +34787,7 @@ unsigned v8_Inspector_ExceptionThrown(CraneInspector* inspector, Global<Context>
                                       const uint8_t* message, size_t message_length,
                                       const uint8_t* detailed_message, size_t detailed_message_length,
                                       const uint8_t* url, size_t url_length,
+                                      const uint8_t* page_url, size_t page_url_length,
                                       unsigned line, unsigned column, const CraneInspectorStack* site, const V8ErrorInfo* thrown) {
     if (!inspector || !inspector->inspector() || !context || context->IsEmpty()) return 0;
     Isolate* isolate = inspector->isolate();
@@ -34563,10 +34837,7 @@ unsigned v8_Inspector_ExceptionThrown(CraneInspector* inspector, Global<Context>
             Local<Value> name = message->GetScriptOrigin().ResourceName();
             if (!name.IsEmpty() && name->IsString()) {
                 String::Utf8Value utf8(isolate, name);
-                if (*utf8 && utf8.length() > 0) {
-                    message_url.assign(*utf8, utf8.length());
-                    url_view = CraneMessageView(reinterpret_cast<const uint8_t*>(message_url.data()), message_url.size(), wide_url);
-                }
+                if (*utf8 && utf8.length() > 0) message_url.assign(*utf8, utf8.length());
             }
             line = static_cast<unsigned>(message->GetLineNumber(local).FromMaybe(0));
             int start = message->GetStartColumn(local).FromMaybe(-1);
@@ -34576,6 +34847,8 @@ unsigned v8_Inspector_ExceptionThrown(CraneInspector* inspector, Global<Context>
                 if (!trace.IsEmpty() && trace->GetFrameCount() > 0) stack = inspector->inspector()->createStackTrace(trace);
             }
         }
+        if (message_url.empty() && page_url) message_url.assign(reinterpret_cast<const char*>(page_url), page_url_length);
+        if (!message_url.empty()) url_view = CraneMessageView(reinterpret_cast<const uint8_t*>(message_url.data()), message_url.size(), wide_url);
     }
     // Of a throw that V8 took no stack of there is none: what runs now is its caller.
     if (!stack && !thrown) stack = inspector->inspector()->captureStackTrace(false);
@@ -34684,15 +34957,14 @@ void v8_InspectorSession_Dispatch(CraneInspectorSession* session, const uint8_t*
     if (session && json) session->Dispatch(json, length);
 }
 
-/// engine.inspectorWrap: `value` (BORROWED) of the context known as
-/// `context_id`, as this session's RemoteObject: the Runtime.evaluate
-/// response's JSON to `sink`.
-bool v8_InspectorSession_Wrap(CraneInspectorSession* session, int context_id, Global<Value>* value,
+/// engine.inspectorWrap: `value` (BORROWED) of the entered context as this
+/// session's RemoteObject, in the protocol's binary form, to `sink`.
+bool v8_InspectorSession_Wrap(CraneInspectorSession* session, Global<Value>* value,
                               const uint8_t* group, size_t group_length, CraneInspectorSession::Send sink, void* sink_host) {
     if (!session || !value || value->IsEmpty() || !sink) return false;
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
-    return session->Wrap(context_id, value->Get(isolate), group, group_length, sink, sink_host);
+    return session->Wrap(isolate->GetCurrentContext(), value->Get(isolate), group, group_length, sink, sink_host);
 }
 
 /// engine.inspectorUnwrap: the value (a new Global the caller owns) and its
@@ -34891,6 +35163,7 @@ public:
         // agent's next checkpoint - or here, for input that does not parse.
         InspectorRegion region(owner_, group);
         NativeStepScope native_step(isolate_);
+        InspectorAnswers answers(isolate_);
         current_ = session;
         session->dispatchProtocolMessage(v8_inspector::StringView(json, length));
     }
@@ -35217,13 +35490,15 @@ int v8_Context_SetGlobalPrivate(Global<Context>* context, const char* key, int k
     if (!context || !key) return -1;
     Local<Context> ctx = context->Get(isolate);
     if (ctx.IsEmpty()) return -1;
+    // Before the key: an agent's first is made here, which can collect, and
+    // `value` may be a wrapper's own slot or record, which keeps nothing.
+    Local<Value> target = value ? value->Get(isolate) : Local<Value>();
+    if (target.IsEmpty()) target = Undefined(isolate);
     // realm-global: used only while it is still this realm's, which the next line asks
     Local<Object> proxy = ctx->Global();
     if (!GlobalIsAttachedTo(isolate, ctx, proxy)) return 0;
     Local<String> name;
     if (!String::NewFromUtf8(isolate, key, NewStringType::kInternalized, key_len).ToLocal(&name)) return -1;
-    Local<Value> target = value ? value->Get(isolate) : Local<Value>();
-    if (target.IsEmpty()) target = Undefined(isolate);
     return proxy->SetPrivate(ctx, Private::ForApi(isolate, name), target).FromMaybe(false) ? 1 : -1;
 }
 
@@ -35334,3 +35609,55 @@ void v8_PropertyCallbackInfo_ReturnPrototypeChainValue(const PropertyCallbackInf
 
 } // extern "C"
 // ---- end lane: docfast1 ----
+
+#if CRANE_COLLECTS
+/// A collection of `isolate`, of everything or of its young generation, as one comes where an allocation finds no room.
+static void collectHere(Isolate* isolate, IsolateData* record, bool full) {
+    record->collects.within = true;
+    if (full) {
+        // V8's answer to a system that has no memory: it empties each page that it can, so what has moved is gone from where it was.
+        isolate->MemoryPressureNotification(MemoryPressureLevel::kCritical);
+    } else {
+        static const uint8_t text[16384] = {};
+        const uint64_t last = record->gc_pauses.minor_count;
+        for (int i = 0; i < 1 << 14 && record->gc_pauses.minor_count == last; i++) {
+            HandleScope scope(isolate);
+            (void)String::NewFromOneByte(isolate, text, NewStringType::kNormal, static_cast<int>(sizeof text));
+        }
+    }
+    record->collects.within = false;
+}
+
+/// `isolate`, once it has collected or not: collects.h.
+static Isolate* collects(Isolate* isolate) {
+    IsolateData* record = isolate && isolate == Isolate::TryGetCurrent() && !g_snapshot_mode ? isolateData(isolate) : nullptr;
+    if (!record || record->collects.within) return isolate;
+    if (record->collects.left != 0 && --record->collects.left == 0) collectHere(isolate, record, record->collects.full);
+#if CRANE_COLLECT_YOUNG || CRANE_COLLECT_FULL
+    uint64_t& drawn = record->collects.drawn;
+    drawn ^= drawn << 13;
+    drawn ^= drawn >> 7;
+    drawn ^= drawn << 17;
+    const auto isOneIn = [drawn](uint64_t rate) { return rate != 0 && drawn % rate == 0; };
+    if (isOneIn(CRANE_COLLECT_FULL)) {
+        collectHere(isolate, record, true);
+    } else if (isOneIn(CRANE_COLLECT_YOUNG)) {
+        collectHere(isolate, record, false);
+    }
+#endif
+    return isolate;
+}
+#endif
+
+/// Tests alone: `isolate`, the current one, collects at the `place`th place from here on where this file asks V8 for
+/// memory (collects.h) - everything, or its young generation - and with 0 at none. How many places were left to the one
+/// that it was told before: 0 when that one has come.
+extern "C" uint32_t v8_test_Isolate_CollectAt(Isolate* isolate, uint32_t place, bool full) {
+#if CRANE_COLLECTS
+    auto& told = isolateData(isolate)->collects;
+    told.full = full;
+    return std::exchange(told.left, place);
+#else
+    return 0;
+#endif
+}

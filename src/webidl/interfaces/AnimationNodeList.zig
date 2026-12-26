@@ -182,7 +182,7 @@ pub const AnimationNodeList = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_length = false, // AnimationNodeListImpl.get_length is a NotImplemented stub
+        .get_length = @hasDecl(AnimationNodeListImpl, "get_length"),
         .call_item = @hasDecl(AnimationNodeListImpl, "call_item"),
     };
 };

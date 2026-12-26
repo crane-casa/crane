@@ -68,16 +68,15 @@ pub const Implementation = struct {
     /// load event fired: its load ends without load, pageshow or its
     /// container's load (Document's completeLoading).
     end_load: *const fn (document: *runtime.Instance) void,
-    /// window.stop() stopped `document`'s load before its load event: its
-    /// readiness becomes "complete" now, it fires no load, and it stops
-    /// delaying its container's document (Document's lifecycleStopLoad).
-    stop_load: *const fn (document: *runtime.Instance) void,
+    /// window.stop() reached `document`, whose frames have stopped before it:
+    /// it is aborted, and its load is over (Document's lifecycleStop).
+    stop: *const fn (document: *runtime.Instance) void,
     /// The navigation that ended `document`'s load (`end_load`) made no
     /// document, and this one stays: its load is over, as a stopped one is
     /// (Document's lifecycleEndedLoadIsOver).
     ended_load_is_over: *const fn (document: *runtime.Instance) void,
     /// Abort a document and its descendants, step 3.2: propagate the
-    /// descendant's unsalvageable state to the root after its abort task.
+    /// descendant's unsalvageable state to the root after its abort.
     propagate_abort: *const fn (parent: *runtime.Instance, child: *runtime.Instance) void,
     destroy: *const fn (document: *runtime.Instance) void,
     /// Whether "destroy a document" has run on `document`.
@@ -414,11 +413,11 @@ pub fn endLoad(document: *runtime.Instance) void {
     impl.end_load(document);
 }
 
-/// End `document`'s load after window.stop() aborted it: see
-/// Implementation.stop_load. Nothing without an implementation.
-pub fn stopLoad(document: *runtime.Instance) void {
+/// window.stop() ends what `document` loads: see Implementation.stop. Script may
+/// run, and end the document. Nothing without an implementation.
+pub fn stop(document: *runtime.Instance) void {
     const impl = implementation.get() orelse return;
-    impl.stop_load(document);
+    impl.stop(document);
 }
 
 /// The navigation that ended `document`'s load made no document: see
@@ -579,6 +578,7 @@ test "without an installed implementation nothing is asked of a document" {
     unloadLeavingDestroy(&document);
     abort(&document);
     endLoad(&document);
+    stop(&document);
     propagateAbort(&document, &document);
     destroy(&document);
     setAboutBaseUrl(&document, "http://x.test/");

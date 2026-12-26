@@ -8,6 +8,7 @@ const std = @import("std");
 const testing = std.testing;
 const changes = @import("release_changes");
 const notes = @import("release_notes");
+const fixtures = @import("release_fixtures");
 
 const prose = changes.prose;
 
@@ -727,11 +728,262 @@ test "a release's previous release: the highest vX.Y.Z below it, pre-releases an
     try testing.expect(changes.previousRelease(&tags, "v9.7.10") == null);
 }
 
-test "the first release's notes point at its changelog in place of a Changes since section" {
+// ---- a release's notes (GitHub #1500) -------------------------------------
+
+const changelog =
+    \\# Changelog
+    \\
+    \\Every version has a section here: see [the list](#versions).
+    \\
+    \\## [Unreleased]
+    \\
+    \\### Added
+    \\
+    \\- What no release has yet.
+    \\
+    \\## [9.9.0] - 2026-12-31
+    \\
+    \\What a reader should know first.
+    \\
+    \\### New
+    \\
+    \\- **Scrolling** (#640): see [`docs/cli.md`](docs/cli.md), [the site](https://crane.casa/)
+    \\  and [what broke](#breaking). A page writes it as `[text](address)`.
+    \\
+    \\### Breaking
+    \\
+    \\- Nothing.
+    \\
+    \\## [9.8.7] - 2026-12-15
+    \\
+    \\### Added
+    \\
+    \\- Everything.
+    \\
+    \\[Unreleased]: https://github.com/crane-casa/crane/compare/v9.9.0...HEAD
+    \\[9.9.0]: https://github.com/crane-casa/crane/compare/v9.8.7...v9.9.0
+    \\
+;
+
+/// The notes that `tag` gets from `text`, or an error that shows why there are
+/// none.
+fn releaseText(a: std.mem.Allocator, tag: []const u8, previous: ?[]const u8, text: []const u8) ![]const u8 {
+    switch (try changes.releaseSection(a, "crane-casa/crane", tag, previous, text)) {
+        .text => |t| return t,
+        .open => |o| {
+            std.debug.print("{s}: still to fill in: {s}\n", .{ tag, o.left });
+            return error.Open;
+        },
+        .refused => |why| {
+            std.debug.print("{s}: refused: {s}\n", .{ tag, why });
+            return error.Refused;
+        },
+    }
+}
+
+fn expectOpen(a: std.mem.Allocator, tag: []const u8, text: []const u8, left: []const u8) !void {
+    switch (try changes.releaseSection(a, "crane-casa/crane", tag, null, text)) {
+        .open => |o| {
+            try testing.expectEqualStrings(left, o.left);
+            // A rehearsal shows the page as it will be, and what is left in it.
+            try testing.expect(std.mem.startsWith(u8, o.text, "## What is new in Crane "));
+        },
+        else => return error.NotOpen,
+    }
+}
+
+fn expectRefused(a: std.mem.Allocator, tag: []const u8, text: []const u8, why: []const u8) !void {
+    switch (try changes.releaseSection(a, "crane-casa/crane", tag, null, text)) {
+        .refused => |got| try testing.expectEqualStrings(why, got),
+        else => {
+            std.debug.print("{s}: taken\n", .{tag});
+            return error.Taken;
+        },
+    }
+}
+
+test "a release's notes are its version's section of CHANGELOG.md, with links that lead out of the release's page, and the full diff (GitHub #1500)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectEqualStrings(
+        \\## What is new in Crane 9.9.0
+        \\
+        \\What a reader should know first.
+        \\
+        \\### New
+        \\
+        \\- **Scrolling** (#640): see [`docs/cli.md`](https://github.com/crane-casa/crane/blob/v9.9.0/docs/cli.md), [the site](https://crane.casa/) and [what broke](https://github.com/crane-casa/crane/blob/v9.9.0/CHANGELOG.md#breaking). A page writes it as `[text](address)`.
+        \\
+        \\### Breaking
+        \\
+        \\- Nothing.
+        \\
+        \\**Full diff:** https://github.com/crane-casa/crane/compare/v9.8.7...v9.9.0
+        \\
+        \\
+    , try releaseText(arena.allocator(), "v9.9.0", "v9.8.7", changelog));
+    // The last section ends where the file's link definitions begin. The first
+    // release has none before it to be compared with.
+    try testing.expectEqualStrings(
+        \\## What is new in Crane 9.8.7
+        \\
+        \\### Added
+        \\
+        \\- Everything.
+        \\
+        \\
+    , try releaseText(arena.allocator(), "v9.8.7", null, changelog));
+}
+
+test "a paragraph and a list item are one line each in a release's notes, where GitHub shows every line end (GitHub #1500)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const text = try releaseText(arena.allocator(), "v9.9.0", null,
+        \\## [9.9.0] - 2026-12-31
+        \\
+        \\A paragraph that goes on
+        \\on a second line, and on a third
+        \\#640 begins and is no heading.
+        \\Two spaces at the end are a line break,  
+        \\and so is a backslash.\
+        \\The end, in
+        \\2026. A year is no list.
+        \\
+        \\### New
+        \\- An item whose words
+        \\  go on (#640, `a code
+        \\  span`).
+        \\  - One below it, which
+        \\    goes on as well.
+        \\- The next.
+        \\
+        \\  Its second paragraph, on
+        \\  two lines.
+        \\1. A numbered one, on
+        \\   two lines.
+        \\2. The second.
+        \\
+        \\```bash
+        \\crane --version
+        \\  # two lines
+        \\```
+        \\Below the code
+        \\again.
+        \\
+        \\    code by its
+        \\    four spaces
+        \\
+        \\| A | table |
+        \\|---|---|
+        \\| of | rows |
+        \\
+        \\> A quotation
+        \\> of two lines.
+        \\
+        \\Words above
+        \\***
+        \\below.
+        \\
+    );
+    try testing.expectEqualStrings(
+        \\## What is new in Crane 9.9.0
+        \\
+        \\A paragraph that goes on on a second line, and on a third #640 begins and is no heading. Two spaces at the end are a line break,  
+        \\and so is a backslash.\
+        \\The end, in 2026. A year is no list.
+        \\
+        \\### New
+        \\- An item whose words go on (#640, `a code span`).
+        \\  - One below it, which goes on as well.
+        \\- The next.
+        \\
+        \\  Its second paragraph, on two lines.
+        \\1. A numbered one, on two lines.
+        \\2. The second.
+        \\
+        \\```bash
+        \\crane --version
+        \\  # two lines
+        \\```
+        \\Below the code again.
+        \\
+        \\    code by its
+        \\    four spaces
+        \\
+        \\| A | table |
+        \\|---|---|
+        \\| of | rows |
+        \\
+        \\> A quotation
+        \\> of two lines.
+        \\
+        \\Words above
+        \\***
+        \\below.
+        \\
+        \\
+    , text);
+}
+
+test "the library's release points at the program's for what is new" {
     const a = testing.allocator;
-    const text = try changes.firstRelease(a, "crane-casa/crane", "v9.8.7");
+    const text = try changes.releasePointer(a, "crane-casa/crane", "v9.8.7");
     defer a.free(text);
-    try testing.expectEqualStrings("## What Crane 9.8.7 delivers\n\nCrane's first release. What it delivers and its known limits are in [CHANGELOG.md](https://github.com/crane-casa/crane/blob/v9.8.7/CHANGELOG.md).\n\n", text);
+    try testing.expectEqualStrings("**What is new in Crane 9.8.7:** see the [program's release notes](https://github.com/crane-casa/crane/releases/tag/v9.8.7).\n\n", text);
+}
+
+test "a release with nothing to say in CHANGELOG.md, or something left to fill in, has no notes: the log says what is missing (GitHub #1500)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try expectRefused(a, "v9.9.1", changelog, "CHANGELOG.md has no section [9.9.1]");
+    try expectRefused(a, "v9.9.1", "## [9.9.1] - 2026-12-31\n\n\n## [9.9.0]\n\n- One.\n", "the section [9.9.1] of CHANGELOG.md is empty");
+    try expectOpen(a, "v9.9.1", "## [9.9.1] - {{RELEASE_DATE}}\n\n- One.\n", "{{RELEASE_DATE}}");
+    try expectOpen(a, "v9.9.1", "## [9.9.1] - 2026-12-31\n\n- {{GEN_PASSED}} of {{GEN_ALL}} pass.\n", "{{GEN_PASSED}}");
+    // Braces that somebody writes about are no placeholder.
+    _ = try releaseText(a, "v9.9.1", null, "## [9.9.1]\n\n- `{{host}}` and `{{ x }}` in a page's text, `{{}}`, and {{ at the end.\n");
+    // Another version's is no matter of this one's.
+    _ = try releaseText(a, "v9.9.1", null, "## [9.9.1]\n\n- One.\n\n## [9.9.0]\n\n- {{GEN_PASSED}}\n");
+}
+
+test "a release's section is refused where GitHub would refuse the notes, and the longest that is taken leaves the rest of them room (GitHub #1500)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const line = "- **A feature** (#640): what it does, in a line of about a hundred characters, as the longest have.\n";
+    var long: std.ArrayList(u8) = .empty;
+    try long.appendSlice(a, "## [9.9.0] - 2026-12-31\n\n");
+    while (long.items.len + line.len <= changes.section_most) try long.appendSlice(a, line);
+    const taken = try releaseText(a, "v9.9.0", "v9.8.7", long.items);
+    // The rest of the notes at its longest: four targets with their symbols.
+    var entries: [8]notes.Entry = undefined;
+    for (&entries) |*e| e.* = .{ .asset = "crane-v9.9.0-macos-x86_64-symbols.tar.gz", .summary = &@as([600]u8, @splat('s')) };
+    const whole = try notes.releaseNotesWith(a, "v9.9.0", "a200f851b", "a200f851bbbdb9b23233dedc494d0f7da7bbcf1d", &entries, "12:13 PM ET 2026-12-31", taken);
+    try testing.expect(whole.len < changes.github_most);
+
+    while (long.items.len <= changes.section_most + line.len) try long.appendSlice(a, line);
+    switch (try changes.releaseSection(a, "crane-casa/crane", "v9.9.0", "v9.8.7", long.items)) {
+        .text, .open => return error.Taken,
+        .refused => |why| try testing.expect(std.mem.endsWith(u8, why, " characters: more than the 100000 that leave the rest of the notes its room in the 125000 that GitHub takes")),
+    }
+}
+
+test "every released version's section of this repository's CHANGELOG.md can be a release's notes (GitHub #1500)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const own = try std.Io.Dir.cwd().readFileAlloc(testing.io, fixtures.changelog, a, .limited(16 << 20));
+    var seen: usize = 0;
+    var lines = std.mem.splitScalar(u8, own, '\n');
+    while (lines.next()) |l| {
+        if (!std.mem.startsWith(u8, l, "## [") or std.mem.startsWith(u8, l, "## [Unreleased]")) continue;
+        const version = l["## [".len..std.mem.indexOfScalar(u8, l, ']').?];
+        const text = try releaseText(a, try std.fmt.allocPrint(a, "v{s}", .{version}), null, own);
+        // None of its links stays in the repository.
+        try testing.expect(std.mem.indexOf(u8, text, "](docs/") == null);
+        seen += 1;
+    }
+    try testing.expect(seen >= 1);
 }
 
 test "the pool's hosts by their names since the 2026-12-15 rename are internal; the release targets' OS names are not" {
@@ -869,6 +1121,40 @@ test "the public-text guard on a note: each internal name is refused with the wo
     try testing.expect(std.mem.indexOf(u8, none.reason, "no Release-note-category") != null);
     try testing.expect(std.mem.indexOf(u8, none.add, "Release-note-category: New|Breaking|Performance|Correctness|Fixes|Internal") != null);
     try testing.expect(std.mem.indexOf(u8, none.add, "Release-note: ") != null);
+}
+
+test "a note that names one browser says what each of the three does: Crane is measured beside all of them" {
+    // The user, 2026-12-26: "do fair comparisons and contrasts between ALL the major browsers".
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const refused = [_][2][]const u8{
+        .{ "**X** (#1): `a.b` answers a number, as in Chrome.", "Firefox and Safari" },
+        .{ "**X** (#1): `a.b` answers a number, as in Chrome and Firefox.", "Safari" },
+        .{ "**X** (#1): `a.b` answers a number, as WebKit does.", "Chrome and Firefox" },
+        .{ "**X** (#1): a page of 600 frames\n  - loads in as many instructions as in Chromium", "Firefox and Safari" },
+        .{ "**Chrome's dates** (#1): a date says what it is.", "Firefox and Safari" },
+    };
+    for (refused) |r| {
+        const message = try std.fmt.allocPrint(a, "Merge lane/x abc: x\n\nRelease-note-category: Correctness\nRelease-note: {s}\n", .{r[0]});
+        const problem = (try changes.checkMessage(a, message)) orelse return error.OneBrowserAlonePassed;
+        try testing.expect(std.mem.indexOf(u8, problem.reason, r[1]) != null);
+        try testing.expect(std.mem.indexOf(u8, problem.add, "Chrome, Firefox and Safari") != null);
+    }
+    const passes = [_][]const u8{
+        "**X** (#1): `a.b` answers a number.",
+        "**X** (#1): `a.b` answers a number, as in Chrome, Firefox and Safari.",
+        "**X** (#1): Blink and Gecko round it, WebKit does not; Crane rounds it.",
+        "**X** (#1): a number in Chrome and Safari; Firefox was not asked.",
+        // What has one maker is not a comparison: the protocol, the clients that speak it, the engine.
+        "**Chrome DevTools Protocol** (#1): `Page.getLayoutMetrics` answers.",
+        "**Playwright** (#1): `page.goto` waits for the page as it does with Chromium.",
+        "**V8 16.0** (#1): the engine is the one of Chrome 160.",
+    };
+    for (passes) |text| {
+        const message = try std.fmt.allocPrint(a, "Merge lane/x abc: x\n\nRelease-note-category: Correctness\nRelease-note: {s}\n", .{text});
+        try testing.expect((try changes.checkMessage(a, message)) == null);
+    }
 }
 
 /// The 2026-12-17 window's first-parent merges (fa19c956f..245235240), subjects
@@ -1100,8 +1386,14 @@ test "the 12-17 window renders in categories, in this order, each note as writte
     try testing.expect(std.mem.indexOf(u8, rendered.text, "Tooling and tests") == null);
     try testing.expect(std.mem.indexOf(u8, rendered.text, "Other") == null);
     try expectNoForbidden(rendered.text);
-    // The public-text guard passes every note of the window.
-    for (window_1217) |commit| try testing.expect((try changes.checkMessage(a, commit.body)) == null);
+    // The public-text guard passes every note of the window; the check before a merge would refuse one of them today, which
+    // measures Crane beside Chrome and Firefox and says nothing of Safari. It is a merge that is made: it prints as it stands.
+    var one_browser: usize = 0;
+    for (window_1217) |commit| if (try changes.checkMessage(a, commit.body)) |bad| {
+        try testing.expect(std.mem.indexOf(u8, bad.reason, "names a browser and says nothing of Safari") != null);
+        one_browser += 1;
+    };
+    try testing.expectEqual(@as(usize, 1), one_browser);
     // section() is render()'s text.
     try testing.expectEqualStrings(expected_1217, try changes.section(a, "crane-casa/crane", facts1217()));
 }

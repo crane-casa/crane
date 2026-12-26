@@ -11,8 +11,10 @@
 //! so the checks and answers are the page's (network_rules.zig). Lane
 //! cdpworker1's probes (Chrome for Testing 157.0.8103.78,
 //! tmp/probes/cdpworker1/result-chrome-1.txt, result-chrome-3.txt):
-//! - rules and extra headers apply only while Network is enabled, and
-//!   Network.disable clears them (as on a page: lane mcp4's F1 follow-up);
+//! - extra headers apply only while Network is enabled, and Network.disable
+//!   clears them and the rules (as on a page: lane mcp4's F1 follow-up). The
+//!   rules of emulateNetworkConditionsByRule hold in Crane from the command
+//!   on (network.zig `State.rules`, GitHub #1534);
 //! - Network.setUserAgentOverride and Emulation.setUserAgentOverride change
 //!   the worker's requests' User-Agent, not its navigator.userAgent, and its
 //!   languages, for its requests and its navigator (Chrome 160, GitHub #1306);
@@ -20,9 +22,10 @@
 //!   pages, not workers".
 //!
 //! The overrides are the worker's own record (its WorkerHost's
-//! devtools_overrides, html.worker_inspection.Overrides): each group names
-//! the session that set it, the last setter wins, and a session's detach
-//! clears only what it set.
+//! devtools_overrides, html.worker_inspection.Overrides), one for all of its
+//! sessions: each session's rules and headers are held beside the others'
+//! (GitHub #1780), of the other groups the last setter wins, and a session's
+//! detach clears only what it set.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -51,9 +54,10 @@ pub const State = struct {
     /// setExtraHTTPHeaders' set, kept while Network is disabled too. OWNED
     /// (session.allocator).
     extra_headers: []host_overrides.ExtraHeader = &.{},
-    /// The rules of emulateNetworkConditionsByRule / emulateNetworkConditions,
-    /// kept while Network is disabled too; only the record's network rules
-    /// are used. OWNED (session.allocator).
+    /// The rules of emulateNetworkConditionsByRule, which hold from the
+    /// command on, or the one of emulateNetworkConditions, which holds while
+    /// Network is enabled (network.zig `State.rules`); only the record's
+    /// network rules are used, as nobody's. OWNED (session.allocator).
     rules: host_overrides.HostOverrides = .{},
     /// The bodies and post data of the worker's requests, kept for
     /// getResponseBody / getRequestPostData (network_resources.zig, as a page
@@ -68,22 +72,29 @@ fn owner(session: *WorkerSession) host_overrides.Owner {
     return @intFromPtr(session);
 }
 
-/// What the session set onto the worker's record (rules, headers) while
-/// enabled, from its kept state.
+/// What the session set onto the worker's record (rules, headers), from its
+/// kept state.
 fn apply(session: *WorkerSession) Allocator.Error!void {
     const overrides = session.relay.overrides orelse return;
-    const state = &session.network;
-    try overrides.record.setExtraHeaders(overrides.allocator, owner(session), state.extra_headers);
-    try overrides.record.setNetworkConditions(overrides.allocator, owner(session), state.rules.network_rules);
+    try overrides.record.setExtraHeaders(overrides.allocator, owner(session), session.network.extra_headers);
+    try applyRules(session);
+}
+
+fn applyRules(session: *WorkerSession) Allocator.Error!void {
+    const overrides = session.relay.overrides orelse return;
+    try overrides.record.setNetworkConditions(overrides.allocator, owner(session), session.network.rules.network_rules.items);
 }
 
 /// The rules and headers the session put on the worker's record, off it.
 fn unapply(session: *WorkerSession) void {
     const overrides = session.relay.overrides orelse return;
-    const record = overrides.record;
-    // An empty set allocates nothing: these cannot fail.
-    if (record.extra_headers_owner == owner(session)) record.setExtraHeaders(overrides.allocator, owner(session), &.{}) catch {};
-    if (record.network_conditions_owner == owner(session)) record.freeNetworkConditions(overrides.allocator);
+    overrides.record.dropExtraHeaders(overrides.allocator, owner(session));
+    dropRules(session);
+}
+
+fn dropRules(session: *WorkerSession) void {
+    const overrides = session.relay.overrides orelse return;
+    overrides.record.dropNetworkConditions(overrides.allocator, owner(session));
 }
 
 /// Network.disable's (and the detach's): rules and headers go.
@@ -235,7 +246,7 @@ fn setUserAgent(session: *WorkerSession, user_agent: []const u8, platform: ?[]co
 }
 
 /// As on a page session (network.zig): the rules the worker's own requests
-/// follow while Network is enabled.
+/// follow from now on.
 pub fn emulateNetworkConditionsByRule(session: *WorkerSession, params: N.emulateNetworkConditionsByRule.Params) !N.emulateNetworkConditionsByRule.Result {
     if (session.relay.overrides == null) return session.fail("Not supported");
     const arena = session.arena.?;
@@ -246,9 +257,8 @@ pub fn emulateNetworkConditionsByRule(session: *WorkerSession, params: N.emulate
     };
     // The kept record copies them.
     defer rules_mod.freeRules(session.allocator, rules);
-    const state = &session.network;
-    try state.rules.setNetworkConditions(session.allocator, owner(session), rules);
-    if (state.enabled) try apply(session);
+    try session.network.rules.setNetworkConditions(session.allocator, 0, rules);
+    try applyRules(session);
     return .{ .ruleIds = try rules_mod.ruleIds(arena, params.matchedNetworkConditions.len) };
 }
 
@@ -260,12 +270,12 @@ pub fn emulateNetworkConditions(session: *WorkerSession, params: N.emulateNetwor
     const conditions = rules_mod.conditionsOf(params);
     const state = &session.network;
     if (conditions.isDefault()) {
-        try state.rules.setNetworkConditions(session.allocator, owner(session), &.{});
+        state.rules.freeNetworkConditions(session.allocator);
     } else {
         const one = [_]host_overrides.NetworkRule{.{ .url_pattern = "", .conditions = conditions }};
-        try state.rules.setNetworkConditions(session.allocator, owner(session), &one);
+        try state.rules.setNetworkConditions(session.allocator, 0, &one);
     }
-    if (state.enabled) try apply(session);
+    if (state.enabled) try applyRules(session) else dropRules(session);
     try setOffLine(session, params.offline);
     return .{};
 }

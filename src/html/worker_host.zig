@@ -3814,15 +3814,13 @@ const PendingModuleEvaluation = struct {
 /// HTML HostGetImportMetaProperties steps 4-6 in a worker -
 /// `HostHooks.importMetaResolve`: resolve a module specifier against
 /// `base_url` in the worker whose realm is `realm` (a worker global's import
-/// map is empty). OWNED (`allocator`), or null for the TypeError.
-fn importMetaResolve(host: ?*anyopaque, realm: runtime.Context, base_url: []const u8, specifier: []const u8, allocator: Allocator) ?[]u8 {
+/// map is empty). OWNED (`allocator`).
+fn importMetaResolve(host: ?*anyopaque, realm: runtime.Context, base_url: []const u8, specifier: []const u8, allocator: Allocator) ?engine.MetaResolution {
     const agent_host: *html_core.agent_host.AgentHost = @ptrCast(@alignCast(host orelse return null));
     const self: *WorkerHost = @alignCast(@fieldParentPtr("agent_host", agent_host));
     if (self.realm != realm) return null;
     const env = self.moduleEnvironment() orelse return null;
-    const url = module_script.resolve(&env, specifier, base_url) orelse return null;
-    defer env.context_instance.ctx.allocator.free(url);
-    return allocator.dupe(u8, url) catch null;
+    return module_script.metaResolution(&env, specifier, base_url, allocator);
 }
 
 /// FinishLoadingImportedModule for an import(): ends the host's hold on
@@ -3835,6 +3833,13 @@ fn finishImport(request: *engine.ImportRequest, outcome: engine.DynamicImportOut
 fn finishImportWithTypeError(realm: runtime.Context, request: *engine.ImportRequest, message: []const u8) void {
     const exception = engine.createSimpleException(realm, .TypeError, message) catch
         return finishImport(request, .{ .failure = runtime.JSValue.jsUndefined });
+    defer exception.release();
+    finishImport(request, .{ .failure = exception.value });
+}
+
+/// `finishImportWithTypeError`, with the words for what was refused.
+fn refuseImport(realm: runtime.Context, request: *engine.ImportRequest, refusal: module_script.Refusal) void {
+    const exception = refusal.typeError(realm) orelse return finishImport(request, .{ .failure = runtime.JSValue.jsUndefined });
     defer exception.release();
     finishImport(request, .{ .failure = exception.value });
 }
@@ -3899,12 +3904,14 @@ fn loadImportedModule(
     // allowed - "css" only where CSSStyleSheet is exposed, which a worker's
     // global is not - or a TypeError.
     const module_type = module_script.moduleTypeFromAttribute(type_attribute) orelse
-        return finishImportWithTypeError(realm, request, "Unsupported module type");
-    if (!env.moduleTypeAllowed(module_type)) return finishImportWithTypeError(realm, request, "Unsupported module type");
+        return refuseImport(realm, request, .{ .wrong_type = type_attribute orelse "" });
+    if (!env.moduleTypeAllowed(module_type)) return refuseImport(realm, request, .{ .wrong_type = type_attribute orelse "" });
 
     // Steps 8-9: resolve a module specifier, or reject with its TypeError.
-    const url = module_script.resolve(&env, specifier, base_url) orelse
-        return finishImportWithTypeError(realm, request, "Failed to resolve module specifier");
+    const url = switch (module_script.resolve(&env, specifier, base_url)) {
+        .url => |url| url,
+        .refused => |refusal| return refuseImport(realm, request, refusal),
+    };
     defer realm.allocator.free(url);
 
     // Step 14: fetch a single imported module script. A worker's goes
@@ -3925,6 +3932,14 @@ fn loadImportedModule(
 const LoaderImport = struct {
     host: *WorkerHost,
     request: *engine.ImportRequest,
+    /// What was asked for, for the words of a failure. OWNED.
+    url: []const u8,
+
+    fn destroy(self: *LoaderImport) void {
+        const allocator = self.host.allocator;
+        allocator.free(self.url);
+        allocator.destroy(self);
+    }
 
     /// The graph's onComplete: FinishLoadingImportedModule with its record
     /// - ContinueDynamicImport (link, evaluate, settle) is the engine's - or
@@ -3933,9 +3948,13 @@ const LoaderImport = struct {
         const self: *LoaderImport = @ptrCast(@alignCast(context));
         const host = self.host;
         const request = self.request;
-        host.allocator.destroy(self);
+        const url = self.url;
+        // (The import's end may be the worker's: nothing of the host is read after it.)
+        const allocator = host.allocator;
+        allocator.destroy(self);
+        defer allocator.free(url);
         const realm = host.realm orelse return finishImport(request, .{ .failure = runtime.JSValue.jsUndefined });
-        const graph = result orelse return finishImportWithTypeError(realm, request, "Failed to fetch dynamically imported module");
+        const graph = result orelse return refuseImport(realm, request, .{ .not_fetched = url });
         if (graph.error_to_rethrow) |reason| return finishImport(request, .{ .failure = reason.value });
         const record = graph.record orelse return finishImportWithTypeError(realm, request, "Failed to load dynamically imported module");
         finishImport(request, .{ .module = record });
@@ -3947,7 +3966,7 @@ const LoaderImport = struct {
     fn gone(context: *anyopaque) void {
         const self: *LoaderImport = @ptrCast(@alignCast(context));
         const request = self.request;
-        self.host.allocator.destroy(self);
+        self.destroy();
         finishImport(request, .{ .failure = runtime.JSValue.jsUndefined });
     }
 };
@@ -4046,8 +4065,12 @@ const WorkerModules = struct {
     /// `referrer` BORROWED for the call.
     fn startImport(self: *WorkerHost, url: []const u8, module_type: module_script.ModuleType, options: module_script.FetchOptions, referrer: []const u8, request: *engine.ImportRequest) !void {
         const loader = moduleLoader(self) orelse return error.OutOfMemory;
-        const pending = try self.allocator.create(LoaderImport);
-        pending.* = .{ .host = self, .request = request };
+        const asked = try self.allocator.dupe(u8, url);
+        const pending = self.allocator.create(LoaderImport) catch |err| {
+            self.allocator.free(asked);
+            return err;
+        };
+        pending.* = .{ .host = self, .request = request, .url = asked };
         // On success the client owns `pending`: done or gone frees it, maybe
         // before this returns (a task dropped at once by a closing worker).
         loader.startWithReferrer(url, module_type, null, options, referrer, .{
@@ -4056,7 +4079,7 @@ const WorkerModules = struct {
             .gone = LoaderImport.gone,
             .settle_cached_in_microtask = true,
         }) catch |err| {
-            self.allocator.destroy(pending);
+            pending.destroy();
             return err;
         };
     }

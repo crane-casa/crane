@@ -1,0 +1,16 @@
+// CSSOM View 7 (https://drafts.csswg.org/cssom-view/#dom-htmlelement-scrollparent):
+// HTMLElement's scrollParent, which the CSS Working Group made an operation on
+// 2026-02-11 (https://github.com/w3c/csswg-drafts/issues/12731, "RESOLVED: make
+// scrollParent a function"), so that it can take options later. WPT's tests of it
+// (css/cssom-view/scrollParent*.html, from 2026-02-20) call it, and Chrome's, which is
+// not on by default, is one (third_party/blink/renderer/core/html/html_element.idl).
+// No browser ships it.
+//
+// The draft (as of 2026-12-15) and the pinned webref snapshot still have the
+// attribute, so src/webidl/codegen/member_overrides.zig says that this file
+// replaces it. DELETE THIS FILE, and its entry there, at the first snapshot whose
+// cssom-view.idl has the operation (specs/idl/WEBREF.md, "Updating").
+
+partial interface HTMLElement {
+  Element? scrollParent();
+};

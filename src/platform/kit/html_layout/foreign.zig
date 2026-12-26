@@ -75,15 +75,18 @@ pub fn isReached(tree: *const Tree, reader: source_mod.Reader, svg: platform.Lay
     return true;
 }
 
-/// `State` of drawing `index`, as large as it was laid out last. `moved`: something went
-/// elsewhere (`isReached`).
-pub fn stateOf(tree: *const Tree, reader: source_mod.Reader, index: Index, moved: bool) Allocator.Error!State {
+/// `State` of drawing `index`, as large as it was laid out last. `unreached`, where something
+/// went elsewhere: whether one of its foreignObjects is in no drawing yet (`isReached`).
+pub fn stateOf(tree: *const Tree, reader: source_mod.Reader, index: Index, unreached: ?*bool) Allocator.Error!State {
     const node = tree.get(index).node;
     const found = try reader.foreignObjects(node, sizeOf(tree, index));
     var out: State = .same;
     var it = tree.children(index);
     for (found) |*one| {
-        if (moved and !isReached(tree, reader, node, one.node)) continue;
+        if (unreached) |missed| if (!isReached(tree, reader, node, one.node)) {
+            missed.* = true;
+            continue;
+        };
         const child = it.next() orelse return .others;
         if (tree.get(child).node.id != one.node.id) return .others;
         const item = tree.itemOf(child) orelse {

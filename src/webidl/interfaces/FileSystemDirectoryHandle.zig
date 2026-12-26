@@ -53,7 +53,6 @@ pub const FileSystemDirectoryHandle = struct {
             .{ "removeEntry", "call_removeEntry", 1 },
             .{ "resolve", "call_resolve", 1 },
             .{ "values", "call_values", 0 },
-            .{ "getAsyncIterator", "call_getAsyncIterator", 0 },
         });
 
         /// Methods defined/overridden by this interface
@@ -63,7 +62,6 @@ pub const FileSystemDirectoryHandle = struct {
             "removeEntry",
             "resolve",
             "values",
-            "getAsyncIterator",
         };
 
         /// Methods inherited from parent/mixins (rely on V8 prototype chain)
@@ -98,7 +96,6 @@ pub const FileSystemDirectoryHandle = struct {
     );
 
     const delegates = .{
-        .call_getAsyncIterator = if (implemented.call_getAsyncIterator) &call_getAsyncIterator else null,
         .call_getDirectoryHandle = if (implemented.call_getDirectoryHandle) &call_getDirectoryHandle else null,
         .call_getFileHandle = if (implemented.call_getFileHandle) &call_getFileHandle else null,
         .call_removeEntry = if (implemented.call_removeEntry) &call_removeEntry else null,
@@ -255,11 +252,6 @@ pub const FileSystemDirectoryHandle = struct {
         return try FileSystemDirectoryHandleImpl.call_getDirectoryHandle(instance, name, options);
     }
 
-    pub fn call_getAsyncIterator(instance: *runtime.Instance) anyerror!runtime.JSValue {
-        if (comptime !implemented.call_getAsyncIterator) @compileError("FileSystemDirectoryHandleImpl declares no call_getAsyncIterator: FileSystemDirectoryHandle.getAsyncIterator is not implemented");
-        return try FileSystemDirectoryHandleImpl.call_getAsyncIterator(instance);
-    }
-
     pub fn call_getFileHandle(instance: *runtime.Instance, name: runtime.USVString, options: webidl.Opt(FileSystemGetFileOptions)) anyerror!runtime.JSValue {
         if (comptime !implemented.call_getFileHandle) @compileError("FileSystemDirectoryHandleImpl declares no call_getFileHandle: FileSystemDirectoryHandle.getFileHandle is not implemented");
 
@@ -292,7 +284,6 @@ pub const FileSystemDirectoryHandle = struct {
         .call_values = false, // FileSystemDirectoryHandleImpl.call_values is a NotImplemented stub
         .call_resolve = false, // FileSystemDirectoryHandleImpl.call_resolve is a NotImplemented stub
         .call_getDirectoryHandle = false, // FileSystemDirectoryHandleImpl.call_getDirectoryHandle is a NotImplemented stub
-        .call_getAsyncIterator = false, // FileSystemDirectoryHandleImpl.call_getAsyncIterator is a NotImplemented stub
         .call_getFileHandle = false, // FileSystemDirectoryHandleImpl.call_getFileHandle is a NotImplemented stub
     };
 };

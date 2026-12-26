@@ -3387,6 +3387,10 @@ pub const Document = struct {
         .call_constructor = @hasDecl(DocumentImpl, "call_constructor"),
     };
 
+    /// GitHub #145: on the object of a page whose tab emulates it alone (codegen
+    /// unshipped_members.zig). Rows as Meta.properties', and what is emulated.
+    pub const emulated_properties = .{ .{ "ontouchstart", "get_ontouchstart", "set_ontouchstart", .touch }, .{ "ontouchend", "get_ontouchend", "set_ontouchend", .touch }, .{ "ontouchmove", "get_ontouchmove", "set_ontouchmove", .touch }, .{ "ontouchcancel", "get_ontouchcancel", "set_ontouchcancel", .touch } };
+
     /// Get supported property names for named property enumeration (Reflect.ownKeys, etc.)
     /// Per WebIDL spec §3.9.3, returns names in list order for proper enumeration
     pub fn getSupportedPropertyNames(instance: *runtime.Instance, allocator: std.mem.Allocator) ![]runtime.DOMString {

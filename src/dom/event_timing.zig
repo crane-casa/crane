@@ -32,6 +32,7 @@
 
 const std = @import("std");
 const runtime = @import("runtime");
+const engine = @import("engine");
 const interfaces = @import("interfaces");
 const performance_timeline = @import("performance_timeline.zig");
 const browser_object_lists = @import("browser_object_lists.zig");
@@ -513,14 +514,10 @@ fn dispatchPendingFor(timeline: *performance_timeline.Timeline) !void {
 /// here by the timeline's buffer or an observer's.
 fn queue(timeline: *performance_timeline.Timeline, entry: *const Entry, entry_type: performance_timeline.EntryType) !void {
     const made = try performance_timeline.createEventTiming(timeline.owner.ctx, supported_types[entry.type_index], entry_type, entry);
-    // The Performance keeps it while it is queued, and after that when its
-    // buffer took it: the buffer's edge is that same edge.
-    performance_timeline.holdEntry(timeline.owner, made) catch |err| {
-        made.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(made));
-        return err;
-    };
-    const buffered = performance_timeline.queueEntryBuffered(timeline, made) catch false;
-    if (!buffered) performance_timeline.releaseEntry(timeline.owner, made);
+    // One that no buffer and no observer kept is this one's to free.
+    const generation = runtime.SlabAllocator.generationOf(made);
+    defer made.releaseIfUnwrapped(generation);
+    performance_timeline.queueEntry(timeline, made) catch {};
 }
 
 /// "set event timing entry duration" steps 1-3 given `entry` and
@@ -586,7 +583,7 @@ pub fn eventCountsOf(timeline: *performance_timeline.Timeline) !*Instance {
     if (state.event_counts_object) |counts| return counts;
     const counts = try performance_timeline.createEventCounts(timeline.owner.ctx, &supported_types, &state.event_counts);
     // Kept only once the edge is drawn (lane traceerr1).
-    performance_timeline.holdEntry(timeline.owner, counts) catch |err| {
+    engine.traceChildChecked(timeline.owner, counts, .{ .name = "eventCounts" }) catch |err| {
         runtime.gc.releaseOwned(counts);
         return err;
     };

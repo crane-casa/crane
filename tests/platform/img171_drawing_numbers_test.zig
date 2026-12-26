@@ -117,8 +117,8 @@ test "every number of a drawing may be any: it is drawn, or broken, and always i
     defer whole.free(testing.allocator);
     try testing.expectEqual(platform.ImageDecodeStatus.complete, whole.status);
     const others = [_][]const u8{
-        "0",          "-0",         "1e-30",      "1e-7",        "0.0001",               "1e7",       "1e10",  "1e19", "1e30",  "-1e30", "3.5e38", "1e39", "1e400",
-        "0e999",      "-1e400",     "2147483647", "-2147483648", "99999999999999999999", "9999999%",  "-100%", "65536", "32768", "-",     ".",      "1e",   "",
+        "0",          "-0",         "1e-30",      "1e-7",        "0.0001",               "1e7",      "1e10",  "1e19",  "1e30",  "-1e30", "3.5e38", "1e39", "1e400",
+        "0e999",      "-1e400",     "2147483647", "-2147483648", "99999999999999999999", "9999999%", "-100%", "65536", "32768", "-",     ".",      "1e",   "",
         "1000000000", "-999999999",
     };
     var drawn: usize = 0;

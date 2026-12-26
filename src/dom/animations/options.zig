@@ -8,6 +8,7 @@
 //! Spec: https://drafts.csswg.org/web-animations-1/#the-effecttiming-dictionaries
 const std = @import("std");
 const runtime = @import("runtime");
+const exception_text = runtime.exception_text;
 const engine = @import("engine");
 const enums = @import("enums");
 const interfaces = @import("interfaces");
@@ -35,25 +36,39 @@ pub const OptionalTiming = struct {
 /// The `duration` member: a number, or a string that must be "auto".
 pub const Duration = union(enum) { number: f64, auto, invalid };
 
+fn notADuration() error{TypeError} {
+    return exception_text.fail(error.TypeError, "A duration must be 'auto' or a number that is not negative.");
+}
+
 /// 6.5.4 "update the timing properties of an animation effect" from
 /// `input`.
 pub fn updateTiming(effect: *model.Effect, input: OptionalTiming) error{ TypeError, OutOfMemory }!void {
+    // 1-5.
+    try setTiming(&effect.timing, effect.allocator, input);
+    // 6.
+    if (effect.animationModel()) |animation| {
+        animation.updateFinishedState(false, false);
+        animation.settle();
+    }
+}
+
+/// Its steps for a timing that is no AnimationEffect's: a group's (groups.zig).
+pub fn setTiming(t: *timing_mod.Timing, allocator: Allocator, input: OptionalTiming) error{ TypeError, OutOfMemory }!void {
     // 1. "If the iterationStart member of input exists and is less than
     // zero, throw a TypeError."
-    if (input.iteration_start) |value| if (value < 0) return error.TypeError;
+    if (input.iteration_start) |value| if (value < 0) return exception_text.fail(error.TypeError, "'iterationStart' must not be negative.");
     // 2.
-    if (input.iterations) |value| if (value < 0 or std.math.isNan(value)) return error.TypeError;
+    if (input.iterations) |value| if (value < 0 or std.math.isNan(value)) return exception_text.fail(error.TypeError, "'iterations' must be a number that is not negative.");
     // 3.
     if (input.duration) |duration| switch (duration) {
-        .number => |value| if (value < 0 or std.math.isNan(value)) return error.TypeError,
+        .number => |value| if (value < 0 or std.math.isNan(value)) return notADuration(),
         .auto => {},
-        .invalid => return error.TypeError,
+        .invalid => return notADuration(),
     };
     // 4.
     var parsed: ?easing_mod.Easing = null;
-    if (input.easing) |text| parsed = (try easing_mod.parse(effect.allocator, text)) orelse return error.TypeError;
+    if (input.easing) |text| parsed = (try easing_mod.parse(allocator, text)) orelse return exception_text.failWith(error.TypeError, "{f} is not a valid easing.", .{exception_text.quoted(text)});
     // 5.
-    const t = &effect.timing;
     if (input.delay) |value| t.delay = value;
     if (input.end_delay) |value| t.end_delay = value;
     if (input.fill) |value| t.fill = value;
@@ -65,13 +80,8 @@ pub fn updateTiming(effect: *model.Effect, input: OptionalTiming) error{ TypeErr
     };
     if (input.direction) |value| t.direction = value;
     if (parsed) |easing| {
-        t.easing.deinit(effect.allocator);
+        t.easing.deinit(allocator);
         t.easing = easing;
-    }
-    // 6.
-    if (effect.animationModel()) |animation| {
-        animation.updateFinishedState(false, false);
-        animation.settle();
     }
 }
 
@@ -160,7 +170,7 @@ pub const EffectOptions = struct {
 /// The options argument as the binding converted it -
 /// `(unrestricted double or KeyframeEffectOptions)` for the KeyframeEffect
 /// constructor, `(unrestricted double or KeyframeAnimationOptions)` for
-/// animate() (WebIDL 3.2.25: undefined, null and any object are the
+/// animate(), `(unrestricted double or EffectTiming)` for a group (WebIDL 3.2.25: undefined, null and any object are the
 /// dictionary, anything else the double) - null when it was not passed (the
 /// default dictionary). Its members were converted in WebIDL's order
 /// (EffectTiming's, then KeyframeEffectOptions', then
@@ -175,6 +185,8 @@ pub fn effectOptions(options: anytype, allocator: Allocator) !EffectOptions {
         .double => |duration| out.timing.duration = .{ .number = duration },
         inline else => |dictionary| if (@TypeOf(dictionary) == dictionaries.KeyframeAnimationOptions)
             try readAnimationOptions(&out, dictionary, allocator)
+        else if (@TypeOf(dictionary) == dictionaries.EffectTiming)
+            try readEffectOptions(&out, .{ .base = dictionary }, allocator)
         else
             try readEffectOptions(&out, dictionary, allocator),
     }
@@ -354,7 +366,7 @@ pub fn parsePseudoElement(allocator: Allocator, value: ?[]const u8) error{ Synta
     // and Safari answer [] for them, Firefox their animations - none throws
     // a SyntaxError). Kept as written, lowercased name.
     if (try viewTransitionPseudoElement(allocator, text)) |canonical| return canonical;
-    return error.SyntaxError;
+    return exception_text.failWith(error.SyntaxError, "{f} is not a pseudo-element that can be animated.", .{exception_text.quoted(text)});
 }
 
 /// `text` as a view transition pseudo-element selector -

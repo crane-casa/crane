@@ -31,6 +31,14 @@ pub const Metadata = struct {
     duration: f64,
     width: u32 = 0,
     height: u32 = 0,
+    /// How many tracks of each kind it has found.
+    audio_tracks: u32 = 0,
+    video_tracks: u32 = 0,
+
+    fn of(learned: *const platform.MediaMetadata) Metadata {
+        const has_frames = learned.width != 0 and learned.height != 0;
+        return .{ .duration = learned.duration, .width = learned.width, .height = learned.height, .audio_tracks = learned.audio_tracks, .video_tracks = @max(learned.video_tracks, @intFromBool(has_frames)) };
+    }
 };
 
 /// A decoder's answer to one push (the protocol's MediaResult with the
@@ -86,8 +94,8 @@ pub const Decoder = struct {
             .need_more => .need_more,
             .unsupported => .unsupported,
             .decode_error => .decode_error,
-            .metadata => .{ .metadata = .{ .duration = metadata.duration, .width = metadata.width, .height = metadata.height } },
-            .current_data => .{ .current_data = .{ .duration = metadata.duration, .width = metadata.width, .height = metadata.height } },
+            .metadata => .{ .metadata = .of(&metadata) },
+            .current_data => .{ .current_data = .of(&metadata) },
         };
     }
 
