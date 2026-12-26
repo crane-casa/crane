@@ -3094,6 +3094,36 @@ test "a box across the columns: they end above it, and others begin below it (CS
     });
 }
 
+test "a percentage of the height of a box across the columns is of what the container has between two insets (CSS Multicol 1 6, CSS Position 3 4)" {
+    // (The three browsers are alike.)
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "with a margin that is a percentage of the width",
+            .in = "height:300px",
+            .page =
+            \\<div t=a style="position:absolute;top:0;bottom:0;left:0;width:200px;margin-bottom:10%"><div t=c style="columns:2;column-gap:0;column-fill:auto;height:100%"><div t=s style="column-span:all;height:50%"></div></div></div>
+            ,
+            .browser = "a=0,0,200,260 | c=0,0,200,260 | s=0,0,200,130",
+        },
+        .{
+            .what = "with a padding too",
+            .in = "height:300px",
+            .page =
+            \\<div t=a style="position:absolute;top:0;bottom:0;left:0;width:200px;margin-bottom:10%;padding-top:5%"><div t=c style="columns:2;column-gap:0;column-fill:auto;height:100%"><div t=s style="column-span:all;height:50%"></div></div></div>
+            ,
+            .browser = "a=0,0,200,260 | c=0,20,200,240 | s=0,20,200,120",
+        },
+    });
+    // (Chrome and Safari. Firefox has no such height for a box across.)
+    try test_page.expectBrowser(&.{.{
+        .what = "one that is stretched",
+        .page =
+        \\<div t=c style="columns:2;column-gap:0;column-fill:auto;width:200px;height:100px"><div t=s style="column-span:all;height:stretch">A</div></div>
+        ,
+        .browser = "c=0,0,200,100 | s=0,0,200,100",
+    }});
+}
+
 test "a container of columns in what is around it (CSS Multicol 1 2, CSS Sizing 3 5)" {
     // Of 8 pages the three are alike on 5; Chrome and Firefox on 1 more, Firefox and Safari on 1.
     try test_page.expectPieces(&.{
