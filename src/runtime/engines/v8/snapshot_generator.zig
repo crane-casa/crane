@@ -49,6 +49,15 @@ const context_manager = v8.context_manager;
 // Import interface bindings for registration
 const interface_bindings = v8.interface_bindings;
 
+/// This program has no interface's steps in it: it names the callbacks that the
+/// snapshot's three templates have, and runs none of them. The compiler refuses one
+/// that comes in all the same (src/runtime/vtable_builder.zig), because it brings
+/// the whole browser with it. Then a callback that the snapshot names is without
+/// its first line (external_references.zig `names_only`), or a constant that the
+/// templates are made by refers to a function: take what is asked of it apart
+/// from the function.
+pub const has_no_interfaces = true;
+
 /// Default output file for the snapshot blob
 const DEFAULT_OUTPUT_PATH = "crane_snapshot.bin";
 
