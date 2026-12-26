@@ -57,6 +57,10 @@ pub const Node = struct {
     fn isSvg(self: *const Node) bool {
         return self.namespace == .svg and std.mem.eql(u8, self.name, "svg");
     }
+
+    fn isBreak(self: *const Node) bool {
+        return self.namespace == .html and (std.mem.eql(u8, self.name, "br") or std.mem.eql(u8, self.name, "wbr"));
+    }
 };
 
 /// Node 1 is the document; ids are indexes + 1.
@@ -364,6 +368,7 @@ pub const TestTree = struct {
     /// The style of `n` as it is now.
     fn valueOf(self: *TestTree, n: *const Node) LayoutStyle {
         var out = self.ownValueOf(n);
+        if (n.isBreak()) out.size_container = false;
         // As Crane's source has the box of a foreignObject.
         if (!self.isForeign(n)) return out;
         if (out.display.box != .none) out.display = .{ .outer = .block };
@@ -450,9 +455,9 @@ pub const TestTree = struct {
         return n.foreign != null and self.isInDrawing(n);
     }
 
-    /// Whether `n` is a size container: nothing in a drawing is one.
+    /// Whether `n` is a size container: nothing in a drawing is one, nor is a line break.
     fn isContainer(self: *TestTree, n: *const Node) bool {
-        return n.kind == .element and n.style.size_container and !self.isInDrawing(n);
+        return n.kind == .element and n.style.size_container and !n.isBreak() and !self.isInDrawing(n);
     }
 
     /// Whether `n` is an element of a drawing: no foreignObject is between it and the

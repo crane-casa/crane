@@ -2095,7 +2095,7 @@ pub const Builder = struct {
     /// declared [...] inline" (CSS Tables 3 2.1), as a button is in the browsers.
     /// `floats`: not in a flex container, where `float` has no effect (CSS Flexbox
     /// 1 3).
-    pub fn kindOf(style: *const LayoutStyle, replaced: Replaced, what: enum { other, line_break, button }, floats: bool) struct { Kind, OutOfFlow } {
+    pub fn kindOf(style: *const LayoutStyle, replaced: Replaced, what: What, floats: bool) struct { Kind, OutOfFlow } {
         const out_of_flow: OutOfFlow = switch (style.position) {
             .absolute => if (style.top_layer) .page else .absolute,
             .fixed => .fixed,
@@ -2105,6 +2105,14 @@ pub const Builder = struct {
                 .none => .no,
             },
         };
+        // A `<br>` and a `<wbr>` are a part of the text around them, whatever their style says of their display and their position (Blink's LayoutBR and
+        // LayoutWordBreak, and WebKit's RenderLineBreak, are a kind of text; in Gecko one with `display: block` or `float` is a box). So a line break in a
+        // flex container is no item of its own (CSS Flexbox 1 4, "each child text sequence"), though the display of each child there is `block`.
+        switch (what) {
+            .line_break => return .{ .line_break, .no },
+            .word_break => return .{ .inline_box, .no },
+            .other, .button => {},
+        }
         var kind: Kind = undefined;
         const internal = style.display.box == .internal;
         const as_inline = internal and out_of_flow == .no and (replaced != .no or what == .button);
@@ -2119,12 +2127,20 @@ pub const Builder = struct {
             kind = .block;
         } else if (replaced != .no or style.display.inner != .flow or what == .button) {
             kind = .atomic_inline;
-        } else if (what == .line_break) {
-            kind = .line_break;
         } else {
             kind = .inline_box;
         }
         return .{ kind, out_of_flow };
+    }
+
+    /// What decides an element's kind besides its style.
+    pub const What = enum { other, line_break, word_break, button };
+
+    /// Whether `node` is a `<br>` or a `<wbr>`, for who asks `kindOf` about one that has no box yet.
+    pub fn breakIn(self: *Builder, node: LayoutNode) What {
+        const local, const space = self.reader.name(node);
+        if (space != .html) return .other;
+        return if (std.mem.eql(u8, local, "br")) .line_break else if (std.mem.eql(u8, local, "wbr")) .word_break else .other;
     }
 
     /// Whether `local` names an HTML element whose box its attributes
@@ -2195,7 +2211,7 @@ pub const Builder = struct {
             self.tree.has_foreign = true;
         }
         const floats = parent == none or !self.tree.get(parent).isItemContainer();
-        const kind, var out_of_flow = kindOf(style, replaced, if (is_br) .line_break else if (role.isButton() or role == .alternative) .button else .other, floats);
+        const kind, var out_of_flow = kindOf(style, replaced, if (is_br) .line_break else if (role == .word_break) .word_break else if (role.isButton() or role == .alternative) .button else .other, floats);
         if (style.top_layer) self.tree.has_top_layer = true;
         if (style.clip_path) self.tree.has_clip_paths = true;
         if (style.transformed) self.tree.any_moved = true;
@@ -2676,8 +2692,8 @@ pub const Builder = struct {
             .canvas => .{
                 .has_width = true,
                 .has_height = true,
-                .width = try self.number(node, "width", 300),
-                .height = try self.number(node, "height", 150),
+                .width = try self.integer(node, "width") orelse 300,
+                .height = try self.integer(node, "height") orelse 150,
             },
             .text_input => .{ .width = try self.number(node, "size", 20) },
             // Which of them it is.
@@ -2694,18 +2710,22 @@ pub const Builder = struct {
         };
     }
 
-    /// HTML's rules for parsing non-negative integers, for a size attribute;
-    /// `default` when absent or invalid (or zero, which these attributes
-    /// reject).
+    /// `integer` for an attribute that takes no zero; `default` when absent or
+    /// invalid.
     fn number(self: *Builder, node: LayoutNode, name: []const u8, default: f64) Allocator.Error!f64 {
-        const raw = (try self.reader.attribute(node, name)) orelse return default;
+        const parsed = (try self.integer(node, name)) orelse return default;
+        return if (parsed == 0) default else parsed;
+    }
+
+    /// HTML's rules for parsing non-negative integers; null when the attribute is
+    /// absent or invalid.
+    fn integer(self: *Builder, node: LayoutNode, name: []const u8) Allocator.Error!?f64 {
+        const raw = (try self.reader.attribute(node, name)) orelse return null;
         const value = std.mem.trimStart(u8, raw, " \t\n\r\x0c");
         var end: usize = 0;
         while (end < value.len and std.ascii.isDigit(value[end])) end += 1;
-        if (end == 0) return default;
-        const parsed = std.fmt.parseInt(u32, value[0..end], 10) catch return default;
-        if (parsed == 0) return default;
-        return @floatFromInt(parsed);
+        if (end == 0) return null;
+        return @floatFromInt(std.fmt.parseInt(u32, value[0..end], 10) catch return null);
     }
 
     /// CSS 2 9.2.1.1's anonymous block boxes through the subtree of `index`.

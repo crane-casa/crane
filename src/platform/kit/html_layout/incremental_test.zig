@@ -4940,6 +4940,10 @@ test "fuzz (version 26): flex containers in one another, rows and columns that w
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 26, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
 }
 
+test "fuzz rounds that once differed (version 27): a `<wbr>` that floats, and is a part of the text around it all the same, came into a block of blocks" {
+    try fuzzRoundWith(0x15bf9d5932fa6008, 27, .{ .marks = true, .changes = 1 });
+}
+
 test "fuzz (version 27): the same, with sizes that are held by what is in the box, and heights in percent: every box is where the whole layout has it (GitHub #512)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x2512);
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 27, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });

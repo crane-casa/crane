@@ -418,7 +418,8 @@ test "an indent is of the first line of a block, not of one after a block in it,
     try testing.expectEqual(@as(f64, 15), (try f.rect(first)).x);
     try testing.expectEqual(@as(f64, 0), (try f.rect(after)).x);
     try testing.expectEqual(@as(f64, 55), (try f.rect(wide)).width);
-    try testing.expectEqual(@as(f64, 5), (try f.rect(narrow)).width);
+    // On one line it would be 5 wide; no box of its contents is narrower than its longest word all the same (CSS Sizing 3 2.1; Chrome 160, not Firefox 162).
+    try testing.expectEqual(@as(f64, 10), (try f.rect(narrow)).width);
 }
 
 test "an inline-block shrinks to fit and sits on the baseline; an image takes its natural size (CSS 2 10.3.9, 10.8.1)" {
@@ -837,25 +838,31 @@ const EveryFloat = struct {
         const y = best orelse below;
         // Rule 9: as far to its side as it goes.
         const l, const r = self.band(y, y + @max(h, 0.01), left_edge, right_edge);
-        const x = if (side == .left) l else r - w;
+        const x = if (side == .left) l else @max(l, r) - w;
         try self.items.append(testing.allocator, .{ .side = side, .x0 = x, .x1 = x + w, .y0 = y, .y1 = y + h });
         return .{ x, y };
     }
 
     fn fits(self: *const EveryFloat, y: f64, w: f64, h: f64, left_edge: f64, right_edge: f64) bool {
         const l, const r = self.band(y, y + @max(h, 0.01), left_edge, right_edge);
-        return r - l >= w - 0.001;
+        // (Between floats that are wider than what they are in there is room for one without a width, and nowhere is there
+        // more of it than where no float is: Chrome and Firefox.)
+        return @max(0, r - l) >= w - 0.001 or (l <= left_edge and r >= right_edge);
     }
 
     fn clearance(self: *const EveryFloat, clear: platform.LayoutStyle.Clear) ?f64 {
         var y: ?f64 = null;
-        for (self.items.items) |f| switch (clear) {
-            .none => return null,
-            .left, .right => if ((f.side == .left) == (clear == .left)) {
-                y = @max(y orelse f.y1, f.y1);
-            },
-            .both => y = @max(y orelse f.y1, f.y1),
-        };
+        for (self.items.items) |f| {
+            // One that is less than nothing high ends where it begins (Chrome and Firefox).
+            const end = @max(f.y0, f.y1);
+            switch (clear) {
+                .none => return null,
+                .left, .right => if ((f.side == .left) == (clear == .left)) {
+                    y = @max(y orelse end, end);
+                },
+                .both => y = @max(y orelse end, end),
+            }
+        }
         return y;
     }
 };
