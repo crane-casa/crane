@@ -213,8 +213,9 @@ pub const Styles = struct {
     }
 
     /// What an element has: names and values by turns, with a null behind the last
-    /// one. The list stands until the next one is asked for.
-    fn attributes(self: *Styles, given: [*:null]const ?[*:0]const u8) Allocator.Error![*:null]const ?[*:0]const u8 {
+    /// one. The list stands until the next one is asked for. `length` is that of all
+    /// that is read for it here, and of what is given to the library.
+    fn attributes(self: *Styles, given: [*:null]const ?[*:0]const u8, length: *usize) Allocator.Error![*:null]const ?[*:0]const u8 {
         var values: Values = .{};
         var class: ?[*:0]const u8 = null;
         var style: ?[*:0]const u8 = null;
@@ -226,6 +227,7 @@ pub const Styles = struct {
         while (given[at]) |name| : (at += 2) {
             const value = given[at + 1].?;
             const key = std.mem.span(name);
+            length.* += key.len + std.mem.len(value);
             if (std.mem.eql(u8, key, "class")) {
                 class = value;
             } else if (std.mem.eql(u8, key, "style")) {
@@ -255,8 +257,10 @@ pub const Styles = struct {
         }
         // (The library skips the first byte without looking at it.)
         if (href) |it| if (it[0] == '#') try self.list.appendSlice(self.allocator, &.{ "xlink:href", it });
-        for (std.enums.values(Property)[1..]) |property|
-            if (values.of.get(property).text) |value| try self.list.appendSlice(self.allocator, &.{ @tagName(property).ptr, value });
+        for (std.enums.values(Property)[1..]) |property| if (values.of.get(property).text) |value| {
+            length.* += std.mem.len(value);
+            try self.list.appendSlice(self.allocator, &.{ @tagName(property).ptr, value });
+        };
         try self.list.append(self.allocator, null);
         const size = values.of.get(.@"font-size").text orelse return self.list.items[2 .. self.list.items.len - 1 :null].ptr;
         self.list.items[0..2].* = .{ @tagName(Property.@"font-size").ptr, size };
@@ -381,6 +385,6 @@ export fn crane_svg_sheets_read(styles: *Styles) callconv(.c) c_int {
     return @intFromBool(if (styles.settle()) true else |_| false);
 }
 
-export fn crane_svg_attributes(styles: *Styles, given: [*:null]const ?[*:0]const u8) callconv(.c) ?[*:null]const ?[*:0]const u8 {
-    return styles.attributes(given) catch null;
+export fn crane_svg_attributes(styles: *Styles, given: [*:null]const ?[*:0]const u8, length: *usize) callconv(.c) ?[*:null]const ?[*:0]const u8 {
+    return styles.attributes(given, length) catch null;
 }

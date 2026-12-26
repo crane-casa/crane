@@ -84,12 +84,16 @@ color is at most 255, an arc whose radii are too large is a straight line
 whole; the library would go along it for ever.
 
 A drawing's size says nothing of what it asks for, so its memory and its work have
-a bound of their own (`svg.zig`; GitHub #1541), ten times and more what the
-largest of 2,100 real ones takes. The work is counted in steps before it is done,
-which NanoSVG's own rasterizer does not allow: it sorts the edges of a row by
-exchanging neighbours. So the rows are drawn by a loop of `svg.c`, in the same
-arithmetic and to the same pixels. NanoSVG goes on after a failed allocation with
-a null pointer; its malloc does not return then, and it is left by a jump.
+a bound of their own (`svg.zig`; GitHub #1541), ten times what the largest of 2,157
+real ones takes. The work is counted in steps before it is done: for each byte that
+says something, each element, each dash, each look for a gradient, each edge and the
+lines that it crosses, each pixel. NanoSVG's own rasterizer does not allow that: it
+sorts the edges of a row by exchanging neighbours. So the rows are drawn by a loop
+of `svg.c`, in the same arithmetic and to the same pixels. A curve of no length, which
+the library would halve two thousand times, is taken out first. NanoSVG goes on after
+a failed allocation with a null pointer; its malloc does not return then, and it is
+left by a jump. Whoever gives the library something new to do asks first what it costs
+for the longest file that can be written, and counts it.
 
 The native context of libjpeg-turbo uses its own malloc/free and is destroyed on
 every return; the returned RGBA8 storage uses the platform caller's allocator.

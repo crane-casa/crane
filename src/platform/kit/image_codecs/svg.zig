@@ -9,9 +9,10 @@
 //!
 //! - Memory: `most_memory`, and so much more for each byte of the file. It is the
 //!   decode's own, as libwebp's and dav1d's is (codec_memory.zig).
-//! - Work: `most_steps`, and so many more for each pixel. A step is a nanosecond or
-//!   a few: an edge that crosses a line of the raster, a pixel that is covered. They
-//!   are counted before they are done, so the bound is the same on every machine.
+//! - Work: `most_steps`, and so many more for each byte of the file and each pixel. A
+//!   step is a nanosecond or a few: an edge that crosses a line of the raster, a pixel
+//!   that is covered. They are counted before they are done, so the bound is the same
+//!   on every machine.
 //!
 //! Beyond either while it is read a drawing is no picture; while it is drawn, it is
 //! one with nothing in it, as one whose numbers the raster cannot hold is.
@@ -30,7 +31,13 @@ const DecodedImage = platform.DecodedImage;
 const most_memory = 128 << 20;
 const memory_per_byte = 64;
 const most_steps = 1 << 28;
+const steps_per_byte = 64;
 const steps_per_pixel = 32;
+
+/// The steps that a file of `len` bytes may take for `count` pixels.
+fn stepsFor(len: usize, count: u64) f64 {
+    return @floatFromInt(@as(u64, most_steps) +| steps_per_byte *| @as(u64, len) +| steps_per_pixel *| count);
+}
 
 /// The memory of one decode and what is Crane's own in it, set up in place:
 /// `CodecMemory` is found by its address.
@@ -72,7 +79,7 @@ fn open(memory: *Memory, bytes: []const u8, limits: platform.ImageLimits) ImageE
     var height: f64 = 0;
     var ratio: f64 = 0;
     var result: c_int = 0;
-    const codec = c.crane_svg_open(@ptrCast(&memory.styles), @intFromBool(hasSheets(bytes)), bytes.ptr, bytes.len, most_steps, &width, &height, &ratio, &result) orelse
+    const codec = c.crane_svg_open(@ptrCast(&memory.styles), @intFromBool(hasSheets(bytes)), bytes.ptr, bytes.len, stepsFor(bytes.len, 0), &width, &height, &ratio, &result) orelse
         return if (memory.failed()) error.OutOfMemory else error.Corrupt;
     const size = try pixels(width, height, limits);
     return .{ .codec = codec, .width = size[0], .height = size[1], .ratio = ratio };
@@ -119,8 +126,7 @@ pub fn decode(allocator: std.mem.Allocator, bytes: []const u8, limits: platform.
     const output = try DecodedImage.allocPixels(allocator, @intCast(count * 4));
     errdefer DecodedImage.freePixels(allocator, output);
     @memset(output, 0);
-    const steps = most_steps + steps_per_pixel * count;
-    const whole = c.crane_svg_render(drawing.codec, output.ptr, @intCast(drawing.width), @intCast(drawing.height), @floatFromInt(steps)) == c.CRANE_COMPLETE;
+    const whole = c.crane_svg_render(drawing.codec, output.ptr, @intCast(drawing.width), @intCast(drawing.height), stepsFor(bytes.len, count)) == c.CRANE_COMPLETE;
     if (memory.failed()) return error.OutOfMemory;
     if (!whole) @memset(output, 0);
     return .{ .width = drawing.width, .height = drawing.height, .pixels = .from(output), .status = if (whole) .complete else .corrupt, .empty = !whole };

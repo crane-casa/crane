@@ -112,6 +112,11 @@ static int spend(struct crane_svg *self, double steps) {
     return self->steps <= self->most_steps;
 }
 
+/* Of a byte that says something: two make a line, which is a curve to the library. */
+static const double text_steps = 16;
+/* To look at one gradient after the other for a name. */
+static const double name_steps = 10;
+
 static const char *svg_name(const char *name) {
     static const char prefix[] = "http://www.w3.org/2000/svg\x1f";
     return strncmp(name, prefix, sizeof(prefix) - 1) == 0 ? name + sizeof(prefix) - 1 : NULL;
@@ -179,7 +184,9 @@ static void sheet_start(void *user, const char *qualified, const char **attr) {
 
 static void sheet_text(void *user, const char *data, int length) {
     struct crane_svg *self = user;
-    if (self->sheet == self->depth && !crane_svg_sheet_text(self->styles, data, length)) stop(self, CRANE_OOM);
+    if (self->sheet != self->depth) return;
+    if (!spend(self, text_steps * length)) stop(self, CRANE_CORRUPT);
+    else if (!crane_svg_sheet_text(self->styles, data, length)) stop(self, CRANE_OOM);
 }
 
 static void sheet_end(void *user, const char *qualified) {
@@ -190,12 +197,6 @@ static void sheet_end(void *user, const char *qualified) {
         if (!crane_svg_sheet_end(self->styles)) stop(self, CRANE_OOM);
     }
     --self->depth;
-}
-
-/* What the library does with an element beyond reading it once: it has the stops of
- * a gradient in order. */
-static double element_steps(const struct crane_svg *self, const char *name) {
-    return 100 + (!strcmp(name, "stop") && self->svg->gradients ? self->svg->gradients->nstops : 0);
 }
 
 /* What stands in these is drawn, and in no other element: the rest is there to be
@@ -248,9 +249,12 @@ static void start(void *user, const char *qualified, const char **attr) {
     const int hidden = self->hidden != 0, group = name && is_group(name), gradient = name && is_gradient(name);
     if (!hidden && !group) self->hidden = self->depth;
     if (!gradient && (hidden || (!group && !(name && is_shape(name))))) return;
-    if (!spend(self, element_steps(self, name))) return stop(self, CRANE_CORRUPT);
-    const char **list = crane_svg_attributes(self->styles, attr);
+    size_t length = 0;
+    const char **list = crane_svg_attributes(self->styles, attr, &length);
     if (!list) return stop(self, CRANE_OOM);
+    /* (The library has the stops of a gradient in order, and looks at each for a new one.) */
+    const double stops = gradient && self->svg->gradients ? self->svg->gradients->nstops : 0;
+    if (!spend(self, 100 + text_steps * (double)length + stops)) return stop(self, CRANE_CORRUPT);
     if (setjmp(self->jump)) return stop(self, CRANE_OOM);
     /* A gradient takes what it has for its parent's as well, which is not given to it. */
     if (gradient) nsvg__pushAttr(self->svg);
@@ -356,11 +360,28 @@ static int raster_shape(const NSVGshape *shape) {
     return 1;
 }
 
-/* Whether the library can go along a line in its dashes. It makes the edges of
- * them one by one, and where a dash is less than the next number that a float can
- * have there it goes nowhere, and never ends. Of so many nobody sees one: such a
- * line is drawn whole, as Skia draws one of more than a million dashes. */
-static int raster_dashes(const NSVGrasterizer *raster, const NSVGshape *shape) {
+/* Takes the curves out of a path that go nowhere. The library halves a curve until
+ * it is straight, which a point never is: it takes such a one in two thousand pieces,
+ * and has nothing at the end. One that comes back to where it began has moved when it
+ * is farther from there than a few of the numbers that a float has at the place. */
+static void drop_still(NSVGpath *path) {
+    int kept = 1;
+    for (int i = 0; i + 3 < path->npts; i += 3) {
+        const float *at = &path->pts[2 * i];
+        const float x = at[6] - at[0], y = at[7] - at[1], near = 2e-6f * (1 + fabsf(at[0]) + fabsf(at[1]));
+        if (x * x + y * y < 1e-30f && fabsf(at[2] - at[0]) <= near && fabsf(at[3] - at[1]) <= near &&
+            fabsf(at[4] - at[0]) <= near && fabsf(at[5] - at[1]) <= near) continue;
+        memmove(&path->pts[2 * kept], at + 2, 6 * sizeof(*at));
+        kept += 3;
+    }
+    path->npts = kept;
+}
+
+/* A line in dashes. The library makes them one by one, and where a dash is less than
+ * the next number that a float can have there it goes nowhere, and never ends. Of so
+ * many nobody sees one: such a line is drawn whole, as Skia draws one of more than a
+ * million dashes. The others are counted here, for not each has an edge. */
+static int dashes_ready(struct crane_svg *self, NSVGshape *shape) {
     float pattern = 0, largest = 0, length = 0;
     for (int i = 0; i < shape->strokeDashCount; ++i) {
         pattern += shape->strokeDashArray[i];
@@ -370,8 +391,19 @@ static int raster_dashes(const NSVGrasterizer *raster, const NSVGshape *shape) {
     for (const NSVGpath *path = shape->paths; path; path = path->next)
         for (int i = 0; i + 1 < path->npts; ++i)
             length += hypotf(path->pts[2 * i + 2] - path->pts[2 * i], path->pts[2 * i + 3] - path->pts[2 * i + 1]);
-    float edges = 4 + 2 * (float)nsvg__curveDivs(shape->strokeWidth * 0.5f, NSVG_PI, raster->tessTol);
-    return largest >= 0.125f && length / pattern * (float)shape->strokeDashCount * edges < 4e6f;
+    const float edges = 4 + 2 * (float)nsvg__curveDivs(shape->strokeWidth * 0.5f, NSVG_PI, self->raster->tessTol);
+    const float dashes = length / pattern * (float)shape->strokeDashCount;
+    if (largest >= 0.125f && dashes * edges < 4e6f) return spend(self, 20 * (double)dashes);
+    shape->strokeDashCount = 0;
+    return 1;
+}
+
+/* What is done with every shape before one is drawn. 0 where the drawing is broken. */
+static int shape_ready(struct crane_svg *self, NSVGshape *shape) {
+    if (!raster_shape(shape)) return 0;
+    for (NSVGpath *path = shape->paths; path; path = path->next) drop_still(path);
+    if (shape->strokeWidth <= 0.01f) shape->stroke.type = NSVG_PAINT_NONE;
+    return shape->stroke.type == NSVG_PAINT_NONE || shape->strokeDashCount == 0 || dashes_ready(self, shape);
 }
 
 /* The rasterizer. A row is five lines, and each has the edges that cross it, in
@@ -455,16 +487,22 @@ static struct crossing raster_crossing(const NSVGedge *edge, float line) {
     };
 }
 
-/* The edges in `raster`, their y in lines and in order of where they begin, in `paint`. */
+/* The edges in `raster`, their y in lines and in order of where they begin, in
+ * `paint`. What is covered of a row is all 0 before it, and after it again. */
 static void raster_edges(NSVGrasterizer *raster, NSVGcachedPaint *paint, char fill_rule) {
     const int weight = 255 / NSVG__SUBSAMPLES, all = raster->nedges;
     struct crossing *active = svg_malloc((size_t)all * sizeof(*active));
     struct crossing *room = svg_malloc((size_t)all * sizeof(*room));
     int n = 0, next = 0;
     for (int y = 0; y < raster->height && (n > 0 || next < all); ++y) {
+        if (n == 0) {
+            /* To the row above that of the next edge. */
+            const float row = floorf(raster->edges[next].y0 / NSVG__SUBSAMPLES) - 2;
+            if (row >= (float)raster->height) break;
+            if (row > (float)y) y = (int)row;
+        }
         const float first = (float)(y * NSVG__SUBSAMPLES) + 0.5f;
         if (n == 0 && raster->edges[next].y0 > first + (NSVG__SUBSAMPLES - 1)) continue;
-        memset(raster->scanline, 0, (size_t)raster->width);
         int left = raster->width, right = 0;
         for (int s = 0; s < NSVG__SUBSAMPLES; ++s) {
             const float line = first + (float)s;
@@ -490,17 +528,20 @@ static void raster_edges(NSVGrasterizer *raster, NSVGcachedPaint *paint, char fi
         }
         if (left < 0) left = 0;
         if (right > raster->width - 1) right = raster->width - 1;
-        if (left <= right)
-            nsvg__scanlineSolid(&raster->bitmap[(size_t)y * (size_t)raster->stride] + (size_t)left * 4, right - left + 1, &raster->scanline[left], left, y, 0, 0, 1, paint);
+        if (left > right) continue;
+        nsvg__scanlineSolid(&raster->bitmap[(size_t)y * (size_t)raster->stride] + (size_t)left * 4, right - left + 1, &raster->scanline[left], left, y, 0, 0, 1, paint);
+        memset(&raster->scanline[left], 0, (size_t)(right - left + 1));
     }
     crane_codec_free(room);
     crane_codec_free(active);
 }
 
 /* The edges that the library has just made: their numbers looked at, their y made
- * lines, and what they cost, with `pixel_steps` for each pixel that they may cover. */
-static int raster_prepare(struct crane_svg *self, double pixel_steps) {
+ * lines, and what they cost in `paint`. The 256 colors of a gradient are made for the
+ * shape, and one is looked for at each pixel. */
+static int raster_prepare(struct crane_svg *self, const NSVGpaint *paint) {
     NSVGrasterizer *raster = self->raster;
+    const int gradient = paint->type != NSVG_PAINT_COLOR;
     const float lines = (float)raster->height * NSVG__SUBSAMPLES;
     float left = (float)raster->width, right = 0, top = lines, bottom = 0;
     double crossed = 0;
@@ -521,22 +562,22 @@ static int raster_prepare(struct crane_svg *self, double pixel_steps) {
     left = fmaxf(left, 0);
     right = fminf(right, (float)raster->width);
     const double covered = right > left && bottom > top ? (double)(right - left) * (bottom - top) : 0;
-    return spend(self, 20.0 * raster->nedges + 4 * crossed + pixel_steps * covered);
+    return spend(self, 20.0 * raster->nedges + 4 * crossed + (gradient ? 1000 + 4.0 * paint->gradient->nstops + 2 * covered : covered));
 }
 
 /* A shape's inside or its line, in its paint. 0 where the drawing is broken. */
 static int raster_draw(struct crane_svg *self, NSVGshape *shape, int stroke) {
     NSVGrasterizer *raster = self->raster;
-    NSVGcachedPaint paint;
+    NSVGpaint *paint = stroke ? &shape->stroke : &shape->fill;
+    NSVGcachedPaint colors;
     raster->nedges = 0;
     if (stroke) nsvg__flattenShapeStroke(raster, shape, 1);
     else nsvg__flattenShape(raster, shape, 1);
-    /* A gradient's color is looked for at each pixel. */
-    if (!raster_prepare(self, (stroke ? &shape->stroke : &shape->fill)->type == NSVG_PAINT_COLOR ? 1 : 2)) return 0;
+    if (!raster_prepare(self, paint)) return 0;
     if (raster->nedges == 0) return 1;
     qsort(raster->edges, (size_t)raster->nedges, sizeof(NSVGedge), nsvg__cmpEdge);
-    nsvg__initPaint(&paint, stroke ? &shape->stroke : &shape->fill, shape->opacity);
-    raster_edges(raster, &paint, stroke ? NSVG_FILLRULE_NONZERO : shape->fillRule);
+    nsvg__initPaint(&colors, paint, shape->opacity);
+    raster_edges(raster, &colors, stroke ? NSVG_FILLRULE_NONZERO : shape->fillRule);
     return 1;
 }
 
@@ -571,7 +612,7 @@ static int gradients_ready(struct crane_svg *self) {
         const NSVGgradientData *from = it;
         /* (More names than there are gradients: they stand in a circle.) */
         for (double names = 0; from && !from->stops && names <= self->gradients; ++names) {
-            if (!spend(self, 10 * self->gradients)) return 0;
+            if (!spend(self, name_steps * self->gradients)) return 0;
             from = nsvg__findGradientData(self->svg, from->ref);
         }
         it->ref[0] = 0;
@@ -581,29 +622,29 @@ static int gradients_ready(struct crane_svg *self) {
 }
 
 /* A shape's paint, where it is the gradient `name`. */
-static void shape_gradient(struct crane_svg *self, NSVGshape *shape, float inverse[6], const char *name, NSVGpaint *paint) {
+static int shape_gradient(struct crane_svg *self, NSVGshape *shape, float inverse[6], const char *name, NSVGpaint *paint) {
     float bounds[4];
-    if (paint->type != NSVG_PAINT_UNDEF) return;
+    if (paint->type != NSVG_PAINT_UNDEF) return 1;
+    if (!spend(self, name_steps * self->gradients)) return 0;
     nsvg__getLocalBounds(bounds, shape, inverse);
     paint->gradient = nsvg__createGradient(self->svg, name, bounds, shape->xform, &paint->type);
     if (paint->type == NSVG_PAINT_UNDEF) paint->type = NSVG_PAINT_NONE;
+    return 1;
 }
 
 int crane_svg_render(struct crane_svg *self, unsigned char *pixels, int width, int height, double most_steps) {
     if (!width || !height) return CRANE_COMPLETE;
+    NSVGshape *const shapes = self->svg->image->shapes;
     self->most_steps = most_steps;
     if (setjmp(self->jump)) return CRANE_OOM;
-    /* A gradient is looked for from one end of the list. */
-    double shapes = 0;
-    for (const NSVGshape *shape = self->svg->image->shapes; shape; shape = shape->next) ++shapes;
-    if (!spend(self, 10 * shapes * self->gradients) || !gradients_ready(self)) return CRANE_CORRUPT;
-    for (NSVGshape *shape = self->svg->image->shapes; shape; shape = shape->next) {
+    if (!gradients_ready(self)) return CRANE_CORRUPT;
+    for (NSVGshape *shape = shapes; shape; shape = shape->next) {
         float inverse[6];
         /* What stands in a matrix without an inverse is not drawn (CSS Transforms 1, 6). */
         if (!shape_inverse(inverse, shape->xform)) shape->flags = 0;
         if (!(shape->flags & NSVG_FLAGS_VISIBLE)) continue;
-        shape_gradient(self, shape, inverse, shape->fillGradient, &shape->fill);
-        shape_gradient(self, shape, inverse, shape->strokeGradient, &shape->stroke);
+        if (!shape_gradient(self, shape, inverse, shape->fillGradient, &shape->fill) ||
+            !shape_gradient(self, shape, inverse, shape->strokeGradient, &shape->stroke)) return CRANE_CORRUPT;
     }
     nsvg__scaleToViewbox(self->svg, "px");
     NSVGrasterizer *raster = self->raster = nsvgCreateRasterizer();
@@ -612,15 +653,15 @@ int crane_svg_render(struct crane_svg *self, unsigned char *pixels, int width, i
     raster->height = height;
     raster->stride = width * 4;
     raster->scanline = svg_malloc((size_t)width);
-    for (NSVGshape *shape = self->svg->image->shapes; shape; shape = shape->next) {
+    memset(raster->scanline, 0, (size_t)width);
+    for (NSVGshape *shape = shapes; shape; shape = shape->next)
+        if (shape->flags & NSVG_FLAGS_VISIBLE && !shape_ready(self, shape)) return CRANE_CORRUPT;
+    for (NSVGshape *shape = shapes; shape; shape = shape->next) {
         if (!(shape->flags & NSVG_FLAGS_VISIBLE)) continue;
-        if (!raster_shape(shape)) return CRANE_CORRUPT;
-        const int has_stroke = shape->stroke.type != NSVG_PAINT_NONE && shape->strokeWidth > 0.01f;
-        if (has_stroke && shape->strokeDashCount > 0 && !raster_dashes(raster, shape)) shape->strokeDashCount = 0;
         for (int i = 0; i < 3; ++i) {
             const int order = (shape->paintOrder >> (2 * i)) & 3;
             if (order == NSVG_PAINT_FILL && shape->fill.type != NSVG_PAINT_NONE && !raster_draw(self, shape, 0)) return CRANE_CORRUPT;
-            if (order == NSVG_PAINT_STROKE && has_stroke && !raster_draw(self, shape, 1)) return CRANE_CORRUPT;
+            if (order == NSVG_PAINT_STROKE && shape->stroke.type != NSVG_PAINT_NONE && !raster_draw(self, shape, 1)) return CRANE_CORRUPT;
         }
     }
     nsvg__unpremultiplyAlpha(pixels, width, height, width * 4);
