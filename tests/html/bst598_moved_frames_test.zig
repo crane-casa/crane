@@ -93,6 +93,31 @@ test "the smallest page of it: two frames, the first one's handler has another d
     }.run);
 }
 
+/// What has gone from a parent before a handler makes the rest of the call impossible stays gone, and the parent's observer hears of it.
+fn told() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    const said = try page.evaluate(
+        \\(() => {
+        \\  const told = (call, act) => {
+        \\    const s = {}; for (const n of ['from', 'to', 'ref', 'last', 'x']) s[n] = document.createElement('div'); for (const n of ['a', 'b']) s[n] = document.createElement('iframe');
+        \\    s.from.append(s.a); s.to.append(s.ref, s.b, s.last); document.body.append(s.from, s.to);
+        \\    for (const f of [s.a, s.b]) f.contentWindow.addEventListener('pagehide', () => act(s));
+        \\    const o = new MutationObserver(() => {}); o.observe(s.to, { childList: true }); let said; try { call(s); said = 'ok'; } catch (e) { said = e.name; }
+        \\    return said + o.takeRecords().map((r) => ' +' + r.addedNodes.length + ' -' + r.removedNodes.length).join(',') + ', ' + s.to.childNodes.length + ' left';
+        \\  };
+        \\  const into = (n) => (s) => { if (!s.done) { s.done = true; s[n].append(s.to); } };
+        \\  return [told((s) => s.to.replaceChildren(s.x), into('x')), told((s) => s.to.replaceChildren(s.a), into('a')), told((s) => s.to.replaceChild(s.x, s.b), into('x')), told((s) => s.to.replaceChildren(s.x), () => {})].join('; ');
+        \\})()
+    );
+    defer a.free(said);
+    try std.testing.expectEqualStrings("HierarchyRequestError +0 -3, 0 left; HierarchyRequestError +0 -3, 0 left; HierarchyRequestError +0 -1, 2 left; ok +1 -3, 1 left", said);
+}
+
+test "an observer hears of the children that went before a handler made the rest impossible" {
+    try helpers.onFreshThread(told);
+}
+
 fn wander() !void {
     const page = try helpers.Page.open();
     defer page.close();
