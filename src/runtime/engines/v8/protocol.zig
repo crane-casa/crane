@@ -1025,6 +1025,18 @@ pub fn borrowBufferSourceBytes(realm: Context, value: JSValue) ?[]const u8 {
     return @as([*]const u8, @ptrCast(data.?))[0..length];
 }
 
+/// engine.writeIntoBufferSource: the store is the one `getCopyOfAllowSharedBufferSourceBytes` reads.
+pub fn writeIntoBufferSource(realm: Context, value: JSValue, bytes: []const u8) bool {
+    const target = handleOf(value) orelse return false;
+    const entered = enter(realm) catch return false;
+    defer entered.leave();
+    var data: ?*anyopaque = null;
+    var length: usize = 0;
+    if (!ffi.v8_AllowSharedBufferSource_Bytes(target, &data, &length) or length < bytes.len) return false;
+    if (bytes.len > 0) @memcpy(@as([*]u8, @ptrCast(data.?))[0..bytes.len], bytes);
+    return true;
+}
+
 const protocol_conversions = @import("protocol_conversions.zig");
 pub const convertToSequence = protocol_conversions.convertToSequence;
 pub const convertToBigInt = protocol_conversions.convertToBigInt;
@@ -1991,6 +2003,9 @@ pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 ///   traces that V8 made for exceptions of the current isolate's scripts, the
 ///   exceptions that took one that was there (both counted in the builds that
 ///   test alone), and the traces that live (v8_wrapper.cpp ScriptTraces);
+/// - `throws_with_no_message`: the exceptions that members of the browser's
+///   threw on the current isolate and V8 made no message of, since each knows
+///   its calls (v8_Isolate_ThrowMade), counted in the builds that test alone;
 /// - `flag_writes`: how many times V8 flags were set outside the start
 ///   (v8_SetFlagsFromString) - V8 cannot read its flags back, and they
 ///   freeze when it starts, so a write before the start is the one way to
@@ -2114,6 +2129,7 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "script_traces_made", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_ScriptTraces(isolate, 0)) else 0 },
         .{ .name = "script_traces_shared", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_ScriptTraces(isolate, 1)) else 0 },
         .{ .name = "script_traces_alive", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_ScriptTraces(isolate, 2)) else 0 },
+        .{ .name = "throws_with_no_message", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_ScriptTraces(isolate, 3)) else 0 },
         .{ .name = "plain_pairs_read", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_PlainPairsRead(isolate)) else 0 },
         .{ .name = "dictionary_shapes_learned", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_DictionaryShapesLearned(isolate)) else 0 },
         .{ .name = "current_global_calls", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().current_global_calls) },
@@ -2181,6 +2197,10 @@ pub fn abortRunningScript(agent: *Agent) void {
 
 pub fn resumeScripts(agent: *Agent) void {
     protocol_agents.resumeScripts(agent);
+}
+
+pub fn scriptsCutShort(agent: *Agent) u32 {
+    return protocol_agents.scriptsCutShort(agent);
 }
 
 pub fn killAgent(agent: *Agent) void {

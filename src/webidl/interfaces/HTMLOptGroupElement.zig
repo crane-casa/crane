@@ -191,6 +191,7 @@ pub const HTMLOptGroupElement = struct {
             "releasePointerCapture",
             "hasPointerCapture",
             "requestPointerLock",
+            "scrollIntoViewIfNeeded",
             "getRegionFlowRanges",
             "getBoxQuads",
             "convertQuadFromNode",
@@ -226,6 +227,7 @@ pub const HTMLOptGroupElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };

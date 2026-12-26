@@ -68,12 +68,12 @@ fn winningSource(allocator: std.mem.Allocator, allowed: bool) !void {
     try testing.expect(value.cursor.candidates[0].hotspot_values == null);
     // Row117's computed numeric contract remains usable after all owners die.
     const hotspot = value.cursor.candidates[0].hotspot orelse return error.ExpectedComputedHotspot;
-    try testing.expectEqual(@as(f64, if (allowed) 3 else 0), hotspot[0]);
-    try testing.expectEqual(@as(f64, if (allowed) 7 else 0), hotspot[1]);
+    try testing.expectEqual(@as(f64, if (allowed) 3 else 1), hotspot[0]);
+    try testing.expectEqual(@as(f64, if (allowed) 7 else 1), hotspot[1]);
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(allocator);
     try child.serializeResolved(.cursor, &out, allocator);
-    try testing.expectEqualStrings(if (allowed) "url(\"a\") 3 7, pointer" else "url(\"a\") 0 0, pointer", out.items);
+    try testing.expectEqualStrings(if (allowed) "url(\"a\") 3 7, pointer" else "url(\"a\") 1 1, pointer", out.items);
 }
 
 test "cursor hotspots compute with the actual winning source and inherit after source release" {

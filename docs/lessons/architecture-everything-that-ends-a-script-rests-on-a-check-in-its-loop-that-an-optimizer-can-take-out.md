@@ -1,0 +1,14 @@
+# Architecture: Everything that ends a script rests on a check in its loop, that an optimizer can take out
+
+**Date**: 2026-12-26
+**Lesson**: `worker.terminate()`, closing a tab, closing the browser and an agent's memory limit are one mechanism: `Isolate::TerminateExecution` sets a flag, and the script's next check for interrupts reads it. A loop whose check is gone hears none of them, and one whose check comes late hears them late.
+
+**Why**: V8 has the check in two forms, and each had a gap (16.0.141.32, and the first and the second also 16.2.85).
+- *Optimized code* checks at each turn. The compiler leaves the check out of a loop that it knows to make fewer than 5,000 turns (`src/compiler/turboshaft/loop-unrolling-reducer.h`, `LoopStackCheckElisionReducer`). It did not drop the check of that loop but the next one that it met. A loop that V8 makes itself has none, the one that fills `new Array(100)` with holes for example, so an endless loop around it lost its own.
+- *The interpreter, Sparkplug and Maglev* check when a function's interrupt budget is used up (`src/execution/tiering-manager.cc`). The budget is there to say when to compile the function anew. Where there was nothing to decide it was 2^30: while the function is being compiled, and in a function of more than 60 KB of bytecode.
+
+**What Happened**: Two reports looked like two faults. A script that went past its agent's memory limit was not ended (GitHub #1612), though `memory_limit.zig` did all that it should: the callback came at the limit, the script was asked to end, and the callback came again 1 GiB later, and again. And a worker ran on at full load after `terminate()`, and kept its browser from closing (#1613). Both programs ended at once with `--no-turboshaft-loop-unrolling`, so they were one fault. With that repaired, one test of 26,842 failed in two whole runs: a loop had heard its end 830 collections late. It was no flake but the second gap. In a large function it was there every time, and a page with one large script could still end the browser.
+
+**Fix**: `scripts/v8-patches/0003` (a check goes only if it is in one of the short loops) and `0005` (the budget is 256 KB in those two cases, and the callback of the memory limit uses up the budgets of the functions on the stack). The flag would have cost three rows of the performance suite between 33 and 44 percent, because it also stops V8 from unrolling loops. A function of 10 to 60 KB still looks late: its budget is a number of calls times its size.
+
+**Takeaway**: **A script that was asked to end and runs on has lost its check, or comes to it late: ask that before you look at whoever asked. Change what the loop allocates and the size of the function that it is in, and try the optimizer's flags one at a time. And when a test of the repair fails once, count how late it was before you call it a flake.**

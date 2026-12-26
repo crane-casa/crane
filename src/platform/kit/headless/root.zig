@@ -178,6 +178,11 @@ pub fn measureText(browser: *BrowserPlatform, style: *const platform.LayoutStyle
     return null;
 }
 
+pub fn textInk(browser: *BrowserPlatform, style: *const platform.LayoutStyle, text: []const u8) ?platform.TextInk {
+    _ = .{ browser, style, text };
+    return null;
+}
+
 pub fn scrollPosition(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) platform.Point {
     _ = .{ browser, document, node };
     return .{};
@@ -266,6 +271,11 @@ pub fn setLayoutSource(browser: *BrowserPlatform, source: platform.LayoutSource)
 /// Nothing is kept for a document.
 pub fn discardLayout(browser: *BrowserPlatform, document: LayoutNode) void {
     _ = .{ browser, document };
+}
+
+pub fn releaseLayouts(browser: *BrowserPlatform, now: platform.Instant, rest_ns: u64) ?u64 {
+    _ = .{ browser, now, rest_ns };
+    return null;
 }
 
 // ---------------------------------------------------------------------------

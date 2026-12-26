@@ -423,6 +423,17 @@ pub fn wrapInstanceAsV8Object(
     const entry = ctx_mgr.getEntry(context) orelse return error.NoWrapperCache;
     if (entry.runtime_ctx.getV8WrapperCacheStorage() == null) return error.NoWrapperCache;
 
+    // What is made from here on may collect. The object's wrapper in its own
+    // realm is held meanwhile, until the world's is tied to it
+    // (protocol_worlds.wrapped): script may have let go of it, or never have
+    // had it (engine.wrapForWalk: the rules of a sheet), and a collection
+    // would take it and leave the object waiting for its end under a new
+    // wrapper (GitHub #1632).
+    var keep: v8.WrapperKeep = .{};
+    const own_record = if (in_world and instance.vtable.counted == null) @import("wrapper_cache.zig").mainRecordOf(instance) else null;
+    if (own_record) |record| keep.enter(isolate, record.handle());
+    defer if (own_record != null) keep.leave();
+
     // Look up the FunctionTemplate for this interface
     // First try the template registry (for templates already registered for this isolate)
     // Then fall back to on-demand creation for interfaces not yet registered

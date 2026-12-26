@@ -37,6 +37,7 @@ const dom_algorithm = @import("dom_algorithm.zig");
 const cross_origin = @import("cross_origin.zig");
 const engine_capabilities = @import("protocol.zig").capabilities;
 const conv = @import("conversions.zig");
+const conversion_texts = @import("conversion_texts.zig");
 const runtime = @import("runtime");
 /// Public for tests/v8, which builds and frees overloads with the testing
 /// allocator.
@@ -1192,6 +1193,24 @@ pub fn convertArgChecked(
     return value;
 }
 
+/// `convertArgChecked` for argument `index` of a call: what a value that does
+/// not convert should have been is told with the argument's place
+/// (conversion_texts.zig).
+pub fn convertCallArg(
+    comptime T: type,
+    comptime mode: ArgMode,
+    allocator: std.mem.Allocator,
+    isolate: *v8.Isolate,
+    context: *v8.Context,
+    arg: *v8.Value,
+    index: c_int,
+) !T {
+    return convertArgChecked(T, mode, allocator, isolate, context, arg) catch |err| {
+        conversion_texts.ofArgument(err, index, comptime conversion_texts.wantedBy(T, mode));
+        return err;
+    };
+}
+
 /// Argument `index` of the call (present: the caller checked the count),
 /// converted by `mode` as `convertArgChecked` converts it - its conversion,
 /// then the checks codegen's tables add. Read with no handle when its type and
@@ -1201,6 +1220,22 @@ pub fn convertArgChecked(
 /// [LegacyNullToEmptyString]'s "" for a null when `null_to_empty`), in the
 /// frame's current context, exactly as before.
 pub fn convertArgAt(
+    comptime T: type,
+    comptime mode: ArgMode,
+    comptime null_to_empty: bool,
+    allocator: std.mem.Allocator,
+    isolate: *v8.Isolate,
+    frame: *CallFrame,
+    info: *const v8.FunctionCallbackInfo,
+    index: c_int,
+) !T {
+    return argumentAt(T, mode, null_to_empty, allocator, isolate, frame, info, index) catch |err| {
+        conversion_texts.ofArgument(err, index, comptime conversion_texts.wantedBy(T, mode));
+        return err;
+    };
+}
+
+inline fn argumentAt(
     comptime T: type,
     comptime mode: ArgMode,
     comptime null_to_empty: bool,
@@ -1266,13 +1301,30 @@ pub fn convertArgAtBorrowing(
     index: c_int,
     buffer: []align(@alignOf(usize)) u8,
 ) !T {
+    return argumentAtBorrowing(T, mode, null_to_empty, allocator, isolate, frame, info, index, buffer) catch |err| {
+        conversion_texts.ofArgument(err, index, comptime conversion_texts.wantedBy(T, mode));
+        return err;
+    };
+}
+
+inline fn argumentAtBorrowing(
+    comptime T: type,
+    comptime mode: ArgMode,
+    comptime null_to_empty: bool,
+    allocator: std.mem.Allocator,
+    isolate: *v8.Isolate,
+    frame: *CallFrame,
+    info: *const v8.FunctionCallbackInfo,
+    index: c_int,
+    buffer: []align(@alignOf(usize)) u8,
+) !T {
     if (comptime isCallbackValueShape(T)) {
         comptime std.debug.assert(!null_to_empty and !mode.object and !mode.restricted and !mode.byte_string);
         invariant.assert(buffer.len == @sizeOf(usize), @src());
         return frameCallback(T, .strict, isolate, info, index, @ptrCast(buffer.ptr));
     }
     if (comptime !argBorrows(T, mode)) {
-        return convertArgAt(T, mode, null_to_empty, allocator, isolate, frame, info, index);
+        return argumentAt(T, mode, null_to_empty, allocator, isolate, frame, info, index);
     }
     invariant.assert(buffer.len == conv.argument_buffer_len, @src());
     var value: T = converted: {
@@ -2391,6 +2443,12 @@ pub fn realmIsSecureContext(context: *v8.Context) bool {
     return realm.secure_context;
 }
 
+/// What the tab emulated that `context`'s realm was made for (ContextData.emulates).
+fn realmEmulates(context: *v8.Context) runtime.Emulates {
+    const realm = @import("context_manager.zig").get(context) orelse return .{};
+    return realm.emulates;
+}
+
 /// Only codegen's scalar ByteString results use byte-to-code-unit
 /// conversion. With no table (or no entry), the existing conversion stays.
 /// Whether operation `fn_name` of `Interface` is [NewObject] (WebIDL 3.3.13:
@@ -3457,6 +3515,18 @@ pub fn V8Interface(comptime Interface: type) type {
                 }
             }
 
+            // What a page has while its tab emulates a phone or touch, of an interface that is no global's.
+            // hasdecl: codegen writes `emulated_properties` pub into the interfaces that have such a member, while its family is off the objects.
+            if (comptime @hasDecl(Interface, "emulated_properties") and !members_on_global_object) if (realmEmulates(context).any()) {
+                if (v8.v8_String_NewFromUtf8(isolate, "prototype", 9)) |key| {
+                    defer v8.v8_String_Dispose(key);
+                    if (v8.v8_Object_Get(@ptrCast(constructor), context, @ptrCast(key))) |prototype| {
+                        defer v8.v8_Value_Dispose(prototype);
+                        if (v8.v8_Value_IsObject(prototype)) installEmulatedProperties(context, @ptrCast(prototype));
+                    }
+                }
+            };
+
             return constructor;
         }
 
@@ -3644,6 +3714,20 @@ pub fn V8Interface(comptime Interface: type) type {
             if (comptime !@hasDecl(Meta, "secure_context_members")) return;
             if (realmIsSecureContext(context)) return;
             hideNames(isolate, context, object, Meta.secure_context_members);
+        }
+
+        /// What a page has while its tab emulates a phone or touch (GitHub #145; codegen unshipped_members.zig, `Member.back`), put on `object` -
+        /// this interface's prototype, or the global object of a Window. No template has them, so another page does nothing for them.
+        pub fn installEmulatedProperties(context: *v8.Context, object: *v8.Object) void {
+            // hasdecl: codegen writes `emulated_properties` pub into the interfaces that have such a member, while its family is off the objects.
+            if (comptime !@hasDecl(Interface, "emulated_properties")) return;
+            const emulates = realmEmulates(context);
+            inline for (Interface.emulated_properties) |row| if (@field(emulates, @tagName(row[3]))) {
+                const getter = v8.MemberFunction.of(.{ .kind = .getter, .name = row[0], .callback = PropertyGetterCallback(interface_name, row[1]).callback });
+                const setter_name: ?[]const u8 = row[2];
+                const setter: ?*const v8.MemberFunction = if (comptime setter_name) |setter_fn| v8.MemberFunction.of(.{ .kind = .setter, .name = row[0], .callback = makeSetterCallback(interface_name, setter_fn), .length = 1 }) else null;
+                _ = v8.v8_Object_DefineAccessor(object, context, getter, setter, v8.PropertyAttribute.None);
+            };
         }
 
         /// Register interface properties as own properties on an existing V8 object
@@ -5507,7 +5591,7 @@ pub fn V8Interface(comptime Interface: type) type {
             errdefer for (result[0..i]) |done| freeArgument(ElemType, allocator_inner, done);
             while (i < variadic_count) : (i += 1) {
                 const v8_arg = info_inner.get(@intCast(start_idx + i));
-                result[i] = try convertArgChecked(ElemType, mode, allocator_inner, isolate_inner, context_inner, v8_arg);
+                result[i] = try convertCallArg(ElemType, mode, allocator_inner, isolate_inner, context_inner, v8_arg, @intCast(start_idx + i));
             }
 
             return result;
@@ -5850,7 +5934,6 @@ pub fn V8Interface(comptime Interface: type) type {
         /// every interface.
         const constructor_plumbing: binding_plumbing.Constructor = .{
             .interface_name = interface_name,
-            .new_required_message = interface_name ++ " constructor: 'new' is required",
             // Released unless converting a constructor argument makes the
             // engine keep the context (`new MutationObserver(callback)`) -
             // the same allowlist gate as MethodCallback's. The first
@@ -5882,7 +5965,7 @@ pub fn V8Interface(comptime Interface: type) type {
         /// constructor's, where the object is made.
         fn callConstructorWithArgs(info: *const v8.FunctionCallbackInfo, allocator: std.mem.Allocator, ctx: runtime.Context, frame: *CallFrame) anyerror!*runtime.Instance {
             if (comptime @hasDecl(Interface, "constructor_required_arguments")) {
-                if (info.length() < Interface.constructor_required_arguments) return error.NotEnoughArguments;
+                if (info.length() < Interface.constructor_required_arguments) return conversion_texts.tooFew(Interface.constructor_required_arguments, info.length());
             }
             const params = comptime zig017ParamsOf(@typeInfo(@TypeOf(Interface.call_constructor)).@"fn");
             // An overloaded constructor takes its interface's generated ConstructorArgs. Any other union parameter - a
@@ -5942,13 +6025,23 @@ pub fn V8Interface(comptime Interface: type) type {
             else if (comptime canUseUndefined(P))
                 undefined
             else
-                return error.NotEnoughArguments;
+                return conversion_texts.tooFew(comptime constructorNeeds(params[1..]), info.length());
             defer endOfLoan(&buffer);
             defer freeBorrowing(P, mode, allocator, arg, &buffer);
             return constructWith(at + 1, info, allocator, ctx, frame, converted ++ .{arg});
         }
 
-        /// Callback for non-constructible interfaces
+        /// How many of a constructor's parameters a call must give.
+        fn constructorNeeds(comptime params: anytype) usize {
+            comptime {
+                var required: usize = 0;
+                for (params, 1..) |param, at| {
+                    if (getDefaultArgValue(param.type.?) == null and !canUseUndefined(param.type.?)) required = at;
+                }
+                return required;
+            }
+        }
+
         /// Callback for non-constructible interfaces (has_constructor = false)
         ///
         /// Throws TypeError when JavaScript tries: new NonConstructibleInterface()
@@ -5957,14 +6050,7 @@ pub fn V8Interface(comptime Interface: type) type {
         /// Per WebIDL spec §3.12 (Legacy callback interface objects):
         /// - Must throw TypeError, NOT a generic Error
         fn nonConstructorCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
-            const isolate = info.getIsolate();
-            // Owned handle; the null branch has none to release.
-            const function_ctx = info.getFunctionCreationContext() orelse {
-                conv.throwTypeError(isolate, "Illegal constructor: " ++ name ++ " is not constructible");
-                return;
-            };
-            defer v8.v8_Context_Dispose(function_ctx);
-            conv.throwTypeErrorFromContext(isolate, function_ctx, "Illegal constructor: " ++ name ++ " is not constructible");
+            binding_plumbing.notConstructible(info, name);
         }
 
         /// HTMLAllCollection's legacy caller: `document.all(nameOrIndex)`.
@@ -6022,7 +6108,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 NameOrIndex.notPassed()
             else
                 convertArgReleasing(NameOrIndex, allocator, isolate, v8_context, info.get(0)) catch |err| {
-                    if (err != conv.ConversionError.ExceptionPending) conv.throwTypeError(isolate, @errorName(err));
+                    if (err != conv.ConversionError.ExceptionPending) conv.throwWebIDLError(isolate, @errorName(err));
                     return;
                 };
             defer freeArgument(NameOrIndex, allocator, name_or_index);
@@ -6737,7 +6823,8 @@ pub fn V8Interface(comptime Interface: type) type {
             // value of the wrong interface was handed to the setter as an
             // option). It returned kNo, and V8 then defined an own property.
             const zig_value = conv.fromV8ValueAs(ValueType, comptime argumentInterface(Interface, setter_name, 1), instance.ctx.allocator, isolate, v8_context, value_global) catch |err| {
-                if (err != conv.ConversionError.ExceptionPending) conv.throwTypeError(isolate, @errorName(err));
+                conversion_texts.ofValue(err, comptime conversion_texts.wanted(ValueType, argumentInterface(Interface, setter_name, 1)));
+                if (err != conv.ConversionError.ExceptionPending) conv.throwWebIDLError(isolate, @errorName(err));
                 return .kYes;
             };
             // Borrowed for the call, as an argument is: what the conversion
@@ -6819,7 +6906,8 @@ pub fn V8Interface(comptime Interface: type) type {
                         defer if (comptime !typeRetainsContext(value_type)) v8.v8_Context_Dispose(v8_context);
                         const zig_value = conv.fromV8ValueAs(value_type, comptime argumentInterface(Interface, setter_name, 1), instance.ctx.allocator, isolate, v8_context, value) catch |err| {
                             // ExceptionPending: the conversion rethrew script's exception.
-                            if (err != conv.ConversionError.ExceptionPending) conv.throwTypeError(isolate, @errorName(err));
+                            conversion_texts.ofValue(err, comptime conversion_texts.wanted(value_type, argumentInterface(Interface, setter_name, 1)));
+                            if (err != conv.ConversionError.ExceptionPending) conv.throwWebIDLError(isolate, @errorName(err));
                             return .kYes;
                         };
                         defer freeSpecialOperationValue(value_type, instance.ctx.allocator, zig_value);
@@ -7339,6 +7427,7 @@ pub fn V8Interface(comptime Interface: type) type {
             defer if (comptime !typeRetainsContext(ValueType)) v8.v8_Context_Dispose(v8_context);
             // Step 4: convert V to an IDL value of type T.
             const zig_value = conv.fromV8ValueAs(ValueType, comptime argumentInterface(Interface, setter_name, 1), instance.ctx.allocator, isolate, v8_context, value) catch |err| {
+                conversion_texts.ofValue(err, comptime conversion_texts.wanted(ValueType, argumentInterface(Interface, setter_name, 1)));
                 // ExceptionPending: the conversion rethrew script's exception.
                 if (err != conv.ConversionError.ExceptionPending) conv.throwWebIDLError(isolate, @errorName(err));
                 return false;
@@ -8899,6 +8988,7 @@ pub fn V8Interface(comptime Interface: type) type {
 
         const css_setter_plumbing: binding_plumbing.Setter = .{
             .interface_name = interface_name,
+            .name = "",
             .ce_reactions = true,
             .value_retains_context = false,
             .checks_receiver = false,
@@ -9037,13 +9127,10 @@ pub fn V8Interface(comptime Interface: type) type {
             frame: *CallFrame,
             value: *binding_plumbing.SetterValue,
             value_handed_over: *bool,
-        ) void {
+        ) anyerror!void {
             const isolate_inner = info.getIsolate();
             const allocator = instance.ctx.allocator;
-            const index = cssAttributeIndex(info) orelse {
-                binding_plumbing.throwInFunctionRealm(frame, .webidl, "TypeError");
-                return;
-            };
+            const index = cssAttributeIndex(info) orelse return error.TypeError;
             value_handed_over.* = true;
             var buffer: [conv.argument_buffer_len]u8 = undefined;
             const converted_value: conv.ConversionError!runtime.DOMString = converted: {
@@ -9060,22 +9147,9 @@ pub fn V8Interface(comptime Interface: type) type {
                 const context = frame.currentContext() orelse break :converted conv.ConversionError.TypeError;
                 break :converted convertV8ToZig(runtime.DOMString, null, allocator, isolate_inner, context, value.get());
             };
-            const zig_value = converted_value catch |err| {
-                if (err == conv.ConversionError.ExceptionPending) return;
-                binding_plumbing.throwInFunctionRealm(frame, .webidl, @errorName(err));
-                return;
-            };
+            const zig_value = try converted_value;
             defer freeConvertedValue(runtime.DOMString, allocator, zig_value);
-            Interface.setCssPropertyAttribute(instance, index, zig_value) catch |err| {
-                if (err == error.ExceptionPending) return;
-                if (frame.functionContext()) |realm| {
-                    throwMemberError(isolate_inner, realm, err);
-                } else {
-                    conv.throwError(isolate_inner, @errorName(err));
-                }
-                return;
-            };
-            conv.setReturnUndefined(info);
+            try Interface.setCssPropertyAttribute(instance, index, zig_value);
         }
 
         /// Async iterator callback for Symbol.asyncIterator
@@ -9302,6 +9376,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// attribute of every interface.
                 const plumbing: binding_plumbing.Setter = .{
                     .interface_name = interface_name,
+                    .name = setter_name_param["set_".len..] ++ "",
                     .ce_reactions = runsCEReactions(Interface, setter_name_param),
                     // Released unless converting the value may keep it - the
                     // allowlist every other binding path consults.
@@ -9332,13 +9407,15 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// The attribute's own steps for `instance`: its value
                 /// converted (`value_handed_over` set when the conversion
                 /// took its handle), checked, and given to the impl's setter.
+                /// What fails is thrown by binding_plumbing.setterFailed: there
+                /// are thousands of these.
                 fn write(
                     info: *const v8.FunctionCallbackInfo,
                     instance: *runtime.Instance,
                     frame: *CallFrame,
                     value: *binding_plumbing.SetterValue,
                     value_handed_over: *bool,
-                ) void {
+                ) anyerror!void {
                     const isolate_inner = info.getIsolate();
                     // Analyze setter signature
                     const fn_info = @typeInfo(@TypeOf(zig_setter)).@"fn";
@@ -9430,18 +9507,12 @@ pub fn V8Interface(comptime Interface: type) type {
                         // A strict callback rejects before taking its Global.
                         // The setter's defer still owns that failed argument.
                         if (comptime isCallbackValueType(ValueType) or isOptionalCallbackType(ValueType)) value_handed_over.* = false;
-                        // ExceptionPending means an exception was already rethrown
-                        if (err == conv.ConversionError.ExceptionPending) {
-                            return;
-                        }
-                        // For enum types, silently ignore invalid values (no-op)
-                        if (@typeInfo(ValueType) == .@"enum" and err == error.TypeError) {
-                            // Return undefined without calling setter - this is spec-compliant behavior
-                            conv.setReturnUndefined(info);
-                            return;
-                        }
-                        binding_plumbing.throwInFunctionRealm(frame, .webidl, @errorName(err));
-                        return;
+                        // WebIDL 3.7.6, the attribute setter's step 4.6, of an
+                        // enumeration: "If S is not one of the enumeration's
+                        // values, then return undefined."
+                        if (@typeInfo(ValueType) == .@"enum" and err == error.TypeError) return;
+                        conversion_texts.ofValue(err, comptime conversion_texts.wanted(ValueType, value_interface));
+                        return err;
                     };
                     defer endOfLoan(&buffer);
                     defer if (comptime !borrows) freeConvertedValue(ValueType, allocator, zig_value) else if (!conv.standsIn(ValueType, zig_value, &buffer)) freeConvertedValue(ValueType, allocator, zig_value);
@@ -9469,43 +9540,25 @@ pub fn V8Interface(comptime Interface: type) type {
                     // setter steps run.
                     if (comptime restrictedFloatMask(Interface, setter_name_param) & 1 != 0) {
                         conv.requireFinite(ValueType, zig_value) catch |err| {
-                            binding_plumbing.throwInFunctionRealm(frame, .webidl, @errorName(err));
-                            return;
+                            conversion_texts.ofValue(err, "is not a finite number.");
+                            return err;
                         };
                     }
                     // A ByteString (`byte_string_arguments`): a code unit
                     // above 0xFF is a TypeError, before the setter steps run.
                     if (comptime byteStringMask(Interface, setter_name_param) & 1 != 0) {
                         conv.encodeByteStringOwned(ValueType, allocator, &zig_value) catch |err| {
-                            binding_plumbing.throwInFunctionRealm(frame, .webidl, @errorName(err));
-                            return;
+                            conversion_texts.ofValue(err, "has a character above U+00FF in it.");
+                            return err;
                         };
                     }
 
-                    // Call the setter (handle error union return)
-                    const ReturnType = fn_info.return_type.?;
-                    const return_type_info = @typeInfo(ReturnType);
-
-                    if (return_type_info == .error_union) {
-                        // ExceptionPending - script's own exception, which
-                        // the impl's conversion left pending (an iterator, a
-                        // toString) - is rethrown as it is: throwMemberError
-                        // throws nothing over it.
-                        zig_setter(instance, zig_value) catch |err| {
-                            if (err == error.ExceptionPending) return;
-                            if (frame.functionContext()) |realm| {
-                                throwMemberError(isolate_inner, realm, err);
-                            } else {
-                                conv.throwError(isolate_inner, @errorName(err));
-                            }
-                            return;
-                        };
+                    // Call the setter (handle error union return).
+                    if (@typeInfo(fn_info.return_type.?) == .error_union) {
+                        try zig_setter(instance, zig_value);
                     } else {
                         zig_setter(instance, zig_value);
                     }
-
-                    // Setter succeeded - return undefined
-                    conv.setReturnUndefined(info);
                 }
             };
         }

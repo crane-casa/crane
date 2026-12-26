@@ -21,6 +21,7 @@ pub const registry = @import("registry.zig");
 pub const keyframes = @import("keyframes.zig");
 pub const effect_values = @import("effect_values.zig");
 pub const effect_stack = @import("effect_stack.zig");
+pub const groups = @import("groups.zig");
 pub const options = @import("options.zig");
 pub const hooks = @import("hooks.zig");
 pub const promise = @import("promise.zig");

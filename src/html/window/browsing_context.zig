@@ -24,6 +24,7 @@
 //! ```
 
 const std = @import("std");
+const builtin = @import("builtin");
 const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 const log = std.log.scoped(.browsing_context);
@@ -175,6 +176,8 @@ pub const Navigables = struct {
     reserved_id: ?u64 = null,
     /// Every browsing context not yet freed, for `ofWindow` and `byId`.
     live: std.ArrayListUnmanaged(*BrowsingContext) = .empty,
+    /// How many of them `ofWindow` and `byId` have looked at: what the tests count.
+    looked_at: if (builtin.is_test) u64 else void = if (builtin.is_test) 0 else {},
     /// The Browser-end net, which must stay empty: a context is freed when
     /// its owner released it and no Window holds it
     /// (`BrowsingContext.window_holds`), never kept here. It once held every
@@ -266,6 +269,12 @@ pub const Navigables = struct {
     /// report to the layout names then. The layout source asks for them where
     /// this moved, as it reads `layout_inputs`.
     animated: u64 = 0,
+    /// How many child navigables are being destroyed now, one in a handler of another (dom.navigables destroyChildNavigable). While there is one, script
+    /// runs in the middle of a removal, and the other frames of the tree that is removed have their navigables until their turn comes, though that tree is in
+    /// no document any more or, a handler having had it adopted, in another one than theirs (dom.mutation frameBelow; GitHub #1604).
+    leaving: u32 = 0,
+    /// Debug builds: a removal runs that `frameBelow` found no frame in, so no handler is to run in it (dom.mutation Unheard).
+    unheard: if (builtin.mode == .debug) u32 else void = if (builtin.mode == .debug) 0 else {},
 
     pub fn init(allocator: Allocator) Navigables {
         return .{ .allocator = allocator };
@@ -386,6 +395,7 @@ pub const Navigables = struct {
     /// its document is not fully active.
     pub fn ofWindow(self: *const Navigables, window: InstancePtr) ?*BrowsingContext {
         for (self.live.items) |ctx| {
+            self.look();
             if (ctx.active_window == window and !ctx.orphaned) return ctx;
         }
         return null;
@@ -429,9 +439,14 @@ pub const Navigables = struct {
     /// The live browsing context with this id, if any.
     pub fn byId(self: *const Navigables, id: u64) ?*BrowsingContext {
         for (self.live.items) |ctx| {
+            self.look();
             if (ctx.id == id) return ctx;
         }
         return null;
+    }
+
+    inline fn look(self: *const Navigables) void {
+        if (comptime builtin.is_test) @constCast(&self.looked_at).* += 1;
     }
 
     /// Every live browsing context of this Browser - its pages' top-level
@@ -1286,6 +1301,17 @@ pub const BrowsingContext = struct {
             current = p;
         }
         return current;
+    }
+
+    /// Whether the client of this navigable's tab emulates a touch screen, and
+    /// whether a phone: a page made from now on has the names on its objects
+    /// that go with it (runtime.Emulates; GitHub #145).
+    pub fn emulatesTouch(self: *BrowsingContext) bool {
+        return self.getTop().host_overrides.hasTouch();
+    }
+
+    pub fn emulatesPhone(self: *BrowsingContext) bool {
+        return self.getTop().phone != null;
     }
 
     /// The system visibility state of this navigable's traversable navigable

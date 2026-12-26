@@ -1,5 +1,5 @@
 //! What the suite's tests do, in plain words: the headings of /performance/'s
-//! lists of single tests (linux_report.zig: the widest gaps to Chrome, and
+//! lists of single tests (linux_report.zig: the widest gaps, and
 //! what changed since the build before), and what a pointer reads on a row of
 //! "Every test". What each test measures, to the last detail:
 //! docs/performance.md, "What each workload measures".
@@ -175,6 +175,7 @@ pub const table = [_]Row{
     .{ "fetch.loopback-small", "fetch() of 1 KB" },
     .{ "fetch.loopback-stream", "Reading a 4 MB answer piece by piece" },
     .{ "fetch.request-construct", "new Request()" },
+    .{ "fetch.response-headers", "new Response() and its headers" },
     .{ "fetch.response-text", "new Response() and its text()" },
     .{ "frames.about-blank", "An empty iframe, put in and taken out" },
     .{ "frames.srcdoc-load", "An iframe that loads its srcdoc" },
@@ -264,6 +265,7 @@ pub const table = [_]Row{
     .{ "signals.any", "AbortSignal.any() of two signals" },
     .{ "signals.controller-heard", "An AbortController made and aborted, with a listener" },
     .{ "signals.controller-unheard", "An AbortController made and aborted" },
+    .{ "signals.first-read", "An AbortController made, and its signal" },
     .{ "startup.idle-page", "Starting the browser, until a small page is loaded" },
     .{ "storage.cookie-set-get", "Setting document.cookie and reading it" },
     .{ "storage.local-set-get", "localStorage.setItem() and getItem()" },

@@ -2725,7 +2725,7 @@ pub fn controlValueChanged(element: *runtime.Instance, has_style_state: bool) vo
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
     const style = hooks.engineOf(document) orelse return;
     const resources = style.resourceState() orelse return;
-    if (!resources.font_interested) return;
+    if (!resources.readsControls()) return;
     // The bridge lookup takes a mutex. An uninterested document needs no
     // connectedness query; keep that lookup on the active-font path only.
     const node = @import("../instance_bridge.zig").getNodeBase(element) orelse return;
@@ -2805,6 +2805,16 @@ pub const Set = struct {
     }
     pub fn ownerLive(self: *const Set) bool {
         return self.realm.hasEngine() and runtime.SlabAllocator.generationOf(self.owner) == self.generation;
+    }
+
+    /// Whether a face of the set holds the document's load event back
+    /// (`resource_loading.holdsLoad`).
+    pub fn holdsLoad(self: *const Set) bool {
+        for (self.members.items) |member| if (member.state == .loading and member.face.isLive()) {
+            const face = hooks.fontFaceOf(member.face.instance) orelse continue;
+            if (face.load) |under_way| if (under_way.delaying_load_event) return true;
+        };
+        return false;
     }
 
     fn takeDescribed(self: *Set) Allocator.Error!*Described {

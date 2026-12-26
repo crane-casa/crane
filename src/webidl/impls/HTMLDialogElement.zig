@@ -408,7 +408,7 @@ pub fn call_showModal(instance: *Instance) !void {
 pub fn call_show(instance: *Instance) !void {
     // show steps 1–2: only a modal open dialog rejects show().
     if (hasOpen(instance)) {
-        if (dom.dialog.isModal(instance)) return error.InvalidStateError;
+        if (dom.dialog.isModal(instance)) return runtime.exception_text.fail(error.InvalidStateError, "This dialog is open already, as a modal one.");
         return;
     }
     const kept = KeptInstance.of(instance);
@@ -491,12 +491,13 @@ fn savePreviousFocus(subject: *Instance) !void {
 fn showModal(instance: *Instance, source: ?*Instance) !void {
     // Steps 1–5.
     if (hasOpen(instance)) {
-        if (!dom.dialog.isModal(instance)) return error.InvalidStateError;
+        if (!dom.dialog.isModal(instance)) return runtime.exception_text.fail(error.InvalidStateError, "This dialog is open already, and not as a modal one.");
         return;
     }
     const document = try nodeDocument(instance);
     if (!dom.document_activity.fullyActive(document, runtime.SlabAllocator.generationOf(document)) or
-        !(try interfaces.Node.get_isConnected(instance)) or dom.top_layer.showing(instance)) return error.InvalidStateError;
+        !(try interfaces.Node.get_isConnected(instance))) return runtime.exception_text.fail(error.InvalidStateError, "This dialog is not in a document that is active.");
+    if (dom.top_layer.showing(instance)) return runtime.exception_text.fail(error.InvalidStateError, "This dialog is shown as a popover.");
     const kept = KeptInstance.of(instance);
     var hold = try retain(instance);
     defer if (hold) |*owned| owned.release();

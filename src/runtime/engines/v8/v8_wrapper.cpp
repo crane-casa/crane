@@ -22,6 +22,7 @@
 #include <libplatform/libplatform.h>
 #include <v8-profiler.h>
 #include <v8-inspector.h>  // engine.evaluateReplScript (lane console1)
+#include <inspector/Runtime.h>  // the type of a wrapped object: engine.inspectorWrap (GitHub #1416)
 // Each agent's C++ heap (cppgc), the wrapper redesign's P3
 // (tmp/redesign/wrapper-redesign-design.md 4.12): build.zig compiles this file
 // with the archive's cppgc defines, so these headers agree with the library.
@@ -30,7 +31,7 @@
 #include <v8-fast-api-calls.h>  // fastCallOf (lane bind621)
 #include <v8-external-memory-accounter.h>  // external_memory.zig: one accounter per agent
 // ICU's C API, for its default locale at V8's start (setIcuDefaultLocale), and its time zones
-// (SystemTimeZone). ICU is in V8's archive - code and data (scripts/build-v8-15.7.sh, "ICU") - and
+// (SystemTimeZone). ICU is in V8's archive - code and data (scripts/build-v8.sh, "ICU") - and
 // its headers and consumer defines beside it (icu/include, icu/flags.txt: engine_build.zig
 // wrapperFlags).
 #include <unicode/timezone.h>
@@ -76,6 +77,9 @@ public:
 }  // namespace v8::internal
 
 using namespace v8;
+
+// (Behind V8's own headers, whose names it takes.)
+#include "collects.h"
 
 #if defined(CRANE_V8_WRAPPER_APART_FOR_TSAN) && defined(__linux__)
 // -Dsanitize-thread on Linux (build.zig addV8Source, V8Link.wrapper_apart): the test executable links Zig's
@@ -215,9 +219,13 @@ struct PlatformStart {
     int64_t flag_writes = 0;
     /// How many streaming parses (engine.scriptStream*, lane orb1) hold one
     /// of the process's kScriptStreamSlots: claimed by v8_ScriptStream_New,
-    /// freed by v8_ScriptStream_Delete after the parse's thread is joined -
-    /// so at most that many parse threads exist ([ruling orb1-18]).
+    /// given back by the parse's own thread when the parse has stopped
+    /// (v8_ScriptStream_Run) - so at most that many parses run ([ruling
+    /// orb1-18]), beside threads that have only their end left.
     std::atomic<int> script_streams = 0;
+    /// The bytes of text that these parses hold copies of, until each stops
+    /// (kScriptStreamBytes).
+    std::atomic<size_t> script_stream_bytes = 0;
 };
 // process-wide: V8's platform - V8::InitializePlatform once per process, never again after V8::Dispose; its start, flags and end are ordered by its own mutex, and `started` is read with acquire.
 static PlatformStart g_platform;
@@ -1428,6 +1436,16 @@ static bool namesMutedScript(Local<Message> message) {
     return message->IsOpaque() && !message->IsSharedCrossOrigin();
 }
 
+/// Where the exception that `try_catch` caught was thrown: the message that V8 made at the
+/// throw. There is none of an exception that the browser made ("AN EXCEPTION KNOWS WHERE IT
+/// WAS THROWN"), and V8 reads one off its calls here. Empty where nothing was caught that
+/// script could catch.
+static Local<Message> messageOf(Isolate* isolate, const TryCatch& try_catch) {
+    Local<Message> message = try_catch.Message();
+    if (!message.IsEmpty() || !try_catch.HasCaught() || !try_catch.CanContinue()) return message;
+    return Exception::CreateMessage(isolate, try_catch.Exception());
+}
+
 /// Extract exception information from a TryCatch
 ///
 /// This function extracts all available information from a V8 exception:
@@ -1459,7 +1477,7 @@ static V8ErrorInfo* extractException(Isolate* isolate, TryCatch* try_catch) {
     }
     
     // Extract detailed message information
-    Local<Message> message = try_catch->Message();
+    Local<Message> message = messageOf(isolate, *try_catch);
     if (!message.IsEmpty()) {
         Local<Context> ctx = isolate->GetCurrentContext();
         
@@ -2282,12 +2300,7 @@ struct CraneViewInfo {
 /// ArrayBuffer or a growable SharedArrayBuffer (its [[ArrayBufferMaxByteLength]]
 /// is present). Anything else: false.
 static bool craneBufferIsResizable(Local<Value> buffer) {
-    if (buffer->IsArrayBuffer()) return buffer.As<ArrayBuffer>()->IsResizableByUserJavaScript();
-    if (buffer->IsSharedArrayBuffer()) {
-        std::shared_ptr<BackingStore> store = buffer.As<SharedArrayBuffer>()->GetBackingStore();
-        return store && store->IsResizableByUserJavaScript();
-    }
-    return false;
+    return (buffer->IsArrayBuffer() || buffer->IsSharedArrayBuffer()) && buffer.As<ArrayBufferBase>()->IsResizableByUserJavaScript();
 }
 
 static int craneViewKindOf(Local<Value> v) {
@@ -2321,13 +2334,12 @@ bool v8_ArrayBufferView_Describe(Global<Value>* view, CraneViewInfo* out) {
     out->byte_offset = abv->ByteOffset();
     out->byte_length = abv->ByteLength();
     out->length = v->IsTypedArray() ? v.As<TypedArray>()->Length() : abv->ByteLength();
-    Local<Object> buffer_obj = abv->Buffer();
-    out->buffer_shared = buffer_obj->IsSharedArrayBuffer();
-    out->buffer_resizable = craneBufferIsResizable(buffer_obj);
-    if (buffer_obj->IsArrayBuffer()) {
-        Local<ArrayBuffer> ab = buffer_obj.As<ArrayBuffer>();
-        out->buffer_byte_length = ab->ByteLength();
-        out->buffer_detached = ab->WasDetached();
+    Local<ArrayBufferBase> buffer_obj = abv->GetBuffer();
+    out->buffer_shared = buffer_obj->IsShared();
+    out->buffer_resizable = buffer_obj->IsResizableByUserJavaScript();
+    if (!buffer_obj->IsShared()) {
+        out->buffer_byte_length = buffer_obj->ByteLength();
+        out->buffer_detached = buffer_obj->WasDetached();
     } else {
         out->buffer_byte_length = abv->ByteLength();
         out->buffer_detached = false;
@@ -2342,7 +2354,7 @@ Global<Value>* v8_ArrayBufferView_Buffer(Global<Value>* view) {
     HandleScope handle_scope(isolate);
     Local<Value> v = view->Get(isolate);
     if (!v->IsArrayBufferView()) return nullptr;
-    Local<Object> buffer = v.As<ArrayBufferView>()->Buffer();
+    Local<ArrayBufferBase> buffer = v.As<ArrayBufferView>()->GetBuffer();
     return trackHandle(new Global<Value>(isolate, buffer));
 }
 
@@ -2507,7 +2519,7 @@ static void countReactionPooled(Isolate* isolate);
 static void zigReactionTrampoline(const FunctionCallbackInfo<Value>& info) {
     Isolate* isolate = info.GetIsolate();
     HandleScope scope(isolate);
-    Local<Value> data_value = info.DataV2().As<Value>();
+    Local<Value> data_value = info.Data().As<Value>();
     if (!data_value->IsObject()) return;
     Local<Object> holder = data_value.As<Object>();
     if (holder->InternalFieldCount() != kReactionFieldCount) return;
@@ -5064,6 +5076,12 @@ static constexpr int kObservableArrayFieldCount = kObservableArrayFirstItem + kO
 static_assert(kPlatformAnchorLinkOffset == kNodeAnchorSlotOffset && sizeof(PlatformAnchor::link_) == sizeof(NodeAnchor::slot_),
               "an anchor's first own word says which kind it is (NodeWrapperRootsHandler::namesCell)");
 
+/// THE V8 THAT WAS READ. Some of what the adapter leans on no header of V8's says: which
+/// wrappers a young collection drops, what a map's words are, what a frame looks like.
+/// Each such place names the files it was read of, and stops the build with a V8 that
+/// nobody has read them of again (GitHub #1354: with 16.0.141.32 on December 25, 2026).
+#define CRANE_READ_OF_V8(major, minor) (V8_MAJOR_VERSION == major && V8_MINOR_VERSION == minor)
+
 /// FunctionCallbackInfo's frame indexes are a private enum. The names in an
 /// explicit instantiation's arguments are not access-checked ([temp.spec.general]),
 /// so each is checked by one: `Name` only keeps the instantiations apart.
@@ -5214,7 +5232,7 @@ static PlatformAnchor* platformAnchorAt(Isolate* isolate, uintptr_t address) {
 uintptr_t v8_Debug_ArrayItem(Isolate* isolate, uintptr_t address, uint32_t index, uint32_t* length) {
     HandleScope handle_scope(isolate);
     uintptr_t* slot = &address;
-    Local<Value> object = Local<Value>::New(isolate, *reinterpret_cast<const Local<Value>*>(&slot));
+    Local<Value> object = (Local<Value>::New)(isolate, *reinterpret_cast<const Local<Value>*>(&slot));
     if (!object->IsArray()) return 0;
     *length = object.As<Array>()->Length();
     Local<Context> context;
@@ -5835,6 +5853,19 @@ struct SameObjectKeyHash {
 };
 
 struct IsolateData {
+#if CRANE_COLLECTS
+    /// What `collects` goes by (collects.h).
+    struct {
+        /// How many places are left to the one where a test wants a collection: 1 is the next one, 0 none.
+        uint32_t left = 0;
+        /// Whether that is a full one.
+        bool full = false;
+        /// What a collection does here is no place.
+        bool within = false;
+        /// The last number that a build drew which collects by itself: the same ones in each run.
+        uint64_t drawn = 0x9E3779B97F4A7C15;
+    } collects;
+#endif
     /// The adapter's microtask suppression scopes open on the isolate's
     /// stack (SuppressHostMicrotasks): while not 0, the host performs no
     /// checkpoint of any of the isolate's queues - the default and each
@@ -5957,6 +5988,12 @@ struct IsolateData {
     /// The traces that exceptions of this isolate's scripts hold (ScriptTraces,
     /// "WHERE A SCRIPT MADE AN EXCEPTION"), and the stacks that are known.
     ScriptTraces script_traces;
+    /// Exceptions that were thrown with no v8::Message ("AN EXCEPTION KNOWS WHERE IT
+    /// WAS THROWN"; COUNT_FOR_TESTS).
+    uint64_t throws_with_no_message = 0;
+    /// How many commands of DevTools clients V8's inspector is at, one inside the other
+    /// (InspectorAnswers).
+    uint32_t inspector_commands = 0;
     /// The interfaces whose objects have no state (stateless_objects.zig): how
     /// many there are, and the instance that stands for those of the one
     /// numbered `number`, from 1 on, in the realm registered as `realm_entry`.
@@ -6407,13 +6444,17 @@ struct IsolateData {
     uint16_t continuation_slot = 0;
     Global<FunctionTemplate> continuation_template;
     /// Where a realm of this isolate keeps the prepared object of the
-    /// interface whose registration index is the position here: the context's
-    /// embedder-data slot, 0 for an interface no realm has wrapped an object
+    /// interface whose registration index is the position here: its slot
+    /// (`preparedIn`), 0 for an interface no realm has wrapped an object
     /// of yet (preparedObject; node650, GitHub #650). Slots are given out in
-    /// the order the interfaces are first wrapped, so a context's array is as
-    /// long as the interfaces this isolate wraps, not as those it registers.
+    /// the order the interfaces are first wrapped, so a context has room for
+    /// the interfaces this isolate wraps, not for those it registers.
     /// The isolate's thread only.
     std::vector<uint16_t> prepared_slots;
+    /// The template of the objects that a realm keeps those in, with all else
+    /// that is its own (`realmRooms`). Reset by v8_Isolate_Dispose while the
+    /// isolate lives.
+    Global<FunctionTemplate> realm_rooms;
     /// The getter of `length`, by the template of the interface whose attribute
     /// it is: what the interface's heirs give their prototype template too
     /// (v8_FunctionTemplate_TakeLength). One for each interface that has one
@@ -6864,9 +6905,9 @@ uint32_t v8_Isolate_PlainArrayMap(Isolate* isolate) {
 
 /// Where V8 keeps the items of `array` one behind the other, each a value of its own (PACKED_ELEMENTS and HOLEY_ELEMENTS: no accessor is
 /// among them, but there may be a hole, which is no value of script's): compressed, `*length` of them. Null for an Array that keeps them
-/// another way, small integers and doubles among those. 15.7.112.43: src/objects/map.h (Map's bytes after its instance type; Bits2),
+/// another way, small integers and doubles among those. 16.0.141.32: src/objects/map.h (Map's bytes after its instance type; Bits2),
 /// src/objects/elements-kind.h, src/objects/js-array.h (JSArray: map, properties, elements, length), src/objects/fixed-array.h.
-static_assert(V8_MAJOR_VERSION == 15 && V8_MINOR_VERSION == 7, "re-read src/objects/map.h, js-array.h and elements-kind.h before upgrading");
+static_assert(CRANE_READ_OF_V8(16, 0), "re-read src/objects/map.h, js-array.h and elements-kind.h before upgrading");
 static const uint32_t* packedItemsOf(Local<Array> array, uint32_t* length) {
     using internal::Internals;
     const internal::Address object = internal::ValueHelper::ValueAsAddress(*array);
@@ -8865,9 +8906,12 @@ void NodeWrapperRegistry::ProcessWeak(const cppgc::LivenessBroker& broker) {
 // (v8_test_NodeWrappers_TryResetRootCalls), and TryResetRoot, asked from
 // another thread, answers no. A
 // V8 upgrade re-reads TracedHandles::ProcessWeakYoungObjects and every
-// caller of TryResetRoot before this compiles again.
-static_assert(V8_MAJOR_VERSION == 15 && V8_MINOR_VERSION == 7,
-              "the young-generation EmbedderRootsHandler contract was read from V8 15.7.112.43: re-read "
+// caller of TryResetRoot before this compiles again. (16.0.141.32: as above, the
+// line numbers aside. New is that V8 forbids to make, copy, move or destroy a
+// TracedReference while the C++ heap's weak callbacks run, CppHeap::
+// FinishMarkingAndProcessWeakness; ours do none of it, they only sever anchors.)
+static_assert(CRANE_READ_OF_V8(16, 0),
+              "the young-generation EmbedderRootsHandler contract was read from V8 16.0.141.32: re-read "
               "TracedHandles::ProcessWeakYoungObjects / TryResetRoot before upgrading");
 
 /// The running thread, by a name no other running thread has. Every dropped
@@ -10020,15 +10064,16 @@ extern "C" void v8_WrapperCell_Detach(Isolate* isolate, CraneWrapperCell* cell, 
 // A V8 upgrade re-reads the two citations before this compiles again: the
 // rule the cache's choice rests on is V8's, and tests/v8/
 // wrap1_platform_anchor_test.zig asks V8 for it template by template.
-static_assert(V8_MAJOR_VERSION == 15 && V8_MINOR_VERSION == 7,
-              "which wrappers V8 drops in a young collection was read from 15.7.112.43 "
+static_assert(CRANE_READ_OF_V8(16, 0),
+              "which wrappers V8 drops in a young collection was read from 16.0.141.32 "
               "(js-objects.cc IsUnmodifiedApiObject, api-natives.cc InstantiateObject): re-read both before upgrading");
 
-static_assert(V8_MAJOR_VERSION == 15 && V8_MINOR_VERSION == 7,
-              "a record's weak handle has no callback: V8 15.7.112.43 empties it in the collection that finds the "
+static_assert(CRANE_READ_OF_V8(16, 0),
+              "a record's weak handle has no callback: V8 16.0.141.32 empties it in the collection that finds the "
               "wrapper dead (global-handles.cc ResetPhantomHandle), on the isolate's thread, before the epilogue "
-              "callbacks (heap.cc:1621), and processes the C++ heap's weakness, where an anchor is read last, before "
-              "its sweep (mark-compact.cc:543, heap.cc:2354): re-read them before upgrading");
+              "callbacks (heap.cc Heap::PerformGarbageCollection), and processes the C++ heap's weakness, where an "
+              "anchor is read last, before its sweep (mark-compact.cc MarkLiveObjects, heap.cc Heap::MarkCompact): "
+              "re-read them before upgrading");
 
 /// The realm's cache takes the wrapper in `box` by a WEAK HANDLE: `cell`'s one
 /// word becomes a v8::Global of the wrapper, made in place and weak at
@@ -10122,8 +10167,9 @@ extern "C" void v8_PlatformWrapper_TakeReceiver(const FunctionCallbackInfo<Value
 // - a YOUNG one moves what lives and calls no one before what is dead is gone.
 //   But it asks a droppable traced reference to a dead object to let go of it,
 //   and it asks after the last object was copied and before anything of the
-//   space they were copied from is used again (15.7.112.43 src/heap/scavenger.cc:
-//   1758-1792: the job's Join, then ProcessWeakYoungObjects). So there is one:
+//   space they were copied from is used again (16.0.141.32 src/heap/scavenger.cc
+//   ScavengerCollector::CollectGarbage: the job's Join, then the global handles'
+//   ProcessWeakYoungObjects, then the traced ones'). So there is one:
 //   a dead object of the adapter's own, the SENTINEL, made with the first young
 //   object after a collection (armYoungObjects). When V8 comes to it
 //   (NodeWrapperRootsHandler::judgeYoungObjects) the caches read of each young
@@ -10323,7 +10369,7 @@ extern "C" bool v8_WrapperCell_ToTraced(Isolate* isolate, CraneWrapperCell* cell
 
 /// Builds whose adapter is Debug: the object of `cell`, a young one's record, has a
 /// weak handle of V8's beside it from here, in the caller's word `shadow`. V8 asks
-/// those before it comes to the sentinel (scavenger.cc:1788), so by then it has said
+/// those before it comes to the sentinel (scavenger.cc), so by then it has said
 /// of each what the caches are about to read for themselves.
 extern "C" void v8_YoungObjects_Shadow(Isolate* isolate, CraneWrapperCell* cell, Global<Object>* shadow) {
     HandleScope scope(isolate);
@@ -10688,10 +10734,10 @@ static void* scriptFunctionRealmEntry(Isolate* isolate, Local<Value> value);
 extern "C" void* v8_TracedHold_NewCallback(Isolate* isolate, Global<Value>* source, void** script_realm) {
     *script_realm = nullptr;
     if (!source || source->IsEmpty()) return nullptr;
-    HoldSlab* slab = holdSlabOf(isolate);
     HandleScope scope(isolate);
+    // Before the slab, as v8_TracedHold_New reads it.
     Local<Value> value = source->Get(isolate);
-    void* hold = slab->make(isolate, value);
+    void* hold = holdSlabOf(isolate)->make(isolate, value);
     *script_realm = scriptFunctionRealmEntry(isolate, value);
     return hold;
 }
@@ -11256,6 +11302,37 @@ extern "C" void v8_test_Isolate_MinorGC(Isolate* isolate, uint32_t n) {
     }
 }
 
+/// Tests alone: empty `isolate`'s young generation (entered by the caller) and
+/// fill it again but for its last `room` bytes, so that the first allocation
+/// they are too few for begins a young collection. A test that goes through
+/// `room` has one at every allocation of a call, one after the other
+/// (tests/v8/every_allocation.zig; GitHub #1632), which filling by the
+/// thousand meets by chance. Whole words. What is left is V8's own count
+/// (SemiSpaceNewSpace::Available: the page's rest and the pages after it).
+/// False, with no more filled in, when `room` cannot be reached.
+extern "C" bool v8_test_Isolate_LeaveYoung(Isolate* isolate, uint32_t room) {
+    v8_test_Isolate_MinorGC(isolate, 2);
+    HeapSpaceStatistics statistics;
+    size_t space = 0;
+    while (isolate->GetHeapSpaceStatistics(&statistics, space) && strcmp(statistics.space_name(), "new_space") != 0) space++;
+    // A one-byte String is its header - map, hash, length - and its
+    // characters, in whole words; one of fewer than three is V8's own. The
+    // longest is far from what V8 would keep a page's rest for.
+    constexpr size_t kHeader = 12, kLeast = 16, kMost = 1024;
+    uint8_t text[kMost];
+    memset(text, 'x', sizeof text);
+    while (isolate->GetHeapSpaceStatistics(&statistics, space)) {
+        const size_t left = statistics.space_available_size();
+        if (left == room) return true;
+        if (left < room + kLeast) return false;
+        const size_t over = left - room;
+        const size_t size = over <= kMost ? over : std::min(kMost, over - kLeast);
+        HandleScope scope(isolate);
+        (void)String::NewFromOneByte(isolate, text, NewStringType::kNormal, static_cast<int>(size - kHeader));
+    }
+    return false;
+}
+
 /// The bytes of the objects alive on `isolate`'s C++ heap, counted object by
 /// object (cppgc's detailed statistics: it finishes a running sweep and
 /// gives back the linear allocation buffers first, so freed objects, free
@@ -11766,14 +11843,13 @@ extern "C" bool v8_test_Isolate_CppHeapIsMarking(Isolate* isolate) {
 /// tests/v8: `isolate`'s concurrent optimizing compiles have ended and are
 /// disposed when this returns - V8's test API Isolate::ClearCachesForTesting,
 /// AbortConcurrentOptimization(kBlock) over TurboFan's and Maglev's
-/// dispatchers (it clears the compilation cache too, which Crane starts V8
-/// without). A compile job in flight holds its function through persistent
-/// handles, and with it the function's context: a page left while one runs
-/// survives the collection that should take it (GitHub #542). The product
-/// waits the same way before a critical notice (endConcurrentCompiles, GitHub
-/// #546); a test calls this hook to end the compiles at other points, or after
-/// it lets a held job go. Never called from product code. On the isolate's
-/// thread, the isolate entered.
+/// dispatchers (it clears the compilation cache too). A compile job in flight
+/// holds its function through persistent handles, and with it the function's
+/// context: a page left while one runs survives the collection that should take
+/// it (GitHub #542). The product waits the same way before a critical notice
+/// (endConcurrentCompiles, GitHub #546); a test calls this hook to end the
+/// compiles at other points, or after it lets a held job go. Never called from
+/// product code. On the isolate's thread, the isolate entered.
 extern "C" void v8_test_Isolate_FinishConcurrentCompiles(Isolate* isolate) {
     if (!isolate) return;
     isolate->ClearCachesForTesting();
@@ -11799,10 +11875,10 @@ extern "C" void v8_test_Isolate_FinishConcurrentCompiles(Isolate* isolate) {
 // sets (src/init/v8.cc:179).
 //
 // The declarations below are written by hand, because V8's archive ships
-// only include/. They were checked against V8 15.7.112.43's
-// synchronization-point-support.h and its time.h (TimeDelta is one int64_t of
-// microseconds and trivially copyable, so it is passed in a register). `nm`
-// on the 15.7.112.43 macOS libv8_monolith.a lists them as global symbols:
+// only include/. They were checked against V8 16.0.141.32's
+// src/base/synchronization-point-support.h (v8::internal's until 15.7) and its
+// time.h (TimeDelta is one int64_t of microseconds and trivially copyable, so it
+// is passed in a register). `nm` on the archive lists them as global symbols:
 // T RequestBlockAt(std::__Cr::string, v8::base::TimeDelta), T
 // WaitUntilBlocked(std::__Cr::string_view, TimeDelta), T
 // Resume(std::__Cr::string_view), S instance_. A V8 UPDATE MUST RE-VERIFY
@@ -11814,16 +11890,14 @@ class TimeDelta final {
  public:
     int64_t delta_;  // microseconds (src/base/platform/time.h)
 };
-}  // namespace base
-namespace internal {
 class SynchronizationPointSupport {
  public:
     static SynchronizationPointSupport* instance_;
-    void RequestBlockAt(std::string synchronization_point, base::TimeDelta timeout);
+    void RequestBlockAt(std::string synchronization_point, TimeDelta timeout);
     bool Resume(std::string_view synchronization_point);
-    bool WaitUntilBlocked(std::string_view synchronization_point, base::TimeDelta timeout);
+    bool WaitUntilBlocked(std::string_view synchronization_point, TimeDelta timeout);
 };
-}  // namespace internal
+}  // namespace base
 }  // namespace v8
 
 static v8::base::TimeDelta syncPointMilliseconds(uint32_t milliseconds) {
@@ -11837,7 +11911,7 @@ static v8::base::TimeDelta syncPointMilliseconds(uint32_t milliseconds) {
 /// path afterwards: every later synchronization point of the process takes a
 /// lock and a map lookup, and none blocks.
 extern "C" void v8_test_CompileSyncPoint_BlockAt(const char* name, uint32_t timeout_ms) {
-    auto* points = v8::internal::SynchronizationPointSupport::instance_;
+    auto* points = v8::base::SynchronizationPointSupport::instance_;
     if (!points || !name) return;
     points->RequestBlockAt(std::string(name), syncPointMilliseconds(timeout_ms));
 }
@@ -11847,7 +11921,7 @@ extern "C" void v8_test_CompileSyncPoint_BlockAt(const char* name, uint32_t time
 /// waits, so a collection on another thread can go on. False when the point is
 /// not armed, or when nothing arrived in time; V8 prints why to stderr.
 extern "C" bool v8_test_CompileSyncPoint_WaitUntilBlocked(const char* name, uint32_t timeout_ms) {
-    auto* points = v8::internal::SynchronizationPointSupport::instance_;
+    auto* points = v8::base::SynchronizationPointSupport::instance_;
     if (!points || !name) return false;
     return points->WaitUntilBlocked(std::string_view(name), syncPointMilliseconds(timeout_ms));
 }
@@ -11855,7 +11929,7 @@ extern "C" bool v8_test_CompileSyncPoint_WaitUntilBlocked(const char* name, uint
 /// tests/v8: disarm the point `name` and wake every thread blocked there.
 /// False when it was not armed; V8 prints that to stderr.
 extern "C" bool v8_test_CompileSyncPoint_Resume(const char* name) {
-    auto* points = v8::internal::SynchronizationPointSupport::instance_;
+    auto* points = v8::base::SynchronizationPointSupport::instance_;
     if (!points || !name) return false;
     return points->Resume(std::string_view(name));
 }
@@ -12021,6 +12095,7 @@ void v8_Isolate_Dispose(Isolate* isolate) {
             record->dictionary_shapes = {};
             record->iterator_result.Reset();
             record->continuation_template.Reset();
+            record->realm_rooms.Reset();
             for (PropertyKey& kept : record->property_keys) kept.key.Reset();
             endScriptTraces(record);
         }
@@ -12761,54 +12836,114 @@ size_t v8_Isolate_GetGlobalHandleCapacityBytes(Isolate* isolate) {
 /// had the async iterator prototype for its handler (no trap at all, and
 /// Object.prototype's properties for traps). 0 is V8's own
 /// (Context::kDebugIdIndex).
+///
+/// THERE ARE FEW. V8 fixes how many when it is built: since 16.0 they stand in
+/// the context itself (16.0.141.32 src/objects/contexts.h), where they were an
+/// array that grew with the highest that was set. Another number than V8's own
+/// moves whatever follows them in every context, and V8's profile of its builtins
+/// then does not fit those that read there (scripts/build-v8.sh,
+/// v8_embedder_data_array_size). So these are what is read with every call into a
+/// realm, and the rest of what a realm keeps is in its rooms (RealmField).
 enum CraneContextSlot : int {
     /// The context's Crane id (CraneContextIdOf), an aligned pointer.
     kCraneContextIdIndex = 1,
-    /// The context's cross-origin functions, a Map (CrossOriginFunction).
-    kCrossOriginFunctionsIndex,
-    /// %AsyncIteratorPrototype% of the context's realm (lane v8up b8).
-    kAsyncIteratorPrototypeIndex,
     /// The context's realm in Crane's realm registry (v8_Context_SetRealmEntry,
     /// lane bind621), an aligned pointer.
     kRealmEntryIndex,
-    /// The origin of the context's realm once that ended, for a function
-    /// script still holds (v8_Context_KeepEndedOrigin): a String whose
-    /// characters are the host's bytes, or true for every origin.
-    kEndedOriginIndex,
+    /// The first of the realm's rooms (keptByRealm).
+    kRealmRoomIndex,
+    kCraneContextSlots,
+};
+static_assert(kRealmEntryIndex == 2 && kRealmRoomIndex == 3, "a context's embedder-data slots are 1..3, one user each");
+static_assert(kCraneContextSlots <= V8_EMBEDDER_DATA_ARRAY_SIZE, "V8 gives an embedder fewer slots of a context than Crane has users for: see THERE ARE FEW");
+
+/// WHERE A REALM KEEPS WHAT IS ITS OWN: in the internal fields of an object of
+/// the adapter's, a ROOM, which its context has in one of its slots
+/// (kRealmRoomIndex). A room has this many fields, and in its last one the next
+/// room, once the realm has more to keep. Most realms need one. It goes with the
+/// context. A property of Context::Global() does not: that object is the
+/// WindowProxy, and a property set or read through it is the global object's of
+/// the document shown now (LookupIterator::GetStoreTarget,
+/// src/objects/lookup-inl.h:395 at 15.7.112.43).
+static constexpr int kRealmRoom = 40;
+
+/// The fields of a realm's rooms, from 1, each with one user, as the slots above.
+/// Behind these come the realm's prepared objects, in the order in which this
+/// isolate first makes one (newPreparedSlot).
+enum RealmField : uint16_t {
+    /// The realm's cross-origin functions, a Map (CrossOriginFunction).
+    kKeptCrossOriginFunctions = 1,
+    /// %AsyncIteratorPrototype% (lane v8up b8).
+    kKeptAsyncIteratorPrototype,
+    /// The realm's origin once it ended, for a function script still holds
+    /// (v8_Context_KeepEndedOrigin): a String whose characters are the host's
+    /// bytes, or true for every origin.
+    kKeptEndedOrigin,
     /// The realm's WebAssembly record, two Arrays the WebAssembly JS API
     /// adaptation reads and writes: what it is made from, until the realm first
     /// needs it, and the originals it keeps from then on.
-    kWasmPreparationIndex,
-    kWasmIntrinsicsIndex,
+    kKeptWasmPreparation,
+    kKeptWasmIntrinsics,
     /// V8's own console object of the context (v8_Context_KeepEngineConsole).
-    kEngineConsoleIndex,
-    /// %Uint8Array% of the context's realm, or undefined (keepUint8Array).
-    kUint8ArrayIndex,
-    /// %Array.prototype% of the context's realm (keepArrayPrototype).
-    kArrayPrototypeIndex,
-    /// %Error% of the context's realm (v8_Realm_InstallErrorStack).
-    kErrorIndex,
-    /// The first of the realm's prepared objects, one slot an interface to the
-    /// array's end (v8_FunctionTemplate_NewWrapper): THE LAST USER, whose
-    /// slots grow. Any other goes above it.
-    kPreparedObjectsIndex,
+    kKeptEngineConsole,
+    /// %Uint8Array%, or undefined (keepUint8Array).
+    kKeptUint8Array,
+    /// %Array.prototype% (keepArrayPrototype).
+    kKeptArrayPrototype,
+    /// %Error% (v8_Realm_InstallErrorStack).
+    kKeptError,
+    kPreparedFields,
 };
-static_assert(kCrossOriginFunctionsIndex == 2 && kAsyncIteratorPrototypeIndex == 3 &&
-                  kRealmEntryIndex == 4 && kEndedOriginIndex == 5 && kWasmPreparationIndex == 6 &&
-                  kWasmIntrinsicsIndex == 7 && kEngineConsoleIndex == 8 && kUint8ArrayIndex == 9 &&
-                  kArrayPrototypeIndex == 10 && kErrorIndex == 11 && kPreparedObjectsIndex == 12,
-              "a context's embedder-data slots are 1..11, one user each, and the prepared objects from 12");
 
-/// The value `context` keeps in `slot`, undefined before one is set.
-///
-/// THIS IS WHERE A REALM KEEPS WHAT IS ITS OWN: the context's embedder data
-/// goes with the context. A property of Context::Global() does not: that object
-/// is the WindowProxy, and a property set or read through it is the global
-/// object's of the document shown now (LookupIterator::GetStoreTarget,
-/// src/objects/lookup-inl.h:395 at 15.7.112.43).
-static Local<Value> valueInSlot(Isolate* isolate, Local<Context> context, CraneContextSlot slot) {
-    if (context->GetNumberOfEmbedderDataFields() <= static_cast<uint32_t>(slot)) return Undefined(isolate);
-    return context->GetEmbedderDataV2(slot).As<Value>();
+/// The template of those rooms. A snapshot's generator has no record to keep it
+/// in, and no realm of its own.
+static Local<FunctionTemplate> realmRooms(Isolate* isolate, IsolateData* record) {
+    if (record && !record->realm_rooms.IsEmpty()) return record->realm_rooms.Get(isolate);
+    Local<FunctionTemplate> rooms = FunctionTemplate::New(isolate);
+    rooms->InstanceTemplate()->SetInternalFieldCount(kRealmRoom + 1);
+    if (record) record->realm_rooms.Reset(isolate, rooms);
+    return rooms;
+}
+
+/// What the realm of `context` keeps in `field`; undefined for nothing.
+static Local<Value> keptByRealm(Local<Context> context, uint16_t field) {
+    Local<Value> room = context->GetEmbedderDataV2(kRealmRoomIndex).As<Value>();
+    int at = field - 1;
+    for (; at >= kRealmRoom && !room->IsUndefined(); at -= kRealmRoom) room = room.As<Object>()->GetInternalField(kRealmRoom).As<Value>();
+    return room->IsUndefined() ? room : room.As<Object>()->GetInternalField(at).As<Value>();
+}
+
+/// Keep `value` there. False where V8 cannot make a room for it: then it is kept
+/// nowhere, and whoever asks makes it again or does without. A realm that was
+/// registered has its first room (v8_Context_SetRealmEntry).
+static bool keepInRealm(Isolate* isolate, IsolateData* record, Local<Context> context, uint16_t field, Local<Value> value) {
+    Local<Object> room;
+    for (int at = field - 1;; at -= kRealmRoom) {
+        Local<Value> next = (room.IsEmpty() ? context->GetEmbedderDataV2(kRealmRoomIndex) : room->GetInternalField(kRealmRoom)).As<Value>();
+        if (next->IsUndefined()) {
+            Local<Object> built;
+            if (!realmRooms(isolate, record)->InstanceTemplate()->NewInstance(context).ToLocal(&built)) return false;
+            if (room.IsEmpty()) {
+                context->SetEmbedderDataV3(kRealmRoomIndex, built);
+            } else {
+                room->SetInternalField(kRealmRoom, built);
+            }
+            next = built;
+        }
+        room = next.As<Object>();
+        if (at < kRealmRoom) {
+            room->SetInternalField(at, value);
+            return true;
+        }
+    }
+}
+
+/// Whether `object` is one of those rooms, which no script is given.
+/// (Asked inside V8's heap walk too: it allocates nothing on V8's heap.)
+static bool isRealmRoom(Isolate* isolate, IsolateData* record, Local<Object> object) {
+    if (record->realm_rooms.IsEmpty()) return false;
+    HandleScope scope(isolate);
+    return record->realm_rooms.Get(isolate)->HasInstance(object);
 }
 
 // Get the raw internal address of a context (for stable identity)
@@ -12829,15 +12964,11 @@ static std::atomic<uintptr_t> g_next_context_id{1};
 /// `ctx`'s Crane id (v8_Context_GetRawAddress), given it on first use.
 static void* CraneContextIdOf(Local<Context> ctx) {
     if (g_snapshot_mode) return *reinterpret_cast<void**>(*ctx);
-    // Only Crane writes embedder data at this index, so a slot within the
-    // array's length is ours.
-    if (ctx->GetNumberOfEmbedderDataFields() > static_cast<uint32_t>(kCraneContextIdIndex)) {
-        if (void* id = ctx->GetAlignedPointerFromEmbedderData(kCraneContextIdIndex, kCraneEmbedderDataTag)) return id;
-    }
+    if (void* id = ctx->GetAlignedPointerFromEmbedderData(kCraneContextIdIndex, kCraneEmbedderDataTag)) return id;
     // Shifted so the value is an aligned pointer, as the embedder-data API
     // requires; never zero.
     void* id = reinterpret_cast<void*>(g_next_context_id.fetch_add(1, std::memory_order_relaxed) << 3);
-    ctx->SetAlignedPointerInEmbedderData(kCraneContextIdIndex, id, kCraneEmbedderDataTag);
+    ctx->SetAlignedPointerInEmbedderDataV2(kCraneContextIdIndex, id, kCraneEmbedderDataTag);
     return id;
 }
 
@@ -12847,12 +12978,12 @@ void* v8_Context_GetRawAddress(Global<Context>* context_handle) {
     return CraneContextIdOf(context_handle->Get(isolate));
 }
 
-/// Keep %Uint8Array% of `context`'s realm in its slot, for the arrays of a few
+/// Keep %Uint8Array% of `context`'s realm in its room, for the arrays of a few
 /// bytes that the binding makes (newBytesOnHeap): V8 has no call that gives it,
 /// and the realm's global object has it until script writes another there. A
 /// realm is registered before its first script; one that was not has script's
 /// own function refused here, which has a script, a target or a handler.
-static void keepUint8Array(Isolate* isolate, Local<Context> context) {
+static void keepUint8Array(Isolate* isolate, IsolateData* record, Local<Context> context) {
     TryCatch failure(isolate);
     Local<Value> found;
     // realm-global: the realm is being registered, before its first script: its WindowProxy is its own
@@ -12860,21 +12991,21 @@ static void keepUint8Array(Isolate* isolate, Local<Context> context) {
     if (!found->IsFunction() || found->IsProxy()) return;
     Local<Function> constructor = found.As<Function>();
     if (constructor->ScriptId() != UnboundScript::kNoScriptId || !constructor->GetBoundFunction()->IsUndefined()) return;
-    context->SetEmbedderDataV2(kUint8ArrayIndex, constructor);
+    keepInRealm(isolate, record, context, kKeptUint8Array, constructor);
 }
 
-/// Keep %Array.prototype% of `context`'s realm in its slot, for the question
+/// Keep %Array.prototype% of `context`'s realm in its room, for the question
 /// whether an Array iterates by default (v8_Sequence_IteratesByDefault): the
 /// prototype of the Arrays that the realm makes, which no script can replace.
-static void keepArrayPrototype(Isolate* isolate, Local<Context> context) {
+static void keepArrayPrototype(Isolate* isolate, IsolateData* record, Local<Context> context) {
     Context::Scope scope(context);
-    context->SetEmbedderDataV2(kArrayPrototypeIndex, Array::New(isolate)->GetPrototype());
+    keepInRealm(isolate, record, context, kKeptArrayPrototype, Array::New(isolate)->GetPrototype());
 }
 
 /// It; of a context that no realm was registered for, which keeps none, too:
 /// `context` is the current one.
 static Local<Value> keptArrayPrototype(Isolate* isolate, Local<Context> context) {
-    Local<Value> prototype = valueInSlot(isolate, context, kArrayPrototypeIndex);
+    Local<Value> prototype = keptByRealm(context, kKeptArrayPrototype);
     return prototype->IsObject() ? prototype : Array::New(isolate)->GetPrototype();
 }
 
@@ -12889,9 +13020,10 @@ void v8_Context_SetRealmEntry(Global<Context>* context_handle, void* entry) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
     Local<Context> context = context_handle->Get(isolate);
-    context->SetAlignedPointerInEmbedderData(kRealmEntryIndex, entry, kCraneEmbedderDataTag);
-    keepUint8Array(isolate, context);
-    keepArrayPrototype(isolate, context);
+    context->SetAlignedPointerInEmbedderDataV2(kRealmEntryIndex, entry, kCraneEmbedderDataTag);
+    IsolateData* record = isolateData(isolate);
+    keepUint8Array(isolate, record, context);
+    keepArrayPrototype(isolate, record, context);
     forgetLastCall(isolate);
 }
 
@@ -12904,7 +13036,6 @@ static void* realmEntryOf(Isolate* isolate, Local<Context> context) {
     const bool known = record && record->last_context.context == at;
     // (A test asks V8 as well.)
     if (known && !CRANE_FOR_TESTS) return record->last_context.entry;
-    if (context->GetNumberOfEmbedderDataFields() <= static_cast<uint32_t>(kRealmEntryIndex)) return nullptr;
     void* entry = context->GetAlignedPointerFromEmbedderData(isolate, kRealmEntryIndex, kCraneEmbedderDataTag);
     assert(!known || record->last_context.entry == entry);
     if (record) record->last_context = {at, entry};
@@ -13170,13 +13301,17 @@ void v8_Context_KeepEndedOrigin(Global<Context>* context_handle, const uint8_t* 
     if (g_snapshot_mode) return;
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
+    // Before the String, which can collect: a detached realm has its context
+    // by a weak handle.
+    Local<Context> context = context_handle->Get(isolate);
+    if (context.IsEmpty()) return;
     Local<Value> kept = True(isolate);
     if (origin) {
         Local<String> bytes;
         if (!String::NewFromOneByte(isolate, origin, NewStringType::kNormal, static_cast<int>(len)).ToLocal(&bytes)) return;
         kept = bytes;
     }
-    context_handle->Get(isolate)->SetEmbedderDataV2(kEndedOriginIndex, kept);
+    keepInRealm(isolate, isolateData(isolate), context, kKeptEndedOrigin, kept);
 }
 
 void v8_Isolate_ThrowException(Isolate* isolate, Global<Value>* exception) {
@@ -13571,24 +13706,22 @@ void v8_Isolate_MemoryPressureNotificationOwing(Isolate* isolate, int level) {
 /// `stream.values()` - so no microtask checkpoint can follow and nothing of
 /// the realm's that script can replace is read.
 ///
-/// Asked once per context: the answer is kept in the context's embedder data
-/// (kAsyncIteratorPrototypeIndex), a reference from a context to an object of
+/// Asked once per context: the answer is kept in the realm's room
+/// (kKeptAsyncIteratorPrototype), a reference from a context to an object of
 /// its own that goes with it. A template per call would not do - V8 caches
 /// each template's instantiation in the context, by the template's serial
 /// number, for up to a million of them (15.7.112.43 src/api/api-natives.cc
 /// InstantiateObject, src/objects/templates.h
 /// kMaxTemplateInstantiationsCacheSize). A context restored from the snapshot
-/// has the slot empty: the generator makes no realm record and runs no script
+/// has no room yet: the generator makes no realm record and runs no script
 /// that makes an iterator. OWNED by the caller; null on failure.
 Global<Value>* v8_Context_AsyncIteratorPrototype(Isolate* isolate, Global<Context>* context) {
     if (!isolate || !context || context->IsEmpty()) return nullptr;
     HandleScope handle_scope(isolate);
     Local<Context> realm = context->Get(isolate);
     if (realm.IsEmpty()) return nullptr;
-    if (realm->GetNumberOfEmbedderDataFields() > static_cast<uint32_t>(kAsyncIteratorPrototypeIndex)) {
-        Local<Value> kept = realm->GetEmbedderDataV2(kAsyncIteratorPrototypeIndex).As<Value>();
-        if (!kept.IsEmpty() && kept->IsObject()) return new Global<Value>(isolate, kept);
-    }
+    Local<Value> kept = keptByRealm(realm, kKeptAsyncIteratorPrototype);
+    if (kept->IsObject()) return new Global<Value>(isolate, kept);
     Context::Scope entered(realm);
     // Nothing here runs script; an exception could only be V8's own (out of
     // memory), and it does not outlive this call.
@@ -13601,7 +13734,7 @@ Global<Value>* v8_Context_AsyncIteratorPrototype(Isolate* isolate, Global<Contex
     // An own data property of an object script has never seen.
     Local<Value> intrinsic;
     if (!instance->Get(realm, name).ToLocal(&intrinsic) || !intrinsic->IsObject()) return nullptr;
-    realm->SetEmbedderDataV2(kAsyncIteratorPrototypeIndex, intrinsic);
+    keepInRealm(isolate, isolateData(isolate), realm, kKeptAsyncIteratorPrototype, intrinsic);
     return new Global<Value>(isolate, intrinsic);
 }
 
@@ -15013,12 +15146,12 @@ const uint8_t* v8_FunctionCallbackInfo_ArgumentBytes(const FunctionCallbackInfo<
     if (!value->IsArrayBufferView()) return nullptr;
     Local<ArrayBufferView> view = value.As<ArrayBufferView>();
     if (view->HasBuffer()) {
-        Local<ArrayBuffer> buffer = view->Buffer();
-        if (buffer->IsSharedArrayBuffer() || buffer->IsResizableByUserJavaScript()) return nullptr;
+        Local<ArrayBufferBase> buffer = view->GetBuffer();
+        if (buffer->IsShared() || buffer->IsResizableByUserJavaScript()) return nullptr;
     } else if (view->ByteLength() > most) {
         return nullptr;
     }
-    MemorySpan<uint8_t> bytes = view->GetContents(MemorySpan<uint8_t>(room, most));
+    std::span<uint8_t> bytes = view->GetContents(std::span<uint8_t>(room, most));
     *length = bytes.size();
     return bytes.size() == 0 ? room : bytes.data();
 }
@@ -15047,9 +15180,9 @@ const uint8_t* v8_FunctionCallbackInfo_ArgumentCharacters(const FunctionCallback
 static constexpr size_t kMostOnHeap = 64;
 
 /// Where the `length` bytes of `array` are, which V8 made on its heap: its `elements`, a ByteArray, whose bytes follow its map and its length
-/// (15.7.112.43 src/objects/js-array-buffer-inl.h JSTypedArray::DataPtr; src/objects/fixed-array.h ByteArray). Null where that object does not
+/// (16.0.141.32 src/objects/js-array-buffer-inl.h JSTypedArray::DataPtr; src/objects/fixed-array.h ByteArray). Null where that object does not
 /// say that it has as many.
-static_assert(V8_MAJOR_VERSION == 15 && V8_MINOR_VERSION == 7, "re-read src/objects/js-array-buffer-inl.h JSTypedArray::DataPtr before upgrading");
+static_assert(CRANE_READ_OF_V8(16, 0), "re-read src/objects/js-array-buffer-inl.h JSTypedArray::DataPtr before upgrading");
 static uint8_t* bytesOnHeap(Local<Object> array, size_t length) {
     const internal::Address elements = internal::Internals::ReadTaggedPointerField(internal::ValueHelper::ValueAsAddress(*array), 2 * internal::kApiTaggedSize);
     if (internal::Internals::ReadRawField<uint32_t>(elements, internal::kApiTaggedSize) != length) return nullptr;
@@ -15059,7 +15192,7 @@ static uint8_t* bytesOnHeap(Local<Object> array, size_t length) {
 /// A new Uint8Array of a copy of `bytes`, `kMostOnHeap` at most, of the current realm. Empty where there is none to be had so.
 static Local<Object> newBytesOnHeap(Isolate* isolate, const uint8_t* bytes, size_t length) {
     Local<Context> context = isolate->GetCurrentContext();
-    Local<Value> constructor = valueInSlot(isolate, context, kUint8ArrayIndex);
+    Local<Value> constructor = keptByRealm(context, kKeptUint8Array);
     if (!constructor->IsFunction()) return Local<Object>();
     NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
     // A full stack is all it can throw for: the array is made the other way then.
@@ -15074,7 +15207,7 @@ static Local<Object> newBytesOnHeap(Isolate* isolate, const uint8_t* bytes, size
     }
 #if CRANE_FOR_TESTS
     uint8_t copy[kMostOnHeap];
-    const MemorySpan<uint8_t> says = array.As<Uint8Array>()->GetContents(MemorySpan<uint8_t>(copy, sizeof copy));
+    const std::span<uint8_t> says = array.As<Uint8Array>()->GetContents(std::span<uint8_t>(copy, sizeof copy));
     if (says.size() != length || memcmp(says.data(), bytes, length) != 0) {
         fprintf(stderr, "v8_wrapper: an array on V8's heap has not the bytes that were written to it\n");
         abort();
@@ -15151,8 +15284,8 @@ bool v8_FunctionCallbackInfo_SetReturnUtf8Into(const FunctionCallbackInfo<Value>
     if (!value->IsString() || !into->IsUint8Array()) return false;
     Local<Uint8Array> array = into.As<Uint8Array>();
     // An array whose bytes are on V8's heap has them in a buffer from here on, as after any reading of `buffer`.
-    Local<ArrayBuffer> buffer = array->Buffer();
-    if (buffer->IsSharedArrayBuffer() || buffer->IsResizableByUserJavaScript()) return false;
+    Local<ArrayBufferBase> buffer = array->GetBuffer();
+    if (buffer->IsShared() || buffer->IsResizableByUserJavaScript()) return false;
     Local<String> text = value.As<String>();
     const size_t characters = static_cast<size_t>(text->Length());
     // 0 for one whose buffer was taken away.
@@ -15492,10 +15625,10 @@ static constexpr int kFewMembers = 8;
 
 /// Where the map of an object keeps what the API has no call for: how many
 /// properties of the object's own it describes, and whether they are in a
-/// dictionary of the object's instead (15.7.112.43 src/objects/map.h:204-231 "Map
-/// layout" and :391-404 Bits3: bit_field3 is the word after the instance type and
+/// dictionary of the object's instead (16.0.141.32 src/objects/map.h "Map
+/// layout" and Bits3: bit_field3 is the word after the instance type and
 /// the two bit fields). `readsMapFacts` asks V8 itself before either is believed.
-static_assert(V8_MAJOR_VERSION == 15 && V8_MINOR_VERSION == 7, "re-read src/objects/map.h Bits3 before upgrading");
+static_assert(CRANE_READ_OF_V8(16, 0), "re-read src/objects/map.h Bits3, descriptor-array.h, property-details.h and dictionary.h before upgrading");
 struct MapFacts {
     uint32_t bits;
 
@@ -15516,24 +15649,47 @@ V8_INLINE static internal::Address mapOf(internal::Address object) {
 
 /// Where an object keeps a property of its own, as its map says it: of each
 /// property the map's descriptors have the name, a small integer that says of
-/// what kind it is and where, and what this is no question of. (15.7.112.43
+/// what kind it is and where, and what this is no question of. (16.0.141.32
 /// src/objects/map.h Map: instance_descriptors_ is the third field after
 /// bit_field3; src/objects/descriptor-array.h DescriptorArray: two counts, the
-/// flags and a cache come before the first; src/objects/property-details.h
-/// PropertyDetails, "Bit fields for fast objects": KindField, bit 0, is clear for
-/// data, LocationField, bit 5, for a field of the object; OffsetInWordsField,
-/// bits 19 to 29, counts from the start of the object, or of its property array
-/// where InObjectField, bit 30, is clear.) A map that says so says it for good:
-/// what V8 changes in one in place is what it knows of the values. What it reads
-/// this way it has to have proved first (`readsMapFacts`).
+/// flags, a cache and the table that names are looked up in come before the
+/// first.) A map that says so says it for good: what V8 changes in one in place
+/// is what it knows of the values. What it reads this way it has to have proved
+/// first (`readsMapFacts`).
 static_assert(internal::kApiTaggedSize == 4, "a field is a word of four bytes: V8 with compressed pointers");
 static constexpr int kMapDescriptorsOffset = internal::Internals::kMapInstanceTypeOffset + 8 + 2 * internal::kApiTaggedSize;
-static constexpr int kFirstDescriptorOffset = 2 * internal::kApiTaggedSize + 8;
+static constexpr int kFirstDescriptorOffset = 3 * internal::kApiTaggedSize + 8;
 static constexpr int kDescriptorSize = 3 * internal::kApiTaggedSize;
 /// JSReceiver's properties_or_hash_: the field after the map.
 static constexpr int kPropertyArrayOffset = internal::kApiTaggedSize;
 /// Map's prototype_: the field after bit_field3.
 static constexpr int kMapPrototypeOffset = internal::Internals::kMapInstanceTypeOffset + 8;
+
+/// What a map says of one property, in that small integer (16.0.141.32
+/// src/objects/property-details.h PropertyDetails, "Bit fields for fast objects":
+/// KindField, bit 0, is clear for data; AttributesField, bits 2 to 4, has DONT_ENUM
+/// as the second of the three; LocationField, bit 5, is clear for a field of the
+/// object; OffsetInWordsField, bits 9 to 19, counts from the start of the object,
+/// or of its property array where InObjectField, bit 20, is clear. Up to 15.7 ten
+/// bits stood before the last two, for the order that names were sorted in: the
+/// table has taken their place.)
+struct PropertyFacts {
+    uint32_t bits;
+
+    /// Those of the descriptor at `offset` of `descriptors`: the word after the name.
+    static PropertyFacts at(internal::Address descriptors, int offset) {
+        return {internal::Internals::ReadRawField<uint32_t>(descriptors, offset + internal::kApiTaggedSize) >> 1};
+    }
+    /// A data property that is a field of its object.
+    bool isField() const { return (bits & (1u << 0 | 1u << 5)) == 0; }
+    /// Whether a `for` over the object meets it.
+    bool isEnumerable() const { return (bits & (1u << 3)) == 0; }
+    /// Where the field is, of a property that is one.
+    FieldPlace place() const {
+        const uint16_t word = static_cast<uint16_t>((bits >> 9) & 0x7FF);
+        return {static_cast<uint16_t>(bits & (1u << 20) ? word | FieldPlace::kInObject : word)};
+    }
+};
 
 /// The prototype of the objects of `map`.
 V8_INLINE static internal::Address prototypeOf(internal::Address map) {
@@ -15574,10 +15730,8 @@ static FieldPlace placeOf(internal::Address map, uint32_t name) {
     const int own = static_cast<int>(MapFacts::of(map).ownNames());
     for (int at = kFirstDescriptorOffset; at < kFirstDescriptorOffset + own * kDescriptorSize; at += kDescriptorSize) {
         if (internal::Internals::ReadRawField<uint32_t>(descriptors, at) != name) continue;
-        const uint32_t details = internal::Internals::ReadRawField<uint32_t>(descriptors, at + internal::kApiTaggedSize) >> 1;
-        if ((details & (1u << 0 | 1u << 5)) != 0) return {};
-        const uint16_t word = static_cast<uint16_t>((details >> 19) & 0x7FF);
-        return {static_cast<uint16_t>(details & (1u << 30) ? word | FieldPlace::kInObject : word)};
+        const PropertyFacts facts = PropertyFacts::at(descriptors, at);
+        return facts.isField() ? facts.place() : FieldPlace{};
     }
     return {};
 }
@@ -15625,23 +15779,18 @@ V8_INLINE static internal::Address elementAt(internal::Address array, uint32_t i
 
 /// What a map says of property `i` of its objects, in the order in which they
 /// were added: its name, and what is no question of where it lies (placeOf).
-/// (src/objects/property-details.h AttributesField: bits 2 to 4, and DONT_ENUM is
-/// the second of the three.)
 struct OwnProperty {
     internal::Address name;
-    uint32_t details;
+    PropertyFacts facts;
 
     static OwnProperty at(internal::Address map, uint32_t i) {
         const internal::Address descriptors = internal::Internals::ReadTaggedPointerField(map, kMapDescriptorsOffset);
         const int from = kFirstDescriptorOffset + static_cast<int>(i) * kDescriptorSize;
-        return {internal::Internals::ReadTaggedPointerField(descriptors, from), internal::Internals::ReadRawField<uint32_t>(descriptors, from + internal::kApiTaggedSize) >> 1};
+        return {internal::Internals::ReadTaggedPointerField(descriptors, from), PropertyFacts::at(descriptors, from)};
     }
     /// A data property that a `for` over the object meets, and that is a field of it.
-    bool isPlain() const { return (details & (1u << 0 | 1u << 3 | 1u << 5)) == 0; }
-    FieldPlace place() const {
-        const uint16_t word = static_cast<uint16_t>((details >> 19) & 0x7FF);
-        return {static_cast<uint16_t>(details & (1u << 30) ? word | FieldPlace::kInObject : word)};
-    }
+    bool isPlain() const { return facts.isField() && facts.isEnumerable(); }
+    FieldPlace place() const { return facts.place(); }
 };
 
 /// Whether MapFacts, placeOf, fieldOf, elementsOf, elementsKindOf, elementAt and
@@ -15715,7 +15864,7 @@ static bool readsMapFacts(Isolate* isolate, Local<Context> context, IsolateData*
     const auto smiAt = [](Local<Value> array, uint32_t i) { return internal::Internals::SmiValue(elementAt(taggedAddress(array), i)); };
     Local<Value> smis;
     if (!JSON::Parse(context, String::NewFromUtf8Literal(isolate, "[5, 6]")).ToLocal(&smis)) return false;
-    Local<Value> hole = Local<Value>::New(isolate, Array::New(isolate, 3));
+    Local<Value> hole = (Local<Value>::New)(isolate, Array::New(isolate, 3));
     const internal::Address nothing = elementAt(taggedAddress(hole), 1);
     right = right && elementsKindOf(taggedAddress(packed)) == kPacked && elementAt(taggedAddress(packed), 0) == taggedAddress(a) && smiAt(packed, 1) == -7 &&
             elementsKindOf(taggedAddress(smis)) == kPackedSmis && smiAt(smis, 0) == 5 && smiAt(smis, 1) == 6 && elementsKindOf(taggedAddress(hole)) == kHoley &&
@@ -15785,11 +15934,13 @@ V8_INLINE static DictionaryShape& shapeAt(DictionaryType* type, uint32_t map) {
 
 /// shapeOf for a map that is not known, or not since the last collection.
 static const DictionaryShape* learnShape(Isolate* isolate, Local<Context> context, IsolateData* record, DictionaryType* type, const Dictionary* dictionary, Local<Object> object) {
-    const internal::Address map = mapOf(taggedAddress(object));
     // V8's JS_OBJECT_TYPE: a literal's object, or an instance of a class of the page's own.
     if (dictionary->count > 64 || internal::Internals::GetInstanceType(taggedAddress(object)) != internal::Internals::kJSObjectType) return nullptr;
     NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
     if (!readsMapFacts(isolate, context, record)) return nullptr;
+    // Read after that, which makes objects to ask V8 by, the first time in an agent: a full collection there may move
+    // the map, whose address is no handle (GitHub #1645).
+    const internal::Address map = mapOf(taggedAddress(object));
     const MapFacts facts = MapFacts::of(map);
     if (facts.inDictionary() || facts.ownNames() > kMostNames) return nullptr;
     if (dictionary->count <= kFewMembers && (type->seen != static_cast<uint32_t>(map) || type->seen_collection != record->collection_serial)) {
@@ -15896,7 +16047,7 @@ static int readGiven(Isolate* isolate, Local<Context> context, const DictionaryT
             const internal::Address field = place ? fieldOf(taggedAddress(object), place) : 0;
             // The box of a number is the object's: V8 gives a copy of it.
             if (place && !(internal::Internals::HasHeapObjectTag(field) && lookAt(&field)->IsNumber())) {
-                got = Local<Value>::New(isolate, lookAt(&field));
+                got = (Local<Value>::New)(isolate, lookAt(&field));
                 COUNT_FOR_TESTS(isolateData(isolate)->dictionary_members_in_place, 1);
             } else if (!object->Get(context, type.keys[static_cast<size_t>(i)].Get(isolate)).ToLocal(&got)) {
                 // A data property: only an agent that is ending has no answer.
@@ -16168,9 +16319,9 @@ struct TextRoom {
             // Its characters are in the object, a byte each.
             memcpy(to, reinterpret_cast<const char*>(value - internal::kHeapObjectTag + internal::Internals::kStringResourceOffset), count);
         } else {
-            Local<String> text = Local<Value>::New(isolate, lookAt(&value)).As<String>();
+            Local<String> text = (Local<Value>::New)(isolate, lookAt(&value)).As<String>();
             if (!text->IsOneByte()) return false;
-            text->WriteOneByteV2(isolate, 0, count, reinterpret_cast<uint8_t*>(to));
+            text->WriteOneByte(isolate, 0, count, reinterpret_cast<uint8_t*>(to));
         }
         uint8_t seen = 0;
         for (uint32_t i = 0; i < count; i++) seen |= static_cast<uint8_t>(to[i]);
@@ -16246,7 +16397,7 @@ static int readListedPairs(Isolate* isolate, Local<Context> context, IsolateData
         // One that iterates as the list does, of the same realm.
         if (!internal::Internals::HasHeapObjectTag(item) || !lookAt(&item)->IsArray() || prototypeOf(mapOf(item)) != prototypeOf(mapOf(taggedAddress(list)))) return kNotPlain;
         if (elementsKindOf(item) > kHoley) return kNotPlain;
-        Local<Array> pair = Local<Value>::New(isolate, lookAt(&item)).As<Array>();
+        Local<Array> pair = (Local<Value>::New)(isolate, lookAt(&item)).As<Array>();
         if (pair->Length() != 2) return kNotPlain;
         if (!room->take(isolate, elementAt(taggedAddress(pair), 0), &pairs[i].name, &pairs[i].name_length) ||
             !room->take(isolate, elementAt(taggedAddress(pair), 1), &pairs[i].value, &pairs[i].value_length)) return kNotPlain;
@@ -16417,7 +16568,7 @@ bool v8_FunctionCallbackInfo_ReadPlainDictionary(const FunctionCallbackInfo<Valu
             read.number = got.As<Number>()->Value();
             read.state = kMemberNumber;
         } else if (member.kind == kDictionaryAny || member.kind == kDictionaryValue) {
-            read.lent = reinterpret_cast<uintptr_t>(*(place ? Local<Value>::New(isolate, got) : got));
+            read.lent = reinterpret_cast<uintptr_t>(*(place ? (Local<Value>::New)(isolate, got) : got));
             read.state = kMemberLent;
         } else {
             return false;
@@ -18394,27 +18545,25 @@ void v8_FunctionTemplate_ReadOnlyPrototype(Global<FunctionTemplate>* tpl) {
     local_tpl->ReadOnlyPrototype();
 }
 
-/// The next of the slots a context keeps its prepared objects in.
+/// The next of the fields that a realm keeps its prepared objects in (RealmField).
+/// Most pages have one room: the fields are given out in the order in which this
+/// isolate first makes something.
 static uint16_t newPreparedSlot(IsolateData* record) {
-    return static_cast<uint16_t>(kPreparedObjectsIndex + record->prepared_slots_given++);
+    return kPreparedFields + record->prepared_slots_given++;
 }
 
 /// What `ctx` has prepared in `slot`; empty for nothing, and for slot 0, which
 /// is no prepared object's.
 static Local<Object> preparedIn(Local<Context> ctx, uint16_t slot) {
-    if (slot == 0 || ctx->GetNumberOfEmbedderDataFields() <= slot) return Local<Object>();
-    Local<Value> kept = ctx->GetEmbedderDataV2(slot).As<Value>();
-    return kept->IsObject() ? kept.As<Object>() : Local<Object>();
+    if (slot == 0) return Local<Object>();
+    Local<Value> kept = keptByRealm(ctx, slot);
+    return kept->IsUndefined() ? Local<Object>() : kept.As<Object>();
 }
 
+/// Keep `made` in `slot` of `ctx`; without a room for it the next that is asked
+/// for is made again.
 static void prepareIn(Isolate* isolate, IsolateData* record, Local<Context> ctx, uint16_t slot, Local<Object> made) {
-    // V8 grows the array to exactly the slot asked for, a new array each time:
-    // room for eight interfaces at a time.
-    if (ctx->GetNumberOfEmbedderDataFields() <= slot) {
-        ctx->SetEmbedderDataV2(kPreparedObjectsIndex + ((slot - kPreparedObjectsIndex) | 7), Undefined(isolate));
-    }
-    ctx->SetEmbedderDataV2(slot, made);
-    record->prepared_objects_made++;
+    if (keepInRealm(isolate, record, ctx, slot, made)) record->prepared_objects_made++;
 }
 
 /// A new wrapper object for an instance of the interface whose constructor
@@ -18501,7 +18650,8 @@ static void prepareIn(Isolate* isolate, IsolateData* record, Local<Context> ctx,
 ///   `prototype` is not writable, and the prototype's own prototype and
 ///   properties are read through the map's prototype when they are used.
 /// - What it costs a realm that makes one object of an interface: that
-///   object once more (16 bytes for most, plus the slot's 8) and one copy.
+///   object once more (16 bytes for most, plus the 8 of a field in the realm's
+///   room) and one copy.
 /// - A realm in the snapshot generator keeps none: a snapshot carries no
 ///   embedder data of ours.
 ///
@@ -18595,13 +18745,10 @@ Global<Object>* v8_Context_PreparedObject(Global<Context>* context, uint16_t int
     Isolate* isolate = Isolate::GetCurrent();
     IsolateData* record = g_snapshot_mode ? nullptr : isolateData(isolate);
     if (!record || interface_index >= record->prepared_slots.size()) return nullptr;
-    const uint16_t slot = record->prepared_slots[interface_index];
     HandleScope handle_scope(isolate);
-    Local<Context> ctx = context->Get(isolate);
-    if (slot == 0 || ctx->GetNumberOfEmbedderDataFields() <= slot) return nullptr;
-    Local<Value> kept = ctx->GetEmbedderDataV2(slot).As<Value>();
-    if (!kept->IsObject()) return nullptr;
-    Global<Object>* handle = trackHandle(new Global<Object>(isolate, kept.As<Object>()));
+    Local<Object> kept = preparedIn(context->Get(isolate), record->prepared_slots[interface_index]);
+    if (kept.IsEmpty()) return nullptr;
+    Global<Object>* handle = trackHandle(new Global<Object>(isolate, kept));
     handle->SetWeak();
     return handle;
 }
@@ -19117,11 +19264,15 @@ bool v8_FunctionCallbackInfo_ReturnHeldInRealm(const FunctionCallbackInfo<Value>
 }
 
 /// `v8_FunctionCallbackInfo_ReturnHeld`'s object, by a handle, of the platform
-/// object whose wrapper `wrapper` is. OWNED.
+/// object whose wrapper `wrapper` is. BORROWED, and maybe the node's own slot,
+/// which keeps nothing: it is read before the copy is made, whose allocation
+/// may collect the wrapper (GitHub #1632). OWNED; null for an empty `wrapper`.
 Global<Object>* v8_Object_NewHeld(Isolate* isolate, Global<Object>* prepared, Global<Object>* wrapper) {
     HandleScope scope(isolate);
+    Local<Object> of = wrapper->Get(isolate);
+    if (of.IsEmpty()) return nullptr;
     Local<Object> made = prepared->Get(isolate)->Clone(isolate);
-    made->SetInternalField(0, wrapper->Get(isolate));
+    made->SetInternalField(0, of);
     return trackHandle(new Global<Object>(isolate, made));
 }
 
@@ -19623,7 +19774,7 @@ bool v8_FunctionCallbackInfo_IsConstructCall(const FunctionCallbackInfo<Value>* 
 /// attributes keep each accessor's index there).
 uint32_t v8_FunctionCallbackInfo_DataUint32(const FunctionCallbackInfo<Value>* info) {
     using I = v8::internal::Internals;
-    Local<Data> data = info->DataV2();
+    Local<Data> data = info->Data();
     if (data.IsEmpty()) return UINT32_MAX;
     // A small integer is the word itself: each read or write of a style
     // property asks for one (GitHub #766).
@@ -19639,7 +19790,7 @@ uint32_t v8_FunctionCallbackInfo_DataUint32(const FunctionCallbackInfo<Value>* i
 Global<Value>* v8_FunctionCallbackInfo_Data(const FunctionCallbackInfo<Value>* info) {
     Isolate* isolate = info->GetIsolate();
     HandleScope handle_scope(isolate);
-    Local<Value> data = info->DataV2().As<Value>();
+    Local<Value> data = info->Data().As<Value>();
     return trackHandle(new Global<Value>(isolate, data));
 }
 
@@ -19971,9 +20122,9 @@ void v8_ObjectTemplate_SetCallAsFunctionHandler(
 // Callback types for accessors (using Name instead of String for modern V8 API)
 typedef void (*AccessorNameGetterCallback)(Local<Name> property, const PropertyCallbackInfo<Value>& info);
 // V8 >= 14's native data property setter takes the info a setter gets,
-// PropertyCallbackInfo<Boolean> (v8::AccessorNameSetterCallbackV2); the <void>
+// PropertyCallbackInfo<Boolean> (v8::AccessorNameSetterCallback); the <void>
 // one is deprecated. Named for this file so it is not v8's own typedef's twin.
-using CraneAccessorNameSetterCallback = AccessorNameSetterCallbackV2;
+using CraneAccessorNameSetterCallback = AccessorNameSetterCallback;
 
 // ObjectTemplate - set accessor (getter/setter) using SetNativeDataProperty
 void v8_ObjectTemplate_SetAccessor(
@@ -20164,7 +20315,7 @@ size_t v8_Intercepted_Size() {
 void v8_ObjectTemplate_SetNamedPropertyHandler(
     Global<ObjectTemplate>* tpl,
     NamedPropertyGetterCallback getter,
-    NamedPropertySetterCallbackV2 setter,
+    NamedPropertySetterCallback setter,
     NamedPropertyQueryCallback query,
     NamedPropertyDeleterCallback deleter,
     NamedPropertyEnumeratorCallback enumerator,
@@ -20199,7 +20350,7 @@ typedef Intercepted (*InterceptedNamedDescriptorCallback)(Local<Name> property, 
 void v8_ObjectTemplate_SetNamedPropertyHandlerFull(
     Global<ObjectTemplate>* tpl,
     NamedPropertyGetterCallback getter,
-    NamedPropertySetterCallbackV2 setter,
+    NamedPropertySetterCallback setter,
     InterceptedNamedQueryCallback query,
     NamedPropertyDeleterCallback deleter,
     NamedPropertyEnumeratorCallback enumerator,
@@ -20234,7 +20385,7 @@ typedef Intercepted (*InterceptedNamedDefinerCallback)(
 void v8_ObjectTemplate_SetNamedPropertyHandlerWithDefiner(
     Global<ObjectTemplate>* tpl,
     NamedPropertyGetterCallback getter,
-    NamedPropertySetterCallbackV2 setter,
+    NamedPropertySetterCallback setter,
     InterceptedNamedQueryCallback query,
     NamedPropertyDeleterCallback deleter,
     NamedPropertyEnumeratorCallback enumerator,
@@ -21347,7 +21498,7 @@ bool v8_Object_SetLazyDataPropertyIndexed(
 // A lazy data property's data as the int32 it was given; `fallback` when it
 // is not one. No handle: the getter runs on every first read of a construct.
 int32_t v8_PropertyCallbackInfo_DataInt32(const PropertyCallbackInfo<Value>* info, int32_t fallback) {
-    Local<Value> data = info->Data();
+    Local<Value> data = info->Data().As<Value>();
     if (data.IsEmpty() || !data->IsInt32()) return fallback;
     return data.As<Int32>()->Value();
 }
@@ -22163,7 +22314,7 @@ Global<Function>* v8_PromiseResolver_CreateResolveHandler(
         HandleScope scope(isolate);
         
         // Extract resolver from data
-        Local<External> external = Local<External>::Cast(info.DataV2().As<Value>());
+        Local<External> external = Local<External>::Cast(info.Data().As<Value>());
         auto* resolver = static_cast<Global<Promise::Resolver>*>(external->Value(kCraneExternalTag));
         
         // Get value argument (or undefined if no args)
@@ -22212,7 +22363,7 @@ Global<Function>* v8_PromiseResolver_CreateRejectHandler(
         HandleScope scope(isolate);
         
         // Extract resolver from data
-        Local<External> external = Local<External>::Cast(info.DataV2().As<Value>());
+        Local<External> external = Local<External>::Cast(info.Data().As<Value>());
         auto* resolver = static_cast<Global<Promise::Resolver>*>(external->Value(kCraneExternalTag));
         
         // Get reason argument (or undefined if no args)
@@ -22297,7 +22448,7 @@ Global<Function>* v8_CreateZigFulfillHandler(
         HandleScope scope(isolate);
         
         // Extract callback data
-        Local<External> external = Local<External>::Cast(info.DataV2().As<Value>());
+        Local<External> external = Local<External>::Cast(info.Data().As<Value>());
         auto* data = static_cast<ZigPromiseCallbackData*>(external->Value(kCraneExternalTag));
         
         if (data && data->fulfill_callback) {
@@ -22368,7 +22519,7 @@ Global<Function>* v8_CreateZigRejectHandler(
         HandleScope scope(isolate);
         
         // Extract callback data
-        Local<External> external = Local<External>::Cast(info.DataV2().As<Value>());
+        Local<External> external = Local<External>::Cast(info.Data().As<Value>());
         auto* data = static_cast<ZigPromiseCallbackData*>(external->Value(kCraneExternalTag));
         
         if (data && data->reject_callback) {
@@ -22616,26 +22767,6 @@ bool v8_Value_IsDataView(Global<Value>* value) {
     HandleScope handle_scope(isolate);
     Local<Value> val = value->Get(isolate);
     return val->IsDataView();
-}
-
-/// Get the ArrayBuffer from a TypedArray
-///
-/// Returns the underlying ArrayBuffer that the TypedArray is viewing.
-/// Caller must call v8_ArrayBuffer_Dispose when done.
-Global<ArrayBuffer>* v8_TypedArray_Buffer(Global<Value>* typed_array) {
-    if (!typed_array) return nullptr;
-    
-    Isolate* isolate = Isolate::GetCurrent();
-    HandleScope handle_scope(isolate);
-    Local<Value> val = typed_array->Get(isolate);
-    
-    if (!val->IsTypedArray()) {
-        return nullptr;
-    }
-    
-    Local<TypedArray> ta = val.As<TypedArray>();
-    Local<ArrayBuffer> buffer = ta->Buffer();
-    return trackHandle(new Global<ArrayBuffer>(isolate, buffer));
 }
 
 /// Get TypedArray byte length
@@ -23058,7 +23189,7 @@ static void AsyncIteratorNextCallback(const FunctionCallbackInfo<Value>& info) {
     HandleScope handle_scope(isolate);
     
     // Extract iterator data from function's data (passed via External)
-    Local<Value> data_value = info.DataV2().As<Value>();
+    Local<Value> data_value = info.Data().As<Value>();
     if (!data_value->IsExternal()) {
         isolate->ThrowException(Exception::TypeError(
             String::NewFromUtf8Literal(isolate, "Invalid async iterator callback data")
@@ -23109,7 +23240,7 @@ static void AsyncIteratorReturnCallback(const FunctionCallbackInfo<Value>& info)
     HandleScope handle_scope(isolate);
     
     // Extract iterator data from function's data (passed via External)
-    Local<Value> data_value = info.DataV2().As<Value>();
+    Local<Value> data_value = info.Data().As<Value>();
     if (!data_value->IsExternal()) {
         isolate->ThrowException(Exception::TypeError(
             String::NewFromUtf8Literal(isolate, "Invalid async iterator callback data")
@@ -25759,7 +25890,7 @@ void v8_ObservableArray_KeepItems(Global<Object>* handler, uint32_t had, Global<
         for (uint32_t i = 0; i < count; i++) {
             const uintptr_t word = cage + items[i];
             const uintptr_t* slot = &word;
-            kept[i] = Local<Value>::New(isolate, ObservableArrayValueAt(slot));
+            kept[i] = (Local<Value>::New)(isolate, ObservableArrayValueAt(slot));
         }
         return ObservableArrayKeepArray(isolate, keeper, had, kept);
     }
@@ -27530,6 +27661,11 @@ bool v8_Isolate_CurrentScriptHasMutedErrors(Isolate* isolate) {
            array->Get(isolate, 2)->IsTrue();
 }
 
+struct CraneScriptStream;
+static ScriptCompiler::StreamedSource* streamedSourceOf(CraneScriptStream* stream);
+static V8ScriptCompileResult* compileClassicScript(Global<Context>* context, Global<String>* source, Global<String>* resource_name,
+                                                   int line_offset, int column_offset, void* host_defined, bool muted_errors, CraneScriptStream* stream);
+
 /// Compile a classic script with a ScriptOrigin naming `resource_name` (null:
 /// the empty string), at `line_offset` / `column_offset` in it (0-based: an
 /// inline script's start in its document, the engine protocol's
@@ -27545,6 +27681,35 @@ V8ScriptCompileResult* v8_Script_CompileWithHostDefined_Safe(
     int column_offset,
     void* host_defined,
     bool muted_errors
+) {
+    return compileClassicScript(context, source, resource_name, line_offset, column_offset, host_defined, muted_errors, nullptr);
+}
+
+/// v8_Script_CompileWithHostDefined_Safe of a text that `stream` has parsed to
+/// its end (v8_ScriptStream_State 2), once: `source` is that text.
+V8ScriptCompileResult* v8_Script_CompileStreamed_Safe(
+    Global<Context>* context,
+    Global<String>* source,
+    Global<String>* resource_name,
+    void* host_defined,
+    bool muted_errors,
+    CraneScriptStream* stream
+) {
+    return compileClassicScript(context, source, resource_name, 0, 0, host_defined, muted_errors, stream);
+}
+
+} // extern "C"
+
+/// The two above: made here from `source`, or from the parse that `stream` has of it.
+static V8ScriptCompileResult* compileClassicScript(
+    Global<Context>* context,
+    Global<String>* source,
+    Global<String>* resource_name,
+    int line_offset,
+    int column_offset,
+    void* host_defined,
+    bool muted_errors,
+    CraneScriptStream* stream
 ) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
@@ -27571,7 +27736,9 @@ V8ScriptCompileResult* v8_Script_CompileWithHostDefined_Safe(
     ScriptOrigin origin(local_resource_name, line_offset, column_offset, !muted_errors, -1, Local<Value>(), muted_errors, false, false, host_defined_options);
 
     TryCatch try_catch(isolate);
-    MaybeLocal<Script> maybe_script = Script::Compile(local_context, local_source, &origin);
+    MaybeLocal<Script> maybe_script = stream
+        ? ScriptCompiler::Compile(local_context, streamedSourceOf(stream), local_source, origin)
+        : Script::Compile(local_context, local_source, &origin);
     if (try_catch.HasCaught()) {
         result->error = extractException(isolate, &try_catch);
         return result;
@@ -27590,6 +27757,8 @@ V8ScriptCompileResult* v8_Script_CompileWithHostDefined_Safe(
     result->script = trackHandle(new Global<Script>(isolate, maybe_script.ToLocalChecked()));
     return result;
 }
+
+extern "C" {
 
 /// HTML "run a classic script" with rethrow errors true (steps 5-8), for the
 /// engine protocol's runClassicScriptRethrowingErrors: compile `source` as a
@@ -28197,7 +28366,7 @@ int v8_Module_EvaluateForProtocol(Global<Context>* context, Global<Module>* modu
 static void ProtocolDynamicImportFulfilled(const FunctionCallbackInfo<Value>& info) {
     Isolate* isolate = info.GetIsolate();
     Local<Context> context = isolate->GetCurrentContext();
-    Local<Array> data = info.DataV2().As<Value>().As<Array>();
+    Local<Array> data = info.Data().As<Value>().As<Array>();
     Local<Value> resolver, ns;
     if (!data->Get(context, 0).ToLocal(&resolver) || !data->Get(context, 1).ToLocal(&ns)) return;
     (void)resolver.As<Promise::Resolver>()->Resolve(context, ns);
@@ -28206,7 +28375,7 @@ static void ProtocolDynamicImportFulfilled(const FunctionCallbackInfo<Value>& in
 static void ProtocolDynamicImportRejected(const FunctionCallbackInfo<Value>& info) {
     Isolate* isolate = info.GetIsolate();
     Local<Context> context = isolate->GetCurrentContext();
-    Local<Array> data = info.DataV2().As<Value>().As<Array>();
+    Local<Array> data = info.Data().As<Value>().As<Array>();
     Local<Value> resolver;
     if (!data->Get(context, 0).ToLocal(&resolver)) return;
     (void)resolver.As<Promise::Resolver>()->Reject(context, info[0]);
@@ -28295,9 +28464,10 @@ typedef void (*ProtocolDynamicImportDispatch)(
     Global<Promise::Resolver>* resolver
 );
 typedef const char* (*ProtocolImportMetaUrlDispatch)(Isolate* isolate, Global<Module>* module, int identity_hash, size_t* len);
-/// import.meta.resolve's steps after ToString: the serialized URL (malloc'd,
-/// the caller frees it) or null for failure.
-typedef char* (*ProtocolImportMetaResolveDispatch)(Isolate* isolate, Global<Context>* context, const char* base_url, size_t base_url_len, const char* specifier, size_t specifier_len, size_t* len);
+/// import.meta.resolve's steps after ToString: the serialized URL, or with
+/// `refused` set the message of the TypeError (malloc'd, the caller frees it);
+/// or null.
+typedef char* (*ProtocolImportMetaResolveDispatch)(Isolate* isolate, Global<Context>* context, const char* base_url, size_t base_url_len, const char* specifier, size_t specifier_len, size_t* len, bool* refused);
 
 // process-wide: the one Zig dispatcher (protocol_modules.onDynamicImport) every agent's isolate calls, finding its agent by isolate; set at process start (protocol_agents.initializeEngine), never per agent (createAgent wrote it on each agent's thread: tsanfix1, F1). Atomic, as g_protocol_promise_dispatch.
 static std::atomic<ProtocolDynamicImportDispatch> g_protocol_dynamic_import{nullptr};
@@ -28378,22 +28548,29 @@ static void ProtocolImportMetaResolve(const FunctionCallbackInfo<Value>& info) {
     if (!argument->ToString(context).ToLocal(&specifier)) return;
     // Step 4.2: resolve a module specifier given moduleScript and specifier.
     auto dispatch = g_protocol_import_meta_resolve.load(std::memory_order_acquire);
-    String::Utf8Value base_utf8(isolate, info.DataV2().As<Value>());
+    String::Utf8Value base_utf8(isolate, info.Data().As<Value>());
     String::Utf8Value specifier_utf8(isolate, specifier);
     Global<Context> realm(isolate, context);
     size_t len = 0;
-    char* url = dispatch
-        ? dispatch(isolate, &realm, *base_utf8 ? *base_utf8 : "", base_utf8.length(), *specifier_utf8 ? *specifier_utf8 : "", specifier_utf8.length(), &len)
+    bool refused = false;
+    char* text = dispatch
+        ? dispatch(isolate, &realm, *base_utf8 ? *base_utf8 : "", base_utf8.length(), *specifier_utf8 ? *specifier_utf8 : "", specifier_utf8.length(), &len, &refused)
         : nullptr;
-    if (!url) {
+    if (!text) {
         isolate->ThrowException(Exception::TypeError(String::NewFromUtf8Literal(isolate, "Failed to resolve module specifier")));
         return;
     }
-    // Step 4.3: return the serialization of url.
     Local<String> result;
-    bool made = String::NewFromUtf8(isolate, url, NewStringType::kNormal, static_cast<int>(len)).ToLocal(&result);
-    free(url);
-    if (made) info.GetReturnValue().Set(result);
+    bool made = String::NewFromUtf8(isolate, text, NewStringType::kNormal, static_cast<int>(len)).ToLocal(&result);
+    free(text);
+    if (!made) return;
+    // "Resolve a module specifier" throws a TypeError, whose words are the host's.
+    if (refused) {
+        isolate->ThrowException(Exception::TypeError(result));
+        return;
+    }
+    // Step 4.3: return the serialization of url.
+    info.GetReturnValue().Set(result);
 }
 
 /// HostGetImportMetaProperties: import.meta.url, from the host's module
@@ -28485,15 +28662,9 @@ bool v8_ArrayBufferView_WriteBytes(Global<Value>* view, const uint8_t* bytes, si
     Local<ArrayBufferView> abv = v.As<ArrayBufferView>();
     size_t view_length = abv->ByteLength();
     if (starting_offset > view_length || length > view_length - starting_offset) return false;
-    Local<Object> buffer = abv->Buffer();
-    void* data = nullptr;
-    if (buffer->IsSharedArrayBuffer()) {
-        data = buffer.As<SharedArrayBuffer>()->Data();
-    } else if (buffer->IsArrayBuffer()) {
-        Local<ArrayBuffer> ab = buffer.As<ArrayBuffer>();
-        if (ab->WasDetached()) return false;
-        data = ab->Data();
-    }
+    Local<ArrayBufferBase> buffer = abv->GetBuffer();
+    if (buffer->WasDetached()) return false;
+    void* data = buffer->Data();
     if (length == 0) return true;
     if (!data || !bytes) return false;
     memcpy(static_cast<uint8_t*>(data) + abv->ByteOffset() + starting_offset, bytes, length);
@@ -28658,9 +28829,8 @@ static V8ErrorInfo* errorInfoOf(Isolate* isolate, Local<Context> ctx, Local<Mess
 /// v8::Exception::CreateMessage, asked after the call has returned, can only
 /// read a stack an Error object captured when it was made: a thrown string or
 /// number has none, and no frame is left to capture. `exception` is null.
-/// Null when the TryCatch has no message.
 static V8ErrorInfo* errorInfoAtThrowSite(Isolate* isolate, Local<Context> ctx, TryCatch& try_catch) {
-    Local<Message> message = try_catch.Message();
+    Local<Message> message = messageOf(isolate, try_catch);
     if (message.IsEmpty()) return nullptr;
     return errorInfoOf(isolate, ctx, message, try_catch.Exception());
 }
@@ -30497,6 +30667,26 @@ void v8_Isolate_RequestInterrupt(Isolate* isolate, v8::InterruptCallback callbac
     if (isolate && callback) isolate->RequestInterrupt(callback, data);
 }
 
+// [agent_kill] One call of the host's on a thread of the platform's (ffi.zig).
+// The platform is the process's and is never deleted (PlatformStart); a call
+// that is due when the process exits does not come.
+void v8_Platform_CallOnWorkerThread(void (*call)(void*), void* data, uint32_t milliseconds) {
+    class Call final : public Task {
+     public:
+        // The fields go to the other thread with `data_`: V8 hands the task on
+        // under a lock that ThreadSanitizer does not see.
+        Call(void (*call)(void*), void* data) : call_(call) { data_.store(data, std::memory_order_release); }
+        void Run() override {
+            void* data = data_.load(std::memory_order_acquire);
+            call_(data);
+        }
+     private:
+        void (*call_)(void*);
+        std::atomic<void*> data_;
+    };
+    g_platform.platform->PostDelayedTaskOnWorkerThread(TaskPriority::kUserVisible, std::make_unique<Call>(call, data), milliseconds / 1000.0);
+}
+
 // engine.abortInterruptedScript (lane cdpworker1, GH #130): the callback V8
 // runs once the outermost API call into script has returned (call depth back
 // at zero), as V8's inspector ends Runtime.terminateExecution
@@ -30554,14 +30744,13 @@ bool v8_BufferSource_UnsharedBytes(Global<Value>* value, void** data, size_t* by
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
     Local<Value> v = value->Get(isolate);
-    Local<ArrayBuffer> ab;
+    Local<ArrayBufferBase> ab;
     size_t offset = 0;
     size_t length = 0;
     if (v->IsArrayBufferView()) {
         Local<ArrayBufferView> view = v.As<ArrayBufferView>();
-        Local<Object> buffer = view->Buffer();
-        if (!buffer->IsArrayBuffer()) return false;
-        ab = buffer.As<ArrayBuffer>();
+        ab = view->GetBuffer();
+        if (ab->IsShared()) return false;
         offset = view->ByteOffset();
         length = view->ByteLength();
     } else if (v->IsArrayBuffer()) {
@@ -30589,30 +30778,18 @@ bool v8_AllowSharedBufferSource_Bytes(Global<Value>* value, void** data, size_t*
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
     Local<Value> v = value->Get(isolate);
-    if (v->IsArrayBuffer()) {
-        Local<ArrayBuffer> ab = v.As<ArrayBuffer>();
-        if (ab->WasDetached()) return true;
-        *data = ab->Data();
-        *byte_length = ab->ByteLength();
-        return true;
-    }
-    if (v->IsSharedArrayBuffer()) {
-        Local<SharedArrayBuffer> sab = v.As<SharedArrayBuffer>();
-        *data = sab->Data();
-        *byte_length = sab->ByteLength();
+    if (v->IsArrayBuffer() || v->IsSharedArrayBuffer()) {
+        Local<ArrayBufferBase> buffer = v.As<ArrayBufferBase>();
+        if (buffer->WasDetached()) return true;
+        *data = buffer->Data();
+        *byte_length = buffer->ByteLength();
         return true;
     }
     if (v->IsArrayBufferView()) {
         Local<ArrayBufferView> view = v.As<ArrayBufferView>();
-        Local<Object> buffer = view->Buffer();
-        void* base = nullptr;
-        if (buffer->IsSharedArrayBuffer()) {
-            base = buffer.As<SharedArrayBuffer>()->Data();
-        } else if (buffer->IsArrayBuffer()) {
-            Local<ArrayBuffer> ab = buffer.As<ArrayBuffer>();
-            if (ab->WasDetached()) return true;
-            base = ab->Data();
-        }
+        Local<ArrayBufferBase> buffer = view->GetBuffer();
+        if (buffer->WasDetached()) return true;
+        void* base = buffer->Data();
         size_t length = view->ByteLength();
         if (!base || length == 0) return true;
         *data = static_cast<uint8_t*>(base) + view->ByteOffset();
@@ -30827,7 +31004,7 @@ static bool wasmCaptureExceptionStack(Local<Context> context, Local<Object> exce
 static void WasmExceptionStackGet(const FunctionCallbackInfo<Value>& info) {
     Isolate* isolate = info.GetIsolate();
     Local<Context> context = isolate->GetCurrentContext();
-    Local<Array> brand = info.DataV2().As<Value>().As<Array>();
+    Local<Array> brand = info.Data().As<Value>().As<Array>();
     Local<Value> is_exception, tag, ignored, stack;
     if (!brand->Get(context, 0).ToLocal(&is_exception) || !brand->Get(context, 1).ToLocal(&tag)) return;
     // The captured native is() performs the real internal-slot brand check.
@@ -30961,7 +31138,7 @@ static MaybeLocal<Value> wasmConstructorPrototype(Isolate* isolate, Local<Contex
     Local<Context> target_realm;
     if (!constructorFunctionRealm(isolate, new_target).ToLocal(&target_realm)) return {};
     if (!ensureWasmAdapters(target_realm)) return {};
-    Local<Value> intrinsics = valueInSlot(isolate, target_realm, kWasmIntrinsicsIndex);
+    Local<Value> intrinsics = keptByRealm(target_realm, kKeptWasmIntrinsics);
     if (!intrinsics->IsArray()) {
         isolate->ThrowException(Exception::TypeError(
             String::NewFromUtf8Literal(isolate, "WebAssembly constructor realm is not initialized")));
@@ -30980,7 +31157,7 @@ static void WasmConstructorConstruct(const FunctionCallbackInfo<Value>& info) {
     Local<Function> original = info[0].As<Function>();
     Local<Array> arguments = info[1].As<Array>();
     Local<Object> new_target = info[2].As<Object>();
-    const uint32_t index = info.DataV2().As<Value>().As<Uint32>()->Value();
+    const uint32_t index = info.Data().As<Value>().As<Uint32>()->Value();
 
     std::vector<Local<Value>> args;
     args.reserve(arguments->Length());
@@ -31037,7 +31214,7 @@ static void WasmGlobalValueSet(const FunctionCallbackInfo<Value>& info) {
     Isolate* isolate = info.GetIsolate();
     Local<Value> argument = info[0];
     Local<Value> result;
-    if (!info.DataV2().As<Value>().As<Function>()->Call(isolate->GetCurrentContext(), info.This(), 1, &argument).ToLocal(&result)) return;
+    if (!info.Data().As<Value>().As<Function>()->Call(isolate->GetCurrentContext(), info.This(), 1, &argument).ToLocal(&result)) return;
     info.GetReturnValue().Set(result);
 }
 
@@ -31131,7 +31308,7 @@ static bool initializeWasmAdapters(Local<Context> context, Local<Array> preparat
         Integer::New(isolate, fast_script->GetUnboundScript()->ScriptId()), replacements[0], replacements[2]};
     Local<Array> intrinsics = Array::New(isolate, intrinsic_values, 12);
     if (!intrinsics->SetIntegrityLevel(context, IntegrityLevel::kFrozen).FromMaybe(false)) return false;
-    context->SetEmbedderDataV2(kWasmIntrinsicsIndex, intrinsics);
+    if (!keepInRealm(isolate, isolateData(isolate), context, kKeptWasmIntrinsics, intrinsics)) return false;
     for (uint32_t i = 0; i < kAdapted; ++i) {
         // A received Module/Memory can expose its prototype before namespace
         // access. Leave its lazy constructor alone: its getter returns the
@@ -31191,19 +31368,19 @@ static bool initializeWasmAdapters(Local<Context> context, Local<Array> preparat
 
 static bool ensureWasmAdapters(Local<Context> context) {
     Isolate* isolate = Isolate::GetCurrent();  // V8 >= 14: no Context::GetIsolate (98282b9b8fa); a callback runs on its isolate
-    if (valueInSlot(isolate, context, kWasmIntrinsicsIndex)->IsArray()) return true;
-    Local<Value> preparation = valueInSlot(isolate, context, kWasmPreparationIndex);
+    if (keptByRealm(context, kKeptWasmIntrinsics)->IsArray()) return true;
+    Local<Value> preparation = keptByRealm(context, kKeptWasmPreparation);
     // Unprepared contexts retain the caller's existing missing-intrinsics
     // check. Do not recreate a deleted or overwritten public namespace.
     if (!preparation->IsArray()) return true;
     if (!initializeWasmAdapters(context, preparation.As<Array>())) return false;
-    context->SetEmbedderDataV2(kWasmPreparationIndex, Undefined(isolate));
+    keepInRealm(isolate, isolateData(isolate), context, kKeptWasmPreparation, Undefined(isolate));
     return true;
 }
 
 static void WasmNamespaceGet(Local<Name>, const PropertyCallbackInfo<Value>& info) {
     Isolate* isolate = info.GetIsolate();
-    Local<Array> preparation = info.DataV2().As<Value>().As<Array>();
+    Local<Array> preparation = info.Data().As<Value>().As<Array>();
     Local<Context> context;
     // A different realm (or an inheriting receiver) may perform the first
     // read. All adapters and intrinsics must belong to the namespace's realm.
@@ -31216,12 +31393,12 @@ static void WasmNamespaceGet(Local<Name>, const PropertyCallbackInfo<Value>& inf
 
 static void WasmPrototypeConstructorGet(const PropertyCallbackInfo<Value>& info, uint32_t intrinsic_index) {
     Isolate* isolate = info.GetIsolate();
-    Local<Array> preparation = info.DataV2().As<Value>().As<Array>();
+    Local<Array> preparation = info.Data().As<Value>().As<Array>();
     Local<Context> context;
     if (!preparation->GetCreationContext(isolate).ToLocal(&context)) return;
     Context::Scope context_scope(context);
     if (!ensureWasmAdapters(context)) return;
-    Local<Value> intrinsics = valueInSlot(isolate, context, kWasmIntrinsicsIndex), constructor;
+    Local<Value> intrinsics = keptByRealm(context, kKeptWasmIntrinsics), constructor;
     if (!intrinsics->IsArray()) return;
     if (intrinsics.As<Array>()->Get(context, intrinsic_index).ToLocal(&constructor)) info.GetReturnValue().Set(constructor);
 }
@@ -31238,7 +31415,7 @@ static void WasmMemoryConstructorGet(Local<Name>, const PropertyCallbackInfo<Val
 /// namespace does (for tests: nothing asks that must not make them).
 bool v8_Debug_WebAssemblyAdaptersMade(Isolate* isolate, Global<Context>* context) {
     HandleScope handle_scope(isolate);
-    return valueInSlot(isolate, context->Get(isolate), kWasmIntrinsicsIndex)->IsArray();
+    return keptByRealm(context->Get(isolate), kKeptWasmIntrinsics)->IsArray();
 }
 
 /// Prepare once before script in every Window, worker, worklet and ShadowRealm.
@@ -31287,7 +31464,7 @@ void v8_WebAssembly_InstallAddressDescriptors(Isolate* isolate, Global<Context>*
         !get(array_prototype, "slice", &values[kWasmSlice])) return;
     Local<Array> preparation = Array::New(isolate, values, kWasmPreparationSize);
     if (!preparation->SetIntegrityLevel(context, IntegrityLevel::kFrozen).FromMaybe(false)) return;
-    context->SetEmbedderDataV2(kWasmPreparationIndex, preparation);
+    if (!keepInRealm(isolate, isolateData(isolate), context, kKeptWasmPreparation, preparation)) return;
     // A native Module or shared Memory can arrive by structured clone before
     // this realm reads WebAssembly (V8 13.1.203 value-serializer.cc:654-658).
     // These are the only cloneable native Wasm object types. Their constructor
@@ -31336,7 +31513,7 @@ bool v8_Isolate_RunningScriptLocation(Isolate* isolate, char** url, size_t* url_
     if (frame.IsEmpty()) return false;
     Local<Context> context = isolate->GetCurrentContext();
     Local<Value> intrinsics, script_id;
-    if (!context.IsEmpty()) intrinsics = valueInSlot(isolate, context, kWasmIntrinsicsIndex);
+    if (!context.IsEmpty()) intrinsics = keptByRealm(context, kKeptWasmIntrinsics);
     if (!intrinsics.IsEmpty() && intrinsics->IsArray() &&
         intrinsics.As<Array>()->Get(context, 9).ToLocal(&script_id) && script_id->IsInt32() &&
         frame->GetScriptId() == script_id.As<Int32>()->Value()) {
@@ -31428,7 +31605,7 @@ namespace {
 
 /// The V8 whose frames readStack reads (src/execution/frames.h, frame-constants.h,
 /// x64/ and arm64/frame-constants-*.h, thread-local-top.h).
-constexpr bool kFramesRead = V8_MAJOR_VERSION == 15 && V8_MINOR_VERSION == 7 && V8_BUILD_NUMBER == 112 && V8_PATCH_LEVEL == 43;
+constexpr bool kFramesRead = CRANE_READ_OF_V8(16, 0) && V8_BUILD_NUMBER == 141 && V8_PATCH_LEVEL == 32;
 
 // What lies where in a frame, from its frame pointer: the frame pointer of the one that
 // called it (0) and where that one goes on; its kind, or for a JavaScript function's the
@@ -31638,7 +31815,7 @@ static void endScriptTraces(IsolateData* record) {
 /// where it is, and has no map when that is not to be known by its place.
 static int stackTraceLimit(Isolate* isolate, IsolateData* record, Local<Context> context, KeptMember* kept) {
     kept->map = 0;
-    Local<Value> error = valueInSlot(isolate, context, kErrorIndex);
+    Local<Value> error = keptByRealm(context, kKeptError);
     if (!error->IsObject()) return -1;
     Local<Object> object = error.As<Object>();
     Local<String> name;
@@ -31712,6 +31889,78 @@ V8_NOINLINE static CraneScriptTrace* makeTrace(Isolate* isolate, IsolateData* re
     return &trace->held;
 }
 
+// ---- AN EXCEPTION KNOWS WHERE IT WAS THROWN (node650, GitHub #928) ----
+//
+// V8 makes a v8::Message of what is thrown, which says where that was: it goes over the
+// calls that are under way and makes an object for it (15.7.112.43 src/execution/
+// isolate.cc ThrowInternal, ComputeLocation). Whoever reports an exception that nobody
+// caught reads it, and a page that catches one drops it. An exception that the browser
+// makes for a member that it throws from has gone over the same calls a moment before,
+// for its `stack` (v8_PlatformWrapper_CaptureStack; Exception::TypeError): 3,000 of the
+// 14,300 instructions of a call that fails were for hearing it again. So such a one is
+// thrown with no message, and the report asks V8 for one of the calls that the exception
+// has (Exception::CreateMessage, messageOf): the first with a script's place is the one that
+// ComputeLocation finds.
+//
+// Not where the exception has no calls, since the page asked for none
+// (Error.stackTraceLimit). Nor for what a script throws, or throws again: that may be a
+// text, or an exception from elsewhere. Nor while V8's inspector does what a DevTools
+// client asked for: it evaluates in a catch of its own, and what it answers of an exception
+// is what the message says (src/inspector/injected-script.cc createExceptionDetails). What a
+// page does by itself is as ever while a client is there, which it is in each page that
+// Puppeteer opens; and every agent of a Browser has an inspector, client or none.
+//
+// Blink throws with a message, always (platform/bindings/v8_throw_exception.cc). Gecko
+// keeps one place for both, the exception's (js/src/jsexn.cpp ErrorObject, from the saved
+// frame), and so does WebKit (JSC ErrorInstance).
+//
+// The message is not made when the innermost TryCatch around the script asks for none
+// (TryCatch::SetCaptureMessage), and that one is asked for the length of the throw. V8
+// knows which it is, and its header keeps the link to it private, and what it was told:
+// the names in an explicit instantiation's arguments are not access-checked
+// ([temp.spec.general]), as in V8FrameConstant.
+extern "C++" {
+using CatchLink = TryCatch* TryCatch::*;
+using CatchQuestion = bool (TryCatch::*)() const;
+struct OfACatch {
+    friend CatchLink theOneAround(OfACatch);
+    friend CatchQuestion wantsMessage(OfACatch);
+};
+template <typename Of, CatchLink kAround, CatchQuestion kWantsMessage>
+struct PrivateOfACatch {
+    friend CatchLink theOneAround(Of) { return kAround; }
+    friend CatchQuestion wantsMessage(Of) { return kWantsMessage; }
+};
+template struct PrivateOfACatch<OfACatch, &TryCatch::next_, &TryCatch::capture_message>;
+}  // extern "C++"
+
+/// Isolate::ThrowException of an exception that was made a moment ago, for the throw, in
+/// `isolate`'s current realm or another, by a member that the script called.
+extern "C" void v8_Isolate_ThrowMade(Isolate* isolate, Global<Value>* exception) {
+    HandleScope scope(isolate);
+    Local<Value> thrown = exception->Get(isolate);
+    IsolateData* record = isolateData(isolate);
+    TryCatch* around = nullptr;
+    Local<Context> its;
+    KeptMember kept;
+    if (record && record->inspector_commands == 0 && thrown->IsObject() && thrown.As<Object>()->GetCreationContext(isolate).ToLocal(&its) &&
+        stackTraceLimit(isolate, record, its, &kept) > 0) {
+        TryCatch here(isolate);
+        around = here.*theOneAround(OfACatch{});
+        // Nor is the message of an earlier exception left, which would be taken for this one's.
+        here.Reset();
+    }
+    // (A verbose one hears of all that passes it, by the message.)
+    if (!around || around->IsVerbose() || !(around->*wantsMessage(OfACatch{}))()) {
+        isolate->ThrowException(thrown);
+        return;
+    }
+    COUNT_FOR_TESTS(record->throws_with_no_message, 1);
+    around->SetCaptureMessage(false);
+    isolate->ThrowException(thrown);
+    around->SetCaptureMessage(true);
+}
+
 /// The calls that led to the construct call `info`, for the exception that it makes, whose
 /// COUNT they are given with. Null when there are none to tell of.
 extern "C" CraneScriptTrace* v8_FunctionCallbackInfo_TakeTrace(const FunctionCallbackInfo<Value>* info) {
@@ -31739,11 +31988,13 @@ extern "C" CraneScriptTrace* v8_FunctionCallbackInfo_TakeTrace(const FunctionCal
 }
 
 /// The traces that V8 made for exceptions of `isolate`'s scripts (0), the exceptions that took
-/// one that was there (1; both COUNT_FOR_TESTS), and the traces that live (2).
+/// one that was there (1), the traces that live (2), and the exceptions that the browser
+/// threw with no message (3; COUNT_FOR_TESTS, as the first two).
 extern "C" uint64_t v8_Debug_ScriptTraces(Isolate* isolate, int which) {
     IsolateData* record = isolateData(isolate);
     if (!record) return 0;
     const ScriptTraces& traces = record->script_traces;
+    if (which == 3) return record->throws_with_no_message;
     if (which != 2) return which == 0 ? traces.made : traces.shared;
     uint64_t alive = 0;
     for (const ScriptTraces::Trace* trace = traces.first; trace; trace = trace->next) alive++;
@@ -31841,7 +32092,7 @@ static void ErrorStackSet(const FunctionCallbackInfo<Value>& info) {
     Local<Context> context = isolate->GetCurrentContext();
     Local<Object> self = info.This();
     Local<String> name = String::NewFromUtf8Literal(isolate, "stack", NewStringType::kInternalized);
-    Local<Value> error = valueInSlot(isolate, context, kErrorIndex);
+    Local<Value> error = keptByRealm(context, kKeptError);
     Local<Value> home;
     if (!error->IsObject() || !error.As<Object>()->Get(context, String::NewFromUtf8Literal(isolate, "prototype", NewStringType::kInternalized)).ToLocal(&home) || home == self) return;
     bool own = false;
@@ -31872,7 +32123,7 @@ extern "C" void v8_Realm_InstallErrorStack(Isolate* isolate, Global<Context>* co
     if (!global->Get(context, String::NewFromUtf8Literal(isolate, "Error", NewStringType::kInternalized)).ToLocal(&error) || !error->IsObject() ||
         !error.As<Object>()->Get(context, String::NewFromUtf8Literal(isolate, "prototype", NewStringType::kInternalized)).ToLocal(&prototype) || !prototype->IsObject() ||
         !memberFunction(isolate, context, &kGet, &name).ToLocal(&get) || !memberFunction(isolate, context, &kSet, &name).ToLocal(&set)) return;
-    context->SetEmbedderDataV2(kErrorIndex, error);
+    if (!keepInRealm(isolate, isolateData(isolate), context, kKeptError, error)) return;
     prototype.As<Object>()->SetAccessorProperty(name, get, set, DontEnum);
 }
 // ---- end WHERE A SCRIPT MADE AN EXCEPTION ----
@@ -32193,17 +32444,16 @@ int v8_MatchesPatternAttribute(Isolate* isolate, PatternMatcher* matcher, const 
     Local<String> subject = String::Empty(isolate);
     if (value_len > 0 && !String::NewFromTwoByte(isolate, value, NewStringType::kNormal, value_len).ToLocal(&subject)) return -2;
     // "matches": ! RegExpBuiltinExec(regexp, input) is not null. Exec answers
-    // null as a Local<Object> holding Null (api.cc's own TODO), and so it
-    // does past kPatternAttributeBacktrackLimit. A throw the "!" rules out -
+    // null past kPatternAttributeBacktrackLimit too. A throw the "!" rules out -
     // an engine limit hit while matching - is no match, as in Blink
     // (ScriptRegexp::Match answers -1, which PatternMismatchPerValue reads as
     // not matched).
-    Local<Object> result;
+    Local<Value> result;
     if (!regexp->Exec(context, subject).ToLocal(&result)) {
         if (try_catch.HasTerminated()) try_catch.ReThrow();
         return 0;
     }
-    return result.As<Value>()->IsNull() ? 0 : 1;
+    return result->IsNull() ? 0 : 1;
 }
 
 } // extern "C"
@@ -32288,9 +32538,8 @@ std::atomic<const CrossOriginDispatch*> g_cross_origin{nullptr};
 constexpr int32_t kCrossOriginWindow = 0;
 constexpr int32_t kCrossOriginLocation = 1;
 
-/// A context's cross-origin functions (a Map) are kept in its embedder-data
-/// slot kCrossOriginFunctionsIndex (CraneContextSlot, the one list of those
-/// slots).
+/// A realm's cross-origin functions (a Map) are kept in its room, in the field
+/// kKeptCrossOriginFunctions (RealmField, the one list of those fields).
 
 int32_t CrossOriginKindOf(Local<Value> data) {
     if (!data.IsEmpty() && data->IsInt32()) return data.As<Int32>()->Value();
@@ -32353,9 +32602,7 @@ constexpr int32_t kCrossOriginAnswerEnded = 2;
 /// with the platform object `object` of another realm, by the origin it kept
 /// (v8_Context_KeepEndedOrigin). False when it kept none.
 bool EndedRealmIsSameOrigin(Isolate* isolate, const CrossOriginDispatch* dispatch, Local<Context> accessing_context, void* object) {
-    if (accessing_context->GetNumberOfEmbedderDataFields() <= static_cast<uint32_t>(kEndedOriginIndex)) return false;
-    Local<Value> kept = accessing_context->GetEmbedderDataV2(kEndedOriginIndex).As<Value>();
-    if (kept.IsEmpty()) return false;
+    Local<Value> kept = keptByRealm(accessing_context, kKeptEndedOrigin);
     if (kept->IsTrue()) return true;
     if (!kept->IsString() || !dispatch->ended_same_origin) return false;
     Local<String> text = kept.As<String>();
@@ -32421,7 +32668,7 @@ bool CrossOriginAccessCheck(Local<Context> accessing_context, Local<Object> acce
 /// crane/bf1-cross-origin-internal-methods.html and
 /// crane/og3-cross-origin-internal-{methods,isolated}.html pin the spec's
 /// answers and stay failing until V8 offers a way; V8's sources are never
-/// patched (scripts/build-v8-15.7.sh).
+/// patched (scripts/build-v8.sh).
 void CrossOriginFailedAccessCheck(Local<Object> target, AccessType type, Local<Value> data) {
     (void)type;
     (void)data;
@@ -32492,13 +32739,11 @@ MaybeLocal<Function> CrossOriginFunction(
     if (!String::NewFromUtf8(isolate, key_text).ToLocal(&key)) return MaybeLocal<Function>();
 
     Local<Map> map;
-    if (current->GetNumberOfEmbedderDataFields() > static_cast<uint32_t>(kCrossOriginFunctionsIndex)) {
-        Local<Value> slot = current->GetEmbedderDataV2(kCrossOriginFunctionsIndex).As<Value>();
-        if (!slot.IsEmpty() && slot->IsMap()) map = slot.As<Map>();
-    }
-    if (map.IsEmpty()) {
+    if (Local<Value> kept = keptByRealm(current, kKeptCrossOriginFunctions); kept->IsMap()) {
+        map = kept.As<Map>();
+    } else {
         map = Map::New(isolate);
-        current->SetEmbedderDataV2(kCrossOriginFunctionsIndex, map);
+        if (!keepInRealm(isolate, isolateData(isolate), current, kKeptCrossOriginFunctions, map)) return MaybeLocal<Function>();
     }
     Local<Value> found;
     if (map->Get(current, key).ToLocal(&found) && found->IsFunction()) return found.As<Function>();
@@ -32566,7 +32811,7 @@ bool CrossOriginNamedChild(Isolate* isolate, Local<Object> holder, Local<Name> n
 /// CrossOriginNamedSetter, with the V8 lines that were checked.
 Intercepted CrossOriginNamedGetter(Local<Name> name, const PropertyCallbackInfo<Value>& info) {
     Isolate* isolate = info.GetIsolate();
-    int32_t kind = CrossOriginKindOf(info.DataV2().As<Value>());
+    int32_t kind = CrossOriginKindOf(info.Data().As<Value>());
     Local<Context> current = isolate->GetCurrentContext();
     Local<Object> holder = info.Holder();
     size_t index = 0;
@@ -32654,7 +32899,7 @@ Intercepted CrossOriginNamedGetter(Local<Name> name, const PropertyCallbackInfo<
 /// - no Isolate-level state names the lookup's receiver while the callback runs.
 Intercepted CrossOriginNamedSetter(Local<Name> name, Local<Value> value, const PropertyCallbackInfo<Boolean>& info) {
     Isolate* isolate = info.GetIsolate();
-    int32_t kind = CrossOriginKindOf(info.DataV2().As<Value>());
+    int32_t kind = CrossOriginKindOf(info.Data().As<Value>());
     Local<Context> current = isolate->GetCurrentContext();
     size_t index = 0;
     const CrossOriginMember* member = FindCrossOriginMember(isolate, kind, name, &index);
@@ -32676,7 +32921,7 @@ Intercepted CrossOriginNamedSetter(Local<Name> name, Local<Value> value, const P
 /// one read-only; anything else a SecurityError.
 Intercepted CrossOriginNamedQuery(Local<Name> name, const PropertyCallbackInfo<Integer>& info) {
     Isolate* isolate = info.GetIsolate();
-    int32_t kind = CrossOriginKindOf(info.DataV2().As<Value>());
+    int32_t kind = CrossOriginKindOf(info.Data().As<Value>());
     if (const CrossOriginMember* member = FindCrossOriginMember(isolate, kind, name, nullptr)) {
         int attributes = PropertyAttribute::DontEnum;
         if (member->method) attributes |= PropertyAttribute::ReadOnly;
@@ -32695,7 +32940,7 @@ Intercepted CrossOriginNamedQuery(Local<Name> name, const PropertyCallbackInfo<I
 /// [[GetOwnProperty]] (7.2.3.5 steps 4-7, 7.2.4.5 steps 2-4).
 Intercepted CrossOriginNamedDescriptor(Local<Name> name, const PropertyCallbackInfo<Value>& info) {
     Isolate* isolate = info.GetIsolate();
-    int32_t kind = CrossOriginKindOf(info.DataV2().As<Value>());
+    int32_t kind = CrossOriginKindOf(info.Data().As<Value>());
     Local<Context> current = isolate->GetCurrentContext();
     Local<Object> holder = info.Holder();
     size_t index = 0;
@@ -32748,14 +32993,14 @@ Intercepted CrossOriginNamedDescriptor(Local<Name> name, const PropertyCallbackI
 
 /// [[Delete]] (7.2.3.9 step 3, 7.2.4.9 step 2): a SecurityError.
 Intercepted CrossOriginNamedDeleter(Local<Name> name, const PropertyCallbackInfo<Boolean>& info) {
-    ThrowCrossOriginNamedSecurityError(info.GetIsolate(), CrossOriginKindOf(info.DataV2().As<Value>()), kCrossOriginAccessNamedDelete, name);
+    ThrowCrossOriginNamedSecurityError(info.GetIsolate(), CrossOriginKindOf(info.Data().As<Value>()), kCrossOriginAccessNamedDelete, name);
     return Intercepted::kYes;
 }
 
 /// [[DefineOwnProperty]] (7.2.3.6 step 3, 7.2.4.6 step 2): a SecurityError.
 Intercepted CrossOriginNamedDefiner(Local<Name> name, const PropertyDescriptor& desc, const PropertyCallbackInfo<Boolean>& info) {
     (void)desc;
-    ThrowCrossOriginNamedSecurityError(info.GetIsolate(), CrossOriginKindOf(info.DataV2().As<Value>()), kCrossOriginAccessNamedSet, name);
+    ThrowCrossOriginNamedSecurityError(info.GetIsolate(), CrossOriginKindOf(info.Data().As<Value>()), kCrossOriginAccessNamedSet, name);
     return Intercepted::kYes;
 }
 
@@ -32765,7 +33010,7 @@ Intercepted CrossOriginNamedDefiner(Local<Name> name, const PropertyDescriptor& 
 void CrossOriginNamedEnumerator(const PropertyCallbackInfo<Array>& info) {
     Isolate* isolate = info.GetIsolate();
     const CrossOriginDispatch* dispatch = g_cross_origin.load(std::memory_order_acquire);
-    int32_t kind = CrossOriginKindOf(info.DataV2().As<Value>());
+    int32_t kind = CrossOriginKindOf(info.Data().As<Value>());
     std::vector<Local<Value>> keys;
     if (dispatch) {
         const CrossOriginMember* members = kind == kCrossOriginLocation ? dispatch->location_members : dispatch->window_members;
@@ -32789,11 +33034,11 @@ void CrossOriginNamedEnumerator(const PropertyCallbackInfo<Array>& info) {
 /// cross-origin indexed property.
 Intercepted CrossOriginIndexedGetter(uint32_t index, const PropertyCallbackInfo<Value>& info) {
     const CrossOriginDispatch* dispatch = g_cross_origin.load(std::memory_order_acquire);
-    if (CrossOriginKindOf(info.DataV2().As<Value>()) == kCrossOriginWindow && dispatch && dispatch->child_at) {
+    if (CrossOriginKindOf(info.Data().As<Value>()) == kCrossOriginWindow && dispatch && dispatch->child_at) {
         if (dispatch->child_at(index, &info) == Intercepted::kYes) return Intercepted::kYes;
         if (info.GetIsolate()->HasPendingException()) return Intercepted::kYes;
     }
-    ThrowCrossOriginIndexedSecurityError(info.GetIsolate(), CrossOriginKindOf(info.DataV2().As<Value>()), kCrossOriginAccessIndexedGet, index);
+    ThrowCrossOriginIndexedSecurityError(info.GetIsolate(), CrossOriginKindOf(info.Data().As<Value>()), kCrossOriginAccessIndexedGet, index);
     return Intercepted::kYes;
 }
 
@@ -32803,7 +33048,7 @@ Intercepted CrossOriginIndexedGetter(uint32_t index, const PropertyCallbackInfo<
 Intercepted CrossOriginIndexedDescriptor(uint32_t index, const PropertyCallbackInfo<Value>& info) {
     Isolate* isolate = info.GetIsolate();
     const CrossOriginDispatch* dispatch = g_cross_origin.load(std::memory_order_acquire);
-    if (CrossOriginKindOf(info.DataV2().As<Value>()) == kCrossOriginWindow && dispatch && dispatch->child_at) {
+    if (CrossOriginKindOf(info.Data().As<Value>()) == kCrossOriginWindow && dispatch && dispatch->child_at) {
         if (dispatch->child_at(index, &info) == Intercepted::kYes) {
             Local<Value> child = info.GetReturnValue().Get();
             info.GetReturnValue().Set(DataDescriptor(isolate, isolate->GetCurrentContext(), child, true));
@@ -32811,21 +33056,21 @@ Intercepted CrossOriginIndexedDescriptor(uint32_t index, const PropertyCallbackI
         }
         if (isolate->HasPendingException()) return Intercepted::kYes;
     }
-    ThrowCrossOriginIndexedSecurityError(isolate, CrossOriginKindOf(info.DataV2().As<Value>()), kCrossOriginAccessIndexedGet, index);
+    ThrowCrossOriginIndexedSecurityError(isolate, CrossOriginKindOf(info.Data().As<Value>()), kCrossOriginAccessIndexedGet, index);
     return Intercepted::kYes;
 }
 
 Intercepted CrossOriginIndexedQuery(uint32_t index, const PropertyCallbackInfo<Integer>& info) {
     Isolate* isolate = info.GetIsolate();
     const CrossOriginDispatch* dispatch = g_cross_origin.load(std::memory_order_acquire);
-    if (CrossOriginKindOf(info.DataV2().As<Value>()) == kCrossOriginWindow && dispatch && dispatch->child_count) {
+    if (CrossOriginKindOf(info.Data().As<Value>()) == kCrossOriginWindow && dispatch && dispatch->child_count) {
         void* window = CrossOriginPlatformObject(isolate, info.Holder());
         if (window && index < dispatch->child_count(window)) {
             info.GetReturnValue().Set(static_cast<int>(PropertyAttribute::ReadOnly));
             return Intercepted::kYes;
         }
     }
-    ThrowCrossOriginIndexedSecurityError(isolate, CrossOriginKindOf(info.DataV2().As<Value>()), kCrossOriginAccessIndexedGet, index);
+    ThrowCrossOriginIndexedSecurityError(isolate, CrossOriginKindOf(info.Data().As<Value>()), kCrossOriginAccessIndexedGet, index);
     return Intercepted::kYes;
 }
 
@@ -32833,18 +33078,18 @@ Intercepted CrossOriginIndexedQuery(uint32_t index, const PropertyCallbackInfo<I
 /// SecurityError, as are [[Delete]] and [[DefineOwnProperty]].
 Intercepted CrossOriginIndexedSetter(uint32_t index, Local<Value> value, const PropertyCallbackInfo<Boolean>& info) {
     (void)value;
-    ThrowCrossOriginIndexedSecurityError(info.GetIsolate(), CrossOriginKindOf(info.DataV2().As<Value>()), kCrossOriginAccessIndexedSet, index);
+    ThrowCrossOriginIndexedSecurityError(info.GetIsolate(), CrossOriginKindOf(info.Data().As<Value>()), kCrossOriginAccessIndexedSet, index);
     return Intercepted::kYes;
 }
 
 Intercepted CrossOriginIndexedDeleter(uint32_t index, const PropertyCallbackInfo<Boolean>& info) {
-    ThrowCrossOriginIndexedSecurityError(info.GetIsolate(), CrossOriginKindOf(info.DataV2().As<Value>()), kCrossOriginAccessIndexedDelete, index);
+    ThrowCrossOriginIndexedSecurityError(info.GetIsolate(), CrossOriginKindOf(info.Data().As<Value>()), kCrossOriginAccessIndexedDelete, index);
     return Intercepted::kYes;
 }
 
 Intercepted CrossOriginIndexedDefiner(uint32_t index, const PropertyDescriptor& desc, const PropertyCallbackInfo<Boolean>& info) {
     (void)desc;
-    ThrowCrossOriginIndexedSecurityError(info.GetIsolate(), CrossOriginKindOf(info.DataV2().As<Value>()), kCrossOriginAccessIndexedSet, index);
+    ThrowCrossOriginIndexedSecurityError(info.GetIsolate(), CrossOriginKindOf(info.Data().As<Value>()), kCrossOriginAccessIndexedSet, index);
     return Intercepted::kYes;
 }
 
@@ -32854,7 +33099,7 @@ void CrossOriginIndexedEnumerator(const PropertyCallbackInfo<Array>& info) {
     Isolate* isolate = info.GetIsolate();
     const CrossOriginDispatch* dispatch = g_cross_origin.load(std::memory_order_acquire);
     uint32_t count = 0;
-    if (CrossOriginKindOf(info.DataV2().As<Value>()) == kCrossOriginWindow && dispatch && dispatch->child_count) {
+    if (CrossOriginKindOf(info.Data().As<Value>()) == kCrossOriginWindow && dispatch && dispatch->child_count) {
         if (void* window = CrossOriginPlatformObject(isolate, info.Holder())) count = dispatch->child_count(window);
     }
     Local<Context> context = isolate->GetCurrentContext();
@@ -33196,7 +33441,7 @@ int v8_RegExpBuiltinExecCaptures(Isolate* isolate, PatternMatcher* matcher, cons
 
     Local<String> subject = String::Empty(isolate);
     if (input_len > 0 && !String::NewFromTwoByte(isolate, input, NewStringType::kNormal, input_len).ToLocal(&subject)) return -2;
-    Local<Object> result;
+    Local<Value> result;
     if (!regexp->Exec(context, subject).ToLocal(&result)) {
         if (try_catch.HasTerminated()) {
             try_catch.ReThrow();
@@ -33333,7 +33578,23 @@ class CraneScriptSourceStream final : public ScriptCompiler::ExternalSourceStrea
     CraneScriptStream* owner_;
 };
 
+/// At most this many streaming parses in the process ([ruling orb1-18]).
+static constexpr int kScriptStreamSlots = 4;
+/// The most text that the process's parses hold copies of together, but for a stream whose owner has no other way (Fetch's check): V8 owns what it is
+/// handed and keeps it until the parse stops, and whoever runs the script needs the text after that, so a parse takes its text twice while it runs.
+static constexpr size_t kScriptStreamBytes = 16 * 1024 * 1024;
+/// The most text in one of the pieces that GetMoreData hands over: a parse that is cancelled has at most this much left to read.
+static constexpr size_t kScriptStreamPiece = 64 * 1024;
+
 struct CraneScriptStream {
+    /// Refused the text with which the copies would pass kScriptStreamBytes.
+    bool bounded = false;
+    /// It holds one of the process's slots. Under `mutex`, or with nobody else there.
+    bool holds_slot = true;
+    /// Text was pushed: what comes is not the text's beginning. The agent's thread alone.
+    bool begun = false;
+    /// The text pushed, in bytes, that is part of the process's `script_stream_bytes`: until the parse stops.
+    size_t counted = 0;
     /// Orders everything below between the agent's thread and the parse's.
     std::mutex mutex;
     std::condition_variable cv;
@@ -33364,15 +33625,31 @@ size_t CraneScriptSourceStream::GetMoreData(const uint8_t** src) {
     return 0;
 }
 
-/// At most this many streaming parses in the process ([ruling orb1-18]).
-static constexpr int kScriptStreamSlots = 4;
+static ScriptCompiler::StreamedSource* streamedSourceOf(CraneScriptStream* stream) {
+    return stream->source.get();
+}
+
+/// The slot goes back, once.
+static void giveBackSlot(CraneScriptStream* stream) {
+    if (!stream->holds_slot) return;
+    stream->holds_slot = false;
+    g_platform.script_streams.fetch_sub(1, std::memory_order_acq_rel);
+}
+
+/// No copy of the text is left: V8 has freed what it took (its parse is over), and the rest goes here. With the stream's mutex, or with nobody else there.
+static void forgetText(CraneScriptStream* stream) {
+    stream->chunks.clear();
+    g_platform.script_stream_bytes.fetch_sub(stream->counted, std::memory_order_acq_rel);
+    stream->counted = 0;
+}
 
 extern "C" {
 
 /// A streaming parse of a classic Script in `isolate` (entered), its task
-/// made and not yet run. `*status`: 1 made; -1 busy (kScriptStreamSlots
+/// made and not yet run; `bounded`: under kScriptStreamBytes with the others.
+/// `*status`: 1 made; -1 busy (kScriptStreamSlots
 /// parses hold the process's slots); -2 out of memory.
-CraneScriptStream* v8_ScriptStream_New(Isolate* isolate, int* status) {
+CraneScriptStream* v8_ScriptStream_New(Isolate* isolate, bool bounded, int* status) {
     int used = g_platform.script_streams.load(std::memory_order_relaxed);
     do {
         if (used >= kScriptStreamSlots) {
@@ -33386,6 +33663,7 @@ CraneScriptStream* v8_ScriptStream_New(Isolate* isolate, int* status) {
         *status = -2;
         return nullptr;
     }
+    stream->bounded = bounded;
     stream->source = std::make_unique<ScriptCompiler::StreamedSource>(
         std::make_unique<CraneScriptSourceStream>(stream), ScriptCompiler::StreamedSource::UTF8);
     {
@@ -33407,20 +33685,52 @@ CraneScriptStream* v8_ScriptStream_New(Isolate* isolate, int* status) {
 void v8_ScriptStream_Run(CraneScriptStream* stream) {
     stream->task->Run();
     std::lock_guard<std::mutex> lock(stream->mutex);
+    forgetText(stream);
+    // Another may begin: what this parse made of a script that waits for its turn holds nothing of the process's.
+    giveBackSlot(stream);
     stream->run_returned = true;
     stream->cv.notify_all();
 }
 
-/// More text, copied; dropped once the input ended. 1 queued; -2 out of
-/// memory.
+/// More text, copied, in pieces of kScriptStreamPiece at most; dropped once
+/// the input ended or the parse stopped. 1 queued; -2 out of memory, or a
+/// bounded stream's text would pass kScriptStreamBytes: none of it is queued.
 int v8_ScriptStream_Push(CraneScriptStream* stream, const uint8_t* data, size_t len) {
     if (len == 0) return 1;
-    std::unique_ptr<uint8_t[]> copy(new (std::nothrow) uint8_t[len]);
-    if (!copy) return -2;
-    memcpy(copy.get(), data, len);
+    // V8 passes over a byte order mark that a stream begins with. The text has none any more: what it begins with is its own, and V8 is handed one to pass over.
+    static constexpr uint8_t kMark[] = {0xEF, 0xBB, 0xBF};
+    const bool marked = !stream->begun && len >= sizeof(kMark) && memcmp(data, kMark, sizeof(kMark)) == 0;
+    stream->begun = true;
+    const size_t held = g_platform.script_stream_bytes.fetch_add(len, std::memory_order_acq_rel) + len;
+    std::deque<std::pair<std::unique_ptr<uint8_t[]>, size_t>> pieces;
+    if (marked) {
+        pieces.emplace_back(new uint8_t[sizeof(kMark)], sizeof(kMark));
+        memcpy(pieces.back().first.get(), kMark, sizeof(kMark));
+    }
+    size_t at = 0;
+    if (!stream->bounded || held <= kScriptStreamBytes) {
+        while (at < len) {
+            size_t size = std::min(kScriptStreamPiece, len - at);
+            // Whole code points: a piece ends before one's first byte.
+            while (at + size < len && size > 1 && (data[at + size] & 0xC0) == 0x80) --size;
+            std::unique_ptr<uint8_t[]> copy(new (std::nothrow) uint8_t[size]);
+            if (!copy) break;
+            memcpy(copy.get(), data + at, size);
+            pieces.emplace_back(std::move(copy), size);
+            at += size;
+        }
+    }
+    if (at < len) {
+        g_platform.script_stream_bytes.fetch_sub(len, std::memory_order_acq_rel);
+        return -2;
+    }
     std::lock_guard<std::mutex> lock(stream->mutex);
-    if (stream->input_ended) return 1;
-    stream->chunks.emplace_back(std::move(copy), len);
+    if (stream->input_ended || stream->run_returned) {
+        g_platform.script_stream_bytes.fetch_sub(len, std::memory_order_acq_rel);
+        return 1;
+    }
+    stream->counted += len;
+    for (auto& piece : pieces) stream->chunks.push_back(std::move(piece));
     stream->cv.notify_all();
     return 1;
 }
@@ -33475,13 +33785,19 @@ int v8_ScriptStream_Finish(Isolate* isolate, PatternMatcher* matcher, CraneScrip
     return 0;
 }
 
-/// Free `stream` and its slot: its parse has stopped and its thread is
+/// Free `stream`, and its slot if it has one still: its parse has stopped and its thread is
 /// joined, or it never ran.
 void v8_ScriptStream_Delete(CraneScriptStream* stream) {
     stream->task.reset();
     stream->source.reset();
+    forgetText(stream);
+    giveBackSlot(stream);
     delete stream;
-    g_platform.script_streams.fetch_sub(1, std::memory_order_acq_rel);
+}
+
+/// The bytes of text that the process's parses hold copies of (tests).
+size_t v8_ScriptStream_BytesHeld() {
+    return g_platform.script_stream_bytes.load(std::memory_order_acquire);
 }
 
 /// How many of the process's slots streaming parses hold (tests).
@@ -33532,11 +33848,11 @@ static void RefuseWasmStreaming(Isolate* isolate, CraneWasmResponseCompilation* 
 }
 
 /// Isolate::SetWasmStreamingCallback's callback: `info[0]` is what the call's
-/// source fulfilled with, `info.DataV2().As<Value>()` the Managed<WasmStreaming>.
+/// source fulfilled with, `info.Data().As<Value>()` the Managed<WasmStreaming>.
 static void ProtocolWasmStreamingCallback(const FunctionCallbackInfo<Value>& info) {
     Isolate* isolate = info.GetIsolate();
     HandleScope scope(isolate);
-    auto* compilation = new CraneWasmResponseCompilation{isolate, WasmStreaming::Unpack(isolate, info.DataV2().As<Value>())};
+    auto* compilation = new CraneWasmResponseCompilation{isolate, WasmStreaming::Unpack(isolate, info.Data().As<Value>())};
     Local<Context> context = isolate->GetCurrentContext();
     auto dispatch = g_protocol_wasm_streaming.load(std::memory_order_acquire);
     if (!dispatch || context.IsEmpty()) {
@@ -33923,6 +34239,8 @@ public:
             if (statelessNumberOf(record, object) != 0 || numberObjectKindOf(record, object) != 0) return true;
             // What a task handed on (continuationState), and the one that it is a copy of.
             if (isContinuationState(isolate_, record, object)) return false;
+            // What has a realm's prepared objects, and all else that is its own.
+            if (isRealmRoom(isolate_, record, object)) return false;
         }
         // A held object (held_objects.zig) has none; the prepared one's field
         // is empty.
@@ -33977,18 +34295,23 @@ private:
     std::unordered_map<int, Known> contexts_;
 };
 
-/// A value handed to a session for the command line API's `$0`
-/// (V8InspectorSession::addInspectedObject): how a host wraps a value as a
-/// RemoteObject of that session without V8's generated protocol types,
-/// which the prebuilt does not ship.
-class CraneInspectable final : public v8_inspector::V8InspectorSession::Inspectable {
+/// While V8's inspector does what a client asked for: what it evaluates it evaluates in a
+/// catch of its own, whose message it answers with (v8_Isolate_ThrowMade).
+class InspectorAnswers {
+    CPPGC_STACK_ALLOCATED();
+
 public:
-    CraneInspectable(Isolate* isolate, Local<Value> value) : isolate_(isolate), value_(isolate, value) {}
-    Local<Value> get(Local<Context>) override { return value_.Get(isolate_); }
+    explicit InspectorAnswers(Isolate* isolate) : record_(isolateData(isolate)) {
+        if (record_) record_->inspector_commands += 1;
+    }
+    ~InspectorAnswers() {
+        if (record_) record_->inspector_commands -= 1;
+    }
+    InspectorAnswers(const InspectorAnswers&) = delete;
+    InspectorAnswers& operator=(const InspectorAnswers&) = delete;
 
 private:
-    Isolate* isolate_;
-    Global<Value> value_;
+    IsolateData* const record_;
 };
 
 /// A command of the inspector, whose script's microtasks are part of it
@@ -34178,6 +34501,7 @@ public:
         std::vector<uint16_t> wide;
         InspectorTimeZone time_zone(owner_, group_);
         InspectorCommandScope command(isolate);
+        InspectorAnswers answers(isolate);
         session_->dispatchProtocolMessage(CraneMessageView(utf8, length, wide));
     }
 
@@ -34189,37 +34513,27 @@ public:
         std::vector<uint16_t> wide;
         InspectorTimeZone time_zone(owner_, group_);
         NativeStepScope native_step(owner_->isolate());
+        InspectorAnswers answers(owner_->isolate());
         session_->dispatchProtocolMessage(CraneMessageView(utf8, length, wide));
     }
 
-    /// `value`, of the context known as `context_id`, as a Runtime.RemoteObject
-    /// of THIS session in `object_group`: the command line API's `$0`, which
-    /// Runtime.evaluate with includeCommandLineAPI answers with the session's
-    /// last inspected object. The whole response, as the channel gets one, goes
-    /// to `sink`; false when there is none.
-    bool Wrap(int context_id, Local<Value> value, const uint8_t* group, size_t group_length, Send sink, void* sink_host) {
+    /// `value`, of `context`, as a Runtime.RemoteObject of THIS session in
+    /// `object_group` (UTF-8), in the protocol's binary form, to `sink`; false
+    /// when the inspector does not know the context. Blink's ResolveNode
+    /// (core/inspector/resolve_node.cc): the value goes to the session itself,
+    /// and no name of the page's stands between the two (GitHub #1416).
+    bool Wrap(Local<Context> context, Local<Value> value, const uint8_t* group, size_t group_length, Send sink, void* sink_host) {
         if (!session_ || closing_) return false;
         CommandScope in_command(this);
-        session_->addInspectedObject(std::make_unique<CraneInspectable>(owner_->isolate(), value));
-        std::string request = "{\"id\":";
-        const int id = --next_internal_id_;
-        request += std::to_string(id);
-        request += ",\"method\":\"Runtime.evaluate\",\"params\":{\"expression\":\"$0\",\"includeCommandLineAPI\":true,\"silent\":true,\"generatePreview\":false,\"contextId\":";
-        request += std::to_string(context_id);
-        request += ",\"objectGroup\":\"";
-        for (size_t i = 0; i < group_length; ++i) {
-            const char c = static_cast<char>(group[i]);
-            if (c == '"' || c == '\\') request.push_back('\\');
-            request.push_back(c);
-        }
-        request += "\"}}";
-        capture_id_ = id;
-        captured_.clear();
-        captured_any_ = false;
-        DispatchAsStep(reinterpret_cast<const uint8_t*>(request.data()), request.size());
-        capture_id_ = 0;
-        if (!captured_any_) return false;
-        sink(sink_host, captured_.data(), captured_.size());
+        NativeStepScope native_step(owner_->isolate());
+        InspectorAnswers answers(owner_->isolate());
+        std::vector<uint16_t> wide;
+        std::unique_ptr<v8_inspector::protocol::Runtime::API::RemoteObject> object =
+            session_->wrapObject(context, value, CraneMessageView(group, group_length, wide), /*generatePreview=*/false);
+        if (!object) return false;
+        std::vector<uint8_t> bytes;
+        object->AppendSerialized(&bytes);
+        sink(sink_host, bytes.data(), bytes.size());
         return true;
     }
 
@@ -34249,12 +34563,6 @@ public:
 
     void sendResponse(int call_id, std::unique_ptr<v8_inspector::StringBuffer> message) override {
         if (closing_ || !message) return;
-        if (capture_id_ != 0 && call_id == capture_id_) {
-            const v8_inspector::StringView bytes = message->string();
-            captured_.assign(bytes.characters8(), bytes.characters8() + bytes.length());
-            captured_any_ = true;
-            return;
-        }
         Forward(message->string());
     }
     void sendNotification(std::unique_ptr<v8_inspector::StringBuffer> message) override {
@@ -34293,12 +34601,6 @@ private:
     /// The commands of this session on the stack: one whose script the
     /// debugger paused, and what the pause's loop ran inside it.
     int commands_ = 0;
-    /// The internal request whose response is captured (Wrap), never
-    /// forwarded: ids below zero, which a client never sends.
-    int capture_id_ = 0;
-    int next_internal_id_ = 0;
-    std::vector<uint8_t> captured_;
-    bool captured_any_ = false;
     std::shared_ptr<v8_inspector::V8InspectorSession> session_;
 };
 
@@ -34372,7 +34674,9 @@ bool v8_Inspector_CanDispatch(const uint8_t* method, size_t length) {
 
 /// V8Inspector::exceptionThrown in `context`, for `exception` (BORROWED); the
 /// exception id (0 on failure). The stack is the current one when script
-/// runs, else the exception's own.
+/// runs, else the exception's own. `page_url`: the address where neither `url`,
+/// `site` nor the exception names a script, as Blink's SourceLocation::
+/// FromMessage takes the execution context's Url() (GitHub #1463).
 // A stack the inspector captured for a later report (engine.inspectorCaptureStack).
 struct CraneInspectorStack {
     std::unique_ptr<v8_inspector::V8StackTrace> trace;
@@ -34394,6 +34698,7 @@ unsigned v8_Inspector_ExceptionThrown(CraneInspector* inspector, Global<Context>
                                       const uint8_t* message, size_t message_length,
                                       const uint8_t* detailed_message, size_t detailed_message_length,
                                       const uint8_t* url, size_t url_length,
+                                      const uint8_t* page_url, size_t page_url_length,
                                       unsigned line, unsigned column, const CraneInspectorStack* site, const V8ErrorInfo* thrown) {
     if (!inspector || !inspector->inspector() || !context || context->IsEmpty()) return 0;
     Isolate* isolate = inspector->isolate();
@@ -34443,10 +34748,7 @@ unsigned v8_Inspector_ExceptionThrown(CraneInspector* inspector, Global<Context>
             Local<Value> name = message->GetScriptOrigin().ResourceName();
             if (!name.IsEmpty() && name->IsString()) {
                 String::Utf8Value utf8(isolate, name);
-                if (*utf8 && utf8.length() > 0) {
-                    message_url.assign(*utf8, utf8.length());
-                    url_view = CraneMessageView(reinterpret_cast<const uint8_t*>(message_url.data()), message_url.size(), wide_url);
-                }
+                if (*utf8 && utf8.length() > 0) message_url.assign(*utf8, utf8.length());
             }
             line = static_cast<unsigned>(message->GetLineNumber(local).FromMaybe(0));
             int start = message->GetStartColumn(local).FromMaybe(-1);
@@ -34456,6 +34758,8 @@ unsigned v8_Inspector_ExceptionThrown(CraneInspector* inspector, Global<Context>
                 if (!trace.IsEmpty() && trace->GetFrameCount() > 0) stack = inspector->inspector()->createStackTrace(trace);
             }
         }
+        if (message_url.empty() && page_url) message_url.assign(reinterpret_cast<const char*>(page_url), page_url_length);
+        if (!message_url.empty()) url_view = CraneMessageView(reinterpret_cast<const uint8_t*>(message_url.data()), message_url.size(), wide_url);
     }
     // Of a throw that V8 took no stack of there is none: what runs now is its caller.
     if (!stack && !thrown) stack = inspector->inspector()->captureStackTrace(false);
@@ -34564,15 +34868,14 @@ void v8_InspectorSession_Dispatch(CraneInspectorSession* session, const uint8_t*
     if (session && json) session->Dispatch(json, length);
 }
 
-/// engine.inspectorWrap: `value` (BORROWED) of the context known as
-/// `context_id`, as this session's RemoteObject: the Runtime.evaluate
-/// response's JSON to `sink`.
-bool v8_InspectorSession_Wrap(CraneInspectorSession* session, int context_id, Global<Value>* value,
+/// engine.inspectorWrap: `value` (BORROWED) of the entered context as this
+/// session's RemoteObject, in the protocol's binary form, to `sink`.
+bool v8_InspectorSession_Wrap(CraneInspectorSession* session, Global<Value>* value,
                               const uint8_t* group, size_t group_length, CraneInspectorSession::Send sink, void* sink_host) {
     if (!session || !value || value->IsEmpty() || !sink) return false;
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
-    return session->Wrap(context_id, value->Get(isolate), group, group_length, sink, sink_host);
+    return session->Wrap(isolate->GetCurrentContext(), value->Get(isolate), group, group_length, sink, sink_host);
 }
 
 /// engine.inspectorUnwrap: the value (a new Global the caller owns) and its
@@ -34664,7 +34967,7 @@ void v8_InspectorSession_ReleaseObjectGroup(CraneInspectorSession* session, cons
 }
 
 /// V8's own console object of `context` (BORROWED): the one V8 puts on every
-/// context's global, kept in the context (kEngineConsoleIndex) before the
+/// context's global, kept in the realm's room (kKeptEngineConsole) before the
 /// Console Standard's namespace replaces it - engine.inspectorConsoleMessage
 /// calls its methods, so V8's inspector itself reports
 /// Runtime.consoleAPICalled (its delegate, V8Console). One slot per realm: the
@@ -34681,7 +34984,7 @@ void v8_Context_KeepEngineConsole(Global<Context>* context) {
     Local<Object> global = local->Global();
     Local<Value> console;
     if (!global->Get(local, String::NewFromUtf8Literal(isolate, "console")).ToLocal(&console) || !console->IsObject()) return;
-    local->SetEmbedderDataV2(kEngineConsoleIndex, console);
+    keepInRealm(isolate, isolateData(isolate), local, kKeptEngineConsole, console);
 }
 
 /// engine.inspectorConsoleMessage: V8's own console[`method`](...args) in
@@ -34694,7 +34997,7 @@ void v8_Context_EngineConsoleCall(Global<Context>* context, const uint8_t* metho
     Local<Context> local = context->Get(isolate);
     Context::Scope context_scope(local);
     TryCatch try_catch(isolate);
-    Local<Value> console = valueInSlot(isolate, local, kEngineConsoleIndex);
+    Local<Value> console = keptByRealm(local, kKeptEngineConsole);
     if (!console->IsObject()) return;
     Local<String> name;
     if (!String::NewFromUtf8(isolate, reinterpret_cast<const char*>(method), NewStringType::kNormal, static_cast<int>(method_length)).ToLocal(&name)) return;
@@ -34771,6 +35074,7 @@ public:
         // agent's next checkpoint - or here, for input that does not parse.
         InspectorTimeZone time_zone(owner_, group);
         NativeStepScope native_step(isolate_);
+        InspectorAnswers answers(isolate_);
         current_ = session;
         session->dispatchProtocolMessage(v8_inspector::StringView(json, length));
     }
@@ -35097,13 +35401,15 @@ int v8_Context_SetGlobalPrivate(Global<Context>* context, const char* key, int k
     if (!context || !key) return -1;
     Local<Context> ctx = context->Get(isolate);
     if (ctx.IsEmpty()) return -1;
+    // Before the key: an agent's first is made here, which can collect, and
+    // `value` may be a wrapper's own slot or record, which keeps nothing.
+    Local<Value> target = value ? value->Get(isolate) : Local<Value>();
+    if (target.IsEmpty()) target = Undefined(isolate);
     // realm-global: used only while it is still this realm's, which the next line asks
     Local<Object> proxy = ctx->Global();
     if (!GlobalIsAttachedTo(isolate, ctx, proxy)) return 0;
     Local<String> name;
     if (!String::NewFromUtf8(isolate, key, NewStringType::kInternalized, key_len).ToLocal(&name)) return -1;
-    Local<Value> target = value ? value->Get(isolate) : Local<Value>();
-    if (target.IsEmpty()) target = Undefined(isolate);
     return proxy->SetPrivate(ctx, Private::ForApi(isolate, name), target).FromMaybe(false) ? 1 : -1;
 }
 
@@ -35214,3 +35520,55 @@ void v8_PropertyCallbackInfo_ReturnPrototypeChainValue(const PropertyCallbackInf
 
 } // extern "C"
 // ---- end lane: docfast1 ----
+
+#if CRANE_COLLECTS
+/// A collection of `isolate`, of everything or of its young generation, as one comes where an allocation finds no room.
+static void collectHere(Isolate* isolate, IsolateData* record, bool full) {
+    record->collects.within = true;
+    if (full) {
+        // V8's answer to a system that has no memory: it empties each page that it can, so what has moved is gone from where it was.
+        isolate->MemoryPressureNotification(MemoryPressureLevel::kCritical);
+    } else {
+        static const uint8_t text[16384] = {};
+        const uint64_t last = record->gc_pauses.minor_count;
+        for (int i = 0; i < 1 << 14 && record->gc_pauses.minor_count == last; i++) {
+            HandleScope scope(isolate);
+            (void)String::NewFromOneByte(isolate, text, NewStringType::kNormal, static_cast<int>(sizeof text));
+        }
+    }
+    record->collects.within = false;
+}
+
+/// `isolate`, once it has collected or not: collects.h.
+static Isolate* collects(Isolate* isolate) {
+    IsolateData* record = isolate && isolate == Isolate::TryGetCurrent() && !g_snapshot_mode ? isolateData(isolate) : nullptr;
+    if (!record || record->collects.within) return isolate;
+    if (record->collects.left != 0 && --record->collects.left == 0) collectHere(isolate, record, record->collects.full);
+#if CRANE_COLLECT_YOUNG || CRANE_COLLECT_FULL
+    uint64_t& drawn = record->collects.drawn;
+    drawn ^= drawn << 13;
+    drawn ^= drawn >> 7;
+    drawn ^= drawn << 17;
+    const auto isOneIn = [drawn](uint64_t rate) { return rate != 0 && drawn % rate == 0; };
+    if (isOneIn(CRANE_COLLECT_FULL)) {
+        collectHere(isolate, record, true);
+    } else if (isOneIn(CRANE_COLLECT_YOUNG)) {
+        collectHere(isolate, record, false);
+    }
+#endif
+    return isolate;
+}
+#endif
+
+/// Tests alone: `isolate`, the current one, collects at the `place`th place from here on where this file asks V8 for
+/// memory (collects.h) - everything, or its young generation - and with 0 at none. How many places were left to the one
+/// that it was told before: 0 when that one has come.
+extern "C" uint32_t v8_test_Isolate_CollectAt(Isolate* isolate, uint32_t place, bool full) {
+#if CRANE_COLLECTS
+    auto& told = isolateData(isolate)->collects;
+    told.full = full;
+    return std::exchange(told.left, place);
+#else
+    return 0;
+#endif
+}

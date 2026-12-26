@@ -1,0 +1,27 @@
+<!doctype html><meta charset=utf-8><title>custom</title>
+<!-- Custom elements, shadow trees, slots and observers whose callbacks, and every event of focus, dialogs and forms, change the tree again. -->
+<link rel=stylesheet href=/style.css><body><main id=root></main><script>/*prelude*/
+const nodes = () => [...root.querySelectorAll('*')], one = () => pick(nodes()) ?? root;
+const kinds = ['x-a', 'x-b', 'div', 'p', 'slot', 'template', 'iframe', 'details', 'input', 'form', 'select', 'option', 'style', 'object', 'img', 'dialog', 'table', 'tr', 'svg', 'video', 'button', 'label'];
+const make = () => { const e = document.createElement(pick(kinds)); if (any(3) === 0) e.id = 'i' + any(9); if (any(4) === 0) e.slot = 's' + any(3); if (e.localName === 'style') e.textContent = pick(['p { color: red }', '@import "/style.css?' + any(99) + '";', 'x-a:has(p) { display: none }']); return e; };
+const change = nested(4, () => {
+  const a = one(), b = one(), r = document.createRange();
+  if (any(6) === 0) return a.append(make());
+  act([() => a.remove(), () => a.append(b), () => a.replaceWith(b, make()), () => { a.innerHTML = '<x-a><p slot=s1>t</p><x-b></x-b></x-a>'; }, () => { a.outerHTML = '<p>o</p>'; }, () => a.insertAdjacentHTML('afterbegin', '<x-b>u</x-b>'),
+    () => { a.attachShadow({ mode: 'open', slotAssignment: pick(['named', 'manual']) }).innerHTML = '<slot name=s1></slot><slot></slot><x-b></x-b>'; }, () => a.shadowRoot.append(b), () => a.shadowRoot.querySelector('slot').assign(b),
+    () => a.setAttribute(pick(['id', 'slot', 'x', 'class', 'hidden', 'open', 'popover', 'form', 'style']), 'i' + any(9)), () => document.adoptNode(b), () => root.append(a.cloneNode(true)), () => root.normalize(), () => a.moveBefore(b, a.firstChild),
+    () => { r.setStart(a, 0); r.setEnd(root, root.childNodes.length); pick([() => r.extractContents(), () => r.deleteContents(), () => r.surroundContents(make()), () => r.cloneContents()])(); },
+    () => a.focus(), () => a.click(), () => getSelection().selectAllChildren(a), () => a.showPopover(), () => a.showModal(), () => a.requestSubmit()]);
+});
+const sometimes = (of) => { if (any(of) === 0) change(); };
+for (const name of ['x-a', 'x-b']) customElements.define(name, class extends HTMLElement {
+  static observedAttributes = ['x', 'class', 'id'];
+  constructor() { super(); sometimes(4); } connectedCallback() { sometimes(3); } disconnectedCallback() { sometimes(3); } adoptedCallback() { change(); } attributeChangedCallback() { sometimes(3); } connectedMoveCallback() { change(); }
+});
+new MutationObserver(() => sometimes(5)).observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
+for (const type of ['focusin', 'focusout', 'blur', 'focus', 'toggle', 'beforetoggle', 'slotchange', 'close', 'cancel', 'load', 'error', 'input', 'change', 'click', 'invalid', 'reset', 'submit', 'selectionchange', 'formdata'])
+  document.addEventListener(type, (e) => { if (type === 'submit') e.preventDefault(); sometimes(3); }, true);
+const walker = document.createTreeWalker(root), iterator = document.createNodeIterator(root); often(() => { iterator.nextNode() ?? iterator.previousNode(); walker.nextNode() ?? (walker.currentNode = root); }, 5);
+const sizes = new ResizeObserver(() => sometimes(4)), views = new IntersectionObserver(() => sometimes(4));
+often(() => { change(); change(); if (nodes().length > 400) root.replaceChildren(); const a = one(); sizes.observe(a); views.observe(a); getComputedStyle(a).color; if (any(9) === 0) a.offsetWidth; }, 8);
+</script></body>

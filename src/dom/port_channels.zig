@@ -288,8 +288,9 @@ pub const ReceiverHooks = struct {
     /// active); it stays queued then.
     deliver: *const fn (receiver: *anyopaque, generation: u64, delivery: *Delivery) void,
     /// The entangled end was disentangled, while this one's queue was enabled:
-    /// what the receiver kept for the messages that could have come ends. (No
-    /// event: whatwg/html#13016.)
+    /// no message comes any more, and what the receiver kept for them ends
+    /// with the last one that waits here (`state`). (No event:
+    /// whatwg/html#13016.)
     closed: *const fn (receiver: *anyopaque, generation: u64) void,
 };
 
@@ -317,6 +318,8 @@ pub const Owner = struct {
 /// The end's state, read under the lock for a decision on the owner's thread
 /// (a port's pending activity).
 pub const EndState = struct {
+    /// It has an owner: a message that waits here is delivered.
+    bound: bool,
     enabled: bool,
     entangled: bool,
     queued: usize,
@@ -535,7 +538,7 @@ pub const End = struct {
         const channel = self.channel;
         channel.lock();
         defer channel.unlock();
-        return .{ .enabled = self.enabled, .entangled = channel.entangled, .queued = self.queue.items.len };
+        return .{ .bound = self.owner != null, .enabled = self.enabled, .entangled = channel.entangled, .queued = self.queue.items.len };
     }
 
     /// Whether `other` is the end this one is entangled with.

@@ -226,18 +226,18 @@ fn ariaSlottableRegionGeometryMixins() !void {
         \\  const childEl = document.createElement('p');
         \\  const childTxt = document.createTextNode('hi');
         \\  host.append(childEl, childTxt);
-        \\  // 4. Region & GeometryUtils
+        \\  // 4. GeometryUtils, and Region
         \\  return [
         \\    elOk, intOk,
         \\    childEl.assignedSlot === slot,
         \\    childTxt.assignedSlot === slot,
-        \\    a.regionOverset === '',
-        \\    a.getRegionFlowRanges() === null,
+        \\    // CSS Regions were given up: their two members are off the objects (GitHub #145).
+        \\    'regionOverset' in a || 'getRegionFlowRanges' in a,
         \\    a.getBoxQuads() === undefined,
         \\    childTxt.getBoxQuads() === undefined,
         \\  ].join('|');
         \\})()
-    , "button,button,save,save,true,true|slider,true,42,true,true|true|true|true|true|true|true");
+    , "button,button,save,save,true,true|slider,true,42,true,true|true|true|false|true|true");
 }
 
 test "shared Body, Streams, and Encoding mixin dispatch works across includers" {

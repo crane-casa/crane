@@ -132,7 +132,8 @@ test "a member of a cookie's that nobody knows is left out, whatever is in it" {
     var h: Harness = .{};
     try h.start();
     defer h.stop();
-    const client = &h.mcp_server.session.client;
+    defer h.letGo();
+    const client = &h.hold().client;
     const params = try std.fmt.allocPrint(h.arena.allocator(), "{{\"cookies\":[{{\"name\":\"a\",\"value\":\"b\",\"url\":\"https://str652.test/\",\"path\":\"/p\",\"httpOnly\":true,\"expires\":4102444800.5,\"other\":{s}}}]}}", .{try arrays(&h, 300)});
     {
         var answer = try client.call("Storage.setCookies", params, "", 30_000);
