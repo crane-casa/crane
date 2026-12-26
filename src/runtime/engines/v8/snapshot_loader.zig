@@ -468,9 +468,9 @@ pub const build_id: []const u8 = adapter_options.engine_build_id;
 ///   takeSnapshotTemplates), and what they hold - each one's generated
 ///   member tables, which pair its members' names with their callbacks'
 ///   indices - and the global's internal field count (`templatesDigest`).
-/// - `references`: the external-reference table's layout - who registered
-///   how many callbacks, in order (external_references.zig `Registration`);
-///   never the addresses, which differ between build modes.
+/// - `references`: the external-reference table's layout - each callback's
+///   name, in order (external_references.zig `Registration`); never the
+///   addresses, which differ between build modes.
 pub const Tables = struct {
     constructs: u64,
     /// How many entries `constructs` has: what the refusal names.

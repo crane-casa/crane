@@ -42,17 +42,15 @@ var runtime_refs: [capacity]isize = @splat(0);
 var runtime_registration: Registration = .{};
 
 /// How far the table is filled, and with what: its length, and a digest of its
-/// layout, never of an address. A snapshot is stamped with the layout it was made
-/// against and restored only against the same one: with the same length, one
-/// callback more in one place and one less in another moves every callback between
-/// them, and V8 would take each for its neighbour (GitHub #105).
+/// layout - each callback's name in its turn, never an address. A snapshot is
+/// stamped with the layout it was made against and restored only against the same
+/// one: with one callback more in one place and one less in another, or two in each
+/// other's place, the length is the same, and V8 would call one for the other
+/// (GitHub #105, #1816).
 pub const Registration = struct {
     count: usize = 0,
-    /// FNV-1a 64 over the callbacks so far (`layoutDigest` adds the final
-    /// length).
+    /// FNV-1a 64 over the names so far (`layoutDigest` adds the final length).
     layout: u64 = std.hash.Fnv1a_64.init().value,
-    /// Whose callback the last one was.
-    owner: []const u8 = "",
 
     /// The layout's digest with the table's final length folded in.
     pub fn layoutDigest(self: Registration) u64 {
@@ -61,17 +59,12 @@ pub const Registration = struct {
         return h.final();
     }
 
-    /// The next callback is `name`'s, "Owner.function".
+    /// The next callback is `name`.
     pub fn add(self: *Registration, name: []const u8) void {
-        const owner = name[0 .. std.mem.lastIndexOfScalar(u8, name, '.') orelse name.len];
-        if (!std.mem.eql(u8, owner, self.owner)) {
-            var h: std.hash.Fnv1a_64 = .{ .value = self.layout };
-            foldCount(&h, owner.len);
-            h.update(owner);
-            foldCount(&h, self.count);
-            self.layout = h.final();
-            self.owner = owner;
-        }
+        var h: std.hash.Fnv1a_64 = .{ .value = self.layout };
+        foldCount(&h, name.len);
+        h.update(name);
+        self.layout = h.final();
         self.count += 1;
     }
 
