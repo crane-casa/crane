@@ -3,7 +3,11 @@
 //!
 //! - Guarded: 21 calls with 14 things that a handler does, held against Firefox 162, which runs the handlers there too (moved_frames_firefox_162.txt,
 //!   asked once the page had loaded: document.open() does nothing in a script that the parser runs); and
-//!   trees changed at random by script and by handlers in handlers, whose links have to be those of trees after each change. A Debug build asks the counts too.
+//!   trees changed at random by script and by handlers in handlers, whose links have to be those of trees after each change. A Debug build asks the counts too,
+//!   and whether handlers run where nothing is asked again after them.
+//! - Guarded (GitHub #1604): 400 ways in which a handler gives another document, or a fragment, the tree that is being removed, while a second frame in it is
+//!   still to hear of its leaving, and moves that one, whose own handler changes the trees again. What asks whether handlers will run looked for the frame
+//!   among those of the document that the tree was in by then: a release build ended there too, or went round for ever in a tree above itself.
 const std = @import("std");
 const helpers = @import("edges_node_holders_helpers.zig");
 
@@ -44,6 +48,49 @@ fn table() !void {
 
 test "a frame is moved, removed and replaced, whatever a handler of it does to the tree in that moment" {
     try helpers.onFreshThread(table);
+}
+
+/// A frame that is still to hear of its leaving, in a tree that another frame's handler gave another place: `astray()` throws where the links are not those of
+/// trees after it, and every handler ran.
+fn astray() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(library);
+    const said = try page.evaluate("astray()");
+    defer a.free(said);
+    var lines = std.mem.splitScalar(u8, said, '\n');
+    var ways: usize = 0;
+    var unheard: usize = 0;
+    while (lines.next()) |line| {
+        ways += 1;
+        // The second frame's handler ran, and once.
+        if (std.mem.indexOf(u8, line, " | ran | ") != null or std.mem.indexOf(u8, line, "Error | ") != null) continue;
+        unheard += 1;
+        std.debug.print("{s}\n", .{line});
+    }
+    try std.testing.expectEqual(@as(usize, 400), ways);
+    try std.testing.expectEqual(@as(usize, 0), unheard);
+}
+
+test "a frame that is still to leave with a tree moves out of it, whatever document has the tree by then and whatever its handler does" {
+    try helpers.onFreshThread(astray);
+}
+
+test "the smallest page of it: two frames, the first one's handler has another document adopt their tree and moves the second" {
+    try helpers.onFreshThread(struct {
+        fn run() !void {
+            const page = try helpers.Page.open();
+            defer page.close();
+            const said = try page.evaluate(
+                \\(() => { document.body.innerHTML = '<div id=d><iframe id=a></iframe><iframe id=b></iframe></div>'; const tree = d, first = a, second = b, place = document.createElement('p'); let said = '-';
+                \\  first.contentWindow.onpagehide = () => { document.implementation.createHTMLDocument('').adoptNode(tree); try { tree.append(second); said = 'moved'; } catch (e) { said = e.name; } };
+                \\  second.contentWindow.onpagehide = () => place.append(second);
+                \\  tree.remove(); return [said, tree.outerHTML, place.outerHTML].join(' '); })()
+            );
+            defer a.free(said);
+            try std.testing.expectEqualStrings("HierarchyRequestError <div id=\"d\"><iframe id=\"a\"></iframe></div> <p><iframe id=\"b\"></iframe></p>", said);
+        }
+    }.run);
 }
 
 fn wander() !void {
