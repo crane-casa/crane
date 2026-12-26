@@ -11,8 +11,9 @@
 //! CSS Cascading 5, 6.1, chooses, with an attribute as SVG 2, 6.6, has it, before
 //! every rule.
 //!
-//! A selector is one class; of one with more in it what stands last is looked at,
-//! if that is a class. What stands in an at-rule, as `@media`, is for some other
+//! A selector is one class. A rule that asks for anything else, or for more, is left
+//! out, as the library left it out: whether the rest is there too, nobody looks. The
+//! browsers read them all. What stands in an at-rule, as `@media`, is for some other
 //! place than a picture.
 //!
 //! A transform that is none is left out (`isTransform`; GitHub #1573): of one with
@@ -227,10 +228,9 @@ pub const Styles = struct {
         const before = self.classes.items.len;
         var it = std.mem.splitScalar(u8, selectors, ',');
         while (it.next()) |selector| {
-            const whole = std.mem.trim(u8, selector, white);
-            const last = whole[if (std.mem.lastIndexOfAny(u8, whole, white ++ ">+~")) |i| i + 1 else 0..];
-            if (last.len < 2 or last[0] != '.' or std.mem.indexOfAny(u8, last[1..], ".#:[*\\") != null) continue;
-            try self.classes.append(self.allocator, .{ .name = last[1..], .values = at });
+            const one = std.mem.trim(u8, selector, white);
+            if (one.len < 2 or one[0] != '.' or std.mem.indexOfAny(u8, one[1..], white ++ ">+~.#:[*\\") != null) continue;
+            try self.classes.append(self.allocator, .{ .name = one[1..], .values = at });
         }
         if (self.classes.items.len != before) try self.values.append(self.allocator, values);
     }
