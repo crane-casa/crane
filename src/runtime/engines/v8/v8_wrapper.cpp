@@ -10812,7 +10812,7 @@ extern "C" void v8_NodeTracer_TraceSlot(cppgc::Visitor* visitor, void* slot) {
     visitor->Trace(*static_cast<const TracedReference<Object>*>(slot));
 }
 
-static void settleNodeWrapper(Isolate* isolate, NodeAnchor* anchor);
+static bool holdYoungNode(Isolate* isolate, NodeAnchor* anchor, Local<Object> wrapper, bool droppable);
 
 /// engine.keepWrapperInYoungCollections on V8 (refcount step 8): the node
 /// whose non-empty slot `slot` is keeps values for script from now on - a
@@ -10845,10 +10845,11 @@ extern "C" void v8_NodeWrapper_KeepInYoungCollections(Isolate* isolate, void* sl
     HandleScope scope(isolate);
     Local<Object> wrapper = reference->Get(isolate);
     {
-        // (Of a cache's record there is nothing to do here: wrapper_cache.zig keepEntryInYoungCollections.)
+        // A young one has no reference yet: its first is of the kind that is asked for. (Of a cache's record there is nothing to do here:
+        // wrapper_cache.zig keepEntryInYoungCollections.)
         NODE_ANCHOR_IN_FRAME(isolate);
         if (NodeAnchor* anchor = nodeAnchorOf(isolate, wrapper)) {
-            settleNodeWrapper(isolate, anchor);
+            if (holdYoungNode(isolate, anchor, wrapper, !keep)) return;
             COUNT_FOR_TESTS(isolateData(isolate)->node_wrapper_handles, 1);
         }
     }
@@ -11224,15 +11225,21 @@ static Local<Object> youngWrapperOf(Isolate* isolate, const NodeAnchor* anchor) 
     return Local<Object>::New(isolate, *reinterpret_cast<const Local<Object>*>(&word));
 }
 
-/// The wrapper of `anchor` is an old one from here: the node's slot has its handle. No
-/// collection can come: a handle's memory is malloc'd. Nothing for an anchor whose
-/// wrapper is no young one.
+/// `wrapper`, `anchor`'s, is an old one from here: the node's slot has its handle, of the
+/// kind that `droppable` says (`linkNodeWrapper`). No collection can come: a handle's
+/// memory is malloc'd. False, and nothing done, for an anchor whose wrapper is no young one.
+static bool holdYoungNode(Isolate* isolate, NodeAnchor* anchor, Local<Object> wrapper, bool droppable) {
+    if (!anchor->isYoung()) return false;
+    anchor->roots_ = 0;
+    holdNodeWrapper(isolate, isolateData(isolate), wrapper, anchor->slot_, droppable);
+    return true;
+}
+/// `holdYoungNode` for whoever has the anchor alone. V8 may drop the wrapper from here as it
+/// may any that nobody has changed.
 static void settleNodeWrapper(Isolate* isolate, NodeAnchor* anchor) {
     if (!anchor->isYoung()) return;
     HandleScope scope(isolate);
-    Local<Object> object = youngWrapperOf(isolate, anchor);
-    anchor->roots_ = 0;
-    holdNodeWrapper(isolate, isolateData(isolate), object, anchor->slot_, true);
+    holdYoungNode(isolate, anchor, youngWrapperOf(isolate, anchor), true);
 }
 extern "C" void v8_NodeWrappers_Settle(Isolate* isolate, NodeAnchor* const* anchors, size_t n) {
     EnteredIsolate entered(isolate);
@@ -11365,14 +11372,16 @@ extern "C" void* v8_NodeWrapper_Root(Isolate* isolate, void* slot) {
     Local<Object> wrapper = traced->Get(isolate);
     NodeAnchor* anchor = nodeAnchorOf(isolate, wrapper);
     if (!anchor) return nullptr;
-    settleNodeWrapper(isolate, anchor);
     // A kept node's wrapper is never dropped (design 4.11, P8): the slot is
     // made again, NOT droppable - a scavenge never asks the C++ heap, so the
     // Persistent below would not keep a droppable one. It stays so for the
     // wrapper's life (a full collection takes it once nothing reaches it).
-    // The slot's address - every borrower's handle - is unchanged.
-    traced->Reset(isolate, wrapper);
-    COUNT_FOR_TESTS(isolateData(isolate)->node_wrapper_handles, 1);
+    // The slot's address - every borrower's handle - is unchanged. (A young
+    // one's first handle is that.)
+    if (!holdYoungNode(isolate, anchor, wrapper, false)) {
+        traced->Reset(isolate, wrapper);
+        COUNT_FOR_TESTS(isolateData(isolate)->node_wrapper_handles, 1);
+    }
     anchor->roots_ += NodeAnchor::kOneRoot;
     return new cppgc::Persistent<NodeAnchor>(anchor);
 }
