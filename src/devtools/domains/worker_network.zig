@@ -21,9 +21,10 @@
 //!   pages, not workers".
 //!
 //! The overrides are the worker's own record (its WorkerHost's
-//! devtools_overrides, html.worker_inspection.Overrides): each group names
-//! the session that set it, the last setter wins, and a session's detach
-//! clears only what it set.
+//! devtools_overrides, html.worker_inspection.Overrides), one for all of its
+//! sessions: each session's rules and headers are held beside the others'
+//! (GitHub #1780), of the other groups the last setter wins, and a session's
+//! detach clears only what it set.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -80,20 +81,20 @@ fn apply(session: *WorkerSession) Allocator.Error!void {
 
 fn applyRules(session: *WorkerSession) Allocator.Error!void {
     const overrides = session.relay.overrides orelse return;
-    try overrides.record.setNetworkConditions(overrides.allocator, owner(session), session.network.rules.network_rules);
+    try overrides.record.setNetworkConditions(overrides.allocator, owner(session), session.network.rules.network_rules.items);
 }
 
 /// The rules and headers the session put on the worker's record, off it.
 fn unapply(session: *WorkerSession) void {
     const overrides = session.relay.overrides orelse return;
-    // An empty set allocates nothing: this cannot fail.
-    if (overrides.record.extra_headers_owner == owner(session)) overrides.record.setExtraHeaders(overrides.allocator, owner(session), &.{}) catch {};
+    // None allocates nothing: this cannot fail.
+    overrides.record.setExtraHeaders(overrides.allocator, owner(session), &.{}) catch {};
     dropRules(session);
 }
 
 fn dropRules(session: *WorkerSession) void {
     const overrides = session.relay.overrides orelse return;
-    if (overrides.record.network_conditions_owner == owner(session)) overrides.record.freeNetworkConditions(overrides.allocator);
+    overrides.record.setNetworkConditions(overrides.allocator, owner(session), &.{}) catch {};
 }
 
 /// Network.disable's (and the detach's): rules and headers go.

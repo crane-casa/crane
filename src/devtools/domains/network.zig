@@ -61,6 +61,8 @@ pub const State = struct {
     /// false)). Only the record's network rules are used; OWNED
     /// (session.allocator).
     rules: host_overrides.HostOverrides = .{},
+    /// Whether they are emulateNetworkConditionsByRule's.
+    by_rule: bool = false,
     /// What the client loads through a frame (network_resource.zig), each OWNED, and the
     /// list (session.allocator). They end with the session, not with the domain.
     loads: std.ArrayListUnmanaged(*network_resource.Load) = .empty,
@@ -94,7 +96,8 @@ fn dropNetworkEmulation(session: *PageSession) void {
 fn dropRules(session: *PageSession) void {
     holdTheRestTo(session, &.{}) catch {};
     const bc = frames.navigable(session, session.tab) orelse return;
-    if (bc.host_overrides.network_conditions_owner == @intFromPtr(session)) bc.host_overrides.freeNetworkConditions(bc.allocator);
+    // None allocates nothing: it cannot fail.
+    bc.host_overrides.setNetworkConditions(bc.allocator, @intFromPtr(session), &.{}) catch {};
 }
 
 /// The session's extra headers onto its tab, which every request of its
@@ -108,11 +111,11 @@ fn applyHeaders(session: *PageSession) !void {
     try bc.host_overrides.setExtraHeaders(bc.allocator, @intFromPtr(session), session.states.Network.extra_headers);
 }
 
-/// The session's rules onto its tab (or, with none, the session's rules off
-/// it).
+/// The session's rules onto its tab, beside those of its other sessions (or,
+/// with none, the session's rules off it).
 fn applyRules(session: *PageSession) !void {
     const bc = frames.navigable(session, session.tab) orelse return;
-    const rules = session.states.Network.rules.network_rules;
+    const rules = session.states.Network.rules.network_rules.items;
     try bc.host_overrides.setNetworkConditions(bc.allocator, @intFromPtr(session), rules);
     try holdTheRestTo(session, if (rules_mod.nameAddresses(rules)) rules else &.{});
 }
@@ -126,11 +129,10 @@ fn holdTheRestTo(session: *PageSession, rules: []const host_overrides.NetworkRul
     try network.rules_in_force.set(network.allocator, @intFromPtr(session), rules);
 }
 
-/// The tab's extra headers, when they are this session's, off it.
+/// The session's extra headers off its tab.
 fn dropHeaders(session: *PageSession) void {
     const bc = frames.navigable(session, session.tab) orelse return;
-    if (bc.host_overrides.extra_headers_owner != @intFromPtr(session)) return;
-    // An empty set allocates nothing: it cannot fail.
+    // None allocates nothing: it cannot fail.
     bc.host_overrides.setExtraHeaders(bc.allocator, @intFromPtr(session), &.{}) catch {};
 }
 
@@ -157,7 +159,7 @@ pub fn enable(session: *PageSession, params: N.enable.Params) !N.enable.Result {
     state.enabled = true;
     // Headers and rules set while disabled apply from now on.
     if (state.extra_headers.len > 0) try applyHeaders(session);
-    if (state.rules.network_rules.len > 0) try applyRules(session);
+    if (state.rules.network_rules.items.len > 0) try applyRules(session);
     return .{};
 }
 
@@ -318,6 +320,7 @@ pub fn emulateNetworkConditionsByRule(session: *PageSession, params: N.emulateNe
     // Kept on the session, and on the tab from now on, whether Network is
     // enabled or not (State.rules).
     try session.states.Network.rules.setNetworkConditions(session.allocator, @intFromPtr(session), rules);
+    session.states.Network.by_rule = true;
     try applyRules(session);
     return .{ .ruleIds = try rules_mod.ruleIds(arena, params.matchedNetworkConditions.len) };
 }
@@ -342,6 +345,7 @@ pub fn emulateNetworkConditions(session: *PageSession, params: N.emulateNetworkC
         const one = [_]host_overrides.NetworkRule{.{ .url_pattern = "", .conditions = cond }};
         try state.rules.setNetworkConditions(session.allocator, owner, &one);
     }
+    state.by_rule = false;
     // Rules by address that this one replaces go in any case.
     if (state.enabled) try applyRules(session) else dropRules(session);
     if (changed) fireOnlineOfflineEvent(session, bc, if (params.offline) "offline" else "online");
@@ -671,6 +675,7 @@ pub const Carry = struct {
     /// OWNED: moved from the state.
     extra_headers: []host_overrides.ExtraHeader = &.{},
     rules: host_overrides.HostOverrides = .{},
+    by_rule: bool = false,
     blocked: rules_mod.BlockedUrls = .{},
     offline: bool = false,
 };
@@ -684,6 +689,7 @@ pub fn carryOut(session: *PageSession, carry: *Carry) void {
         .max_post_data_size = s.max_post_data_size,
         .extra_headers = s.extra_headers,
         .rules = s.rules,
+        .by_rule = s.by_rule,
         .blocked = s.blocked,
     };
     if (s.resources) |r| {
@@ -708,6 +714,7 @@ pub fn carryIn(session: *PageSession, carry: *Carry) void {
     carry.extra_headers = &.{};
     s.rules.freeNetworkConditions(session.allocator);
     s.rules = carry.rules;
+    s.by_rule = carry.by_rule;
     carry.rules = .{};
     s.blocked.deinit(session.allocator);
     s.blocked = carry.blocked;
@@ -717,8 +724,8 @@ pub fn carryIn(session: *PageSession, carry: *Carry) void {
         s.resources.?.setLimits(carry.max_total, carry.max_resource);
         s.enabled = true;
         if (s.extra_headers.len > 0) applyHeaders(session) catch {};
-        if (s.rules.network_rules.len > 0) applyRules(session) catch {};
     }
+    if (s.rules.network_rules.items.len > 0 and (carry.enabled or s.by_rule)) applyRules(session) catch {};
     if (carry.offline) if (frames.navigable(session, session.tab)) |bc| {
         _ = bc.host_overrides.setNetworkStateOffline(@intFromPtr(session), true);
     };

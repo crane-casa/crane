@@ -12,9 +12,10 @@
 //! Each group records which setter set it (an opaque token: a CDP session),
 //! so a setter that goes clears only what it set - Chrome clears a detaching
 //! session's own overrides and leaves another session's. The last setter of
-//! a group wins. Strings are copied and owned here: freed when replaced,
-//! cleared, or when the browsing context ends. On the Browser's window
-//! thread.
+//! a group wins, but for the rules about addresses and the extra headers:
+//! each setter has its own (GitHub #1780). Strings are copied and owned here:
+//! freed when replaced, cleared, or when the browsing context ends. On the
+//! Browser's window thread.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -164,21 +165,21 @@ pub const HostOverrides = struct {
     user_agent_metadata: ?*UserAgentMetadata = null,
     user_agent_owner: Owner = 0,
     /// CDP Network.setExtraHTTPHeaders: headers every request of the tab's
-    /// documents carries (Chrome's NetworkHandler and Blink's
-    /// InspectorNetworkAgent keep them per session; the last setter wins
-    /// here). OWNED, names and values.
-    extra_headers: []ExtraHeader = &.{},
-    extra_headers_owner: Owner = 0,
+    /// documents carries, those of each setter after those of the ones before
+    /// it, so that the last has the word on a name that two give (Chrome's
+    /// NetworkHandler and Blink's InspectorNetworkAgent keep them per session,
+    /// and each session's are set on a request). OWNED, names and values.
+    extra_headers: std.ArrayList(ExtraHeader) = .empty,
     /// CDP Network.overrideNetworkState (and legacy emulateNetworkConditions):
     /// whether navigator.onLine reports false for this tab's windows.
     network_state_offline: bool = false,
     network_state_owner: Owner = 0,
     /// CDP Network.emulateNetworkConditionsByRule (and legacy
-    /// emulateNetworkConditions): URL-matched request rules, the first
-    /// match winning. OWNED (`url_pattern` strings when non-empty, each
-    /// rule's matcher, and the slice).
-    network_rules: []NetworkRule = &.{},
-    network_conditions_owner: Owner = 0,
+    /// emulateNetworkConditions): URL-matched request rules, those of each
+    /// setter after those of the ones before it (fetch's
+    /// resolveNetworkConditions says what they come to). OWNED, each rule's
+    /// pattern and matcher.
+    network_rules: std.ArrayList(NetworkRule) = .empty,
     /// W3C Geolocation §12 emulated position data (CDP
     /// Emulation.setGeolocationOverride, WebDriver BiDi
     /// emulation.setGeolocationOverride). Null: no override (use platform).
@@ -205,45 +206,43 @@ pub const HostOverrides = struct {
     /// Free what is owned (the browsing context's end).
     pub fn deinit(self: *HostOverrides, allocator: Allocator) void {
         self.freeUserAgent(allocator);
-        self.freeExtraHeaders(allocator);
+        for (self.extra_headers.items) |header| header.free(allocator);
+        self.extra_headers.deinit(allocator);
         self.freeNetworkConditions(allocator);
         self.* = .{};
     }
 
-    /// Replace the extra headers with copies of `headers` (none: cleared).
+    /// `owner`'s extra headers are copies of `headers` from now on, the last to
+    /// have the word; with none, which cannot fail, it has none.
     pub fn setExtraHeaders(self: *HostOverrides, allocator: Allocator, owner: Owner, headers: []const ExtraHeader) Allocator.Error!void {
-        const copy = try allocator.alloc(ExtraHeader, headers.len);
-        var made: usize = 0;
-        errdefer {
-            for (copy[0..made]) |h| {
-                allocator.free(h.name);
-                allocator.free(h.value);
-            }
-            allocator.free(copy);
-        }
-        for (headers, 0..) |h, i| {
-            const name = try allocator.dupe(u8, h.name);
-            errdefer allocator.free(name);
-            copy[i] = .{ .name = name, .value = try allocator.dupe(u8, h.value) };
-            made += 1;
-        }
-        self.freeExtraHeaders(allocator);
-        if (copy.len == 0) {
-            allocator.free(copy);
-            return;
-        }
-        self.extra_headers = copy;
-        self.extra_headers_owner = owner;
+        return setOf(ExtraHeader, &self.extra_headers, allocator, owner, headers);
     }
 
-    fn freeExtraHeaders(self: *HostOverrides, allocator: Allocator) void {
-        for (self.extra_headers) |h| {
-            allocator.free(h.name);
-            allocator.free(h.value);
+    /// `owner`'s of `list` are copies of `values` from now on, after everybody
+    /// else's. With none it cannot fail.
+    fn setOf(comptime T: type, list: *std.ArrayList(T), allocator: Allocator, owner: Owner, values: []const T) Allocator.Error!void {
+        const before = list.items.len;
+        errdefer {
+            for (list.items[before..]) |made| made.free(allocator);
+            list.shrinkRetainingCapacity(before);
         }
-        if (self.extra_headers.len > 0) allocator.free(self.extra_headers);
-        self.extra_headers = &.{};
-        self.extra_headers_owner = 0;
+        try list.ensureUnusedCapacity(allocator, values.len);
+        for (values) |value| {
+            var copy = try value.clone(allocator);
+            copy.owner = owner;
+            list.appendAssumeCapacity(copy);
+        }
+        // The ones that it had.
+        var kept: usize = 0;
+        for (list.items, 0..) |held, i| {
+            if (i < before and held.owner == owner) {
+                held.free(allocator);
+                continue;
+            }
+            list.items[kept] = held;
+            kept += 1;
+        }
+        if (kept == 0) list.clearAndFree(allocator) else list.shrinkRetainingCapacity(kept);
     }
 
     /// What a media feature reads elsewhere in the tab has moved (its `scripting`:
@@ -341,51 +340,16 @@ pub const HostOverrides = struct {
         return changed;
     }
 
-    /// Replace the emulated network conditions' URL rules with a copy of
-    /// `rules` (their patterns and matchers copied; none: no emulation).
-    pub fn setNetworkConditions(
-        self: *HostOverrides,
-        allocator: Allocator,
-        owner: Owner,
-        rules: []const NetworkRule,
-    ) Allocator.Error!void {
-        if (rules.len == 0) {
-            self.freeNetworkConditions(allocator);
-            return;
-        }
-        const copy = try allocator.alloc(NetworkRule, rules.len);
-        var made: usize = 0;
-        errdefer {
-            freeRules(allocator, copy[0..made]);
-            allocator.free(copy);
-        }
-        for (rules, 0..) |r, i| {
-            const pattern = if (r.url_pattern.len > 0) try allocator.dupe(u8, r.url_pattern) else "";
-            errdefer if (pattern.len > 0) allocator.free(pattern);
-            copy[i] = .{
-                .url_pattern = pattern,
-                .matcher = if (r.matcher) |m| try m.clone(allocator) else null,
-                .conditions = r.conditions,
-            };
-            made += 1;
-        }
-        self.freeNetworkConditions(allocator);
-        self.network_rules = copy;
-        self.network_conditions_owner = owner;
+    /// `owner`'s URL rules are copies of `rules` from now on; with none, which
+    /// cannot fail, it has none.
+    pub fn setNetworkConditions(self: *HostOverrides, allocator: Allocator, owner: Owner, rules: []const NetworkRule) Allocator.Error!void {
+        return setOf(NetworkRule, &self.network_rules, allocator, owner, rules);
     }
 
-    fn freeRules(allocator: Allocator, rules: []const NetworkRule) void {
-        for (rules) |r| {
-            if (r.url_pattern.len > 0) allocator.free(r.url_pattern);
-            if (r.matcher) |m| m.destroy(allocator);
-        }
-    }
-
+    /// Everybody's URL rules go.
     pub fn freeNetworkConditions(self: *HostOverrides, allocator: Allocator) void {
-        freeRules(allocator, self.network_rules);
-        if (self.network_rules.len > 0) allocator.free(self.network_rules);
-        self.network_rules = &.{};
-        self.network_conditions_owner = 0;
+        for (self.network_rules.items) |rule| rule.free(allocator);
+        self.network_rules.clearAndFree(allocator);
     }
 
     /// Clear every override `owner` set (a setter that goes: Chrome's
@@ -396,9 +360,9 @@ pub const HostOverrides = struct {
         if (self.touch_owner == owner) self.setMaxTouchPoints(0, null);
         if (self.screen_owner == owner) self.setScreen(0, null);
         if (self.user_agent_owner == owner) self.freeUserAgent(allocator);
-        if (self.extra_headers_owner == owner) self.freeExtraHeaders(allocator);
+        self.setExtraHeaders(allocator, owner, &.{}) catch unreachable;
         if (self.network_state_owner == owner) _ = self.setNetworkStateOffline(0, false);
-        if (self.network_conditions_owner == owner) self.freeNetworkConditions(allocator);
+        self.setNetworkConditions(allocator, owner, &.{}) catch unreachable;
         if (self.geolocation_owner == owner) self.setGeolocation(0, null);
         if (self.emulated_forced_colors_theme_owner == owner) self.setEmulatedForcedColorsTheme(0, .none);
     }
@@ -629,16 +593,50 @@ test "network state and network conditions overrides respect ownership and clear
         .{ .url_pattern = "", .conditions = .{ .latency_ms = 150, .download_bps = 50000 } },
     };
     try overrides.setNetworkConditions(allocator, 2, &rules);
-    try std.testing.expectEqual(@as(usize, 2), overrides.network_rules.len);
+    try std.testing.expectEqual(@as(usize, 2), overrides.network_rules.items.len);
 
     // Owner 1 going clears navigator offline but leaves owner 2's rules.
     overrides.clearOwnedBy(allocator, 1);
     try std.testing.expect(!overrides.network_state_offline);
-    try std.testing.expectEqual(@as(usize, 2), overrides.network_rules.len);
+    try std.testing.expectEqual(@as(usize, 2), overrides.network_rules.items.len);
 
     // Owner 2 going clears its rules cleanly.
     overrides.clearOwnedBy(allocator, 2);
-    try std.testing.expectEqual(@as(usize, 0), overrides.network_rules.len);
+    try std.testing.expectEqual(@as(usize, 0), overrides.network_rules.items.len);
+}
+
+test "each setter has its own rules and headers, the last one's last, and takes them alone with it" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, eachItsOwn, .{});
+}
+
+fn eachItsOwn(allocator: Allocator) !void {
+    var overrides: HostOverrides = .{};
+    defer overrides.deinit(allocator);
+    try overrides.setNetworkConditions(allocator, 1, &.{ .{ .url_pattern = "one" }, .{ .url_pattern = "one too" } });
+    try overrides.setNetworkConditions(allocator, 2, &.{.{ .url_pattern = "two" }});
+    try expectRules(&overrides, &.{ "one", "one too", "two" });
+    try overrides.setNetworkConditions(allocator, 1, &.{.{ .url_pattern = "one again" }});
+    try expectRules(&overrides, &.{ "two", "one again" });
+    // One who has none takes nothing, nor does nobody.
+    overrides.clearOwnedBy(allocator, 3);
+    overrides.clearOwnedBy(allocator, 0);
+    try expectRules(&overrides, &.{ "two", "one again" });
+    overrides.clearOwnedBy(allocator, 1);
+    try expectRules(&overrides, &.{"two"});
+    try overrides.setNetworkConditions(allocator, 2, &.{});
+    try expectRules(&overrides, &.{});
+
+    try overrides.setExtraHeaders(allocator, 1, &.{.{ .name = "X", .value = "one" }});
+    try overrides.setExtraHeaders(allocator, 2, &.{ .{ .name = "X", .value = "two" }, .{ .name = "Y", .value = "two" } });
+    try std.testing.expectEqualStrings("two", overrides.extra_headers.items[1].value);
+    overrides.clearOwnedBy(allocator, 2);
+    try std.testing.expectEqual(1, overrides.extra_headers.items.len);
+    try std.testing.expectEqualStrings("one", overrides.extra_headers.items[0].value);
+}
+
+fn expectRules(overrides: *const HostOverrides, expected: []const []const u8) !void {
+    try std.testing.expectEqual(expected.len, overrides.network_rules.items.len);
+    for (expected, overrides.network_rules.items) |pattern, rule| try std.testing.expectEqualStrings(pattern, rule.url_pattern);
 }
 
 test "geolocation override respects ownership and clears cleanly" {
