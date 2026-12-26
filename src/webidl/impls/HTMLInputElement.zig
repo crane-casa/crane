@@ -1029,10 +1029,9 @@ fn pictureChanged(instance: *runtime.Instance) void {
 }
 
 /// How large the picture of an image button is (dom.image_sources), once there is one.
-fn pictureSize(instance: *runtime.Instance) ?[2]u32 {
+fn pictureSize(instance: *runtime.Instance) ?dom.image_sources.Picture {
     if (typeOf(instance) != .image) return null;
-    const image = (loaderOf(instance) orelse return null).image orelse return null;
-    return .{ image.width, image.height };
+    return .of((loaderOf(instance) orelse return null).image orelse return null);
 }
 
 /// The record of `instance`'s image, made now; null without memory.
@@ -1109,12 +1108,25 @@ fn inSameGroup(instance: *runtime.Instance, other: *runtime.Instance) bool {
 }
 
 /// "The checkedness state of all the other elements in the same radio
-/// button group must be set to false."
+/// button group must be set to false." The styles are told of each that was
+/// on, once the group has been gone through: that may be a list of the
+/// document's own, which they may have made anew while they look for whom
+/// the change reaches (style/form_invalidation.zig).
 fn uncheckOthersInGroup(instance: *runtime.Instance) void {
-    var group = form_associated.radioGroup(instance) orelse return;
-    while (group.next()) |button| if (button != instance) if (madeState(button)) |other| {
-        other.checkedness = false;
-    };
+    // One is on at most, or two where a form that kept them apart has gone: there is another round only for more than there is room for.
+    var turned_off: [4]*runtime.Instance = undefined;
+    while (true) {
+        var len: usize = 0;
+        var group = form_associated.radioGroup(instance) orelse return;
+        while (group.next()) |button| if (button != instance) if (madeState(button)) |other| if (other.checkedness) {
+            other.checkedness = false;
+            turned_off[len] = button;
+            len += 1;
+            if (len == turned_off.len) break;
+        };
+        for (turned_off[0..len]) |button| dom.style.dynamicStateChanged(button);
+        if (len < turned_off.len) return;
+    }
 }
 
 /// The checked radio button in `instance`'s group other than itself, if any.
@@ -2438,7 +2450,7 @@ fn imageDimension(instance: *runtime.Instance, comptime side: enum { width, heig
     if (borrowedAttribute(instance, @tagName(side))) |text| if (reflection.parseNonNegativeInteger(text)) |parsed| return @intCast(@min(parsed, std.math.maxInt(u32)));
     // 3 and 4. Its natural size, and 0 with no image.
     const picture = pictureSize(instance) orelse return 0;
-    return picture[@backingInt(side)];
+    return @intFromFloat(@field(picture, @tagName(side)));
 }
 
 /// Getter for list

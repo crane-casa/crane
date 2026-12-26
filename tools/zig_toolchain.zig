@@ -11,13 +11,14 @@
 
 const std = @import("std");
 
-/// `zig version` of the pinned build: the 0.17.x branch at 77c319a0f00a (the
-/// user, 2026-10-28), until 0.17.1 ships.
-pub const pinned_version = "0.17.1-dev+77c319a0f0";
+/// `zig version` of the Zig that builds Crane: 0.17.1, as ziglang.org publishes
+/// it (the user, 2026-12-24). Until it shipped, on November 2, the pin was a
+/// build of the 0.17.x branch at 77c319a0f00a, 13 commits before it.
+pub const pinned_version = "0.17.1";
 /// Where the pinned build lives, on the Mac and on every pool host.
 pub const pinned_path = "~/crane-toolchains/zig-" ++ pinned_version ++ "/";
 
-const use_pinned = "use the pinned 0.17.x-branch build " ++ pinned_version ++ " (77c319a0f00a, " ++ pinned_path ++ "), or 0.17.1 once it ships";
+const use_pinned = "use Zig " ++ pinned_version ++ " (https://ziglang.org/download/" ++ pinned_version ++ "/; on the pool " ++ pinned_path ++ ")";
 
 /// Why Zig `version` cannot build Crane, or null when it can.
 pub fn refusal(version: std.SemanticVersion) ?[]const u8 {
@@ -62,12 +63,13 @@ test "Zig 0.17.0 is refused for #37061 and #37142" {
     try testing.expect(std.mem.indexOf(u8, why, pinned_version) != null);
 }
 
-test "the pinned build and 0.17.1 build Crane" {
+test "0.17.1 builds Crane, and so do the build that was the pin before it and what comes after it" {
+    try testing.expectEqualStrings("0.17.1", pinned_version);
     try testing.expectEqual(@as(?[]const u8, null), refusal(try parse(pinned_version)));
-    try testing.expectEqual(@as(?[]const u8, null), refusal(try parse("0.17.1")));
+    try testing.expectEqual(@as(?[]const u8, null), refusal(try parse("0.17.1-dev+77c319a0f0")));
     try testing.expectEqual(@as(?[]const u8, null), refusal(try parse("0.17.2-dev.7+0123456789")));
 }
 
 test "the pinned path names the pinned version" {
-    try testing.expectEqualStrings("~/crane-toolchains/zig-0.17.1-dev+77c319a0f0/", pinned_path);
+    try testing.expectEqualStrings("~/crane-toolchains/zig-0.17.1/", pinned_path);
 }

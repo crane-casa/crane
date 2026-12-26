@@ -589,6 +589,12 @@ pub fn handleRequestPaused(session: *Session, page: *Page, params: std.json.Obje
     const req_url = session_mod.str(req_val.object.get("url"));
     const req_method = session_mod.str(req_val.object.get("method"));
 
+    // The CORS preflight of a request goes to the server: a mock stands for the
+    // answer to the request itself, and an upstream one takes a GET or a HEAD.
+    if (std.mem.eql(u8, req_method, "OPTIONS")) if (req_val.object.get("headers")) |told| {
+        if (told == .object and told.object.get("Access-Control-Request-Method") != null) return postContinue(session, arena, page.session_id, request_id);
+    };
+
     if (std.mem.eql(u8, resource_type, "document") and std.mem.eql(u8, frame_id, page.mainFrameId())) {
         for (page.network_mocks.overrides.items) |*m| {
             m.navigations += 1;

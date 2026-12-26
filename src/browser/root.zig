@@ -54,6 +54,9 @@ pub const clear_site_data = @import("clear_site_data.zig");
 pub const RendererPool = @import("RendererPool.zig");
 /// What a Browser tells its host as it happens: tabs and frames.
 pub const host_events = @import("host_events.zig");
+/// What the engine's inspector asks of a platform object, for a worker's
+/// inspector as for the Browser's own.
+pub const inspector_values = @import("inspector_values.zig");
 /// The Browser's fetch observer: its dispatcher, and a fetch listener
 /// behind it (DevTools; GitHub #529).
 pub const FetchDispatch = @import("fetch_dispatch.zig").FetchDispatch;

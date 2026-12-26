@@ -131,7 +131,17 @@ pub const ErrorInfo = struct {
     /// world of the script that threw, ErrorEvent::CanBeDispatchedInWorld).
     /// Null: the reported global's own realm.
     realm: ?Context = null,
+    /// The engine's own record of the throw (`ThrowSite`), for the agent's
+    /// inspector. Null: the information is of a value, not of a throw.
+    thrown_at: ?*const ThrowSite = null,
 };
+
+/// Where an exception was thrown, as the engine keeps it: which script threw,
+/// and the stack there while a DevTools client listens. For the inspector
+/// alone (engine.InspectorExceptionDetails.thrown_at), which goes by the
+/// script before it shows a client the value; a thrown value that is no Error
+/// says neither itself (GitHub #1352).
+pub const ThrowSite = opaque {};
 
 /// HTML "report an exception", as the host supplies it to an operation that
 /// runs script with "rethrow errors" false. The engine calls it from inside

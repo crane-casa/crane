@@ -145,6 +145,7 @@ pub fn contentTypeFromPath(path: []const u8) []const u8 {
         .{ .ext = ".jpeg", .mime = "image/jpeg" },
         .{ .ext = ".bmp", .mime = "image/bmp" },
         .{ .ext = ".webp", .mime = "image/webp" },
+        .{ .ext = ".avif", .mime = "image/avif" },
         .{ .ext = ".ico", .mime = "image/vnd.microsoft.icon" },
         .{ .ext = ".wasm", .mime = "application/wasm" },
         .{ .ext = ".mp4", .mime = "video/mp4" },
@@ -196,6 +197,7 @@ test "pathOf: an empty or localhost host, percent-decoded, without query or frag
 test "contentTypeFromPath: by extension, octet-stream otherwise" {
     try std.testing.expectEqualStrings("text/javascript", contentTypeFromPath("/a/vue.global.js"));
     try std.testing.expectEqualStrings("text/css", contentTypeFromPath("/a/INDEX.CSS"));
+    try std.testing.expectEqualStrings("image/avif", contentTypeFromPath("/a/photo.avif"));
     try std.testing.expectEqualStrings("application/octet-stream", contentTypeFromPath("/a/b"));
 }
 

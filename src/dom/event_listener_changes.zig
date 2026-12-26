@@ -25,7 +25,7 @@
 //! (dom.event_listener_types). No step runs script, and none is told of a
 //! target's teardown: the list goes with the target.
 //!
-//! lint-impls: hook for EventTarget, PermissionStatus, AbortSignal
+//! lint-impls: hook for EventTarget, PermissionStatus, AbortSignal, MediaQueryList
 
 const std = @import("std");
 const runtime = @import("runtime");

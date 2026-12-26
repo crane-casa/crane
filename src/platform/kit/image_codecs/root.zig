@@ -1,25 +1,29 @@
-//! Vendored JPEG/SVG decoders for kit/image_decoding, which every built-in
-//! platform runs (D1, the user 2026-11-09). The returned pixels use the
-//! caller's allocator; native codec contexts are scoped to one call.
+//! Vendored JPEG, WebP, AVIF and SVG decoders for kit/image_decoding, which
+//! every built-in platform runs (D1, the user 2026-11-09), and the vector code
+//! of the first (jpeg_kernels.zig). The returned pixels use the caller's
+//! allocator; native codec contexts are scoped to one call.
 const std = @import("std");
 const platform = @import("platform");
 // image_codecs.h, translated by build.zig (addCImport).
 const c = @import("image_codecs_c");
 
+comptime {
+    // What jpeg_vectors.c calls.
+    @import("jpeg_kernels.zig").exportAs("");
+}
+
 /// The limits' check on an image of `width` x `height`, before any pixel
-/// memory: `pixels`' first step, and the metadata's last.
+/// memory: `room`'s first step, and the metadata's last.
 fn checkLimits(width: u32, height: u32, limits: platform.ImageLimits) platform.ImageError!void {
     const count = @as(u64, width) * height;
     if (width > limits.max_dimension or height > limits.max_dimension or count > limits.max_pixels or count > std.math.maxInt(usize) / 4)
         return error.TooLarge;
 }
 
-fn pixels(allocator: std.mem.Allocator, width: u32, height: u32, limits: platform.ImageLimits) platform.ImageError![]u8 {
+/// Room for an image's pixels, OWNED by `allocator`, with nothing in it.
+fn room(allocator: std.mem.Allocator, width: u32, height: u32, limits: platform.ImageLimits) platform.ImageError![]u8 {
     try checkLimits(width, height, limits);
-    const count = @as(u64, width) * height;
-    const output = try allocator.alloc(u8, @as(usize, @intCast(count)) * 4);
-    @memset(output, 0);
-    return output;
+    return platform.DecodedImage.allocPixels(allocator, @intCast(@as(u64, width) * height * 4));
 }
 
 pub fn jpeg(allocator: std.mem.Allocator, bytes: []const u8, limits: platform.ImageLimits) platform.ImageError!platform.DecodedImage {
@@ -29,16 +33,18 @@ pub fn jpeg(allocator: std.mem.Allocator, bytes: []const u8, limits: platform.Im
     const codec = c.crane_jpeg_open(bytes.ptr, bytes.len, &width, &height, &result) orelse
         return if (result == c.CRANE_OOM) error.OutOfMemory else error.Corrupt;
     defer c.crane_jpeg_close(codec);
-    var output = try pixels(allocator, width, height, limits);
-    errdefer allocator.free(output);
+    var output = try room(allocator, width, height, limits);
+    errdefer platform.DecodedImage.freePixels(allocator, output);
     // jpeg_finish_decompress releases saved APP markers: read metadata first.
     const orientation = c.crane_jpeg_orientation(codec);
-    var empty: c_int = 0;
-    result = c.crane_jpeg_decode(codec, output.ptr, &empty);
+    var rows: u32 = 0;
+    result = c.crane_jpeg_decode(codec, output.ptr, &rows);
     if (result == c.CRANE_OOM) return error.OutOfMemory;
+    // What the data does not reach is transparent black.
+    @memset(output[@as(usize, rows) * width * 4 ..], 0);
     if (orientation != 1) {
         // EXIF/TIFF orientation, CSS Images 3 5.1's from-image default.
-        const oriented = try allocator.alloc(u8, output.len);
+        const oriented = try platform.DecodedImage.allocPixels(allocator, output.len);
         const target_width = if (orientation >= 5) height else width;
         for (0..height) |y| for (0..width) |x| {
             const target_x = switch (orientation) {
@@ -55,7 +61,7 @@ pub fn jpeg(allocator: std.mem.Allocator, bytes: []const u8, limits: platform.Im
             };
             @memcpy(oriented[(target_y * target_width + target_x) * 4 ..][0..4], output[(y * width + x) * 4 ..][0..4]);
         };
-        allocator.free(output);
+        platform.DecodedImage.freePixels(allocator, output);
         output = oriented;
         if (orientation >= 5) std.mem.swap(u32, &width, &height);
     }
@@ -68,7 +74,7 @@ pub fn jpeg(allocator: std.mem.Allocator, bytes: []const u8, limits: platform.Im
             c.CRANE_TRUNCATED => .truncated,
             else => .corrupt,
         },
-        .empty = empty != 0,
+        .empty = rows == 0,
     };
 }
 
@@ -94,13 +100,14 @@ pub fn jpegMetadata(bytes: []const u8, limits: platform.ImageLimits) platform.Im
 pub fn svgMetadata(bytes: []const u8, limits: platform.ImageLimits) platform.ImageError!platform.ImageMetadata {
     var width_f: f64 = 0;
     var height_f: f64 = 0;
+    var ratio: f64 = 0;
     var result: c_int = 0;
-    const codec = c.crane_svg_open(bytes.ptr, bytes.len, &width_f, &height_f, &result) orelse
+    const codec = c.crane_svg_open(bytes.ptr, bytes.len, &width_f, &height_f, &ratio, &result) orelse
         return if (result == c.CRANE_OOM) error.OutOfMemory else error.Corrupt;
     defer c.crane_svg_close(codec);
     const width, const height = try svgSize(width_f, height_f, limits);
     try checkLimits(width, height, limits);
-    return .{ .width = width, .height = height };
+    return .{ .width = width, .height = height, .sizeless = ratio >= 0, .ratio = @max(0, ratio) };
 }
 
 /// An SVG's size in whole pixels, checked as the rasterizer needs it.
@@ -118,14 +125,27 @@ fn svgSize(width_f: f64, height_f: f64, limits: platform.ImageLimits) platform.I
 pub fn svg(allocator: std.mem.Allocator, bytes: []const u8, limits: platform.ImageLimits) platform.ImageError!platform.DecodedImage {
     var width_f: f64 = 0;
     var height_f: f64 = 0;
+    var ratio: f64 = 0;
     var result: c_int = 0;
-    const codec = c.crane_svg_open(bytes.ptr, bytes.len, &width_f, &height_f, &result) orelse
+    const codec = c.crane_svg_open(bytes.ptr, bytes.len, &width_f, &height_f, &ratio, &result) orelse
         return if (result == c.CRANE_OOM) error.OutOfMemory else error.Corrupt;
     defer c.crane_svg_close(codec);
     const width, const height = try svgSize(width_f, height_f, limits);
-    const output = try pixels(allocator, width, height, limits);
-    errdefer allocator.free(output);
+    const output = try room(allocator, width, height, limits);
+    errdefer platform.DecodedImage.freePixels(allocator, output);
+    @memset(output, 0);
     result = c.crane_svg_render(codec, output.ptr, @intCast(width), @intCast(height));
     if (result == c.CRANE_OOM) return error.OutOfMemory;
     return .{ .width = width, .height = height, .pixels = .from(output), .status = if (result == c.CRANE_COMPLETE) .complete else .corrupt, .empty = result != c.CRANE_COMPLETE };
+}
+
+/// WebP, through libwebp, and AVIF, whose AV1 is dav1d's (GitHub #171).
+pub const webp = @import("webp.zig");
+pub const avif = @import("avif.zig");
+
+test {
+    _ = @import("codec_memory.zig");
+    _ = avif;
+    _ = @import("avif_file.zig");
+    _ = @import("avif_colors.zig");
 }

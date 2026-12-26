@@ -22,6 +22,7 @@ const webidl = @import("webidl");
 const dictionaries = @import("dictionaries");
 const model = @import("model.zig");
 const hooks = @import("hooks.zig");
+const bridge = @import("../instance_bridge.zig");
 const update_the_rendering = @import("../update_the_rendering.zig");
 const fire_event = @import("../fire_event.zig");
 const event_path = @import("../event_path.zig");
@@ -258,6 +259,27 @@ pub fn valuesChanged(realm: runtime.Context) void {
     if (registry.values_revision == 0) registry.values_revision = 1;
     // And the layout of a laid-out document has them to read again.
     if (@import("../browser_state.zig").navigablesOf(realm)) |navigables| navigables.animated +%= 1;
+}
+
+/// `valuesChanged` for the values of `effect` alone, whose target they move.
+pub fn effectChanged(effect: *const model.Effect) void {
+    valuesChanged(effect.instance.ctx);
+    targetMoves(effect);
+}
+
+/// The target of `effect` has other values, or none any more: whoever waits for
+/// a box of its document is told, whether or not the animation runs (HTML 8.1.7.3
+/// "update the rendering", steps 16 and 19). A running one asks for its frames
+/// itself (`Animation.settle`). (Blink's KeyframeEffect::ApplyEffects, Gecko's
+/// EffectCompositor::RequestRestyle and WebKit's KeyframeEffect::invalidate mark
+/// the target's style, and that asks for the frame.)
+pub fn targetMoves(effect: *const model.Effect) void {
+    const target = effect.targetElement() orelse return;
+    const node = bridge.getNodeBase(target) orelse return;
+    const document = (node.getNodeDocument() orelse return).registeredInstance() orelse return;
+    update_the_rendering.boxesMayMove(document);
+    // What it brings to a style: an image, a web font.
+    if (hooks.effectOf(effect.instance)) |own| @import("../style/animated_resources.zig").moved(document, own);
 }
 
 /// `animation` takes the next position in the global animation list: a CSS

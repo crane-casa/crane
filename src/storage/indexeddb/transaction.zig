@@ -123,6 +123,10 @@ pub const IDBTransaction = struct {
     /// says the batch was written - then it completes, or (the write
     /// failed) aborts. The waiter reference is the transaction's.
     pending_commit: ?*backing_store.CommitJob = null,
+    /// Its commit, written on this thread (`writeCommit`, with no storage
+    /// sequence) and not yet answered: the transaction is committing until
+    /// `startCommit` completes it, or aborts it with the error of the write.
+    written: ?IDBError!void = null,
 
     /// Transaction mode
     mode: IDBTransactionMode,
@@ -181,13 +185,25 @@ pub const IDBTransaction = struct {
     pub const WakeHook = struct {
         context: *anyopaque,
         call: *const fn (context: *anyopaque) void,
+        /// Its page, worker or Browser goes away: what was committed is to be
+        /// the store's now, and the rest is aborted. Null for an owner that
+        /// ends its transactions itself.
+        page_ended: ?*const fn (context: *anyopaque) void = null,
+        /// The back/forward cache keeps its page: what was committed is to be
+        /// over for everybody else now, whose tasks run on.
+        page_kept: ?*const fn (context: *anyopaque) void = null,
     };
 
     /// The server's note for this transaction (its record's client).
     pub fn serverNote(context: *anyopaque, note: server_mod.Note) void {
         const self: *Self = @ptrCast(@alignCast(context));
-        if (note != .wake) return;
-        if (self.wake_hook) |hook| hook.call(hook.context);
+        const hook = self.wake_hook orelse return;
+        switch (note) {
+            .wake => hook.call(hook.context),
+            .page_ended => if (hook.page_ended) |end| end(hook.context),
+            .page_kept => if (hook.page_kept) |keep| keep(hook.context),
+            else => {},
+        }
     }
 
     /// ED 4.4 transaction() step 8 / 5.7 step 3: join the scheduler of the
@@ -253,7 +269,7 @@ pub const IDBTransaction = struct {
         if (self.references != 0) return;
         // A commit still being written decides how this ends: its outcome
         // is waited for (the agent's end), never rolled back under it.
-        if (self.pending_commit != null) self.finishCommit() catch {};
+        if (self.commitBegun()) self.finishBegunCommit() catch {};
         // A transaction that never finished (its task never ran) must not
         // hold up the scheduler; its batch is never written.
         self.dropBacking();
@@ -615,9 +631,15 @@ pub const IDBTransaction = struct {
     /// (dom.indexeddb.endpointOf) - and only then, so a Browser with no
     /// profile directory makes none.
     pub fn commitsOnSequence(self: *Self) bool {
-        if (self.mode == .readonly or self.pending_commit != null) return false;
+        if (self.mode == .readonly or self.commitBegun()) return false;
         const store = self.db.backingStore() catch return false;
         return store.sequence != null;
+    }
+
+    /// Whether what it changed is the store's already: written, or on the
+    /// storage sequence. No abort takes it back.
+    pub fn commitBegun(self: *const Self) bool {
+        return self.pending_commit != null or self.written != null;
     }
 
     /// IDB 5.4 "commit a transaction", as far as it can go now. Its step 3,
@@ -643,45 +665,65 @@ pub const IDBTransaction = struct {
         if (self.state == .finished) {
             return IDBError.InvalidStateError;
         }
-        if (self.pending_commit) |job| {
-            if (!job.isDone()) return .writing;
-            try self.finishCommit();
-            return .done;
+        const told = endpoint != null;
+        const begun = self.commitBegun();
+        if (!begun) {
+            const taken = endpoint;
+            endpoint = null;
+            self.writeCommit(taken);
         }
-
-        // IDB 5.4 step 3: write the changes; "if an error occurs while
-        // writing the changes to the database, then abort a transaction
-        // with transaction and an appropriate DOMException" - and nothing
-        // of them is written.
-        const written: ?IDBError = blk: {
-            self.writeChanges() catch |err| break :blk err;
-            const txn = self.backing_txn orelse break :blk null;
-            if (txn.backing.sequence != null and txn.hasChanges()) {
-                const told = endpoint != null;
-                const job = txn.prepareCommit(endpoint, null) catch |err| {
-                    endpoint = null;
-                    break :blk backing_store.idbError(err);
-                };
-                endpoint = null;
-                self.pending_commit = job;
-                // The waiter is set before the post, so the task the job
-                // posts to this thread finds it.
-                if (told) job.waiter = .{ .context = self, .call = commitWritten };
-                job.post();
-                if (told) return .writing;
-                job.wait();
-                try self.finishCommit();
-                return .done;
-            }
-            txn.commit() catch |err| break :blk backing_store.idbError(err);
-            break :blk null;
-        };
-        if (written) |err| {
-            try self.abortForError(self.writeError(err));
-            return .done;
-        }
-        self.completeCommit();
+        if (self.pending_commit) |job| if ((begun or told) and !job.isDone()) return .writing;
+        try self.finishBegunCommit();
         return .done;
+    }
+
+    /// IDB 5.4 step 3, "Attempt to write any outstanding changes made by
+    /// transaction to the database": begun, and answered by `startCommit`.
+    /// Its owner calls this in the task that placed or handled its last
+    /// request, before the page can hear that the transaction is complete:
+    /// what it changed is the store's from then on (`commitBegun`). `notify`
+    /// as for `startCommit`, OWNED.
+    pub fn writeCommit(self: *Self, notify: ?server_mod.Endpoint) void {
+        var endpoint = notify;
+        defer if (endpoint) |*owned| owned.release();
+        if (self.commitBegun() or self.state == .finished) return;
+        self.writeChanges() catch |err| {
+            self.written = err;
+            return;
+        };
+        const txn = self.backing_txn orelse {
+            self.written = {};
+            return;
+        };
+        if (txn.backing.sequence != null and txn.hasChanges()) {
+            const told = endpoint != null;
+            const taken = endpoint;
+            endpoint = null;
+            const job = txn.prepareCommit(taken, null) catch |err| {
+                self.written = backing_store.idbError(err);
+                return;
+            };
+            self.pending_commit = job;
+            // The waiter is set before the post, so the task the job
+            // posts to this thread finds it.
+            if (told) job.waiter = .{ .context = self, .call = commitWritten };
+            job.post();
+            return;
+        }
+        self.written = if (txn.commit()) |_| {} else |err| backing_store.idbError(err);
+    }
+
+    /// The answer of a commit that was begun: "if an error occurs while
+    /// writing the changes to the database, then run abort a transaction with
+    /// transaction and an appropriate type for the error" (step 3.4), and
+    /// nothing of them is written; else steps 4 and 5. One on the storage
+    /// sequence is waited for.
+    pub fn finishBegunCommit(self: *Self) IDBError!void {
+        if (self.pending_commit != null) return self.finishCommit();
+        const written = self.written.?;
+        self.written = null;
+        written catch |err| return self.abortForError(self.writeError(err));
+        self.completeCommit();
     }
 
     /// The job's task, on this transaction's agent's thread: it was written;
@@ -763,10 +805,10 @@ pub const IDBTransaction = struct {
     pub fn abortForError(self: *Self, reason: IDBError) IDBError!void {
         // Step 1: an already finished transaction is unchanged.
         if (self.state == .finished) return;
-        // A commit already handed to the storage sequence is past
-        // aborting: its write decides (an agent ending meanwhile waits for
-        // it), so a durable commit is never rolled back in memory.
-        if (self.pending_commit != null) return self.finishCommit();
+        // A commit that was begun is past aborting: its write decides (an
+        // agent ending meanwhile waits for the storage sequence), so what is
+        // in the store is never rolled back in memory.
+        if (self.commitBegun()) return self.finishBegunCommit();
 
         // IDB 5.5 step 2: the batch is dropped - none of its records or
         // index entries was written - and the schema and key generators are
@@ -795,12 +837,23 @@ pub const IDBTransaction = struct {
         self.finishServerRecord(null);
     }
 
+    /// Its page runs no task for now. It is over all the same if it is
+    /// committing and waits for an earlier transaction or for the storage
+    /// sequence; not if one of its requests failed, which the page has to hear
+    /// first. Whoever waits for one that is over by itself does not have the
+    /// page given up.
+    pub fn pageIsKept(self: *Self) void {
+        const id = self.server_id orelse return;
+        const database = self.db.server_database orelse return;
+        database.server.setEndsByItself(database, id, self.state == .committing and (self.commitBegun() or !self.canStart()));
+    }
+
     /// ED 5.2 "close a database connection" step 2, with the forced flag:
     /// abort, and wake the transaction's owner to tell the page. A commit that
-    /// is being written on the storage sequence has its answer from there,
-    /// written before the database went or refused after it.
+    /// was begun has its answer from the store, written before the database
+    /// went or refused after it.
     pub fn abortByForce(self: *Self) void {
-        if (self.state == .finished or self.pending_commit != null) return;
+        if (self.state == .finished or self.commitBegun()) return;
         self.abortForError(IDBError.AbortError) catch {};
         if (self.wake_hook) |hook| hook.call(hook.context);
     }
@@ -973,14 +1026,19 @@ const TestSink = struct {
     /// Run what was posted until `flag` is set.
     fn runUntil(self: *TestSink, flag: *const bool) void {
         while (!@atomicLoad(bool, flag, .acquire)) {
-            std.Io.Threaded.mutexLockUncancelable(&self.mutex);
-            var taken = self.inbox;
-            self.inbox = .empty;
-            std.Io.Threaded.mutexUnlock(&self.mutex);
-            defer taken.deinit(std.testing.allocator);
-            for (taken.items) |task| task.run(task.data);
-            if (taken.items.len == 0) std.Thread.yield() catch {};
+            if (self.runPosted() == 0) std.Thread.yield() catch {};
         }
+    }
+
+    /// Run what has been posted. How many tasks that was.
+    fn runPosted(self: *TestSink) usize {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        var taken = self.inbox;
+        self.inbox = .empty;
+        std.Io.Threaded.mutexUnlock(&self.mutex);
+        defer taken.deinit(std.testing.allocator);
+        for (taken.items) |task| task.run(task.data);
+        return taken.items.len;
     }
 
     fn deinit(self: *TestSink) void {
@@ -1011,52 +1069,127 @@ fn ignorePlatformEvent(context: ?*anyopaque, event: *const @import("platform").P
     _ = .{ context, event };
 }
 
-test "on the storage sequence a commit completes only once it was written, and a failed write aborts the transaction" {
+/// A database of a Browser with a profile directory, its object store "s"
+/// made, and the storage sequence that its commits are written on.
+const OnSequence = struct {
     const allocator = std.testing.allocator;
     const platform = @import("platform");
     const StorageSequence = @import("../sequence.zig").StorageSequence;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const base = try tmp.dir.realPathFileAlloc(std.testing.io, ".", allocator);
-    defer allocator.free(base);
-    const directory = try std.fs.path.join(allocator, &.{ base, "profile" });
-    defer allocator.free(directory);
-    const browser = try platform.createBrowserPlatform(allocator, &.{ .profile_dir = platform.Str.from(directory) }, .{ .context = null, .post = ignorePlatformEvent });
-    defer platform.destroyBrowserPlatform(browser);
-    var server = server_mod.IDBServer.init(allocator);
-    defer server.deinit();
-    try server.attachPlatform(browser);
-    // Stopped before the server and the platform state end (the defers run
-    // in reverse), as at a Browser's end.
-    var sequence = StorageSequence.init(allocator);
-    defer sequence.deinit();
-    try sequence.start();
-    server.attachSequence(&sequence);
-    var sink: TestSink = .{};
-    defer sink.deinit();
 
-    const unique = try server.uniqueDatabase(server_mod.firstPartyKey("https://sequence.test"), "db");
-    defer server.release(unique);
-    const opened = try server.openConnection(unique, 1, false, allocator, sink.endpoint());
-    const database = opened.connection;
-    defer database.releaseHeapOwnership();
-    {
+    tmp: std.testing.TmpDir,
+    browser: *platform.BrowserPlatform,
+    server: server_mod.IDBServer,
+    sequence: StorageSequence,
+    sink: TestSink = .{},
+    unique: *server_mod.UniqueIDBDatabase,
+    database: *IDBDatabase,
+
+    /// `self` stays where it is until `stop`.
+    fn start(self: *OnSequence) !void {
+        self.sink = .{};
+        self.tmp = std.testing.tmpDir(.{});
+        errdefer self.tmp.cleanup();
+        const base = try self.tmp.dir.realPathFileAlloc(std.testing.io, ".", allocator);
+        defer allocator.free(base);
+        const directory = try std.fs.path.join(allocator, &.{ base, "profile" });
+        defer allocator.free(directory);
+        self.browser = try platform.createBrowserPlatform(allocator, &.{ .profile_dir = platform.Str.from(directory) }, .{ .context = null, .post = ignorePlatformEvent });
+        errdefer platform.destroyBrowserPlatform(self.browser);
+        self.server = server_mod.IDBServer.init(allocator);
+        errdefer self.server.deinit();
+        try self.server.attachPlatform(self.browser);
+        self.sequence = StorageSequence.init(allocator);
+        errdefer self.sequence.deinit();
+        try self.sequence.start();
+        self.server.attachSequence(&self.sequence);
+        self.unique = try self.server.uniqueDatabase(server_mod.firstPartyKey("https://sequence.test"), "db");
+        errdefer self.server.release(self.unique);
+        const opened = try self.server.openConnection(self.unique, 1, false, allocator, self.sink.endpoint());
+        self.database = opened.connection;
+        errdefer self.database.releaseHeapOwnership();
         // An upgrade committed with no endpoint: written, and waited for.
-        var upgrade = IDBTransaction.init(allocator, database, &.{}, .versionchange);
+        var upgrade = IDBTransaction.init(allocator, self.database, &.{}, .versionchange);
         defer upgrade.deinit();
-        database.version_change_transaction = &upgrade;
-        const created = try database.createObjectStore("s", .{});
+        self.database.version_change_transaction = &upgrade;
+        const created = try self.database.createObjectStore("s", .{});
         created.deinit();
         allocator.destroy(created);
         try upgrade.commit();
-        database.version_change_transaction = null;
+        self.database.version_change_transaction = null;
         try std.testing.expectEqual(IDBTransactionState.finished, upgrade.state);
     }
+
+    /// The sequence is stopped before the server and the platform state end, as
+    /// at a Browser's end.
+    fn stop(self: *OnSequence) void {
+        self.database.releaseHeapOwnership();
+        self.server.release(self.unique);
+        self.sink.deinit();
+        self.sequence.deinit();
+        self.server.deinit();
+        platform.destroyBrowserPlatform(self.browser);
+        self.tmp.cleanup();
+    }
+
+    /// A transaction that puts a record, and commits: its owner's `flag` is set
+    /// as it is woken. Then it is over, as `expected`, and has gone, and what was
+    /// posted for it runs.
+    fn write(self: *OnSequence, key: f64, flag: *bool, comptime ahead: bool, expected: ?IDBError) !void {
+        const transaction = try self.database.transaction(&.{"s"}, .readwrite, .{});
+        {
+            defer {
+                transaction.deinit();
+                allocator.destroy(transaction);
+            }
+            transaction.wake_hook = .{ .context = flag, .call = setWoken };
+            const put = try (try transaction.objectStore("s")).put("value", IDBKey.number(key));
+            defer allocator.destroy(put);
+            transaction.state = .committing;
+            if (ahead) {
+                transaction.writeCommit(self.sink.endpoint());
+                self.sequence.barrier();
+            }
+            try std.testing.expectEqual(IDBTransaction.CommitProgress.done, try transaction.startCommit(if (ahead) null else self.sink.endpoint()));
+            try std.testing.expectEqual(IDBTransactionState.finished, transaction.state);
+            try std.testing.expectEqual(expected, transaction.err);
+        }
+        try std.testing.expectEqual(@as(usize, 1), self.sink.runPosted());
+    }
+};
+
+test "a write that is over before its answer is asked for is answered at once, and the task that tells of it finds nobody" {
+    var on: OnSequence = undefined;
+    try on.start();
+    defer on.stop();
+    _ = on.sink.runPosted();
+    var woken = false;
+
+    // Written, and its task posted, before the owner asks.
+    try on.write(1, &woken, true, null);
+    try std.testing.expect(!woken);
+    // Over as it is handed on: a sequence that has stopped refuses it there and
+    // then.
+    on.sequence.stop();
+    try on.write(2, &woken, false, IDBError.UnknownError);
+    try std.testing.expect(!woken);
+}
+
+test "on the storage sequence a commit completes only once it was written, and a failed write aborts the transaction" {
+    const allocator = std.testing.allocator;
+    const platform = @import("platform");
+    var on: OnSequence = undefined;
+    try on.start();
+    defer on.stop();
+    const sequence = &on.sequence;
+    const database = on.database;
+    const sink = &on.sink;
+    const browser = on.browser;
 
     // A readwrite transaction, its commit handed to a held sequence: it is
     // committing - not finished, no complete - until the write is done.
     var held: HeldSequence = .{};
     sequence.post(&held.job);
+    errdefer held.gate.set();
     const write = try database.transaction(&.{"s"}, .readwrite, .{});
     defer {
         write.deinit();
@@ -1095,7 +1228,13 @@ test "on the storage sequence a commit completes only once it was written, and a
     const lost = try (try failing.objectStore("s")).put("lost", IDBKey.number(2));
     defer allocator.destroy(lost);
     failing.state = .committing;
+    // Held as well: its write is over at once otherwise, before `startCommit`
+    // looks, on a machine that is slow here.
+    var held_again: HeldSequence = .{};
+    sequence.post(&held_again.job);
+    errdefer held_again.gate.set();
     try std.testing.expectEqual(IDBTransaction.CommitProgress.writing, try failing.startCommit(sink.endpoint()));
+    held_again.gate.set();
     sink.runUntil(&failed_woken);
     try std.testing.expectEqual(IDBTransaction.CommitProgress.done, try failing.startCommit(null));
     platform.abortTransaction(blocker);

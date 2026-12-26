@@ -165,8 +165,9 @@ pub const Later = struct {
     /// Made for the first rule that needs it. This is a hold of it.
     source: ?*SheetSource = null,
 
-    /// The shortest text of which they do: a few rules cost less than what is kept to read them late.
-    pub const least = 4096;
+    /// The shortest text of which they do: a few rules cost less than what is kept to read them late. A component's sheet is one to three kilobytes, and a
+    /// few of its rules match in an instance (GitHub #1129).
+    pub const least = 1024;
 
     /// A hold for one more rule.
     fn hold(self: *Later, options: *const css.properties.ParseOptions) Allocator.Error!*SheetSource {

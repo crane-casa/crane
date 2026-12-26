@@ -10,8 +10,10 @@
 #include <jpeglib.h>
 #include <jerror.h>
 #include "image_codecs.h"
+#include "jpeg_kernels.h"
 
 struct crane_jpeg {
+    struct crane_jpeg_client client;
     struct jpeg_decompress_struct decoder;
     struct jpeg_error_mgr error;
     struct jpeg_source_mgr source;
@@ -106,8 +108,39 @@ static unsigned char sample(struct crane_jpeg *self, size_t index) {
     return (unsigned char)((value * 255u + ((1u << bits) - 1u) / 2u) / ((1u << bits) - 1u));
 }
 
+/* Rows that the library writes where they will stand. It makes those of one
+ * row of colour samples at a time, which are MAX_SAMP_FACTOR (4) at most. */
+static int output_pixels(struct crane_jpeg *self, unsigned char *pixels) {
+    struct jpeg_decompress_struct *d = &self->decoder;
+    const size_t stride = (size_t)d->output_width * 4;
+    while (d->output_scanline < d->output_height) {
+        JSAMPROW rows[MAX_SAMP_FACTOR];
+        JDIMENSION count = d->output_height - d->output_scanline;
+        if (count > MAX_SAMP_FACTOR) count = MAX_SAMP_FACTOR;
+        for (JDIMENSION i = 0; i < count; ++i) rows[i] = pixels + (d->output_scanline + i) * stride;
+        if (jpeg_read_scanlines(d, rows, count) == 0) return CRANE_TRUNCATED;
+        self->rows = d->output_scanline;
+    }
+    return CRANE_COMPLETE;
+}
+
+/* Rows of brightness alone, each then made pixels. */
+static int output_grays(struct crane_jpeg *self, unsigned char *pixels) {
+    struct jpeg_decompress_struct *d = &self->decoder;
+    while (d->output_scanline < d->output_height) {
+        JSAMPROW row = self->row;
+        if (jpeg_read_scanlines(d, &row, 1) != 1) return CRANE_TRUNCATED;
+        self->client.kernels->grays(row, d->output_width, pixels + (size_t)(d->output_scanline - 1) * d->output_width * 4);
+        self->rows = d->output_scanline;
+    }
+    return CRANE_COMPLETE;
+}
+
+/* The rows of any other picture: of CMYK, and of samples that have not 8 bits. */
 static int output_rows(struct crane_jpeg *self, unsigned char *pixels) {
     struct jpeg_decompress_struct *d = &self->decoder;
+    if (d->out_color_space == JCS_EXT_RGBA) return output_pixels(self, pixels);
+    if (d->out_color_space == JCS_GRAYSCALE) return output_grays(self, pixels);
     while (d->output_scanline < d->output_height) {
         uint32_t y = d->output_scanline;
         JDIMENSION count;
@@ -143,18 +176,20 @@ static int output_rows(struct crane_jpeg *self, unsigned char *pixels) {
     return CRANE_COMPLETE;
 }
 
-int crane_jpeg_decode(struct crane_jpeg *self, unsigned char *pixels, int *empty) {
+static int decode(struct crane_jpeg *self, unsigned char *pixels) {
     struct jpeg_decompress_struct *d = &self->decoder;
-    *empty = 1;
-    if (setjmp(self->jump)) {
-        *empty = self->rows == 0;
-        return self->failure;
-    }
-    d->out_color_space = d->jpeg_color_space == JCS_CMYK || d->jpeg_color_space == JCS_YCCK ? JCS_CMYK : JCS_RGB;
+    if (setjmp(self->jump)) return self->failure;
+    self->client.kernels = crane_jpeg_kernels();
+    if (d->jpeg_color_space == JCS_CMYK || d->jpeg_color_space == JCS_YCCK) d->out_color_space = JCS_CMYK;
+    else if (d->data_precision != 8) d->out_color_space = JCS_RGB;
+    else if (d->jpeg_color_space == JCS_GRAYSCALE) d->out_color_space = JCS_GRAYSCALE;
+    else d->out_color_space = JCS_EXT_RGBA;
     d->dct_method = JDCT_ISLOW;
     d->buffered_image = jpeg_has_multiple_scans(d);
-    self->row = malloc((size_t)d->image_width * 4 * sizeof(J16SAMPLE));
-    if (!self->row) return CRANE_OOM;
+    if (d->out_color_space != JCS_EXT_RGBA) {
+        self->row = malloc((size_t)d->image_width * 4 * sizeof(J16SAMPLE));
+        if (!self->row) return CRANE_OOM;
+    }
     if (!jpeg_start_decompress(d)) return CRANE_TRUNCATED;
     int result = CRANE_COMPLETE;
     if (d->buffered_image) {
@@ -176,9 +211,14 @@ int crane_jpeg_decode(struct crane_jpeg *self, unsigned char *pixels, int *empty
     } else {
         result = output_rows(self, pixels);
     }
-    *empty = self->rows == 0;
     if (result == CRANE_COMPLETE && !jpeg_finish_decompress(d)) result = CRANE_TRUNCATED;
     return self->warning ? CRANE_CORRUPT : result;
+}
+
+int crane_jpeg_decode(struct crane_jpeg *self, unsigned char *pixels, uint32_t *rows) {
+    int result = decode(self, pixels);
+    *rows = self->rows;
+    return result;
 }
 
 static uint32_t tiff_uint(const unsigned char *p, unsigned size, int little) {
