@@ -1006,7 +1006,7 @@ The V8 adapter's build file declares:
 | Option | What it does |
 |---|---|
 | `-Dv8-build=<static\|official>` | Which build of the V8 to link. There is no `official` one: `resolve` answers `unavailable`. |
-| `-Dv8=<version>` | Which V8 to link: 16.0 (16.0.141.32 with ICU, jsengines/v8/16.0.141.32-1, the default), the one that the adapter compiles against. |
+| `-Dv8=<version>` | Which V8 to link: 16.0 (16.0.141.32 with ICU, jsengines/v8/16.0.141.32-2, the default), the one that the adapter compiles against. |
 | `-Djitless` | V8 without its JIT compilers: required on iOS (its default there), a large slowdown elsewhere. |
 | `-Dv8-compilation-cache` | A measurement switch: start V8 WITH its compilation cache (default off). |
 | `-Dv8-extra-flags="<flags>"` | A measurement route: V8 flags appended to the set V8 starts with. |

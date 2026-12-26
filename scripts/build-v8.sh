@@ -88,7 +88,7 @@
 # compile with CCC_OVERRIDE_OPTIONS deleting that one argument (clang's driver edits its own command line by
 # this variable: clang/tools/driver/driver.cpp, "x" = remove the argument; "#" = silently): the objects carry
 # RELA relocations, which every ELF linker reads - the same code, sections and symbols. V8's sources and GN
-# files are not changed. Step `verify` fails on any .crel section left.
+# files are not changed for it. Step `verify` fails on any .crel section left.
 #
 # ICU (lane icu1, 2026-11-22; the user's ruling that morning: "Rebuild with ICU"). V8's Intl, RegExp's Unicode
 # property escapes (\p{...}), String.prototype.normalize and the locale-sensitive case mapping and comparison
