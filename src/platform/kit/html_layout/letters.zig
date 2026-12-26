@@ -8,13 +8,13 @@ const platform = @import("platform");
 const text_metrics = @import("text_metrics.zig");
 
 const LayoutStyle = platform.LayoutStyle;
+const Text = text_metrics.Text;
 
-/// From `at` to `end` in `text`.
+/// From `at` to `end` in `text`, its own offsets, each letter as wide as what is shown for it.
 pub const Letters = struct {
     font: text_metrics.Font,
-    transform: LayoutStyle.TextTransform,
     collapses: bool,
-    text: []const u8,
+    text: Text,
     at: usize,
     end: usize,
     /// Where the next one begins.
@@ -29,8 +29,8 @@ pub const Letters = struct {
     /// spaces that collapse, the first one stands there.
     after_space: bool = true,
 
-    pub fn of(style: *const LayoutStyle, text: []const u8, from: usize, to: usize, x: f64) Letters {
-        return .{ .font = .of(style), .transform = style.text_transform, .collapses = collapsesSpaces(style), .text = text, .at = from, .end = to, .x = x };
+    pub fn of(style: *const LayoutStyle, text: Text, from: usize, to: usize, x: f64) Letters {
+        return .{ .font = .of(style), .collapses = collapsesSpaces(style), .text = text, .at = from, .end = to, .x = x };
     }
 
     pub const Letter = struct { from: usize, left: f64, right: f64 };
@@ -38,46 +38,42 @@ pub const Letters = struct {
     pub fn next(self: *Letters) ?Letter {
         if (self.at >= self.end) return null;
         const from = self.at;
-        const len = text_metrics.letterLength(self.text[from..self.end]);
+        const len = text_metrics.letterLength(self.text.own[from..self.end]);
         self.at += len;
         const before = self.x;
         self.x = @min(@max(self.most, before), before + self.widthOf(from, len));
-        self.after_space = isSpace(self.text[from]);
+        // (What shows nothing stands nowhere: the space before it is before the next one.)
+        if (isSpace(self.text.own[from])) self.after_space = true else if (self.text.shownFor(from, len).len != 0) self.after_space = false;
         return .{ .from = from, .left = before, .right = self.x };
     }
 
     /// The width of the letter at `from`, with what its face has between it and the next one of the text (inline.zig `Collector.joins`).
     fn widthOf(self: *const Letters, from: usize, len: usize) f64 {
-        const letter = self.text[from..][0..len];
+        const own = self.text.own;
         var after = from + len;
-        if (isSpace(letter[0])) {
+        if (isSpace(own[from])) {
             if (self.collapses and self.after_space) return 0;
-            if (letter[0] == '\t' and !self.collapses) return 8 * self.font.width(" ");
-            if (self.collapses) while (after < self.text.len and isSpace(self.text[after])) : (after += 1) {};
+            if (own[from] == '\t' and !self.collapses) return 8 * self.font.width(" ");
+            if (self.collapses) while (after < own.len and isSpace(own[after])) : (after += 1) {};
             return self.font.width(" ") + self.font.between(' ', self.letterAt(after));
         }
-        const own = self.letterAt(from);
         // (Marks on it take no room.)
-        var changed: [1]u8 = undefined;
-        const width = if (own < 0x80) one: {
-            changed[0] = @intCast(own);
-            break :one self.font.width(&changed);
-        } else self.font.width(letter);
-        return width + self.font.between(own, self.letterAt(after));
+        const shown = self.text.shownFor(from, len);
+        return self.font.width(shown) + self.font.between(text_metrics.lastLetter(shown), self.letterAt(after));
     }
 
-    /// The letter that the layout has at `at` in the text; 0 where there is none, or a break.
+    /// The first letter that is shown for what is at `at` in the text; 0 where there is none, or a break.
     fn letterAt(self: *const Letters, at: usize) u21 {
-        if (at >= self.text.len) return 0;
-        const byte = self.text[at];
-        if (isSpace(byte)) return if (self.collapses or byte == ' ') ' ' else 0;
-        if (byte >= 0x80) return text_metrics.ends(self.text[at..][0..text_metrics.letterLength(self.text[at..])])[0];
-        return switch (self.transform) {
-            .uppercase => std.ascii.toUpper(byte),
-            .lowercase => std.ascii.toLower(byte),
-            .capitalize => if (at == 0 or isSpace(self.text[at - 1])) std.ascii.toUpper(byte) else byte,
-            .none => byte,
-        };
+        const own = self.text.own;
+        var from = at;
+        while (from < own.len) {
+            if (isSpace(own[from])) return if (self.collapses or own[from] == ' ') ' ' else 0;
+            const len = text_metrics.letterLength(own[from..]);
+            const shown = self.text.shownFor(from, len);
+            if (shown.len != 0) return text_metrics.ends(shown)[0];
+            from += len;
+        }
+        return 0;
     }
 
     /// Where the edge before the letter at `offset` is; behind the last one for what is
@@ -97,9 +93,9 @@ pub const Letters = struct {
     }
 };
 
-/// Protocol 6.9 measureText: `text` on a line of its own, with the spaces that it has.
+/// Protocol 6.9 measureText: `text`, as it is shown, on a line of its own, with the spaces that it has.
 pub fn measure(style: *const LayoutStyle, text: []const u8, advances: []f64) platform.TextMeasure {
-    var letters: Letters = .of(style, text, 0, text.len, 0);
+    var letters: Letters = .of(style, .same(text), 0, text.len, 0);
     letters.collapses = false;
     // Once behind a letter, however many marks stand on it (CSS Text 3 8.2).
     const spacing = letters.font.letter_spacing;
@@ -181,8 +177,8 @@ pub fn collapsesSpaces(style: *const LayoutStyle) bool {
     return style.white_space_collapse == .collapse or style.white_space_collapse == .preserve_breaks;
 }
 
-test "a text is measured letter by letter, with its marks, its spacings and its capitals" {
-    var style: LayoutStyle = .{ .font_size = 20, .letter_spacing = 1, .word_spacing = 5, .text_transform = .uppercase };
+test "a text is measured letter by letter, with its marks and its spacings" {
+    var style: LayoutStyle = .{ .font_size = 20, .letter_spacing = 1, .word_spacing = 5 };
     const family = "ahem";
     @memcpy(style.font_family[0..family.len], family);
     style.font_family_len = family.len;
@@ -196,15 +192,33 @@ test "a text is measured letter by letter, with its marks, its spacings and its 
     }
     try std.testing.expectEqual(115, measured.width);
     try std.testing.expectEqual([3]f64{ 16, 4, 16 }, [3]f64{ measured.ascent, measured.descent, measured.x_height });
-    // In a face whose letters differ, by the capitals that are shown, and closer together where the face has a pair of them: a space and an A.
-    style = .{ .font_size = 2048, .font_generic = .serif, .text_transform = .capitalize };
+    // In a face whose letters differ, and closer together where the face has a pair of them: a space and an A.
+    style = .{ .font_size = 2048, .font_generic = .serif };
     var few: [4]f64 = undefined;
-    _ = measure(&style, "a ab", &few);
+    _ = measure(&style, "A Ab", &few);
     try std.testing.expectEqual([4]f64{ 1366, 399, 1479, 1024 }, few);
     // What shows nothing takes no room and is no letter: a soft hyphen, a mark that says which way the text goes.
     var hidden: [7]f64 = undefined;
-    try std.testing.expectEqual(1479 + 1024, measure(&style, "a\u{ad}\u{200e}b", &hidden).width);
+    try std.testing.expectEqual(1479 + 1024, measure(&style, "A\u{ad}\u{200e}b", &hidden).width);
     for ([_]bool{ true, false, false, false, false, false, true }, hidden) |begins, advance| try std.testing.expectEqual(begins, !std.math.isNan(advance));
     // No text has the height of its font.
     try std.testing.expectEqual(1825, measure(&style, "", &.{}).ascent);
+}
+
+test "a letter is as wide as what is shown for it, and is where it is in its own text" {
+    // Two bytes for a letter that is shown as two of one byte, two for one that is shown as three, and one letter that shows nothing.
+    const starts = [_]u32{ 0, 1, 1, 3, 3, 6, 6, 7 };
+    const text: Text = .{ .own = "a\u{DF}\u{149}-b", .shown = "ASS\u{2BC}NB", .starts = &starts };
+    const style: LayoutStyle = .{ .font_size = 2048, .font_generic = .monospace };
+    var letters: Letters = .of(&style, text, 0, text.own.len, 0);
+    const wide = letters.font.width("N");
+    for ([_][3]f64{ .{ 0, 0, 1 }, .{ 1, 1, 3 }, .{ 3, 3, 5 }, .{ 5, 5, 5 }, .{ 6, 5, 6 } }) |row| {
+        const letter = letters.next().?;
+        try std.testing.expectEqual(row, .{ @as(f64, @floatFromInt(letter.from)), letter.left / wide, letter.right / wide });
+    }
+    try std.testing.expectEqual(null, letters.next());
+    const all: Letters = .of(&style, text, 0, text.own.len, 0);
+    try std.testing.expectEqual(@as(usize, 1), all.nearestTo(1.2 * wide));
+    try std.testing.expectEqual(@as(usize, 3), all.nearestTo(2.2 * wide));
+    try std.testing.expectEqual(3 * wide, all.edgeAt(3));
 }

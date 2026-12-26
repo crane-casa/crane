@@ -2472,7 +2472,8 @@ pub const LayoutStyle = extern struct {
     pub const Overflow = enum(u8) { visible = 0, hidden = 1, clip = 2, scroll = 3, auto = 4 };
     pub const BoxVisibility = enum(u8) { visible = 0, hidden = 1, collapse = 2 };
     pub const TextAlign = enum(u8) { start = 0, end = 1, left = 2, right = 3, center = 4, justify = 5, match_parent = 6 };
-    pub const TextTransform = enum(u8) { none = 0, uppercase = 1, lowercase = 2, capitalize = 3 };
+    /// `other`: letters that none of the three says, `full-width` or `full-size-kana` among them (`LayoutSource.shownText`).
+    pub const TextTransform = enum(u8) { none = 0, uppercase = 1, lowercase = 2, capitalize = 3, other = 4 };
     pub const WhiteSpaceCollapse = enum(u8) { collapse = 0, preserve = 1, preserve_breaks = 2, preserve_spaces = 3, break_spaces = 4, discard = 5 };
     pub const TextWrapMode = enum(u8) { wrap = 0, nowrap = 1 };
     pub const WordBreak = enum(u8) { normal = 0, break_all = 1, keep_all = 2, break_word = 3 };
@@ -2811,6 +2812,17 @@ pub const LayoutSource = extern struct {
     /// style asks for the size of a container for the first time: no box was told
     /// to be one until then. Optional.
     passEnds: ?*const fn (context: ?*anyopaque, document: LayoutNode) callconv(.c) LayoutRest = null,
+    /// The text of `node`, as `text` answers it, with the letters that are shown for it where
+    /// its style has a `text_transform` (CSS Text 4 2.1): by Unicode's full mappings, in which
+    /// one letter may become three, by the rules of the text's own language, and for
+    /// `capitalize` by the words that the texts around it make with it. A select's labels
+    /// keep the bytes that say what each one is (`LayoutLabel`). A renderer lays out what is
+    /// shown, and names a place in a text by its offset in the text itself (`textPlace`),
+    /// which `starts` leads back to. All of it is the source's, and stands until the next read
+    /// of the source, as what `text` answers does. Optional: a renderer that finds null, or
+    /// asks for no more than `text`, has the text as it stands in the document, and may map its
+    /// letters by itself (GitHub #1512).
+    shownText: ?*const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) LayoutShownText = null,
     /// Where the box of `node`, one with `LayoutStyle.transformed`, and what is in
     /// it are seen (CSS Transforms 1 and 2; GitHub #513): two matrices about the
     /// corner of its border box, which `box` says how large it is. False: neither
@@ -2854,6 +2866,17 @@ pub const LayoutSource = extern struct {
     /// is another: a change of anything that they are read from is reported of its
     /// element, which has no box. Optional: what is in one has no box.
     foreignObjects: ?*const fn (context: ?*anyopaque, svg: LayoutNode, size: Size, out: [*]ForeignBox, capacity: u32) callconv(.c) u32 = null,
+};
+
+/// A text and what is shown for it (LayoutSource.shownText).
+pub const LayoutShownText = extern struct {
+    text: Str = .empty,
+    shown: Str = .empty,
+    /// For each byte of `text` the offset in `shown` at which begins what is shown for the
+    /// letter it is in, and behind the last one the length of `shown`: one more than `text`
+    /// has bytes. They never go down, and a letter that shows nothing has the offset of the
+    /// next one. Null: each letter is at the same offset in both.
+    starts: ?[*]const u32 = null,
 };
 
 /// A foreignObject in a drawing (LayoutSource.foreignObjects): how wide and how high its
@@ -3211,8 +3234,8 @@ pub inline fn textPlace(browser: *BrowserPlatform, document: LayoutNode, node: L
 /// renderer"), which no box of a document answers. `advances` is as long as `text` and is
 /// written: at the first byte of a letter - a character with the marks that stand on it -
 /// how far the next one is, `letter-spacing` and `word-spacing` with it, and NaN at every
-/// other byte. Of `style` the font, the two spacings and `text-transform` count; the white
-/// space of `text` is as it is to be shown. Null: the renderer measures no text. Blink's
+/// other byte. Of `style` the font and the two spacings count: the letters of `text` and its
+/// white space are as they are to be shown. Null: the renderer measures no text. Blink's
 /// and Gecko's SVG text has a line of the page's own layout to ask, WebKit's a TextRun of
 /// each letter (SVGTextMetrics).
 pub inline fn measureText(browser: *BrowserPlatform, style: *const LayoutStyle, text: []const u8, advances: []f64) ?TextMeasure {

@@ -78,7 +78,7 @@ pub const Piece = struct {
     /// formatting context whose lines are put in order (line_order.zig `resolve`).
     level: bidi.Level = 0,
     trails: bool = false,
-    /// Which bytes of its box's text a word, a space or a line break there is.
+    /// Which bytes of what its box's text shows a word, a space or a line break there is.
     from: u32 = 0,
     len: u32 = 0,
     /// Set by line building.
@@ -340,7 +340,8 @@ pub const Collector = struct {
         const style = box.style;
         // Read from the source (borrowed until its next read: nothing below
         // reads it again before the text is segmented).
-        const source_text = box_tree.textOf(self.ctx.tree, self.ctx.reader, index);
+        const read = box_tree.shownOf(self.ctx.tree, self.ctx.reader, index);
+        const data = read.shown;
         const font = Font.of(style);
         const face = font.face;
         const collapse = style.white_space_collapse == .collapse or style.white_space_collapse == .preserve_breaks;
@@ -351,7 +352,6 @@ pub const Collector = struct {
         // Between two letters or digits of ASCII a line ends in these alone.
         const whole = rules.words != .break_all and rules.strictness != .anywhere;
         if (wrap and style.overflow_wrap != .normal) self.may_split = true;
-        const data = try text_metrics.transformed(self.allocator, source_text, style.text_transform);
         var it: Passage = .{ .index = index, .font = font };
         // A text is shaped as one through the elements that it is in, as far as its font goes (Blink's InlineNode::ShapeText).
         if (self.letter) |last| if (last.face == face and last.size == font.size) {
@@ -429,7 +429,7 @@ pub const Collector = struct {
                 if (may_end and !space_before) self.meets(false) else if (goes_on) self.goesOn();
                 self.joins(&it, cp);
                 it.start = i;
-            } else if (may_end and wrap) {
+            } else if (may_end and wrap and !read.isInside(i)) {
                 try self.wordEnds(&it, i, true, hyphen);
                 self.joins(&it, cp);
                 it.start = i;
@@ -561,12 +561,17 @@ pub const Collector = struct {
     /// The text whose words are taken apart, read once for all of them.
     pub const Letters = struct {
         box: Index = box_tree.none,
-        data: []const u8 = "",
+        text: text_metrics.Text = .{},
 
-        /// The letters of `piece`, a word.
-        pub fn of(self: *Letters, ctx: *const block.Context, allocator: Allocator, piece: *const Piece) Allocator.Error![]const u8 {
-            if (self.box != piece.box) self.* = .{ .box = piece.box, .data = try text_metrics.transformed(allocator, box_tree.textOf(ctx.tree, ctx.reader, piece.box), ctx.tree.get(piece.box).style.text_transform) };
-            return self.data[piece.from..][0..piece.len];
+        /// The text that `piece`, a word, is of.
+        pub fn of(self: *Letters, ctx: *const block.Context, piece: *const Piece) *const text_metrics.Text {
+            if (self.box != piece.box) self.* = .{ .box = piece.box, .text = box_tree.shownOf(ctx.tree, ctx.reader, piece.box) };
+            return &self.text;
+        }
+
+        /// The letters of `piece`, a word or a space, as they are shown.
+        pub fn shown(self: *Letters, ctx: *const block.Context, piece: *const Piece) []const u8 {
+            return self.of(ctx, piece).shown[piece.from..][0..piece.len];
         }
     };
 
@@ -574,15 +579,18 @@ pub const Collector = struct {
         const style = self.ctx.tree.get(piece.box).style;
         if (piece.kind != .word or style.overflow_wrap == .normal or style.text_wrap_mode != .wrap) return out.append(self.allocator, piece);
         const font = Font.of(style);
-        var rest = try letters.of(self.ctx, self.allocator, &piece);
+        const word = letters.of(self.ctx, &piece);
         // The last one has what stands between it and what comes after the word.
         var width = piece.width;
-        while (rest.len > 0) {
-            const len = text_metrics.letterLength(rest);
-            const own = if (len == rest.len) width else font.width(rest[0..len]) + font.between(text_metrics.ends(rest[0..len])[0], text_metrics.ends(rest[len..])[0]);
+        var at: usize = piece.from;
+        const end = at + piece.len;
+        while (at < end) {
+            const len = word.letterAt(at, end);
+            const letter = word.shown[at..][0..len];
+            const own = if (at + len == end) width else font.width(letter) + font.between(text_metrics.lastLetter(letter), text_metrics.ends(word.shown[at + len .. end])[0]);
             width -= own;
-            try out.append(self.allocator, .{ .kind = .word, .box = piece.box, .width = own, .splits = true, .from = piece.from + piece.len - @as(u32, @intCast(rest.len)), .len = @intCast(len) });
-            rest = rest[len..];
+            try out.append(self.allocator, .{ .kind = .word, .box = piece.box, .width = own, .splits = true, .from = @intCast(at), .len = @intCast(len) });
+            at += len;
         }
         const last = &out.items[out.items.len - 1];
         last.splits = piece.splits;
@@ -722,15 +730,15 @@ pub const TextLine = struct {
 /// Where a layout's lines go to when they are asked for.
 pub const LinesOfText = struct { allocator: Allocator, list: *std.ArrayList(TextLine) };
 
-/// The lines of a formatting context that holds one text and nothing else.
-fn keepLines(pieces: []const Piece, lines: []const Line, out: LinesOfText) Allocator.Error!void {
+/// The lines of a formatting context that holds one text, `text`, and nothing else.
+fn keepLines(text: *const text_metrics.Text, pieces: []const Piece, lines: []const Line, out: LinesOfText) Allocator.Error!void {
     try out.list.ensureUnusedCapacity(out.allocator, lines.len);
     for (lines) |*line| {
         const on_line = pieces[line.start..line.end];
         const last = &on_line[on_line.len - 1];
         out.list.appendAssumeCapacity(.{
-            .first = on_line[0].from,
-            .last = if (last.kind == .forced_break) last.from else last.from + last.len,
+            .first = @intCast(text.ownOffset(on_line[0].from)),
+            .last = @intCast(text.ownOffset(if (last.kind == .forced_break) last.from else last.from + last.len)),
             .left = on_line[0].x,
             .right = if (last.kind == .forced_break or last.skipped) last.x else last.x + last.width,
             .top = line.top,
@@ -985,7 +993,7 @@ const Breaker = struct {
         } else {
             for (lines) |*line| try place(self.ctx, index, self.width, pieces, line, in_flow);
             // The text of a control is asked for its lines, and for nothing else.
-            if (self.ctx.lines_of_text) |out| try keepLines(pieces, lines, out) else {
+            if (self.ctx.lines_of_text) |out| try keepLines(&self.ctx.tree.given_text.?, pieces, lines, out) else {
                 try keepFragments(self.ctx, self.allocator, try spansOf(tree, self.allocator, pieces, lines), lines, cut);
             }
         }
@@ -2211,13 +2219,13 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                     if (breaksAnywhere(style)) {
                         hyphen = 0;
                         // Each of its letters may end a line.
-                        const text = try letters.of(collector.ctx, collector.allocator, p);
+                        const text = letters.of(collector.ctx, p);
                         const font = Font.of(style);
-                        var at: usize = 0;
-                        while (at < text.len) {
-                            const len = text_metrics.letterLength(text[at..]);
-                            if (at > 0) run = 0;
-                            run += font.width(text[at..][0..len]);
+                        var at: usize = p.from;
+                        while (at < p.from + p.len) {
+                            const len = text.letterAt(at, p.from + p.len);
+                            if (at > p.from) run = 0;
+                            run += font.width(text.shown[at..][0..len]);
                             out.min = @max(out.min, run);
                             at += len;
                         }

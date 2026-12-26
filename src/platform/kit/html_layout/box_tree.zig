@@ -61,6 +61,7 @@ const platform = @import("platform");
 const source_mod = @import("source.zig");
 const replaced_mod = @import("replaced.zig");
 const grid_mod = @import("grid.zig");
+const text_metrics = @import("text_metrics.zig");
 const date_fields = replaced_mod.date_fields;
 const style_mod = @import("style.zig");
 const moved_mod = @import("moved.zig");
@@ -274,8 +275,7 @@ pub const Flags = packed struct(u16) {
 };
 
 /// What of a text a fragment of its box has, in a formatting context whose lines are put in order (line_order.zig): from the first byte to behind the
-/// last, and their level: from right to left where that is odd. (Of a text as its style has it, which is as long as its node's: `text_metrics.
-/// transformed`.) None: one that begins and ends at 0.
+/// last of what is shown for it (`text_metrics.Text`), and their level: from right to left where that is odd. None: one that begins and ends at 0.
 pub const TextRun = struct {
     first: u32 = 0,
     last: u32 = 0,
@@ -1025,7 +1025,7 @@ pub const Tree = struct {
     /// `measure`): no layout of the document knows of any.
     control: ?ControlText = null,
     /// What its text boxes say, in the tree that a control's text is laid out in.
-    given_text: ?[]const u8 = null,
+    given_text: ?text_metrics.Text = null,
     /// Painting order (hit_test.zig), made on the first hit test after the
     /// tree's structure or a box's stacking changed; null until then.
     paint_order: ?[]Index = null,
@@ -1448,7 +1448,7 @@ pub const Tree = struct {
         const own = self.naturals.getPtr(index) orelse return null;
         const box = self.get(index);
         if (box.replaced == .select and !own.has_width) {
-            own.width = try replaced_mod.widthOfLabels(box, own.*, reader.text(box.node), reader.scratch);
+            own.width = replaced_mod.widthOfLabels(box, own.*, if (box.style.text_transform == .none) reader.text(box.node) else reader.shownText(box.node).shown);
             own.has_width = true;
             self.measured_labels += 1;
         }
@@ -3307,13 +3307,25 @@ pub const Builder = struct {
 /// the anonymous one that a flex container has its text in). Borrowed until the next
 /// read.
 pub fn textOf(tree: *const Tree, reader: source_mod.Reader, index: Index) []const u8 {
+    if (tree.given_text) |text| return text.own;
+    return reader.text(textNodeOf(tree, index) orelse return "");
+}
+
+/// ... and what is shown for it (LayoutStyle.text_transform), borrowed as that is.
+pub fn shownOf(tree: *const Tree, reader: source_mod.Reader, index: Index) text_metrics.Text {
     if (tree.given_text) |text| return text;
+    const node = textNodeOf(tree, index) orelse return .{};
+    return if (tree.get(index).style.text_transform == .none) .same(reader.text(node)) else reader.shownText(node);
+}
+
+/// The node whose text the box has: its own, or that of the nearest box around it that has one.
+fn textNodeOf(tree: *const Tree, index: Index) ?LayoutNode {
     var at = index;
     while (at != none) : (at = tree.get(at).parent) {
         const node = tree.get(at).node;
-        if (node.id != 0) return reader.text(node);
+        if (node.id != 0) return node;
     }
-    return "";
+    return null;
 }
 
 /// An anonymous box's style: it inherits the inherited properties of its

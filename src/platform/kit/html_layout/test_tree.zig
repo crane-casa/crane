@@ -2,6 +2,7 @@
 //! layout algorithms pinned per case, with no browser and no Crane.
 
 const std = @import("std");
+const invariant = @import("invariant");
 const platform = @import("platform");
 const style_mod = @import("style.zig");
 
@@ -120,6 +121,9 @@ pub const TestTree = struct {
     all_told: bool = false,
     /// What a select's text was made in last (`labelsOf`).
     labels: std.ArrayList(u8) = .empty,
+    /// What was shown for a text last, and where in it each byte's letter is (`shownTextOf`).
+    shown: std.ArrayList(u8) = .empty,
+    starts: std.ArrayList(u32) = .empty,
     /// How often a transform was asked for (LayoutSource.transform), and the corners
     /// of a box (LayoutSource.corners).
     transforms_asked: u64 = 0,
@@ -154,6 +158,8 @@ pub const TestTree = struct {
         self.told.deinit(self.allocator);
         self.waiting.deinit(self.allocator);
         self.labels.deinit(self.allocator);
+        self.shown.deinit(self.allocator);
+        self.starts.deinit(self.allocator);
     }
 
     fn add(self: *TestTree, parent: u64, node: Node) !u64 {
@@ -277,6 +283,7 @@ pub const TestTree = struct {
             .foreignObjects = if (self.draws) foreignObjects else null,
             .containerSized = containerSizedOf,
             .passEnds = passEndsOf,
+            .shownText = shownTextOf,
         };
     }
 
@@ -534,6 +541,41 @@ pub const TestTree = struct {
             return platform.Str.from(self.labelsOf(node.id));
         }
         return platform.Str.from(n.text);
+    }
+
+    /// What a text shows here: the letters of ASCII in their other case, and three that say how long such a letter may be. In capitals an "\u{E9}",
+    /// of two bytes, is "EE'", and an "\u{4E00}", of three, is "1"; in small letters the first of them is not shown at all.
+    fn shownTextOf(context: ?*anyopaque, node: LayoutNode) callconv(.c) platform.LayoutShownText {
+        const self = of(context);
+        const own = textOf(context, node);
+        const n = self.nodeOf(node) orelse return .{};
+        const styled = if (n.kind == .text) self.nodeOf(.{ .id = n.parent }) orelse return .{ .text = own, .shown = own } else n;
+        const how = styled.style.text_transform;
+        if (how == .none or how == .other) return .{ .text = own, .shown = own };
+        const letters = own.slice();
+        self.shown.clearRetainingCapacity();
+        self.starts.clearRetainingCapacity();
+        self.shown.ensureTotalCapacity(self.allocator, 3 * letters.len) catch @panic("out of memory");
+        self.starts.ensureTotalCapacity(self.allocator, letters.len + 1) catch @panic("out of memory");
+        var offset: usize = 0;
+        while (offset < letters.len) {
+            const length = std.unicode.utf8ByteSequenceLength(letters[offset]) catch |err| invariant.unexpected(err, @src());
+            const letter = letters[offset..][0..length];
+            self.starts.appendNTimesAssumeCapacity(@intCast(self.shown.items.len), length);
+            const first = offset == 0 or letters[offset - 1] == ' ' or letters[offset - 1] == '\n';
+            // (A label's first byte says what it is.)
+            const is_mark = isSelect(n) and (offset == 0 or letters[offset - 1] == '\n');
+            offset += length;
+            if (is_mark or how == .capitalize and !first) {
+                self.shown.appendSliceAssumeCapacity(letter);
+            } else if (length == 1) {
+                self.shown.appendAssumeCapacity(if (how == .lowercase) std.ascii.toLower(letter[0]) else std.ascii.toUpper(letter[0]));
+            } else if (how == .lowercase) {
+                if (length != 2) self.shown.appendSliceAssumeCapacity(letter);
+            } else self.shown.appendSliceAssumeCapacity(if (length == 2) "EE'" else "1");
+        }
+        self.starts.appendAssumeCapacity(@intCast(self.shown.items.len));
+        return .{ .text = own, .shown = platform.Str.from(self.shown.items), .starts = self.starts.items.ptr };
     }
 
     /// A select's labels: every element in it is an option, by the texts in that,

@@ -388,11 +388,11 @@ fn isListBox(natural: platform.NaturalSize) bool {
 }
 
 /// How wide the widest of `labels` is, those of the options and groups of the
-/// select `box` as the source says them (LayoutSource.text), in its own font:
+/// select `box` as the source says them (LayoutSource.text, shownText), in its own font:
 /// in a drop-down box the options' alone, whichever is shown, and no group's,
 /// which only the list shows that it opens (Chrome, Firefox and Safari; HTML
 /// 15.5.16 names both).
-pub fn widthOfLabels(box: *const Box, own: platform.NaturalSize, labels: []const u8, scratch: std.mem.Allocator) std.mem.Allocator.Error!f64 {
+pub fn widthOfLabels(box: *const Box, own: platform.NaturalSize, labels: []const u8) f64 {
     const style = box.style;
     const font = text_metrics.Font.of(style);
     var widest: f64 = 0;
@@ -400,7 +400,7 @@ pub fn widthOfLabels(box: *const Box, own: platform.NaturalSize, labels: []const
     while (lines.next()) |line| {
         if (line.len == 0) continue;
         const kind = line[0];
-        const label = try text_metrics.transformed(scratch, line[1..], style.text_transform);
+        const label = line[1..];
         if (!isListBox(own)) {
             if (kind == platform.LayoutLabel.group) continue;
             // One in a group stands to the right of the group's label.

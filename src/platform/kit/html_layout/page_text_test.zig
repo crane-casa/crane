@@ -474,11 +474,12 @@ fn round(random: std.Random) !void {
         var offset: usize = 0;
         while (offset < text.data.len) : (offset += std.unicode.utf8ByteSequenceLength(text.data[offset]) catch 1) {
             const byte = text.data[offset];
-            const is_space = byte == ' ' or byte == '\n';
+            // (Or a letter that is not shown: test_tree.zig `shownTextOf`.)
+            const is_space = byte == ' ' or byte == '\n' or byte == 0xC3 and style.text_transform == .lowercase;
             errdefer std.debug.print("at {d} of {d}\n", .{ offset, text.id });
             const place = f.layout.textPlace(TestTree.document, .{ .id = text.id }, .{ .kind = .offset, .offset = offset }) orelse {
-                // Spaces alone, which stand nowhere.
-                for (text.data) |other| try testing.expect(other == ' ' or other == '\n');
+                // Spaces alone, and letters that are not shown, which stand nowhere.
+                for (text.data) |other| try testing.expect(other == ' ' or other == '\n' or style.text_transform == .lowercase and (other == 0xC3 or other == 0xA9));
                 break;
             };
             // The line is full of its letters, to its right end.

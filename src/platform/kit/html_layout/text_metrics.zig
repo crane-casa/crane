@@ -327,6 +327,19 @@ pub fn ends(text: []const u8) [2]u21 {
     return .{ first, decoded(text, &last) };
 }
 
+/// The last letter of `text` that takes room, for what stands between it and the next one: a mark stands on one. 0 for none.
+pub fn lastLetter(text: []const u8) u21 {
+    var end = text.len;
+    while (end != 0) {
+        var at = end - 1;
+        while (at != 0 and text[at] & 0xC0 == 0x80) at -= 1;
+        end = at;
+        const cp = decoded(text, &at);
+        if (!isZeroWidth(cp)) return cp;
+    }
+    return 0;
+}
+
 /// The first letter of `text`, which has one, in bytes: what is one character for a reader (UAX #29's clusters), a code point with the marks that
 /// stand on it, a syllable of Korean letters, a flag, an emoji of several people. There is no place for a caret or a line break in it.
 pub fn letterLength(text: []const u8) usize {
@@ -342,25 +355,104 @@ pub fn letterLength(text: []const u8) usize {
     return at;
 }
 
-/// CSS Text 3 2.1's text-transform, for ASCII letters (APPROXIMATION: the
-/// full Unicode mappings change few widths): `data` itself for none, else a
-/// copy in `allocator`.
-pub fn transformed(allocator: std.mem.Allocator, data: []const u8, transform: platform.LayoutStyle.TextTransform) std.mem.Allocator.Error![]const u8 {
-    if (transform == .none) return data;
-    const out = try allocator.dupe(u8, data);
-    var word_start = true;
-    for (out) |*c| {
-        switch (transform) {
-            .uppercase => c.* = std.ascii.toUpper(c.*),
-            .lowercase => c.* = std.ascii.toLower(c.*),
-            .capitalize => {
-                if (word_start) c.* = std.ascii.toUpper(c.*);
-            },
-            .none => {},
-        }
-        word_start = c.* == ' ' or c.* == '\n' or c.* == '\t';
+/// A text of the document, and the letters that are shown for it (LayoutSource.shownText): borrowed, both.
+pub const Text = struct {
+    /// What the offsets are of that the layout is asked about and answers with.
+    own: []const u8 = "",
+    /// What is laid out.
+    shown: []const u8 = "",
+    /// Where in `shown` what is shown for each byte of `own` begins, and behind the last one where it ends. Null: at the same offset.
+    starts: ?[*]const u32 = null,
+
+    pub fn same(text: []const u8) Text {
+        return .{ .own = text, .shown = text };
     }
-    return out;
+
+    /// What is shown for the `len` bytes of `own` at `from`, which are whole letters.
+    pub fn shownFor(self: *const Text, from: usize, len: usize) []const u8 {
+        const starts = self.starts orelse return self.shown[from..][0..len];
+        return self.shown[starts[from]..starts[from + len]];
+    }
+
+    /// The offset in `own` of the letter that shows what is at `at` in `shown`.
+    pub fn ownOffset(self: *const Text, at: usize) usize {
+        const starts = (self.starts orelse {
+            // (Two letters of one byte may be shown for one of two, "SS" for "ß".)
+            var letter = at;
+            while (letter != 0 and letter < self.own.len and self.own[letter] & 0xC0 == 0x80) letter -= 1;
+            return letter;
+        })[0 .. self.own.len + 1];
+        // The first byte of the last letter that begins there or before; of some that begin at one place, the first that shows something.
+        const behind = std.sort.partitionPoint(u32, starts, at, beginsBy);
+        if (behind == 0) return 0;
+        const begins = starts[behind - 1];
+        return std.sort.partitionPoint(u32, starts, @as(usize, begins), beginsBefore);
+    }
+
+    /// The first letter from `from` on that shows something; the end of the text where none does. (An accent of its own under
+    /// `uppercase` in Greek shows nothing, and stands nowhere.)
+    pub fn nextShown(self: *const Text, from: usize) usize {
+        const starts = self.starts orelse return from;
+        var at = from;
+        while (at < self.own.len and starts[at] == starts[at + letterLength(self.own[at..])]) at += letterLength(self.own[at..]);
+        return at;
+    }
+
+    /// Whether `at`, in `shown`, is within what is shown for one letter: no line ends there, so that each letter is on one line.
+    pub fn isInside(self: *const Text, at: usize) bool {
+        const own = self.ownOffset(at);
+        return if (self.starts) |starts| starts[own] != at else own != at;
+    }
+
+    /// How long the first letter is of what is shown from `at` to `end`, with all else that is shown for the same one.
+    pub fn letterAt(self: *const Text, at: usize, end: usize) usize {
+        var len = letterLength(self.shown[at..end]);
+        while (at + len < end and self.isInside(at + len)) len += letterLength(self.shown[at + len .. end]);
+        return len;
+    }
+
+    fn beginsBy(at: usize, start: u32) bool {
+        return start <= at;
+    }
+
+    fn beginsBefore(at: usize, start: u32) bool {
+        return start < at;
+    }
+
+    /// The text with `more` behind it, which is shown as it is.
+    pub fn with(self: *const Text, allocator: std.mem.Allocator, more: []const u8) std.mem.Allocator.Error!Text {
+        const own = try std.mem.concat(allocator, u8, &.{ self.own, more });
+        const starts = self.starts orelse return .same(if (self.own.ptr == self.shown.ptr) own else try std.mem.concat(allocator, u8, &.{ self.shown, more }));
+        const all = try allocator.alloc(u32, own.len + 1);
+        @memcpy(all[0..self.own.len], starts);
+        for (all[self.own.len..], 0..) |*start, i| start.* = @intCast(self.shown.len + i);
+        return .{ .own = own, .shown = try std.mem.concat(allocator, u8, &.{ self.shown, more }), .starts = all.ptr };
+    }
+};
+
+test "a place in what is shown leads back to its letter, and a letter to what is shown for it" {
+    // "aßŉb" in capitals: "ASSʼNB". The first two are as long as what they show, the third is a byte shorter.
+    const starts = [_]u32{ 0, 1, 1, 3, 3, 6, 7 };
+    const text: Text = .{ .own = "a\u{DF}\u{149}b", .shown = "ASS\u{2BC}NB", .starts = &starts };
+    try std.testing.expectEqualStrings("SS", text.shownFor(1, 2));
+    try std.testing.expectEqualStrings("\u{2BC}N", text.shownFor(3, 2));
+    try std.testing.expectEqualStrings("B", text.shownFor(5, 1));
+    for ([_]bool{ false, false, true, false, true, true, false, false }, 0..) |inside, at| try std.testing.expectEqual(inside, text.isInside(at));
+    // As long as what it shows.
+    const same_length: Text = .{ .own = "a\u{DF}b", .shown = "ASSB" };
+    for ([_]bool{ false, false, true, false, false }, [_]usize{ 0, 1, 1, 3, 4 }, 0..) |inside, own, at| {
+        try std.testing.expectEqual(inside, same_length.isInside(at));
+        try std.testing.expectEqual(own, same_length.ownOffset(at));
+    }
+    for ([_][2]usize{ .{ 0, 1 }, .{ 1, 2 }, .{ 3, 3 }, .{ 6, 1 } }) |row| try std.testing.expectEqual(row[1], text.letterAt(row[0], 7));
+    for ([_][2]usize{ .{ 0, 0 }, .{ 1, 1 }, .{ 2, 1 }, .{ 3, 3 }, .{ 5, 3 }, .{ 6, 5 }, .{ 7, 6 } }) |row| try std.testing.expectEqual(row[1], text.ownOffset(row[0]));
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const longer = try text.with(arena.allocator(), ".-");
+    try std.testing.expectEqualStrings("ASS\u{2BC}NB.-", longer.shown);
+    try std.testing.expectEqualStrings(".", longer.shownFor(6, 1));
+    try std.testing.expectEqual(@as(usize, 8), longer.ownOffset(9));
+    try std.testing.expectEqual(@as(usize, 7), longer.ownOffset(8));
 }
 
 inline fn unitsOf(face: *const Face, cp: u21) u16 {

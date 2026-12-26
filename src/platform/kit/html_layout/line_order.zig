@@ -124,12 +124,12 @@ const Resolver = struct {
         const box = self.collector.ctx.tree.get(piece.box);
         switch (piece.kind) {
             .word => {
-                const data = try self.letters.of(self.collector.ctx, allocator, piece);
+                const data = self.letters.shown(self.collector.ctx, piece);
                 var at: usize = 0;
                 while (at < data.len) try self.text.append(allocator, .of(text_metrics.decoded(data, &at)));
             },
             .space => {
-                const is_tab = !piece.collapsible and (try self.letters.of(self.collector.ctx, allocator, piece))[0] == '\t';
+                const is_tab = !piece.collapsible and self.letters.shown(self.collector.ctx, piece)[0] == '\t';
                 try self.append(if (is_tab) .s else .ws);
             },
             .open => if (box.style.unicode_bidi != .normal) {
@@ -190,7 +190,7 @@ const Resolver = struct {
             if (!bidi.isTrailing(character.class)) break false;
         } else true;
         if (piece.kind != .word or std.mem.allEqual(bidi.Level, levels, part.level)) return self.fresh.append(allocator, part);
-        const data = try self.letters.of(self.collector.ctx, allocator, &piece);
+        const data = self.letters.shown(self.collector.ctx, &piece);
         const font: text_metrics.Font = .of(self.collector.ctx.tree.get(piece.box).style);
         var width = piece.width;
         // The last one has what is left of the width, and what is at the word's end.

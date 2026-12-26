@@ -37,6 +37,7 @@ const layout_source = @import("layout_source.zig");
 const path_length = @import("path_length.zig");
 const path_overlap = @import("path_overlap.zig");
 const platform = @import("platform");
+const shown_text = @import("shown_text.zig");
 const style_engine = @import("style/engine.zig");
 const svg_fragments = @import("svg_fragments.zig");
 const svg_lengths = @import("svg_lengths.zig");
@@ -2864,7 +2865,7 @@ const TextCollector = struct {
         asked.font_size *= scale;
         asked.letter_spacing *= scale;
         asked.word_spacing *= scale;
-        const measured = self.drawing.host.measureText(self.drawing.svg.instance(), &asked, text, advances) orelse {
+        const measured = (try self.measure(level.node, style, &asked, text, advances)) orelse {
             self.hangs = false;
             return;
         };
@@ -2906,6 +2907,33 @@ const TextCollector = struct {
             try self.units.append(allocator, self.unit);
             self.unit += units;
         }
+    }
+
+    /// platform.measureText of what `text`, in `element`, shows under `text-transform`: `advances` is for the bytes of `text` itself.
+    fn measure(self: *TextCollector, element: *NodeBase, style: *const ComputedStyle, asked: *const platform.LayoutStyle, text: []const u8, advances: []f64) Error!?platform.TextMeasure {
+        const svg = self.drawing.svg.instance();
+        const transform = style.textTransform();
+        if (transform.isNone()) return self.drawing.host.measureText(svg, asked, text, advances);
+        const allocator = self.drawing.allocator;
+        var shown: shown_text.Shown = .{};
+        defer shown.deinit(allocator);
+        // (Each Text begins a word: APPROXIMATION.)
+        try shown.of(allocator, text, transform, @import("selector_matching.zig").languageOf(element), .{});
+        const starts = shown.starts.items;
+        const theirs = try allocator.alloc(f64, shown.text.items.len);
+        defer allocator.free(theirs);
+        const measured = self.drawing.host.measureText(svg, asked, shown.text.items, theirs) orelse return null;
+        // A letter is as wide as all that is shown for it. One that shows nothing belongs to the one before it (platform.measureText: NaN).
+        @memset(advances, std.math.nan(f64));
+        var at: usize = 0;
+        while (at < text.len) {
+            const next = @min(text.len, at + (std.unicode.utf8ByteSequenceLength(text[at]) catch 1));
+            for (if (starts.len == 0) theirs[at..next] else theirs[starts[at]..starts[next]]) |width| if (!std.math.isNan(width)) {
+                advances[at] = width + if (std.math.isNan(advances[at])) 0 else advances[at];
+            };
+            at = next;
+        }
+        return measured;
     }
 
     /// How much larger than in its own coordinates the text is on the page. Its letters are measured as large as they are there: a renderer has

@@ -39,6 +39,7 @@ const NodeBase = @import("node_base.zig").NodeBase;
 const details_contents = @import("details_contents.zig");
 const bridge = @import("instance_bridge.zig");
 const a11y = @import("accessibility.zig");
+const shown_text = @import("shown_text.zig");
 const element_data = @import("element_data.zig");
 const attribute_names = @import("attribute_names.zig");
 const shadows = @import("shadow_hosts.zig");
@@ -166,6 +167,8 @@ pub const Source = struct {
     scope: *runtime.BrowserScope,
     /// What `text` answers for a pseudo-element: valid until the next read.
     scratch: std.ArrayList(u8) = .empty,
+    /// What `shownText` answered last.
+    shown: shown_text.Shown = .{},
     /// The steps of the calculations in what `style` answered last.
     steps: std.ArrayList(platform.LayoutStep) = .empty,
     /// The tracks, names and areas of its grid, and its place in one.
@@ -236,6 +239,7 @@ pub const Source = struct {
             pass.numbered.deinit(self.allocator);
         }
         self.scratch.deinit(self.allocator);
+        self.shown.deinit(self.allocator);
         self.steps.deinit(self.allocator);
         self.grids.deinit();
     }
@@ -288,7 +292,7 @@ pub const Source = struct {
 
     /// The computed style of `element`, or of its pseudo-element `pseudo`, held
     /// for the caller: the one that is there, where it is current, else read.
-    fn readStyleOf(self: *Source, element: *Instance, pseudo: ?[]const u8) style_engine.Error!?style_engine.HeldStyle {
+    pub fn readStyleOf(self: *Source, element: *Instance, pseudo: ?[]const u8) style_engine.Error!?style_engine.HeldStyle {
         const reader = self.passReader() orelse {
             return style_engine.computedStyle(element, pseudo);
         };
@@ -370,6 +374,7 @@ pub const Source = struct {
             .passRanOutOfMemory = passRanOutOfMemory,
             .scrolled = scrolled,
             .boxesMade = boxesMade,
+            .shownText = shownText,
             .styleChanged = styleChanged,
             .styleNumber = styleNumber,
             .pulledInputs = pulledInputs,
@@ -991,6 +996,36 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
         noteOutOfMemory(source);
         return .empty;
     });
+}
+
+/// `text`, and what is shown for it under `text-transform` (platform.LayoutShownText).
+fn shownText(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.LayoutShownText {
+    const source = sourceOf(context);
+    const own = text(context, id);
+    const as_it_is: platform.LayoutShownText = .{ .text = own, .shown = own };
+    const resolved = source.resolveRead(id) orelse return as_it_is;
+    // A Text node has the style and the language of what it is in.
+    const node = resolved.nodeBase() orelse return as_it_is;
+    const is_text = resolved.pseudo == .none and character_data.dataOf(resolved.node) != null;
+    const styled = if (is_text) (source.resolveRead(parentOf(context, id)) orelse return as_it_is).node else resolved.node;
+    const held = (source.readStyleOf(styled, if (resolved.pseudo == .none) null else pseudoName(resolved.pseudo)) catch {
+        noteOutOfMemory(source);
+        return as_it_is;
+    }) orelse return as_it_is;
+    defer held.release();
+    const transform = (Read{ .style = held.style }).textTransform();
+    if (transform.isNone()) return as_it_is;
+    const language = laidOutLanguage(bridge.getNodeBase(styled) orelse return as_it_is);
+    const result = if (option_list.isSelect(node) and resolved.pseudo == .none)
+        source.shown.ofLines(source.allocator, own.slice(), transform, language)
+    else
+        source.shown.of(source.allocator, own.slice(), transform, language, if (is_text and transform.case == .capitalize) shown_text.wordBefore(node, source) else .{});
+    result catch {
+        noteOutOfMemory(source);
+        return as_it_is;
+    };
+    const starts = source.shown.starts.items;
+    return .{ .text = own, .shown = platform.Str.from(source.shown.text.items), .starts = if (starts.len == 0) null else starts.ptr };
 }
 
 /// What a pseudo-element of `element` has written in its box, as the layout of the Browser of `source` reads it: until the next read.
@@ -1683,6 +1718,11 @@ fn elementState(source: *Source, element: *runtime.Instance, computed: *const Co
     return out;
 }
 
+/// Whether which letters a text of this style shows goes by its language (CSS Text 4 2.1.1).
+fn showsByLanguage(computed: *const ComputedStyle) bool {
+    return (Read{ .style = computed }).textTransform().case != .none;
+}
+
 /// Whether where a line of the text of this style ends goes by its language (CSS Text 3 5.2).
 fn breaksByLanguage(computed: *const ComputedStyle) bool {
     return switch ((Read{ .style = computed }).keyword(.line_break)) {
@@ -1691,13 +1731,18 @@ fn breaksByLanguage(computed: *const ComputedStyle) bool {
     };
 }
 
-/// Whether the text of the element `node` is in a language that is written in Chinese or Japanese. The document hears of a language that moves from
-/// now on. (Without memory for that note it does not.)
+/// Whether the text of the element `node` is in a language that is written in Chinese or Japanese.
 fn isIdeographic(node: *NodeBase) bool {
+    return writtenInIdeographs(laidOutLanguage(node));
+}
+
+/// The language of the text of the element `node`, which its layout goes by. The document hears of a language that moves from now on. (Without memory
+/// for that note it does not.)
+fn laidOutLanguage(node: *NodeBase) []const u8 {
     if (documentOf(node)) |document| if (style_hooks.engineOf(document)) |engine| if (engine.ensureRare()) |rare| {
         rare.language_laid_out = true;
     } else |_| {};
-    return writtenInIdeographs(selector_matching.languageOf(node));
+    return selector_matching.languageOf(node);
 }
 
 fn documentOf(node: *NodeBase) ?*Instance {
@@ -1705,20 +1750,32 @@ fn documentOf(node: *NodeBase) ?*Instance {
 }
 
 /// The language of `root`, an element or the Document, and of what is in it and says none of its own is another one: each text whose
-/// `line-break` goes by its language is told to the layout. Asked only where one was laid out (`StyleEngine.Rare.language_laid_out`).
+/// `line-break` or `text-transform` goes by its language is told to the layout. Asked only where one was laid out
+/// (`StyleEngine.Rare.language_laid_out`).
 pub fn languageMoved(document_base: *NodeBase, root: *NodeBase) void {
     var walk = @import("tree_helpers.zig").ShadowIncludingWalk.init(root);
     while (walk.next()) |node| {
         if (node.node_type != NodeBase.ELEMENT_NODE) continue;
         const state = element_style.existingOfNode(node) orelse continue;
         const cached = state.cached orelse continue;
-        const asks = breaksByLanguage(cached.style) or for (state.pseudo.items) |*p| {
-            if (breaksByLanguage(p.cached.style)) break true;
-        } else false;
-        if (!asks) continue;
-        state.layout.own = true;
-        for (state.pseudo.items) |*p| state.layout.markPseudo(p.name);
-        changedIn(document_base, node.registeredInstance() orelse continue, .style);
+        var breaks = breaksByLanguage(cached.style);
+        var shows = showsByLanguage(cached.style);
+        for (state.pseudo.items) |*p| {
+            breaks = breaks or breaksByLanguage(p.cached.style);
+            shows = shows or showsByLanguage(p.cached.style);
+        }
+        if (!breaks and !shows) continue;
+        const element = node.registeredInstance() orelse continue;
+        if (breaks) {
+            state.layout.own = true;
+            for (state.pseudo.items) |*p| state.layout.markPseudo(p.name);
+            changedIn(document_base, element, .style);
+        }
+        // No value of a style says it: the texts in it are read again, and the label of a control.
+        if (shows) {
+            changedIn(document_base, element, .tree);
+            changedIn(document_base, element, .attribute);
+        }
     }
 }
 
@@ -2386,10 +2443,11 @@ fn displayOf(display: css.style_values.Display) platform.LayoutDisplay {
 }
 
 /// What `style` says of how its text is measured (platform.measureText): the
-/// part of `fill` that a text of no box is asked with, a drawing's.
+/// part of `fill` that a text of no box is asked with, a drawing's, as it is shown.
 pub fn textStyle(style_values: *const ComputedStyle) LayoutStyle {
     var out: LayoutStyle = .{};
     fillFont(.{ .style = style_values }, &out);
+    out.text_transform = .none;
     return out;
 }
 
@@ -2412,11 +2470,12 @@ fn fillFont(computed: Read, out: *LayoutStyle) void {
     };
     out.letter_spacing = px(computed.get(.letter_spacing));
     out.word_spacing = px(computed.get(.word_spacing));
-    out.text_transform = switch (computed.textTransform().case) {
+    const transform = computed.textTransform();
+    out.text_transform = if (transform.full_width or transform.full_size_kana) .other else switch (transform.case) {
         .uppercase => .uppercase,
         .lowercase => .lowercase,
         .capitalize => .capitalize,
-        else => .none,
+        .none => .none,
     };
 }
 
