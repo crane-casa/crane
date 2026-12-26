@@ -414,7 +414,7 @@ The nightly of 2026-12-26 (5789253c5), with 104 GB free on the Linux host when i
 
 It was published after 49 minutes, and held the Linux host for 41 of them and the Mac for 46. Beside the lanes' builds the same work took 93 minutes on 2026-12-25 (a dry run of dd86baa82). One build after another, as it was until that day, the nightly held the Linux host for 2 hours 16 minutes and the Mac for 79, and the night before the Linux host for 3 hours 34.
 
-What is kept free is at least a twentieth more than the most that a build of its kind has held in any run (`tests/release/targets_test.zig` has the most of each). The same build holds more on one day than on another: the macos-x86_64 library took 13,309 MB, 16,904 MB and 14,843 MB in three runs of 2026-12-25 and 12-26.
+What is kept free is at least a twentieth more than the most that a build of its kind has held in any run (`tests/release/targets_test.zig` has the most of each). The same build holds more on one day than on another: the macos-x86_64 library took 13,309 MB, 16,904 MB and 14,843 MB in three runs of 2026-12-25 and 12-26. The two Linux programs held 38,774 MB (x86_64) and 47,618 MB (arm64) in a dry run later on 2026-12-26, and the arm64 one 53,115 MB in a build on an arm64 host, so 42 and 55 GB are kept free for them now.
 
 ### Dry runs keep their assets apart
 
