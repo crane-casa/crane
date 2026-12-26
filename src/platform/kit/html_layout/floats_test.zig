@@ -471,3 +471,44 @@ test "a float before a box with a border or a padding above its contents stands 
         },
     });
 }
+
+test "a float whose margin box has no height takes nothing from the line that it comes in, whose word stays where it is (CSS 2 9.5)" {
+    // (Asked of Safari 27.3 too, as in the random pages: tools/random_pages.zig.)
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "in a word that fills the line",
+            .page =
+            \\<div t=o style="width:100px">AAA BBBB<div t=f style="float:left;width:5px"></div>BB</div>
+            ,
+            .browser = "o=0,0,100,10 | f=0,0,5,0",
+        },
+        .{
+            .what = "none by the margin above it",
+            .page =
+            \\<div t=o style="width:100px">AAA BBBB<div t=f style="float:left;width:5px;height:10px;margin:-10px 0 0"></div>BB</div>
+            ,
+            .browser = "o=0,0,100,10 | f=0,-10,5,10",
+        },
+        .{
+            .what = "none by the margin below it",
+            .page =
+            \\<div t=o style="width:100px">AAA BBBB<div t=f style="float:left;width:5px;height:10px;margin:0 0 -10px"></div>BB</div>
+            ,
+            .browser = "o=0,0,100,10 | f=0,0,5,10",
+        },
+        .{
+            .what = "at the right",
+            .page =
+            \\<div t=o style="width:100px">AAA BBBB<div t=f style="float:right;width:5px"></div>BB</div>
+            ,
+            .browser = "o=0,0,100,10 | f=95,0,5,0",
+        },
+        .{
+            .what = "two",
+            .page =
+            \\<div t=o style="width:100px">AAA BBB<div t=f style="float:left;width:5px"></div>B<div t=g style="float:left;width:5px"></div>BB</div>
+            ,
+            .browser = "o=0,0,100,10 | f=0,0,5,0 | g=0,0,5,0",
+        },
+    });
+}
