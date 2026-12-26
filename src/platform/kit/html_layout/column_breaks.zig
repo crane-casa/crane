@@ -165,9 +165,9 @@ pub const Runner = struct {
             out.column -= 1;
             out.y += above;
         }
-        while (out.y > 0 and out.y >= self.heightAt(out) and out.column < most_columns) {
-            if (is_flat and out.y == self.heightAt(out)) break;
-            out.y -= self.heightAt(out);
+        while (out.y > 0 and out.y >= self.heightAt(out) - tiny and out.column < most_columns) {
+            if (is_flat and out.y <= self.heightAt(out) + tiny) break;
+            out.y = @max(0, out.y - self.heightAt(out));
             out.column += 1;
         }
         return out;
@@ -829,7 +829,7 @@ const Walk = struct {
             self.at = place;
             self.y = unit.top;
             height = runner.heightAt(here);
-        } else if (here.y > height and self.goesOnAbove(unit, here, height)) while (here.y > height) {
+        } else if (here.y > height + tiny and self.goesOnAbove(unit, here, height)) while (here.y > height + tiny) {
             try self.leaveColumn(unit, height);
             here = self.at.down(unit.top - self.y);
             height = runner.heightAt(here);
@@ -870,7 +870,7 @@ const Walk = struct {
     fn goesOnAbove(self: *const Walk, unit: *const Unit, here: Place, height: f64) bool {
         return switch (unit.above) {
             .float, .space => true,
-            .item => here.y - self.runner.list.tree.get(unit.box).margin[top] <= height,
+            .item => here.y - self.runner.list.tree.get(unit.box).margin[top] <= height + tiny,
             .other, .margins => false,
         };
     }
@@ -889,7 +889,7 @@ const Walk = struct {
     /// Fragmentation 3 3.3).
     fn leavesTooFew(self: *const Walk, unit: *const Unit, below: ?Place, here: Place, height: f64) ?Choice {
         if (unit.kind != .line or unit.above != .float) return null;
-        if (!(if (below) |place| place.column > self.at.column else here.y > height)) return null;
+        if (!(if (below) |place| place.column > self.at.column else here.y > height + tiny)) return null;
         // (There is no gap above the first one if the float is not in this column: it is where a break above the first thing in a box would be.)
         const last_resort: Choice = .{ .unit = self.i, .appeal = .last_resort };
         const float = self.i -| 1;
@@ -1128,7 +1128,7 @@ const Walk = struct {
         const box = runner.list.tree.get(unit.box);
         var here = from;
         // One whose margin is not all there begins in the next one, with all of it; and one that nothing of has room, if there is something of it.
-        if (here.y > 0 and (here.y + @max(0, box.margin[top]) > height + tiny or (here.y >= height and box.margin[top] + box.height + box.margin[bottom] > 0))) {
+        if (here.y > 0 and (here.y + @max(0, box.margin[top]) > height + tiny or (here.y >= height - tiny and box.margin[top] + box.height + box.margin[bottom] > 0))) {
             try runner.tally(here, runner.lackOfFloat(unit, height), .perfect);
             here = here.nextColumn();
         }

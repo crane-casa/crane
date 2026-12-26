@@ -868,7 +868,7 @@ pub const Filling = struct {
         const stuck = runner.stuck.items.len;
         const out = try runner.runAcross(unit.link, here, rooms);
         // The first thing in it has no room, and nothing is above: all of it is better off in the next column of the other container.
-        if (!has_above and here.column == 0) for (runner.stuck.items[stuck..]) |one| if (runner.places[one].column == 0 and runner.places[one].y <= here.y) {
+        if (!has_above and here.column == 0) for (runner.stuck.items[stuck..]) |one| if (runner.places[one].column == 0 and runner.places[one].y <= here.y + column_units.tiny) {
             self.is_empty = true;
             self.lack = @min(self.lack, runner.ends[one].y - rooms[0]);
         };
@@ -945,7 +945,7 @@ pub const Filling = struct {
         }
         self.is_empty = self.is_empty or (at.above == 0 and has_none);
         self.appeal = self.appeal.worst(appeal);
-        if (!goes_on or own <= around) return alone;
+        if (!goes_on or own <= around + column_units.tiny) return alone;
         // It goes on in the next column of the other container, with all of its own again.
         var folds: std.ArrayList(f64) = .empty;
         try folds.append(self.list.scratch, room);
