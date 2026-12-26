@@ -37,7 +37,7 @@ const Tracker = struct {
     ops: [64]u8 = undefined,
     len: usize = 0,
 
-    fn track(_: ?*anyopaque, _: runtime.Context, promise: protocol.Owned, operation: protocol.RejectionOperation, reason: ?protocol.Owned) void {
+    fn track(_: ?*anyopaque, _: runtime.Context, promise: protocol.Owned, operation: protocol.RejectionOperation, reason: ?protocol.Owned, _: bool) void {
         promise.release();
         if (reason) |r| r.release();
         if (tracker.len < tracker.ops.len) {

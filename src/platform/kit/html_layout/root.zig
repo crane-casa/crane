@@ -200,6 +200,10 @@ pub const DocumentLayout = struct {
     clean: bool = false,
     /// `pulledInputs` when `clean` was set.
     pulled: u64 = 0,
+    /// Somebody has asked about the document since `Layout.release` was told the
+    /// time last, and the time that it was told behind the last question.
+    asked: bool = false,
+    asked_at: u64 = 0,
 
     fn init(allocator: Allocator) DocumentLayout {
         return .{ .scratch = .init(allocator), .contexts = .init(allocator) };
@@ -215,6 +219,31 @@ pub const DocumentLayout = struct {
         self.moves.deinit(allocator);
         self.scratch.deinit();
         self.contexts.deinit();
+    }
+
+    /// Whether there is anything for `giveBack`: boxes, or the room of those of a
+    /// pass that failed.
+    fn holdsBoxes(self: *const DocumentLayout) bool {
+        return self.revision != null or self.tree.boxes.capacity != 0;
+    }
+
+    /// Gives back what the next layout, the whole document's, makes again. What
+    /// none makes stays: how far the page and its elements are scrolled, and the
+    /// sizes that the source was told of the size containers.
+    fn giveBack(self: *DocumentLayout, allocator: Allocator) void {
+        self.tree.deinit(allocator);
+        self.tree = .{};
+        self.control.deinit(allocator);
+        self.control = .{};
+        self.moves.deinit(allocator);
+        self.moves = .{};
+        Layout.forgetReports(self);
+        self.reports.clearAndFree(allocator);
+        self.postponed.clearAndFree(allocator);
+        _ = self.scratch.reset(.free_all);
+        self.contexts.deinit();
+        self.revision = null;
+        self.clean = false;
     }
 
     /// The reports past which the next layout is the whole document's.
@@ -396,6 +425,8 @@ pub const Layout = struct {
         // any pass of it (GitHub #585).
         self.inputsMoved();
         if (reason == .removed and doc.positions.count() != 0) self.forgetIn(doc, child);
+        // Its boxes went back (`giveBack`): as for a document not laid out yet.
+        if (doc.revision == null and !doc.in_pass) return true;
         const read_again = switch (reason) {
             .tree, .inserted, .removed, .text => true,
             .style, .attribute, .inherited, .adopted, .transform => false,
@@ -529,6 +560,27 @@ pub const Layout = struct {
         self.allocator.destroy(entry.value);
     }
 
+    /// Protocol 6.9 releaseLayouts: the boxes of each document that nobody has
+    /// asked about for `rest` go, and its next read lays it out again. How long it
+    /// is until the next document's go; null where none is kept.
+    ///
+    /// The rest begins at the first call behind the last question: a question
+    /// reads no clock, which would cost it more than its answer does (`ensure`).
+    /// One about a frame is one about the page around it too, whose box is the
+    /// frame's viewport. Not in a pass, which reads the boxes that it makes.
+    pub fn release(self: *Layout, now: u64, rest: u64) ?u64 {
+        var left: ?u64 = null;
+        for (self.documents.values()) |doc| if (doc.in_pass) return rest;
+        for (self.documents.values()) |doc| {
+            if (doc.asked) doc.asked_at = now;
+            doc.asked = false;
+            if (!doc.holdsBoxes()) continue;
+            const rested = now -| doc.asked_at;
+            if (rested >= rest) doc.giveBack(self.allocator) else left = @min(left orelse rest, rest - rested);
+        }
+        return left;
+    }
+
     /// `document`'s layout, laid out again first if its input moved; null
     /// with no source, or when it cannot be made (out of memory: the
     /// document then reads as having no boxes).
@@ -547,6 +599,7 @@ pub const Layout = struct {
             if (builtin.mode == .debug) std.debug.panic("html_layout: a layout pass of document {d} re-entered while one is running for it", .{document.id});
             return null;
         }
+        doc.asked = true;
         // Current, and the inputs no report moves did not move: the kept
         // layout, with no revision read (GitHub #585). Those inputs are read
         // first: reading an iframe's viewport reads its container's box,
@@ -1456,6 +1509,10 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
 
         pub fn discardLayout(browser: *BrowserPlatform, document: LayoutNode) void {
             layoutOf(browser).discard(document);
+        }
+
+        pub fn releaseLayouts(browser: *BrowserPlatform, now: platform.Instant, rest_ns: u64) ?u64 {
+            return layoutOf(browser).release(now.ns, rest_ns);
         }
     };
 }

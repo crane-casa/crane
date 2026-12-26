@@ -420,13 +420,17 @@ pub fn displayHidden(node: *Instance) anyerror!bool {
         return displayHidden(imageForArea(node) orelse return true);
     }
     var at: ?*Instance = node;
-    while (at) |element| : (at = parent(element)) {
+    while (at) |element| {
         // The first node with a computed style answers for itself and its
         // ancestors in one read: its ancestors are its flat-tree ancestors,
         // each with a style (GitHub #597: a read per ancestor here was most
         // of the accessibility tree's reads).
-        if (try style.displayNoneInFlatTree(element)) |hidden| return hidden;
+        if (try style.hiddenInFlatTree(element)) |hidden| return hidden;
         if (attribute(element, "hidden") != null) return true;
+        // A text has none, and may be in what the element around it skips.
+        const around = parent(element) orelse return false;
+        if (try style.skipsChild(around, element)) return true;
+        at = around;
     }
     return false;
 }

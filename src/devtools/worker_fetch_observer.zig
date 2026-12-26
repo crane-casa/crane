@@ -81,6 +81,7 @@ const events = @import("network_events.zig");
 const fetch_observer = @import("fetch_observer.zig");
 const fetch_interception = @import("fetch_interception.zig");
 const refusals = @import("refusals.zig");
+const Failure = @import("failures.zig").Failure;
 const fetch_domain = @import("domains/fetch.zig");
 const dispatch = @import("dispatch.zig");
 const ids = @import("ids.zig");
@@ -806,21 +807,20 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
         .timestamp = events.monotonicSeconds(),
         .type = events.answeredTypeOf(request),
         .errorText = error_text,
-        .canceled = if (canceled) true else null,
+        .canceled = canceled,
     });
     var arena_state: std.heap.ArenaAllocator = .init(relay.allocator);
     defer arena_state.deinit();
     const refusal: ?refusals.Told = if (canceled) null else refusals.of(arena_state.allocator(), request, "") catch null;
-    const blocked: ?N.BlockedReason = if (refused) .inspector else if (refusal) |told| told.blocked else null;
+    const failure: Failure = .of(request, error_text, canceled, refused, refusal);
     for (sessionsOn(relay, &buffer)) |s| {
         s.emit(N.loadingFailed, .{
             .requestId = requestIdText(relay, request.request_id, &id_buffer),
             .timestamp = events.monotonicSeconds(),
             .type = networkTypeOf(relay, request),
-            // As a page's (fetch_observer.zig loadingFailed).
-            .errorText = if (canceled) "net::ERR_ABORTED" else if (blocked != null) "" else error_text,
-            .canceled = if (canceled) true else if (blocked != null) false else null,
-            .blockedReason = blocked,
+            .errorText = failure.error_text,
+            .canceled = failure.canceled,
+            .blockedReason = failure.blocked,
             .corsErrorStatus = if (refusal) |told| told.cors else null,
         });
     }

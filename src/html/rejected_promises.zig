@@ -113,6 +113,11 @@ const Rejected = struct {
     /// promise_rejection_event.cc; BSD-3 - reproduced, not copied) - or every
     /// listener's, for a Browser with no world (dom.fire_event.reportWorldOf).
     world: u32 = @import("dom").event_dispatch.DispatchPath.any_world,
+    /// It was rejected in a script whose errors are muted: no event is fired
+    /// for it (HostPromiseRejectionTracker step 2), and the agent's inspector
+    /// is told of it, as in Chrome (Blink's RejectedPromises::Message::Report;
+    /// GitHub #1463).
+    muted: bool = false,
 
     fn release(self: Rejected) void {
         self.promise.release();
@@ -142,6 +147,8 @@ const Outstanding = struct {
     inspector_id: u32,
     /// As `Rejected.world`.
     world: u32,
+    /// As `Rejected.muted`.
+    muted: bool,
 
     fn release(self: Outstanding) void {
         self.promise.release();
@@ -186,6 +193,7 @@ const OutstandingSet = struct {
             .reason = reason,
             .inspector_id = rejected.inspector_id,
             .world = rejected.world,
+            .muted = rejected.muted,
         };
         self.guard.beforeInsert(&self.buckets);
         const entry = self.buckets.getOrPut(alloc, hash) catch return member.release();
@@ -419,9 +427,9 @@ fn takeMatching(realm: runtime.Context, list: *std.ArrayListUnmanaged(Rejected),
 
 /// HostPromiseRejectionTracker(promise, operation). `promise` and `reason`
 /// are OWNED by this hook.
-fn promiseRejectionTracker(host: ?*anyopaque, realm: runtime.Context, promise: engine.Owned, operation: engine.RejectionOperation, reason: ?engine.Owned) void {
+fn promiseRejectionTracker(host: ?*anyopaque, realm: runtime.Context, promise: engine.Owned, operation: engine.RejectionOperation, reason: ?engine.Owned, muted: bool) void {
     _ = host;
-    var rejected: Rejected = .{ .promise = promise, .reason = reason, .world = @import("dom").fire_event.reportWorldOf(realm) };
+    var rejected: Rejected = .{ .promise = promise, .reason = reason, .world = @import("dom").fire_event.reportWorldOf(realm), .muted = muted };
     // Operation "reject" - V8's kPromiseRejectWithNoHandler, a rejection
     // with no handler yet - runs inside the call that rejected: its stack
     // is captured now for the inspector's report, as Blink's
@@ -430,10 +438,10 @@ fn promiseRejectionTracker(host: ?*anyopaque, realm: runtime.Context, promise: e
         rejected.site = engine.inspectorCaptureStack(realm);
     }
 
-    // Steps 1-5: the current settings object's global. (Step 2's muted-errors
-    // exception needs the running script, which the engine does not report
-    // here; step 4's script settings object is the current one for every
-    // script this engine runs.)
+    // Steps 1-5: the current settings object's global. (Step 2 returns where
+    // the running script has muted errors: `muted`, for the inspector alone.
+    // Step 4's script settings object is the current one for every script this
+    // engine runs.)
     const global = globalOf(realm) orelse return rejected.release();
 
     switch (operation) {
@@ -465,6 +473,7 @@ fn promiseRejectionTracker(host: ?*anyopaque, realm: runtime.Context, promise: e
             if (member.reason) |weak_reason| handled.reason = engine.weakHoldValue(realm, weak_reason) catch null;
             handled.inspector_id = member.inspector_id;
             handled.world = member.world;
+            handled.muted = member.muted;
             queueNotification(global, .rejection_handled, &.{handled});
         },
     }
@@ -593,7 +602,7 @@ fn notificationSteps(data: ?*anyopaque) void {
             .rejection_handled => {
                 defer rejected.release();
                 revokeAtInspector(inspectorRealm(task.global, rejected), rejected);
-                _ = firePromiseRejectionEvent(task.global, "rejectionhandled", rejected, false);
+                if (!rejected.muted) _ = firePromiseRejectionEvent(task.global, "rejectionhandled", rejected, false);
             },
         }
     }
@@ -612,12 +621,13 @@ fn notifyOne(global: *runtime.Instance, rejected: Rejected) void {
     // 4.1.1: If p.[[PromiseIsHandled]] is true, continue.
     if (isHandled(realm, rejected.promise.value)) return rejected.release();
 
-    // 4.1.2: fire unhandledrejection, cancelable, with p and its result.
-    const not_canceled = firePromiseRejectionEvent(global, "unhandledrejection", rejected, true);
+    // 4.1.2: fire unhandledrejection, cancelable, with p and its result (not
+    // for one that the page may not hear of).
+    const not_canceled = rejected.muted or firePromiseRejectionEvent(global, "unhandledrejection", rejected, true);
 
     // 4.1.3: the user agent may report it to a developer console - its
     // Browser's, when its host shows one (dom.developer_console).
-    if (not_canceled and !reportToDeveloperConsole(realm, rejected)) log.debug("unhandled promise rejection", .{});
+    if (not_canceled and !rejected.muted and !reportToDeveloperConsole(realm, rejected)) log.debug("unhandled promise rejection", .{});
 
     // And to the agent's inspector: Runtime.exceptionThrown, "Uncaught (in
     // promise)" (Blink's RejectedPromises::Message::Report ->
@@ -649,13 +659,53 @@ fn inspectorRealm(global: *runtime.Instance, rejected: Rejected) runtime.Context
 /// An unhandled rejection, to the agent's inspector (engine section 4.2b
 /// [inspector_protocol]): its id, 0 when none took it (no inspector, the
 /// realm not registered, or no inspector protocol: -Dcdp=false).
+///
+/// With its message and, where the reason has no place of its own, the
+/// realm's address: the inspector shows them in place of a value that it has
+/// none of or leaves out, of a script that is not shared cross-origin or of an
+/// error that the browser made (Blink's ThreadDebugger::PromiseRejected and
+/// SourceLocation::FromMessage; GitHub #1463).
 fn reportToInspector(realm: runtime.Context, rejected: Rejected) u32 {
     if (engine.capabilities.inspector_protocol != .unsupported) {
+        // Nobody to tell: nothing is read of the reason.
+        if (engine.inspectorContextId(realm) == null) return 0;
         const reason = rejected.reasonValue() orelse runtime.JSValue.jsUndefined;
-        return engine.inspectorExceptionThrown(realm, reason, &.{ .message = "Uncaught (in promise)", .stack = rejected.site });
+        const said = Said.of(realm, reason);
+        defer said.deinit();
+        return engine.inspectorExceptionThrown(realm, reason, &.{ .message = "Uncaught (in promise)", .detailed_message = said.text, .page_url = realm.documentUrl() orelse "", .stack = rejected.site });
     }
     return 0;
 }
+
+/// What a console says of a rejection: "Uncaught (in promise) " and the
+/// reason's message, and where the message is from ("extract error
+/// information": V8's message for the value, an Error's throw site).
+const Said = struct {
+    allocator: std.mem.Allocator,
+    info: ?engine.ErrorInfo = null,
+    /// Null when there was no memory for it.
+    text: ?[]u8 = null,
+
+    fn of(realm: runtime.Context, reason: runtime.JSValue) Said {
+        var self: Said = .{ .allocator = realm.allocator };
+        const info = engine.extractErrorInformation(realm, reason, self.allocator) catch return self;
+        self.info = info;
+        // V8 words the message of a thrown value "Uncaught <value>"; DevTools
+        // says where it was not caught.
+        const uncaught = "Uncaught ";
+        const rest = if (std.mem.startsWith(u8, info.message, uncaught)) info.message[uncaught.len..] else info.message;
+        self.text = std.mem.concat(self.allocator, u8, &.{ "Uncaught (in promise) ", rest }) catch null;
+        return self;
+    }
+
+    fn deinit(self: *const Said) void {
+        if (self.text) |text| self.allocator.free(text);
+        if (self.info) |info| {
+            self.allocator.free(info.message);
+            self.allocator.free(info.filename);
+        }
+    }
+};
 
 /// A rejection the inspector was told of got its handler:
 /// Runtime.exceptionRevoked (Blink's ThreadDebugger::PromiseRejectionRevoked).
@@ -674,22 +724,14 @@ fn revokeAtInspector(realm: runtime.Context, rejected: Rejected) void {
 fn reportToDeveloperConsole(realm: runtime.Context, rejected: Rejected) bool {
     const developer_console = @import("dom").developer_console;
     if (!developer_console.isAttached(realm)) return false;
-    const alloc = realm.allocator;
-    const reason = rejected.reasonValue() orelse runtime.JSValue.jsUndefined;
-    const info = engine.extractErrorInformation(realm, reason, alloc) catch return false;
-    defer alloc.free(info.message);
-    defer alloc.free(info.filename);
-    // V8 words the message of a thrown value "Uncaught <value>"; DevTools
-    // says where it was not caught.
-    const uncaught = "Uncaught ";
-    const rest = if (std.mem.startsWith(u8, info.message, uncaught)) info.message[uncaught.len..] else info.message;
-    const text = std.mem.concat(alloc, u8, &.{ "Uncaught (in promise) ", rest }) catch return false;
-    defer alloc.free(text);
+    const said = Said.of(realm, rejected.reasonValue() orelse runtime.JSValue.jsUndefined);
+    defer said.deinit();
+    const info = said.info orelse return false;
     return developer_console.report(&.{
         .realm = realm,
         .kind = .rejection,
         .level = .@"error",
-        .text = text,
+        .text = said.text orelse return false,
         .location = .{ .url = info.filename, .line = info.lineno, .column = info.colno },
     });
 }

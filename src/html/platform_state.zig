@@ -259,6 +259,17 @@ pub fn unloadingCleanup(realm: runtime.Context) void {
     platform.discardLayout(browser, dom.layout_source.nodeId(document));
 }
 
+/// The boxes that the platform's layout keeps of the documents of `scope`'s
+/// Browser go back, of each that nobody has asked about for `rest_ns`, and the next
+/// question about where something is makes them again; 0 for all of them. The
+/// answer is how long it is until the next ones go, or null (protocol 6.9
+/// releaseLayouts; GitHub #1529).
+pub fn releaseLayouts(scope: *runtime.BrowserScope, now: platform.Instant, rest_ns: u64) ?u64 {
+    if (platform.capabilities.layout == .unsupported) return null;
+    const state = scope.existing(PlatformState) orelse return null;
+    return platform.releaseLayouts(state.browser orelse return null, now, rest_ns);
+}
+
 fn environmentValue(document: *runtime.Instance, variable: @import("dom").style.environment_variables.Variable, x: u32, y: u32) ?f64 {
     const browser = of(document.ctx) orelse return null;
     comptime {
