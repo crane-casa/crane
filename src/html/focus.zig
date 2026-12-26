@@ -185,6 +185,9 @@ fn isFocusableByDefault(element: *Instance) bool {
     // WebKit HTMLDialogElement::supportsFocus returns true:
     // https://github.com/WebKit/WebKit/blob/main/Source/WebCore/html/HTMLDialogElement.cpp
     if (named(element, "dialog")) return true;
+    // Not in the text either: a video or an audio that shows its controls (Blink's HTMLMediaElement::SupportsFocus; Firefox 162 too),
+    // which the keyboard could not come to otherwise.
+    if (named(element, "video") or named(element, "audio")) return form_associated.hasAttribute(element, "controls");
     return isSummaryForParentDetails(element) or isNavigableContainer(element) or isEditingHost(element);
 }
 
@@ -483,6 +486,15 @@ pub fn fixupWaits(document: *Instance) bool {
     if (tabindexValue(element) == null and !isFocusableByDefault(element)) return true;
     if (delegatingShadowRoot(element) != null or isActuallyDisabled(element) or isHostInert(element)) return true;
     return !dom.style.engine.isKnownRenderedForFocus(element);
+}
+
+/// `fixupWaits` of what takes the focus from an element while no style of its document moves: a frame around the document is
+/// not shown any more, or may not be (GitHub #787), and a scroll container has the focus for as long as there is more in its
+/// box than it shows (`isScrollRegion`), which only a layout can say.
+pub fn fixupWaitsForBoxes(document: *Instance) bool {
+    const element = designatedAreaOf(document) orelse return dom.focused_area.get(document) != null;
+    if (!dom.style.engine.isKnownShown(document)) return true;
+    return tabindexValue(element) == null and !isFocusableByDefault(element) and !@import("layout_reads.zig").isCurrent(document);
 }
 
 /// Whether the top-level traversable `document` is in has system focus
