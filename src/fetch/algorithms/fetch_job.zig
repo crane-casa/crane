@@ -2104,7 +2104,7 @@ pub const FetchJob = struct {
             // it to the main fetch one level out.
             r = main_fetch.mainFetchFinish(self.params, true, r);
             self.depth -= 1;
-            r = http_fetch.httpRedirectFetchFinish(self.allocator, self.params, r) catch {
+            r = http_fetch.httpRedirectFetchFinish(self.params, r) catch {
                 return FetchError.OutOfMemory;
             };
         }
