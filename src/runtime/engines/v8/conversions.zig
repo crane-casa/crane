@@ -5227,7 +5227,7 @@ pub fn throwTypeError(
     defer v8.v8_String_Dispose(msg_str);
     const exception = v8.v8_Exception_TypeErrorInContext(context, msg_str) orelse return; // Failed to create exception
     defer v8.v8_Value_Dispose(exception);
-    v8.v8_Isolate_ThrowException(isolate, exception);
+    v8.v8_Isolate_ThrowMade(isolate, exception);
 }
 
 /// Throw a TypeError from a specific context's realm (for cross-realm support).
@@ -5275,7 +5275,7 @@ pub fn throwTypeErrorFromContext(
         return;
     };
     defer v8.v8_Value_Dispose(exception);
-    v8.v8_Isolate_ThrowException(isolate, exception);
+    v8.v8_Isolate_ThrowMade(isolate, exception);
 }
 
 /// Throw a RangeError in V8
@@ -5435,7 +5435,7 @@ pub fn throwDOMExceptionFromContext(
     log.debug("[throwDOMExceptionFromContext] name={s}\n", .{name});
     if (@import("context_manager.zig").get(context)) |realm| if (realm.world == protocol_engine.main_world) if (makeException(isolate, realm, name, message)) |made| {
         // Its wrapper is held by the engine from here.
-        v8.v8_Isolate_ThrowException(isolate, made.wrapper);
+        v8.v8_Isolate_ThrowMade(isolate, made.wrapper);
         return;
     };
     const exception = newDOMExceptionFromContext(isolate, context, name, message) orelse {

@@ -1473,6 +1473,9 @@ pub extern fn v8_Isolate_GetContextCounts(
     detached_contexts: ?*usize,
 ) void;
 pub extern fn v8_Isolate_ThrowException(isolate: *Isolate, exception: *Value) void;
+/// `v8_Isolate_ThrowException` of an exception that was made for it a moment ago, by a member that a script called: its own `stack` says
+/// where it was thrown, and V8 makes no message that says it again.
+pub extern fn v8_Isolate_ThrowMade(isolate: *Isolate, exception: *Value) void;
 /// A v8::ExternalMemoryAccounter: one agent's report of the host memory its
 /// objects keep alive (external_memory.zig), on the C++ heap. Made with
 /// `_New`, moved with `_Update`, ended with `_Delete` (which takes back what
