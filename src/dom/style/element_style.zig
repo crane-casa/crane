@@ -522,6 +522,12 @@ pub const ElementStyle = struct {
         blank: bool = false,
         _: u2 = 0,
 
+        /// Whether a match asked what is in the element, whichever child it is: one test of three
+        /// facts, which nearly no element has.
+        pub inline fn goByContents(self: @This()) bool {
+            return self.empty or self.edge_nodes or self.blank;
+        }
+
         pub fn any(self: Structure) bool {
             return @as(u16, @bitCast(self)) != 0;
         }

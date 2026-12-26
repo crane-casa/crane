@@ -4077,14 +4077,16 @@ fn childListInvalidation(features: *Features, parent: *NodeBase, of_parent: OfPa
     if (!inserted) if (summaryNowShown(parent, node)) |shown| {
         if (!markInserted(shown)) return false;
     };
-    // :empty: the parent's state flips when the node was its only element
-    // or text with data (Blink's Element::CheckForEmptyStyleChange).
-    if (flags.empty and isContent(node) and !hasContentChild(parent, if (inserted) node else null)) {
-        if (!invalidateStructural(parent, features.structural.empty)) return false;
+    if (flags.goByContents()) {
+        // :empty: the parent's state flips when the node was its only element
+        // or text with data (Blink's Element::CheckForEmptyStyleChange).
+        if (flags.empty and isContent(node) and !hasContentChild(parent, if (inserted) node else null)) {
+            if (!invalidateStructural(parent, features.structural.empty)) return false;
+        }
+        // HTML 15.3.9: in quirks mode what is first or last in a body or a cell, and what has nothing in
+        // it, has other margins of the sheet's, where a style match asked (html-quirks.css).
+        if ((flags.edge_nodes or flags.blank) and margin_quirks.isSubstantial(node) and !quirkMarginsMoved(parent, flags, previous, next)) return false;
     }
-    // HTML 15.3.9: in quirks mode what is first or last in a body or a cell, and what has nothing in
-    // it, has other margins of the sheet's, where a style match asked (html-quirks.css).
-    if ((flags.edge_nodes or flags.blank) and margin_quirks.isSubstantial(node) and !quirkMarginsMoved(parent, flags, previous, next)) return false;
     // The sibling checks see elements only (an element was inserted or
     // removed; a text or comment child moves no element's position).
     if (node.node_type != NodeBase.ELEMENT_NODE) return true;
