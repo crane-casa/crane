@@ -310,3 +310,164 @@ test "a box with a formatting context of its own, a table or a picture stands be
         },
     });
 }
+
+test "a float before a box with a border or a padding above its contents stands where that box begins, whatever is in it (CSS 2 8.3.1, 9.5)" {
+    // (Safari 27.3 says the same. A random page found it: the lines of a padded box beside a picture that floats were moved aside where the
+    // picture had ended, by as much as its padding.)
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "an empty block in the next one, which has padding above it",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=o><div t=f style="float:left;width:20px;height:20px"></div><div t=a style="padding-top:10px"><div t=e></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,20 | o=0,0,400,10 | f=0,0,20,20 | a=0,0,400,10 | e=0,10,400,0",
+        },
+        .{
+            .what = "or a border",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=o><div t=f style="float:left;width:20px;height:20px"></div><div t=a style="border-top:10px solid"><div t=e></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,20 | o=0,0,400,10 | f=0,0,20,20 | a=0,0,400,10 | e=0,10,400,0",
+        },
+        .{
+            .what = "two of them, one in the other",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=o><div t=f style="float:left;width:20px;height:20px"></div><div t=a style="padding-top:4px"><div t=b style="padding-top:6px"><div t=e></div></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,20 | o=0,0,400,10 | f=0,0,20,20 | a=0,0,400,10 | b=0,4,400,6 | e=0,10,400,0",
+        },
+        .{
+            .what = "a line below the float is not beside it",
+            .page =
+            \\<div t=c style="width:50px"><div t=o><div t=f style="float:left;width:20px;height:20px"></div><div t=a style="padding-top:10px"><div></div></div></div><div t=p><span t=x>AAA</span> <span t=y>AAA</span></div></div>
+            ,
+            .browser = "c=0,0,50,30 | o=0,0,50,10 | f=0,0,20,20 | a=0,0,50,10 | p=0,10,50,20 | x=20,10,30,10 | y=0,20,30,10",
+        },
+        .{
+            .what = "margins above the two are one, and the float is below them",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=o style="margin-top:7px"><div t=f style="float:left;width:20px;height:20px"></div><div t=a style="margin-top:12px;padding-top:10px"><div t=e></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,32 | o=0,12,400,10 | f=0,12,20,20 | a=0,12,400,10 | e=0,22,400,0",
+        },
+        .{
+            .what = "a margin in the padded one moves nothing above it",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=o><div t=f style="float:left;width:20px;height:30px"></div><div t=a style="padding-top:10px"><div t=e style="margin-top:5px;height:3px"></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,30 | o=0,0,400,18 | f=0,0,20,30 | a=0,0,400,18 | e=0,15,400,3",
+        },
+        .{
+            .what = "a float in the padded one begins below the padding, beside the first",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=o><div t=f style="float:left;width:20px;height:20px"></div><div t=a style="padding-top:10px"><div t=e></div><div t=g style="float:left;width:20px;height:20px"></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,30 | o=0,0,400,10 | f=0,0,20,20 | a=0,0,400,10 | e=0,10,400,0 | g=20,10,20,20",
+        },
+        .{
+            .what = "one that clears stands below the float",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=o><div t=f style="float:left;width:20px;height:20px"></div><div t=a style="padding-top:10px"><div t=e></div></div></div><div t=k style="clear:left;height:5px"></div></div>
+            ,
+            .browser = "c=0,0,400,25 | o=0,0,400,10 | f=0,0,20,20 | a=0,0,400,10 | e=0,10,400,0 | k=0,20,400,5",
+        },
+        .{
+            .what = "without the padding its margin moves the float",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=o><div t=f style="float:left;width:20px;height:20px"></div><div t=a><div t=e style="margin-top:9px;height:3px"></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,29 | o=0,9,400,3 | f=0,9,20,20 | a=0,9,400,3 | e=0,9,400,3",
+        },
+        .{
+            .what = "a paragraph in the padded box has two lines beside the float, and the others below it",
+            .page =
+            \\<div t=o style="width:60px"><div><div t=f style="float:left;width:20px;height:30px"></div><div style="padding-top:10px"><div><span t=a>AAA</span> <span t=b>AAA</span> <span t=c>AAA</span> <span t=d>AAA</span></div></div></div></div>
+            ,
+            .browser = "o=0,0,60,50 | f=0,0,20,30 | a=20,10,30,10 | b=20,20,30,10 | c=0,30,30,10 | d=0,40,30,10",
+        },
+        .{
+            .what = "and so with a margin of its own",
+            .page =
+            \\<div t=o style="width:60px"><div><div t=f style="float:left;width:20px;height:30px"></div><div style="padding-top:10px"><div style="margin-top:5px"><span t=a>AAA</span> <span t=b>AAA</span> <span t=c>AAA</span> <span t=d>AAA</span></div></div></div></div>
+            ,
+            .browser = "o=0,0,60,55 | f=0,0,20,30 | a=20,15,30,10 | b=20,25,30,10 | c=0,35,30,10 | d=0,45,30,10",
+        },
+        .{
+            .what = "a word before a block in the padded one",
+            .page =
+            \\<div t=o style="width:60px"><div><div t=f style="float:left;width:20px;height:30px"></div><div style="padding-top:10px"><span t=a>AAA</span><div><span t=b>AAA</span> <span t=c>AAA</span></div></div></div></div>
+            ,
+            .browser = "o=0,0,60,40 | f=0,0,20,30 | a=20,10,30,10 | b=20,20,30,10 | c=0,30,30,10",
+        },
+        .{
+            .what = "a block in an inline box in the padded one",
+            .page =
+            \\<div t=o style="width:60px"><div><div t=f style="float:left;width:20px;height:30px"></div><div style="padding-top:10px"><span><div><span t=a>AAA</span> <span t=b>AAA</span> <span t=c>AAA</span></div></span></div></div></div>
+            ,
+            .browser = "o=0,0,60,40 | f=0,0,20,30 | a=20,10,30,10 | b=20,20,30,10 | c=0,30,30,10",
+        },
+        .{
+            .what = "a float at each side",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=o><div t=f style="float:left;width:20px;height:20px"></div><div t=g style="float:right;width:30px;height:12px"></div><div t=a style="padding-top:10px"><div t=e></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,20 | o=0,0,400,10 | f=0,0,20,20 | g=370,0,30,12 | a=0,0,400,10 | e=0,10,400,0",
+        },
+        .{
+            .what = "the float is in a block with nothing else",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=o><div t=n><div t=f style="float:left;width:20px;height:20px"></div></div><div t=a style="padding-top:10px"><div t=e style="margin-top:4px"></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,20 | o=0,0,400,10 | n=0,0,400,0 | f=0,0,20,20 | a=0,0,400,10 | e=0,14,400,0",
+        },
+        .{
+            .what = "a block with nothing but a margin between the two",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=o><div t=f style="float:left;width:20px;height:20px"></div><div t=m style="margin-top:6px"></div><div t=a style="padding-top:10px"><div t=e></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,26 | o=0,6,400,10 | f=0,6,20,20 | m=0,6,400,0 | a=0,6,400,10 | e=0,16,400,0",
+        },
+        .{
+            .what = "the padded one is in a block with a margin of its own",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=o><div t=f style="float:left;width:20px;height:20px"></div><div t=n style="margin-top:3px"><div t=a style="margin-top:8px;padding-top:10px"><div t=e style="margin-top:4px;height:1px"></div></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,28 | o=0,8,400,15 | f=0,8,20,20 | n=0,8,400,15 | a=0,8,400,15 | e=0,22,400,1",
+        },
+        .{
+            .what = "a margin that is less than nothing",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=o style="margin-top:9px"><div t=f style="float:left;width:20px;height:20px"></div><div t=a style="margin-top:-4px;padding-top:10px"><div t=e></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,25 | o=0,5,400,10 | f=0,5,20,20 | a=0,5,400,10 | e=0,15,400,0",
+        },
+        .{
+            .what = "the padded one clears, and stands below the float",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=o><div t=f style="float:left;width:20px;height:20px"></div><div t=a style="clear:left;padding-top:10px"><div t=e></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,30 | o=0,0,400,30 | f=0,0,20,20 | a=0,20,400,10 | e=0,30,400,0",
+        },
+        .{
+            .what = "it clears the other side, where there is none",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=o><div t=f style="float:left;width:20px;height:20px"></div><div t=a style="clear:right;padding-top:10px"><div t=e></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,20 | o=0,0,400,10 | f=0,0,20,20 | a=0,0,400,10 | e=0,10,400,0",
+        },
+        .{
+            .what = "one that clears is in the padded one",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=o><div t=f style="float:left;width:20px;height:20px"></div><div t=a style="padding-top:10px"><div t=e style="clear:left;height:3px"></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,23 | o=0,0,400,23 | f=0,0,20,20 | a=0,0,400,23 | e=0,20,400,3",
+        },
+        .{
+            .what = "what makes a context of its own is in the padded one, and stands beside the float",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=o><div t=f style="float:left;width:20px;height:25px"></div><div t=a style="padding-top:10px"><div t=e style="overflow:hidden;height:5px"></div><div t=g style="overflow:hidden;height:15px"></div><div t=k style="overflow:hidden;height:5px"></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,35 | o=0,0,400,35 | f=0,0,20,25 | a=0,0,400,35 | e=20,10,380,5 | g=20,15,380,15 | k=0,30,400,5",
+        },
+    });
+}
