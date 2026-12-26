@@ -9,7 +9,7 @@
 # libc++'s headers and the compile flags a consumer needs, read from the build), icu/ (ICU's public
 # headers and the defines a consumer compiles them with, read from the build), checks.tsv (see "THE
 # CHECKS"), args.gn, PROVENANCE, SHA256SUMS, LICENSES.txt (see "LICENSES"), ninja-tail.txt, rust.txt and
-# smoke.txt. Four small changes of the sources are Crane's ("THE PATCHES").
+# smoke.txt. Five small changes of the sources are Crane's ("THE PATCHES").
 #
 #   scripts/build-v8.sh [--static|--dynamic] [--profile=none|builtins|published] [--thinlto|--no-thinlto] <step>...
 #                (in this order the first time; `all` runs them all)
@@ -73,7 +73,7 @@
 # THE PATCHES. V8 and Chromium's build files are the pinned commits' but for scripts/v8-patches/*.patch, applied in
 # the order of their names by `checkout`. Each says what it is for, which commit of V8 it is or which function it
 # changes, how it is tested, and when it goes. Two are repairs of V8's own that its 16.0 branch did not have on the day
-# of the build, one is a repair that V8 does not have, and one is the C++ runtime on a Mac. A patch is for a fault that
+# of the build, two are repairs that V8 does not have, and one is the C++ runtime on a Mac. A patch is for a fault that
 # ends the browser or lets a page keep it from ending, and that no setting of V8's takes away; the archive names each
 # with its SHA-256 (PROVENANCE) and brings the files along (patches/).
 #
