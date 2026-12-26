@@ -236,6 +236,7 @@ pub const SVGMarkerElement = struct {
             "releasePointerCapture",
             "hasPointerCapture",
             "requestPointerLock",
+            "scrollIntoViewIfNeeded",
             "getRegionFlowRanges",
             "getBoxQuads",
             "convertQuadFromNode",

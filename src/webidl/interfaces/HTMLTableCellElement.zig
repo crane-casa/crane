@@ -204,6 +204,7 @@ pub const HTMLTableCellElement = struct {
             "releasePointerCapture",
             "hasPointerCapture",
             "requestPointerLock",
+            "scrollIntoViewIfNeeded",
             "getRegionFlowRanges",
             "getBoxQuads",
             "convertQuadFromNode",

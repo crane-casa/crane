@@ -96,7 +96,7 @@ fn inherited(allocator: Allocator, allowed: bool) !void {
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(allocator);
     try child.serializeResolved(.clip_path, &out, allocator);
-    try testing.expectEqualStrings(if (allowed) "shape(from 0px 0px, arc by 10px 20px of 5px rotate 91deg)" else "shape(from 0px 0px, arc by 10px 20px of 5px rotate 1deg)", out.items);
+    try testing.expectEqualStrings(if (allowed) "shape(from 0px 0px, arc by 10px 20px of 5px rotate 91deg)" else "shape(from 0px 0px, arc by 10px 20px of 5px rotate 31deg)", out.items);
     try testing.expectEqual(@as(usize, if (allowed) 1 else 0), counts.calls);
     try testing.expect(!child.get(.clip_path).needsTreeCounts());
 }

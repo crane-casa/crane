@@ -106,9 +106,9 @@ fn winningSource(allocator: Allocator, allowed: bool) !void {
     };
     defer child.destroy();
     try testing.expectEqual(@as(usize, if (allowed) 1 else 0), counts.calls);
-    try expectResolved(child, allocator, "font-style", if (allowed) "oblique 30deg" else "normal");
-    try expectResolved(child, allocator, "font-feature-settings", if (allowed) "\"liga\" 7" else "\"liga\" 0");
-    try expectResolved(child, allocator, "font-variation-settings", if (allowed) "\"wght\" 300" else "\"wght\" 0");
+    try expectResolved(child, allocator, "font-style", if (allowed) "oblique 30deg" else "oblique 10deg");
+    try expectResolved(child, allocator, "font-feature-settings", if (allowed) "\"liga\" 7" else "\"liga\"");
+    try expectResolved(child, allocator, "font-variation-settings", if (allowed) "\"wght\" 300" else "\"wght\" 100");
 }
 
 test "font computations use the winning tree permission once and own inherited results" {

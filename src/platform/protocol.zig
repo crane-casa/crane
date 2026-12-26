@@ -2201,13 +2201,18 @@ pub const LayoutStyle = extern struct {
     z_index: i32 = 0,
     font_size: f64 = 16,
     line_height: LayoutLineHeight = .{},
-    /// The first generic family in the `font-family` list (`none`: the list
-    /// names none - the user agent's default font then).
+    /// The generic family that ends the `font-family` list: `serif`, `sans_serif`,
+    /// `monospace` or `system_ui`, which there is a font for everywhere (`none`:
+    /// the list has none of these - the user agent's default font then).
     font_generic: LayoutGenericFamily = .none,
-    /// The list's named families before its first generic one, ASCII-
-    /// lowercased and comma-separated (truncated to the buffer): which of
-    /// them is available is the renderer's to decide.
-    font_family: [64]u8 = @splat(0),
+    /// The list's families before that one, ASCII-lowercased and comma-separated
+    /// (a name that has no room is left out: of the lists on 43 much visited sites
+    /// a third is longer than 64 bytes, and those of one of them are longer than
+    /// 128): which of them is available is the renderer's to decide. The other
+    /// generic families are among them by their names (`ui-sans-serif`,
+    /// `cursive`): one without a font "must be treated as not matching anything",
+    /// and the next family counts (CSS Fonts 4 2.1.3).
+    font_family: [128]u8 = @splat(0),
     font_family_len: u8 = 0,
     font_italic: bool = false,
     font_weight: f32 = 400,
@@ -2216,6 +2221,9 @@ pub const LayoutStyle = extern struct {
     word_spacing: f64 = 0,
     text_indent: LayoutLength = LayoutLength.fixed(0),
     text_align: TextAlign = .start,
+    /// `text_align`, which is left, center or right then, is of the blocks in the box too (HTML 15.2 "align descendants": `<center>`, and `align` on
+    /// a `<div>`, a row or a cell; the browsers' `-webkit-center` and its like): one in the flow with no automatic margin stands so in the room beside it.
+    aligns_blocks: bool = false,
     text_transform: TextTransform = .none,
     white_space_collapse: WhiteSpaceCollapse = .collapse,
     text_wrap_mode: TextWrapMode = .wrap,
@@ -2259,8 +2267,9 @@ pub const LayoutStyle = extern struct {
     /// it had no contents, then by `contain-intrinsic-size`.
     size_containment: SizeContainment = .none,
     /// `contain-intrinsic-width` and `-height` (CSS Sizing 4 5.1) in px; a
-    /// negative value is `none`. `auto <length>` gives its length (no
-    /// last-remembered size is kept here).
+    /// negative value is `none`. `auto <length>` gives its length, or, of a
+    /// box that skips its contents, the size that the element remembers from
+    /// before it did (5.2.1).
     contain_intrinsic_width: f64 = -1,
     contain_intrinsic_height: f64 = -1,
     /// The box keeps one line when it has no in-flow content: an editing
@@ -2449,8 +2458,15 @@ pub const NaturalSize = extern struct {
     ratio: f64 = 0,
     /// An object element that represents its nested content (its fallback):
     /// an ordinary element whose children are laid out, not a replaced box
-    /// (HTML 15.4.1).
+    /// (HTML 15.4.1). Or an img or an image button that shows its alternative
+    /// text in the place of a picture that is not there (15.4.2): that is what
+    /// `LayoutSource.text` answers for it, and its `style` is that of an
+    /// ordinary element too (GitHub #1505).
     nested_content: bool = false,
+    /// The size is that of a sign where a picture did not come (HTML 15.4.2):
+    /// its ratio counts only where the style gives none. So the box is as high
+    /// for its width as the picture's would have been (GitHub #1505).
+    stands_in: bool = false,
 };
 
 pub const QuirksMode = enum(u8) { no_quirks = 0, quirks = 1, limited_quirks = 2 };

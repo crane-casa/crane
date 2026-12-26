@@ -891,9 +891,14 @@ const Flex = struct {
     /// is by the contents.
     fn definiteBase(self: *const Flex, style: *const LayoutStyle, item: *const Item) ?f64 {
         const basis = self.basisOf(style);
-        const main = self.definiteMain();
-        if (basis.kind == .stretch) return @max(0, (main orelse return null) - item.around(self.axes));
-        return style_mod.contentSize(style, basis, main, if (self.axes.across) item.extra_width else item.extra_height);
+        if (basis.kind == .stretch) return self.filling(item);
+        return style_mod.contentSize(style, basis, self.definiteMain(), if (self.axes.across) item.extra_width else item.extra_height);
+    }
+
+    /// The size on the main axis of the content box of an `item` that fills its container
+    /// (CSS Sizing 3 4.2 `stretch`), null where that has none before its items have theirs.
+    fn filling(self: *const Flex, item: *const Item) ?f64 {
+        return @max(0, (self.definiteMain() orelse return null) - item.around(self.axes));
     }
 
     noinline fn whatToAsk(self: *Flex, item: *Item) enum { nothing, widths, height } {
@@ -976,7 +981,8 @@ const Flex = struct {
         const contents: Contents = if (item.asks) try self.contentsOf(box, item) else .{};
         const basis = self.basisOf(style);
         // `fit-content`: of the room that the line has for it alone.
-        const room = if (main) |size| @max(0, size - item.around(self.axes)) else if (self.pressed) 0 else inf;
+        const filling_size = self.filling(item);
+        const room = filling_size orelse if (self.pressed) 0 else inf;
         // A, or C and E: "its used flex basis in place of its main size, treating a
         // value of content as max-content".
         item.base = self.definiteBase(style, item) orelse switch (basis.kind) {
@@ -988,12 +994,12 @@ const Flex = struct {
         const min = if (across) style.min_width else style.min_height;
         // (Asked how narrow it may be, one that is no wider than its contents is that:
         // Chrome and Firefox.)
-        item.most = if (block.isNamed(max)) contents.named(max.kind, if (self.pressed) inf else room) else if (style_mod.resolve(style, max, main)) |most| @max(0, most - extra) else inf;
+        item.most = if (block.isNamed(max)) contents.named(max.kind, if (self.pressed) inf else room) else if (max.kind == .stretch) filling_size orelse inf else if (style_mod.resolve(style, max, main)) |most| @max(0, most - extra) else inf;
         // 4.5: the content-based minimum size is no more than the size that the item
         // says, nor than its largest one.
         item.least = if (self.hasAutomaticMinimum(box))
             (if (item.asks) @min(self.specified(box, item) orelse inf, contents.suggested, item.most) else 0)
-        else if (block.isNamed(min)) contents.named(min.kind, room) else if (style_mod.resolve(style, min, main)) |least| @max(0, least - extra) else 0;
+        else if (block.isNamed(min)) contents.named(min.kind, room) else if (min.kind == .stretch) filling_size orelse 0 else if (style_mod.resolve(style, min, main)) |least| @max(0, least - extra) else 0;
         if (block.growsWithContents(style)) item.least = @max(item.least, contents.least);
         item.most = @max(item.most, item.least);
         item.hypothetical = @max(item.least, @min(item.most, item.base));
@@ -1059,7 +1065,7 @@ const Flex = struct {
         // 9.2 step 3 B, CSS Sizing 4 4.2: from its other size, but no smaller than its
         // contents need.
         const other = cross orelse if (across) return out else record.measured.width - item.frame_width;
-        const size = @max(0, style_mod.bounded(if (across) (other + item.extra_height) * ratio - item.extra_width else (other + item.extra_width) / ratio - item.extra_height));
+        const size = if (across) block.ratioWidth(style, other, item.extra_width, item.extra_height) else block.ratioHeight(style, other, item.extra_width, item.extra_height).?;
         return .{ .least = size, .most = size, .suggested = @max(size, out.suggested) };
     }
 
@@ -1089,11 +1095,42 @@ const Flex = struct {
         return item.frame_width + block.within(style, own, self.width, item.extra_width, self.widthsOf(box, item, item.main), own);
     }
 
+    /// The border box across its line of an item that is not stretched, where its least or its
+    /// largest size there is `stretch`: no less, or no more, than the line has room for, once
+    /// that is known (Chrome). Until then it was what the container has room for. NaN where that
+    /// comes to the same, and of any other item: it makes that itself.
+    noinline fn heldByLine(self: *const Flex, item: *const Item, line: f64) f64 {
+        if (self.line_cross != null) return nan;
+        const axes = self.axes;
+        const box = self.ctx.tree.get(item.box);
+        const style = box.style;
+        const least = if (axes.across) style.min_height else style.min_width;
+        const most = if (axes.across) style.max_height else style.max_width;
+        if (least.kind != .stretch and most.kind != .stretch) return nan;
+        const frame = item.crossFrame(axes);
+        const room = @max(0, line - axes.crossOf(&item.margin) - frame);
+        // As large as it says, or as its contents are, held to what the other of the two says.
+        const own = if (axes.across) high: {
+            const height = style_mod.contentSize(style, style.height, self.height, item.extra_height) orelse self.heightByWidth(box, item, item.main).?;
+            break :high block.withinHeight(style, height, self.height, item.extra_height, self.ofItself(box, item, item.main));
+        } else wide: {
+            const width = style_mod.contentSize(style, style.width, self.width, item.extra_width) orelse item.cross - frame;
+            break :wide block.within(style, width, self.width, item.extra_width, self.widthsOf(box, item, item.main), width);
+        };
+        const below = if (most.kind == .stretch) @min(own, room) else own;
+        const size = frame + if (least.kind == .stretch) @max(below, room) else below;
+        return if (size == item.cross) nan else size;
+    }
+
     /// How high an item of a row is of itself, `width` wide, where that holds it (block.zig
     /// `withinHeight`). Null of one that is not held so, or was not measured yet.
     fn ofItself(self: *const Flex, box: *const Box, item: *const Item, width: ?f64) ?f64 {
+        return if (block.isHeldHigh(box.style)) self.heightByWidth(box, item, width) else null;
+    }
+
+    /// The same of any: what its ratio makes of `width`, or how high its contents are.
+    fn heightByWidth(self: *const Flex, box: *const Box, item: *const Item, width: ?f64) ?f64 {
         const style = box.style;
-        if (!block.isHeldHigh(style)) return null;
         const tree = self.ctx.tree;
         if (box.replaced != .no) return replaced.mainSizeOfItem(box, tree.naturals.get(item.box), self.width, self.height, item.extra_width, item.extra_height, false, width, self.roomFor(item));
         const main = width orelse return null;
@@ -1556,7 +1593,7 @@ const Flex = struct {
     /// (9.8 cases 3 and 4); in a column where the container's is, where its flex basis
     /// was, and where it is of its width (cases 1 and 2).
     noinline fn give(self: *Flex, line: *const Line, item: *const Item) void {
-        self.ctx.tree.itemOf(item.box).?.offered = self.givenTo(item, if (item.stretches) self.stretchedAcross(item, line.cross) else nan);
+        self.ctx.tree.itemOf(item.box).?.offered = self.givenTo(item, if (item.stretches) self.stretchedAcross(item, line.cross) else self.heldByLine(item, line.cross));
         self.offer.baseline = self.baselineAsked(item);
     }
 

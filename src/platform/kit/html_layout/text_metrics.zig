@@ -76,6 +76,17 @@ pub const Face = struct {
     }
 };
 
+/// The families that `Font.characterWidths` counts zeros for: each asked of Chrome 160.
+/// (It goes by the capitals of the name too, and pages write these as they are.)
+const without_average: std.StaticStringMap(void) = .initComptime(.{
+    .{"helvetica"},           .{"times"},          .{"courier"},        .{"lucida grande"}, .{"geneva"},
+    .{"monaco"},              .{"gill sans"},      .{"symbol"},         .{"hoefler text"},  .{"osaka"},
+    .{"american typewriter"}, .{"cochin"},         .{"chalkboard"},     .{"marker felt"},   .{"arial hebrew"},
+    .{"corsiva hebrew"},      .{"raanana"},        .{"new peninim mt"}, .{"euphemia ucas"}, .{"inaimathi"},
+    .{"mshtakan"},            .{"hei"},            .{"kai"},            .{"stheiti"},       .{"applegothic"},
+    .{"applemyungjo"},        .{"apple ligothic"}, .{"apple lisung"},   .{"apple symbols"}, .{"apple braille"},
+});
+
 /// A face at a size: what a run is measured with.
 pub const Font = struct {
     face: *const Face,
@@ -92,7 +103,7 @@ pub const Font = struct {
         const bold = style.font_weight >= 600;
         const settled: ?u8 = if (families.len == 1 and families[0] -% 1 < names.len) families[0] - 1 else null;
         return .{
-            .face = if (settled) |number| names[number].face(bold) else if (families.len == 0) genericFace(style.font_generic, bold) else faceFor(families, style.font_generic, bold),
+            .face = if (settled) |number| names[number].face(bold) else faceFor(families, style.font_generic, bold),
             .size = style.font_size,
             .letter_spacing = style.letter_spacing,
             .word_spacing = style.word_spacing,
@@ -127,14 +138,22 @@ pub const Font = struct {
         return self.ascent() + self.descent() + gap;
     }
 
-    /// An average character's advance and the widest one's, in whole px as Blink
-    /// has them (GetAvgCharWidth, SimpleFontData::MaxCharWidth).
-    pub fn averageAdvance(self: Font) f64 {
-        return @round(@as(f64, @floatFromInt(self.face.average)) * self.size / units_per_em);
+    /// How wide an average character is, in whole px where that is more, and the
+    /// widest one, in whole px: what a text field and a text area are as wide as, as
+    /// Chrome 160 answers. In `style` the list may begin with the name of a font whose
+    /// files on a Mac do not say the first: it is a zero's advance then, and nothing is
+    /// known of the widest, whatever font the list comes to (LayoutTextControl::
+    /// HasValidAvgCharWidth; so does WebKit).
+    pub fn characterWidths(self: Font, style: *const platform.LayoutStyle) [2]f64 {
+        var names = std.mem.splitScalar(u8, style.family(), ',');
+        if (without_average.has(names.first())) return .{ self.ofFace(self.face.advances['0' - 0x20]), 0 };
+        const exact = self.ofFace(self.face.average);
+        return .{ @max(exact, @round(exact)), @round(self.ofFace(self.face.widest)) };
     }
 
-    pub fn widestAdvance(self: Font) f64 {
-        return @round(@as(f64, @floatFromInt(self.face.widest)) * self.size / units_per_em);
+    /// `units` of the face at the size that FreeType gives it, in 64ths of a px: 13.3333 px is 13.328.
+    fn ofFace(self: Font, units: u16) f64 {
+        return @as(f64, @floatFromInt(units)) * (@floor(self.size * 64) / 64) / units_per_em;
     }
 
     /// The advance of one code point, before letter- and word-spacing.
@@ -395,7 +414,8 @@ fn isWide(cp: u21) bool {
 /// The face Chrome on Linux would use: the first family in `families` a
 /// table knows, else `generic`'s default, else Times New Roman's.
 pub fn faceFor(families: []const u8, generic: platform.LayoutGenericFamily, bold: bool) *const Face {
-    return if (firstNamed(families)) |known| known.face(bold) else genericFace(generic, bold);
+    if (families.len != 0) if (firstNamed(families)) |known| return known.face(bold);
+    return ofGeneric(generic, bold) orelse if (bold) &liberation_serif_bold else &liberation_serif;
 }
 
 /// The style that a source gave just now, `style`, with a list of families that is taken apart here, once for as long as it stands: the number in `names` of the first family
@@ -417,18 +437,22 @@ fn firstNamed(families: []const u8) ?*const Name {
     return null;
 }
 
-fn genericFace(generic: platform.LayoutGenericFamily, bold: bool) *const Face {
+/// The face of `generic`, null where Chrome has none on Linux: such a family "must be treated as not matching anything" (CSS Fonts 4 2.1.3). (Not a fault on
+/// another system: this kit measures as on Linux on each. A browser on a Mac has `system-ui` and `ui-*` in San Francisco, and one on Windows the first in Segoe
+/// UI. On Linux `system-ui` is what the system falls back to for a font that it has not, DejaVu Sans, in Chrome and in Firefox.)
+fn ofGeneric(generic: platform.LayoutGenericFamily, bold: bool) ?*const Face {
     return switch (generic) {
-        .sans_serif, .ui_sans_serif, .system_ui, .ui_rounded => if (bold) &liberation_sans_bold else &liberation_sans,
-        .monospace, .ui_monospace => &dejavu_sans_mono,
-        .cursive, .fantasy, .emoji, .fangsong => if (bold) &dejavu_sans_bold else &dejavu_sans,
-        .none, .serif, .ui_serif, .math => if (bold) &liberation_serif_bold else &liberation_serif,
+        .none, .serif => if (bold) &liberation_serif_bold else &liberation_serif,
+        .sans_serif => if (bold) &liberation_sans_bold else &liberation_sans,
+        .monospace => &dejavu_sans_mono,
+        .system_ui => if (bold) &dejavu_sans_bold else &dejavu_sans,
+        .cursive, .fantasy, .emoji, .fangsong, .math, .ui_serif, .ui_sans_serif, .ui_monospace, .ui_rounded => null,
     };
 }
 
-/// The metrics of the face for `family`, or of `generic`'s where it is empty (platform.textMetrics): null for a family that no table knows.
+/// The metrics of the face for `family`, or of `generic`'s where it is empty (platform.textMetrics): null for one that there is no face for.
 pub fn metricsOf(family: []const u8, generic: platform.LayoutGenericFamily, bold: bool) ?platform.FontMetrics {
-    const face = if (family.len != 0) (named(family) orelse return null).face(bold) else genericFace(generic, bold);
+    const face = if (family.len != 0) (named(family) orelse return null).face(bold) else ofGeneric(generic, bold) orelse return null;
     return .{
         .units_per_em = 2048,
         .ascent = @floatFromInt(face.ascent),
@@ -459,6 +483,10 @@ const names = [_]Name{
     .{ .name = "times new roman", .regular = &liberation_serif, .bold = &liberation_serif_bold },
     .{ .name = "times", .regular = &liberation_serif, .bold = &liberation_serif_bold },
     .{ .name = "liberation serif", .regular = &liberation_serif, .bold = &liberation_serif_bold },
+    // (These three are as wide as Liberation's, which fontconfig has for them.)
+    .{ .name = "tinos", .regular = &liberation_serif, .bold = &liberation_serif_bold },
+    .{ .name = "arimo", .regular = &liberation_sans, .bold = &liberation_sans_bold },
+    .{ .name = "cousine", .regular = &liberation_mono, .bold = &liberation_mono },
     .{ .name = "arial", .regular = &liberation_sans, .bold = &liberation_sans_bold },
     .{ .name = "helvetica", .regular = &liberation_sans, .bold = &liberation_sans_bold },
     .{ .name = "liberation sans", .regular = &liberation_sans, .bold = &liberation_sans_bold },
@@ -468,7 +496,6 @@ const names = [_]Name{
     .{ .name = "dejavu serif", .regular = &dejavu_serif, .bold = &dejavu_serif_bold },
     .{ .name = "dejavu sans", .regular = &dejavu_sans, .bold = &dejavu_sans_bold },
     .{ .name = "dejavu sans mono", .regular = &dejavu_sans_mono, .bold = &dejavu_sans_mono },
-    .{ .name = "verdana", .regular = &dejavu_sans, .bold = &dejavu_sans_bold },
 };
 
 // A settled list is one byte: a number of `names`, and no name that is one letter long.

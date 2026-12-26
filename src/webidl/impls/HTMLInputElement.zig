@@ -691,7 +691,7 @@ pub fn installHooks() void {
     // where an engine traces it, is the collector's.
     dom.orphan_states.installRegistrySweep(Own);
     dom.orphan_states.installRegistrySweep(ImageButtons);
-    dom.image_sources.installImageButton(&pictureSize);
+    dom.image_sources.installImageButton(&pictureSize, &insteadOfPicture);
     dom.document_fetches.install(.{ .discard = discardImageRealm, .prepare_abort = prepareImageAbort, .abort = abortImageDocument });
 }
 
@@ -1032,6 +1032,13 @@ fn pictureChanged(instance: *runtime.Instance) void {
 fn pictureSize(instance: *runtime.Instance) ?dom.image_sources.Picture {
     if (typeOf(instance) != .image) return null;
     return .of((loaderOf(instance) orelse return null).image orelse return null);
+}
+
+/// What stands in its place where there is none: "a button whose content is the element's alternative text" (HTML 15.4.2), but while the
+/// picture is on its way (GitHub #1505).
+fn insteadOfPicture(instance: *runtime.Instance) dom.image_sources.Instead {
+    if (typeOf(instance) != .image) return .nothing;
+    return if (loaderOf(instance)) |loader| (if (loader.expectsImage()) .nothing else .text) else .text;
 }
 
 /// The record of `instance`'s image, made now; null without memory.

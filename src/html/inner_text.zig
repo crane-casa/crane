@@ -82,8 +82,14 @@ fn renderedText(buffers: *Buffers, element: *runtime.Instance, stats: ?*Stats) !
         if (builtin.mode == .debug) try checkUnprepared(element, node, text);
         return .initOwned(text);
     };
-    return .initOwned((try preparedText(buffers, element, node, stats, null)) orelse
-        return (try interfaces.Node.get_textContent(element)) orelse .empty);
+    return .initOwned((try preparedText(buffers, element, node, stats, null)) orelse {
+        // What `content-visibility: hidden` or a closed details skips is not being
+        // rendered, and its text content is no text that anybody sees: it is empty in
+        // Chrome and Firefox (WPT css/css-contain/content-visibility/
+        // content-visibility-029.html; GitHub #1405).
+        if (try dom.style.engine.isSkipped(element)) return .empty;
+        return (try interfaces.Node.get_textContent(element)) orelse .empty;
+    });
 }
 
 /// The collection from `node`, a walk `provenWalk` answered for: steps 1-2

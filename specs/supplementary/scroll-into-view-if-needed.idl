@@ -1,0 +1,16 @@
+// Crane supplementary IDL - not in webref.
+// Element's scrollIntoViewIfNeeded(). No specification has it: CSSOM View's
+// scrollIntoView() with "nearest" for both sides is what it gave the idea for. Chrome and
+// Safari ship it, Firefox does not, and pages call it without asking whether it is there
+// (golden rule 2):
+//
+// - Blink, third_party/blink/renderer/core/dom/element.idl ("Non-standard APIs"):
+//   undefined scrollIntoViewIfNeeded(optional boolean centerIfNeeded = true).
+// - WebKit, Source/WebCore/dom/Element.idl: the same.
+//
+// The steps are Blink's Element::scrollIntoViewIfNeeded (src/html/scrolling.zig
+// `intoViewIfNeeded`). GitHub #1405.
+
+partial interface Element {
+  undefined scrollIntoViewIfNeeded(optional boolean centerIfNeeded = true);
+};

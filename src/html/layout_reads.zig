@@ -115,6 +115,16 @@ pub fn drawingOf(element: *runtime.Instance, allocator: std.mem.Allocator) std.m
     return .{ .drawing = drawing, .node = node };
 }
 
+/// How wide and how high the reference box is that the transform of `element` is by, in
+/// a drawing that has a box (CSS Transforms 1 7): null of the svg element that this is
+/// the box of, and of any element that is in none.
+pub fn referenceBoxOf(element: *runtime.Instance) ?[2]f64 {
+    const inside = (drawingOf(element, element.ctx.allocator) catch return null) orelse return null;
+    defer inside.deinit();
+    if (inside.node == inside.drawing.svg) return null;
+    return inside.drawing.referenceSize(inside.node) catch null;
+}
+
 /// `drawingOf`, and also of an SVG element that no renderer places, in no
 /// document or not displayed: what an outline needs no place for.
 pub fn shapeOf(element: *runtime.Instance, allocator: std.mem.Allocator) std.mem.Allocator.Error!?Inside {
@@ -485,6 +495,34 @@ pub fn forStyles(document: *runtime.Instance, question: dom.style.hooks.LayoutQu
         if (question == .is_current) return false;
         platform.forceLayout(browser, dom.layout_source.nodeId(document));
         return true;
+    }
+}
+
+/// CSS Sizing 4 5.2.1, "at the time that ResizeObserver events are determined and
+/// delivered": each element of `document` whose `contain-intrinsic-size` says `auto`
+/// remembers how large its content box is, where it has one that is shown and does
+/// not skip what is in it, and one that is in the document no more forgets what it
+/// was (dom.style.remembered_sizes). A document that says nothing of it is not asked.
+pub fn rememberSizes(document: *runtime.Instance) void {
+    const sizes = dom.style.engine.rememberedSizes(document) orelse return;
+    // The layout reads the styles, which say who remembers (dom.layout_source).
+    if (!forStyles(document, .make_current)) return;
+    asked(document);
+    const now: @TypeOf(sizes.*).Moment = .{ .layout = currentLayout(document), .tree = dom.refcount.treeVersion(document) orelse 0, .is_shown = dom.style.documentIsShown(document) };
+    if (now.layout != 0 and std.meta.eql(sizes.gone_over, now)) return;
+    sizes.gone_over = now;
+    var at: usize = 0;
+    while (at < sizes.elements.count()) {
+        const element = dom.layout_source.nodeOf(document, .{ .id = sizes.elements.keys()[at] });
+        const node = if (element) |its| dom.instance_bridge.getNodeBase(its) else null;
+        if (node == null or !node.?.is_connected or node.?.documentInstance() != document) {
+            sizes.elements.swapRemoveAt(at);
+            continue;
+        }
+        if (sizes.elements.values()[at].records and isShown(element.?)) if (contentBox(element.?)) |box| if (!box.inline_box) {
+            sizes.elements.values()[at].record(box.content.width, box.content.height);
+        };
+        at += 1;
     }
 }
 

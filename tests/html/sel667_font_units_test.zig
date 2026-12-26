@@ -62,6 +62,9 @@ fn units() !void {
         \\{ const e = make(document.body, 'width: 1cap'); if (e.style.width !== '1cap') off.push('the declaration ' + e.style.width); }
         \\const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect'); svg.style.font = '100px Arial'; svg.append(rect); document.body.append(svg);
         \\step('SVG', ['ex', 'ch', 'cap'].map((unit) => { rect.setAttribute('width', '1' + unit); return rect.width.baseVal.value + 'px'; }).join(' '), '52.83px 55.61px 68.8px');
+        \\const tenOf = (style, root) => { document.documentElement.style.cssText = root || ''; const b = make(document.body, style), s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), r = document.createElementNS('http://www.w3.org/2000/svg', 'rect'); b.append(s); s.append(r); return ['lh', 'rlh'].map((unit) => { r.setAttribute('width', '10' + unit); const css = make(b, 'width: 10' + unit).getBoundingClientRect().width, svg = r.width.baseVal.value; r.width.baseVal.value = css * 2; return `${svg} ${Math.abs(svg - css) < 0.01} ${r.width.baseVal.valueInSpecifiedUnits}`; }).join(', '); };
+        \\step('SVG, a line of the font', tenOf('font: 20px "Times New Roman"'), '230 true 20, 180 true 20');
+        \\step('SVG, a line that is said', tenOf('font: 20px/1.5 Arial', 'font: 10px Arial; line-height: 17px'), '300 true 20, 170 true 20'); document.documentElement.style.cssText = '';
         // As many letters as the box has room for, and one more.
         \\const p = make(document.body, 'font: 20px "Courier New"; line-height: 20px; width: 8ch'); p.textContent = 'aa aa aa'; const lines = [p.getBoundingClientRect().height]; p.textContent = 'aa aa aaa'; lines.push(p.getBoundingClientRect().height); if (lines.join(' ') !== '20 40') off.push('lines ' + lines.join(' '));
     );
