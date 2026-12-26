@@ -1196,7 +1196,7 @@ Crane allows an agent.
 | `-Dv8-heap-growth-ceiling` | V8 is started with | what it is |
 |---|---|---|
 | not given | `--sqrt-allocation-limits-max-growing-factor=2.00` | THE DEFAULT (`default_ceiling` in src/runtime/engines/v8/heap_growth.zig, ONE constant): 200, twice what lives |
-| `n` (110 and up) | the same flag, `n / 100` | at most `n` percent of what lives; 400 is V8's own, which Chrome ships |
+| `n` (110 and up) | the same flag, `n / 100` | at most `n` percent of what lives; 400 is V8's own |
 
 What it holds and what it costs (December 25, 2026, lane node650: x86-64 Linux,
 a quiet host, one release crane with V8's flags as arms, beside one with V8
@@ -1209,7 +1209,6 @@ a quiet host, one release crane with V8's flags as arms, beside one with V8
 | 200, the default | 91 | 719 | 2,860, 144 MB | 2,777, 338 MB | 1,969 |
 | 200 with a young generation of 48 MB | 104 | 789 | 2,731, 173 MB | 2,718, 370 MB | 1,804 |
 | 200 with a young generation of 96 MB | 128 | 853 | 2,930, 217 MB | 2,799, 444 MB | 794 |
-| Chrome 160 | 495 | 760 | 1,495 | 1,573 | 752 |
 
 "Busy" is a page that makes records of three small objects for two seconds and
 keeps the last 200,000 to 400,000 of them; the figure is the most that the
