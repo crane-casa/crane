@@ -1,7 +1,7 @@
 //! An address that the browser is kept away from is asked for by no request of a page (GitHub #1534), whether the MCP server's
 //! `--blockedUrlPattern` keeps it away or a client of the kind of Puppeteer, whose `blocklist` is the same rules, told to each target as it is
 //! attached to (`Network.emulateNetworkConditionsByRule`). A WebSocket, a report of a Content-Security-Policy violation, a service worker's
-//! script and a download went out without them.
+//! script and a download went out without them, and so did all that a page asked for whose client had not said `Network.enable`.
 
 const std = @import("std");
 const testing = std.testing;
@@ -46,18 +46,22 @@ fn untilAsked(asked: *kinds.Asked, names: []const []const u8) !void {
     }
 }
 
-/// A client that does with each target what Puppeteer does (packages/puppeteer-core/src/cdp/TargetManager.ts): the tabs of the browser are
-/// attached to and wait, their pages and those' workers too, and each has the rules before it goes on. It waits for no answer between.
+/// A client that says to each target what Puppeteer 26.3.0 says to it with a `blocklist` (packages/puppeteer-core/src/cdp/TargetManager.ts): the
+/// tabs of the browser are attached to and wait, their pages and those' workers too, and each has the rules before it goes on - a tab as well,
+/// which knows no such command. It waits for no answer between.
 const Keeper = struct {
     fx: *events.Fixture,
+    /// Whether it says `Network.enable` to a worker, as Puppeteer does. It says it to no page: that comes with a `Page` of Puppeteer's, and
+    /// nobody makes one of a popup that nobody waits for.
+    enables: bool,
     read: usize = 0,
     pages: usize = 0,
 
-    const rules = "{\"matchedNetworkConditions\":[{\"urlPattern\":\"*://*:*/refused\",\"offline\":true,\"latency\":0,\"downloadThroughput\":-1,\"uploadThroughput\":-1}]}";
+    const rules = "{\"offline\":true,\"matchedNetworkConditions\":[{\"urlPattern\":\"*://*:*/refused\",\"offline\":true,\"latency\":0,\"downloadThroughput\":-1,\"uploadThroughput\":-1}],\"blockP2P\":true}";
 
     /// Until it has the first page.
-    fn start(fx: *events.Fixture) !Keeper {
-        var self: Keeper = .{ .fx = fx };
+    fn start(fx: *events.Fixture, enables: bool) !Keeper {
+        var self: Keeper = .{ .fx = fx, .enables = enables };
         _ = try fx.rec.result(try fx.rec.send("Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true,\"filter\":[{\"type\":\"page\",\"exclude\":true},{}]}", ""));
         const waiting: give_up.Deadline = .default();
         while (self.pages == 0) {
@@ -77,20 +81,26 @@ const Keeper = struct {
             _ = try self.fx.rec.send("Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true,\"filter\":[{}]}", session);
             const kind = cdp.stringAt(event, "params.targetInfo.type").?;
             if (std.mem.eql(u8, kind, "page")) self.pages += 1;
-            if (!std.mem.eql(u8, kind, "tab")) {
-                _ = try self.fx.rec.send("Network.enable", "{}", session);
-                _ = try self.fx.rec.send("Network.emulateNetworkConditionsByRule", rules, session);
-            }
+            if (self.enables and std.mem.endsWith(u8, kind, "worker")) _ = try self.fx.rec.send("Network.enable", "{}", session);
+            _ = try self.fx.rec.send("Network.emulateNetworkConditionsByRule", rules, session);
             _ = try self.fx.rec.send("Runtime.runIfWaitingForDebugger", "{}", session);
         }
     }
 };
 
 test "none reaches an address that a client's rules refuse on every target, as Puppeteer's blocklist does" {
+    try expectKept(true);
+}
+
+test "nor with a client that never enables the Network domain" {
+    try expectKept(false);
+}
+
+fn expectKept(enables: bool) !void {
     var fx: events.Fixture = .{};
     try fx.start(.{}, &kinds.pages);
     defer fx.stop();
-    var keeper: Keeper = try .start(&fx);
+    var keeper: Keeper = try .start(&fx, enables);
     const page: Tab = .first(&fx);
     try page.go("/start");
     var asked: kinds.Asked = .{ .site = fx.site, .arena = fx.arena_state.allocator() };
@@ -155,9 +165,16 @@ test "a page that is told to be offline takes no other page with it" {
     try first.go("/start");
     const other = try first.beside("/start");
     _ = try first.ok("Network.enable", .{});
-    // Of the page's connection (Puppeteer's `page.setOfflineMode(true)`), and no rule about an address.
-    _ = try first.ok("Network.emulateNetworkConditions", .{ .offline = true, .latency = 0, .downloadThroughput = -1, .uploadThroughput = -1 });
-    try first.expect("offline", "fetch('/allowed').then(() => 'online', () => 'offline')");
-    // The script of a service worker is asked for by nobody's page.
-    try other.expect("registered", "navigator.serviceWorker.register('/service.js?fetch=/allowed', { scope: '/other' }).then(() => 'registered', String)");
+    // Of the page's connection, and no rule about an address: Puppeteer's `page.setOfflineMode(true)`, and the same as one rule for every address,
+    // as Playwright and the MCP server's `emulate` say it.
+    const none = "\"offline\":true,\"latency\":0,\"downloadThroughput\":-1,\"uploadThroughput\":-1}";
+    for ([_][2][]const u8{
+        .{ "Network.emulateNetworkConditions", "{" ++ none },
+        .{ "Network.emulateNetworkConditionsByRule", "{\"matchedNetworkConditions\":[{\"urlPattern\":\"\"," ++ none ++ "]}" },
+    }) |said| {
+        _ = try fx.rec.result(try fx.rec.send(said[0], said[1], first.session));
+        try first.expect("offline", "fetch('/allowed').then(() => 'online', () => 'offline')");
+        // The script of a service worker is asked for by nobody's page.
+        try other.expect("registered", try other.format("navigator.serviceWorker.register('/service.js?fetch=/allowed', {{ scope: '/{s}' }}).then(() => 'registered', String)", .{said[0]}));
+    }
 }

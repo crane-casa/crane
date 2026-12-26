@@ -75,7 +75,7 @@ test "F3b 1: rules sent to a worker's session block that worker's fetch; the pag
     try ask(&fx, "fetch|/data.json", 4, "started,ERR TypeError,status 200,status 200");
 }
 
-test "F3b 2: a worker session's rules apply only while its Network is enabled, and Network.disable clears them" {
+test "F3b 2: a worker session's rules hold from the command on, whether its Network is enabled or not, and Network.disable clears them" {
     var gpa: LeakChecked = .init;
     defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
     var fx = try Fixture.open(gpa.allocator(), .{ .page_auto_attach = false });
@@ -84,12 +84,12 @@ test "F3b 2: a worker session's rules apply only while its Network is enabled, a
     const worker_session = try startWorker(&fx, &session_buffer);
 
     try fx.ok("Network.emulateNetworkConditionsByRule", block_rule, worker_session);
-    try ask(&fx, "fetch|/blocked.json", 2, "started,status 200");
+    try ask(&fx, "fetch|/blocked.json", 2, "started,ERR TypeError");
     try fx.ok("Network.enable", "{}", worker_session);
-    try ask(&fx, "fetch|/blocked.json", 3, "started,status 200,ERR TypeError");
+    try ask(&fx, "fetch|/blocked.json", 3, "started,ERR TypeError,ERR TypeError");
     try fx.ok("Network.disable", "{}", worker_session);
     try fx.ok("Network.enable", "{}", worker_session);
-    try ask(&fx, "fetch|/blocked.json", 4, "started,status 200,ERR TypeError,status 200");
+    try ask(&fx, "fetch|/blocked.json", 4, "started,ERR TypeError,ERR TypeError,status 200");
 }
 
 test "F3b 3: a worker session's extra headers and user agent reach the worker's requests, not its navigator; its detach clears them" {

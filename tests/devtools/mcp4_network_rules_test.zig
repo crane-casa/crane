@@ -171,13 +171,13 @@ test "CDP emulateNetworkConditionsByRule: URLPattern rules, Chrome's parse error
     try testing.expectEqualStrings("net::ERR_INTERNET_DISCONNECTED", cdp.stringAt(nav.value, "result.errorText") orelse "(none)");
 }
 
-// Lane mcp4 F1-follow-up ([ruling mcp4-F1b]): rules a page session sets
-// take effect only while its Network domain is enabled, and
-// Network.disable clears them - Chrome 157 (raw-CDP probe
-// tmp/probes/mcp4-workers/result-3.txt, "side" steps, 9:40 AM ET
-// 2026-12-03): rules before enable, fetch 200; after Network.enable, without
-// sending them again, ERR; after disable then enable, 200.
-test "CDP emulateNetworkConditionsByRule: the rules apply only while Network is enabled, and Network.disable clears them" {
+// The rules a page session sets hold from the command on, whether its
+// Network domain is enabled or not ([ruling cmds1-28], GitHub #1534;
+// docs/deviations.md: Chrome lets a page's fetch() through until it is), and
+// Network.disable clears them, as in Chrome 157 (raw-CDP probe
+// tmp/probes/mcp4-workers/result-3.txt, "side" steps, 9:40 AM ET 2026-12-03:
+// after disable then enable, 200).
+test "CDP emulateNetworkConditionsByRule: the rules hold from the command on, and Network.disable clears them" {
     var gpa = LeakChecked.init;
     defer testing.expectEqual(.ok, gpa.deinit()) catch {};
     const allocator = gpa.allocator();
@@ -194,7 +194,7 @@ test "CDP emulateNetworkConditionsByRule: the rules apply only while Network is 
 
     const rule = "{\"matchedNetworkConditions\":[{\"urlPattern\":\"*://*:*/data.json\",\"offline\":true,\"latency\":0,\"downloadThroughput\":-1,\"uploadThroughput\":-1}]}";
     try expectOk(&page, rule);
-    try expectStatuses(&page, &.{"/data.json"}, "200");
+    try expectStatuses(&page, &.{ "/data.json", "/app.js" }, "ERR,200");
 
     r = try page.client.call("Network.enable", "{}", page.session);
     r.deinit();
