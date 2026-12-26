@@ -49,7 +49,8 @@ pub const ClipPaths = struct {
 
     fn ask(self: *ClipPaths, index: Index, from_x: f64, from_y: f64) bool {
         const box = self.tree.get(index);
-        const source = (self.tree.moves orelse return false).source orelse return false;
+        const moves = self.tree.moves orelse return false;
+        const source = moves.source orelse return false;
         const clipPathAt = source.clipPathAt orelse return false;
         // Of an inline box its first piece ("Gecko uses the first fragment in that case, so we'll do the same here", Blink has it).
         const piece: Rect = if (box.kind == .inline_box) first: {
@@ -69,7 +70,12 @@ pub const ClipPaths = struct {
             .padding = padding_box,
             .content = within(padding_box, box.padding),
         };
-        const edge = switch (clipPathAt(source.context, box.node, &boxes, x, y)) {
+        const answer = answer: {
+            const outer = moves.ask();
+            defer moves.asking = outer;
+            break :answer clipPathAt(source.context, box.node, &boxes, x, y);
+        };
+        const edge = switch (answer) {
             .shown => return false,
             .cut_off => return true,
             .border_box => whole,

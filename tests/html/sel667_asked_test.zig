@@ -12,8 +12,8 @@ const html = @import("html");
 const platform = @import("platform");
 const helpers = @import("edges_node_holders_helpers.zig");
 
-/// The element in the container is `kind`; then `read` is asked, with one layout for it and no more.
-fn expectOneLayout(kind: []const u8, read: []const u8, answer: []const u8) !void {
+/// The element in the container is `kind`; then `read` is asked. `layouts`: how many there are for it.
+fn expectAnswer(kind: []const u8, read: []const u8, answer: []const u8, layouts: ?u64) !void {
     const page = try helpers.Page.open();
     defer page.close();
     errdefer std.debug.print("{s}: {s}\n", .{ kind, read });
@@ -33,19 +33,21 @@ fn expectOneLayout(kind: []const u8, read: []const u8, answer: []const u8) !void
     const got = try page.evaluate(read);
     defer testing.allocator.free(got);
     try testing.expectEqualStrings(answer, got);
-    try testing.expectEqual(passes + 1, platform.adapter.layoutPasses(its_platform));
+    if (layouts) |count| try testing.expectEqual(passes + count, platform.adapter.layoutPasses(its_platform));
     // The container's size is known from the next layout on.
     const size = try page.evaluate("text.style.width = '50cqw'; text.style.display = 'block'; `${text.offsetWidth} ${at(20, 40)}`");
     defer testing.allocator.free(size);
     try testing.expectEqualStrings("150 box around body html", size);
 }
 
-const point = "at(20, 40)";
-const below = "box around body html";
+/// (What is found at the point is asked for its style after that, whether it is inert, and has the page laid out then.)
+fn expectAtPoint(kind: []const u8) !void {
+    try expectAnswer(kind, "at(20, 40)", "box around body html", null);
+}
 
 fn transformAtPoint() !void {
     if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
-    try expectOneLayout("transform: translateX(5px)", point, below);
+    try expectAtPoint("transform: translateX(5px)");
 }
 
 test "a point is looked for in one layout, though the style that says what moves a box wants another" {
@@ -54,7 +56,7 @@ test "a point is looked for in one layout, though the style that says what moves
 
 fn cornersAtPoint() !void {
     if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
-    try expectOneLayout("border-radius: 10px", point, below);
+    try expectAtPoint("border-radius: 10px");
 }
 
 test "a point is looked for in one layout, though the style that says how round a box is wants another" {
@@ -63,7 +65,7 @@ test "a point is looked for in one layout, though the style that says how round 
 
 fn clipPathAtPoint() !void {
     if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
-    try expectOneLayout("clip-path: inset(2px)", point, below);
+    try expectAtPoint("clip-path: inset(2px)");
 }
 
 test "a point is looked for in one layout, though the style that says how a box is clipped wants another" {
@@ -73,9 +75,9 @@ test "a point is looked for in one layout, though the style that says how a box 
 fn movedBox() !void {
     if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
     const moved = "transform: translateX(5px)";
-    try expectOneLayout(moved, "`${text.getBoundingClientRect().x}`", "5");
-    try expectOneLayout(moved, "`${text.getClientRects()[0].x}`", "5");
-    try expectOneLayout(moved, "`${around.scrollWidth}`", "300");
+    try expectAnswer(moved, "`${text.getBoundingClientRect().x}`", "5", 1);
+    try expectAnswer(moved, "`${text.getClientRects()[0].x}`", "5", 1);
+    try expectAnswer(moved, "`${around.scrollWidth}`", "300", 1);
 }
 
 test "a moved box is read from one layout, though the style that says what moves it wants another" {

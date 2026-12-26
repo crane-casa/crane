@@ -269,22 +269,25 @@ test "a hit test has the boxes that it began with, whatever the source reads to 
 }
 
 test "a read of a moved box has the boxes that it began with, whatever the source reads to say what moves it" {
-    for ([_]Asks{ .transform, .foreign_object }) |asks| {
-        for (0..4) |read| {
-            var f = try Fixture.init();
-            defer f.deinit();
-            var page = try asked(&f, asks);
-            f.tree.answers = .{ .context = &page.reads, .reads = Reads.first };
-            const passes = f.layout.passes;
-            const document = TestTree.document;
-            const inner: platform.LayoutNode = .{ .id = page.inner };
-            switch (read) {
-                0 => try expectRect(&f, page.inner, 0, 0, 100, 60),
-                1 => _ = f.layout.layoutBox(document, .{ .id = f.tree.at(page.box).parent }).?,
-                2 => try testing.expectEqual(Rect{ .x = 1, .y = 2 }, f.layout.mapRect(document, inner, .{ .x = 1, .y = 2 }, .into).?),
-                else => try testing.expectEqual(Rect{ .x = 1, .y = 2 }, f.layout.mapRect(document, inner, .{ .x = 1, .y = 2 }, .out_of).?),
-            }
-            try expectStood(&f, &page.reads, passes);
+    const Read = enum { rects, extent, into, out_of };
+    for ([_]Asks{ .transform, .foreign_object }) |asks| for (std.enums.values(Read)) |read| {
+        // (Nothing scrolls in a drawing, wherever what it holds is.)
+        if (asks == .foreign_object and read == .extent) continue;
+        errdefer std.debug.print("{t} {t}\n", .{ asks, read });
+        var f = try Fixture.init();
+        defer f.deinit();
+        var page = try asked(&f, asks);
+        f.tree.answers = .{ .context = &page.reads, .reads = Reads.first };
+        const passes = f.layout.passes;
+        const document = TestTree.document;
+        const inner: platform.LayoutNode = .{ .id = page.inner };
+        const place: Rect = .{ .x = 1, .y = 2 };
+        switch (read) {
+            .rects => try expectRect(&f, page.inner, 0, 0, 100, 60),
+            .extent => _ = f.layout.layoutBox(document, .{ .id = f.tree.at(page.box).parent }).?,
+            .into => try testing.expectEqual(place, f.layout.mapRect(document, inner, place, .into).?),
+            .out_of => try testing.expectEqual(place, f.layout.mapRect(document, inner, place, .out_of).?),
         }
-    }
+        try expectStood(&f, &page.reads, passes);
+    };
 }
