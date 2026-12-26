@@ -282,6 +282,7 @@ pub fn runClassicScript(realm: Context, source: engine.ScriptSource, url: []cons
     const text, const start: engine.SourcePosition = switch (source) {
         .utf8 => |bytes| .{ bytes, .{} },
         .embedded => |embedded| .{ embedded.utf8, embedded.start },
+        .parsed => |parsed| .{ parsed.utf8, .{} },
         .string => return error.NotSupported,
     };
     if (text.len == 0) return;
@@ -310,6 +311,7 @@ pub fn runClassicScriptRethrowingErrors(_: Context, source: engine.ScriptSource,
     const text = switch (source) {
         .utf8 => |bytes| bytes,
         .embedded => |embedded| embedded.utf8,
+        .parsed => |parsed| parsed.utf8,
         .string => return error.NotSupported,
     };
     if (text.len == 0) return;
@@ -571,7 +573,7 @@ pub fn parseTextAsScript(_: *Agent, _: []const u8) error{ NotSupported, OutOfMem
 
 /// engine.scriptStream*: no streaming parse here - Fetch parses the whole
 /// text with parseTextAsScript ([ruling orb1-18]). TODO(GH #569): the test adapter parses nothing.
-pub fn scriptStreamBegin(_: *Agent) error{ NotSupported, Busy, OutOfMemory }!*engine.ScriptStream {
+pub fn scriptStreamBegin(_: *Agent, _: ?engine.ScriptStreamEnded) error{ NotSupported, Busy, OutOfMemory }!*engine.ScriptStream {
     return error.NotSupported;
 }
 // No stream is ever begun here: the rest answer as a parse that found

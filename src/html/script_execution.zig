@@ -32,6 +32,12 @@ const engine = @import("engine");
 // Module script loading: the module map, graph fetching, linking, running.
 const module_script = @import("module_script.zig");
 
+// A large classic script's text, parsed by another thread, and one whose
+// element has not come yet.
+const script_parse = @import("script_parse.zig");
+const ScriptParse = script_parse.Parse;
+const ScriptAhead = script_parse.Ahead;
+
 // The request the script fetches build.
 const script_request = @import("script_request.zig");
 
@@ -461,44 +467,42 @@ fn prepareScriptElementFor(
         // step 23 and this external-classic branch.
         const encoding = classicScriptEncoding(script_element, node_document);
 
-        // Content already cached for the element is used as-is. The fetch is
-        // here, at its step, so a script that prepare returns from earlier (a
-        // type that is no JavaScript MIME type, nomodule) is never fetched.
-        const cached = state.cached_source_text;
-        if (cached == null) {
-            // Step 35's parser-blocking case: a parser-inserted classic
-            // script with neither async nor defer.
-            const parser_blocking = parser_document != null and !hasAsyncAttribute(script_element) and !hasDeferAttribute(script_element);
-            // onComplete - "mark as ready" - runs from the networking
-            // task that hands over the response (`ClassicScriptFetch`),
-            // so script, timers and the element's moves run meanwhile:
-            // for a parser-blocking script the parser waits at the
-            // script end tag while the event loop spins, and resumes
-            // from that task (parser_script_execution's
-            // resumeAfterBlockingScript). A temporary parser (a
-            // fragment's) cannot survive a suspension, so its blocking
-            // scripts are still fetched here, synchronously.
-            if (!parser_blocking or wait == .waits) {
-                if (node_document) |doc| {
-                    if (startClassicScriptFetch(script_element, doc, script_url, credentials_mode, encoding)) {
-                        return handleScriptSchedulingOf(allocator, script_element, parser_document, script_type, .fetching);
-                    }
+        // The fetch is here, at its step, so a script that prepare returns from
+        // earlier (a type that is no JavaScript MIME type, nomodule) is never
+        // fetched. The element's text says nothing here: with a src, the script
+        // is the file's.
+        //
+        // Step 35's parser-blocking case: a parser-inserted classic
+        // script with neither async nor defer.
+        const parser_blocking = parser_document != null and !hasAsyncAttribute(script_element) and !hasDeferAttribute(script_element);
+        // onComplete - "mark as ready" - runs from the networking
+        // task that hands over the response (`ClassicScriptFetch`),
+        // so script, timers and the element's moves run meanwhile:
+        // for a parser-blocking script the parser waits at the
+        // script end tag while the event loop spins, and resumes
+        // from that task (parser_script_execution's
+        // resumeAfterBlockingScript). A temporary parser (a
+        // fragment's) cannot survive a suspension, so its blocking
+        // scripts are still fetched here, synchronously.
+        if (!parser_blocking or wait == .waits) {
+            if (node_document) |doc| {
+                if (startClassicScriptFetch(script_element, doc, script_url, credentials_mode, encoding)) {
+                    return handleScriptSchedulingOf(allocator, script_element, parser_document, script_type, .fetching);
                 }
             }
-            var fetched = fetchClassicScriptSource(allocator, script_element, node_document, script_url, encoding);
-            defer fetched.deinit();
-            // Fetch-classic step 5.6 uses the response URL after redirects.
-            // Keep it through the element's existing owned URL, which is also
-            // what a deferred result borrows. Unredirected scripts reuse it.
-            const result_url = if (fetched.final_url) |final_url|
-                (if (std.mem.eql(u8, final_url, script_url)) script_url else state.setScriptUrl(final_url) catch
-                    return ScriptExecutionError.OutOfMemory)
-            else
-                script_url;
-            try setClassicScriptResult(script_element, true, fetched.body, result_url, fetched.muted, credentials_mode);
-        } else {
-            try setClassicScriptResult(script_element, true, null, script_url, false, credentials_mode);
         }
+        var fetched = fetchClassicScriptSource(allocator, script_element, node_document, script_url, encoding);
+        defer fetched.deinit();
+        // Fetch-classic step 5.6 uses the response URL after redirects.
+        // Keep it through the element's existing owned URL, which is also
+        // what a deferred result borrows. Unredirected scripts reuse it.
+        const result_url = if (fetched.final_url) |final_url|
+            (if (std.mem.eql(u8, final_url, script_url)) script_url else state.setScriptUrl(final_url) catch
+                return ScriptExecutionError.OutOfMemory)
+        else
+            script_url;
+        const text: ?[]const u8 = if (fetched.body) |body| state.allocator.dupe(u8, body) catch return ScriptExecutionError.OutOfMemory else null;
+        setClassicScriptResult(script_element, text, null, result_url, fetched.muted, credentials_mode);
 
         // Step 35: scheduling - which also decides when the result, already
         // in hand, is delivered ("mark as ready").
@@ -1139,6 +1143,8 @@ fn discardScheduledScript(script: *runtime.Instance) void {
         }
     }
     dom.document_rendering.unblock(script);
+    // It will not run: its text, and a parse of it, go.
+    if (state.takeSource()) |source| source.free();
     // Delivery tasks may still be queued. They see that the old preparation
     // was discarded, and release their own owner without running script.
     state.preparation_time_document = null;
@@ -1359,6 +1365,8 @@ pub fn executeScriptElement(
     // Step 2: If el's preparation-time document is not equal to document, return
     const prep_time_doc = state.preparation_time_document;
     if (prep_time_doc != node_document) {
+        // It never runs: its text goes now, not with the element.
+        if (state.takeSource()) |source| source.free();
         return;
     }
 
@@ -1458,11 +1466,11 @@ fn runClassicScript(script_element: *runtime.Instance, document: *runtime.Instan
         else => return,
     };
 
-    // CRITICAL: Always use getCachedSourceText for the source.
-    // The source_text in ClassicScript is a dangling pointer to memory freed
-    // at the end of prepareScriptElement. The cached source text is a
-    // properly duplicated copy stored in the element's script element state.
-    const source = state.cached_source_text orelse return;
+    // The source text, which the element keeps for its result until here: this
+    // run is the only one, and the engine has its own of what it makes. Freed
+    // when the script has run - which may have ended the element.
+    const source = state.takeSource() orelse return;
+    defer source.free();
 
     // The resource name errors and stack traces report: the URL an external
     // script was requested from - never a redirect's, which would leak where
@@ -1470,8 +1478,14 @@ fn runClassicScript(script_element: *runtime.Instance, document: *runtime.Instan
     // response's) - and the document's URL for an inline one.
     const url = if (from_external) (state.request_url orelse script.base_url) else documentUrl(document, script_element);
     // An inline script's text is embedded in its document: what it reports,
-    // it reports at its document lines. An external one is its own resource.
-    const text: engine.ScriptSource = if (from_external) .{ .utf8 = source } else .{ .embedded = .{ .utf8 = source, .start = script.start } };
+    // it reports at its document lines. An external one is its own resource,
+    // which another thread may have parsed (script_parse.zig).
+    const text: engine.ScriptSource = if (!from_external)
+        .{ .embedded = .{ .utf8 = source.text, .start = script.start } }
+    else if (source.parse) |parse|
+        .{ .parsed = .{ .utf8 = source.text, .stream = parse.stream } }
+    else
+        .{ .utf8 = source.text };
     runClassicScriptSource(script_element, document, text, url, script.base_url, if (from_external) url else null, script.muted_errors, script.credentials_mode);
 }
 
@@ -3287,6 +3301,12 @@ fn documentEncoding(document: ?*runtime.Instance) script_encodings.Encoding {
 /// WebKit ScriptElement::requestClassicScript likewise captures charset at
 /// preparation and hands it to its script resource's text decoder.
 pub fn decodeClassicScript(allocator: std.mem.Allocator, bytes: []const u8, headers: *const fetch.internal.HeaderList, fallback: script_encodings.Encoding) ![]u8 {
+    return script_encodings.decode(allocator, bytes, try responseEncoding(allocator, headers, fallback));
+}
+
+/// What a classic script's response is decoded with, unless it begins with a
+/// byte order mark: the encoding that its Content-Type names, else `fallback`.
+fn responseEncoding(allocator: std.mem.Allocator, headers: *const fetch.internal.HeaderList, fallback: script_encodings.Encoding) !script_encodings.Encoding {
     var encoding = fallback;
     if (try fetch.internal.mime.extractMimeType(allocator, headers)) |mime_value| {
         var mime = mime_value;
@@ -3304,7 +3324,26 @@ pub fn decodeClassicScript(allocator: std.mem.Allocator, bytes: []const u8, head
             if (ascii) encoding = script_encodings.lookup(label) orelse fallback;
         }
     }
-    return script_encodings.decode(allocator, bytes, encoding);
+    return encoding;
+}
+
+/// The speculative parser's fetch of a classic script has its response, which
+/// `document` keeps in `entry` for the element's fetch: a large one's text is
+/// parsed by another thread from here on (script_parse.Ahead), as "create a
+/// classic script" would when the element comes. `fallback`: prepare step 23's
+/// encoding, by the attributes that the speculative parser read.
+pub fn parseAhead(document: *runtime.Instance, entry: *fetch.internal.document_resources.Entry, fallback: script_encodings.Encoding) void {
+    const response = entry.response orelse return;
+    if (response.response_type == .@"error" or response.status < 200 or response.status >= 300) return;
+    // The element has come meanwhile, and its fetch has the response too; or the document has been parsed, and none comes.
+    if (!script_parse.isPreloaded(document, entry)) return;
+    const bytes: []const u8 = if (response.body) |body| body.getBytes() else return;
+    const allocator = document.ctx.allocator;
+    const encoding = responseEncoding(allocator, &response.header_list, fallback) catch return;
+    const text = script_encodings.decode(allocator, bytes, encoding) catch return;
+    // The parse has its own copy of it.
+    defer allocator.free(text);
+    ScriptAhead.begin(document, entry, encoding, text);
 }
 
 /// HTML "fetch a classic script" for `element`, synchronously: Crane's
@@ -3390,18 +3429,18 @@ fn fetchClassicScript(allocator: std.mem.Allocator, element: *runtime.Instance, 
 }
 
 /// "Fetch a classic script" onComplete for `element`: "mark as ready el
-/// given result", as far as the result - a classic script of `body` (kept by
-/// the element, which the result points into), or null for no body (a
-/// network error, a status that is not ok) or a script CSP blocked.
-fn setClassicScriptResult(element: *runtime.Instance, allowed: bool, body: ?[]const u8, url: []const u8, muted: bool, credentials_mode: fetch.internal.CredentialsMode) ScriptExecutionError!void {
-    const state = script_element_state.of(element) orelse return;
-    if (!allowed) {
-        state.result = .null;
+/// given result", as far as the result - a classic script of `body`, which is
+/// the element's from here with `parse`, or null for no body (a network
+/// error, a status that is not ok).
+fn setClassicScriptResult(element: *runtime.Instance, body: ?[]const u8, parse: ?ScriptParse, url: []const u8, muted: bool, credentials_mode: fetch.internal.CredentialsMode) void {
+    const state = script_element_state.of(element) orelse {
+        const allocator = element.ctx.allocator;
+        if (body) |text| (script_element_state.Source{ .allocator = allocator, .text = text, .parse = parse }).free();
         return;
-    }
-    if (body) |source| state.cacheSourceText(source) catch return ScriptExecutionError.OutOfMemory;
-    if (state.cached_source_text) |kept| {
-        var script = ClassicScript.init(kept, url);
+    };
+    if (body) |source| {
+        state.keepSource(source, parse);
+        var script = ClassicScript.init(source, url);
         script.muted_errors = muted;
         script.credentials_mode = credentials_mode;
         state.result = .{ .script = script };
@@ -3448,6 +3487,10 @@ const ClassicScriptFetch = struct {
     fetch: ?*AsyncFetch = null,
     /// What `done` found: the body (OWNED) or none, and muted errors.
     body: ?[]u8 = null,
+    /// The parse of the body on another thread, whose end queues the task.
+    parse: ?ScriptParse = null,
+    /// The one that began with the speculative parser's fetch, whose response this one takes: until the body is there and that has ended.
+    ahead: ?*ScriptAhead = null,
     muted: bool = false,
     credentials_mode: fetch.internal.CredentialsMode = .same_origin,
     /// Prepare step 23's encoding, captured before async fetching. A later
@@ -3548,6 +3591,7 @@ fn startScriptFetch(element: *runtime.Instance, document: *runtime.Instance, url
     // The fetch owns the request from here, even when it fails to start.
     self.fetch = AsyncFetch.start(allocator, request, .{}, dom.agent_fetches.of(document.ctx), self.client()) catch
         return abandonStart(self);
+    ScriptAhead.giveTo(document, .{ .place = &self.ahead, .context = self, .steps = aheadParsed });
     if (dom.instance_bridge.getNodeBase(element)) |base| self.hold.take(element, base);
     return self;
 }
@@ -3593,7 +3637,11 @@ fn fetchDone(context: *anyopaque, outcome: fetch.algorithms.FetchError!fetch.alg
         // response's own status, as `fetchClassicScript` reads it.
         if (response.response_type != .@"error" and response.status >= 200 and response.status < 300) {
             const bytes: []const u8 = if (response.body) |b| b.getBytes() else "";
-            self.body = decodeClassicScript(self.allocator, bytes, &response.header_list, self.encoding) catch null;
+            if (responseEncoding(self.allocator, &response.header_list, self.encoding)) |encoding| {
+                self.body = script_encodings.decode(self.allocator, bytes, encoding) catch null;
+                // It was parsed by the attributes that the speculative parser read.
+                if (self.ahead) |ahead| if (!ahead.isOf(bytes, encoding)) ahead.drop();
+            } else |_| {}
             // Step 5.5: muted errors for a CORS-cross-origin response.
             self.muted = response.response_type == .@"opaque" or response.response_type == .opaqueredirect;
             // Fetch-classic step 5.6: the result's base URL is the response's.
@@ -3617,6 +3665,64 @@ fn fetchDone(context: *anyopaque, outcome: fetch.algorithms.FetchError!fetch.alg
     } else |_| {}
 
     if (!self.elementIsLive() or self.element.ctx.getOptionalEventLoop() == null) return finishFetch(self, .teardown);
+    // Step 5.6, "create a classic script", begins here for a large one: another
+    // thread parses it, and the page's thread, whose task is queued once that
+    // is over, finishes it when it runs (script_parse.zig).
+    //
+    // Or began when the speculative parser fetched it. One that is needed now
+    // waits for no parse: where that has not ended, it is compiled as a small
+    // one is.
+    if (self.body) |body| {
+        const awaited = isAwaitedByParser(self.element, self.document);
+        if (self.ahead) |ahead| {
+            if (ahead.ended) self.parse = ahead.take() else if (awaited) ahead.drop() else return;
+        } else if (!awaited) {
+            self.parse = ScriptParse.begin(self.element.ctx, body, .{ .context = self, .steps = bodyParsed });
+            if (self.parse != null) return;
+        }
+    } else if (self.ahead) |ahead| {
+        // No script is made of what was parsed: the page's policy has refused it since, say. Its end is nothing to this fetch any more.
+        ahead.drop();
+    }
+    queueFetchedTask(self);
+}
+
+/// The parse that began ahead of the element has ended (script_parse.Ahead):
+/// it is this fetch's, which goes on where the body is there.
+fn aheadParsed(context: *anyopaque) void {
+    const self: *ClassicScriptFetch = @ptrCast(@alignCast(context));
+    if (self.fetch != null) return;
+    invariant.assert(self.body != null and !self.task_queued, @src());
+    if (self.ahead) |ahead| self.parse = ahead.take();
+    bodyParsed(self);
+}
+
+/// Whether a parser stands still until `element`'s script has run: the pending
+/// parsing-blocking script of the parser that it came from, or the first of the
+/// scripts that the end of `document`'s parse waits for (HTML "the end" step 5).
+/// Such a script is compiled where it runs, at once: another thread's parse of
+/// it would only be waited for. Blink and Gecko hand it over too
+/// (ScriptLoader::ShouldCompileOffThread), for the sake of what else the page
+/// does meanwhile; Blink's has begun with the script's first byte by then.
+fn isAwaitedByParser(element: *runtime.Instance, document: *runtime.Instance) bool {
+    const state = script_element_state.of(element) orelse return false;
+    if (pendingParsingBlockingScript(state.parser_document orelse document) == element) return true;
+    const lists = document_scripts.of(document) orelse return false;
+    const deferred = lists.scripts_to_execute_when_parsing_finished.items;
+    return deferred.len != 0 and deferred[0] == element and (interfaces.Document.get_readyState(document) catch return false) == ._interactive_;
+}
+
+/// The parse of the body has stopped (engine.ScriptStreamEnded): the task that
+/// delivers the script is queued. Nothing of the page has been looked at since
+/// the body came.
+fn bodyParsed(context: *anyopaque) void {
+    const self: *ClassicScriptFetch = @ptrCast(@alignCast(context));
+    ScriptAhead.startNext(self.realm);
+    if (self.cancel_requested or !self.elementIsLive() or self.element.ctx.getOptionalEventLoop() == null) return finishFetch(self, .teardown);
+    queueFetchedTask(self);
+}
+
+fn queueFetchedTask(self: *ClassicScriptFetch) void {
     self.task_queued = true;
     // processResponseConsumeBody runs in a fetch task: a global task on the
     // networking task source given the fetch client's global - el's node
@@ -3641,9 +3747,12 @@ fn fetchedSteps(data: ?*anyopaque) void {
     const self: *ClassicScriptFetch = @ptrCast(@alignCast(data.?));
     // No longer fetching: the queues may run it now.
     forgetFetch(self);
-    // Out of memory keeping the body: the result is null, as for no body.
-    setClassicScriptResult(self.element, true, self.body, self.url, self.muted, self.credentials_mode) catch
-        setClassicScriptResult(self.element, false, null, self.url, false, self.credentials_mode) catch {};
+    // The body and its parse are the element's from here.
+    const body = self.body;
+    const parse = self.parse;
+    self.body = null;
+    self.parse = null;
+    setClassicScriptResult(self.element, body, parse, self.url, self.muted, self.credentials_mode);
     markReadyNow(self.allocator, self.element, self.document);
 }
 
@@ -3688,6 +3797,7 @@ fn abortPreparedFetches(document: *runtime.Instance) void {
     discardMarkedScriptList(&lists.scripts_to_execute_asap);
     discardMarkedScriptList(&lists.scripts_to_execute_in_order_asap);
     discardMarkedScriptList(&lists.scripts_to_execute_when_parsing_finished);
+    ScriptAhead.dropLeft(document);
 }
 
 fn markScriptForAbort(script: *runtime.Instance) void {
@@ -3729,6 +3839,7 @@ fn discardRealmFetches(realm: runtime.Context) void {
         }
         cancelFetch(fetchesIn(realm)[index]);
     }
+    ScriptAhead.dropAll(realm);
 }
 
 fn cancelFetch(owner: *ClassicScriptFetch) void {
@@ -3761,6 +3872,8 @@ fn finishFetch(self: *ClassicScriptFetch, ending: FetchEnding) void {
     if (ending == .teardown)
         discardUndeliveredScript(self.element, self.element_generation, self.document, self.document_generation);
     self.hold.release();
+    if (self.ahead) |ahead| ahead.drop();
+    if (self.parse) |parse| parse.release();
     if (self.body) |b| self.allocator.free(b);
     const document = self.document;
     const document_live = self.documentIsLive();
