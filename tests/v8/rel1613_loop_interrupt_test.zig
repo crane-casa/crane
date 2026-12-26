@@ -1,0 +1,129 @@
+//! Script that is asked to end does end, whatever V8 makes of its loops
+//! (GitHub #1613; HTML 8.1.4.5, "abort a running script").
+//!
+//! V8's optimizing compiler has a check for interrupts in each loop, and
+//! leaves it out of a loop that it knows to make fewer than 5,000 turns
+//! (src/compiler/turboshaft/loop-unrolling-reducer.h
+//! LoopStackCheckElisionReducer). In V8 16.0.141.32 three kinds of loop lost it
+//! that never end by themselves:
+//! - V8 marked the short loop and dropped the next check that it met, whichever
+//!   loop that was of. A loop that V8 makes itself has none: `new Array(100)`
+//!   fills the new array with holes in one. So the loop around it lost its
+//!   check, or the one after it. A short loop around an endless one took the
+//!   check of that one too;
+//! - it counted a loop whose counter wraps around as one of few turns;
+//! - it dropped every check of a loop in a function of more than a million
+//!   operations (not tested here).
+//! Nothing could end such a loop any more: not `worker.terminate()`, not a tab
+//! that closes, and not an agent's memory limit (#1612,
+//! tests/v8/oom418_memory_limit_test.zig). Crane's archives of V8 have the
+//! repairs (scripts/v8-patches).
+//!
+//! Each loop here has an end of its own, far off, so that a loop that cannot be
+//! stopped fails its test and does not hang it. The end is asked for from
+//! inside a collection, at a count of collections, when the loop has long run
+//! in the code of the optimizing compiler.
+
+const std = @import("std");
+const testing = std.testing;
+const test_process = @import("test_process.zig");
+const runtime = @import("runtime");
+const engine = @import("engine");
+const interfaces = @import("interfaces");
+const v8 = @import("v8");
+const ffi = v8.ffi;
+
+fn createGlobal(realm: runtime.Context, _: runtime.JSValue, _: ?*anyopaque) ?*runtime.Instance {
+    return interfaces.Window.init(realm.allocator, realm) catch null;
+}
+
+fn report(_: ?*anyopaque, _: *const engine.ErrorInfo) void {}
+
+/// Asks for the end of the agent's script at its `at`th collection from now on.
+const Ender = struct {
+    agent: *engine.Agent,
+    at: u32,
+    collections: u32 = 0,
+
+    fn afterCollection(_: *ffi.Isolate, _: c_int, _: c_int, data: ?*anyopaque) callconv(.c) void {
+        const self: *Ender = @ptrCast(@alignCast(data.?));
+        self.collections += 1;
+        if (self.collections == self.at) engine.abortRunningScript(self.agent);
+    }
+};
+
+/// `script` runs until it is asked to end: it must not come to its value.
+fn expectEnds(prepare: []const u8, script: []const u8) !void {
+    test_process.start();
+    var scope = runtime.BrowserScope.init(testing.allocator);
+    defer scope.deinit();
+    const hooks: engine.HostHooks = .{};
+    const agent = try engine.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = &hooks, .allocator = testing.allocator });
+    defer engine.destroyAgent(agent);
+    const realm = try engine.createWindowRealm(&.{ .agent_cluster_cross_origin_isolated = true, .agent = agent, .allocator = testing.allocator, .from_snapshot = false, .timer = null, .origin = "https://loops.test", .browser_scope = &scope, .create_global_object = createGlobal });
+    defer engine.destroyWindowRealm(realm, .global_detached);
+    if (prepare.len != 0) (try engine.evaluateClassicScript(realm, .{ .utf8 = prepare }, "prepare.js", null, .{ .report = report })).release();
+
+    const isolate: *ffi.Isolate = @ptrCast(@alignCast(agent));
+    var ender: Ender = .{ .agent = agent, .at = 1500 };
+    ffi.v8_Isolate_AddCollectionEpilogue(isolate, Ender.afterCollection, &ender);
+    defer ffi.v8_Isolate_RemoveCollectionEpilogue(isolate, Ender.afterCollection, &ender);
+    if (engine.evaluateClassicScript(realm, .{ .utf8 = script }, "loop.js", null, .{ .report = report })) |value| {
+        value.release();
+        std.debug.print("{s}\n  ran to its own end, {d} collections after it was asked to end\n", .{ script, ender.collections -| ender.at });
+        return if (ender.collections < ender.at) error.TheLoopIsTooShort else error.ScriptRanOnAfterItsEndWasAskedFor;
+    } else |_| {}
+    // It is over, and the agent runs script again.
+    engine.resumeScripts(agent);
+    const sum = try engine.evaluateClassicScriptToString(realm, .{ .utf8 = "1 + 1" }, "after.js", null, testing.allocator, .{ .report = report });
+    defer testing.allocator.free(sum);
+    try testing.expectEqualStrings("2", sum);
+}
+
+test "a loop around an array that V8 fills with holes itself ends when it is asked to" {
+    try expectEnds("", "(function () { let i = 0; for (; i < 4e7; i++) new Array(100).fill(0); return i; })()");
+}
+
+test "a loop around such an array ends when it is asked to, on both sides of V8's 5,000 turns" {
+    try expectEnds("", "(function () { let i = 0; for (; i < 4e6; i++) new Array(1000).fill(0); return i; })()");
+    try expectEnds("", "(function () { let i = 0; for (; i < 1e6; i++) new Array(4000).fill(0); return i; })()");
+    try expectEnds("", "(function () { let i = 0; for (; i < 1e6; i++) new Array(6000).fill(0); return i; })()");
+}
+
+test "a loop around a loop that the script has written itself ends when it is asked to" {
+    try expectEnds("", "(function () { let i = 0, sum = 0; for (; i < 4e7; i++) { const a = new Array(8).fill(i); for (let k = 0; k < 8; k++) sum += a[k]; } return sum; })()");
+}
+
+test "a loop that comes after an array that V8 fills with holes itself ends when it is asked to" {
+    try expectEnds("", "(function () { const first = new Array(100).fill(0); let i = 0, kept = 0; for (; i < 4e7; i++) kept += [i, first].length; return kept; })()");
+}
+
+test "a loop without end inside a loop of a few turns ends when it is asked to" {
+    try expectEnds("", "(function () { let kept = 0; for (let k = 0; k < 10; k++) { let i = 0; while (true) { kept += [i, k].length; if (++i > 4e6) break; } } return kept; })()");
+}
+
+test "a loop whose counter wraps around, and never comes to its end, ends when it is asked to" {
+    // V8 took it for 647 turns. (`turns` is its end here.)
+    try expectEnds("", "(function () { let turns = 0, kept = 0; for (let i = 2147483000; i <= 2147483647; i = (i + 1) | 0) { kept += [i, turns].length; if (++turns > 4e7) break; } return kept; })()");
+}
+
+test "a loop of WebAssembly around an array that V8 fills itself ends when it is asked to" {
+    // (type $a (array (mut i32))) (global $kept (mut (ref null $a)) (ref.null $a))
+    // (func (export "run") (param $n i32) (result i32) (local $i i32)
+    //   (loop (global.set $kept (array.new $a (i32.const 1) (i32.const 10)))
+    //         (br_if 0 (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))
+    //   (local.get $i))
+    // Called often first: V8 optimizes a function for its next call, never in the middle of one.
+    try expectEnds(
+        \\globalThis.run = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([
+        \\  0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+        \\  0x01, 0x09, 0x02, 0x5e, 0x7f, 0x01, 0x60, 0x01, 0x7f, 0x01, 0x7f,
+        \\  0x03, 0x02, 0x01, 0x01,
+        \\  0x06, 0x07, 0x01, 0x63, 0x00, 0x01, 0xd0, 0x00, 0x0b,
+        \\  0x07, 0x07, 0x01, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x00,
+        \\  0x0a, 0x20, 0x01, 0x1e, 0x01, 0x01, 0x7f, 0x03, 0x40, 0x41, 0x01, 0x41, 0x0a, 0xfb, 0x06, 0x00, 0x24, 0x00,
+        \\  0x20, 0x01, 0x41, 0x01, 0x6a, 0x22, 0x01, 0x20, 0x00, 0x49, 0x0d, 0x00, 0x0b, 0x20, 0x01, 0x0b,
+        \\]))).exports.run;
+        \\for (let i = 0; i < 20000; i++) run(200);
+    , "run(2e8)");
+}
