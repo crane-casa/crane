@@ -21,6 +21,7 @@ Times are US Eastern. `<sha>` is the release commit's full 40-digit SHA, `X.Y.Z`
 
 - **The milestone is closed:** `gh issue list --repo crane-casa/crane --milestone X.Y --state open` prints nothing.
 - **Main is green at `<sha>`:** its merge's gates (`merge_gate` for the last merge), the full worklist sweep of that commit, and the release smoke (`zig build crane-release -j2 -Dcpu=apple_m1`, then `crane --dump-dom 'data:text/html,<body><script>document.body.textContent=6*7</script>'` prints exactly `<html><head></head><body>42</body></html>`; AGENTS.md "The release crane runs before every merge").
+- **The refused keys are Chromium's newest** ([how](#the-refused-keys)).
 - **Code freeze, then the release numbers, measured at the release commit:** once the last change for the release has merged, main's head is the release commit `<sha>`, and nothing else merges until it is tagged. **Release numbers are always measured at the release commit** (the user, 2026-12-15 5:10 AM ET): a fresh WPT generation of `<sha>` (`zig build wpt-progress -j2`, `gh-pages` pushed) and a fresh performance round of `<sha>` (the performance site), after the freeze and before tagging - never an earlier generation's or round's. For 0.1.0 also the Lightpanda per-area comparison at that generation (the user's 0.1 goal, 2026-10-20). Their numbers fill the `{{GEN_*}}`, `{{LP_*}}` and `{{PERF_*}}` placeholders of README.md, CHANGELOG.md and crane-www in one final docs commit, which is the commit tagged. WPT subtests are the WPT files' alone: Crane's own tests (`tests/wpt/crane/`) are reported apart and never added to them.
 - **The nightly of `<sha>` built:** a nightly or `crane_release nightly --dry-run --commit=<sha>` passed every target and the package check.
 
@@ -51,6 +52,7 @@ A patch release must rebuild from tags alone, years later, after any third-party
 | Dependency | Pinned as | Held for a patch release by |
 | :--- | :--- | :--- |
 | curl (Crane's fork) | build.zig.zon `git+https://github.com/crane-casa/curl#<commit>`, content hash (`033241cd4c3a` since GitHub #479 fixed failed lookups in curl's DNS cache; `56d4348939b9` from GitHub #203, which backported upstream curl's busy-loop fix for paused transfers; `e3e1c4a9cfc9` from GitHub #230, which dropped the package's dead brotli dependency) | tag `crane-X.Y.Z` on crane-casa/curl (a branch can be force-pushed; a tag keeps the commit reachable) |
+| Chrome's list of refused keys ([below](#the-refused-keys)) | [`cert_verify_proc_blocklist.inc`](../src/platform/kit/curl/boringssl/cert_verify_proc_blocklist.inc), Chromium's file at `c80ad2f090de` of its main branch, December 26, 2026 | the copy |
 | nghttp2 (Crane's fork) | `git+https://github.com/crane-casa/nghttp2#<commit>` (`c62429a6f83c`) | tag `crane-X.Y.Z` on crane-casa/nghttp2 |
 | BoringSSL | release asset of crane-casa/boringssl `source-5b83e5d1abf0`, content hash | that release (Crane's own mirror of googlesource's archive, GitHub #209); never re-uploaded |
 | Brotli, libjpeg-turbo, libwebp, NanoSVG, Expat, Mbed TLS | `codeload.github.com` archives of upstream commits, content hashes | the `deps-vX.Y.Z` mirror (below) |
@@ -122,6 +124,17 @@ gh release view toolchain-zig-0.17.1 --repo crane-casa/crane --json assets -q '.
 ```
 
 **Rebuilding from tags alone** (a patch release, after an upstream is gone): download the `deps-vX.Y.Z` assets (`gh release download deps-vX.Y.Z --repo crane-casa/crane`), check them (`sha256sum -c SHA256SUMS`) and copy them unchanged into the build's global cache (`mkdir -p "$ZIG_GLOBAL_CACHE_DIR/p" && cp *.tar.gz "$ZIG_GLOBAL_CACHE_DIR/p/"`). Never `zig fetch <asset>`: Zig 0.17 stores a local tarball one directory too deep, and the build then rejects every package it holds with a hash mismatch (the 0.1.0 mirror's proof, 2026-12-15: with the copied cache and the network cut by a dead proxy, every package resolved and the build configured). Then the forks resolve by their `crane-X.Y.Z` tags' commits, V8 from `v8-prebuilt-15.7.112.43-3` (`.github/actions/setup-v8-prebuilt`), Zig from `toolchain-zig-0.17.1` (`.github/actions/setup-zig-pinned`): nothing reaches a third-party host.
+
+### The refused keys
+
+Chrome has a list of public keys that no certificate may have: of certificates that were misissued, and of private keys that others have. Crane's verifier asks a copy of it (GitHub #1609). **It is read anew before each release and with each move of V8**, for a key that is added there is one that somebody could use today:
+
+```bash
+f=net/cert/cert_verify_proc_blocklist.inc; ours=src/platform/kit/curl/boringssl/${f##*/}
+curl -s "https://chromium.googlesource.com/chromium/src/+/refs/heads/main/$f?format=TEXT" | base64 -d | cmp - <(tail -n +5 "$ours") && echo "Chromium's newest"
+```
+
+Where the two differ, the new file takes the place of the old one from its fifth line on, and its commit and date go into the first four lines, into the table above and into THIRD_PARTY_NOTICES.md. The list that Chrome fetches while it runs, CRLSet, is longer and Crane does not have it (#188).
 
 ## Branches and tags
 

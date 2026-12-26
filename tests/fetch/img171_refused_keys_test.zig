@@ -40,3 +40,69 @@ test "a certificate whose key is on the list of refused keys is not trusted, tho
         return error.TestUnexpectedResult;
     }
 }
+
+/// The SHA-256 of the SubjectPublicKeyInfo of the certificate at `path`: a key
+/// as the list has it.
+fn keyOf(path: []const u8) ![32]u8 {
+    const c = trust.boringssl;
+    const der = try tls12.derOf(testing.allocator, path);
+    defer testing.allocator.free(der);
+    var at: [*c]const u8 = der.ptr;
+    const certificate = c.d2i_X509(null, &at, @intCast(der.len)) orelse return error.BadCertificate;
+    defer c.X509_free(certificate);
+    var info: [*c]u8 = null;
+    const len = c.i2d_X509_PUBKEY(c.X509_get_X509_PUBKEY(certificate), &info);
+    if (len <= 0) return error.BadCertificate;
+    defer c.OPENSSL_free(info);
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(info[0..@intCast(len)], &digest, .{});
+    return digest;
+}
+
+const root = own ++ "root.pem";
+const other_root = own ++ "untrusted-root.pem";
+const by_root = own ++ "inter-from-root.pem";
+const by_other_root = own ++ "inter-from-untrusted.pem";
+const leaf = own ++ "leaf.pem";
+
+/// What the verifier says of `presented` for the leaf's name, where the roots
+/// `trusted` are trusted and the keys of the certificates `refused` are not.
+fn verdictOf(presented: []const []const u8, trusted: []const []const u8, refused: []const []const u8) !trust.Verdict {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const chain = try a.alloc([]const u8, presented.len);
+    for (chain, presented) |*der, path| der.* = try tls12.derOf(a, path);
+    const roots = try a.alloc([]const u8, trusted.len);
+    for (roots, trusted) |*der, path| der.* = try tls12.derOf(a, path);
+    const keys = try a.alloc([32]u8, refused.len);
+    for (keys, refused) |*key, path| key.* = try keyOf(path);
+    const anchors = trust.Anchors.fromDer(testing.allocator, roots, &.{}) orelse return error.NoAnchors;
+    defer anchors.destroy();
+    anchors.refused_keys = keys;
+    return trust.verifyChain(anchors, chain, "chrome-verify.test");
+}
+
+test "a refused key ends a path wherever it stands: in the root, in between, and in the server's own certificate" {
+    if (!trust.enabled) return error.SkipZigTest;
+    const path = [_][]const u8{ leaf, by_root };
+    try testing.expectEqual(trust.Verdict.trusted, try verdictOf(&path, &.{root}, &.{}));
+    for ([_][]const u8{ root, by_root, leaf }) |refused|
+        try testing.expectEqual(trust.Verdict.refused_key, try verdictOf(&path, &.{root}, &.{refused}));
+    // A key that is on the list and on no certificate of the path is nobody's concern.
+    try testing.expectEqual(trust.Verdict.trusted, try verdictOf(&path, &.{root}, &.{other_root}));
+}
+
+test "a path with a refused key is left for the next one, as in Chrome: two roots have signed one key in between" {
+    if (!trust.enabled) return error.SkipZigTest;
+    const both = [_][]const u8{ root, other_root };
+    for ([_][]const []const u8{ &.{ leaf, by_other_root, by_root }, &.{ leaf, by_root, by_other_root } }) |presented| {
+        // Either root alone will do ...
+        try testing.expectEqual(trust.Verdict.trusted, try verdictOf(presented, &both, &.{other_root}));
+        try testing.expectEqual(trust.Verdict.trusted, try verdictOf(presented, &both, &.{root}));
+        // ... and where both keys are refused there is no other path.
+        try testing.expectEqual(trust.Verdict.refused_key, try verdictOf(presented, &both, &both));
+        // The key in between is the same on both ways.
+        try testing.expectEqual(trust.Verdict.refused_key, try verdictOf(presented, &both, &.{by_root}));
+    }
+}

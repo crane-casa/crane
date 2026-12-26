@@ -47,6 +47,13 @@
 //! the subjectAltName alone, never the common name, and no partial
 //! wildcard (`verifyChain`).
 //!
+//! No certificate of a path may have a key of Chrome's list of refused keys
+//! (GitHub #1609; boringssl/cert_verify_proc_blocklist.inc): not one that the
+//! server sends, and not one that the platform's settings or the Browser's
+//! extra bundle trust. The verifier asks it, so every connection does that
+//! verifies its server: a page's, a WebSocket's, a proxy's and the host's own
+//! requests (host_request.zig).
+//!
 //! A system libcurl (-Dsystem-curl) keeps its own CA loading: there the
 //! Browser's extra bundle goes to CURLOPT_CAINFO (options.zig), as before.
 
@@ -101,7 +108,7 @@ const PkiStore = opaque {};
 extern fn crane_trust_store_new() ?*PkiStore;
 extern fn crane_trust_store_free(store: ?*PkiStore) void;
 extern fn crane_trust_store_add(store: *PkiStore, der: [*]const u8, len: usize, distrusted: c_int) c_int;
-extern fn crane_verify_server_chain(store: *const PkiStore, ders: [*]const [*]const u8, lens: [*]const usize, count: usize, now: i64) c_int;
+extern fn crane_verify_server_chain(store: *const PkiStore, ders: [*]const [*]const u8, lens: [*]const usize, count: usize, refused: ?[*]const [32]u8, refused_count: usize, now: i64) c_int;
 
 /// What a Browser's connections verify against: the trusted certificates,
 /// and the certificates nothing may trust.
@@ -120,6 +127,10 @@ pub const Anchors = struct {
     /// one length-prefixed): what a ClientHello requests (chrome_tls.zig).
     /// Empty: none matched. OWNED.
     trust_anchor_ids: []const u8 = &.{},
+    /// The keys that no certificate of a path may have, each the SHA-256 of a
+    /// SubjectPublicKeyInfo. Null: Chrome's own list, for every Browser; a test
+    /// has its own, to say which path is tried and refused. BORROWED.
+    refused_keys: ?[]const [32]u8 = null,
 
     /// Whether the platform denies the certificate `der`.
     pub fn isDenied(self: *const Anchors, der: []const u8) bool {
@@ -489,6 +500,9 @@ pub const Verdict = enum {
     untrusted,
     /// The path runs through a certificate the platform denies.
     denied,
+    /// The path runs through a certificate whose key is on the list of refused
+    /// keys (`Anchors.refused_keys`).
+    refused_key,
     /// The server's certificate does not parse, or the verifier could not run.
     malformed,
 };
@@ -520,10 +534,13 @@ pub fn verifyChain(anchors: *const Anchors, presented: []const []const u8, host:
         pointers[i] = der.ptr;
         lengths[i] = der.len;
     }
-    const verdict: Verdict = switch (crane_verify_server_chain(anchors.store, &pointers, &lengths, presented.len, -1)) {
+    const refused_keys: ?[*]const [32]u8 = if (anchors.refused_keys) |keys| keys.ptr else null;
+    const refused_count = if (anchors.refused_keys) |keys| keys.len else 0;
+    const verdict: Verdict = switch (crane_verify_server_chain(anchors.store, &pointers, &lengths, presented.len, refused_keys, refused_count, -1)) {
         0 => .trusted,
         1 => .untrusted,
         2 => .denied,
+        4 => .refused_key,
         else => .malformed,
     };
     if (verdict != .trusted or host.len == 0) return verdict;
@@ -629,6 +646,7 @@ fn verifyPeer(ssl: ?*c.SSL, out_alert: [*c]u8, with_name: bool) c.enum_ssl_verif
     switch (verdict) {
         .trusted => return c.ssl_verify_ok,
         .denied => log.warn("the server's chain runs through a certificate the platform's trust store denies: not trusted", .{}),
+        .refused_key => log.warn("the server's chain runs through a certificate whose key is on Chrome's list of refused keys: not trusted", .{}),
         .untrusted, .malformed => {},
     }
     return c.ssl_verify_invalid;
