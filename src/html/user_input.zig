@@ -60,6 +60,8 @@ const page_lines = @import("page_lines.zig");
 const page_press = @import("page_press.zig");
 const still_pointer = @import("still_pointer.zig");
 const range_control = @import("forms/range_control.zig");
+const number_arrows = @import("forms/number_arrows.zig");
+const select_keys = @import("forms/select_keys.zig");
 const select_picker = @import("forms/select_picker.zig");
 const date_parts = @import("forms/date_parts.zig");
 const undo = @import("execcommand/undo.zig");
@@ -186,8 +188,13 @@ fn liveTarget(weak: ?Weak) ?*Instance {
 
 /// Whether an event of an input sequence may still go to `node` after a
 /// listener ran: it is connected, and its document has not gone.
-fn isReachable(node: *Instance) bool {
-    return isConnected(node) and inFullyActiveDocument(node) != null;
+pub fn isReachable(node: *Instance) bool {
+    return isConnected(node) and isInFullyActiveDocument(node);
+}
+
+/// Whether an event may still be made for `node`, wherever it is now: its document has not gone.
+pub fn isInFullyActiveDocument(node: *Instance) bool {
+    return inFullyActiveDocument(node) != null;
 }
 
 /// The node's parent in the flat tree, near enough: its parent, or a shadow
@@ -716,13 +723,12 @@ pub const Pointer = struct {
     touch_identifier: ?i32 = null,
     /// `Touch.rotationAngle` of a touch, in degrees.
     rotation_angle: f32 = 0,
-    /// The option of a native list box this device last picked without
-    /// Shift: a Shift+click's range starts there (select_picker.mouseDown).
-    listbox_anchor: ?Weak = null,
     /// The slider that the primary button is down on, or this finger (forms/range_control.zig):
     /// the pointer's events are its own until the release, as Blink's slider
     /// thumb takes them (LocalFrame's SetPointerCapture).
     slider: ?range_control.Hold = null,
+    /// ... or the arrow of a number field (forms/number_arrows.zig): the pointer's events go where they go.
+    arrow: ?number_arrows.Hold = null,
     /// What the primary button went down on, while it is down: the text of a field or of the page. The
     /// selection follows the pointer, whose events go where they go.
     selecting: ?union(enum) { field: field_press.Hold, page: page_press.Hold } = null,
@@ -1365,6 +1371,7 @@ fn pointerMoveSteps(pointer: *Pointer, hit: *Instance, modifiers: Modifiers, com
     if (pointer.compatibility_suppressed) return;
     const goes_on = fireMouseEvent(current, "mousemove", modifiers, 0, pointer, 0, null);
     if (pointer.slider) |held| return if (goes_on) held.move(pointer.point);
+    if (pointer.arrow) |held| return held.move(pointer.point);
     // Whatever the page does with the move (Chrome 160).
     if (pointer.selecting) |*held| return switch (held.*) {
         inline else => |*own| own.move(pointer.point),
@@ -1500,7 +1507,7 @@ fn pointerDownSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     if (!goes_on) return;
     // HTML 6.11.5: a primary press neither pointerdown nor mousedown
     // canceled may begin a drag of what it went down on.
-    if (button == 0 and pointer.pointer_type != .touch and pointer.slider == null) drag_and_drop.pressed(pointer, drag_candidate);
+    if (button == 0 and pointer.pointer_type != .touch and pointer.slider == null and pointer.arrow == null) drag_and_drop.pressed(pointer, drag_candidate);
 }
 
 /// Whether a press of `button` asks for a context menu: of the second button, and on a Mac
@@ -1636,6 +1643,11 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
         if (textControlAncestor(hit)) |control| {
             if (nodeDocument(control)) |document| if (focus.designatedAreaOf(document) == control) {
                 dom.selection.enterControl(control);
+                if (button == 0) if (number_arrows.pressed(control, device.point)) |held| {
+                    // (A tap is over when it comes here.)
+                    if (pointer) |p| p.arrow = held else held.end();
+                    return;
+                };
                 if (button == 2) {
                     field_press.pressedForMenu(control, device.point);
                 } else if (field_press.pressed(control, device.point, device.press_click_count, modifiers.shift, field_caret.isChosenSince(control, selections))) |held| {
@@ -1666,9 +1678,7 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
             .touch = device.pointer_type == .touch,
             .toggle = isCommandModifier(platform, modifiers),
             .range = modifiers.shift,
-            .anchor = liveTarget(device.listbox_anchor),
         });
-        if (pressed.anchor) |option| device.listbox_anchor = Weak.of(option);
         // (A tap is over when it comes here.)
         if (pressed.opened) if (pointer) |p| {
             p.opening = .{ .at = p.point };
@@ -1793,8 +1803,8 @@ pub fn pointerUp(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
 fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     const bit = buttonBit(button);
     if (pointer.buttons & bit == 0) return;
-    // Whatever becomes of the release, the slider is not held after it.
-    defer if (button == 0) letGoOfSlider(pointer);
+    // Whatever becomes of the release, the control is not held after it.
+    defer if (button == 0) letGoOfControl(pointer);
     const selecting = if (button == 0) pointer.selecting else null;
     const opening = if (button == 0) pointer.opening else null;
     if (button == 0) {
@@ -1854,9 +1864,9 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
             inline else => |*own| own.released(),
         };
     }
-    // The user is done with the slider that he held: its change comes before the
-    // click.
-    if (button == 0) letGoOfSlider(pointer);
+    // The user is done with the slider that he held, or with the arrow: its change
+    // comes before the click.
+    if (button == 0) letGoOfControl(pointer);
     // 3.3.12.3 step 3: "If ... userEvent was dispatched while the
     // corresponding pointer was captured, then let target be the target of
     // userEvent", even though lostpointercapture has fired since.
@@ -1906,10 +1916,16 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     }
 }
 
-fn letGoOfSlider(pointer: *Pointer) void {
-    const held = pointer.slider orelse return;
-    pointer.slider = null;
-    held.end();
+/// Of the slider or the arrow that the primary button was down on.
+fn letGoOfControl(pointer: *Pointer) void {
+    if (pointer.slider) |held| {
+        pointer.slider = null;
+        held.end();
+    }
+    if (pointer.arrow) |held| {
+        pointer.arrow = null;
+        held.end();
+    }
 }
 
 // ============================================================================
@@ -2112,6 +2128,8 @@ pub fn pointerGone(pointer: *Pointer) void {
     drag_and_drop.abandon(pointer);
     pointer.drag_press = null;
     pointer.slider = null;
+    if (pointer.arrow) |held| held.drop();
+    pointer.arrow = null;
     pointer.selecting = null;
     pointer.opening = null;
     const near = liveTarget(pointer.touch_start) orelse liveTarget(pointer.touch_hit) orelse liveTarget(pointer.hit) orelse return;
@@ -2793,6 +2811,7 @@ fn keyDownSteps(keyboard: *Keyboard, document: *Instance, key: Key, modifiers: M
         // Typeahead is a printable-keypress default. Script can cancel it;
         // Ctrl/Alt/Meta shortcuts never enter the select's prefix session.
         if (produces_character and !modifiers.alt) {
+            if (isKey(key, " ") and select_keys.space(focused, false)) return;
             if (select_picker.typeAhead(focused, key.text.?)) return;
         }
     }
@@ -2870,7 +2889,7 @@ fn runInField(keyboard: *Keyboard, target: *Instance, kind: TextControl, command
 /// implicit-submission.optional.html: Chrome 157, Firefox 160 and Safari
 /// 27.2 pass the two submitting cases).
 fn implicitSubmission(target: *Instance, modifiers: Modifiers) bool {
-    if (!blocksImplicitSubmission(target)) return false;
+    if (!submitsByEnter(target)) return false;
     const form = form_associated.formOwner(target) orelse return false;
     var default_button: ?*Instance = null;
     var blocking_fields: usize = 0;
@@ -2883,9 +2902,18 @@ fn implicitSubmission(target: *Instance, modifiers: Modifiers) bool {
         if (!form_associated.isDisabled(button)) fireSyntheticClick(button, modifiers);
         return true;
     }
+    // (No other control submits a form without a button, in any of the three.)
+    if (!blocksImplicitSubmission(target)) return false;
     if (blocking_fields > 1) return true;
     dom.form_submission.submit(form, form, .activation) catch {};
     return true;
+}
+
+/// Whether Enter in `target` submits its form, which HTML 4.10.22.2 leaves to the browser. In all three from a field that is typed in, a checkbox and a radio
+/// button (GitHub #1691); from a slider and a list box in Chrome 160 and WebKit 27.2 (Firefox 162 does nothing there).
+fn submitsByEnter(target: *Instance) bool {
+    if (form_associated.isSelect(target)) return select_picker.isListbox(target) and !select_picker.baseAppearance(target);
+    return blocksImplicitSubmission(target) or isCheckable(target) or range_control.isSlider(target);
 }
 
 /// "A field that blocks implicit submission of a form element is an input
@@ -3051,10 +3079,8 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
             }
             focus.commitUserEdit(target);
         }
-        // HTML 4.10.21.2 implicit submission: Enter in a field that blocks
-        // implicit submission submits its form - the platform convention
-        // every browser follows (the spec leaves the trigger to the user
-        // agent). The form owner is read after the change: a listener may
+        // HTML 4.10.22.2 implicit submission, from the controls that
+        // `submitsByEnter` names. The form owner is read after the change: a listener may
         // have taken the field out of its form (Blink and WebKit: "Form may
         // never have been present, or may have been destroyed by code
         // responding to the change event").
@@ -3079,7 +3105,7 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
         .copy => return @import("execcommand/clipboard.zig").byKey(target, .copy),
         .cut => return @import("execcommand/clipboard.zig").byKey(target, .cut),
         .paste => return @import("execcommand/clipboard.zig").byKey(target, .paste),
-        .select_all => if (kind != .none) return selectWholeField(target),
+        .select_all => if (kind != .none) return selectWholeField(target) else if (select_keys.selectAll(target)) return,
     };
     if (kind != .none) {
         // Up and down step a number (HTML 4.10.5.1.12 leaves the control to the user agent), whatever
@@ -3295,11 +3321,7 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
         fireSyntheticClick(target, modifiers);
         return;
     }
-    // A drop-down select: the arrow keys change its selection.
-    if (form_associated.isSelect(target)) {
-        if (isKey(key, "ArrowDown")) moveSelection(target, .forward) else if (isKey(key, "ArrowUp")) moveSelection(target, .backward);
-        return;
-    }
+    if (form_associated.isSelect(target)) return select_keys.keyDown(target, key.key, modifiers);
     // Nothing took it: the page scrolls. The keys of an editing host, and of a
     // date or a time, are theirs, those too that move nothing yet.
     if (form_associated.isInput(target) and !isKeyboardActivatable(target)) return;
@@ -3395,8 +3417,17 @@ fn moveInRadioGroup(radio: *Instance, direction: focus.Direction, modifiers: Mod
 
 fn isKeyboardActivatable(element: *Instance) bool {
     if (form_associated.isDisabled(element)) return false;
-    return form_associated.isButtonControl(element) or isCheckable(element) or
+    return form_associated.isButtonControl(element) or isCheckable(element) or opensPicker(element) or
         @import("details.zig").isSummaryForParentDetails(element);
+}
+
+/// Whether `element` is a field that is a button, which asks for a file or a color (HTML 4.10.5.1.17, 4.10.5.1.14: "The input activation behavior for such an
+/// element element is to show the picker, if applicable"; GitHub #1690).
+fn opensPicker(element: *Instance) bool {
+    if (!form_associated.isInput(element)) return false;
+    var buffer: [16]u8 = undefined;
+    const input_type = form_associated.inputType(element, &buffer);
+    return std.mem.eql(u8, input_type, "file") or std.mem.eql(u8, input_type, "color");
 }
 
 // ============================================================================
@@ -4057,18 +4088,25 @@ pub fn writeField(field: *Instance, text: []const u8, selection: dom.form_contro
 /// edits of a field what became of the text, with Chrome's cancel, as every other edit of a
 /// field has it.
 fn stepNumber(target: *Instance, up: bool) void {
-    if (!isMutable(target)) return;
-    var number = (dom.form_controls.steppedValue(target, up) catch return) orelse return;
-    defer number.deinit(target.ctx.allocator);
+    if (stepByUser(target, up) and isReachable(target)) focus.commitUserEdit(target);
+}
+
+/// ... and the change is not told of yet (forms/number_arrows.zig). Whether there was a step to take, and the page let it be.
+pub fn stepByUser(target: *Instance, up: bool) bool {
+    if (!isReachable(target) or !isNumberInput(target) or !isMutable(target)) return false;
+    // (Two events are fired here, whose listeners may end the realm of the field.)
+    const allocator = target.ctx.allocator;
+    var number = (dom.form_controls.steppedValue(target, up) catch return false) orelse return false;
+    defer number.deinit(allocator);
     const text = number.asSlice();
-    if (!fireInputEvent(target, "beforeinput", "insertReplacementText", text)) return;
-    if (!isConnected(target) or !isNumberInput(target)) return;
-    var value = getValue(target) orelse return;
-    defer value.deinit(target.ctx.allocator);
+    if (!fireInputEvent(target, "beforeinput", "insertReplacementText", text)) return false;
+    if (!isReachable(target) or !isNumberInput(target)) return false;
+    var value = getValue(target) orelse return false;
+    defer value.deinit(allocator);
     const current = value.asSlice();
-    if (!editField(target, .value_only, current, .{ 0, form_associated.utf16Length(current) }, text, .apart)) return;
+    if (!editField(target, .value_only, current, .{ 0, form_associated.utf16Length(current) }, text, .apart)) return false;
     _ = fireInputEvent(target, "input", "insertReplacementText", text);
-    if (isConnected(target)) focus.commitUserEdit(target);
+    return true;
 }
 
 /// Whether a text control's beforeinput and input of `input_type` carry the
@@ -4158,7 +4196,7 @@ pub fn forgetPresses(pointer: *Pointer) void {
 pub fn releaseButtons(pointer: *Pointer, buttons: u16) void {
     pointer.buttons &= ~buttons;
     if (pointer.buttons != 0) return;
-    letGoOfSlider(pointer);
+    letGoOfControl(pointer);
     forgetPresses(pointer);
     pointer.drag_press = null;
     pointer.compatibility_suppressed = false;
@@ -4236,7 +4274,7 @@ fn focusedTextControlOf(document: *Instance) ?*Instance {
     return focused;
 }
 
-fn isNumberInput(element: *Instance) bool {
+pub fn isNumberInput(element: *Instance) bool {
     if (!form_associated.isInput(element)) return false;
     var buffer: [16]u8 = undefined;
     return std.mem.eql(u8, form_associated.inputType(element, &buffer), "number");
@@ -4406,34 +4444,6 @@ fn deleteContent(target: *Instance, kind: TextControl, direction: DeleteDirectio
     range[1] = @min(range[1], live_length);
     if (!editField(target, kind, live_text, range, "", if (direction == .cut) .apart else .deletes)) return;
     _ = fireInputEvent(target, "input", input_type, null);
-}
-
-// ============================================================================
-// Select elements
-// ============================================================================
-
-/// ArrowDown/ArrowUp on a drop-down select (neither multiple nor with a
-/// display size above 1): select the next (previous) enabled option, then
-/// fire input and change - what Blink and Gecko do outside macOS.
-fn moveSelection(select: *Instance, direction: focus.Direction) void {
-    if (interfaces.HTMLSelectElement.get_multiple(select) catch true) return;
-    if ((interfaces.HTMLSelectElement.get_size(select) catch 0) > 1) return;
-    if (form_associated.isDisabled(select)) return;
-    const length = interfaces.HTMLSelectElement.get_length(select) catch return;
-    const current = interfaces.HTMLSelectElement.get_selectedIndex(select) catch return;
-    var index: i64 = current;
-    while (true) {
-        index += if (direction == .forward) 1 else -1;
-        if (index < 0 or index >= length) return;
-        const option = (interfaces.HTMLSelectElement.call_item(select, @intCast(index)) catch return) orelse return;
-        if (interfaces.HTMLOptionElement.get_disabled(option) catch true) continue;
-        break;
-    }
-    interfaces.HTMLSelectElement.set_selectedIndex(select, @intCast(index)) catch return;
-    // HTML select update notifications: mark the committed user change.
-    dom.form_controls.setUserValidity(select, true) catch {};
-    form_associated.fireSimpleEvent(select, "input", .{ .bubbles = true, .composed = true }) catch {};
-    form_associated.fireSimpleEvent(select, "change", .{ .bubbles = true }) catch {};
 }
 
 test "an area's coords parse as a list of numbers" {
