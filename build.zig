@@ -944,6 +944,77 @@ const suite_platform_line = "pub const platform: ?type = @import(\"platform\");"
 const suite_adapter_import = "engine_adapter";
 const suite_adapter_line = "// The engine adapter's root, whose comptime block names its exports.\ncomptime {\n    _ = @import(\"" ++ suite_adapter_import ++ "\");\n}\n";
 
+/// The build's modules by number, and what each imports, for the checks that ask
+/// something of every module of every program. There are about 1,500 for each
+/// platform, with 90,000 imports between them, and a walk by the modules' own tables
+/// asks a hash map about every import: those walks were half of the 12 to 20 s that
+/// each new configuration took. Made when every module has its imports, at the end
+/// of `build`, and each module is numbered when a walk first meets it.
+const ModuleGraph = struct {
+    gpa: std.mem.Allocator,
+    numbers: std.AutoHashMapUnmanaged(*std.Build.Module, u32) = .empty,
+    modules: std.ArrayList(*std.Build.Module) = .empty,
+    imports: std.ArrayList([]const u32) = .empty,
+    /// The walk that met each module last, and the number of this one.
+    met: std.ArrayList(u32) = .empty,
+    walk: u32 = 0,
+    /// The answers so far, by root: a program is asked about more than once.
+    answers: std.AutoHashMapUnmanaged(*std.Build.Module, []const *std.Build.Module) = .empty,
+
+    /// `root` and all that it imports, and what those import, each once.
+    fn of(graph: *ModuleGraph, root: *std.Build.Module) []const *std.Build.Module {
+        if (graph.answers.get(root)) |known| return known;
+        const gpa = graph.gpa;
+        const start = graph.number(root);
+        graph.walk += 1;
+        graph.met.items[start] = graph.walk;
+        var found: std.ArrayList(*std.Build.Module) = .empty;
+        var pending: std.ArrayList(u32) = .empty;
+        defer pending.deinit(gpa);
+        pending.append(gpa, start) catch @panic("OOM");
+        while (pending.pop()) |at| {
+            found.append(gpa, graph.modules.items[at]) catch @panic("OOM");
+            for (graph.importsOf(at)) |imported| if (graph.met.items[imported] != graph.walk) {
+                graph.met.items[imported] = graph.walk;
+                pending.append(gpa, imported) catch @panic("OOM");
+            };
+        }
+        graph.answers.put(gpa, root, found.items) catch @panic("OOM");
+        return found.items;
+    }
+
+    /// The module of the program of root module `root` whose own root file is
+    /// `sub_path` (relative to the build root); null when none is.
+    fn moduleAt(graph: *ModuleGraph, root: *std.Build.Module, sub_path: []const u8) ?*std.Build.Module {
+        for (graph.of(root)) |module| {
+            const source = module.root_source_file orelse continue;
+            if (source == .src_path and std.mem.eql(u8, source.src_path.sub_path, sub_path)) return module;
+        }
+        return null;
+    }
+
+    fn number(graph: *ModuleGraph, module: *std.Build.Module) u32 {
+        const entry = graph.numbers.getOrPut(graph.gpa, module) catch @panic("OOM");
+        if (!entry.found_existing) {
+            entry.value_ptr.* = @intCast(graph.modules.items.len);
+            graph.modules.append(graph.gpa, module) catch @panic("OOM");
+            graph.imports.append(graph.gpa, &.{}) catch @panic("OOM");
+            graph.met.append(graph.gpa, 0) catch @panic("OOM");
+        }
+        return entry.value_ptr.*;
+    }
+
+    fn importsOf(graph: *ModuleGraph, at: u32) []const u32 {
+        const module = graph.modules.items[at];
+        if (graph.imports.items[at].len != module.import_table.count()) {
+            const numbers = graph.gpa.alloc(u32, module.import_table.count()) catch @panic("OOM");
+            for (module.import_table.values(), numbers) |imported, *n| n.* = graph.number(imported);
+            graph.imports.items[at] = numbers;
+        }
+        return graph.imports.items[at];
+    }
+};
+
 /// The module `root` imports as `name`, or the first that one of its imports
 /// - and theirs - imports as `name`; null when none does.
 fn findImportByName(gpa: std.mem.Allocator, root: *std.Build.Module, name: []const u8) ?*std.Build.Module {
@@ -1055,23 +1126,18 @@ fn checkNoEnvironmentCopies(b: *std.Build, check: *std.Build.Step) void {
 /// crashed in std.mem.containsAtLeastScalar). A program built for the host
 /// imports modules built for the host. Walks what the top-level steps reach;
 /// a module that names no target takes its compile's.
-fn checkOneTargetPerCompile(b: *std.Build, check: *std.Build.Step) void {
+fn checkOneTargetPerCompile(b: *std.Build, graph: *ModuleGraph, check: *std.Build.Step) void {
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var stack: std.ArrayList(*std.Build.Step) = .empty;
     for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
     while (stack.pop()) |step| {
         if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
         if (step.cast(std.Build.Step.Compile)) |compile| if (compile.root_module.resolved_target) |own| {
-            var modules: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
-            var pending: std.ArrayList(*std.Build.Module) = .empty;
-            pending.appendSlice(b.allocator, compile.root_module.import_table.values()) catch @panic("OOM");
-            while (pending.pop()) |module| {
-                if ((modules.getOrPut(b.allocator, module) catch @panic("OOM")).found_existing) continue;
+            for (graph.of(compile.root_module)) |module| {
                 if (module.resolved_target) |theirs| if (!sameTarget(b, own, theirs)) check.dependOn(&b.addFail(b.fmt(
                     "'{s}' is built for {s} but imports {s}, built for {s}: one program builds every module for its own target (GitHub #458; a host program imports modules built for b.graph.host)",
                     .{ compile.name, targetName(b, own), moduleRootName(b, module), targetName(b, theirs) },
                 )).step);
-                pending.appendSlice(b.allocator, module.import_table.values()) catch @panic("OOM");
             }
         };
         for (step.dependencies.items) |dependency| stack.append(b.allocator, dependency) catch @panic("OOM");
@@ -1087,7 +1153,7 @@ fn checkOneTargetPerCompile(b: *std.Build, check: *std.Build.Step) void {
 /// process to end, and the build stands still, using no CPU. What two modules
 /// both need is a module that both import. Walks what the top-level steps
 /// reach. A library that the program links is a compile of its own.
-fn checkCFilesOncePerCompile(b: *std.Build, check: *std.Build.Step) void {
+fn checkCFilesOncePerCompile(b: *std.Build, graph: *ModuleGraph, check: *std.Build.Step) void {
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var stack: std.ArrayList(*std.Build.Step) = .empty;
     for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
@@ -1095,15 +1161,10 @@ fn checkCFilesOncePerCompile(b: *std.Build, check: *std.Build.Step) void {
         if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
         stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
         const compile = step.cast(std.Build.Step.Compile) orelse continue;
-        var modules: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
-        var pending: std.ArrayList(*std.Build.Module) = .empty;
-        pending.append(b.allocator, compile.root_module) catch @panic("OOM");
         // How often each file is named, and by which module first.
         const Named = struct { times: usize, by: *std.Build.Module };
         var files: std.StringArrayHashMapUnmanaged(Named) = .empty;
-        while (pending.pop()) |module| {
-            if ((modules.getOrPut(b.allocator, module) catch @panic("OOM")).found_existing) continue;
-            pending.appendSlice(b.allocator, module.import_table.values()) catch @panic("OOM");
+        for (graph.of(compile.root_module)) |module| {
             for (module.link_objects.items) |object| {
                 var one = [_][]const u8{""};
                 const root: std.Build.LazyPath, const names: []const []const u8 = switch (object) {
@@ -1144,7 +1205,7 @@ fn sourceFileName(b: *std.Build, path: std.Build.LazyPath, name: []const u8) []c
 /// #817). -Dstrip-programs leaves few that keep it. A root that says itself that it
 /// is not stripped keeps its own too: its tests read the debug information of the
 /// program that they are. Called once every program exists.
-fn stripTests(b: *std.Build, launch: *const TestLaunch, steps: []const *std.Build.Step) void {
+fn stripTests(b: *std.Build, graph: *ModuleGraph, launch: *const TestLaunch, steps: []const *std.Build.Step) void {
     var kept: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
     keepDebugInformation(b, launch, &kept);
     for (launch.test_exes.items, launch.test_runs.items) |test_exe, run| {
@@ -1152,7 +1213,7 @@ fn stripTests(b: *std.Build, launch: *const TestLaunch, steps: []const *std.Buil
         test_exe.root_module.strip = true;
         run.addArg("--stripped");
     }
-    for (steps) |step| checkStripped(b, step, &kept);
+    for (steps) |step| checkStripped(b, graph, step, &kept);
 }
 
 /// The modules of every program that makes code and keeps its debug information:
@@ -1187,7 +1248,7 @@ fn keepDebugInformation(b: *std.Build, launch: *const TestLaunch, kept: *std.Aut
 /// and 22 minutes in place of 11 GB and two (GitHub #1751). `kept`: the modules
 /// of the programs that keep theirs (`keepDebugInformation`). A root whose debug
 /// information is read says so, with `.strip = false`.
-fn checkStripped(b: *std.Build, step: *std.Build.Step, kept: *const std.AutoHashMapUnmanaged(*std.Build.Module, void)) void {
+fn checkStripped(b: *std.Build, graph: *ModuleGraph, step: *std.Build.Step, kept: *const std.AutoHashMapUnmanaged(*std.Build.Module, void)) void {
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var stack: std.ArrayList(*std.Build.Step) = .empty;
     stack.append(b.allocator, step) catch @panic("OOM");
@@ -1196,10 +1257,10 @@ fn checkStripped(b: *std.Build, step: *std.Build.Step, kept: *const std.AutoHash
         stack.appendSlice(b.allocator, reached.dependencies.items) catch @panic("OOM");
         const compile = reached.cast(std.Build.Step.Compile) orelse continue;
         const root = compile.root_module;
-        appendLinked(b, root, &stack);
+        appendLinked(b, graph, root, &stack);
         // One that nothing asks for its binary makes no code (`addCompileCheck`).
         if (root.strip != null or kept.contains(root) or compile.generated_bin == .none) continue;
-        if (findModuleByRoot(b.allocator, root, "src/dom/root.zig") == null) continue;
+        if (graph.moduleAt(root, "src/dom/root.zig") == null) continue;
         step.dependOn(&b.addFail(b.fmt("-Dstrip-tests: `{s}` makes {s} ({s}) with debug information that nobody reads: strip its root module, or say with `.strip = false` who does", .{ step.name, compile.name, moduleRootName(b, root) })).step);
     }
 }
@@ -1209,7 +1270,7 @@ fn checkStripped(b: *std.Build, step: *std.Build.Step, kept: *const std.AutoHash
 /// to leave out, wherever the program was added. A test executable has an option of
 /// its own (`stripTests`). `products`: the builds of Crane, whose link may be a step
 /// apart from their compile (`addProgram`); a library is none of them.
-fn checkStrippedPrograms(b: *std.Build, launch: *const TestLaunch, products: []const CheckedBuild) void {
+fn checkStrippedPrograms(b: *std.Build, graph: *ModuleGraph, launch: *const TestLaunch, products: []const CheckedBuild) void {
     for (products) |product| {
         if (product.exe.kind != .exe or (product.exe.root_module.strip == true and product.program.strip == true)) continue;
         if (product.step) |step| step.dependOn(&b.addFail(b.fmt("-Dstrip-programs: {s} has debug information all the same", .{product.label()})).step);
@@ -1223,11 +1284,11 @@ fn checkStrippedPrograms(b: *std.Build, launch: *const TestLaunch, products: []c
             stack.appendSlice(b.allocator, reached.dependencies.items) catch @panic("OOM");
             const compile = reached.cast(std.Build.Step.Compile) orelse continue;
             const root = compile.root_module;
-            appendLinked(b, root, &stack);
+            appendLinked(b, graph, root, &stack);
             // One that nothing asks for its binary makes no code (`addCompileCheck`).
             if (compile.kind != .exe or root.strip == true or compile.generated_bin == .none) continue;
             if (std.mem.indexOfScalar(*std.Build.Step.Compile, launch.test_exes.items, compile) != null) continue;
-            if (findModuleByRoot(b.allocator, root, "src/dom/root.zig") == null) continue;
+            if (graph.moduleAt(root, "src/dom/root.zig") == null) continue;
             top.step.dependOn(&b.addFail(b.fmt("-Dstrip-programs: `{s}` makes {s} ({s}) with debug information all the same: give its root module `.strip = strip_programs`", .{ top.step.name, compile.name, moduleRootName(b, root) })).step);
         }
     }
@@ -1245,7 +1306,7 @@ fn refuseToStripWhatShips(b: *std.Build, step: *std.Build.Step, what: []const u8
 /// checker is for the tests; the engine's snapshot generator had it too, and took
 /// 19 GB of memory and 17 to 23 minutes in each such build, to run for a fifth of
 /// a second and write the same file (GitHub #1751).
-fn checkThreadChecked(b: *std.Build, launch: *const TestLaunch, step: *std.Build.Step) void {
+fn checkThreadChecked(b: *std.Build, graph: *ModuleGraph, launch: *const TestLaunch, step: *std.Build.Step) void {
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var stack: std.ArrayList(*std.Build.Step) = .empty;
     stack.append(b.allocator, step) catch @panic("OOM");
@@ -1254,43 +1315,27 @@ fn checkThreadChecked(b: *std.Build, launch: *const TestLaunch, step: *std.Build
         stack.appendSlice(b.allocator, reached.dependencies.items) catch @panic("OOM");
         const compile = reached.cast(std.Build.Step.Compile) orelse continue;
         const root = compile.root_module;
-        appendLinked(b, root, &stack);
+        appendLinked(b, graph, root, &stack);
         // One that nothing asks for its binary makes no code (`addCompileCheck`).
         if (compile.kind != .exe or compile.generated_bin == .none or std.mem.indexOfScalar(*std.Build.Step.Compile, launch.test_exes.items, compile) != null) continue;
-        if (findModuleByRoot(b.allocator, root, "src/dom/root.zig") == null) continue;
-        const checked = threadCheckedModule(b.allocator, root) orelse continue;
+        if (graph.moduleAt(root, "src/dom/root.zig") == null) continue;
+        const checked = threadCheckedModule(graph, root) orelse continue;
         step.dependOn(&b.addFail(b.fmt("-Dsanitize-thread: `{s}` makes {s} ({s}) with the thread checker, which its module {s} has, and it is no test's program: make it from modules that the tests do not share", .{ step.name, compile.name, moduleRootName(b, root), moduleRootName(b, checked) })).step);
     }
 }
 
 /// A module of the program of root module `root` that is compiled with the thread
 /// checker - one is enough to link its runtime - or null.
-fn threadCheckedModule(gpa: std.mem.Allocator, root: *std.Build.Module) ?*std.Build.Module {
-    var seen: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
-    defer seen.deinit(gpa);
-    var stack: std.ArrayList(*std.Build.Module) = .empty;
-    defer stack.deinit(gpa);
-    stack.append(gpa, root) catch @panic("OOM");
-    while (stack.pop()) |module| {
-        if ((seen.getOrPut(gpa, module) catch @panic("OOM")).found_existing) continue;
-        if (module.sanitize_thread == true) return module;
-        stack.appendSlice(gpa, module.import_table.values()) catch @panic("OOM");
-    }
+fn threadCheckedModule(graph: *ModuleGraph, root: *std.Build.Module) ?*std.Build.Module {
+    for (graph.of(root)) |module| if (module.sanitize_thread == true) return module;
     return null;
 }
 
 /// The steps that make what a program of root module `root` links and what its
 /// modules are written by, onto `steps`: the build system adds them to a compile's
 /// dependencies only after `build` has returned.
-fn appendLinked(b: *std.Build, root: *std.Build.Module, steps: *std.ArrayList(*std.Build.Step)) void {
-    var seen: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
-    defer seen.deinit(b.allocator);
-    var modules: std.ArrayList(*std.Build.Module) = .empty;
-    defer modules.deinit(b.allocator);
-    modules.append(b.allocator, root) catch @panic("OOM");
-    while (modules.pop()) |module| {
-        if ((seen.getOrPut(b.allocator, module) catch @panic("OOM")).found_existing) continue;
-        modules.appendSlice(b.allocator, module.import_table.values()) catch @panic("OOM");
+fn appendLinked(b: *std.Build, graph: *ModuleGraph, root: *std.Build.Module, steps: *std.ArrayList(*std.Build.Step)) void {
+    for (graph.of(root)) |module| {
         if (module.root_source_file) |file| appendMaker(b, file, steps);
         for (module.link_objects.items) |object| switch (object) {
             .other_step => |made| steps.append(b.allocator, &made.step) catch @panic("OOM"),
@@ -1394,6 +1439,9 @@ fn withoutLibraries(b: *std.Build, copies: *std.AutoHashMapUnmanaged(*std.Build.
 /// triple (architecture, operating system and its versions, ABI), CPU model
 /// and CPU features.
 fn sameTarget(b: *std.Build, x: std.Build.ResolvedTarget, y: std.Build.ResolvedTarget) bool {
+    // Nearly always the one value that the whole build has. Then no name of it is
+    // written, which was a third of the work of a new configuration.
+    if (x.query.eql(y.query)) return true;
     return std.mem.eql(u8, targetName(b, x), targetName(b, y)) and x.result.cpu.features.eql(y.result.cpu.features);
 }
 
@@ -9241,6 +9289,10 @@ pub fn build(b: *std.Build) void {
     // configuration (checkNoEnvironmentCopies): part of check-configure-cache.
     checkNoEnvironmentCopies(b, configure_environment_step);
 
+    // Every module has its imports by now: the checks from here on ask them
+    // by number.
+    var module_graph: ModuleGraph = .{ .gpa = b.allocator };
+
     // Every compile builds all its modules for its own target (GitHub #458),
     // checked in this configuration and - part of the whole test run - in
     // one whose target is not the host's: a native configuration's target IS
@@ -9248,7 +9300,7 @@ pub fn build(b: *std.Build) void {
     // modules, so the check also configures this build under -Dcpu=baseline,
     // as the release builds are made (configures only; nothing is built).
     const one_target_step = b.step("check-one-target", "Check that every program builds all its modules for its own target - a host tool never imports the build target's modules (configures only; nothing is built)");
-    checkOneTargetPerCompile(b, one_target_step);
+    checkOneTargetPerCompile(b, &module_graph, one_target_step);
     if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) {
         const baseline_check = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "check-one-target", "-Dcpu=baseline", b.fmt("-Dengine={t}", .{engine.name}) });
         baseline_check.setName("check-one-target under -Dcpu=baseline");
@@ -9262,7 +9314,7 @@ pub fn build(b: *std.Build) void {
     // No program compiles one C file twice (GitHub #899): part of the whole
     // test run.
     const c_files_step = b.step("check-c-files", "Check that no program compiles one C file twice, which can make a build wait for itself for ever (configures only; nothing is built)");
-    checkCFilesOncePerCompile(b, c_files_step);
+    checkCFilesOncePerCompile(b, &module_graph, c_files_step);
     if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) test_step.dependOn(c_files_step);
 
     // What -Dtest-file or -Dspec asks `test-launch` for, and no more: known
@@ -9272,7 +9324,7 @@ pub fn build(b: *std.Build) void {
     // The thread checker is for the tests: known here, once each module of theirs
     // has it (instrumentForThreadSanitizer).
     if (launch.sanitize_thread) {
-        for ([_]*std.Build.Step{ test_step, launch.step, launch.check_tests, test_browser_step, launch.verify.step }) |step| checkThreadChecked(b, launch, step);
+        for ([_]*std.Build.Step{ test_step, launch.step, launch.check_tests, test_browser_step, launch.verify.step }) |step| checkThreadChecked(b, &module_graph, launch, step);
     }
 
     // The kit's system library: whatever is built, its WebSocket check
@@ -9282,9 +9334,9 @@ pub fn build(b: *std.Build) void {
         if (&top.step != configure_environment_step) top.step.dependOn(&check.step);
     };
 
-    if (launch.strip_tests and !launch.sanitize_thread) stripTests(b, launch, &.{ test_step, launch.step, launch.check_tests, test_browser_step, eventsource_test_step });
+    if (launch.strip_tests and !launch.sanitize_thread) stripTests(b, &module_graph, launch, &.{ test_step, launch.step, launch.check_tests, test_browser_step, eventsource_test_step });
     if (strip_programs) {
-        checkStrippedPrograms(b, launch, &checked_builds);
+        checkStrippedPrograms(b, &module_graph, launch, &checked_builds);
         if (b.top_level_steps.get("crane-lib-release")) |top| refuseToStripWhatShips(b, &top.step, "libcrane.a");
         if (channel_given != null) for ([_][]const u8{ "crane", "crane-release", "recording-crane" }) |name| {
             if (b.top_level_steps.get(name)) |top| refuseToStripWhatShips(b, &top.step, b.fmt("a crane made for a channel (-Dchannel={t})", .{channel}));
@@ -11649,11 +11701,12 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // And every other module of the graph (webdriver, devtools and the rest
     // no root above reaches), with each impl already given it through the
     // table the impls share.
-    inline for (@typeInfo(CraneModules).@"struct".field_names) |name| {
-        importInEveryModule(b, &.{@field(result, name)}, "sorting", sorting_mod);
-        importInEveryModule(b, &.{@field(result, name)}, "calculation", calculation_mod);
-        importInEveryModule(b, &.{@field(result, name)}, "invariant", invariant_mod);
-    }
+    const field_names = @typeInfo(CraneModules).@"struct".field_names;
+    var roots: [field_names.len]*std.Build.Module = undefined;
+    inline for (field_names, &roots) |name, *root| root.* = @field(result, name);
+    importInEveryModule(b, &roots, "sorting", sorting_mod);
+    importInEveryModule(b, &roots, "calculation", calculation_mod);
+    importInEveryModule(b, &roots, "invariant", invariant_mod);
     if (config.module_mode) |mode| {
         var seen: std.array_hash_map.Auto(*std.Build.Module, void) = .empty;
         inline for (@typeInfo(CraneModules).@"struct".field_names) |name| seen.put(b.allocator, @field(result, name), {}) catch @panic("OOM");
