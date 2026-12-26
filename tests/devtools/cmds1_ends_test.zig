@@ -85,6 +85,36 @@ test "a page that is closed is told of until its documents have been left, and i
     };
 }
 
+test "a command whose script is running as its page is closed has no answer" {
+    var fx: events.Fixture = .{};
+    try fx.start(.{}, &pages);
+    defer fx.stop();
+    const browser: Tab = .browser(&fx);
+    const opener: Tab = .first(&fx);
+    try opener.go("/p");
+    _ = try browser.ok("Target.setDiscoverTargets", .{ .discover = true });
+    // With an agent of its own, and beside another tab of the same Browser.
+    for ([_]bool{ false, true }) |shares| for ([_][]const u8{
+        "console.log('runs'); for (;;);",
+        "Promise.resolve().then(() => { console.log('runs'); for (;;); })",
+        "(function f() { console.log('runs'); try { for (;;); } finally { f(); } })()",
+    }) |script| {
+        errdefer std.debug.print("{s}{s}\n", .{ script, if (shares) ", beside another tab" else "" });
+        const page = if (shares) try opener.beside("/p") else try opener.opened("/p", null);
+        const other = try page.another();
+        for ([_]Tab{ page, other }) |tab| _ = try tab.ok("Runtime.enable", .{});
+        const from = fx.rec.log.items.len;
+        const ids = [_]i64{ try page.tell("Runtime.evaluate", .{ .expression = script, .awaitPromise = true }), try other.tell("Runtime.evaluate", .{ .expression = "1" }) };
+        _ = try page.hears("Runtime.consoleAPICalled", from, &.{});
+        _ = try browser.ok("Target.closeTarget", .{ .targetId = page.target });
+        _ = try browser.hears("Target.targetDestroyed", from, &.{.{ .path = "params.targetId", .equals = page.target }});
+        _ = try browser.hears("Target.detachedFromTarget", from, &.{.{ .path = "params.sessionId", .equals = page.session }});
+        for (ids) |id| try testing.expectEqual(null, fx.rec.responseIndex(id));
+        // The tab beside it is as it was.
+        try opener.expect("2", "1 + 1");
+    };
+}
+
 test "the end of a session on the browser is told as any other's" {
     var fx: events.Fixture = .{};
     try fx.start(.{}, &pages);
