@@ -1,5 +1,5 @@
 //! Columns (columns.zig, column_breaks.zig) against the browsers: the client rectangles that each page has, one for each column that a box is in. The three are
-//! far from one another here. Of these 996 pages Chrome 160.0.8195.19, Firefox 162.0 and Safari 27.3 have the same boxes on 283 (within a pixel: the two last
+//! far from one another here. Of the first 996 of these pages Chrome 160.0.8195.19, Firefox 162.0 and Safari 27.3 have the same boxes on 283 (within a pixel: the two last
 //! make balanced columns whole pixels high, where the text says "equally"), Chrome and Firefox on 213 more, Chrome and Safari on 109, Firefox and Safari
 //! on 96. The numbers are Chrome's but for 16 pages, which say whose they are. Where Chrome is alone with them it is with the text: `orphans` and `widows` are
 //! 2 where a page says nothing (Firefox has neither, Safari looks at them where they are said), a break may be asked for and unwanted at the items of a flex
