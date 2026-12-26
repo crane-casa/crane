@@ -1917,16 +1917,19 @@ step_tarball() {
   check_stop tarball
   mkdir -p "$TARBALL_OUT"
   local archive="$TARBALL_OUT/crane-v8-$INSTALL_NAME-$V8_LINK-$HOST_OS-$TARGET_CPU.tar.gz"
+  # A tarball says who owned each file, by name: nobody ("names_no_machine").
+  local nobody=(--owner=0 --group=0 --numeric-owner)
+  [ "$HOST_OS" != mac ] || { export COPYFILE_DISABLE=1; nobody=(--no-mac-metadata --no-xattrs --uid 0 --gid 0 --uname '' --gname ''); }
   if [ "$V8_LINK" = dynamic ]; then
     [ -s "$DEST/out/dynamic/SHA256SUMS" ] || die "dynamic build not installed at $DEST/out/dynamic; run 'install' first"
-    tar -C "$DEST" -czf "$archive" out/dynamic
+    tar "${nobody[@]}" -C "$DEST" -czf "$archive" out/dynamic
   else
     [ -s "$DEST/SHA256SUMS" ] || die "static build not installed at $DEST; run 'install' first"
     local items=() f
     for f in out/static include libcxx icu patches system-libs.txt args.gn checks.tsv LICENSES.txt PROVENANCE SHA256SUMS; do
       [ -e "$DEST/$f" ] && items+=("$f")
     done
-    tar -C "$DEST" -czf "$archive" "${items[@]}"
+    tar "${nobody[@]}" -C "$DEST" -czf "$archive" "${items[@]}"
   fi
   ( cd "$TARBALL_OUT" && $SHA256 "$(basename "$archive")" > "$(basename "$archive").sha256" )
   log "tarball: $archive ($(du -sh "$archive" | cut -f1)); sha256 $(cat "$archive.sha256")"
