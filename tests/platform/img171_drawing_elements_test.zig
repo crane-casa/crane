@@ -159,6 +159,22 @@ test "what a use or a paint shows is drawn where it stands, and so is an svg in 
     try expectBox("<mask>" ++ foreign ++ "<svg>" ++ red ++ "</svg></foreignObject></mask>" ++ shape, at_home);
 }
 
+test "a logo that is all in a symbol, and shown by a use, is there" {
+    // The form of a real page's logo, which was gone for a day: no size, a symbol with the view of the whole, its paint in a style sheet of its own, and clips
+    // that lost their ids on the way and cut nothing.
+    const logo = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 90 30\"><symbol xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 90 30\" id=\"5a1e-b7\"><defs>" ++
+        "<style>.k-1{fill:none}.k-2{fill:#0f0;clip-path:url(#cut)}</style><clipPath transform=\"translate(0 0)\"><rect class=\"k-1\" width=\"90\" height=\"30\"></rect></clipPath></defs>" ++
+        "<title>A logo</title><g id=\"Layer_2\"><g class=\"k-2\"><polygon points=\"0 0 0 30 30 30 30 0 0 0\"></polygon></g>" ++
+        "<path class=\"k-2\" d=\"M60,0h30v15H60Z\" transform=\"translate(0 0)\"></path></g></symbol><use href=\"#5a1e-b7\"></use></svg>";
+    const image = try svg.decode(testing.allocator, logo, checks.limits);
+    defer image.free(testing.allocator);
+    try testing.expectEqual([2]u32{ 300, 100 }, [2]u32{ image.width, image.height });
+    for ([_][3]usize{ .{ 50, 50, 255 }, .{ 150, 50, 0 }, .{ 250, 25, 255 }, .{ 250, 75, 0 } }) |point| {
+        const pixel = image.pixels.slice()[(point[1] * 300 + point[0]) * 4 ..][0..4].*;
+        try testing.expectEqual(if (point[2] == 0) [4]u8{ 0, 0, 0, 0 } else [4]u8{ 0, 255, 0, 255 }, pixel);
+    }
+}
+
 test "a group in what is not drawn changes nothing behind it" {
     inline for (.{ "defs", "mask", "symbol" }) |name| {
         try expectBox("<g fill=\"lime\"><" ++ name ++ "><g/></" ++ name ++ "><rect width=\"10\" height=\"10\"/></g>", at_home);

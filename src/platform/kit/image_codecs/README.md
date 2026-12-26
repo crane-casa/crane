@@ -80,6 +80,11 @@ its selector names, and the first of a class counts. An element is given one val
 for each property, and a color in six digits, whatever way it was written in
 (`svg_colors.zig`; GitHub #1575): the library takes `currentColor`, `transparent` or
 `hsl()` for gray. The color behind a `url()` that names nothing is not used.
+Whoever changes which shapes are drawn, or in which color, counts first what that
+loses: every real drawing at hand, through the program as it ships and the new one
+(`damaged_pictures --say=2`), beside Chrome, Firefox and Safari. A drawing that is
+right today is right after it
+([lesson](../../../../../docs/lessons/testing-count-what-a-change-loses-not-only-what-it-wins.md)).
 NanoSVG uses signed fixed-point raster edges. Coordinates outside that
 representation return a corrupt, transparent partial image with its known
 dimensions; they never reach its float-to-int conversion.
