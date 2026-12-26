@@ -1123,6 +1123,40 @@ test "the public-text guard on a note: each internal name is refused with the wo
     try testing.expect(std.mem.indexOf(u8, none.add, "Release-note: ") != null);
 }
 
+test "a note that names one browser says what each of the three does: Crane is measured beside all of them" {
+    // The user, 2026-12-26: "do fair comparisons and contrasts between ALL the major browsers".
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const refused = [_][2][]const u8{
+        .{ "**X** (#1): `a.b` answers a number, as in Chrome.", "Firefox and Safari" },
+        .{ "**X** (#1): `a.b` answers a number, as in Chrome and Firefox.", "Safari" },
+        .{ "**X** (#1): `a.b` answers a number, as WebKit does.", "Chrome and Firefox" },
+        .{ "**X** (#1): a page of 600 frames\n  - loads in as many instructions as in Chromium", "Firefox and Safari" },
+        .{ "**Chrome's dates** (#1): a date says what it is.", "Firefox and Safari" },
+    };
+    for (refused) |r| {
+        const message = try std.fmt.allocPrint(a, "Merge lane/x abc: x\n\nRelease-note-category: Correctness\nRelease-note: {s}\n", .{r[0]});
+        const problem = (try changes.checkMessage(a, message)) orelse return error.OneBrowserAlonePassed;
+        try testing.expect(std.mem.indexOf(u8, problem.reason, r[1]) != null);
+        try testing.expect(std.mem.indexOf(u8, problem.add, "Chrome, Firefox and Safari") != null);
+    }
+    const passes = [_][]const u8{
+        "**X** (#1): `a.b` answers a number.",
+        "**X** (#1): `a.b` answers a number, as in Chrome, Firefox and Safari.",
+        "**X** (#1): Blink and Gecko round it, WebKit does not; Crane rounds it.",
+        "**X** (#1): a number in Chrome and Safari; Firefox was not asked.",
+        // What has one maker is not a comparison: the protocol, the clients that speak it, the engine.
+        "**Chrome DevTools Protocol** (#1): `Page.getLayoutMetrics` answers.",
+        "**Playwright** (#1): `page.goto` waits for the page as it does with Chromium.",
+        "**V8 16.0** (#1): the engine is the one of Chrome 160.",
+    };
+    for (passes) |text| {
+        const message = try std.fmt.allocPrint(a, "Merge lane/x abc: x\n\nRelease-note-category: Correctness\nRelease-note: {s}\n", .{text});
+        try testing.expect((try changes.checkMessage(a, message)) == null);
+    }
+}
+
 /// The 2026-12-17 window's first-parent merges (fa19c956f..245235240), subjects
 /// shortened after the colon, each with the trailers its integrator would
 /// have written at merge time.
