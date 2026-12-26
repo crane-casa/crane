@@ -134,7 +134,7 @@ fn relevantGlobal(realm: runtime.Context) ?*runtime.Instance {
     return @ptrCast(@alignCast(record.global_object orelse return null));
 }
 
-fn queryState(secure: bool, descriptor: permissions.PermissionDescriptor) permissions.PermissionState {
+fn queryState(secure: bool, is_top_level_origin: bool, descriptor: permissions.PermissionDescriptor) permissions.PermissionState {
     // Step 4. TODO(permissions-policy): documents do not yet receive their
     // header/iframe/inherited policy. Treat them as allowed, as the media
     // element implementation does, until the owning Document hook lands.
@@ -144,7 +144,7 @@ fn queryState(secure: bool, descriptor: permissions.PermissionDescriptor) permis
     // use platform.platformPermissionState(browser,
     // &html.platform_state.requester(realm, id), &descriptor) inside
     // if (platform.capabilities.os_permissions != .unsupported).
-    const state = permissions.query.defaultState(secure);
+    const state = permissions.query.defaultStateOf(descriptor.name, secure, is_top_level_origin);
     return permissions.query.resultState(descriptor.name, state);
 }
 
@@ -202,11 +202,12 @@ const QueryTask = struct {
             return;
         } else null;
         defer if (key) |owned| self.allocator.free(owned);
+        const is_top_level_origin = if (global) |g| dom.global_settings.hasTopLevelOrigin(g) catch false else false;
         // 8.1-8.3 and 6.3.1: EventTarget construction, [[query]], name and
         // the computed state, all in the Permissions object's relevant realm.
         const status = interfaces.PermissionStatus.initWith(self.allocator, self.realm, .{
             .permission_descriptor = self.descriptor,
-            .permission_state = queryState(secure, self.descriptor),
+            .permission_state = queryState(secure, is_top_level_origin, self.descriptor),
             .permission_key_owner = &key,
         }) catch {
             engine.rejectPromise(&self.capability, runtime.JSValue.fromStringRef("Permission status allocation failed")) catch {};
