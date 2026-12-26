@@ -1006,9 +1006,10 @@ pub fn readsHeight(ctx: *const Context, index: Index) void {
 /// that (`Tree.legend_rooms`).
 ///
 /// Across it is where a block of its width would be, but that of `justify-self` counts what the `align` attribute stands for alone: an author's has no effect on a legend
-/// in Chrome 160, Firefox 162 and Safari 27.3 (docs/deviations.md). Down it is in the middle of the border that is higher than its margin box, and is its margin away from
-/// the fieldset's edge otherwise, as in Firefox; the text has "its border box [...] centered over the border", and the room for that at least as high as the margin box.
-/// (In Chrome the margin above it counts for nothing, and in Safari it is outside of the fieldset.)
+/// in Chrome 160, Firefox 162 and Safari 27.3 (docs/deviations.md). Down it is in the middle of the border, as far as its margins let it: its margin box stays within the
+/// room that the border has, and begins where that does if there is none, as in Firefox. (The text has "its border box [...] centered over the border", and a room "whichever
+/// is greater" of the border and the margin box: with one margin alone the two are not both possible. In Chrome the margin above it counts for nothing, and in Safari it is
+/// outside of the fieldset.)
 noinline fn layOutLegend(ctx: *Context, index: Index, width: f64, height: ?f64, quirk_height: ?f64) Allocator.Error!f64 {
     const tree = ctx.tree;
     const legend = tree.legendOf(index);
@@ -1037,10 +1038,12 @@ noinline fn layOutLegend(ctx: *Context, index: Index, width: f64, height: ?f64, 
         };
     }
     const border_top = box.border()[top];
-    const taken = (margins[top] orelse 0) + own.height + (margins[bottom] orelse 0);
+    const above = margins[top] orelse 0;
+    const taken = above + own.height + (margins[bottom] orelse 0);
     const room = @max(0, taken - border_top);
+    const to_middle = @max(0, @min((border_top - own.height) / 2 - above, border_top - taken));
     own.x = own.margin[left] + before;
-    own.y = (if (room == 0) (border_top - own.height) / 2 else margins[top] orelse 0) - border_top - box.padding[top] - room;
+    own.y = above + to_middle - border_top - box.padding[top] - room;
     try tree.setLegendRoom(ctx.allocator, index, room);
     return room;
 }

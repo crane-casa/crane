@@ -1481,14 +1481,14 @@ fn ownDisplay(element: *Instance) enum { its_styles, foreign, fieldset } {
     return if (data.name.is(.html, "fieldset")) .fieldset else .its_styles;
 }
 
-/// HTML 15.3.12: the `display` of a fieldset acts as `inline-block` where it is an inline one, and as `flow-root` else, a part of a table too; what
-/// is in it is in a flex or a grid container where it says so (the "anonymous fieldset content box").
+/// HTML 15.3.12: the `display` of a fieldset acts as `inline-block` where it is an inline one, and as `flow-root` else, a part of a table and a list item too, which has no
+/// marker so; what is in it is in a flex or a grid container where it says so (the "anonymous fieldset content box").
 fn asFieldset(out: *LayoutStyle) void {
     const display = &out.display;
     if (display.box == .none or display.box == .contents) return;
     if (display.box == .normal and (display.inner == .flex or display.inner == .grid)) return;
     const on_a_line = display.box == .normal and display.outer == .inline_;
-    display.* = .{ .outer = if (on_a_line) .inline_ else .block, .inner = .flow_root, .list_item = display.list_item, .was_inline = display.was_inline };
+    display.* = .{ .outer = if (on_a_line) .inline_ else .block, .inner = .flow_root, .was_inline = display.was_inline };
 }
 
 /// `out`, the style of a foreignObject, as its box has it: a block, "implicitly absolutely-positioned for the purposes of CSS layout" (12.1), which holds and
