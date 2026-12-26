@@ -16,8 +16,8 @@
 //! - It was the offset NOW, applied to whatever instant was formatted: a
 //!   July date formatted in November came out an hour off wherever daylight
 //!   saving time is observed.
-//! - It compiled a script on every call (V8 15.7 runs without its
-//!   compilation cache; tests/infra/v8up_adapter_script_compiles_test.zig).
+//! - It compiled a script on every call (V8 ran without its compilation cache
+//!   then; tests/infra/v8up_adapter_script_compiles_test.zig).
 //!
 //! The binding then took the platform's local time (the platform protocol's
 //! localDateTime), asked for the instant being formatted. Since lane icu1

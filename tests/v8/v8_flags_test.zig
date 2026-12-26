@@ -76,22 +76,12 @@ test "jitless, when built in, appears in both sets" {
     try std.testing.expectEqual(runtime_has, snapshot_has);
 }
 
-test "V8 starts without its compilation cache unless the measurement switch turns it back on" {
-    // The user's ruling, 2026-11-11 (lane v8up b4; build.zig has the evidence):
-    // V8 15.7's eval cache answers `new Function(...)` by source text alone, so
-    // a second script's Function imports with the first script's base URL and
-    // nonce. A default build - this test's - must carry --no-compilation-cache,
-    // the same at snapshot generation and at run time; only a measurement build
-    // (-Dv8-compilation-cache) leaves it out.
-    const runtime_has = std.mem.indexOf(u8, loader.RUNTIME_V8_FLAGS, "--no-compilation-cache") != null;
-    const snapshot_has = std.mem.indexOf(u8, loader.SNAPSHOT_V8_FLAGS, "--no-compilation-cache") != null;
-    try std.testing.expectEqual(runtime_has, snapshot_has);
-    const measurement = @hasDecl(loader, "compilation_cache_measurement") and loader.compilation_cache_measurement;
-    if (measurement) {
-        try std.testing.expect(!runtime_has);
-        return error.SkipZigTest; // a measurement build: the default is pinned by the default build
-    }
-    try std.testing.expect(runtime_has);
+test "V8 starts with its compilation cache, at generation and at run time" {
+    // It ran without from the user's ruling of 2026-11-11 until 16.0, whose cache goes by the function that asks for a text to be
+    // compiled as well (snapshot_loader.zig RUNTIME_V8_FLAGS; tests/v8/page_realm_operations_test.zig holds what the flag was for).
+    if (std.mem.indexOf(u8, loader.measurement_v8_flags, "compilation-cache") != null) return error.SkipZigTest;
+    try std.testing.expect(std.mem.indexOf(u8, loader.RUNTIME_V8_FLAGS, "compilation-cache") == null);
+    try std.testing.expect(std.mem.indexOf(u8, loader.SNAPSHOT_V8_FLAGS, "compilation-cache") == null);
 }
 
 test "V8 holds WeakRef and FinalizationRegistry targets strongly in a young-generation collection, at generation and at run time" {
@@ -148,7 +138,7 @@ test "a default build starts V8 with the product's flags only; -Dv8-extra-flags 
     // fails here by name.
     var it = std.mem.tokenizeScalar(u8, loader.RUNTIME_V8_FLAGS, ' ');
     while (it.next()) |flag| {
-        const known = for ([_][]const u8{ "--harmony-shadow-realm", "--no-compilation-cache", "--no-handle-weak-ref-weakly-in-minor-gc", "--no-parallel-reclaim-unmodified-wrappers", "--max-valid-polymorphic-map-count=10", "--no-maglev-build-code-on-background", "--no-maglev-deopt-data-on-background", "--no-concurrent-sparkplug", "--sqrt-allocation-limits-max-growing-factor=2.00", "--scavenger-fast-growth", "--jitless" }) |product| {
+        const known = for ([_][]const u8{ "--harmony-shadow-realm", "--no-handle-weak-ref-weakly-in-minor-gc", "--no-parallel-reclaim-unmodified-wrappers", "--max-valid-polymorphic-map-count=10", "--no-maglev-build-code-on-background", "--no-maglev-deopt-data-on-background", "--no-concurrent-sparkplug", "--sqrt-allocation-limits-max-growing-factor=2.00", "--scavenger-fast-growth", "--jitless" }) |product| {
             if (std.mem.eql(u8, flag, product)) break true;
         } else false;
         if (!known) {
