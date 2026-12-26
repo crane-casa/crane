@@ -1,5 +1,5 @@
 //! An image that a script took out of a frame or a popup, or made with the frame's constructor, and put into its own page keeps its picture when the frame goes
-//! (GitHub #0). It lost it, with nothing that said so: its natural size was 0 by 0, and a layout from nothing had it 0 by 0 where the page's own layout had its
+//! (GitHub #1546). It lost it, with nothing that said so: its natural size was 0 by 0, and a layout from nothing had it 0 by 0 where the page's own layout had its
 //! box still.
 //!
 //! The page is in sel667_moved_images.js, which a browser runs as it stands.
