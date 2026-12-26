@@ -10971,7 +10971,7 @@ fn restoreFromBfcache(integration: *IFrameIntegration, bc: *html_core.BrowsingCo
     // Their documents are active ones again, and so their timelines have a time
     // (Web Animations 1 4.3.1) and their animations values, before the page hears
     // anything: one that holds its value says of itself that nothing has moved
-    // (Animation.timeMoved; GitHub #1598).
+    // (Animation.timeMoved; GitHub #1611).
     dom_module.animations.registry.valuesChanged(page.realm);
     // "Activate history entry", as for a page that is loaded (`recordInHistory`):
     // an entry that the page before it added as it was left is not listed

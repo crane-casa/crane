@@ -190,16 +190,23 @@ fn committing(registry: *registry_mod.Registry, effect: *const model.Effect) ?*C
 /// What the values of `effects`, one target's, are made from besides the styles
 /// of their element and what is above it, as one number, never 0: which effects
 /// they are and in which order, what each was given (`Effect.given`), and where
-/// it is in its iteration. (Gecko asks for another style where the last two
-/// moved: KeyframeEffect::NotifyAnimationTimingUpdated, HasComputedTimingChanged.)
+/// it is. (Now, not in the last frame: the time of a document moves for all its
+/// animations at once, and a script may ask before a frame has come to each,
+/// `registry.updateAnimationsAndSendEvents`. Gecko asks for another style where
+/// the last two moved: KeyframeEffect::NotifyAnimationTimingUpdated,
+/// HasComputedTimingChanged.)
 fn madeFrom(effects: []const model.Link) u64 {
-    var hash = std.hash.Wyhash.init(0);
+    var number: u64 = effects.len;
     for (effects) |link| {
         const effect = hooks.effectOf(link.instance).?;
-        const parts = [_]u64{ @intFromPtr(link.instance), link.generation, effect.given, effect.place() };
-        hash.update(std.mem.sliceAsBytes(&parts));
+        const place = effect.place();
+        const at: u64 = if (place.at) |at| @bitCast(at) else std.math.maxInt(u64);
+        for ([_]u64{ @intFromPtr(link.instance), link.generation, effect.given, @backingInt(place.phase), at, @bitCast(place.iteration) }) |part| {
+            number = (number ^ part) *% 0x9e37_79b9_7f4a_7c15;
+            number ^= number >> 32;
+        }
     }
-    return hash.final() | 1;
+    return if (number == 0) 1 else number;
 }
 
 fn linkLessThan(_: void, a: model.Link, b: model.Link) bool {

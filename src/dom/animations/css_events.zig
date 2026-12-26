@@ -182,7 +182,7 @@ fn currentPhase(animation: *const model.Animation, state: *const State) Phase {
     };
     if (state.kind == .transition and animation.hasPendingTask() and
         (state.previous_phase == .idle or state.previous_phase == .pending)) return .pending;
-    return switch (effect.computed().phase) {
+    return switch (effect.place().phase) {
         .idle => .idle,
         .before => .before,
         .active => .active,

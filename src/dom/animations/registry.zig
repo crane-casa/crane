@@ -265,6 +265,7 @@ pub fn valuesChanged(realm: runtime.Context) void {
 /// they move its target.
 pub fn effectChanged(effect: *model.Effect) void {
     effect.given +%= 1;
+    effect.seen_at = effect.place();
     valuesChanged(effect.instance.ctx);
     targetMoves(effect);
 }

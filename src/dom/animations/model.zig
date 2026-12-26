@@ -122,8 +122,9 @@ pub const Effect = struct {
     /// target, a composition, a timing, a state (`Animation.settle`,
     /// `registry.effectChanged`). What the time alone moves is its `place`.
     given: u64 = 0,
-    /// Its `place` in the last frame (`Animation.timeMoved`).
-    seen_at: u64 = 0,
+    /// Its `place` that was told last: when it was given something, or in a
+    /// frame (`Animation.timeMoved`).
+    seen_at: Place = .{},
     keyframes: keyframes_mod.List = .{},
     /// The tree scope (opaque, css.cascade.TreeScopeRef.serial) tree-scoped
     /// names in the keyframes' values resolve in: a CSS animation's
@@ -185,24 +186,48 @@ pub const Effect = struct {
         return timing_mod.compute(&self.timing, local, backwards, inclusive);
     }
 
-    /// Where it is, as one number: what its values are taken at (5.3.4), the
-    /// iteration progress, the current iteration and the before flag.
-    pub fn place(self: *const Effect) u64 {
-        const at = self.computed();
-        const parts = [_]u64{ @bitCast(at.progress orelse -1), @bitCast(at.current_iteration orelse -1), @intFromBool(at.progress != null), @intFromBool(at.before_flag) };
-        return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(&parts)) | 1;
+    /// Where an effect is. The iteration progress, the current iteration and
+    /// the before flag, which its values are taken at (5.3.4), are made of its
+    /// timing, its phase and its active time (4.7.3 to 4.7.8): these are enough,
+    /// where its easing moves with the time. One with steps stands still between
+    /// two of them.
+    pub const Place = struct {
+        phase: timing_mod.Phase = .idle,
+        /// The active time (4.7.2), or what steps make of it. Null: not in effect.
+        at: ?f64 = null,
+        /// The current iteration (4.7.5) of one with steps.
+        iteration: f64 = 0,
+
+        pub fn eql(a: Place, b: Place) bool {
+            return a.phase == b.phase and a.at == b.at and a.iteration == b.iteration;
+        }
+    };
+
+    pub fn place(self: *const Effect) Place {
+        const animation = self.animationModel();
+        const local = if (animation) |a| a.currentTime() else null;
+        const backwards = if (animation) |a| a.playback_rate < 0 else false;
+        const phase = timing_mod.phase(&self.timing, local, backwards, false);
+        const active_time = timing_mod.activeTime(&self.timing, local, phase) orelse return .{ .phase = phase };
+        switch (self.timing.easing.function) {
+            .linear, .cubic => return .{ .phase = phase, .at = active_time },
+            .steps, .points => {
+                const made = timing_mod.compute(&self.timing, local, backwards, false);
+                return .{ .phase = phase, .at = made.progress, .iteration = made.current_iteration orelse 0 };
+            },
+        }
     }
 
     /// 4.6.6 "in play": in the active phase, and its animation not finished.
     pub fn inPlay(self: *const Effect) bool {
         const animation = self.animationModel() orelse return false;
-        return self.computed().phase == .active and animation.playState() != .finished;
+        return self.place().phase == .active and animation.playState() != .finished;
     }
 
     /// 4.6.6 "current".
     pub fn isCurrent(self: *const Effect) bool {
         const animation = self.animationModel() orelse return false;
-        const the_phase = self.computed().phase;
+        const the_phase = self.place().phase;
         if (the_phase == .active and animation.playState() != .finished) return true;
         if (the_phase == .before and animation.playback_rate > 0) return true;
         if (the_phase == .after and animation.playback_rate < 0) return true;
@@ -212,7 +237,7 @@ pub const Effect = struct {
 
     /// 4.6.6 "in effect": a resolved active time.
     pub fn isInEffect(self: *const Effect) bool {
-        return self.computed().active_time != null;
+        return self.place().at != null;
     }
 };
 
@@ -869,7 +894,7 @@ pub const Animation = struct {
     pub fn timeMoved(self: *Animation) void {
         if (self.effectModel()) |effect| {
             const place = effect.place();
-            if (place != effect.seen_at) {
+            if (!place.eql(effect.seen_at)) {
                 effect.seen_at = place;
                 registry.valuesChanged(self.instance.ctx);
                 registry.targetMoves(effect);

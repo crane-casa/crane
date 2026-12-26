@@ -54,6 +54,7 @@ fn standing() !void {
         .{ "a script's that is over, and fills", "<div id=a>a</div>", "a.animate([{ width: '10px' }, { width: '30px' }], { duration: 1, fill: 'forwards' })" },
         .{ "paused in its middle", "<div id=a style='animation: grow 1000s -500s paused'>a</div>", "" },
         .{ "before its delay is over, and it fills", "<div id=a style='animation: grow 1s 100000s backwards'>a</div>", "" },
+        .{ "one that goes on, between two steps of its easing", "<div id=a>a</div>", "a.animate([{ width: '10px' }, { width: '30px' }], { duration: 1e9, easing: 'steps(2)' })" },
         .{ "a pseudo-element's that is over", "<style>#a::before { content: 'b'; animation: fade 1ms forwards }</style><div id=a>a</div>", "" },
     }) |case| for ([_][]const u8{ "", "display: none" }) |shown| {
         const what, const body, const script = case;
@@ -70,7 +71,7 @@ fn standing() !void {
         try page.run(source);
         try until(page, "there == 1 && document.getAnimations().length == 1 && !document.getAnimations()[0].pending");
         // It is where it stays, and has been seen there.
-        if (std.mem.indexOf(u8, body, "100000s") == null) try until(page, "/finished|paused/.test(document.getAnimations()[0].playState)");
+        try until(page, "((one, timing) => /finished|paused/.test(one.playState) || timing.delay > 1e6 || timing.easing != 'linear')(document.getAnimations()[0], document.getAnimations()[0].effect.getTiming())");
         _ = try layoutsIn(page, 3);
         const layouts = try layoutsIn(page, 20);
         if (layouts != 0) {
