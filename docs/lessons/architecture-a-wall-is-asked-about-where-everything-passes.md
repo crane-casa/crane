@@ -11,5 +11,6 @@
 1. One function answers for whatever is about to go to the network, the WebSocket's handshake too.
 2. A request that names no page and no worker is held to every rule in force in its browser context, so a kind that is added next year without a thought is refused rather than let through.
 3. The test makes fifty kinds of requests, each to the refused address and then in the same way to one that is allowed. The second says that the kind works and that the first has had its turn: no waiting for something not to happen, and no kind that asks for nothing and passes.
+4. The client in the test says what the real one says, message by message, taken from its log. Mine enabled a domain first, out of habit; Puppeteer does not, and with it a popup still got through when all was green.
 
 **Takeaway**: **For each option that keeps something in, name the function that everything passes on its way out. Then list the ways out from the code that makes requests, not from memory, and run the list with the option on.**
