@@ -1136,38 +1136,47 @@ fn sourceFileName(b: *std.Build, path: std.Build.LazyPath, name: []const u8) []c
     return b.pathJoin(&.{ under, own, name });
 }
 
-/// -Dstrip-tests: every test executable whose root module is its own is built
-/// without debug information, and its run is told so. A root that is also part
-/// of another program keeps its own: the graph's `interfaces` is
-/// interfaces-check's root and an import of the snapshot generator, its
-/// `platform` is src-platform's root and an import of the crash report's
-/// fixture, whose test reads symbols - and this compiler crashes in its LLVM
-/// backend on a program whose root keeps debug information that one of its
-/// modules lacks (GitHub #817). A root that says itself that it is not stripped
-/// keeps its own too: its tests read the debug information of the program that
-/// they are. Called once every program exists.
+/// -Dstrip-tests: every test executable is built without debug information, and its
+/// run is told so. A module's own suite has for its root the module that other
+/// programs import, and is stripped with it where every program that has the module
+/// in it and makes code has no debug information either: this compiler crashes in its
+/// LLVM back end on a program whose root keeps what one of its modules lacks (GitHub
+/// #817). -Dstrip-programs leaves few that keep it. A root that says itself that it
+/// is not stripped keeps its own too: its tests read the debug information of the
+/// program that they are. Called once every program exists.
 fn stripTests(b: *std.Build, launch: *const TestLaunch, steps: []const *std.Build.Step) void {
-    var imported: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
-    var pending: std.ArrayList(*std.Build.Module) = .empty;
-    for (launch.test_exes.items) |test_exe| pending.append(b.allocator, test_exe.root_module) catch @panic("OOM");
-    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
-    var stack: std.ArrayList(*std.Build.Step) = .empty;
-    for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
-    while (stack.pop()) |step| {
-        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
-        if (step.cast(std.Build.Step.Compile)) |compile| pending.append(b.allocator, compile.root_module) catch @panic("OOM");
-        stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
-    }
-    while (pending.pop()) |module| for (module.import_table.values()) |import| {
-        if ((imported.getOrPut(b.allocator, import) catch @panic("OOM")).found_existing) continue;
-        pending.append(b.allocator, import) catch @panic("OOM");
-    };
+    var kept: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
+    keepDebugInformation(b, launch, &kept);
     for (launch.test_exes.items, launch.test_runs.items) |test_exe, run| {
-        if (imported.contains(test_exe.root_module) or test_exe.root_module.strip == false) continue;
+        if (kept.contains(test_exe.root_module)) continue;
         test_exe.root_module.strip = true;
         run.addArg("--stripped");
     }
-    for (steps) |step| checkStripped(b, step, &imported);
+    for (steps) |step| checkStripped(b, step, &kept);
+}
+
+/// The modules of every program that makes code and keeps its debug information:
+/// each that is not stripped, but for a suite and a tool whose own suite it is (one
+/// root, stripped with it), where that root does not say `.strip = false`. A program
+/// whose binary is asked for is the owner of a generated file, also one that no step
+/// names before the build runs (a fixture's path is an option of the module that
+/// reads it).
+fn keepDebugInformation(b: *std.Build, launch: *const TestLaunch, kept: *std.AutoHashMapUnmanaged(*std.Build.Module, void)) void {
+    var suites: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
+    for (launch.test_exes.items) |test_exe| suites.put(b.allocator, test_exe.root_module, {}) catch @panic("OOM");
+    var pending: std.ArrayList(*std.Build.Module) = .empty;
+    for (b.graph.generated_files.items) |owner| {
+        const compile = owner.cast(std.Build.Step.Compile) orelse continue;
+        const root = compile.root_module;
+        // One that nothing asks for its binary makes no code (`addCompileCheck`).
+        if (root.strip == true or compile.generated_bin == .none) continue;
+        if (root.strip == null and suites.contains(root)) continue;
+        pending.append(b.allocator, root) catch @panic("OOM");
+    }
+    while (pending.pop()) |module| {
+        if ((kept.getOrPut(b.allocator, module) catch @panic("OOM")).found_existing) continue;
+        pending.appendSlice(b.allocator, module.import_table.values()) catch @panic("OOM");
+    }
 }
 
 /// Under -Dstrip-tests, fails `step`, one that runs or makes test suites, for
@@ -1175,10 +1184,10 @@ fn stripTests(b: *std.Build, launch: *const TestLaunch, steps: []const *std.Buil
 /// debug information all the same: the suites' own have none (`stripTests`), and
 /// what they link or start is read by nobody either. The C library of tests/c_abi
 /// kept it, and where LLVM makes the code that one library took 20 GB of memory
-/// and 22 minutes in place of 11 GB and two (GitHub #1751). `imported`: the roots
-/// that another program imports, which keep theirs. A root whose debug
+/// and 22 minutes in place of 11 GB and two (GitHub #1751). `kept`: the modules
+/// of the programs that keep theirs (`keepDebugInformation`). A root whose debug
 /// information is read says so, with `.strip = false`.
-fn checkStripped(b: *std.Build, step: *std.Build.Step, imported: *const std.AutoHashMapUnmanaged(*std.Build.Module, void)) void {
+fn checkStripped(b: *std.Build, step: *std.Build.Step, kept: *const std.AutoHashMapUnmanaged(*std.Build.Module, void)) void {
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var stack: std.ArrayList(*std.Build.Step) = .empty;
     stack.append(b.allocator, step) catch @panic("OOM");
@@ -1189,10 +1198,45 @@ fn checkStripped(b: *std.Build, step: *std.Build.Step, imported: *const std.Auto
         const root = compile.root_module;
         appendLinked(b, root, &stack);
         // One that nothing asks for its binary makes no code (`addCompileCheck`).
-        if (root.strip != null or imported.contains(root) or compile.generated_bin == .none) continue;
+        if (root.strip != null or kept.contains(root) or compile.generated_bin == .none) continue;
         if (findModuleByRoot(b.allocator, root, "src/dom/root.zig") == null) continue;
         step.dependOn(&b.addFail(b.fmt("-Dstrip-tests: `{s}` makes {s} ({s}) with debug information that nobody reads: strip its root module, or say with `.strip = false` who does", .{ step.name, compile.name, moduleRootName(b, root) })).step);
     }
+}
+
+/// Under -Dstrip-programs, fails every step that makes a program with the engine's
+/// Zig in it with debug information all the same (GitHub #1453): it is the option's
+/// to leave out, wherever the program was added. A test executable has an option of
+/// its own (`stripTests`). `products`: the builds of Crane, whose link may be a step
+/// apart from their compile (`addProgram`); a library is none of them.
+fn checkStrippedPrograms(b: *std.Build, launch: *const TestLaunch, products: []const CheckedBuild) void {
+    for (products) |product| {
+        if (product.exe.kind != .exe or (product.exe.root_module.strip == true and product.program.strip == true)) continue;
+        if (product.step) |step| step.dependOn(&b.addFail(b.fmt("-Dstrip-programs: {s} has debug information all the same", .{product.label()})).step);
+    }
+    for (b.top_level_steps.values()) |top| {
+        var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+        var stack: std.ArrayList(*std.Build.Step) = .empty;
+        stack.append(b.allocator, &top.step) catch @panic("OOM");
+        while (stack.pop()) |reached| {
+            if ((seen.getOrPut(b.allocator, reached) catch @panic("OOM")).found_existing) continue;
+            stack.appendSlice(b.allocator, reached.dependencies.items) catch @panic("OOM");
+            const compile = reached.cast(std.Build.Step.Compile) orelse continue;
+            const root = compile.root_module;
+            appendLinked(b, root, &stack);
+            // One that nothing asks for its binary makes no code (`addCompileCheck`).
+            if (compile.kind != .exe or root.strip == true or compile.generated_bin == .none) continue;
+            if (std.mem.indexOfScalar(*std.Build.Step.Compile, launch.test_exes.items, compile) != null) continue;
+            if (findModuleByRoot(b.allocator, root, "src/dom/root.zig") == null) continue;
+            top.step.dependOn(&b.addFail(b.fmt("-Dstrip-programs: `{s}` makes {s} ({s}) with debug information all the same: give its root module `.strip = strip_programs`", .{ top.step.name, compile.name, moduleRootName(b, root) })).step);
+        }
+    }
+}
+
+/// Under -Dstrip-programs, fails `step`, which makes `what`, something that ships: a
+/// crash report of it is read with its debug information.
+fn refuseToStripWhatShips(b: *std.Build, step: *std.Build.Step, what: []const u8) void {
+    step.dependOn(&b.addFail(b.fmt("-Dstrip-programs: `{s}` makes {s}, which ships and keeps its debug information: leave the option out", .{ step.name, what })).step);
 }
 
 /// Under -Dsanitize-thread, fails `step`, one that runs or makes test suites, for
@@ -3255,16 +3299,26 @@ pub fn build(b: *std.Build) void {
         "crane-git-sha",
         "Git commit SHA embedded in the crane CLI, crash reports and CDP's Browser.getVersion revision (default: unknown)",
     ) orelse "unknown";
+    // -Dstrip-programs: the programs that run Crane, for a machine that only runs
+    // them (`checkStrippedPrograms`, `refuseToStripWhatShips`). The thread checker
+    // names what it finds, so its builds keep the names.
+    const strip_programs_option = b.option(
+        bool,
+        "strip-programs",
+        "Build the programs that run Crane without debug information: crane, crane-release, wpt-runner, wpt-runner-bug-finding, gc-bench, crane-webdriver, and crane-lib. The compiler does 40 % less work in half of the memory (GitHub #1453). A crash's trace is then bare addresses: build the commit without this option to have the names (docs/building.md, \"A crash of a stripped program\"). Never for what ships, nor to count what ships with: the machine code is not quite the same (default: false)",
+    ) orelse false;
+    const strip_programs = strip_programs_option and !sanitize_thread_option;
     // -Dchannel: the release channel the crane CLI is built for
     // (tools/crane_channel.zig). A nightly is `crane-nightly` - its binary,
     // its dSYM, its share/ directory and its profile directory named apart
     // from a release's, so the two install side by side (Chrome Canary's
     // model). The nightly's tool passes it (tools/release/targets.zig).
-    const channel = b.option(
+    const channel_given = b.option(
         crane_channel.Channel,
         "channel",
         "Release channel of the crane CLI: release (bin/crane) or nightly (bin/crane-nightly, installed beside a release) (default: release)",
-    ) orelse .release;
+    );
+    const channel = channel_given orelse .release;
     const crane_cli_options = b.addOptions();
     crane_cli_options.addOption([]const u8, "version", crane_version);
     // build.zig.zon's version, which a release's `version` equals.
@@ -5319,6 +5373,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/lib_exports.zig"),
         .target = target,
         .optimize = optimize,
+        .strip = if (strip_programs) true else null,
     });
 
     // Add all module imports
@@ -5653,6 +5708,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/webdriver/main.zig"),
             .target = target,
             .optimize = optimize,
+            .strip = if (strip_programs) true else null,
         }),
     });
 
@@ -5871,6 +5927,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("tools/interfaces_main.zig"),
             .target = target,
             .optimize = optimize,
+            .strip = if (strip_programs) true else null,
             .imports = &.{
                 .{ .name = "interfaces", .module = interfaces_mod },
                 .{ .name = "runtime", .module = runtime_mod },
@@ -5980,7 +6037,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("tools/crane.zig"),
             .target = target,
             .optimize = optimize,
-            .strip = false,
+            .strip = strip_programs,
             .imports = &crane_cli_imports,
         }),
     });
@@ -6050,7 +6107,7 @@ pub fn build(b: *std.Build) void {
             .optimize = crane_release_modes.root,
             .sanitize_c = crane_release_modes.sanitize_c,
             // Its modules follow their root in this.
-            .strip = crane_release_modes.counting_console,
+            .strip = crane_release_modes.counting_console or strip_programs,
             .imports = &.{
                 .{ .name = "engine", .module = production_graph.engine },
                 .{ .name = "browser", .module = production_graph.browser },
@@ -6343,6 +6400,17 @@ pub fn build(b: *std.Build) void {
     });
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = symbolizer_module }), "tools-symbolizer", null).step);
 
+    // `crash-symbols` (below), which the CLI's tests give the crashes of a fixture.
+    const crash_lines_module = b.createModule(.{
+        .root_source_file = b.path("tools/crash_lines.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        // Its tests name frames of themselves (`stripTests`).
+        .strip = false,
+        .link_libc = true,
+    });
+    const crash_lines_exe = b.addExecutable(.{ .name = "crash_lines", .root_module = crash_lines_module });
+
     // tests/cli/ (below): the shipped crane CLI. Selected with the Browser's
     // own spec name, -Dspec=browser (tests/console/ is the Console
     // Standard's suite, without the engine). The retired browser console's
@@ -6380,13 +6448,16 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = .ReleaseSafe,
         });
-        const crash_fixture_exe = b.addExecutable(.{
-            .name = "cli_crash_fixture",
+        // Its names and its lines, and the same program without them, as
+        // -Dstrip-programs makes those that run Crane.
+        var crash_fixtures: [2]*std.Build.Step.Compile = undefined;
+        for (&crash_fixtures, [_][]const u8{ "cli_crash_fixture", "cli_crash_fixture_stripped" }, [_]bool{ false, true }) |*exe, name, strip| exe.* = b.addExecutable(.{
+            .name = name,
             .root_module = b.createModule(.{
                 .root_source_file = b.path("tests/cli/crash_fixture.zig"),
                 .target = target,
                 .optimize = .ReleaseSafe,
-                .strip = false,
+                .strip = strip,
                 .link_libc = true,
                 .imports = &.{
                     .{ .name = "crash_handler", .module = crash_fixture_handler_mod },
@@ -6397,7 +6468,7 @@ pub fn build(b: *std.Build) void {
         // ID where the platform gives one, which a crash log entry's
         // `Images:` line names and crash_handler_test.zig reads back from the
         // file. The install step is never run: nothing installs a fixture.
-        platform_build.installDebugInfo(b, crash_fixture_exe, b.addInstallArtifact(crash_fixture_exe, .{}));
+        for (crash_fixtures) |fixture| platform_build.installDebugInfo(b, fixture, b.addInstallArtifact(fixture, .{}));
         // The report fixture (lane cli3): the crash handler, the crash log
         // and the opt-in reporter wired as the front ends wire them, on the
         // testing platform, whose host requests reach loopback servers only.
@@ -6431,7 +6502,9 @@ pub fn build(b: *std.Build) void {
         if (shared_c.compilesFull()) report_fixture_exe.bundle_ubsan_rt = true;
         platform_build.installDebugInfo(b, report_fixture_exe, b.addInstallArtifact(report_fixture_exe, .{}));
         const cli_fixtures_options = b.addOptions();
-        cli_fixtures_options.addOptionPath("crash_fixture", crash_fixture_exe.getEmittedBin());
+        cli_fixtures_options.addOptionPath("crash_fixture", crash_fixtures[0].getEmittedBin());
+        cli_fixtures_options.addOptionPath("stripped_crash_fixture", crash_fixtures[1].getEmittedBin());
+        cli_fixtures_options.addOptionPath("crash_lines", crash_lines_exe.getEmittedBin());
         cli_fixtures_options.addOptionPath("report_fixture", report_fixture_exe.getEmittedBin());
         const cli_test_imports = [_]std.Build.Module.Import{
             .{ .name = "crane", .module = crane_cli_test_mod },
@@ -6498,6 +6571,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("tools/gc_bench.zig"),
             .target = target,
             .optimize = gc_bench_modes.root,
+            .strip = if (strip_programs) true else null,
             .sanitize_c = gc_bench_modes.sanitize_c,
             .imports = &.{
                 .{ .name = "runtime", .module = runtime_mod },
@@ -6709,6 +6783,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .poisoning = poisoning_module,
         .wpt_debug = wpt_debug,
+        .strip = strip_programs,
         .check_target = check_target_step,
         .engine = &engine,
         .optimizer = counted_profile_tool,
@@ -6731,6 +6806,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .poisoning = poisoning_module,
         .wpt_debug = wpt_debug,
+        .strip = strip_programs,
         .check_target = check_target_step,
         .engine = &engine,
         .optimizer = counted_profile_tool,
@@ -6916,15 +6992,7 @@ pub fn build(b: *std.Build) void {
     // tools/crash_lines.zig names each frame of a crash log's entry - the
     // function, the file, the line - from the program and its symbols, and
     // from the list of the engine's checks where one of those ended the process.
-    const crash_lines_module = b.createModule(.{
-        .root_source_file = b.path("tools/crash_lines.zig"),
-        .target = b.graph.host,
-        .optimize = .ReleaseSafe,
-        // Its tests name frames of themselves (`stripTests`).
-        .strip = false,
-        .link_libc = true,
-    });
-    const run_crash_lines = b.addRunArtifact(b.addExecutable(.{ .name = "crash_lines", .root_module = crash_lines_module }));
+    const run_crash_lines = b.addRunArtifact(crash_lines_exe);
     // What it is given is no input of the build.
     run_crash_lines.has_side_effects = true;
     run_crash_lines.addPassthruArgs();
@@ -7331,6 +7399,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/comprehensive_test.zig"),
             .target = target,
             .optimize = optimize,
+            .strip = if (strip_programs) true else null,
             .imports = &.{
                 .{ .name = "crane-specs", .module = crane_specs_mod },
                 .{ .name = "infra", .module = infra_mod },
@@ -9096,15 +9165,19 @@ pub fn build(b: *std.Build) void {
     // tables name a `__ubsan_handle_*` exactly when its modes need the
     // runtime (tools/ubsan_symbols.zig), as part of its own step.
     for (checked_builds) |checked| if (checked.step) |step| {
-        const check = b.addRunArtifact(ubsan_symbols_exe);
-        check.addArg(if (checked.needsUbsanRuntime()) "--expect=some" else "--expect=none");
-        check.addArg(b.fmt("--name={s}", .{checked.exe.name}));
-        check.addFileArg(checked.exe.getEmittedBin());
-        // Checked, not inherited: no side effects, so Zig's cache reruns it
-        // only when the binary (its file argument) changes, and its stderr
-        // is shown when it fails.
-        check.expectExitCode(0);
-        step.dependOn(&check.step);
+        // It reads names, which a stripped program has none of
+        // (-Dstrip-programs): its build with them is checked.
+        if (checked.exe.root_module.strip != true) {
+            const check = b.addRunArtifact(ubsan_symbols_exe);
+            check.addArg(if (checked.needsUbsanRuntime()) "--expect=some" else "--expect=none");
+            check.addArg(b.fmt("--name={s}", .{checked.exe.name}));
+            check.addFileArg(checked.exe.getEmittedBin());
+            // Checked, not inherited: no side effects, so Zig's cache reruns it
+            // only when the binary (its file argument) changes, and its stderr
+            // is shown when it fails.
+            check.expectExitCode(0);
+            step.dependOn(&check.step);
+        }
         // And its thread-local block is within the budget
         // (tools/thread_local_size.zig): what every thread of the build pays
         // for touching a thread-local. The budget is a file argument, so a
@@ -9207,6 +9280,13 @@ pub fn build(b: *std.Build) void {
     };
 
     if (launch.strip_tests and !launch.sanitize_thread) stripTests(b, launch, &.{ test_step, launch.step, launch.check_tests, test_browser_step, eventsource_test_step });
+    if (strip_programs) {
+        checkStrippedPrograms(b, launch, &checked_builds);
+        if (b.top_level_steps.get("crane-lib-release")) |top| refuseToStripWhatShips(b, &top.step, "libcrane.a");
+        if (channel_given != null) for ([_][]const u8{ "crane", "crane-release", "recording-crane" }) |name| {
+            if (b.top_level_steps.get(name)) |top| refuseToStripWhatShips(b, &top.step, b.fmt("a crane made for a channel (-Dchannel={t})", .{channel}));
+        };
+    }
     giveFunctionsTheirSections(b);
 
     // Every lint is under `lints`, and `test` runs none of them but there:
@@ -9514,6 +9594,8 @@ const WptRunnerContext = struct {
     poisoning: *std.Build.Module,
     /// -Dwpt-debug.
     wpt_debug: bool,
+    /// -Dstrip-programs.
+    strip: bool,
     check_target: *std.Build.Step,
     /// The build's engine, which the runner links.
     engine: *const engine_build.Engine,
@@ -9594,6 +9676,7 @@ fn addWptRunner(b: *std.Build, which: runner_build_mode.RunnerBuild, config: run
         .root_source_file = b.path("tests/wpt_runner/main.zig"),
         .target = ctx.target,
         .optimize = config.modes.root,
+        .strip = if (ctx.strip) true else null,
         // The sanitizer of the engine adapter's C++ (build_mode.zig, RunnerModes.sanitize_c):
         // the production run's is its release mode's own (.trap), as the
         // console's; the bug-finding run's is `.full`, so a failed check names
