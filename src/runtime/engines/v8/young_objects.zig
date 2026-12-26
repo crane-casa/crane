@@ -221,17 +221,25 @@ pub const Names = struct {
         self.free = number;
     }
 
-    /// Whether the wrapper that a record of `chunk`'s was taken for may be young: the next young collection asks about it, and its
+    /// Whether the wrapper that `record`, one of `cache`'s, was taken for may be young: the next young collection asks about it, and the
     /// record can be named. It may collect.
-    inline fn ready(self: *Names, realm: runtime.Context, chunk: *Chunk) bool {
-        if (!self.shared.armed.*) if (!self.arm(realm)) return false;
+    inline fn ready(self: *Names, cache: *WrapperCache, realm: runtime.Context, record: *Cell) bool {
+        if (!self.shared.armed.*) if (!self.arm(cache, realm, record.instance)) return false;
+        const chunk = Chunk.of(record);
         return chunk.number != 0 or self.give(chunk);
     }
 
     /// The first after a collection. In a Browser that has an isolated world an object may have a wrapper there, which is tied to this
     /// one (protocol_worlds.wrapped): its objects have all three from the start.
-    noinline fn arm(self: *Names, realm: runtime.Context) bool {
-        return !protocol_worlds.realmMayHaveWorlds(realm) and ffi.v8_YoungObjects_Arm(self.isolate);
+    ///
+    /// It makes an object of V8's, and that may collect. `instance`, whose wrapper is made next, may hold values for script by then which
+    /// only its wrapper is to trace: an observer has had its callback since the first step of its constructor. So its realm's list of the
+    /// unwrapped has it until it is wrapped (`WrapperCache.tracedByWrapper`), and a full collection empties no hold of its. Once a
+    /// collection, where every constructor of such an object would have had to do it for itself.
+    noinline fn arm(self: *Names, cache: *WrapperCache, realm: runtime.Context, instance: *runtime.Instance) bool {
+        if (protocol_worlds.realmMayHaveWorlds(realm)) return false;
+        cache.unwrapped_traced_owners.note(cache.allocator, instance, cache.walks != 0) catch return false;
+        return ffi.v8_YoungObjects_Arm(self.isolate);
     }
 };
 
@@ -265,7 +273,7 @@ pub fn uninstall(isolate: *ffi.Isolate) void {
 /// `realm`'s, and young. False with nothing done: it needs all that stands beside a wrapper.
 pub inline fn takeReceiver(cache: *WrapperCache, realm: runtime.Context, info: *const ffi.FunctionCallbackInfo, record: *Cell, made: u32, bits: u32, held: u32) bool {
     const names = cache.names orelse return false;
-    if (!names.ready(realm, Chunk.of(record))) return false;
+    if (!names.ready(cache, realm, record)) return false;
     // (Read now: `ready` may have collected.)
     take(names, cache, record, layout.receiverObject(info), made, bits, held);
     return true;
@@ -275,7 +283,7 @@ pub inline fn takeReceiver(cache: *WrapperCache, realm: runtime.Context, info: *
 /// as `takeReceiver` says.
 pub inline fn takeCopy(cache: *WrapperCache, realm: runtime.Context, prepared: *const ffi.Object, record: *Cell, bits: u32, held: u32) bool {
     const names = cache.names orelse return false;
-    if (!names.ready(realm, Chunk.of(record))) return false;
+    if (!names.ready(cache, realm, record)) return false;
     // (It may collect too, and has the next collection ask about the copy.)
     const object = ffi.v8_YoungObjects_Copy(names.isolate, prepared);
     if (object == 0) return false;
