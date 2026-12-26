@@ -17,6 +17,8 @@ const tools = @import("tools.zig");
 const paths = @import("paths.zig");
 const url_policy = @import("url_policy.zig");
 const Watcher = @import("watcher.zig").Watcher;
+const resources = @import("resources.zig");
+const feed_mod = @import("feed.zig");
 const outbound = @import("../outbound.zig");
 const platform = @import("platform");
 
@@ -194,11 +196,20 @@ pub const McpServer = struct {
             .session = session,
             .tools_json = tools_json,
             .protocol = .{
-                .handler = .{ .context = session, .tools_json = tools_json, .call = tools.call, .disabled = tools.disabled, .heard = Session.clientCame },
+                .handler = .{ .context = session, .tools_json = tools_json, .call = tools.call, .disabled = tools.disabled, .heard = Session.clientCame, .cancelled = takenBack },
                 .info = .{ .name = server_name, .version = server_version },
                 .roots = .{ .context = session, .set = setClientRoots },
             },
-            .watcher = .{ .session = session, .link = link },
+            .watcher = .{ .session = session, .link = link, .clock = options.clock, .feed = .{ .allocator = allocator } },
+        };
+        if (resources.offered(session)) self.protocol.handler.resources = .{
+            .context = self,
+            .list = listResources,
+            .templates = listTemplates,
+            .read = readResource,
+            .subscribe = subscribe,
+            .unsubscribe = unsubscribe,
+            .drop = dropSubscriber,
         };
         self.protocol.handler.tools_json = self.tools_json;
         self.roots_timeout_ms = options.roots_timeout_ms;
@@ -227,9 +238,61 @@ pub const McpServer = struct {
 
     /// Answer one message; the answer (null: none) lives in `arena`.
     pub fn handle(self: *McpServer, arena: Allocator, message: []const u8) !?[]u8 {
+        return self.handleWith(arena, message, null);
+    }
+
+    /// `handle`, for a transport that does something while a call rests.
+    pub fn handleWith(self: *McpServer, arena: Allocator, message: []const u8, idle: ?protocol.Request.Idle) !?[]u8 {
         self.watcher.acquire();
         defer self.watcher.release();
-        return self.protocol.handle(arena, message);
+        return self.protocol.handleWith(arena, message, idle);
+    }
+
+    // protocol.Resources, under the lock.
+
+    fn listResources(context: *anyopaque, arena: Allocator) anyerror![]const u8 {
+        const self: *McpServer = @ptrCast(@alignCast(context));
+        self.session.dropClosed();
+        try self.session.catchUp();
+        return resources.list(arena, self.session);
+    }
+
+    fn listTemplates(context: *anyopaque, arena: Allocator) anyerror![]const u8 {
+        const self: *McpServer = @ptrCast(@alignCast(context));
+        return resources.templates(arena, self.session);
+    }
+
+    fn readResource(context: *anyopaque, arena: Allocator, uri: []const u8) anyerror!?[]const u8 {
+        const self: *McpServer = @ptrCast(@alignCast(context));
+        return resources.read(arena, self.session, uri);
+    }
+
+    fn subscribe(context: *anyopaque, subscriber: *feed_mod.Subscriber, uri: ?[]const u8) feed_mod.Feed.Error!void {
+        const self: *McpServer = @ptrCast(@alignCast(context));
+        defer self.watcher.lookAtFeed();
+        if (uri) |its| try self.watcher.feed.subscribe(self.session, subscriber, its) else try self.watcher.feed.followList(self.session, subscriber);
+        // Now, and not at the thread's next look: a client reads the document
+        // after this, and hears of what is another one than it has read.
+        self.watcher.watchDocuments();
+    }
+
+    fn unsubscribe(context: *anyopaque, subscriber: *feed_mod.Subscriber, uri: []const u8) void {
+        const self: *McpServer = @ptrCast(@alignCast(context));
+        self.watcher.feed.unsubscribe(subscriber, uri);
+        self.watcher.lookAtFeed();
+    }
+
+    /// Also without the lock: a transport lets a client go.
+    fn dropSubscriber(context: *anyopaque, subscriber: *feed_mod.Subscriber) void {
+        const self: *McpServer = @ptrCast(@alignCast(context));
+        self.watcher.feed.drop(subscriber);
+        self.watcher.lookAtFeed();
+    }
+
+    /// protocol.Handler.cancelled.
+    fn takenBack(context: *anyopaque) void {
+        const session: *Session = @ptrCast(@alignCast(context));
+        if (session.watcher) |watcher| watcher.wakeResting();
     }
 
     /// The client's roots/list answer, for the path policy (#updateRoots).
@@ -259,6 +322,8 @@ pub const Stdio = struct {
     lines: *outbound.Outbound,
     thread: ?platform.Thread = null,
     inbox: Inbox,
+    /// Of the writing end: a call that waited answers from its own thread.
+    writing: std.Io.Mutex = .init,
 
     /// The longest line taken (the earlier reader's buffer): a longer one is
     /// refused whole ("Message too long").
@@ -316,11 +381,21 @@ pub const Stdio = struct {
 
     /// Write one message and its newline.
     pub fn write(self: *Stdio, message: []const u8) !void {
+        std.Io.Threaded.mutexLockUncancelable(&self.writing);
+        defer std.Io.Threaded.mutexUnlock(&self.writing);
         try platform.devtoolsWrite(self.pipe.write, platform.Bytes.from(message));
         try platform.devtoolsWrite(self.pipe.write, platform.Bytes.from("\n"));
     }
 
     pub const too_long = "\x00too long";
+    /// In the place of a line: a subscriber has something to be told (`somethingToTell`).
+    pub const to_tell = "\x00to tell";
+
+    /// Watcher.Teller: the serving thread writes it, after what it is at.
+    fn somethingToTell(context: *anyopaque) void {
+        const self: *Stdio = @ptrCast(@alignCast(context));
+        _ = self.push(to_tell);
+    }
 
     fn readerMain(context: ?*anyopaque) callconv(.c) void {
         const self: *Stdio = @ptrCast(@alignCast(context.?));
@@ -371,15 +446,141 @@ pub const Stdio = struct {
 pub fn serveStdio(allocator: Allocator, devtools: *DevtoolsServer, stdio: *Stdio, options: Options) !void {
     const server = try McpServer.createWith(allocator, devtools, options);
     defer server.destroy();
+    var subscriber: feed_mod.Subscriber = .{ .allocator = allocator };
+    defer subscriber.deinit();
+    var listens: protocol.Listens = .{ .allocator = allocator };
+    if (server.protocol.handler.resources != null) {
+        server.protocol.subscriber = &subscriber;
+        server.protocol.listens = &listens;
+    }
+    defer endSubscriptions(allocator, server, stdio, &subscriber, &listens);
+    const teller: Watcher.Teller = .{ .context = stdio, .run = Stdio.somethingToTell };
+    server.watcher.teller.store(&teller, .release);
+    defer server.watcher.teller.store(null, .release);
+    var waits: Waits = .{ .allocator = allocator, .server = server, .stdio = stdio };
+    // A client that closes its end of the input shuts the server down
+    // (2025-11-25 basic/lifecycle, Shutdown): nothing is waited for then.
+    defer waits.end();
     while (stdio.next()) |line| {
         defer allocator.free(line);
-        try serveLine(allocator, server, stdio, line);
+        if (std.mem.eql(u8, line, Stdio.to_tell)) {
+            try tellAll(allocator, server, stdio, &subscriber, &listens);
+            continue;
+        }
+        try serveLine(allocator, server, stdio, &waits, line);
     }
+}
+
+/// Write what there is to tell to the client: on this thread, for a client that does not read holds up nobody but itself then.
+fn tellAll(allocator: Allocator, server: *McpServer, stdio: *Stdio, subscriber: *feed_mod.Subscriber, listens: *const protocol.Listens) !void {
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const feed = &server.watcher.feed;
+    const now_ms = server.clock.nowMs();
+    while (try feed.take(arena, subscriber, now_ms)) |message| try stdio.write(message);
+    for (listens.list.items) |one| while (try feed.take(arena, one, now_ms)) |message| try stdio.write(message);
+}
+
+/// The server ends. "It SHOULD respond to the original subscriptions/listen request with a completion result" (2026-07-28).
+fn endSubscriptions(allocator: Allocator, server: *McpServer, stdio: *Stdio, subscriber: *feed_mod.Subscriber, listens: *protocol.Listens) void {
+    server.watcher.feed.drop(subscriber);
+    for (listens.list.items) |one| {
+        const text = protocol.listenEnded(allocator, one) catch break;
+        defer allocator.free(text);
+        // A client that is gone reads nothing.
+        stdio.write(text) catch break;
+    }
+    listens.deinit(server.protocol.handler.resources);
+}
+
+/// The calls that wait for something on a page, over stdio: each on a thread of
+/// its own, so that the client's next line is served meanwhile, and
+/// notifications/cancelled among them. The order of the lines holds all the
+/// same: the next one is read when the call has begun to rest, or is answered.
+const Waits = struct {
+    allocator: Allocator,
+    server: *McpServer,
+    stdio: *Stdio,
+    running: std.ArrayList(*Wait) = .empty,
+
+    /// An agent waits for one thing, and names several of them in one call.
+    const most = 8;
+
+    const Wait = struct {
+        waits: *Waits,
+        thread: platform.Thread = undefined,
+        line: []u8,
+        /// It has begun to rest, or is answered.
+        begun: std.atomic.Value(u32) = .init(0),
+        done: std.atomic.Value(bool) = .init(false),
+
+        fn main(context: ?*anyopaque) callconv(.c) void {
+            const self: *Wait = @ptrCast(@alignCast(context.?));
+            defer self.done.store(true, .release);
+            var arena_state: std.heap.ArenaAllocator = .init(self.waits.allocator);
+            defer arena_state.deinit();
+            const answer = self.waits.server.handleWith(arena_state.allocator(), self.line, .{ .context = self, .run = rests }) catch null;
+            if (answer) |text| self.waits.stdio.write(text) catch |err| log.warn("mcp: an answer was not written: {t}", .{err});
+            self.tellBegun();
+        }
+
+        fn rests(context: *anyopaque) error{Gone}!void {
+            const self: *Wait = @ptrCast(@alignCast(context));
+            self.tellBegun();
+        }
+
+        fn tellBegun(self: *Wait) void {
+            if (self.begun.swap(1, .acq_rel) == 0) futexIo().futexWake(u32, &self.begun.raw, 1);
+        }
+    };
+
+    /// Serve `line`, a call that may rest. False: there are as many as there may be.
+    fn begin(self: *Waits, line: []const u8) !bool {
+        self.join(false);
+        if (self.running.items.len == most) return false;
+        try self.running.ensureUnusedCapacity(self.allocator, 1);
+        const wait = try self.allocator.create(Wait);
+        errdefer self.allocator.destroy(wait);
+        wait.* = .{ .waits = self, .line = try self.allocator.dupe(u8, line) };
+        errdefer self.allocator.free(wait.line);
+        wait.thread = try platform.spawnThread(.{ .name = .from("mcp-wait") }, Wait.main, wait);
+        self.running.appendAssumeCapacity(wait);
+        while (wait.begun.load(.acquire) == 0) futexIo().futexWaitTimeout(u32, &wait.begun.raw, 0, .none) catch {};
+        return true;
+    }
+
+    /// Those that are done are let go, or all of them once they are.
+    fn join(self: *Waits, all: bool) void {
+        var i: usize = 0;
+        while (i < self.running.items.len) {
+            const wait = self.running.items[i];
+            if (!all and !wait.done.load(.acquire)) {
+                i += 1;
+                continue;
+            }
+            platform.joinThread(wait.thread);
+            self.allocator.free(wait.line);
+            self.allocator.destroy(wait);
+            _ = self.running.orderedRemove(i);
+        }
+    }
+
+    /// The server ends: what waits says that nothing came.
+    fn end(self: *Waits) void {
+        self.server.watcher.hurry();
+        self.join(true);
+        self.running.deinit(self.allocator);
+    }
+};
+
+fn futexIo() std.Io {
+    return std.Io.Threaded.global_single_threaded.io();
 }
 
 /// Answer one line - a tool call first waiting for the client's roots when
 /// it must.
-fn serveLine(allocator: Allocator, server: *McpServer, stdio: *Stdio, line: []const u8) !void {
+fn serveLine(allocator: Allocator, server: *McpServer, stdio: *Stdio, waits: *Waits, line: []const u8) !void {
     const trimmed = std.mem.trim(u8, line, " \t\r\n");
     if (trimmed.len == 0) return;
     var arena_state = std.heap.ArenaAllocator.init(allocator);
@@ -396,6 +597,13 @@ fn serveLine(allocator: Allocator, server: *McpServer, stdio: *Stdio, line: []co
         try stdio.write(request);
         try waitForRoots(allocator, server, stdio, deadline);
     }
+    if (tools.mayWait(trimmed)) if (protocol.toolCalled(arena, trimmed)) |call| if (tools.find(call.tool)) |tool| if (tool.waits) {
+        if (try waits.begin(trimmed)) return;
+        const many: protocol.ToolResult = .{ .is_error = true, .content = &.{.{ .text = std.fmt.comptimePrint("Error: {d} calls wait already. Name several events in one call.", .{Waits.most}) }} };
+        var out: std.Io.Writer.Allocating = .init(arena);
+        try protocol.writeToolResult(arena, &out.writer, many, call.modern);
+        return stdio.write(try protocol.resultMessage(arena, call.id, out.written()));
+    };
     if (try server.handle(arena, trimmed)) |answer| try stdio.write(answer);
 }
 

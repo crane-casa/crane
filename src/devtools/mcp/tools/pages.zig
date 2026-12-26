@@ -125,7 +125,7 @@ fn closePage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *R
         var r = try ctx.session.client.call("Target.closeTarget", params, "", session_mod.command_timeout_ms);
         defer r.deinit();
         if (r.errorMessage()) |message| return ctx.fail("{s}", .{message});
-        target.closed = true;
+        ctx.session.pageClosed(target);
     }
     response.include_pages = true;
     // src/tools/pages.ts: response.setListThirdPartyDeveloperTools().
@@ -206,7 +206,7 @@ fn newPage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Res
                 if (session.client.call("Target.closeTarget", close_params, "", session_mod.command_timeout_ms)) |r| {
                     var closed = r;
                     closed.deinit();
-                    new.closed = true;
+                    session.pageClosed(new);
                 } else |_| {}
             }
         }

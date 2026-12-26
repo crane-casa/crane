@@ -30,12 +30,18 @@ const dispatch_mod = @import("../dispatch.zig");
 const dom_domain = @import("dom.zig");
 
 const document_dump = html.document_dump;
+/// The domain's other method, and its event (GitHub #1494).
+const document_watch = @import("document_watch.zig");
+
+pub const State = document_watch.State;
+pub const sessionEnded = document_watch.sessionEnded;
 
 pub const method = "Crane._craneDumpDocument";
 
 pub fn dispatchRaw(session: *PageSession, raw_method: []const u8, raw: []const u8) bool {
     if (!session.link.is_local) return false;
-    if (!std.mem.eql(u8, raw_method, method)) return false;
+    const watches = std.mem.eql(u8, raw_method, document_watch.method);
+    if (!watches and !std.mem.eql(u8, raw_method, method)) return false;
     var arena_state = std.heap.ArenaAllocator.init(session.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -50,7 +56,7 @@ pub fn dispatchRaw(session: *PageSession, raw_method: []const u8, raw: []const u
         },
         .command => |c| c,
     };
-    const result = dumpDocument(session, arena, cmd.params) catch |err| {
+    const result = (if (watches) watchDocument(session, cmd.params) else dumpDocument(session, arena, cmd.params)) catch |err| {
         const code: i32 = if (err == error.Protocol) session.failure.code else @backingInt(json_rpc.Code.server_error);
         const message: []const u8 = if (err == error.Protocol and session.failure.len != 0) session.failure.message() else switch (err) {
             error.NoMatch => "No element matches the selector",
@@ -94,6 +100,14 @@ fn intParam(params: std.json.Value, key: []const u8) ?i64 {
 fn enumParam(session: *PageSession, comptime E: type, params: std.json.Value, key: []const u8, default: E) !E {
     const name = stringParam(params, key) orelse return default;
     return std.meta.stringToEnum(E, name) orelse return session.fail("Invalid parameters");
+}
+
+/// `Crane._craneWatchDocument`.
+fn watchDocument(session: *PageSession, params: std.json.Value) ![]const u8 {
+    var on: std.EnumSet(document_watch.What) = .empty;
+    for (std.enums.values(document_watch.What)) |what| if (boolParam(params, @tagName(what))) on.insert(what);
+    try document_watch.watch(session, on);
+    return "{}";
 }
 
 /// The dump's result object, as JSON text in `arena`.
