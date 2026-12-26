@@ -166,6 +166,7 @@ pub const McpServer = struct {
             .categories = options.categories,
             .category_webauthn = options.category_webauthn,
             .screenshot_format = options.screenshot_format,
+            .structured_content = options.experimental_structured_content,
         });
         errdefer allocator.free(tools_json);
         // The input schemas each call is checked against.

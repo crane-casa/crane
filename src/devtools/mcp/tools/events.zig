@@ -330,7 +330,7 @@ fn tell(ctx: *Context, page: *Page, wanted: []const Wanted, found: Found, after_
         },
         else => {},
     }
-    response.structured_crane = try structured(a, .{ .object = event }, after_ms orelse 0);
+    response.own_members = try members(a, .{ .object = event }, after_ms orelse 0);
 }
 
 /// Nothing came: how long it was waited for, and what there was meanwhile.
@@ -352,12 +352,12 @@ fn nothing(ctx: *Context, page: *Page, timeout_ms: i64, response: *Response) !vo
     for (counts, names) |count, name| if (count != 0) try others.append(a, try std.fmt.allocPrint(a, "{d} {s}", .{ count, name[@intFromBool(count != 1)] }));
     const meanwhile = if (others.items.len == 0) "The page did nothing meanwhile." else try std.fmt.allocPrint(a, "The page did this meanwhile: {s}.", .{try std.mem.join(a, ", ", others.items)});
     try response.line("None of the events came in {d} ms. {s} Call wait_for_event again to go on waiting.", .{ timeout_ms, meanwhile });
-    response.structured_crane = try structured(a, .null, timeout_ms);
+    response.own_members = try members(a, .null, timeout_ms);
 }
 
-fn structured(arena: Allocator, event: std.json.Value, waited_ms: i64) !std.json.Value {
+fn members(arena: Allocator, event: std.json.Value, waited_ms: i64) !std.json.ObjectMap {
     var object: std.json.ObjectMap = .empty;
     try object.put(arena, "event", event);
     try object.put(arena, "waitedMs", .{ .integer = waited_ms });
-    return .{ .object = object };
+    return object;
 }
