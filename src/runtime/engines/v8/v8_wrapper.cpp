@@ -10847,7 +10847,10 @@ extern "C" void v8_NodeWrapper_KeepInYoungCollections(Isolate* isolate, void* sl
     {
         // (Of a cache's record there is nothing to do here: wrapper_cache.zig keepEntryInYoungCollections.)
         NODE_ANCHOR_IN_FRAME(isolate);
-        if (NodeAnchor* anchor = nodeAnchorOf(isolate, wrapper)) settleNodeWrapper(isolate, anchor);
+        if (NodeAnchor* anchor = nodeAnchorOf(isolate, wrapper)) {
+            settleNodeWrapper(isolate, anchor);
+            COUNT_FOR_TESTS(isolateData(isolate)->node_wrapper_handles, 1);
+        }
     }
     if (keep) {
         reference->Reset(isolate, wrapper);
@@ -11369,6 +11372,7 @@ extern "C" void* v8_NodeWrapper_Root(Isolate* isolate, void* slot) {
     // wrapper's life (a full collection takes it once nothing reaches it).
     // The slot's address - every borrower's handle - is unchanged.
     traced->Reset(isolate, wrapper);
+    COUNT_FOR_TESTS(isolateData(isolate)->node_wrapper_handles, 1);
     anchor->roots_ += NodeAnchor::kOneRoot;
     return new cppgc::Persistent<NodeAnchor>(anchor);
 }

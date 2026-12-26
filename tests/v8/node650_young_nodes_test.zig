@@ -223,6 +223,44 @@ test "node650: native code that holds a young wrapper holds it through every col
     }
 }
 
+test "node650: a young wrapper that has to stay from here on, for its node's listener in a tree or because native code keeps the node, gets one handle, the one that it needs" {
+    if (!v8.young_objects.enabled) return error.SkipZigTest;
+    var queue = DeferredTeardown.init(testing.allocator);
+    defer queue.deinit();
+    var page = try Page.makeWithQueue(.{}, &queue);
+    defer page.end();
+    try ok(page.realm, "globalThis.heard = () => {}; globalThis.root = document.createElement('div'); for (let i = 0; i < 400; i++) document.createElement('div').nodeType; 'ok'");
+    try young(&page);
+    try young(&page);
+    safePoint(&page);
+    {
+        const before = try counter("node_wrapper_handles");
+        // As a page builds what it shows. In the tree script may come to the node again, and to its listener by the wrapper alone.
+        try ok(page.realm, "for (let i = 0; i < 100; i++) { const e = document.createElement('div'); e.addEventListener('x', heard); root.appendChild(e); } 'ok'");
+        const made = try counter("node_wrapper_handles") - before;
+        errdefer std.debug.print("{d} handles for 100 elements with a listener that went into a tree\n", .{made});
+        try testing.expect(made >= 100 and made <= 108);
+        // It is the one that every collection after finds.
+        try ok(page.realm, "for (const e of root.childNodes) e.mark = 1; 'ok'");
+        try young(&page);
+        try young(&page);
+        full(&page);
+        try testing.expectEqual(before + made, try counter("node_wrapper_handles"));
+        try ok(page.realm, "[...root.childNodes].every((e) => e.mark === 1) ? 'ok' : 'others'");
+    }
+    const before = try counter("node_wrapper_handles");
+    var instances: [20]*runtime.Instance = undefined;
+    for (&instances) |*instance| {
+        try ok(page.realm, "globalThis.one = document.createElement('div'); 'ok'");
+        instance.* = try page_mod.platformObject(page.realm, "one");
+        engine.keepPlatformObjectAlive(instance.*);
+    }
+    const made = try counter("node_wrapper_handles") - before;
+    for (instances) |instance| engine.releasePlatformObject(instance);
+    errdefer std.debug.print("{d} handles for 20 elements that native code keeps\n", .{made});
+    try testing.expect(made >= 20 and made <= 22);
+}
+
 test "node650: a wrapper that a native algorithm makes while V8 collects is as good as any" {
     var queue = DeferredTeardown.init(testing.allocator);
     defer queue.deinit();
