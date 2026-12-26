@@ -88,7 +88,12 @@ pub fn buildImageCodecs(b: *std.Build, target: std.Build.ResolvedTarget, optimiz
     xml_lib.root_module.addIncludePath(xml_headers.getDirectory());
     xml_lib.root_module.addIncludePath(expat.path("expat/lib"));
     xml_lib.root_module.addCMacro("XML_STATIC", "1");
-    xml_lib.root_module.addCSourceFiles(.{ .root = expat.path("expat/lib"), .files = &.{ "xcs.c", "xmlparse.c", "xmlrole.c", "xmltok.c", if (target.result.os.tag == .linux) "random_getrandom.c" else "random_arc4random_buf.c" }, .flags = &.{"-std=c11"} });
+    // The last flag: "there are multiple known strict aliasing violations within
+    // libexpat [...]. These and potentially other cases run the risk of
+    // miscompilation(!) with `-O2/-O3/Os` without explicit `-fno-strict-aliasing`", which
+    // "is recommended to everyone embedding libexpat" (its Changes for 2.11.0, of code
+    // that the pinned version has too; GitHub #1576).
+    xml_lib.root_module.addCSourceFiles(.{ .root = expat.path("expat/lib"), .files = &.{ "xcs.c", "xmlparse.c", "xmlrole.c", "xmltok.c", if (target.result.os.tag == .linux) "random_getrandom.c" else "random_arc4random_buf.c" }, .flags = &.{ "-std=c11", "-fno-strict-aliasing" } });
 
     const lib = b.addLibrary(.{ .name = "crane_image_codecs", .linkage = .static, .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true, .sanitize_c = sanitize_c }) });
     lib.root_module.addIncludePath(headers.getDirectory());
