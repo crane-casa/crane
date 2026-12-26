@@ -4354,15 +4354,9 @@ pub fn call_stop(instance: *runtime.Instance) anyerror!void {
     // navigation. The top-level page has no navigation of Crane's to end:
     // its navigation API is informed directly (an intercepted navigation's
     // navigate event is aborted either way). The same owner hook performs
-    // step 3, aborting the document and its descendants.
-    if (get_document(instance)) |document| {
-        @import("dom").content_navigables.stopLoading(document);
-        // The abort ends the document's load if its load event has not run:
-        // "complete" now, no load, and its container no longer waits on it -
-        // Blink's StopAllLoaders -> Document::CancelParsing (the deviation
-        // and its evidence: Document's lifecycleStopLoad).
-        @import("dom").document_lifecycle.stopLoad(document);
-    } else |_| {}
+    // step 3, aborting the document and its descendants, whose loads end with
+    // it (the deviations and their evidence: Document's lifecycleStop).
+    if (get_document(instance)) |document| @import("dom").content_navigables.stopLoading(document, .stop) else |_| {}
     @import("dom").navigation_api.informAboutAbortingNavigation(instance);
 }
 

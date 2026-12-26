@@ -80,3 +80,42 @@ test "parsed resource-free gradients and colors do not establish resource intere
         }
     }.exercise, .{text});
 }
+
+test "a sheet's rules say what its text said: a resource is where it is written, in a custom property too, and a var() alone names none" {
+    for ([_]struct { bool, []const u8 }{
+        .{ true, ":root { --x: url(a.png) }" },
+        .{ true, "a { --x: var(--y, url(a.png)) }" },
+        .{ true, "a { --x: image-set('a.png' 1x) }" },
+        .{ true, "a { background: var(--x, url(a.png)) }" },
+        .{ true, "a { cursor: url(a.cur), auto }" },
+        .{ true, "a { filter: url(a.svg#f) }" },
+        .{ true, "a { fill: url(a.svg#f) red }" },
+        .{ true, "a { clip-path: url(a.svg#f) }" },
+        .{ true, "a { mask: url(a.svg#f) }" },
+        .{ true, "a { offset-path: url(a.svg#f) }" },
+        .{ true, "a { content: 'x' url(a.png) }" },
+        .{ true, "a { color: red; & b { list-style: url(a.png) } }" },
+        .{ true, "@media all { @supports (color: red) { a { --x: url(a.png) } } }" },
+        .{ true, "@keyframes k { to { --x: url(a.png) } }" },
+        .{ true, "@property --x { syntax: '<image>'; inherits: false; initial-value: url(https://img.example/a.png) }" },
+        .{ true, "@property --x { syntax: '*'; inherits: false; initial-value: url(a.png) }" },
+        .{ true, "@function --f() { result: url(a.png) }" },
+        .{ true, "@function --f() { --x: url(a.png); result: var(--x) }" },
+        .{ true, "@function --f(--x: url(a.png)) { result: var(--x) }" },
+        .{ true, "@font-face { font-family: f; src: url(a.woff2) }" },
+        .{ false, ":root { --x: red; --y: calc(1px + 2px); --z: var(--x) }" },
+        .{ false, "a { background: var(--x); margin: calc(2 * var(--y)); width: var(--z, 3px) }" },
+        .{ false, "a { background: linear-gradient(var(--x), rgb(1 2 3)); --t: 'url(a.png)' }" },
+        .{ false, "@property --x { syntax: '<color>'; inherits: false; initial-value: rgb(1 2 3) }" },
+        .{ false, "@function --f(--x: 1px) { result: calc(2 * var(--x)) }" },
+    }) |row| {
+        errdefer std.debug.print("{s}\n", .{row[1]});
+        const sheet = try dom.style.SheetRecord.create(std.testing.allocator, row[1], .{ .base_url = "https://sheet.example/base.css" });
+        defer sheet.unref();
+        try std.testing.expectEqual(row[0], resources.sheetMayHaveResources(sheet));
+        const rules = try sheet.rulesWith(.{ .allocator = std.testing.allocator });
+        try std.testing.expect(sheet.text == null and rules.items.len == 1);
+        try std.testing.expectEqual(row[0], resources.sheetMayHaveResources(sheet));
+        try std.testing.expectEqual(row[0], sheet.mayLoad());
+    }
+}
