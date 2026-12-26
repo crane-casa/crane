@@ -1025,8 +1025,9 @@ const PutOp = struct {
             return item.destroy();
         };
         if (inner.body == null) {
+            // The item goes last: its hold of the op can be the last one.
+            defer item.destroy();
             op.slots[index].read = true;
-            item.destroy();
             return op.maybeCommit();
         }
         // processResponseEndOfBody: the body, read to its end.
@@ -1085,7 +1086,6 @@ const InternalBodyRead = struct {
     op: *PutOp,
     index: usize,
     pipe: *fetch.internal.BodyPipe,
-    allocator: Allocator,
     bytes: std.ArrayListUnmanaged(u8) = .empty,
     /// How the body ended, once it has: closed (true) or errored.
     closed: ?bool = null,
@@ -1097,7 +1097,7 @@ const InternalBodyRead = struct {
             branch.release();
             return err;
         };
-        self.* = .{ .op = op.retain(), .index = index, .pipe = branch, .allocator = body.allocator };
+        self.* = .{ .op = op.retain(), .index = index, .pipe = branch };
         branch.consumer = .{ .context = self, .notify = notify };
         // What it holds already.
         notify(self);
@@ -1113,7 +1113,7 @@ const InternalBodyRead = struct {
         if (self.pipe.hasBytes()) {
             const chunk = self.pipe.take() catch return self.end(false);
             const kept = if (self.bytes.appendSlice(self.op.allocator, chunk)) |_| true else |_| false;
-            self.allocator.free(chunk);
+            self.pipe.allocator.free(chunk);
             if (!kept) return self.end(false);
         }
         switch (self.pipe.state) {
