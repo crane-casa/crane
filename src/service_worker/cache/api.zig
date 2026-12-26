@@ -1025,8 +1025,9 @@ const PutOp = struct {
             return item.destroy();
         };
         if (inner.body == null) {
+            // The item goes last: its hold of the op can be the last one.
+            defer item.destroy();
             op.slots[index].read = true;
-            item.destroy();
             return op.maybeCommit();
         }
         // processResponseEndOfBody: the body, read to its end.
