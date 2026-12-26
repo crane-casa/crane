@@ -294,11 +294,22 @@ static int is_gradient(const char *name) {
     return !strcmp(name, "linearGradient") || !strcmp(name, "radialGradient") || !strcmp(name, "stop");
 }
 
+/* Which rules hold for an element goes by those that it stands in and behind, drawn or
+ * not, so each is looked at. */
+static int spend_rules(struct crane_svg *self, const char *qualified, const char **attr) {
+    const double steps = crane_svg_element_steps(self->styles, attr);
+    if (steps == 0) return 1;
+    if (!spend(self, steps)) stop(self, CRANE_CORRUPT);
+    else if (!crane_svg_element(self->styles, qualified, attr)) stop(self, CRANE_OOM);
+    else return 1;
+    return 0;
+}
+
 static void start(void *user, const char *qualified, const char **attr) {
     struct crane_svg *self = user;
     const char *name = svg_name(qualified);
     ++self->depth;
-    if (!spend_tag(self, attr)) return;
+    if (!spend_tag(self, attr) || !spend_rules(self, qualified, attr)) return;
     if (!self->root) {
         if (!name || strcmp(name, "svg")) return stop(self, CRANE_CORRUPT);
         self->root = 1;
@@ -336,6 +347,7 @@ static void end(void *user, const char *qualified) {
     struct crane_svg *self = user;
     /* An empty element ends even where its beginning has stopped the reader. */
     if (self->failure) return;
+    crane_svg_element_end(self->styles);
     if (!self->hidden) {
         /* (A symbol or a pattern that is shown has nothing that would end.) */
         if (is_group(svg_name(qualified))) {

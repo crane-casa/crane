@@ -49,7 +49,7 @@ const Memory = struct {
     fn begin(self: *Memory, allocator: std.mem.Allocator, bytes: []const u8) void {
         self.bounded = .{ .child = allocator, .left = most_memory +| memory_per_byte *| bytes.len };
         self.codec = .{ .allocator = self.bounded.allocator() };
-        self.styles = .{ .allocator = self.bounded.allocator(), .file = bytes };
+        self.styles = .{ .allocator = self.bounded.allocator(), .file = bytes, .selectors = .{ .allocator = self.bounded.allocator() } };
         self.codec.begin();
     }
 
