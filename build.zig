@@ -1195,6 +1195,41 @@ fn checkStripped(b: *std.Build, step: *std.Build.Step, imported: *const std.Auto
     }
 }
 
+/// Under -Dstrip-programs, fails every step that makes a program with the engine's
+/// Zig in it with debug information all the same (GitHub #1453): it is the option's
+/// to leave out, wherever the program was added. A test executable has an option of
+/// its own (`stripTests`). `products`: the builds of Crane, whose link may be a step
+/// apart from their compile (`addProgram`); a library is none of them.
+fn checkStrippedPrograms(b: *std.Build, launch: *const TestLaunch, products: []const CheckedBuild) void {
+    for (products) |product| {
+        if (product.exe.kind != .exe or (product.exe.root_module.strip == true and product.program.strip == true)) continue;
+        if (product.step) |step| step.dependOn(&b.addFail(b.fmt("-Dstrip-programs: {s} has debug information all the same", .{product.label()})).step);
+    }
+    for (b.top_level_steps.values()) |top| {
+        var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+        var stack: std.ArrayList(*std.Build.Step) = .empty;
+        stack.append(b.allocator, &top.step) catch @panic("OOM");
+        while (stack.pop()) |reached| {
+            if ((seen.getOrPut(b.allocator, reached) catch @panic("OOM")).found_existing) continue;
+            stack.appendSlice(b.allocator, reached.dependencies.items) catch @panic("OOM");
+            const compile = reached.cast(std.Build.Step.Compile) orelse continue;
+            const root = compile.root_module;
+            appendLinked(b, root, &stack);
+            // One that nothing asks for its binary makes no code (`addCompileCheck`).
+            if (compile.kind != .exe or root.strip == true or compile.generated_bin == .none) continue;
+            if (std.mem.indexOfScalar(*std.Build.Step.Compile, launch.test_exes.items, compile) != null) continue;
+            if (findModuleByRoot(b.allocator, root, "src/dom/root.zig") == null) continue;
+            top.step.dependOn(&b.addFail(b.fmt("-Dstrip-programs: `{s}` makes {s} ({s}) with debug information all the same: give its root module `.strip = strip_programs`", .{ top.step.name, compile.name, moduleRootName(b, root) })).step);
+        }
+    }
+}
+
+/// Under -Dstrip-programs, fails `step`, which makes `what`, something that ships: a
+/// crash report of it is read with its debug information.
+fn refuseToStripWhatShips(b: *std.Build, step: *std.Build.Step, what: []const u8) void {
+    step.dependOn(&b.addFail(b.fmt("-Dstrip-programs: `{s}` makes {s}, which ships and keeps its debug information: leave the option out", .{ step.name, what })).step);
+}
+
 /// Under -Dsanitize-thread, fails `step`, one that runs or makes test suites, for
 /// every program with the engine's Zig in it that it makes with the thread checker
 /// and that is no test's: one that the build runs for the file it writes. The
@@ -3255,16 +3290,24 @@ pub fn build(b: *std.Build) void {
         "crane-git-sha",
         "Git commit SHA embedded in the crane CLI, crash reports and CDP's Browser.getVersion revision (default: unknown)",
     ) orelse "unknown";
+    // -Dstrip-programs: the programs that run Crane, for a machine that reads
+    // no trace of theirs (`checkStrippedPrograms`, `refuseToStripWhatShips`).
+    const strip_programs = b.option(
+        bool,
+        "strip-programs",
+        "Build the programs that run Crane without debug information: crane, crane-release, wpt-runner, wpt-runner-bug-finding, gc-bench, crane-webdriver. A third of the work and half of the memory (GitHub #1453), and the same machine code: a crash's trace is bare addresses, which `zig build crash-symbols` reads with a build of the same commit made without this option (docs/building.md, \"A crash of a stripped program\"). Never for what ships (default: false)",
+    ) orelse false;
     // -Dchannel: the release channel the crane CLI is built for
     // (tools/crane_channel.zig). A nightly is `crane-nightly` - its binary,
     // its dSYM, its share/ directory and its profile directory named apart
     // from a release's, so the two install side by side (Chrome Canary's
     // model). The nightly's tool passes it (tools/release/targets.zig).
-    const channel = b.option(
+    const channel_given = b.option(
         crane_channel.Channel,
         "channel",
         "Release channel of the crane CLI: release (bin/crane) or nightly (bin/crane-nightly, installed beside a release) (default: release)",
-    ) orelse .release;
+    );
+    const channel = channel_given orelse .release;
     const crane_cli_options = b.addOptions();
     crane_cli_options.addOption([]const u8, "version", crane_version);
     // build.zig.zon's version, which a release's `version` equals.
@@ -9204,6 +9247,13 @@ pub fn build(b: *std.Build) void {
     };
 
     if (launch.strip_tests and !launch.sanitize_thread) stripTests(b, launch, &.{ test_step, launch.step, launch.check_tests, test_browser_step, eventsource_test_step });
+    if (strip_programs and !launch.sanitize_thread) {
+        checkStrippedPrograms(b, launch, &checked_builds);
+        if (b.top_level_steps.get("crane-lib-release")) |top| refuseToStripWhatShips(b, &top.step, "libcrane.a");
+        if (channel_given != null) for ([_][]const u8{ "crane", "crane-release", "recording-crane" }) |name| {
+            if (b.top_level_steps.get(name)) |top| refuseToStripWhatShips(b, &top.step, b.fmt("a crane made for a channel (-Dchannel={t})", .{channel}));
+        };
+    }
     giveFunctionsTheirSections(b);
 
     // Every lint is under `lints`, and `test` runs none of them but there:
