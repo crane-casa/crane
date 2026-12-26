@@ -1603,8 +1603,10 @@ fn useCraneTestRunner(b: *std.Build, test_exe: *std.Build.Step.Compile, engine: 
 /// Fails the configuration if any step runs a test executable other than
 /// through `addSuiteRun`: a test the build runner runs directly gets no
 /// timeout, no seeded order and no failure classification, and nothing
-/// would say so. Then makes `test-launch` the launcher runs `test` reaches.
-fn checkEveryTestRunsThroughTheLauncher(b: *std.Build, launch: *const TestLaunch, test_step: *std.Build.Step) void {
+/// would say so. Then makes `test-launch` the launcher runs `test` reaches
+/// that -Dspec names, or with -Dtest-file the runs of the file's program,
+/// whatever step holds it (`test_suites.launched`, `checkLaunched`).
+fn checkEveryTestRunsThroughTheLauncher(b: *std.Build, launch: *const TestLaunch, test_step: *std.Build.Step, select: TestSelection, spec: ?[]const u8) void {
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var stack: std.ArrayList(*std.Build.Step) = .empty;
     for (b.top_level_steps.values()) |tls| stack.append(b.allocator, &tls.step) catch @panic("OOM");
@@ -1620,11 +1622,12 @@ fn checkEveryTestRunsThroughTheLauncher(b: *std.Build, launch: *const TestLaunch
     }
 
     seen.clearRetainingCapacity();
-    stack.append(b.allocator, test_step) catch @panic("OOM");
+    const holder = if (select.file != null) select.file_holder.* else null;
+    stack.append(b.allocator, holder orelse test_step) catch @panic("OOM");
     while (stack.pop()) |step| {
         if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
-        if (step.cast(std.Build.Step.Run)) |run| if (run.producer == launch.launcher) {
-            launch.step.dependOn(step);
+        if (step.cast(std.Build.Step.Run)) |run| if (launchedProgram(launch, run)) |program| {
+            if (test_suites.launched(suiteOf(b, step, program), select.file, spec)) launch.step.dependOn(step);
             continue;
         };
         for (step.dependencies.items) |dep| stack.append(b.allocator, dep) catch @panic("OOM");
@@ -8871,7 +8874,7 @@ pub fn build(b: *std.Build) void {
     // Every test executable runs through the launcher; and `test-launch` is
     // the launcher runs `test` makes. Both known here, once every step exists.
     if (test_selection.one) |one| finishOneBinary(b, launch, one, test_selection.inputs) catch |err| std.debug.panic("build.zig: the one test executable: {t}", .{err});
-    checkEveryTestRunsThroughTheLauncher(b, launch, test_step);
+    checkEveryTestRunsThroughTheLauncher(b, launch, test_step, test_selection, spec_filter);
     // Only the generated layer imports an impl: known here, once every
     // module of every step exists. The negative test first: a file in a
     // module that imports what dom, html, browser, crane-specs, the lib-exports
