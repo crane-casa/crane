@@ -67,7 +67,8 @@ pub const Target = struct {
 };
 
 /// Append the opening handshake request to `out`. `authorization` is a
-/// whole `Basic ...` value, sent unless a caller field is an Authorization.
+/// whole `Basic ...` value, sent unless a caller field is an Authorization;
+/// a caller's Host is sent in the place of the target's.
 pub fn writeRequest(
     allocator: std.mem.Allocator,
     out: *std.ArrayList(u8),
@@ -85,13 +86,15 @@ pub fn writeRequest(
 
 fn writeAll(writer: *std.Io.Writer, target: Target, key: []const u8, user_agent: ?[]const u8, authorization: ?[]const u8, fields: []const Field) std.Io.Writer.Error!void {
     try writer.print("GET {s} HTTP/1.1\r\n", .{target.resource});
-    if (target.port) |port| {
+    if (valueOf(fields, "Host")) |host| {
+        try writer.print("Host: {s}\r\n", .{host});
+    } else if (target.port) |port| {
         try writer.print("Host: {s}:{d}\r\n", .{ target.host, port });
     } else try writer.print("Host: {s}\r\n", .{target.host});
     try writer.writeAll("Connection: Upgrade\r\n");
     try writeFields(writer, fields, &.{ "Pragma", "Cache-Control" });
     if (user_agent) |value| try writer.print("User-Agent: {s}\r\n", .{value});
-    if (!has(fields, "Accept")) try writer.writeAll("Accept: */*\r\n");
+    if (valueOf(fields, "Accept") == null) try writer.writeAll("Accept: */*\r\n");
     // Any other field the caller gives, in its order.
     for (fields) |field| if (!isPlaced(field.name)) try writer.print("{s}: {s}\r\n", .{ field.name, field.value });
     try writer.writeAll("Upgrade: websocket\r\n");
@@ -104,21 +107,21 @@ fn writeAll(writer: *std.Io.Writer, target: Target, key: []const u8, user_agent:
     try writeFields(writer, fields, &.{ "Accept-Encoding", "Accept-Language", "Cookie" });
     try writer.print("Sec-WebSocket-Key: {s}\r\n", .{key});
     try writeFields(writer, fields, &.{ "Sec-WebSocket-Extensions", "Sec-WebSocket-Protocol" });
-    if (authorization) |value| if (!has(fields, "Authorization")) try writer.print("Authorization: {s}\r\n", .{value});
+    if (authorization) |value| if (valueOf(fields, "Authorization") == null) try writer.print("Authorization: {s}\r\n", .{value});
     try writer.writeAll("\r\n");
 }
 
 /// The caller fields writeAll places by name.
-const placed = [_][]const u8{ "Pragma", "Cache-Control", "Origin", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest", "Accept-Encoding", "Accept-Language", "Cookie", "Sec-WebSocket-Extensions", "Sec-WebSocket-Protocol" };
+const placed = [_][]const u8{ "Host", "Pragma", "Cache-Control", "Origin", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest", "Accept-Encoding", "Accept-Language", "Cookie", "Sec-WebSocket-Extensions", "Sec-WebSocket-Protocol" };
 
 fn isPlaced(name: []const u8) bool {
     for (placed) |p| if (std.ascii.eqlIgnoreCase(name, p)) return true;
     return false;
 }
 
-fn has(fields: []const Field, name: []const u8) bool {
-    for (fields) |field| if (std.ascii.eqlIgnoreCase(field.name, name)) return true;
-    return false;
+fn valueOf(fields: []const Field, name: []const u8) ?[]const u8 {
+    for (fields) |field| if (std.ascii.eqlIgnoreCase(field.name, name)) return field.value;
+    return null;
 }
 
 /// The caller's fields named `names`, in `names`' order.

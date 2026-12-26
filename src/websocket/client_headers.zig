@@ -5,13 +5,19 @@
 //! `userAgent` and `locale`. A server that asks for a token on its socket
 //! hears it, and one user agent from one page.
 //!
-//! A client's header takes the place of the browser's own of that name. The
-//! handshake's own are not the client's to say: those that Fetch keeps from a
-//! page's script (its forbidden request-headers: Host, Connection, Upgrade,
-//! Origin, Cookie, Referer, Accept-Encoding, `Sec-` and `Proxy-`). Chrome 160
-//! leaves some of them out as well, and opens no socket for the rest (Host,
-//! Upgrade, Sec-WebSocket-Key, Content-Length); left out, the socket still
-//! opens (wpt-results/lanes/cmds1/evidence/websocket/chrome160.txt).
+//! The handshake has all of it, each header in the place of the browser's own
+//! of that name, as the page's other requests have: Host, Origin and Cookie
+//! too ([ruling cmds1-48]). One answer for a page, a fetch() and a socket is
+//! worth more here than any browser's list. Firefox 162 and WebKit 27.2 send
+//! nearly all; Chrome 160 leaves out Origin and Referer, and with a Host or a
+//! `Proxy-` header it loads no page at all (wpt-results/lanes/cmds1/evidence/
+//! websocket/forbidden-all.txt, forbidden2-all.txt).
+//!
+//! What the handshake is made of stays its own (`isHandshakes`), and the
+//! page's console names what was left out (src/webidl/impls/WebSocket.zig
+//! `sayLeftOut`). Two more go the way they go for every request: the four of
+//! Fetch Metadata are the browser's to say, and Proxy-Authorization is for a
+//! proxy and never for a site (RFC 9110 11.7.2; curl_backend.zig).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -51,7 +57,7 @@ pub const ClientHeaders = struct {
     }
 
     fn set(self: *ClientHeaders, allocator: Allocator, header: Header) Allocator.Error!void {
-        if (fetch.internal.validation.isForbiddenRequestHeader(header.name, header.value)) return;
+        if (isHandshakes(header.name) or fetch.algorithms.fetch_metadata.isHeader(header.name) or std.ascii.eqlIgnoreCase(header.name, "Proxy-Authorization")) return;
         if (std.ascii.eqlIgnoreCase(header.name, "User-Agent")) return replace(allocator, &self.user_agent, header.value);
         if (std.ascii.eqlIgnoreCase(header.name, "Accept-Language")) return replace(allocator, &self.accept_language, header.value);
         const value = try allocator.dupe(u8, header.value);
@@ -72,6 +78,15 @@ pub const ClientHeaders = struct {
         slot.* = copy;
     }
 };
+
+/// Whether the opening handshake is made of `name` (RFC 6455 4.1): with another
+/// Connection or Upgrade it is none, the server's answer is checked by its
+/// Sec-WebSocket-*, and with a Content-Length or a Transfer-Encoding the server
+/// takes the first frames for a body.
+pub fn isHandshakes(name: []const u8) bool {
+    for ([_][]const u8{ "Connection", "Upgrade", "Content-Length", "Transfer-Encoding" }) |own| if (std.ascii.eqlIgnoreCase(name, own)) return true;
+    return std.ascii.startsWithIgnoreCase(name, "Sec-WebSocket-");
+}
 
 test "a client's headers are its last ones, without those that the handshake is made of" {
     const allocator = std.testing.allocator;

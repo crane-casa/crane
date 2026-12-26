@@ -797,8 +797,28 @@ fn prepareHandshakeRequest(instance: *runtime.Instance, connection: *WebSocketCo
     defer allocator.free(connection_url);
     try connection.setHandshakeUrl(connection_url);
     connection.reach = try fetch.algorithms.http_fetch.reachOf(request);
-    connection.client_headers = try .of(connection.allocator, fetch.algorithms.http_fetch.userAgentOverrideOf(request));
+    const said = fetch.algorithms.http_fetch.userAgentOverrideOf(request);
+    connection.client_headers = try .of(connection.allocator, said);
+    if (said.extra_headers.len > 0) try sayLeftOut(instance, url, said.extra_headers);
     return .allowed;
+}
+
+/// The console names the headers of a client's that the handshake has none of,
+/// once for each socket (client_headers.isHandshakes; GitHub #1706): who set
+/// one would look for it at the server.
+fn sayLeftOut(instance: *runtime.Instance, url: []const u8, headers: []const websocket.client_headers.Header) error{OutOfMemory}!void {
+    const window = relevantGlobal(instance) orelse return;
+    const listener = @import("dom").console_messages.listenerOf(window) orelse return;
+    const allocator = instance.ctx.allocator;
+    var names: std.ArrayListUnmanaged(u8) = .empty;
+    defer names.deinit(allocator);
+    for (headers) |header| if (websocket.client_headers.isHandshakes(header.name)) {
+        try names.print(allocator, "{s}{s}", .{ if (names.items.len > 0) ", " else "", header.name });
+    };
+    if (names.items.len == 0) return;
+    const text = try std.fmt.allocPrint(allocator, "WebSocket connection to '{s}': a handshake has its own {s}. The client's were left out.", .{ url, names.items });
+    defer allocator.free(text);
+    listener.hears(listener.context, window, &.{ .source = .other, .level = .warning, .text = text, .url = url });
 }
 
 /// This's relevant settings object's "has cross-site ancestor" (HTML
