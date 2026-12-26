@@ -5436,6 +5436,10 @@ test "fuzz rounds that once differed (version 31): something in an item was stil
     try fuzzRoundWith(0x607bebd8cfbd630b, 31, .{ .marks = true, .changes = 40 });
 }
 
+test "a fuzz round that once differed (version 34): the cells of a table in a grid were asked how wide they are with the height of the table around them, and the grid read what they had said last (GitHub #512)" {
+    try fuzzRoundWith(0xb1bd85be6a4dff54, 34, .{ .marks = true, .changes = 3 });
+}
+
 test "fuzz (version 34): fieldsets and legends in one another and in anything else: every box is where the whole layout has it (GitHub #1432)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1432);
     for (0..90) |n| try fuzzRoundWith(prng.random().int(u64), 34, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
