@@ -33,6 +33,16 @@ pub const Case = struct {
 
 /// Lays out each of `cases` and compares; every one that differs is printed.
 pub fn expectBrowser(cases: []const Case) !void {
+    return expect(cases, .bounds);
+}
+
+/// The same of every client rectangle of each element, of a box that is in several columns:
+/// "a=x,y,width,height + x,y,width,height".
+pub fn expectPieces(cases: []const Case) !void {
+    return expect(cases, .pieces);
+}
+
+fn expect(cases: []const Case, of: Page.Of) !void {
     var failed: usize = 0;
     for (cases) |case| {
         var page = try Page.init(case.page, case.in);
@@ -40,7 +50,7 @@ pub fn expectBrowser(cases: []const Case) !void {
         if (case.quirks) page.tree.quirks = .quirks;
         var answer: std.ArrayList(u8) = .empty;
         defer answer.deinit(testing.allocator);
-        if (try page.differs(case.browser, &answer)) {
+        if (try page.differs(case.browser, of, &answer)) {
             failed += 1;
             std.debug.print("{s}\n    {s}\n    is   {s}\n    want {s}\n", .{ case.what, case.page, answer.items, case.browser });
         }
@@ -104,9 +114,14 @@ pub const Page = struct {
         return .{ .x = own.x - from.x, .y = own.y - from.y, .width = own.width, .height = own.height };
     }
 
-    pub fn bounds(self: *Page, of: u64) !platform.Rect {
+    /// Where its client rectangles are, for the caller to free.
+    fn rectsOf(self: *Page, of: u64) ![]platform.Rect {
         if (self.layout.source == null) self.layout.setSource(self.tree.source());
-        const rects = try self.layout.clientRects(TestTree.document, .{ .id = of }, testing.allocator);
+        return self.layout.clientRects(TestTree.document, .{ .id = of }, testing.allocator);
+    }
+
+    pub fn bounds(self: *Page, of: u64) !platform.Rect {
+        const rects = try self.rectsOf(of);
         defer testing.allocator.free(rects);
         if (rects.len == 0) return .{};
         var x0 = rects[0].x;
@@ -122,28 +137,46 @@ pub const Page = struct {
         return .{ .x = x0, .y = y0, .width = x1 - x0, .height = y1 - y0 };
     }
 
+    /// What is compared of an element: the box around its client rectangles, or each of them.
+    pub const Of = enum { bounds, pieces };
+
+    /// Where element `node` is, from the corner of the box that the page is in, for the caller
+    /// to free.
+    fn placesOf(self: *Page, node_of: u64, of: Of) ![]platform.Rect {
+        if (of == .bounds) return testing.allocator.dupe(platform.Rect, &.{try self.rect(node_of)});
+        const from = try self.bounds(self.host);
+        const rects = try self.rectsOf(node_of);
+        for (rects) |*r| {
+            r.x -= from.x;
+            r.y -= from.y;
+        }
+        return rects;
+    }
+
     /// Whether a box is elsewhere than `browser` says, with what there is in
     /// `out`, written as that is.
-    fn differs(self: *Page, browser: []const u8, out: *std.ArrayList(u8)) !bool {
+    pub fn differs(self: *Page, browser: []const u8, of: Of, out: *std.ArrayList(u8)) !bool {
         var any = false;
-        for (self.names.items, 0..) |named, i| {
-            const r = try self.rect(named.node);
-            try out.print(testing.allocator, "{s}{s}={d},{d},{d},{d}", .{ if (i == 0) "" else " | ", named.name, thousandths(r.x), thousandths(r.y), thousandths(r.width), thousandths(r.height) });
-        }
         var wanted = std.mem.splitSequence(u8, browser, " | ");
-        var i: usize = 0;
-        while (wanted.next()) |text| : (i += 1) {
-            if (i == self.names.items.len) return true;
-            const equals = std.mem.indexOfScalar(u8, text, '=') orelse return true;
-            if (!std.mem.eql(u8, text[0..equals], self.names.items[i].name)) return true;
-            const r = try self.rect(self.names.items[i].node);
-            var numbers = std.mem.splitScalar(u8, text[equals + 1 ..], ',');
-            for ([_]f64{ r.x, r.y, r.width, r.height }) |is| {
-                const want = try std.fmt.parseFloat(f64, numbers.next() orelse return true);
-                if (@abs(is - want) > tolerance) any = true;
+        for (self.names.items, 0..) |named, i| {
+            try out.print(testing.allocator, "{s}{s}=", .{ if (i == 0) "" else " | ", named.name });
+            const rects = try self.placesOf(named.node, of);
+            defer testing.allocator.free(rects);
+            const text = wanted.next() orelse "";
+            const is_named = std.mem.startsWith(u8, text, named.name) and std.mem.startsWith(u8, text[named.name.len..], "=");
+            if (!is_named) any = true;
+            var places = std.mem.splitSequence(u8, if (is_named) text[named.name.len + 1 ..] else "", " + ");
+            for (rects, 0..) |r, n| {
+                try out.print(testing.allocator, "{s}{d},{d},{d},{d}", .{ if (n == 0) "" else " + ", thousandths(r.x), thousandths(r.y), thousandths(r.width), thousandths(r.height) });
+                var numbers = std.mem.splitScalar(u8, places.next() orelse "", ',');
+                for ([_]f64{ r.x, r.y, r.width, r.height }) |is| {
+                    const want = std.fmt.parseFloat(f64, numbers.next() orelse "") catch std.math.nan(f64);
+                    if (!(@abs(is - want) <= tolerance)) any = true;
+                }
             }
+            if (places.next() != null) any = true;
         }
-        return any or i != self.names.items.len;
+        return any or wanted.next() != null;
     }
 
     fn thousandths(value: f64) f64 {
@@ -158,7 +191,7 @@ const Reader = struct {
     text: []const u8,
     at: usize = 0,
 
-    const void_elements = [_][]const u8{ "br", "img", "input" };
+    const void_elements = [_][]const u8{ "br", "img", "input", "col" };
 
     fn children(self: *Reader, parent: u64) anyerror!void {
         while (self.at < self.text.len) {
@@ -185,6 +218,7 @@ const Reader = struct {
         const around = tree.at(parent).style;
         var style = inherited(&around);
         style.display = if (of(&.{ "span", "br", "canvas", "img", "input", "b", "svg" }, name)) .{ .outer = .inline_ } else .{ .outer = .block };
+        ofTable(&style, name, &around);
         var attributes = tag[name_end..];
         var declared: []const u8 = "";
         var named: []const u8 = "";
@@ -208,6 +242,11 @@ const Reader = struct {
         if (std.mem.eql(u8, name, "svg")) declared = try self.drawing(created, declared);
         try Style.read(self.page.grids.allocator(), &style, declared, &container);
         tree.at(created).style = style;
+        // (The layout asks for round corners where a point is in a box: they are no part of a style.)
+        if (std.mem.indexOf(u8, declared, "border-radius:")) |at| {
+            const value = declared[at + "border-radius:".len ..];
+            tree.at(created).corners = .{ .radii = @splat(@splat(try Style.pixels(value[0 .. std.mem.indexOfScalar(u8, value, ';') orelse value.len]))) };
+        }
         if (named.len != 0) try self.page.names.append(testing.allocator, .{ .name = named, .node = created });
         if (of(&void_elements, name)) return;
         try self.children(created);
@@ -215,6 +254,37 @@ const Reader = struct {
         const after = std.mem.indexOfScalar(u8, close, '>') orelse return error.NoEndTag;
         if (!std.mem.eql(u8, close[2..after], name)) return error.WrongEndTag;
         self.at += after + 1;
+    }
+
+    /// What every browser's own sheet says of the elements of tables.
+    fn ofTable(style: *LayoutStyle, name: []const u8, around: *const LayoutStyle) void {
+        const Internal = platform.LayoutDisplay.Internal;
+        if (std.mem.eql(u8, name, "table")) {
+            style.display = .{ .outer = .block, .inner = .table };
+            style.box_sizing = .border_box;
+            style.border_spacing = @splat(2);
+            return;
+        }
+        const parts = [_]struct { []const u8, Internal }{
+            .{ "caption", .table_caption }, .{ "colgroup", .table_column_group }, .{ "col", .table_column }, .{ "thead", .table_header_group },
+            .{ "tbody", .table_row_group }, .{ "tfoot", .table_footer_group },    .{ "tr", .table_row },     .{ "td", .table_cell },
+            .{ "th", .table_cell },
+        };
+        const internal = for (parts) |part| {
+            if (std.mem.eql(u8, name, part[0])) break part[1];
+        } else return;
+        style.display = .{ .box = .internal, .internal = internal };
+        switch (internal) {
+            .table_caption => style.text_align = .center,
+            .table_header_group, .table_row_group, .table_footer_group => style.vertical_align = .{ .kind = .middle },
+            // (Rows that are right in the table are in a `tbody` that the parser makes.)
+            .table_row => style.vertical_align = if (around.display.box == .internal) around.vertical_align else .{ .kind = .middle },
+            .table_cell => {
+                style.vertical_align = around.vertical_align;
+                style.padding = @splat(LayoutLength.fixed(1));
+            },
+            else => {},
+        }
     }
 
     /// Svg element `node`: its `width` and its `height` are declared before `declared`, and
@@ -256,9 +326,12 @@ const Reader = struct {
         style.direction = around.direction;
         style.writing_mode = around.writing_mode;
         style.text_align = around.text_align;
+        style.aligns_blocks = around.aligns_blocks;
         style.visibility = around.visibility;
         style.white_space_collapse = around.white_space_collapse;
         style.text_wrap_mode = around.text_wrap_mode;
+        style.orphans = around.orphans;
+        style.widows = around.widows;
         return style;
     }
 };
@@ -277,6 +350,8 @@ pub const Style = struct {
                 return err;
             };
         }
+        // (What `normal` is, which every container of columns says here that has no gap of its own.)
+        if ((out.column_count != 0 or !std.math.isNan(out.column_width)) and (std.mem.indexOf(u8, declarations, "gap") == null or std.mem.indexOf(u8, declarations, "column-gap:normal") != null)) out.column_gap = LayoutLength.fixed(out.font_size);
         // CSS Display 4 2.7, CSS 2 9.7: what the source has done to `display`.
         const in_container = around.display.inner == .flex or around.display.inner == .grid;
         const positioned = out.position == .absolute or out.position == .fixed;
@@ -304,24 +379,29 @@ pub const Style = struct {
         if (std.mem.startsWith(u8, name, "grid-") and try test_grid.declare(grids, out, name, value)) return;
         inline for (.{ "width", "height", "min-width", "min-height", "max-width", "max-height", "flex-basis", "column-gap", "row-gap" }) |known| {
             if (eql(u8, name, known)) {
-                @field(out, field(known)) = try length(value);
+                @field(out, field(known)) = if (eql(u8, value, "normal")) .{} else try length(value);
                 return;
             }
         }
         for (sides, 0..) |side, i| {
-            if (eql(u8, name, side)) out.inset[i] = try length(value) else if (follows(name, "margin-", side)) out.margin[i] = try length(value) else if (follows(name, "padding-", side)) out.padding[i] = try length(value) else if (follows(name, "border-", side)) out.border[i] = try pixels(value) else continue;
+            if (eql(u8, name, side)) out.inset[i] = try length(value) else if (follows(name, "margin-", side)) out.margin[i] = try length(value) else if (follows(name, "padding-", side)) out.padding[i] = try length(value) else if (follows(name, "border-", side)) out.border[i] = try pixels(firstWord(value)) else continue;
             return;
         }
         // (What a form control of this page has anyway: the text of what it is in.)
-        if (eql(u8, name, "font") and eql(u8, value, "inherit")) return;
+        if (eql(u8, name, "font") and eql(u8, value, "inherit") or eql(u8, name, "border-radius")) return;
+        if (try columns(out, name, value) or try tables(out, name, value)) return;
         if (eql(u8, name, "margin")) return fourLengths(&out.margin, value);
         if (eql(u8, name, "padding")) return fourLengths(&out.padding, value);
         if (eql(u8, name, "inset")) return fourLengths(&out.inset, value);
-        if (eql(u8, name, "border")) return @memset(&out.border, try pixels(value[0 .. std.mem.indexOfScalar(u8, value, ' ') orelse value.len]));
+        if (eql(u8, name, "border")) return @memset(&out.border, try pixels(firstWord(value)));
         if (eql(u8, name, "display")) out.display = try display(value) else if (eql(u8, name, "position")) out.position = try keyword(LayoutStyle.Position, value) else if (eql(u8, name, "float")) out.float = try keyword(LayoutStyle.Float, value) else if (eql(u8, name, "clear")) out.clear = try keyword(LayoutStyle.Clear, value) else if (eql(u8, name, "box-sizing")) out.box_sizing = try keyword(LayoutStyle.BoxSizing, value) else if (eql(u8, name, "overflow")) {
             out.overflow_x = try keyword(LayoutStyle.Overflow, value);
             out.overflow_y = out.overflow_x;
-        } else if (eql(u8, name, "overflow-x")) out.overflow_x = try keyword(LayoutStyle.Overflow, value) else if (eql(u8, name, "overflow-y")) out.overflow_y = try keyword(LayoutStyle.Overflow, value) else if (eql(u8, name, "direction")) out.direction = try keyword(LayoutStyle.Direction, value) else if (eql(u8, name, "writing-mode")) out.writing_mode = try keyword(LayoutStyle.WritingMode, value) else if (eql(u8, name, "visibility")) out.visibility = try keyword(platform.LayoutStyle.BoxVisibility, value) else if (eql(u8, name, "text-align")) out.text_align = try keyword(LayoutStyle.TextAlign, value) else if (eql(u8, name, "font-size")) out.font_size = try pixels(value) else if (eql(u8, name, "line-height")) {
+        } else if (eql(u8, name, "overflow-x")) out.overflow_x = try keyword(LayoutStyle.Overflow, value) else if (eql(u8, name, "overflow-y")) out.overflow_y = try keyword(LayoutStyle.Overflow, value) else if (eql(u8, name, "direction")) out.direction = try keyword(LayoutStyle.Direction, value) else if (eql(u8, name, "writing-mode")) out.writing_mode = try keyword(LayoutStyle.WritingMode, value) else if (eql(u8, name, "visibility")) out.visibility = try keyword(platform.LayoutStyle.BoxVisibility, value) else if (eql(u8, name, "text-align")) {
+            // (`-webkit-center` and its like, which `align` says, have the blocks in there too.)
+            out.aligns_blocks = std.mem.startsWith(u8, value, "-webkit-");
+            out.text_align = try keyword(LayoutStyle.TextAlign, if (out.aligns_blocks) value["-webkit-".len..] else value);
+        } else if (eql(u8, name, "font-size")) out.font_size = try pixels(value) else if (eql(u8, name, "line-height")) {
             out.line_height = if (std.mem.endsWith(u8, value, "px")) .{ .kind = .length, .value = try pixels(value) } else .{ .kind = .number, .value = try std.fmt.parseFloat(f64, value) };
         } else if (eql(u8, name, "white-space")) {
             if (eql(u8, value, "nowrap")) out.text_wrap_mode = .nowrap else if (eql(u8, value, "pre")) {
@@ -331,19 +411,79 @@ pub const Style = struct {
         } else if (eql(u8, name, "vertical-align")) out.vertical_align = .{ .kind = try keyword(platform.LayoutVerticalAlign.Kind, value) } else if (eql(u8, name, "z-index")) {
             out.z_index_auto = false;
             out.z_index = try std.fmt.parseInt(i32, value, 10);
-        } else if (eql(u8, name, "contain")) {
-            out.size_containment = if (eql(u8, value, "size")) .size else if (eql(u8, value, "inline-size")) .inline_size else return error.UnknownValue;
+        } else if (eql(u8, name, "overflow-clip-margin")) out.overflow_clip_margin = @floatCast(try pixels(value)) else if (eql(u8, name, "contain")) {
             out.contained = true;
+            if (eql(u8, value, "paint")) {
+                out.paint_containment = true;
+                return;
+            }
+            out.size_containment = if (eql(u8, value, "size")) .size else if (eql(u8, value, "inline-size")) .inline_size else return error.UnknownValue;
         } else if (eql(u8, name, "transform")) {
             // (One that moves nothing: what is positioned in the box is held by it.)
             if (!eql(u8, value, "translate(0,0)")) return error.UnknownValue;
             out.holds = .transformable;
         } else if (eql(u8, name, "contain-intrinsic-width")) out.contain_intrinsic_width = try pixels(value) else if (eql(u8, name, "contain-intrinsic-height")) out.contain_intrinsic_height = try pixels(value) else if (eql(u8, name, "aspect-ratio")) {
-            var numbers = std.mem.splitScalar(u8, value, '/');
-            out.aspect_ratio_auto = false;
+            out.aspect_ratio_auto = std.mem.startsWith(u8, value, "auto ");
+            var numbers = std.mem.splitScalar(u8, if (out.aspect_ratio_auto) value["auto ".len..] else value, '/');
             out.aspect_ratio = try std.fmt.parseFloat(f64, std.mem.trim(u8, numbers.next().?, " "));
             if (numbers.next()) |by| out.aspect_ratio /= try std.fmt.parseFloat(f64, std.mem.trim(u8, by, " "));
         } else return flex(out, name, value);
+    }
+
+    /// CSS Multicol 1 and CSS Fragmentation 3; whether `name` is of these.
+    fn columns(out: *LayoutStyle, name: []const u8, value: []const u8) !bool {
+        const eql = std.mem.eql;
+        if (eql(u8, name, "columns")) {
+            var words = std.mem.tokenizeScalar(u8, value, ' ');
+            while (words.next()) |word| if (std.mem.endsWith(u8, word, "px")) {
+                out.column_width = try pixels(word);
+            } else if (!eql(u8, word, "auto")) {
+                out.column_count = try std.fmt.parseInt(u32, word, 10);
+            };
+        } else if (eql(u8, name, "column-count")) {
+            out.column_count = if (eql(u8, value, "auto")) 0 else try std.fmt.parseInt(u32, value, 10);
+        } else if (eql(u8, name, "column-width")) {
+            out.column_width = if (eql(u8, value, "auto")) std.math.nan(f64) else try pixels(value);
+        } else if (eql(u8, name, "column-fill")) {
+            out.column_fill_auto = eql(u8, value, "auto");
+        } else if (eql(u8, name, "column-span")) {
+            out.column_span = eql(u8, value, "all");
+        } else if (eql(u8, name, "break-before")) {
+            out.break_before = try columnBreak(value);
+        } else if (eql(u8, name, "break-after")) {
+            out.break_after = try columnBreak(value);
+        } else if (eql(u8, name, "break-inside")) {
+            out.avoids_break = try columnBreak(value) == .avoid;
+        } else if (eql(u8, name, "orphans")) {
+            out.orphans = try std.fmt.parseInt(u16, value, 10);
+        } else if (eql(u8, name, "widows")) {
+            out.widows = try std.fmt.parseInt(u16, value, 10);
+        } else return false;
+        return true;
+    }
+
+    /// CSS Tables 3; whether `name` is of it.
+    fn tables(out: *LayoutStyle, name: []const u8, value: []const u8) !bool {
+        const eql = std.mem.eql;
+        if (eql(u8, name, "border-spacing")) {
+            var words = std.mem.tokenizeScalar(u8, value, ' ');
+            out.border_spacing = @splat(try pixels(words.next().?));
+            if (words.next()) |second| out.border_spacing[1] = try pixels(second);
+        } else if (eql(u8, name, "border-collapse")) {
+            out.border_collapse = eql(u8, value, "collapse");
+        } else if (eql(u8, name, "caption-side")) {
+            out.caption_bottom = eql(u8, value, "bottom");
+        } else if (eql(u8, name, "table-layout")) {
+            out.table_layout_fixed = eql(u8, value, "fixed");
+        } else return false;
+        return true;
+    }
+
+    fn columnBreak(value: []const u8) !LayoutStyle.ColumnBreak {
+        if (std.mem.eql(u8, value, "column")) return .always;
+        if (std.mem.eql(u8, value, "avoid") or std.mem.eql(u8, value, "avoid-column")) return .avoid;
+        if (std.mem.eql(u8, value, "auto") or std.mem.eql(u8, value, "avoid-page") or std.mem.eql(u8, value, "page")) return .auto;
+        return error.UnknownValue;
     }
 
     fn flex(out: *LayoutStyle, name: []const u8, value: []const u8) !void {
@@ -391,7 +531,9 @@ pub const Style = struct {
         const safe = std.mem.startsWith(u8, value, "safe ");
         const unsafe = std.mem.startsWith(u8, value, "unsafe ");
         const own = if (safe) value["safe ".len..] else if (unsafe) value["unsafe ".len..] else value;
-        return .{ .position = try keyword(LayoutAlign.Position, own), .safe = safe, .unsafe = unsafe };
+        // (`flow-start` and `flow-end` are of this layout's only writing mode.)
+        const position = if (std.mem.eql(u8, own, "flow-start")) "start" else if (std.mem.eql(u8, own, "flow-end")) "end" else own;
+        return .{ .position = try keyword(LayoutAlign.Position, position), .safe = safe, .unsafe = unsafe };
     }
 
     fn display(value: []const u8) !platform.LayoutDisplay {
@@ -407,6 +549,13 @@ pub const Style = struct {
             .{ "inline-grid", .{ .outer = .inline_, .inner = .grid } },
             .{ "table", .{ .outer = .block, .inner = .table } },
             .{ "inline-table", .{ .outer = .inline_, .inner = .table } },
+            .{ "list-item", .{ .outer = .block, .list_item = true } },
+            .{ "table-caption", .{ .box = .internal, .internal = .table_caption } },
+            .{ "table-column-group", .{ .box = .internal, .internal = .table_column_group } },
+            .{ "table-column", .{ .box = .internal, .internal = .table_column } },
+            .{ "table-header-group", .{ .box = .internal, .internal = .table_header_group } },
+            .{ "table-row-group", .{ .box = .internal, .internal = .table_row_group } },
+            .{ "table-footer-group", .{ .box = .internal, .internal = .table_footer_group } },
             .{ "table-row", .{ .box = .internal, .internal = .table_row } },
             .{ "table-cell", .{ .box = .internal, .internal = .table_cell } },
             .{ "none", .{ .box = .none } },
@@ -464,8 +613,26 @@ pub const Style = struct {
             .{ "content", .content },
         };
         for (known) |entry| if (std.mem.eql(u8, entry[0], value)) return .{ .kind = entry[1] };
+        if (std.mem.startsWith(u8, value, "calc(")) return calculation(value["calc(".len .. value.len - 1]);
         if (std.mem.endsWith(u8, value, "%")) return LayoutLength.percentage(try std.fmt.parseFloat(f64, value[0 .. value.len - 1]));
         return LayoutLength.fixed(try pixels(value));
+    }
+
+    /// `<percentage> + <length>`, or `-`, which every calculation is without a function in it.
+    fn calculation(value: []const u8) !LayoutLength {
+        var words = std.mem.tokenizeScalar(u8, value, ' ');
+        const percent = words.next() orelse return error.UnknownValue;
+        const sign = words.next() orelse return error.UnknownValue;
+        const by = try pixels(words.next() orelse return error.UnknownValue);
+        if (!std.mem.endsWith(u8, percent, "%") or words.next() != null) return error.UnknownValue;
+        var out = LayoutLength.percentage(try std.fmt.parseFloat(f64, percent[0 .. percent.len - 1]));
+        out.px = if (std.mem.eql(u8, sign, "-")) -by else by;
+        return out;
+    }
+
+    /// How wide a border is: its style and its color are nothing to a layout.
+    fn firstWord(value: []const u8) []const u8 {
+        return value[0 .. std.mem.indexOfScalar(u8, value, ' ') orelse value.len];
     }
 
     fn pixels(value: []const u8) !f64 {
