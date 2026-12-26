@@ -142,29 +142,128 @@ test "a drawing that asks for more memory than it may have has its size and noth
     try testing.expectEqual(@as(usize, 300 * 150 * 4), peak.out);
 }
 
-test "what a drawing's elements have to be looked for among has a bound as well" {
-    // For each word of a class every style is looked at, and for each shape every gradient.
-    var classes = try begin(10, 10);
-    defer classes.deinit(testing.allocator);
-    try classes.appendSlice(testing.allocator, "<style>");
-    for (0..4_000) |_| try classes.appendSlice(testing.allocator, ".a{}");
-    try classes.appendSlice(testing.allocator, "</style><rect width=\"9\" height=\"9\"");
-    const honest = classes.items.len;
-    try classes.appendSlice(testing.allocator, " class=\"a a a\"/></svg>");
-    try expectWhole(classes.items);
-    classes.shrinkRetainingCapacity(honest);
-    try classes.appendSlice(testing.allocator, " class=\"");
-    for (0..14_000) |_| try classes.appendSlice(testing.allocator, "a ");
-    try classes.appendSlice(testing.allocator, "\"/></svg>");
-    try testing.expectError(error.Corrupt, draw(classes.items));
-    try testing.expectError(error.Corrupt, svg.metadata(classes.items, checks.limits));
+/// Four times as much of a drawing takes no more than four times the work, and what reading it a little unevenly adds.
+fn expectNoSquare(make: *const fn (usize) anyerror!Text, count: usize) !void {
+    var one = try make(count);
+    defer one.deinit(testing.allocator);
+    var four = try make(4 * count);
+    defer four.deinit(testing.allocator);
+    try expectWhole(one.items);
+    try expectWhole(four.items);
+    const little = try instruction_count.of(drawAndDrop, .{one.items});
+    const much = try instruction_count.of(drawAndDrop, .{four.items});
+    if (much > little * 5) {
+        std.debug.print("{d} instructions for {d}, and {d} for four times as many\n", .{ little, count, much });
+        return error.TestUnexpectedResult;
+    }
+}
 
-    var gradients = try begin(10, 10);
-    defer gradients.deinit(testing.allocator);
-    for (0..8_000) |_| try gradients.appendSlice(testing.allocator, "<linearGradient id=\"a\"/>");
-    for (0..8_000) |_| try gradients.appendSlice(testing.allocator, "<rect width=\"9\" height=\"9\" fill=\"url(#b)\"/>");
-    try gradients.appendSlice(testing.allocator, "</svg>");
-    try expectNothing(gradients.items, 10, 10);
+const seen = "<path fill=\"red\" d=\"M0 0h9v9z\"/></svg>";
+
+/// Rules of one class, and an element that has it as many times.
+fn manyClasses(count: usize) anyerror!Text {
+    var text = try begin(10, 10);
+    errdefer text.deinit(testing.allocator);
+    try text.appendSlice(testing.allocator, "<style>");
+    for (0..count) |_| try text.appendSlice(testing.allocator, ".a{fill:red}");
+    try text.appendSlice(testing.allocator, "</style><g class=\"");
+    for (0..count) |_| try text.appendSlice(testing.allocator, "a ");
+    try text.appendSlice(testing.allocator, "\"/>" ++ seen);
+    return text;
+}
+
+/// A class with a long style, and as many elements that have it.
+fn longStyle(count: usize) anyerror!Text {
+    var text = try begin(10, 10);
+    errdefer text.deinit(testing.allocator);
+    try text.appendSlice(testing.allocator, "<style>.a{");
+    for (0..count) |_| try text.appendSlice(testing.allocator, "fill:red;");
+    try text.appendSlice(testing.allocator, "}</style>");
+    for (0..count) |_| try text.appendSlice(testing.allocator, "<g class=\"a\"/>");
+    try text.appendSlice(testing.allocator, seen);
+    return text;
+}
+
+/// Transforms that never come to their brackets.
+fn openTransforms(count: usize) anyerror!Text {
+    var text = try begin(10, 10);
+    errdefer text.deinit(testing.allocator);
+    try text.appendSlice(testing.allocator, "<g transform=\"");
+    for (0..count) |_| try text.appendSlice(testing.allocator, "scale");
+    try text.appendSlice(testing.allocator, "\"/><linearGradient gradientTransform=\"");
+    for (0..count) |_| try text.appendSlice(testing.allocator, "scale");
+    try text.appendSlice(testing.allocator, "(1 1 1)\"/>" ++ seen);
+    return text;
+}
+
+test "what a drawing says is read once, however often its parts name each other" {
+    try expectNoSquare(manyClasses, 1_000);
+    try expectNoSquare(longStyle, 1_000);
+    try expectNoSquare(openTransforms, 3_000);
+}
+
+test "gradients that are looked for too often are not drawn, and are looked for no more" {
+    // For each shape every gradient, and for each gradient that names another.
+    inline for (.{ false, true }) |named| {
+        const count = if (named) 3_000 else 8_000;
+        var text = try begin(10, 10);
+        defer text.deinit(testing.allocator);
+        for (0..count) |i| {
+            try text.print(testing.allocator, "<linearGradient id=\"g{d}\"", .{i});
+            try text.print(testing.allocator, if (named) " href=\"#g{d}\"/>" else "/>", if (named) .{i + 1} else .{});
+        }
+        for (0..count) |_| try text.appendSlice(testing.allocator, "<rect width=\"9\" height=\"9\" fill=\"url(#g0)\"/>");
+        try text.appendSlice(testing.allocator, "</svg>");
+        try expectNothing(text.items, 10, 10);
+    }
+}
+
+/// So many lines in a row, each as far to the right as the text `step` says.
+fn steps(comptime step: []const u8) !Text {
+    var text = try begin(10, 10);
+    errdefer text.deinit(testing.allocator);
+    try text.appendSlice(testing.allocator, "<path stroke=\"red\" d=\"M0 0h");
+    for (0..5_000) |_| try text.appendSlice(testing.allocator, step);
+    try text.appendSlice(testing.allocator, "\"/>" ++ seen);
+    return text;
+}
+
+test "a line that goes nowhere takes no more work than one that does" {
+    var moves = try steps("1 -1 ");
+    defer moves.deinit(testing.allocator);
+    const one = try instruction_count.of(drawAndDrop, .{moves.items});
+    inline for (.{ "0 0 ", "1e-30 -1e-30 " }) |step| {
+        var stands = try steps(step);
+        defer stands.deinit(testing.allocator);
+        try expectWhole(stands.items);
+        const two = try instruction_count.of(drawAndDrop, .{stands.items});
+        if (two > 2 * one) {
+            std.debug.print("{d} instructions for lines that go somewhere, and {d} for as many of {s}\n", .{ one, two, step });
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+test "dashes with nothing to be seen of them are work, and are counted before it is done" {
+    // One has no length; the other is a line too thin for so far down, whose edges lie in one place.
+    inline for (.{ "stroke-dasharray=\"0 .125\"", "stroke-dasharray=\".125\" stroke-width=\".011\" transform=\"translate(0 200000)\"" }) |with| {
+        var text = try begin(10, 10);
+        defer text.deinit(testing.allocator);
+        try text.appendSlice(testing.allocator, "<g fill=\"none\" stroke=\"red\" " ++ with ++ ">");
+        const honest = text.items.len;
+        try text.appendSlice(testing.allocator, "<path d=\"M0 0h9999\"/></g>" ++ seen);
+        try expectWhole(text.items);
+        text.shrinkRetainingCapacity(honest);
+        for (0..400) |_| try text.appendSlice(testing.allocator, "<path d=\"M0 0h9999\"/>");
+        try text.appendSlice(testing.allocator, "</g></svg>");
+        try expectNothing(text.items, 10, 10);
+        const read = try instruction_count.of(readHeader, .{text.items});
+        const drawn = try instruction_count.of(drawAndDrop, .{text.items});
+        if (drawn > 3 * read) {
+            std.debug.print("{d} instructions to read it, and {d} to find that it is not drawn\n", .{ read, drawn });
+            return error.TestUnexpectedResult;
+        }
+    }
 }
 
 /// One of each thing that asks for memory: a style and its class, gradients and one that names another, an outline, dashes, round corners, many edges.
