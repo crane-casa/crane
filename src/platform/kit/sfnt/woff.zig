@@ -15,6 +15,8 @@
 //! - a compressed table inflates, as zlib's uncompress(), to exactly its
 //!   origLength (kit/inflate's zlibWhole).
 //!
+//! Reading fails with an error, never with a trap (bytes.zig).
+//!
 //! The extended metadata itself is not read: WOFF 1.0 7 lets a user agent
 //! ignore it, and OTS does.
 
@@ -35,7 +37,9 @@ pub fn decode(allocator: std.mem.Allocator, data: []const u8, max_sfnt: u64) Err
     if (!sfnt.isSfntVersion(flavor)) return error.Corrupt;
     if (try r.u32_() != data.len) return error.Corrupt;
     const num_tables = try r.u16_();
-    if (num_tables == 0) return error.Corrupt;
+    // As many as the sfnt's own header can say (sfnt.zig parseFace): 16 times
+    // the number is a field of 16 bits there.
+    if (num_tables == 0 or num_tables >= sfnt.max_tables) return error.Corrupt;
     if (try r.u16_() != 0) return error.Corrupt;
     const total_sfnt_size = try r.u32_();
     try r.skip(4); // majorVersion, minorVersion
@@ -89,14 +93,14 @@ pub fn decode(allocator: std.mem.Allocator, data: []const u8, max_sfnt: u64) Err
     errdefer allocator.free(out);
     @memset(out, 0);
     // The sfnt: the flavor's header, then the tables in the WOFF's order.
-    var power: u32 = 1;
+    var power: u16 = 1;
     var log2: u16 = 0;
     while (power * 2 <= num_tables) : (log2 += 1) power *= 2;
     std.mem.writeInt(u32, out[0..4], flavor, .big);
     std.mem.writeInt(u16, out[4..6], num_tables, .big);
-    std.mem.writeInt(u16, out[6..8], @intCast(power * 16), .big);
+    std.mem.writeInt(u16, out[6..8], power * 16, .big);
     std.mem.writeInt(u16, out[8..10], log2, .big);
-    std.mem.writeInt(u16, out[10..12], @intCast(num_tables * 16 - power * 16), .big);
+    std.mem.writeInt(u16, out[10..12], (num_tables - power) * 16, .big);
     var at: usize = 12 + 16 * @as(usize, num_tables);
     for (records, 0..) |record, i| {
         const entry = out[12 + 16 * i ..][0..16];
