@@ -30497,6 +30497,26 @@ void v8_Isolate_RequestInterrupt(Isolate* isolate, v8::InterruptCallback callbac
     if (isolate && callback) isolate->RequestInterrupt(callback, data);
 }
 
+// [agent_kill] One call of the host's on a thread of the platform's (ffi.zig).
+// The platform is the process's and is never deleted (PlatformStart); a call
+// that is due when the process exits does not come.
+void v8_Platform_CallOnWorkerThread(void (*call)(void*), void* data, uint32_t milliseconds) {
+    class Call final : public Task {
+     public:
+        // The fields go to the other thread with `data_`: V8 hands the task on
+        // under a lock that ThreadSanitizer does not see.
+        Call(void (*call)(void*), void* data) : call_(call) { data_.store(data, std::memory_order_release); }
+        void Run() override {
+            void* data = data_.load(std::memory_order_acquire);
+            call_(data);
+        }
+     private:
+        void (*call_)(void*);
+        std::atomic<void*> data_;
+    };
+    g_platform.platform->PostDelayedTaskOnWorkerThread(TaskPriority::kUserVisible, std::make_unique<Call>(call, data), milliseconds / 1000.0);
+}
+
 // engine.abortInterruptedScript (lane cdpworker1, GH #130): the callback V8
 // runs once the outermost API call into script has returned (call depth back
 // at zero), as V8's inspector ends Runtime.terminateExecution
