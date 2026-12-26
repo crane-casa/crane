@@ -42,6 +42,8 @@ By hand, before and after: the release's own counted profile, the measurements a
 - **Code freeze, then the release numbers, measured at the release commit:** once the last change for the release has merged, main's head is the release commit `<sha>`, and nothing else merges until it is tagged. **Release numbers are always measured at the release commit** (the user, 2026-12-15 5:10 AM ET): a fresh WPT generation of `<sha>` (`zig build wpt-progress -j2`, `gh-pages` pushed) and a fresh performance round of `<sha>` (the performance site), after the freeze and before tagging - never an earlier generation's or round's. For 0.1.0 also the Lightpanda per-area comparison at that generation (the user's 0.1 goal, 2026-10-20). Their numbers fill the `{{GEN_*}}`, `{{LP_*}}` and `{{PERF_*}}` placeholders of README.md, CHANGELOG.md and crane-www in one final docs commit, which is the commit tagged. WPT subtests are the WPT files' alone: Crane's own tests (`tests/wpt/crane/`) are reported apart and never added to them.
 - **Code freeze:** once the last change for the release has merged, the release's own counted profile is recorded on that commit ([The counted profile](#the-counted-profile); 25 minutes on the pool, and an hour of gates for the commit). One commit pins it and gives build.zig.zon the version `X.Y.Z`. The profile decides how fast the program is, so nothing is measured before it.
 - **Then the release numbers, measured at the release commit:** main's head is now the release commit `<sha>`, and nothing else merges until it is tagged. **Release numbers are always measured at the release commit** (the user, 2026-12-15 5:10 AM ET): a fresh WPT generation of `<sha>` (`zig build wpt-progress -j2`, `gh-pages` pushed) and a fresh performance round of `<sha>` (the performance site), after the freeze and before tagging - never an earlier generation's or round's. For 0.1.0 also the Lightpanda per-area comparison at that generation (the user's 0.1 goal, 2026-10-20). Their numbers fill the `{{GEN_*}}`, `{{LP_*}}` and `{{PERF_*}}` placeholders of README.md, CHANGELOG.md and crane-www in one final docs commit, which is the commit tagged. WPT subtests are the WPT files' alone: Crane's own tests (`tests/wpt/crane/`) are reported apart and never added to them.
+- **A million damaged pictures of each format** have ended nothing at `<sha>` ([how](#damaged-pictures)).
+- **What is open against each library has been read** since the last release, and nothing in it that a page can reach is left as it is ([the lists](#what-is-open-against-each-library)).
 - **The nightly of `<sha>` built:** a nightly or `crane_release nightly --dry-run --commit=<sha>` passed every target and the package check.
 - **V8 is the newest of its branch:** `crane_release engine-age` says so ([Which V8, and how old](#which-v8-and-how-old)).
 - **Random pages stand where two browsers have them** (GitHub #1540): `zig build random-pages -j2`, then for each `--parts` of 1, 2 and 3 `random_pages --chrome=<binary> --firefox=<binary> --crane=<the release crane> --font=tests/wpt/fonts/Ahem.ttf --out=<dir> --cases=5000 --seed=<n>`, some seconds each. It ends with 1 where Chrome and Firefox agree on the boxes of a page and Crane has others, and its report has the smallest page of each kind: each of those has its issue before the release.
@@ -163,6 +165,48 @@ A page needs nothing but its own script to reach V8, and a flaw there is public 
 - **At most 14 days behind a patch of its branch.** A repair that is out shows an attacker where the flaw was, and to build the archives again is a night's work. They are built from the newest patch, a new number of V8's own and so a new directory and release. A flaw that Chrome says is used against people is not left for 14 days either. A release of Crane always has the newest.
 
 `crane_release engine-age` asks V8's log of the branch and Chrome's schedule and says where Crane stands. The nightly asks each night, writes the answer into its log and raises an ALERT when V8 is late by these rules (the limits: [`tools/release/engine_age.zig`](../tools/release/engine_age.zig)).
+
+### What is open against each library
+
+A library that Crane ships has a public list of what is wrong with it, and whoever wants to end a browser reads it. The newest version says nothing about that: NanoSVG's was pinned, and its list had stood for four months with a drawing in it that ended Crane (GitHub #1566). So **each list is read when a library is pinned or its pin moves, and all of them before each release**, from the day of the last look on: the open issues and pull requests, and the security page. Each finding gets one line in the issue that the release has for it: whether it touches us, and why not. What a page can reach is an issue of its own at once.
+
+**Two lists know all the libraries**, and a flaw may stand in them alone: Brotli's CVE-2026-111497 was in the notes of a release and in no advisory of the project, and strangers used it for two months while Crane had it (GitHub #1595). They are asked for each library by its name, and the names come from [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md), not from memory:
+
+- [CISA's list of flaws that are used](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (also [as JSON](https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json)). One in it that is in a version we ship waits for no batch and no release.
+- [GitHub's advisories](https://github.com/advisories), of every project.
+
+| Library | What is open | Security |
+| :--- | :--- | :--- |
+| V8, and what it bundles (ICU, zlib, Abseil, Highway) | [issues.chromium.org](https://issues.chromium.org/issues?q=status:open%20v8) | the V8 entries of [Chrome's release notes](https://chromereleases.googleblog.com/) since the pinned version; V8's `git log` names the bug of each, and so says which of them a version has |
+| BoringSSL | [crbug.com/boringssl](https://crbug.com/boringssl) | [its advisories](https://boringssl.googlesource.com/boringssl/+/refs/heads/main/docs/advisories/), and its `git log` of `pki/` and `ssl/` since the pin: not every repair has an advisory |
+| curl | [curl/curl](https://github.com/curl/curl/issues) | [curl.se/docs/security.html](https://curl.se/docs/security.html), by version |
+| nghttp2 | [nghttp2/nghttp2](https://github.com/nghttp2/nghttp2/issues) | [its advisories](https://github.com/nghttp2/nghttp2/security/advisories) |
+| Mbed TLS | [Mbed-TLS/mbedtls](https://github.com/Mbed-TLS/mbedtls/issues) | [its advisories](https://mbed-tls.readthedocs.io/en/latest/security-advisories/) |
+| zlib (Chromium's) | [madler/zlib](https://github.com/madler/zlib/issues) | Chrome's release notes |
+| Brotli | [google/brotli](https://github.com/google/brotli/issues) | the notes of [its releases](https://github.com/google/brotli/releases): it publishes no advisories |
+| SQLite | [its forum](https://sqlite.org/forum/forum) | [sqlite.org/cves.html](https://www.sqlite.org/cves.html) |
+| libjpeg-turbo | [libjpeg-turbo/libjpeg-turbo](https://github.com/libjpeg-turbo/libjpeg-turbo/issues) | [its advisories](https://github.com/libjpeg-turbo/libjpeg-turbo/security/advisories) |
+| libwebp | [issues.webmproject.org](https://issues.webmproject.org/issues?q=status:open%20webp), and its `git log` since the pin | Chrome's release notes |
+| dav1d | [videolan/dav1d](https://code.videolan.org/videolan/dav1d/-/work_items) | [videolan.org/security](https://www.videolan.org/security/), and its NEWS |
+| Expat, a commit of its main branch and no release: 2.11.0 has not the repair of CVE-2026-141595. **It goes to 2.12.0 when that is out** | [libexpat/libexpat](https://github.com/libexpat/libexpat/issues), and [#1160](https://github.com/libexpat/libexpat/issues/1160), which counts the faults that it does not name | its Changes, by version |
+| NanoSVG. Open there and repaired here, around the library: [#288](https://github.com/memononen/nanosvg/issues/288), [#290](https://github.com/memononen/nanosvg/issues/290), [#295](https://github.com/memononen/nanosvg/issues/295), [#296](https://github.com/memononen/nanosvg/issues/296), [#303](https://github.com/memononen/nanosvg/issues/303), [#304](https://github.com/memononen/nanosvg/issues/304) | [memononen/nanosvg](https://github.com/memononen/nanosvg/issues) | the same list |
+| Zig, whose standard library and compiler runtime are in the program | [ziglang/zig](https://codeberg.org/ziglang/zig/issues), and [the older ones](https://github.com/ziglang/zig/issues) | the same lists |
+
+### Damaged pictures
+
+A picture is a stranger's file, and one that ends its decoder ends the browser. The suite tries a thousand changed files of each format in each run (`tests/platform/damaged_pictures_test.zig`); a release tries a million, on the code, the modes and the checks that it ships, and so does a change of a decoder or of a decoder's pin. On an x86-64 and on an arm64 Linux host:
+
+```bash
+zig build damaged-pictures -j2 -Dtarget=<x86_64|aarch64>-linux-gnu.2.31 -Dcpu=baseline
+./zig-out/bin/damaged_pictures --out=<a new directory> --seed=<a new number> --jobs=<n> tests/wpt tests/platform/fixtures <the suites below>
+./zig-out/bin/damaged_pictures_guarded --out=<another> --seed=<another> --turns=250000 --jobs=<n> tests/wpt tests/platform/fixtures <the same>
+```
+
+It exits 0 when each file was a picture or none, in less than ten seconds, in the memory that its picture may take, and the same picture twice, with other memory below it. Else `report.txt` says what ended, where, and names the smallest file that does it: that is an issue at once, and the file goes into the tests with the repair. The second program has blocks of memory that end where a page may not be touched, and finds who reads or writes behind them. On 32 cores the first takes about an hour and the second half of one.
+
+The decoders' own suites have what no page has. By their commits: [libavif](https://github.com/AOMediaCodec/libavif) `5fe987bb5a79` (`tests/data`), libjpeg-turbo's [seed-corpora](https://github.com/libjpeg-turbo/seed-corpora) `4721f5ca25f5`, [pygif](https://github.com/robert-ancell/pygif) `741b282047e0`, [bmpsuite](https://github.com/jsummers/bmpsuite) `555e43af40c3`.
+
+What changing real files does not reach is what nobody writes: three million changed drawings had shown nothing of GitHub #1566. The tool has the words that each reader knows, and makes drawings of nothing else; a new format, or a new word that a reader takes, goes into its lists (`tests/platform/picture_damage.zig`).
 
 ## Branches and tags
 

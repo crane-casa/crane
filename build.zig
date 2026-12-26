@@ -5910,6 +5910,41 @@ pub fn build(b: *std.Build) void {
         install_crane_release.step.dependOn(&b.addInstallFileWithDir(modes_file, if (counting_console) counting_dir else .bin, modes_name).step);
     }
 
+    // The pictures of strangers with some of their bytes changed (tools/damaged_pictures.zig; GitHub #1584), through the
+    // platform of the production graph: it is the code, the modes and the checks that ship which no file may end. The second
+    // program has a malloc whose blocks end where memory does, on the systems that tools/guarded_malloc.zig knows.
+    const damaged_pictures_step = b.step("damaged-pictures", "Build the tools that give changed pictures to the decoders as they ship (zig-out/bin/damaged_pictures, and damaged_pictures_guarded)");
+    const picture_damage_module = b.createModule(.{
+        .root_source_file = b.path("tests/platform/picture_damage.zig"),
+        .target = target,
+        .optimize = production_build.modes.root,
+        .imports = &.{.{ .name = "platform", .module = production_graph.platform }},
+    });
+    for ([_]bool{ false, true }) |guarded| {
+        const damaged_options = b.addOptions();
+        damaged_options.addOption(bool, "guarded", guarded);
+        const damaged_pictures_exe = b.addExecutable(.{ .name = if (guarded) "damaged_pictures_guarded" else "damaged_pictures", .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/damaged_pictures.zig"),
+            .target = target,
+            .optimize = production_build.modes.root,
+            .sanitize_c = production_build.modes.sanitize_c,
+            .strip = false,
+            .imports = &.{
+                .{ .name = "picture_damage", .module = picture_damage_module },
+                .{ .name = "damaged_pictures_options", .module = damaged_options.createModule() },
+            },
+        }) });
+        if (guarded) damaged_pictures_exe.root_module.addObject(b.addObject(.{ .name = "guarded_malloc", .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/guarded_malloc.zig"),
+            .target = target,
+            .optimize = .ReleaseSafe,
+            .link_libc = true,
+        }) }));
+        if (production_c.compilesFull()) damaged_pictures_exe.bundle_ubsan_rt = true;
+        platform_build.linkArtifact(damaged_pictures_exe.root_module, target);
+        damaged_pictures_step.dependOn(&b.addInstallArtifact(damaged_pictures_exe, .{}).step);
+    }
+
     const crane_release_step = b.step("crane-release", "Build Crane release CLI (ReleaseSafe, debug symbols preserved, static libs, CDP+MCP enabled; zig-out/bin/crane and crane.modes)");
     crane_release_step.dependOn(&install_crane_release.step);
     // How much of the counted profile the program still has, or that it has
