@@ -7,6 +7,8 @@
 
 **What Happened**: The update to V8 16.0 (GitHub #1354) had passed all of these on both systems when a dry run of the release refused both Mac programs, 35 minutes in: "loads /usr/lib/libc++.1.dylib, which is not the system's: link it statically". I had seen the library in the archive's list of system libraries days before, written a paragraph on why Chromium wants it so, and not asked who else reads that list. The archives had been published already. They were made again, under a new name, with the library inside.
 
+To let the library through the check would have been the short way, and wrong: the release's remaining steps, run by hand with the check left out, stopped at the last one. The C program that links `libcrane` found no `__cxa_rethrow_primary_exception`. The archive had named the system's `libc++.1`, because that library passes on what the system's `libc++abi` has, and it does not pass on this one.
+
 **Fix**:
 - `zig build crane-smoke` reads what the program loads with the release tool's own check (`foreignLibraries` in `tools/release/smoke.zig`), so a merge is refused where a release would be.
 - An update of the engine goes through a dry run of the release *before* its archives are published, not after the tests.
