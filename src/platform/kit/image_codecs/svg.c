@@ -91,8 +91,11 @@ struct crane_svg {
     struct crane_svg_styles *styles;
     XML_Parser xml;
     NSVGrasterizer *raster;
-    /* Where the reader is: how deep, in which element that is passed over, and in which `<style>`. */
-    int depth, skip, sheet, root, failure;
+    /* Where the reader is: how deep, in which element whose own are not drawn, and in which `<style>`. */
+    int depth, hidden, sheet, root, failure;
+    /* What the groups have that the library has no room for (`group_start`). */
+    NSVGattrib *deeper;
+    size_t deep, deep_room;
     double ratio;
     /* How many gradients the library has in its list, which it goes along from one end. */
     double gradients;
@@ -195,36 +198,76 @@ static double element_steps(const struct crane_svg *self, const char *name) {
     return 100 + (!strcmp(name, "stop") && self->svg->gradients ? self->svg->gradients->nstops : 0);
 }
 
+/* What stands in these is drawn, and in no other element: the rest is there to be
+ * used elsewhere, or to be read (SVG 2, 3.2.4 and 5; GitHub #1574). */
+static int is_group(const char *name) {
+    return !strcmp(name, "g") || !strcmp(name, "svg") || !strcmp(name, "a") || !strcmp(name, "switch");
+}
+
+static int is_shape(const char *name) {
+    return !strcmp(name, "path") || !strcmp(name, "rect") || !strcmp(name, "circle") || !strcmp(name, "ellipse") ||
+        !strcmp(name, "line") || !strcmp(name, "polyline") || !strcmp(name, "polygon");
+}
+
+/* The library has room for what 127 elements in each other have, and with more of them
+ * takes one away too many at each end. So the groups that stand deeper are kept here;
+ * one place is left for a shape. */
+static void group_start(struct crane_svg *self, const char **list) {
+    NSVGparser *svg = self->svg;
+    if (svg->attrHead < NSVG_MAX_ATTR - 2) {
+        nsvg__startElement(svg, "g", list);
+        return;
+    }
+    if (self->deep == self->deep_room) {
+        const size_t room = self->deep_room ? self->deep_room * 2 : 64;
+        self->deeper = svg_realloc(self->deeper, room * sizeof(*self->deeper));
+        self->deep_room = room;
+    }
+    self->deeper[self->deep++] = *nsvg__getAttr(svg);
+    nsvg__parseAttribs(svg, list);
+}
+
+static void group_end(struct crane_svg *self) {
+    if (self->deep) *nsvg__getAttr(self->svg) = self->deeper[--self->deep];
+    else nsvg__endElement(self->svg, "g");
+}
+
+/* These are found wherever they stand. */
+static int is_gradient(const char *name) {
+    return !strcmp(name, "linearGradient") || !strcmp(name, "radialGradient") || !strcmp(name, "stop");
+}
+
 static void start(void *user, const char *qualified, const char **attr) {
     struct crane_svg *self = user;
     const char *name = svg_name(qualified);
     ++self->depth;
-    if (self->skip) return;
     if (!self->root) {
         if (!name || strcmp(name, "svg")) return stop(self, CRANE_CORRUPT);
         self->root = 1;
     }
-    if (!name || !strcmp(name, "style")) { self->skip = self->depth; return; }
+    const int hidden = self->hidden != 0, group = name && is_group(name), gradient = name && is_gradient(name);
+    if (!hidden && !group) self->hidden = self->depth;
+    if (!gradient && (hidden || (!group && !(name && is_shape(name))))) return;
     if (!spend(self, element_steps(self, name))) return stop(self, CRANE_CORRUPT);
     const char **list = crane_svg_attributes(self->styles, attr);
     if (!list) return stop(self, CRANE_OOM);
     if (setjmp(self->jump)) return stop(self, CRANE_OOM);
-    /* NanoSVG treats any svg element as the root. Preserve the outer image's
-     * dimensions when it sees a nested viewport, whose common transforms and
-     * inherited presentation attributes can still be applied as a group. */
-    nsvg__startElement(self->svg, self->depth > 1 && !strcmp(name, "svg") ? "g" : name, list);
+    /* A gradient takes what it has for its parent's as well, which is not given to it. */
+    if (gradient) nsvg__pushAttr(self->svg);
+    /* The library knows one group. Its svg is the picture, whose dimensions one that
+     * stands in it does not change. */
+    if (group && self->depth > 1) group_start(self, list);
+    else nsvg__startElement(self->svg, name, list);
+    if (gradient) nsvg__popAttr(self->svg);
     if (self->depth == 1) self->ratio = root_size(self->svg, attr);
-    if (!strcmp(name, "linearGradient") || !strcmp(name, "radialGradient")) ++self->gradients;
+    if (gradient && strcmp(name, "stop")) ++self->gradients;
 }
 
 static void end(void *user, const char *qualified) {
     struct crane_svg *self = user;
-    if (self->skip) {
-        if (self->skip == self->depth) self->skip = 0;
-    } else {
-        const char *name = svg_name(qualified);
-        nsvg__endElement(self->svg, self->depth > 1 && !strcmp(name, "svg") ? "g" : name);
-    }
+    (void)qualified;
+    if (!self->hidden) { if (self->depth > 1) group_end(self); }
+    else if (self->hidden == self->depth) self->hidden = 0;
     --self->depth;
 }
 
@@ -513,6 +556,30 @@ static int shape_inverse(float inverse[6], const float matrix[6]) {
     return 1;
 }
 
+/* The gradients in the order of the file, for of two that have one name the first is
+ * meant, and each with the stops of the one that it names, or that one names. The
+ * library goes along the names for each shape, and for no more than 33 of them. */
+static int gradients_ready(struct crane_svg *self) {
+    NSVGgradientData *first = NULL;
+    for (NSVGgradientData *it = self->svg->gradients, *next; it; it = next) {
+        next = it->next;
+        it->next = first;
+        first = it;
+    }
+    self->svg->gradients = first;
+    for (NSVGgradientData *it = first; it; it = it->next) {
+        const NSVGgradientData *from = it;
+        /* (More names than there are gradients: they stand in a circle.) */
+        for (double names = 0; from && !from->stops && names <= self->gradients; ++names) {
+            if (!spend(self, 10 * self->gradients)) return 0;
+            from = nsvg__findGradientData(self->svg, from->ref);
+        }
+        it->ref[0] = 0;
+        if (from) { it->stops = from->stops; it->nstops = from->nstops; }
+    }
+    return 1;
+}
+
 /* A shape's paint, where it is the gradient `name`. */
 static void shape_gradient(struct crane_svg *self, NSVGshape *shape, float inverse[6], const char *name, NSVGpaint *paint) {
     float bounds[4];
@@ -526,10 +593,10 @@ int crane_svg_render(struct crane_svg *self, unsigned char *pixels, int width, i
     if (!width || !height) return CRANE_COMPLETE;
     self->most_steps = most_steps;
     if (setjmp(self->jump)) return CRANE_OOM;
-    /* A gradient is looked for from one end of the list, and what it names after it. */
+    /* A gradient is looked for from one end of the list. */
     double shapes = 0;
     for (const NSVGshape *shape = self->svg->image->shapes; shape; shape = shape->next) ++shapes;
-    if (!spend(self, 10 * shapes * self->gradients)) return CRANE_CORRUPT;
+    if (!spend(self, 10 * shapes * self->gradients) || !gradients_ready(self)) return CRANE_CORRUPT;
     for (NSVGshape *shape = self->svg->image->shapes; shape; shape = shape->next) {
         float inverse[6];
         /* What stands in a matrix without an inverse is not drawn (CSS Transforms 1, 6). */
