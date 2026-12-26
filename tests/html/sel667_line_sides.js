@@ -32,13 +32,13 @@ globalThis.lineSides = () => {
     'behind a space, and room for all but that': ['11+4', 'aaa bbb cc <u style="padding-left: 9px"><br>dd</u>', 'aaa bbb cc|dd', '10 0+9 0, 0 2 1'],
     'behind a hyphen, before a break': ['11+4', 'aaa bbb-cc-<u style="padding-left: 9px"><br>dd</u>', 'aaa bbb-|cc-|dd', '3 0+9 1, 0 2 2'],
     'behind a wbr, before a break': ['11+4', 'aaa bbb<wbr>cccc<wbr><u style="padding-left: 9px"><br>dd</u>', 'aaa bbbcccc|dd', '0 0+9 1, 0 2 2'],
-    'behind an image, before a break': ['11+4', 'aaa bbb<img width=38 height=5><u style="padding-left: 9px"><br>dd</u>', 'aaa bbb|dd', '0 0+9 1, 0 2 2'],
+    'behind an image, before a break': ['11+4', 'aaa bbb<img width=38 height=5><u style="padding-left: 9px"><br>dd</u>', 'aaa bbb|dd', '0+38 0+9 1, 0 2 2', 'Safari; Chrome and Firefox: the image stays'],
     'behind an image that no line has room for': ['4', '<img width=60 height=5><u style="padding-left: 9px"> dd</u>', 'dd', '0 2+9 1'],
     'behind a long word': ['5+2', '<s style="overflow-wrap: anywhere">aaaaaaaaaaaaaaa<u style="padding-left: 9px"> dd</u></s>', 'aaaaa|aaaaa|aaaaa|dd', '0 2+9 3'],
     'behind a word that is parted where nothing else is': ['5+2', '<s style="overflow-wrap: anywhere">aaaaa<u style="padding-left: 9px"> dd</u></s>', 'aaaaa|dd', '0 2+9 1'],
     'and before a break': ['5+2', '<s style="overflow-wrap: anywhere">aaaaa<u style="padding-left: 9px"><br>dd</u></s>', 'aaaaa|dd', '0 0+9 1, 0 2 2', 'Firefox: the last letter goes to the next line'],
     'behind such a word that is behind a space': ['5+2', '<s style="overflow-wrap: anywhere">aa aaa<u style="padding-left: 9px"> dd</u></s>', 'aa|aaa|dd', '3 0+9 1, 0 2 2'],
-    'behind an image and a space, before a break': ['11+4', 'aaa bbb<img width=38 height=5> <u style="padding-left: 9px"><br>dd</u>', 'aaa bbb|dd', '0 0+9 1, 0 2 2'],
+    'behind an image and a space, before a break': ['11+4', 'aaa bbb<img width=38 height=5> <u style="padding-left: 9px"><br>dd</u>', 'aaa bbb|dd', '0+38 0+9 1, 0 2 2', 'Chrome and Firefox: the image stays; Safari: so does the padding'],
     'behind an image that does not wrap': ['11+4', '<s style="white-space: nowrap">aaa bbb<img width=38 height=5><u style="padding-left: 9px"><br>dd</u></s>', 'aaa bbb|dd', '7+38 0+9 0, 0 2 1'],
     'of two boxes': ['11+4', 'aaa bbb ccc<u style="padding-left: 2px"><b style="padding-left: 7px; font: inherit"> dd</b></u>', 'aaa bbb|ccc dd', '3 3+9 1'],
     'one box ends, another begins': ['11+4', 'aaa bbb <b style="padding-right: 4px; font: inherit">ccc</b><u style="padding-left: 4px"> dd</u>', 'aaa bbb|ccc dd', '3+4 3+4 1'],
@@ -183,6 +183,9 @@ globalThis.keptBehindEdges = () => {
     'a word as long as the line': [5, `xxxxx${b('  <br>y')}`, 2, 0],
     'one that may be parted': [5, `<div style="overflow-wrap: anywhere">xxxxx${b('  <br>y')}</div>`, 3, 1],
     'one that may be parted, and a word': [5, `<div style="overflow-wrap: anywhere">xxxxx${b('  yy')}</div>`, 2, 1],
+    // An edge behind spaces that hang goes over the end of the line with them (Chrome; in Firefox the line ends before the word, or in it).
+    'an edge behind the spaces, and a line break': [5, `<b style="padding-right: 7px">xx xx  </b><i style="padding-left: 3px"><br>y</i>`, 2, 0],
+    'behind the spaces of a word that may be parted': [5, `<div style="overflow-wrap: anywhere"><b style="padding-right: 7px">xxxx  </b><i style="padding-left: 3px"><br>y</i></div>`, 2, 0],
   };
   for (const [name, [width, html, lines, first]] of Object.entries(rows)) {
     at.innerHTML = `<div style="width: ${px(width) + 1}px; white-space: pre-wrap">${html}</div>`;

@@ -334,6 +334,13 @@ pub const Source = struct {
         return Containment.of(read, displayOf(read.display())).size != .none;
     }
 
+    /// Whether the box of `element`, whose style is `computed`, is a size container's.
+    /// That of a foreignObject is none, whatever its style says (`asForeign`), nor is a
+    /// `<br>` or a `<wbr>`: it is a part of the text around it, and has no box.
+    fn isContainer(self: *Source, element: *Instance, computed: *const ComputedStyle) bool {
+        return self.holdsSize(computed) and !isForeignObject(element) and !isBreak(element);
+    }
+
     /// Which pseudo-elements of `element`, which `id` names, have a box: one
     /// more question about a node the renderer asked its style of.
     fn generatedPseudos(self: *Source, id: LayoutNode, element: *Instance) style_engine.Error!style_engine.GeneratedPseudos {
@@ -1235,7 +1242,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         out.details = now.details;
         out.details_open = now.details_open;
         out.line_break_ideographic = now.line_break_ideographic;
-        out.size_container = source.holdsSize(held.style);
+        out.size_container = source.isContainer(resolved.node, held.style);
         // What was answered is the layout's now (`styleChanged`).
         if (state) |s| s.layout.answered(now.bits());
     } else {
@@ -1450,6 +1457,12 @@ fn isForeignObject(element: *Instance) bool {
     return ownDisplay(element) == .foreign;
 }
 
+/// Whether `element` is a `<br>` or a `<wbr>`.
+fn isBreak(element: *Instance) bool {
+    const data = element_data.of(element) orelse return false;
+    return data.name.is(.html, "br") or data.name.is(.html, "wbr");
+}
+
 /// Whose `display` the box of `element` has: what its style says, or another one by what the element is.
 fn ownDisplay(element: *Instance) enum { its_styles, foreign, fieldset } {
     const data = element_data.of(element) orelse return .its_styles;
@@ -1551,6 +1564,7 @@ fn styleNumber(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
     if (Effects.isFiltered(held.style) and isDocumentElement(element)) return 0;
     // (Nor has one that is laid out by more than its style: `ownDisplay`, `asItsText`, `skipsNothing`, `containAtomic`, `rememberedSize`.)
     if (ownDisplay(element) != .its_styles or showsItsText(element) or containmentAsksWhose(held.style) or source.isAskedForSize(id, held.style)) return 0;
+    if (source.holdsSize(held.style) and !source.isContainer(element, held.style)) return 0;
     const entry = pass.numbered.getOrPutAdapted(source.allocator, NumberedStyle.Asked{ .style = held.style, .state = now }, NumberedStyle.Adapted{}) catch return 0;
     if (!entry.found_existing) {
         entry.key_ptr.* = .{ .held = held_style.hold(element.ctx, held.style), .state = now };
@@ -1596,8 +1610,7 @@ fn styleChanged(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
     const state = element_style.existingOf(element) orelse return true;
     switch (resolved.pseudo) {
         .none => {
-            // (A foreignObject's box is none, whatever its style says: `asForeign`.)
-            if (source.holdsSize(held.style) and !isForeignObject(element)) {
+            if (source.isContainer(element, held.style)) {
                 // Its pseudo-elements are in it: which it has, and as what, is read
                 // when the layout knows how large it is.
                 if (state.pseudo.items.len != 0 or (state.cached orelse return true).generated != element_style.Generated{}) changed(element, .inherited);

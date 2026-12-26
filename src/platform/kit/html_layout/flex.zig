@@ -1448,6 +1448,11 @@ const Flex = struct {
             if (item.fills) if (if (axes.across) self.height else self.width) |room| {
                 item.cross = @max(0, room - axes.crossOf(&item.margin));
             };
+            // In a row of one line whose height is its aspect ratio's, one that is stretched is as high as that (9.8 case 1), and
+            // makes it no higher: only what is not stretched does, or has a height of its own.
+            if (item.stretches and axes.across and !self.wraps and self.line_cross == null) if (self.height) |height| {
+                item.cross = self.stretchedAcross(item, height);
+            };
             const outer = item.cross + axes.crossOf(&item.margin);
             if (!by_baseline) {
                 largest = @max(largest, outer);
