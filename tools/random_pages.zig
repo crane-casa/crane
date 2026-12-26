@@ -14,12 +14,12 @@
 //! No program starts a Safari and prints a page, as Chrome does by an option. `--safari` names one that is given the path of a page,
 //! shows it in the WebKit of the system (a WKWebView of 800 by 600 px), and prints the text of the page's `#said` once it is there.
 //!
-//! A piece ("case") is a few elements in a formatting context of its own, 320 px wide: floats, margins, `clear`, inline boxes and
-//! lists, and with `--parts=2` tables, flex containers, more inline-blocks, percentages, least and largest sizes and positioned
-//! boxes too; `--parts=3` adds what flex containers and grids do with their items, ratios, sizes by contents, canvases, lines
-//! from right to left and spaces that are kept. Its lengths are whole 64ths of a pixel, in which Chrome counts, and its letters are
-//! Ahem's squares, so two layouts that are right agree but for a 64th; a difference of no more is none. (Firefox counts in 60ths,
-//! and what it adds up is at times a few of them away.)
+//! A piece ("case") is a few elements in a formatting context of its own, 320 px wide: floats, margins, `clear`, inline boxes
+//! and lists, and with `--parts=2` tables, flex containers, more inline-blocks, percentages, least and largest sizes and
+//! positioned boxes too; `--parts=3` adds what flex containers and grids do with their items, ratios, sizes by contents,
+//! canvases, lines from right to left and spaces that are kept, and `--parts=4` fieldsets and legends. Its lengths are whole
+//! 64ths of a pixel, in which Chrome counts, and its letters are Ahem's squares, so two layouts that are right agree but for a
+//! 64th; a difference of no more is none. (Firefox counts in 60ths, and what it adds up is at times a few of them away.)
 //!
 //! Many cases stand on one page. The page writes the rectangles of all of their elements into itself, and the browser is started
 //! with `--dump-dom`: nothing else is asked of either. A case that differs is taken apart (`smaller`): an element, a declaration or
@@ -39,7 +39,7 @@ const testing = std.testing;
 // A case
 // ============================================================================
 
-const Where = packed struct { block: bool = false, inlines: bool = false };
+const Where = packed struct { block: bool = false, inlines: bool = false, fieldset: bool = false, legend: bool = false };
 
 /// A declaration that a case may have: the values that it is drawn with, the plainest first.
 const Property = struct {
@@ -50,6 +50,8 @@ const Property = struct {
     of: u8,
     /// The first `Options.parts` that has it: what a seed draws of the parts before stays what it was.
     since: u8 = 1,
+    /// An attribute of that name, and no declaration.
+    is_attribute: bool = false,
 };
 
 const lengths = [_][]const u8{ "10px", "5px", "15px", "30px", "2.5px" };
@@ -119,6 +121,14 @@ const properties = [_]Property{
     .{ .name = "bottom", .values = &.{ "10px", "0" }, .on = .{ .block = true, .inlines = true }, .of = 20, .since = 3 },
     .{ .name = "padding-top", .values = &.{ "5%", "25%" }, .on = .{ .block = true, .inlines = true }, .of = 20, .since = 3 },
     .{ .name = "border", .values = &.{ "2px solid", "5px solid" }, .on = .{ .block = true, .inlines = true }, .of = 12, .since = 3 },
+    .{ .name = "border", .values = &.{ "5px solid", "10px solid", "0" }, .on = .{ .fieldset = true, .legend = true }, .of = 4, .since = 4 },
+    .{ .name = "padding", .values = &.{ "0", "10px", "5px 15px" }, .on = .{ .fieldset = true, .legend = true }, .of = 3, .since = 4 },
+    .{ .name = "min-width", .values = &.{"0"}, .on = .{ .fieldset = true }, .of = 5, .since = 4 },
+    .{ .name = "display", .values = &.{ "flex", "grid", "inline-block", "flow-root" }, .on = .{ .fieldset = true }, .of = 5, .since = 4 },
+    .{ .name = "height", .values = &.{ "60px", "30px" }, .on = .{ .fieldset = true }, .of = 6, .since = 4 },
+    .{ .name = "display", .values = &.{ "inline", "flex", "inline-block", "table" }, .on = .{ .legend = true }, .of = 8, .since = 4 },
+    .{ .name = "align", .values = &.{ "center", "right", "left" }, .on = .{ .legend = true }, .of = 5, .since = 4, .is_attribute = true },
+    .{ .name = "justify-self", .values = &.{ "center", "end" }, .on = .{ .legend = true }, .of = 12, .since = 4 },
 };
 
 const Declaration = struct { property: u8, value: u8 };
@@ -136,6 +146,8 @@ const Tag = enum {
     wbr,
     /// 20 by 10 px, and never anything in it.
     canvas,
+    fieldset,
+    legend,
 
     fn isInline(self: Tag) bool {
         return self == .span or self == .b or self == .br or self == .wbr or self == .canvas;
@@ -206,7 +218,7 @@ const Generator = struct {
 
     fn children(self: *Generator, parent: Tag, depth: usize) Allocator.Error![]const Node {
         var out: std.ArrayList(Node) = .empty;
-        const wanted = if (depth == 0) self.random.intRangeAtMost(usize, 1, 4) else self.random.uintAtMost(usize, 3);
+        const wanted = @as(usize, @intFromBool(parent == .fieldset)) + if (depth == 0) self.random.intRangeAtMost(usize, 1, 4) else self.random.uintAtMost(usize, 3);
         for (0..wanted) |_| {
             if (self.left == 0) break;
             self.left -= 1;
@@ -219,6 +231,11 @@ const Generator = struct {
     }
 
     fn tagIn(self: *Generator, parent: Tag) ?Tag {
+        if (self.parts >= 4 and !parent.isInline()) {
+            if (parent == .fieldset and self.oneIn(2)) return .legend;
+            if (self.oneIn(5)) return .fieldset;
+            if (self.oneIn(40)) return .legend;
+        }
         if (self.parts >= 2 and !parent.isInline() and self.oneIn(14)) return .table;
         if (self.parts >= 3 and self.oneIn(16)) return .canvas;
         if (self.parts >= 3 and self.oneIn(40)) return .wbr;
@@ -233,7 +250,12 @@ const Generator = struct {
         var declarations: std.ArrayList(Declaration) = .empty;
         // Half of the elements are plain ones.
         if (self.random.boolean()) for (properties, 0..) |property, i| {
-            if (property.since > self.parts or !(if (t.isInline()) property.on.inlines else property.on.block) or !self.oneIn(property.of)) continue;
+            const is_on = switch (t) {
+                .fieldset => property.on.block or property.on.fieldset,
+                .legend => property.on.block or property.on.legend,
+                else => if (t.isInline()) property.on.inlines else property.on.block,
+            };
+            if (property.since > self.parts or !is_on or !self.oneIn(property.of)) continue;
             if (t.isOfTable()) if (std.mem.eql(u8, property.name, "display") or std.mem.eql(u8, property.name, "float") or std.mem.eql(u8, property.name, "position")) continue;
             try declarations.append(self.arena, .{ .property = @intCast(i), .value = @intCast(self.random.uintLessThan(usize, property.values.len)) });
         };
@@ -259,11 +281,21 @@ fn write(w: *Io.Writer, nodes: []const Node) Io.Writer.Error!void {
         };
         try w.print("<{t}", .{tag});
         if (tag == .canvas) try w.writeAll(" width=20 height=10");
-        if (node.declarations.len > 0) {
+        var declarations: usize = 0;
+        for (node.declarations) |d| {
+            const property = properties[d.property];
+            if (property.is_attribute) {
+                try w.print(" {s}={s}", .{ property.name, property.values[d.value] });
+            } else declarations += 1;
+        }
+        if (declarations > 0) {
             try w.writeAll(" style=\"");
-            for (node.declarations, 0..) |d, i| {
-                if (i > 0) try w.writeByte(';');
-                try w.print("{s}:{s}", .{ properties[d.property].name, properties[d.property].values[d.value] });
+            for (node.declarations) |d| {
+                const property = properties[d.property];
+                if (property.is_attribute) continue;
+                try w.print("{s}:{s}", .{ property.name, property.values[d.value] });
+                declarations -= 1;
+                if (declarations > 0) try w.writeByte(';');
             }
             try w.writeByte('"');
         }
@@ -307,6 +339,12 @@ fn smallerAt(arena: Allocator, nodes: []const Node, out: *std.ArrayList([]const 
             const items = try arena.dupe(Node, node.children);
             for (items) |*item| item.tag = .div;
             plain.children = items;
+            try inner.append(arena, plain);
+        }
+        if (node.tag == .fieldset or node.tag == .legend) {
+            // One that is none.
+            var plain = node;
+            plain.tag = .div;
             try inner.append(arena, plain);
         }
         if (node.tag == .table) {
@@ -579,7 +617,7 @@ const Options = struct {
     out: []const u8 = "",
     seed: u64 = 1,
     cases: usize = 4000,
-    /// What the cases are made of: 1, blocks, floats, lines and lists; 2, tables, flex containers and the rest too; 3, grids, ratios and more.
+    /// What the cases are made of: 1, blocks, floats, lines and lists; 2, tables, flex containers and the rest too; 3, grids, ratios and more; 4, fieldsets.
     parts: u8 = 1,
     /// How many of those that differ are made smaller.
     shrink: usize = 150,
