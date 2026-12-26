@@ -28,6 +28,7 @@ const invariant = @import("invariant");
 const refcount = @import("refcount.zig");
 const runtime = @import("runtime");
 const platform = @import("platform");
+const hr_time = @import("hr_time");
 const Hook = @import("hook.zig").Hook;
 
 /// The per-document steps of "update the rendering", numbered as the spec
@@ -132,6 +133,10 @@ pub fn latestRefreshAtOrBefore(origin: i64, interval: i64, at: i64) i64 {
     return origin + @divFloor(since, interval) * interval;
 }
 
+/// The least time between two rendering opportunities of which the second comes at no refresh: one step of the moments that a page reads (HR-Time 3.6 "coarsen time"),
+/// so that no two frames ever have the same timestamp. Pages divide by the difference.
+pub const least_between_ns: i64 = hr_time.DEFAULT_RESOLUTION_NS;
+
 /// What the browser layer supplies: the event loop's half.
 pub const Loop = struct {
     /// `document` has work for the next rendering opportunity of its
@@ -158,6 +163,9 @@ pub const Loop = struct {
     /// refresh grid of `realm`'s event loop: a document timeline's time
     /// before its document's first rendering opportunity.
     latest_refresh: ?*const fn (realm: runtime.Context) ?i64 = null,
+    /// A script from a file of its own begins to run in `document`: a frame that a page waits for comes sooner among many of them (rendering.scripts_to_a_frame;
+    /// GitHub #1759). Borrowed. Null: a frame comes with the display's refresh alone.
+    script_from_file: ?*const fn (document: *runtime.Instance) void = null,
     /// Whether `document`'s own tab has a rendering opportunity armed or its
     /// rendering task queued: Long Animation Frames §3.2.1 "record task
     /// end time" step 7, "the user agent believes that updating the
@@ -190,6 +198,13 @@ pub fn latestRefresh(realm: runtime.Context) ?i64 {
     const impl = loop.get() orelse return null;
     const get = impl.latest_refresh orelse return null;
     return get(realm);
+}
+
+/// A script from a file of its own begins to run in `document`: a script element's with a `src`, classic or module, or a module that an import() brought. (The files
+/// that a module imports are of its graph, which runs as one.)
+pub fn scriptFromFile(document: *runtime.Instance) void {
+    const impl = loop.get() orelse return;
+    if (impl.script_from_file) |begins| begins(document);
 }
 
 /// Loop.rendering_expected for `document`: false for a document no Browser
