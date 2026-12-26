@@ -912,7 +912,7 @@ pub fn locationUrl(allocator: Allocator, response: *InternalResponse, request_ur
     // Step 3: parse location with response's URL. The response that a service
     // worker's script makes has none, and by the letter an address that is not
     // whole fails there. It is taken below the request's current URL, as the
-    // script means it and as Chrome 160, Firefox 162 and WebKit 27.2 do
+    // script means it and as Chrome 160, Firefox 162 and Safari 27.3 do
     // ([ruling cmds1-46], GitHub #1748; docs/deviations.md).
     var base_record: ?url_record.URLRecord = basic_parser.parse(allocator, response.url() orelse request_url, null) catch null;
     defer if (base_record) |*b| b.deinit();
