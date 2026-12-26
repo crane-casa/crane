@@ -71,10 +71,18 @@ pub const InternalState = struct {
     /// HTML: "has been shipped".
     has_been_shipped: bool = false,
 
-    /// The port's one pending-activity keep is held (while it is enabled
-    /// and entangled): the keep is counted, so `syncPendingActivity` keeps
-    /// once and releases once.
+    /// The port's one pending-activity keep is held (while a message may
+    /// still reach a listener of it, `syncPendingActivity`): the keep is
+    /// counted, so that keeps once and releases once.
     kept_alive: bool = false,
+
+    /// A message is being delivered: the port is not let go of before its
+    /// listeners have returned (`Delivery.steps`).
+    delivering: bool = false,
+
+    /// The next delivery's end asks `syncPendingActivity` again: no message
+    /// comes any more, or it was asked in the middle of one.
+    ask_again: bool = false,
 
     /// [[Detached]]: set by close(), and by the transfer steps.
     detached: bool = false,
@@ -220,6 +228,8 @@ pub fn disentangleIn(realm: runtime.Context) void {
         disentangle(port);
         const internal = getInternal(port) orelse continue;
         if (internal.end) |end| end.unbind();
+        // What waits at an end that has no owner is never delivered.
+        syncPendingActivity(port);
     }
 }
 
@@ -270,22 +280,35 @@ fn enableQueue(instance: *runtime.Instance) void {
     syncPendingActivity(instance);
 }
 
-/// Blink's MessagePort::HasPendingActivity(): a port whose message queue is
-/// enabled and which is entangled must outlive whatever script holds of it.
-/// HTML (9.4.6, ports and garbage collection): entangled ports act as if each
-/// holds the other strongly - "a message port can be received, given an
-/// event listener, and then forgotten, and so long as that event listener
-/// could receive a message, the channel will be maintained". A port nobody
-/// references that has been started - `channel.port2.onmessage = f` and no
-/// other reference - was collected before its message arrived. Kept through
-/// the engine's pending-activity hold, taken and released here as the port's
-/// state changes: started, closed, shipped, or its peer closed - decided on
-/// the port's thread from its end's state read under the channel's lock.
+/// Whether a listener of the port may still hear a message, whatever script
+/// holds of it. HTML (9.4.6, ports and garbage collection) keeps two kinds:
+///
+/// - entangled ports, which act as if each holds the other strongly - "a
+///   message port can be received, given an event listener, and then
+///   forgotten, and so long as that event listener could receive a message,
+///   the channel will be maintained". Kept here once its queue is enabled, as
+///   Blink's MessagePort::HasPendingActivity() does: nothing is delivered
+///   before.
+/// - and a port "while the MessagePort object's port message queue is enabled
+///   and not empty": the other end may have posted its messages and closed, or
+///   have been let go of, before the first of them was delivered (GitHub #1544:
+///   of 3000 messages a page heard 12). It is let go of after the last one,
+///   never in the middle of its delivery.
+///
+/// Kept through the engine's pending-activity hold, taken and released here as
+/// the port's state changes: started, closed, shipped, its peer closed, its
+/// last message delivered - decided on the port's thread from its end's state
+/// read under the channel's lock.
 fn syncPendingActivity(instance: *runtime.Instance) void {
     const internal = getInternal(instance) orelse return;
+    if (internal.delivering) {
+        internal.ask_again = true;
+        return;
+    }
     const active = if (internal.end) |end| blk: {
         const state = end.state();
-        break :blk !internal.detached and state.enabled and state.entangled;
+        internal.ask_again = !state.entangled;
+        break :blk state.bound and state.enabled and (state.queued > 0 or (!internal.detached and state.entangled));
     } else false;
     if (active) {
         // A keep the engine could not record is not taken (lane traceerr1):
@@ -550,7 +573,15 @@ const Delivery = struct {
         if (!documentIsFullyActive(self.port)) return;
         const message = self.delivery.next() orelse return;
         defer message.destroy();
+        const internal = getInternal(self.port) orelse return;
+        const generation = runtime.SlabAllocator.generationOf(self.port);
+        const outer = internal.delivering;
+        internal.delivering = true;
         deliver(self.port, message);
+        // A port that is not kept may have been collected.
+        if (liveReceiver(self.port, generation) == null) return;
+        internal.delivering = outer;
+        if (internal.ask_again) syncPendingActivity(self.port);
     }
 };
 
