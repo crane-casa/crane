@@ -12,7 +12,7 @@
 //! CHECKs fails it ends the process with a trap and no word (GitHub #51: V8 is
 //! compiled as Chrome's is). So the build of V8's archives lists every such
 //! place - the function, the offset in it, the line, what stands there and what
-//! it was inlined into (scripts/build-v8-15.7.sh, "THE CHECKS") - and the
+//! it was inlined into (scripts/build-v8.sh, "THE CHECKS") - and the
 //! symbols package carries that list as `v8-checks.tsv`: a failed check is
 //! answered with its line.
 

@@ -25,7 +25,7 @@ jobs:
       - name: Setup Zig (the pinned 0.17)
         uses: ./.github/actions/setup-zig-pinned
 
-      - name: Setup prebuilt V8 15.7.112.43 (static)
+      - name: Setup prebuilt V8 16.0.141.32 (static)
         uses: ./.github/actions/setup-v8-prebuilt
         with:
           link: static
@@ -53,7 +53,7 @@ jobs:
       - name: Setup Zig (the pinned 0.17)
         uses: ./.github/actions/setup-zig-pinned
 
-      - name: Setup prebuilt V8 15.7.112.43 (static)
+      - name: Setup prebuilt V8 16.0.141.32 (static)
         uses: ./.github/actions/setup-v8-prebuilt
         with:
           link: static

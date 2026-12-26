@@ -9,7 +9,7 @@
 //! there is no Intl at all - the adapter installed Crane's own (CLDR tables in
 //! Zig) on window realms only, so a worker had none. Chrome, Firefox and Safari
 //! all ship ICU. The archive is now built with ICU and its data linked in
-//! (scripts/build-v8-15.7.sh, "ICU"), and the adapter leaves V8's Intl alone.
+//! (scripts/build-v8.sh, "ICU"), and the adapter leaves V8's Intl alone.
 //!
 //! Every expected answer here is Chrome 157's (157.0.8103.51, headless, in
 //! America/Los_Angeles like the test launcher: tmp/probes/icu1/chrome-157.json,

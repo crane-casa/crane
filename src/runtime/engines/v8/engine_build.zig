@@ -54,7 +54,7 @@ pub const Options = struct {
     build: archives.Build,
     /// `-Dv8`: which V8 to link (archives.Version).
     version: archives.Version,
-    /// `-Dv8-dir`: override the default V8 archive root directory (`jsengines/v8/15.7.112.43-3`),
+    /// `-Dv8-dir`: override the default V8 archive root directory (`jsengines/v8/16.0.141.32-2`),
     /// accepting either an absolute path or a path relative to the caller's working directory.
     dir: ?[]const u8,
     /// `-Dv8-link`: whether to link V8 statically (`static`, default) or dynamically (`dynamic`).
@@ -96,6 +96,11 @@ pub const Options = struct {
     /// and no flag (memory_pool.zig, which has the values and what each
     /// measured).
     memory_pool_timeout_s: ?u32,
+    /// `-Dv8-heap-growth-ceiling`: to how many percent of what lived after a
+    /// full collection a heap may grow until the next; null, not given, is
+    /// the adapter's default (heap_growth.zig, which has V8's rule, the paper
+    /// it is from, and what each value measured).
+    heap_growth_ceiling: ?u16,
     /// `-Dsnapshot-generator-optimize`: the snapshot generator's mode, for a
     /// diagnosis; null, not given, is its fixed mode
     /// (build/snapshot_generator_mode.zig, `addStartupData`).
@@ -118,7 +123,7 @@ pub fn declareOptions(b: *std.Build, target: std.Build.ResolvedTarget) Options {
         //
         // -Dv8-build picks between builds of the same V8: `static` (the default)
         // and `official`, the build with Chrome's official ThinLTO and PGO - which
-        // 15.7 does not have (out/official was 13.1.203's and is retired until
+        // V8 has had none of since 13.1.203 (out/official is retired until
         // roadmap item v8-pgo), so `resolve` answers that it is unavailable.
         // build/archives.zig holds the paths and pins them. An iOS target has
         // none: iOS is JavaScriptCore's (the user, 2026-11-10, ruling R4 - no V8
@@ -130,27 +135,26 @@ pub fn declareOptions(b: *std.Build, target: std.Build.ResolvedTarget) Options {
         .build = b.option(
             archives.Build,
             "v8-build",
-            "Which build of the V8 to link: static (default: the release build, <the V8's directory>/out/static) or official (ThinLTO + PGO as Chrome's official build; V8 15.7 has none yet - roadmap item v8-pgo)",
+            "Which build of the V8 to link: static (default: the release build, <the V8's directory>/out/static) or official (ThinLTO + PGO as Chrome's official build; there is none yet - roadmap item v8-pgo)",
         ) orelse archives.Build.default,
-        // -Dv8: the V8 version (build/archives.zig Version). One value: 15.7
-        // is 15.7.112.43, Chrome 157's (the user, 2026-11-10;
-        // tmp/plans/v8-update-plan.md), built with ICU (the user,
-        // 2026-11-22), from jsengines/v8/15.7.112.43-3/. 13.1,
+        // -Dv8: the V8 version (build/archives.zig Version). One value: 16.0
+        // is 16.0.141.32, Chrome 160's (GitHub #1354), built with ICU (the
+        // user, 2026-11-22), from jsengines/v8/16.0.141.32-2/. 15.7,
         // which the adapter no longer compiles against, is not a value any more
         // (the integrator's ruling Q5 on the build migration: dead pieces are
-        // deleted): `zig build` itself refuses -Dv8=13.1 as it refuses any
+        // deleted): `zig build` itself refuses -Dv8=15.7 as it refuses any
         // value an option does not list.
-        .version = b.option(archives.Version, "v8", "The V8 to link: 15.7 (15.7.112.43, Chrome 157's, with ICU - jsengines/v8/15.7.112.43-3, scripts/build-v8-15.7.sh)") orelse archives.Version.default,
-        // -Dv8-dir: override the default jsengines/v8/15.7.112.43-3 root so CI,
+        .version = b.option(archives.Version, "v8", "The V8 to link: 16.0 (16.0.141.32, Chrome 160's, with ICU - jsengines/v8/16.0.141.32-2, scripts/build-v8.sh)") orelse archives.Version.default,
+        // -Dv8-dir: override the default jsengines/v8/16.0.141.32-2 root so CI,
         // release builds, and downstream Zig packages can point directly at an
         // extracted V8 archive tarball anywhere on disk (absolute or CWD-relative).
         .dir = b.option(
             []const u8,
             "v8-dir",
-            "Path to extracted V8 archive directory (default: jsengines/v8/15.7.112.43-3)",
+            "Path to extracted V8 archive directory (default: jsengines/v8/16.0.141.32-2)",
         ),
         // -Dv8-link: static monolith (default) or dynamic component shared libraries
-        // (scripts/build-v8-15.7.sh --dynamic, under <v8-dir>/out/dynamic/).
+        // (scripts/build-v8.sh --dynamic, under <v8-dir>/out/dynamic/).
         .link_mode = b.option(
             archives.LinkMode,
             "v8-link",
@@ -226,6 +230,11 @@ pub fn declareOptions(b: *std.Build, target: std.Build.ResolvedTarget) Options {
             "v8-memory-pool-timeout-s",
             "V8: how many seconds its page pool keeps a page a collection freed before the operating system gets it back (default: not given = V8's own pool, 8 s, as Chrome ships - src/runtime/engines/v8/memory_pool.zig default_timeout_s); 0 = no pool: memory back at once, for a host of many short-lived pages",
         ),
+        .heap_growth_ceiling = b.option(
+            u16,
+            "v8-heap-growth-ceiling",
+            "V8: to how many percent of what lived after a full collection a heap may grow until the next (default: 200, src/runtime/engines/v8/heap_growth.zig default_ceiling; V8 16.0's own, and Chrome's, is 400): less holds less memory and collects more often",
+        ),
         .snapshot_generator_optimize = b.option(
             std.builtin.OptimizeMode,
             "snapshot-generator-optimize",
@@ -243,7 +252,7 @@ pub fn declareOptions(b: *std.Build, target: std.Build.ResolvedTarget) Options {
 
 /// The identity of the V8 build `options` select for `target`: the first 16
 /// bytes, in hex, of the SHA-256 of the archive set's SHA256SUMS - the file
-/// scripts/build-v8-15.7.sh writes over every archive, header and flag file
+/// scripts/build-v8.sh writes over every archive, header and flag file
 /// it installs (a static install's at its root, a dynamic one's in
 /// out/dynamic/) - read at configure time as a tracked input. Two V8 builds
 /// of one version (a static monolith and a component build; a build against
@@ -293,6 +302,7 @@ pub fn apply(options: Options, adapter_options: *std.Build.Step.Options) void {
     adapter_options.addOption(bool, "wrapper_trace_check", options.wrapper_trace_check);
     adapter_options.addOption(bool, "young_objects", options.young_objects);
     adapter_options.addOption(?u32, "memory_pool_timeout_s", options.memory_pool_timeout_s);
+    adapter_options.addOption(?u16, "heap_growth_ceiling", options.heap_growth_ceiling);
     adapter_options.addOption(bool, "jitless", options.jitless);
     adapter_options.addOption(bool, "v8_compilation_cache", options.compilation_cache);
     adapter_options.addOption([]const u8, "v8_extra_flags", std.mem.trim(u8, options.extra_flags, " "));
@@ -331,7 +341,7 @@ pub const Resolved = struct {
 
 /// Which V8 this build links, or why it can link none: the archives the
 /// options and the target's OS select, and the facts the archive keeps
-/// beside itself (scripts/build-v8-15.7.sh writes them from GN's own compile
+/// beside itself (scripts/build-v8.sh writes them from GN's own compile
 /// and d8's own link). A host without the archive gets the reason and how
 /// to get it as this build's answer.
 ///
@@ -353,7 +363,7 @@ pub fn resolve(b: *std.Build, target: std.Build.ResolvedTarget, options: Options
         .os = target.result.os.tag,
     }) catch |err| return .{
         .unavailable = switch (err) {
-            error.NoOfficialBuild => "-Dv8=15.7 has no official build: out/official is retired until roadmap item v8-pgo (the user, 2026-11-10); drop -Dv8-build",
+            error.NoOfficialBuild => "V8 has no official build: out/official is retired until roadmap item v8-pgo (the user, 2026-11-10); drop -Dv8-build",
             error.NoV8ForIos => "an iOS target builds nothing yet: iOS uses JavaScriptCore, never V8 (the user, 2026-11-10), and iOS builds wait for the JavaScriptCore adapter (src/runtime/engines/jsc/)",
             error.OutOfMemory => @panic("OOM"),
         },
@@ -432,7 +442,7 @@ fn dependOnAbsence(b: *std.Build, path: []const u8, cwd_relative: bool) void {
 /// Why a host that lacks `path`, a file the archive keeps beside itself, can
 /// link no V8, and how to get the archive.
 fn noArchive(b: *std.Build, path: []const u8, err: anyerror) []const u8 {
-    return b.fmt("-Dv8=15.7 needs {s} ({s}) on this host: pass -Dv8-dir=<path> to an extracted V8 archive, build with scripts/build-v8-15.7.sh (or --dynamic for -Dv8-link=dynamic), or copy jsengines/v8/15.7.112.43-3 from a host of the same OS and check it with its SHA256SUMS", .{ path, @errorName(err) });
+    return b.fmt("-Dv8=16.0 needs {s} ({s}) on this host: pass -Dv8-dir=<path> to an extracted V8 archive, build with scripts/build-v8.sh (or --dynamic for -Dv8-link=dynamic), or copy jsengines/v8/16.0.141.32-2 from a host of the same OS and check it with its SHA256SUMS", .{ path, @errorName(err) });
 }
 
 /// The adapter's V8-facing C++, relative to the build root.
@@ -567,7 +577,7 @@ const Apart = enum {
 /// (addIncludePath): Zig puts its own -isystem directories (clang's builtins,
 /// the C library's) before any a module adds, so as -isystem they would follow
 /// the C library's and <cstdio> would find its <stdio.h> instead of libc++'s
-/// (scripts/build-v8-15.7.sh, step_smoke). Then V8's include/, then ICU's
+/// (scripts/build-v8.sh, step_smoke). Then V8's include/, then ICU's
 /// headers (icu/include, for unicode/uloc.h). Zig's own libc++ is not
 /// linked: the binary holds Chromium's, alone.
 ///
@@ -722,7 +732,7 @@ pub fn cxxLibrary(b: *std.Build, resolved: *const Resolved) ?engine_build.CxxLib
 }
 
 /// The list of the places where a CHECK of V8's ends the process: beside the
-/// archives, whose build makes it (scripts/build-v8-15.7.sh, "THE CHECKS").
+/// archives, whose build makes it (scripts/build-v8.sh, "THE CHECKS").
 /// V8's shared libraries are compiled otherwise and say what failed.
 pub fn failedChecks(b: *std.Build, resolved: *const Resolved) ?[]const u8 {
     if (resolved.archives.link_inputs == .dynamic) return null;

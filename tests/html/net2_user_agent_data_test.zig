@@ -20,7 +20,7 @@ const crane_major = crane_brand: {
     unreachable;
 };
 const crane_full = fetch.internal.user_agent.full_version;
-const brands_json = "[{\"brand\":\"Not-A.Brand\",\"version\":\"99\"},{\"brand\":\"Crane\",\"version\":\"" ++ crane_major ++ "\"},{\"brand\":\"Chromium\",\"version\":\"157\"}]";
+const brands_json = "[{\"brand\":\"Chromium\",\"version\":\"160\"},{\"brand\":\"Crane\",\"version\":\"" ++ crane_major ++ "\"},{\"brand\":\"Not)A;Brand\",\"version\":\"99\"}]";
 
 fn platformName() []const u8 {
     return switch (builtin.os.tag) {
@@ -66,7 +66,7 @@ fn highEntropyValues() !void {
     try harness.expectEval(page, "order.join()", "microtask,values");
     const arch = if (builtin.cpu.arch == .aarch64) "arm" else "x86";
     var buffer: [1024]u8 = undefined;
-    const expected = try std.fmt.bufPrint(&buffer, "{{\"architecture\":\"{s}\",\"bitness\":\"64\",\"brands\":{s},\"formFactors\":[\"Desktop\"],\"fullVersionList\":[{{\"brand\":\"Not-A.Brand\",\"version\":\"99.0.0.0\"}},{{\"brand\":\"Crane\",\"version\":\"{s}\"}},{{\"brand\":\"Chromium\",\"version\":\"157.0.0.0\"}}],\"mobile\":false,\"model\":\"\",\"platform\":\"{s}\",\"platformVersion\":\"\",\"uaFullVersion\":\"{s}\",\"wow64\":false}}", .{ arch, brands_json, crane_full, platformName(), crane_full });
+    const expected = try std.fmt.bufPrint(&buffer, "{{\"architecture\":\"{s}\",\"bitness\":\"64\",\"brands\":{s},\"formFactors\":[\"Desktop\"],\"fullVersionList\":[{{\"brand\":\"Chromium\",\"version\":\"160.0.0.0\"}},{{\"brand\":\"Crane\",\"version\":\"{s}\"}},{{\"brand\":\"Not)A;Brand\",\"version\":\"99.0.0.0\"}}],\"mobile\":false,\"model\":\"\",\"platform\":\"{s}\",\"platformVersion\":\"\",\"uaFullVersion\":\"{s}\",\"wow64\":false}}", .{ arch, brands_json, crane_full, platformName(), crane_full });
     try harness.expectEval(page, "result", expected);
     // Only the hints asked for, beside brands, mobile and platform.
     try page.run(
