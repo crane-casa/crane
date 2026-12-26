@@ -183,6 +183,9 @@ globalThis.keptBehindEdges = () => {
     'a word as long as the line': [5, `xxxxx${b('  <br>y')}`, 2, 0],
     'one that may be parted': [5, `<div style="overflow-wrap: anywhere">xxxxx${b('  <br>y')}</div>`, 3, 1],
     'one that may be parted, and a word': [5, `<div style="overflow-wrap: anywhere">xxxxx${b('  yy')}</div>`, 2, 1],
+    // An edge behind spaces that hang goes over the end of the line with them (Chrome; in Firefox the line ends before the word, or in it).
+    'an edge behind the spaces, and a line break': [5, `<b style="padding-right: 7px">xx xx  </b><i style="padding-left: 3px"><br>y</i>`, 2, 0],
+    'behind the spaces of a word that may be parted': [5, `<div style="overflow-wrap: anywhere"><b style="padding-right: 7px">xxxx  </b><i style="padding-left: 3px"><br>y</i></div>`, 2, 0],
   };
   for (const [name, [width, html, lines, first]] of Object.entries(rows)) {
     at.innerHTML = `<div style="width: ${px(width) + 1}px; white-space: pre-wrap">${html}</div>`;
