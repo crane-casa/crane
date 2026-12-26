@@ -2310,6 +2310,17 @@ pub const LayoutStyle = extern struct {
     /// `table-layout: fixed` (CSS Tables 3 3.5.1): a table with it and with a width
     /// is as wide as that says, however wide what is in it is.
     table_layout_fixed: bool = false,
+    /// `border-collapse: collapse` of a table: two cells beside one another have one
+    /// border between them (CSS Tables 3 3.6), and its cells no spacing. What a part of
+    /// the table says itself counts for nothing.
+    border_collapse: bool = false,
+    /// `caption-side: bottom` of a caption: it is below its table.
+    caption_bottom: bool = false,
+    /// The sides whose `border-style` is `hidden`, the top one's bit the lowest, then the
+    /// right, the bottom and the left one's: where borders collapse there is none on such
+    /// a side, whatever the box beside it has. (Its width in `border` is 0 as that of a
+    /// `none` one, which gives way to any other.)
+    border_hidden: u8 = 0,
     /// A flex container's main axis, and whether its items go on on another line
     /// where one is full (CSS Flexbox 1 5.1, 5.2). The initial values for any other
     /// box.
@@ -2335,6 +2346,8 @@ pub const LayoutStyle = extern struct {
     flex_shrink: f32 = 1,
     order: i32 = 0,
     flex_basis: LayoutLength = .{},
+    /// `border-spacing` of a table, in px: between two columns, and between two rows.
+    border_spacing: [2]f64 = @splat(0),
     /// An HTML details element: its first summary child is laid out first, and the rest in a block of their own (the two slots of
     /// its shadow tree, HTML 15.5.5). `details_open` while it has its `open` attribute: without it that block skips its contents,
     /// as `content-visibility: hidden` does.

@@ -40,6 +40,8 @@ const platform = @import("platform");
 pub const box_tree = @import("box_tree.zig");
 pub const block = @import("block.zig");
 pub const flex = @import("flex.zig");
+pub const table = @import("table.zig");
+const table_borders = @import("table_borders.zig");
 pub const inline_layout = @import("inline.zig");
 pub const text_metrics = @import("text_metrics.zig");
 pub const replaced = @import("replaced.zig");
@@ -268,7 +270,7 @@ pub const DocumentLayout = struct {
                     // Its labels, once they were measured.
                     if (self.tree.naturals.get(@intCast(index))) |own| own.has_width else false
                 else
-                    !box.isChildless() and !box.more.waits and !self.tree.skips(box.style),
+                    !box.holdsNoBox() and !box.more.waits and !self.tree.skips(box.style),
                 else => continue,
             };
             if (reads and ask(src.context, box.node, is_select)) return box.node;
@@ -1430,6 +1432,7 @@ fn layOut(doc: *DocumentLayout, allocator: Allocator, src: platform.LayoutSource
     var builder: box_tree.Builder = .{ .allocator = allocator, .reader = reader, .tree = &doc.tree, .quirks = quirks, .read = &read };
     try builder.build(document);
     reader.boxesMade(document);
+    _ = try table_borders.resolveAll(&doc.tree, allocator, reader.scratch);
     doc.tree.passes +%= 1;
     var ctx: block.Context = .{ .tree = &doc.tree, .reader = reader, .allocator = allocator, .scratch = &doc.contexts, .viewport = viewport, .quirks = quirks };
     try block.layoutDocument(&ctx);
@@ -1571,6 +1574,7 @@ test {
     _ = @import("inv1_pass_hooks_test.zig");
     _ = @import("lazy635_oom_pass_test.zig");
     _ = @import("flex_test.zig");
+    _ = @import("table_test.zig");
     _ = @import("grid_test.zig");
     _ = @import("frames.zig");
     _ = @import("foreign.zig");

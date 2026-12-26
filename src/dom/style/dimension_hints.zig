@@ -98,7 +98,7 @@ const name_count = @typeInfo(Name).@"enum".field_names.len;
 
 /// The HTML elements that take a hint here.
 pub fn eligible(local: []const u8) bool {
-    const tags = [_][]const u8{ "body", "table", "col", "thead", "tbody", "tfoot", "tr", "td", "th", "hr", "img", "embed", "object", "iframe", "video", "canvas", "input", "marquee" };
+    const tags = [_][]const u8{ "body", "table", "col", "colgroup", "thead", "tbody", "tfoot", "tr", "td", "th", "hr", "img", "embed", "object", "iframe", "video", "canvas", "input", "marquee" };
     for (tags) |tag| if (std.mem.eql(u8, tag, local)) return true;
     return false;
 }
@@ -404,7 +404,8 @@ fn build(b: *Builder, local: []const u8, a: Attributes) Allocator.Error!void {
         }
         try b.legacyColor(a.get(.bgcolor), &.{"background-color"});
         try b.legacyColor(a.get(.bordercolor), &border_colors);
-    } else if (eql(local, "col")) {
+    } else if (eql(local, "col") or eql(local, "colgroup")) {
+        // (15.3.8 has it of a col alone; Chrome, Firefox and Safari of a colgroup too: docs/deviations.md.)
         try b.dimensionProperty(a.get(.width), &.{"width"});
     } else if (eql(local, "thead") or eql(local, "tbody") or eql(local, "tfoot") or eql(local, "tr")) {
         try b.dimensionProperty(a.get(.height), &.{"height"});
