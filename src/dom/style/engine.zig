@@ -4720,6 +4720,8 @@ pub const TreeStyleReader = struct {
         if (cached.@"volatile" or own.@"volatile" or !cached.validFor(p.key, false)) return null;
         const effects = if (element.ctx == p.document.ctx) animations.effect_stack.readerOn(p.registry) else animations.effect_stack.reader(element);
         if (cached.animations != effects.component(element, name)) return null;
+        // The style of its `::before`, made since its own was asked for, may have begun a transition: its own is an old one then, if it has a transition too.
+        if (own.animations != 0 and own.animations != effects.component(element, null)) return null;
         const style = cached.style;
         if (builtin.mode == .debug) {
             if (p.engine.rare) |rare| rare.reader_fast_reads += 1;
