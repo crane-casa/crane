@@ -18,11 +18,11 @@ fn moved() !void {
     const answer = try page.evaluate("said");
     defer testing.allocator.free(answer);
     try testing.expectEqualStrings(
-        \\taken out of a frame: 64x32 true, 64x32
-        \\made with its constructor: 64x32 true, 64x32
-        \\on its way when the frame goes: 64x32 true, 64x32
-        \\asked for after it was moved: 64x32 true, 64x32
-        \\another picture after that: 64x32 true
+        \\taken out of a frame: 64x32 true, 64x32, heard nothing
+        \\made with its constructor: 64x32 true, 64x32, heard nothing
+        \\on its way when the frame goes: 64x32 true, 64x32, heard load
+        \\asked for after it was moved: 64x32 true, 64x32, heard load
+        \\another picture after that: load, 64x32 true
     , answer);
 }
 
