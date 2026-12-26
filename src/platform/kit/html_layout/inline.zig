@@ -1037,8 +1037,6 @@ const Breaker = struct {
         wide: bool = false,
         /// How wide the spaces are that collapse where the line ends.
         spaces: f64 = 0,
-        /// An inline box has begun behind one of them.
-        begun: bool = false,
         /// A space came that is kept there, and hangs: the line may end behind the last of them, and not between two (UAX #14 LB7).
         hanging: bool = false,
         /// How far the line needs room for the last edge, without the spaces before that which collapse. One behind a space that hangs needs none: it goes over
@@ -1055,11 +1053,12 @@ const Breaker = struct {
             return @max(image, last_break orelse image);
         }
 
-        /// Where it may end before a line break in the text: `last_break`, but not between a word, or the spaces behind it, and the line break
-        /// (UAX #14 LB6). Behind an image or a `<wbr>` it may.
+        /// Where it may end before a line break in the text: before the word or the image that this one comes behind, and not between the two, nor behind the
+        /// spaces there (UAX #14 LB6; "intervening inline box boundaries [...] must be ignored", CSS Text 3 1.3). So it is in Safari; in Chrome and Firefox it may
+        /// behind an image, which leaves a line with nothing but the edge where the line has no room for that. Behind a `<wbr>` it may: the three have it so.
         fn beforeBreak(self: *const Opened, tree: *const Tree, pieces: []const Piece, last_break: ?usize) ?usize {
             if (last_break) |at| if (pieces[at].kind == .word_break) return at;
-            return self.behind(tree, pieces, .atomic) orelse self.last_break orelse self.behind(tree, pieces, .word);
+            return self.last_break orelse self.behind(tree, pieces, .word);
         }
 
         /// The last content, if the line may end behind it whatever comes next: an image; and, where it can end nowhere else, a word whose letters may be
@@ -1134,19 +1133,6 @@ const Breaker = struct {
             if (!spaced) before = x;
         }
         return @max(0, all);
-    }
-
-    /// How wide the edges are of the inline boxes that end right behind the float that is piece `at`: it has no room on the line where they have none
-    /// beside it.
-    fn closingAfter(pieces: []const Piece, at: usize) f64 {
-        var width: f64 = 0;
-        for (pieces[at + 1 ..]) |*p| switch (p.kind) {
-            .close => width += p.width,
-            .space => if (!p.collapsible) break,
-            .out_of_flow => {},
-            .word, .atomic, .open, .forced_break, .block, .word_break => break,
-        };
-        return @max(0, width);
     }
 
     /// Whether the line may end right before the positioned box `p`, where it may end at all: not in a text that does not wrap, which goes on to the end of its box.
@@ -1250,12 +1236,9 @@ const Breaker = struct {
                     p.skipped = false;
                     switch (p.kind) {
                         .forced_break, .block => {
-                            // (Behind an image that is too wide the line may end before the box that the line break is in: Chrome and Firefox.)
-                            const is_over = x - @max(spaces, opened.spaces) > band_right + grain;
-                            const image = if (is_over and opened.begun and p.kind == .forced_break) opened.behind(self.ctx.tree, pieces, .atomic) else null;
                             // (The spaces before them collapse or hang, whatever edges are behind those.)
                             const has_no_room = opened.wide and opened.needs > band_right + grain;
-                            if (image orelse if (has_no_room) opened.beforeBreak(self.ctx.tree, pieces, last_break) orelse last_split orelse last_hyphen else null) |at| {
+                            if (if (has_no_room) opened.beforeBreak(self.ctx.tree, pieces, last_break) orelse last_split orelse last_hyphen else null) |at| {
                                 end = at + 1;
                                 break;
                             }
@@ -1291,7 +1274,6 @@ const Breaker = struct {
                         .open, .close => {
                             p.x = x;
                             x += p.width;
-                            if (p.kind == .open and opened.spaces != 0) opened.begun = true;
                             if (p.width != 0) {
                                 spaces = 0;
                                 if (!opened.hanging) {
@@ -1313,7 +1295,7 @@ const Breaker = struct {
                             const width = try self.floatWidth(p.box);
                             // (An edge is on the line before the float as a letter is.)
                             // (Nor do the spaces before an edge count: Chrome and Firefox.)
-                            var fits = !(has_content or opened.wide) or (!floats_wait and x - @max(spaces, opened.spaces) + width + (if (in_word) 0 else closingAfter(pieces, i)) <= band_right + 0.001);
+                            var fits = !(has_content or opened.wide) or (!floats_wait and x - @max(spaces, opened.spaces) + width <= band_right + 0.001);
                             // In a word that goes to the next line, the float
                             // goes with it. One behind its last letter goes below
                             // the line where there is no room for it and the edges

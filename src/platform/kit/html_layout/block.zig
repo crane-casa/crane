@@ -528,9 +528,10 @@ pub const FloatContext = struct {
         var x: f64 = undefined;
         while (true) {
             const l, const r = self.band(y, y + @max(h, 0.01), left_edge, right_edge);
-            // (Beside floats that are wider than the room there is as much of it as one without a width takes: Chrome and Firefox.)
-            const room = @max(0, r - l);
-            x = if (side == .left) l else l + room - w;
+            // Rule 7: one that has another beside it does not reach over the other side of what it is in, one without a width neither. (Safari; Chrome and
+            // Firefox put that one beside a float that is wider than what it is in.)
+            const room = r - l;
+            x = if (side == .left) l else r - w;
             // One that is wider than what it is in is where no float takes any of that.
             if (room >= w - 0.001 or (l <= left_edge and r >= right_edge)) break;
             y = goingDown(y, self.widerBelow(y) orelse break) orelse break;
@@ -542,9 +543,9 @@ pub const FloatContext = struct {
         // One with no width takes no room from a line (Blink and Gecko leave
         // it out of theirs too); where the next may begin, it says.
         if (w > 0 and h > 0) try edge.add(allocator, self, y, y + h, if (side == .left) x + w else -x);
-        // One that a negative margin makes less than nothing high ends where it begins, as in Chrome and Firefox: what clears it is not above what came before it.
-        const end = y + @max(0, h);
-        edge.bottom = @max(edge.bottom orelse end, end);
+        // (9.5.2: what clears it is below its "bottom outer edge", which is above its top one where a negative margin makes it less than nothing high. So
+        // it is in Safari; in Chrome and Firefox such a one ends where it begins.)
+        edge.bottom = @max(edge.bottom orelse y + h, y + h);
         self.last_top = y;
         self.count += 1;
         return .{ x, y };
