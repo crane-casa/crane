@@ -35,6 +35,15 @@ pub const Generic = enum {
         };
     }
 
+    /// Whether every system has a font for it, so that it ends a list. Any other one "must be treated as not matching anything" where there is none (CSS Fonts 4
+    /// 2.1.3), and the next family counts.
+    pub fn isEverywhere(self: Generic) bool {
+        return switch (self) {
+            .serif, .sans_serif, .monospace, .system_ui => true,
+            .cursive, .fantasy, .math, .ui_serif, .ui_sans_serif, .ui_monospace, .ui_rounded => false,
+        };
+    }
+
     pub fn parse(text: []const u8) ?Generic {
         inline for (@typeInfo(Generic).@"enum".field_values) |field_value| {
             const g: Generic = @fromBackingInt(@intCast(field_value));

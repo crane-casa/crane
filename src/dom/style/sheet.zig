@@ -389,8 +389,8 @@ pub const SheetRecord = struct {
         for (self.import_slots.items) |slot| if (slot) |r| r.unref();
         self.import_slots.deinit(self.allocator);
         if (self.rules) |*list| {
+            @import("font_loading.zig").disconnectRules(list.items);
             for (list.items) |r| {
-                @import("font_loading.zig").disconnectRule(r);
                 r.parent_sheet = null;
                 r.unref();
             }
@@ -406,7 +406,7 @@ pub const SheetRecord = struct {
     /// sheet go: "Set the CSS style sheet's parent CSS style sheet, owner
     /// node and owner CSS rule to null." The caller then drops its hold.
     pub fn detach(self: *SheetRecord) void {
-        if (self.rules) |list| for (list.items) |rule| @import("font_loading.zig").disconnectRule(rule);
+        if (self.rules) |list| @import("font_loading.zig").disconnectRules(list.items);
         self.owner_node = null;
         self.owner_rule = null;
     }
@@ -788,8 +788,8 @@ pub const SheetRecord = struct {
     /// the old rules lose their parent sheet.
     pub fn setRules(self: *SheetRecord, new_rules: std.ArrayList(*Rule), asks: rules_mod.Asks) void {
         if (self.rules) |*list| {
+            @import("font_loading.zig").disconnectRules(list.items);
             for (list.items) |r| {
-                @import("font_loading.zig").disconnectRule(r);
                 r.parent_sheet = null;
                 r.unref();
             }

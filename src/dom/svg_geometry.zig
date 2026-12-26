@@ -2860,7 +2860,7 @@ const TextCollector = struct {
         if (text.len == 0) return;
         const advances = try allocator.alloc(f64, text.len);
         defer allocator.free(advances);
-        var asked = layout_source.textStyle(style);
+        var asked = layout_source.textStyle(self.drawing.svg, style);
         const scale = try self.scaleOf(style);
         asked.font_size *= scale;
         asked.letter_spacing *= scale;
@@ -2998,7 +2998,7 @@ const TextCollector = struct {
             .length => |length| length.value,
             // `normal`: as high as the font is, without the gap that it wants between two lines.
             else => {
-                const asked = layout_source.textStyle(style);
+                const asked = layout_source.textStyle(self.drawing.svg, style);
                 const measured = self.drawing.host.measureText(self.drawing.svg.instance(), &asked, "", &.{}) orelse return 0;
                 return measured.ascent + measured.descent;
             },

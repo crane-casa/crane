@@ -41,10 +41,25 @@ pub const Letters = struct {
         const len = text_metrics.letterLength(self.text.own[from..self.end]);
         self.at += len;
         const before = self.x;
-        self.x = @min(@max(self.most, before), before + self.widthOf(from, len));
+        self.x = @min(@max(self.most, before), before + (self.partOfOne(from) orelse self.widthOf(from, len)));
         // (What shows nothing stands nowhere: the space before it is before the next one.)
         if (isSpace(self.text.own[from])) self.after_space = true else if (self.text.shownFor(from, len).len != 0) self.after_space = false;
         return .{ .from = from, .left = before, .right = self.x };
+    }
+
+    /// The width of the letter at `from` where its font shows the whole word as one glyph: the first one of it has that, and the others none. Null for any other.
+    fn partOfOne(self: *const Letters, from: usize) ?f64 {
+        const page = self.font.face.page orelse return null;
+        const own = self.text.own;
+        if (!page.has_words or isSpace(own[from])) return null;
+        // (Each letter looks for the ends of its word, no farther than a word of the font can go.)
+        const most = platform.FontLigatures.most_letters;
+        var start = from;
+        while (start != 0 and !isSpace(own[start - 1])) : (start -= 1) if (from - start == most) return null;
+        var end = from;
+        while (end < own.len and !isSpace(own[end])) : (end += 1) if (end - start == most) return null;
+        const width = self.font.widthAsOne(self.text.shownFor(start, end - start)) orelse return null;
+        return if (start == from) width else 0;
     }
 
     /// The width of the letter at `from`, with what its face has between it and the next one of the text (inline.zig `Collector.joins`).
@@ -105,7 +120,7 @@ pub fn measure(style: *const LayoutStyle, text: []const u8, advances: []f64) pla
     var at: usize = 0;
     while (at < text.len) {
         const len = text_metrics.letterLength(text[at..]);
-        advances[at] = letters.widthOf(at, len) + spacing;
+        advances[at] = if (letters.partOfOne(at)) |own| (if (own == 0) 0 else own + spacing) else letters.widthOf(at, len) + spacing;
         width += advances[at];
         at += len;
     }

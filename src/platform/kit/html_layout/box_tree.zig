@@ -60,8 +60,8 @@ const std = @import("std");
 const platform = @import("platform");
 const source_mod = @import("source.zig");
 const replaced_mod = @import("replaced.zig");
-const grid_mod = @import("grid.zig");
 const text_metrics = @import("text_metrics.zig");
+const grid_mod = @import("grid.zig");
 const date_fields = replaced_mod.date_fields;
 const style_mod = @import("style.zig");
 const moved_mod = @import("moved.zig");
@@ -2037,6 +2037,7 @@ pub const StyleStore = struct {
 
     fn destroy(allocator: Allocator, shared: *Shared) void {
         if (shared.style.step_count != 0) allocator.free(style_mod.stepsOf(&shared.style));
+        if (shared.style.fonts) |fonts| fonts.release();
         if (shared.style.grid) |grid| style_mod.freeGrid(allocator, grid);
         if (shared.style.placement) |placement| allocator.destroy(placement);
         allocator.destroy(shared);
@@ -2056,6 +2057,7 @@ pub const StyleStore = struct {
         shared.style.step_count = 0;
         shared.style.grid = null;
         shared.style.placement = null;
+        shared.style.fonts = null;
         errdefer destroy(allocator, shared);
         if (value.step_count != 0) {
             shared.style.steps = (try allocator.dupe(platform.LayoutStep, style_mod.stepsOf(value))).ptr;
@@ -2066,6 +2068,10 @@ pub const StyleStore = struct {
             const copy = try allocator.create(platform.LayoutPlacement);
             copy.* = placement.*;
             shared.style.placement = copy;
+        }
+        if (value.fonts) |fonts| {
+            fonts.retain();
+            shared.style.fonts = fonts;
         }
         entry.key_ptr.* = shared;
         return &shared.style;
@@ -3340,6 +3346,7 @@ pub fn anonymousStyle(parent: *const LayoutStyle) LayoutStyle {
     style.font_generic = parent.font_generic;
     style.font_family = parent.font_family;
     style.font_family_len = parent.font_family_len;
+    style.fonts = parent.fonts;
     style.font_italic = parent.font_italic;
     style.font_weight = parent.font_weight;
     style.font_size_adjust = parent.font_size_adjust;

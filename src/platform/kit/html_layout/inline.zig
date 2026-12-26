@@ -31,6 +31,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const sorting = @import("sorting");
+const invariant = @import("invariant");
 const platform = @import("platform");
 const bidi = @import("bidi.zig");
 const box_tree = @import("box_tree.zig");
@@ -149,9 +150,7 @@ pub const Collector = struct {
         try self.pieces.append(self.allocator, piece);
         switch (piece.kind) {
             .word, .space => {},
-            .open, .close => if (piece.width != 0) {
-                self.letter = null;
-            },
+            .open, .close => invariant.fail(@src(), "the edge of an inline box is `emitEdge`'s"),
             .atomic, .out_of_flow, .word_break => self.letter = null,
             .forced_break, .block => {
                 self.last = null;
@@ -159,6 +158,20 @@ pub const Collector = struct {
                 self.place = .{};
             },
         }
+    }
+
+    /// Inline box `child` begins or ends here, where it has `edge`: its margin, its border and its padding.
+    fn emitEdge(self: *Collector, kind: PieceKind, child: Index, edge: [3]f64) Allocator.Error!void {
+        try self.pieces.append(self.allocator, .{ .kind = kind, .box = child, .width = edge[0] + edge[1] + edge[2] });
+        // "Text shaping must be broken at inline box boundaries when any of the following are true for any box whose boundary separates the two
+        // typographic character units" (CSS Text 3 7.3): one of the three is not zero, `vertical-align` is not its initial value, or it is the
+        // boundary of a bidi isolate. Chrome 160 and Safari 27.3's WebKit do so, and Firefox 162 but for `plaintext`.
+        const style = self.ctx.tree.get(child).style;
+        const apart = switch (style.unicode_bidi) {
+            .isolate, .isolate_override, .plaintext => true,
+            .normal, .embed, .bidi_override => style.vertical_align.kind != .baseline,
+        };
+        if (apart or edge[0] != 0 or edge[1] != 0 or edge[2] != 0) self.letter = null;
     }
 
     /// The last piece is a word, a space or an atomic inline of box `parent`.
@@ -275,7 +288,7 @@ pub const Collector = struct {
                 }
                 if (!self.turns) self.turns = line_order.turns(c.style);
                 const side = startOf(c.style);
-                try self.emit(.{ .kind = .open, .box = child, .width = c.margin[side] + border[side] + c.padding[side] });
+                try self.emitEdge(.open, child, .{ c.margin[side], border[side], c.padding[side] });
                 if (c.html_role == .word_break) try self.breaksWord(child);
                 return .inline_box;
             },
@@ -297,7 +310,7 @@ pub const Collector = struct {
     noinline fn close(self: *Collector, child: Index, parent: Index) Allocator.Error!void {
         const c = self.ctx.tree.get(child);
         const side = endOf(c.style);
-        try self.emit(.{ .kind = .close, .box = child, .width = c.margin[side] + c.border()[side] + c.padding[side] });
+        try self.emitEdge(.close, child, .{ c.margin[side], c.border()[side], c.padding[side] });
         self.leaves(child, parent);
     }
 
@@ -374,7 +387,7 @@ pub const Collector = struct {
             if (first <= ' ') {
                 const is_newline = first == '\n' or first == '\r';
                 if (is_newline and keep_newlines) {
-                    if (it.start != null) try self.wordEnds(&it, i, false, 0);
+                    if (it.start != null) try self.wordEnds(&it, data, i, false, 0);
                     try self.emit(.{ .kind = .forced_break, .box = index, .from = @intCast(i), .len = 1 });
                     self.after_space = true;
                     it.word.before = 0;
@@ -385,7 +398,7 @@ pub const Collector = struct {
                 }
                 if (is_newline or first == ' ' or first == '\t' or first == 0x0c) {
                     // (Under `line-break: anywhere` a line may end before a space that takes up room too, CSS Text 3 5.2.)
-                    if (it.start != null) try self.wordEnds(&it, i, wrap and rules.strictness == .anywhere and spaces_as_letters, 0);
+                    if (it.start != null) try self.wordEnds(&it, data, i, wrap and rules.strictness == .anywhere and spaces_as_letters, 0);
                     if (!collapse) {
                         const tab = first == '\t';
                         if (!tab) self.joins(&it, ' ');
@@ -430,7 +443,7 @@ pub const Collector = struct {
                 self.joins(&it, cp);
                 it.start = i;
             } else if (may_end and wrap and !read.isInside(i)) {
-                try self.wordEnds(&it, i, true, hyphen);
+                try self.wordEnds(&it, data, i, true, hyphen);
                 self.joins(&it, cp);
                 it.start = i;
             }
@@ -438,7 +451,7 @@ pub const Collector = struct {
             if (whole and face.letters[first] != 0) it.behind = .alphanumeric;
             i = next;
         }
-        if (it.start != null) try self.wordEnds(&it, data.len, false, self.hyphenBehind(&it));
+        if (it.start != null) try self.wordEnds(&it, data, data.len, false, self.hyphenBehind(&it));
         self.settle(&it, data);
         if (it.word.before != 0) self.letter = .{ .cp = it.word.before, .piece = it.ended, .face = face, .size = font.size };
         if (it.stands) {
@@ -486,10 +499,11 @@ pub const Collector = struct {
         if (last == 0) self.letter = null;
     }
 
-    /// The word that `it` has begun ends before `to`; `hyphen` is `Piece.hyphen`.
-    inline fn wordEnds(self: *Collector, it: *Passage, to: usize, break_after: bool, hyphen: f32) Allocator.Error!void {
+    /// The word that `it` has begun in `data` ends before `to`; `hyphen` is `Piece.hyphen`.
+    inline fn wordEnds(self: *Collector, it: *Passage, data: []const u8, to: usize, break_after: bool, hyphen: f32) Allocator.Error!void {
         const from = it.start.?;
-        try self.append(.{ .kind = .word, .box = it.index, .width = it.word.width(it.font), .break_after = break_after, .hyphen = hyphen, .from = @intCast(from), .len = @intCast(to - from) });
+        const width = it.font.widthAsOne(data[from..to]) orelse it.word.width(it.font);
+        try self.append(.{ .kind = .word, .box = it.index, .width = width, .break_after = break_after, .hyphen = hyphen, .from = @intCast(from), .len = @intCast(to - from) });
         it.start = null;
         it.ended = self.pieces.items.len - 1;
         it.stands = true;
@@ -580,6 +594,8 @@ pub const Collector = struct {
         if (piece.kind != .word or style.overflow_wrap == .normal or style.text_wrap_mode != .wrap) return out.append(self.allocator, piece);
         const font = Font.of(style);
         const word = letters.of(self.ctx, &piece);
+        // (One glyph: a line ends beside it.)
+        if (font.widthAsOne(word.shown[piece.from..][0..piece.len]) != null) return out.append(self.allocator, piece);
         // The last one has what stands between it and what comes after the word.
         var width = piece.width;
         var at: usize = piece.from;
@@ -2321,7 +2337,7 @@ noinline fn flattenOne(collector: *Collector, child: Index) Allocator.Error!enum
             const pad = style_mod.paddings(c.style, 0);
             const margins = style_mod.margins(c.style, 0);
             const side = startOf(c.style);
-            try collector.emit(.{ .kind = .open, .box = child, .width = (margins[side] orelse 0) + c.style.border[side] + pad[side] });
+            try collector.emitEdge(.open, child, .{ margins[side] orelse 0, c.style.border[side], pad[side] });
             if (c.html_role == .word_break) try collector.breaksWord(child);
             return .inline_box;
         },
@@ -2333,7 +2349,7 @@ noinline fn flattenOne(collector: *Collector, child: Index) Allocator.Error!enum
 noinline fn flattenEnd(collector: *Collector, child: Index, parent: Index) Allocator.Error!void {
     const style = collector.ctx.tree.get(child).style;
     const side = endOf(style);
-    try collector.emit(.{ .kind = .close, .box = child, .width = (style_mod.margins(style, 0)[side] orelse 0) + style.border[side] + style_mod.paddings(style, 0)[side] });
+    try collector.emitEdge(.close, child, .{ style_mod.margins(style, 0)[side] orelse 0, style.border[side], style_mod.paddings(style, 0)[side] });
     collector.leaves(child, parent);
 }
 

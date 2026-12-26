@@ -46,6 +46,7 @@ const shadows = @import("shadow_hosts.zig");
 const slots = @import("slot_helpers.zig");
 const retarget = @import("retarget.zig");
 const style_engine = @import("style/engine.zig");
+const layout_fonts = @import("style/layout_fonts.zig");
 const style_hooks = @import("style/hooks.zig");
 const content_visibility = @import("style/content_visibility.zig");
 const element_style = @import("style/element_style.zig");
@@ -1253,6 +1254,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         noteOutOfMemory(source);
         return false;
     };
+    if (resolved.nodeBase()) |node| layout_fonts.fill(node, held.style, out);
     const state = element_style.existingOf(resolved.node);
     // The layout is told of an element that comes to the document by its style only if it has a style state (invalidation.markInserted):
     // any other has no box yet.
@@ -2187,7 +2189,14 @@ pub const layout_longhands = [_]Longhand{
     .grid_auto_columns,    .grid_auto_rows,      .grid_template_areas,     .grid_auto_flow,
     .grid_row_start,       .grid_row_end,        .grid_column_start,       .grid_column_end,
     .font_size_adjust,
-};
+} ++ longhands_of_own_fonts;
+
+/// What a font of the page's own goes by, beside what every text does (style/layout_fonts.zig).
+const longhands_of_own_fonts = [_]Longhand{ .font_variation_settings, .font_width, .font_optical_sizing, .font_variant_ligatures, .font_feature_settings };
+
+comptime {
+    for (layout_fonts.longhands) |l| checkRead(l);
+}
 
 const Longhand = css.properties.Longhand;
 
@@ -2444,9 +2453,11 @@ fn displayOf(display: css.style_values.Display) platform.LayoutDisplay {
 
 /// What `style` says of how its text is measured (platform.measureText): the
 /// part of `fill` that a text of no box is asked with, a drawing's, as it is shown.
-pub fn textStyle(style_values: *const ComputedStyle) LayoutStyle {
+/// `node`: of the document whose fonts it may have; null for none.
+pub fn textStyle(node: ?*NodeBase, style_values: *const ComputedStyle) LayoutStyle {
     var out: LayoutStyle = .{};
     fillFont(.{ .style = style_values }, &out);
+    if (node) |its| layout_fonts.fill(its, style_values, &out);
     out.text_transform = .none;
     return out;
 }
@@ -3261,31 +3272,10 @@ fn fontFamilies(value: Value, out: *LayoutStyle) void {
     var len: usize = 0;
     for (value.font_family.items) |item| {
         const family = switch (item) {
-            .generic => |generic| switch (generic) {
-                .serif => {
-                    out.font_generic = .serif;
-                    break;
-                },
-                .sans_serif => {
-                    out.font_generic = .sans_serif;
-                    break;
-                },
-                .monospace => {
-                    out.font_generic = .monospace;
-                    break;
-                },
-                .system_ui => {
-                    out.font_generic = .system_ui;
-                    break;
-                },
-                .cursive => "cursive",
-                .fantasy => "fantasy",
-                .math => "math",
-                .ui_serif => "ui-serif",
-                .ui_sans_serif => "ui-sans-serif",
-                .ui_monospace => "ui-monospace",
-                .ui_rounded => "ui-rounded",
-            },
+            .generic => |generic| if (generic.isEverywhere()) {
+                out.font_generic = @import("style/font_figures.zig").layoutGeneric(generic);
+                break;
+            } else generic.name(),
             .named => |named| named.name,
         };
         const comma = @intFromBool(len > 0);

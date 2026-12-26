@@ -303,6 +303,11 @@ noinline fn containedSize(box: *const Box, natural: platform.NaturalSize) platfo
     };
 }
 
+/// In whole px and no less than `width`, which is a number of 32 bits as in Blink: twenty zeros of 11.1 px are 222 px.
+fn whole(width: f64) f64 {
+    return @ceil(@as(f32, @floatCast(width)));
+}
+
 fn uncontained(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSize {
     const font = text_metrics.Font.of(box.style);
     const line = style_mod.lineHeight(box.style, font);
@@ -322,7 +327,7 @@ fn uncontained(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSize
         // HTML 15.5.3, "converting a character width to pixels".
         .text_input => blk: {
             const average, const widest = font.characterWidths(box.style);
-            break :blk sized(@ceil(natural.width * average + @max(0, widest - average)), field_line);
+            break :blk sized(whole(natural.width * average + @max(0, widest - average)), field_line);
         },
         .date_input => blk: {
             const field = date_fields.all[@trunc(natural.width)];
@@ -333,7 +338,7 @@ fn uncontained(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSize
             const over, const under = fileLine(box.style, font);
             break :blk sized(@ceil(34 * font.advance('0')), over + under);
         },
-        .textarea => sized(@ceil(natural.width * font.characterWidths(box.style)[0]) + scrollbar, natural.height * line),
+        .textarea => sized(whole(natural.width * font.characterWidths(box.style)[0]) + scrollbar, natural.height * line),
         // (`labels` has its width.)
         .select => if (isListBox(natural)) blk: {
             // CSS Sizing of a row: Blink's `option { min-block-size: 1.2em; padding: 0 2px 1px }`.

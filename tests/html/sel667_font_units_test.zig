@@ -134,12 +134,14 @@ fn whoAsks() !void {
     const font = try std.fmt.allocPrint(testing.allocator, "globalThis.ahem = Uint8Array.from(atob('{s}'), (c) => c.charCodeAt(0));", .{encoder.encode(encoded, bytes)});
     defer testing.allocator.free(font);
     try page.run(font);
-    // 300 elements in twenty fonts, none with a length made of one: nobody asks, neither for their styles nor for a font that loads.
+    // 300 elements in twenty fonts, none with a length made of one: nobody asks for their styles. (Whether `late0` is an installed font's name is asked when a
+    // face of it comes, and once for the texts whose list names it: it would hide that one, GitHub #514.)
     const plain = try worksOf(page, tools ++
         \\globalThis.box = make(document.body, 'font: 16px/1.5 Arial'); for (let i = 0; i < 300; i++) make(box, `font: ${10 + i % 20}px late${i % 20}, Arial; width: 10em; height: 2rem; margin: 1vw`).textContent = 'x';
         \\if (!(box.getBoundingClientRect().height > 0)) off.push('no height'); const face = new FontFace('late0', ahem); document.fonts.add(face); await face.load(); if (!(box.getBoundingClientRect().height > 0)) off.push('no height');
     );
-    try testing.expectEqual(@as(u64, 0), plain.asked);
+    errdefer std.debug.print("asked {d} times\n", .{plain.asked});
+    try testing.expect(plain.asked <= 3);
     // One font for a hundred lengths is asked for once, by the few that have such a length.
     const some = try worksOf(page, tools ++
         \\const list = box.children; for (let i = 0; i < 30; i++) list[i * 10].style.width = '20ch'; if (getComputedStyle(list[10]).width !== '222.461px' && Math.abs(parseFloat(getComputedStyle(list[10]).width) - 222.46) > 0.05) off.push(getComputedStyle(list[10]).width); void box.getBoundingClientRect().height;

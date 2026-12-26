@@ -35,6 +35,7 @@ const font_advances = @import("font_advances.zig");
 const font_ink = @import("font_ink.zig");
 const font_kerning = @import("font_kerning.zig");
 const line_breaks = @import("line_breaks.zig");
+const PageFonts = @import("page_fonts.zig").PageFonts;
 
 pub const units_per_em: f64 = 2048;
 
@@ -52,8 +53,8 @@ pub const Face = struct {
     /// The advance of an average character (OS/2 xAvgCharWidth), and how wide a
     /// box around every glyph is (head xMax less xMin): what a field is sized by
     /// (replaced.zig).
-    average: u16,
-    widest: u16,
+    average: f64,
+    widest: ?f64,
     advances: [224]u16,
     /// Those of the characters past U+00FF, and of the face that has them where this one has not.
     past: *const font_advances.Advances = &.{},
@@ -66,6 +67,8 @@ pub const Face = struct {
     square: bool = false,
     /// The advances of the letters and the digits of ASCII, by their bytes, and 0 for any other byte (`Reading.addWord`).
     letters: [256]u16 = @splat(0),
+    /// It is of several fonts, some of them the page's own: whose the characters past U+00FF are, that says.
+    page: ?*PageFonts = null,
 
     fn of(comptime face: Face) Face {
         var whole = face;
@@ -101,8 +104,10 @@ pub const Font = struct {
     pub fn of(style: *const platform.LayoutStyle) Font {
         const families = style.family();
         const bold = style.font_weight >= 600;
-        const settled: ?u8 = if (families.len > 0 and families.len <= 2 and families[0] -% 1 < names.len) families[0] - 1 else null;
-        const face = if (settled) |number| names[number].face(bold) else faceFor(families, style.font_generic, bold);
+        // (A list that holds a font of the page's own stands as it is: page_fonts.zig.)
+        const settled: ?u8 = if (style.fonts == null and families.len > 0 and families.len <= 2 and families[0] -% 1 < names.len) families[0] - 1 else null;
+        const of_page = if (style.fonts) |fonts| PageFonts.faceOf(fonts, style) else null;
+        const face = of_page orelse if (settled) |number| names[number].face(bold) else faceFor(families, style.font_generic, bold);
         return .{
             .face = face,
             .size = if (style.font_size_adjust < 0) style.font_size else adjusted(style, face),
@@ -157,16 +162,19 @@ pub const Font = struct {
     /// Chrome 160 answers. In `style` the list may begin with the name of a font whose
     /// files on a Mac do not say the first: it is a zero's advance then, and nothing is
     /// known of the widest, whatever font the list comes to (LayoutTextControl::
-    /// HasValidAvgCharWidth; so does WebKit).
+    /// HasValidAvgCharWidth; so does WebKit). A font of the page's own says that by itself
+    /// (`FontAdvances.widest`).
     pub fn characterWidths(self: Font, style: *const platform.LayoutStyle) [2]f64 {
-        if (countsZeros(style.family())) return .{ self.ofFace(self.face.advances['0' - 0x20]), 0 };
-        const exact = self.ofFace(self.face.average);
-        return .{ @max(exact, @round(exact)), @round(self.ofFace(self.face.widest)) };
+        const begins_with_own = if (style.fonts) |fonts| fonts.faces[0].behind == 0 else false;
+        if (!begins_with_own and countsZeros(style.family())) return .{ self.ofFace(@floatFromInt(self.face.advances['0' - 0x20])), 0 };
+        const average = self.ofFace(self.face.average);
+        const widest = self.face.widest orelse return .{ average, 0 };
+        return .{ @max(average, @round(average)), @round(self.ofFace(widest)) };
     }
 
     /// `units` of the face at the size that FreeType gives it, in 64ths of a px: 13.3333 px is 13.328.
-    fn ofFace(self: Font, units: u16) f64 {
-        return @as(f64, @floatFromInt(units)) * (@floor(self.size * 64) / 64) / units_per_em;
+    fn ofFace(self: Font, units: f64) f64 {
+        return units * (@floor(self.size * 64) / 64) / units_per_em;
     }
 
     /// The advance of one code point, before letter- and word-spacing.
@@ -200,7 +208,32 @@ pub const Font = struct {
         return self.widthOf(text, false);
     }
 
+    /// The width of `word` where its font shows it as one glyph (page_fonts.zig `unitsOfWord`); null for any other.
+    pub inline fn widthAsOne(self: Font, word: []const u8) ?f64 {
+        const page = self.face.page orelse return null;
+        if (!page.has_words) return null;
+        return @as(f64, @floatFromInt(page.unitsOfWord(word) orelse return null)) * self.size / units_per_em + self.letter_spacing;
+    }
+
     fn widthOf(self: Font, text: []const u8, comptime spaces_pair: bool) f64 {
+        if (self.face.page) |page| if (page.has_words) return self.widthInParts(text, spaces_pair);
+        return self.widthByLetters(text, spaces_pair);
+    }
+
+    /// `widthOf` for a font that may show a whole word as one glyph.
+    noinline fn widthInParts(self: Font, text: []const u8, comptime spaces_pair: bool) f64 {
+        var all: f64 = 0;
+        var at: usize = 0;
+        while (at < text.len) {
+            const end = std.mem.indexOfScalarPos(u8, text, at, ' ') orelse text.len;
+            all += self.widthAsOne(text[at..end]) orelse self.widthByLetters(text[at..end], spaces_pair);
+            if (end != text.len) all += self.widthByLetters(" ", spaces_pair);
+            at = end + 1;
+        }
+        return all;
+    }
+
+    fn widthByLetters(self: Font, text: []const u8, comptime spaces_pair: bool) f64 {
         var read: Reading = .{};
         var i: usize = 0;
         while (i < text.len) {
@@ -455,11 +488,17 @@ test "a place in what is shown leads back to its letter, and a letter to what is
     try std.testing.expectEqual(@as(usize, 7), longer.ownOffset(8));
 }
 
-inline fn unitsOf(face: *const Face, cp: u21) u16 {
+pub inline fn unitsOf(face: *const Face, cp: u21) u16 {
     return if (cp >= 0x20 and cp <= 0xFF) face.advances[cp - 0x20] else unitsPast(face, cp);
 }
 
+/// Whether `face`, an installed one, has a glyph of its own for `cp`.
+pub fn hasCharacter(face: *const Face, cp: u21) bool {
+    return cp >= 0x20 and cp <= 0xFF or face.square or font_advances.of(face.past, &.{}, cp) != null;
+}
+
 noinline fn unitsPast(face: *const Face, cp: u21) u16 {
+    if (face.page) |page| return page.unitsOf(cp);
     // Ideographs, kana and the syllables of Korean: no table has one, and each is an em wide.
     if (cp >= 0x2E80 and cp <= 0xA4CF or cp >= 0xAC00 and cp <= 0xD7A3) return 2048;
     if (face.square) return if (isZeroWidth(cp)) 0 else 2048;
@@ -475,7 +514,7 @@ noinline fn unitsPast(face: *const Face, cp: u21) u16 {
 /// Combining marks advance nothing: they stand over the letter before them. (Those of Latin, Greek and Cyrillic, Hebrew, Arabic, Thai and Hindi;
 /// the ones of other scripts are as wide as a letter, APPROXIMATION.) Nor does what nobody sees, Unicode's default ignorable characters:
 /// joiners, the marks of a direction, variation selectors, and a soft hyphen: where a line ends at one there is a hyphen behind it (`hyphen`).
-fn isZeroWidth(cp: u21) bool {
+pub fn isZeroWidth(cp: u21) bool {
     return switch (cp) {
         0x0300...0x036F, 0x0483...0x0489, 0x1AB0...0x1AFF, 0x1DC0...0x1DFF, 0x20D0...0x20F0, 0xFE20...0xFE2F => true,
         0x0591...0x05BD, 0x05BF, 0x05C1...0x05C2, 0x05C4...0x05C5, 0x05C7 => true,
@@ -526,8 +565,10 @@ pub fn faceFor(families: []const u8, generic: platform.LayoutGenericFamily, bold
 /// The style that a source gave just now, `style`, with a list of families that is taken apart here, once for as long as it stands: the number in `names` of the first family
 /// that a table knows, or nothing, and whether the list begins with one that has no average (`characterWidths`). Nearly every page's list begins with names that none does, and each text, line and strut asked for its face by all of them
 /// (GitHub #1367). Blink keeps the font with the computed style (Font, FontFallbackList), Gecko its gfxFontGroup and WebKit its FontCascade; read for the design.
+///
+/// (Beside fonts of the page's own the list stands as it is: page_fonts.zig goes by the places of its names.)
 pub fn settleFamilies(style: *platform.LayoutStyle) void {
-    if (style.font_family_len == 0) return;
+    if (style.font_family_len == 0 or style.fonts != null) return;
     const known = firstNamed(style.family());
     const by_zeros = countsZeros(style.family());
     style.font_family = @splat(0);
@@ -591,7 +632,7 @@ const Name = struct {
     regular: *const Face,
     bold: *const Face,
 
-    fn face(self: *const Name, bold: bool) *const Face {
+    pub fn face(self: *const Name, bold: bool) *const Face {
         return if (bold) self.bold else self.regular;
     }
 };
@@ -621,7 +662,7 @@ comptime {
     if (names.len >= zeros) @compileError("the number of a name in a settled list of families could be a letter");
 }
 
-fn named(name: []const u8) ?*const Name {
+pub fn named(name: []const u8) ?*const Name {
     for (&names) |*known| if (std.ascii.eqlIgnoreCase(known.name, name)) return known;
     return null;
 }
