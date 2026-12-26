@@ -92,7 +92,7 @@ test "BUILD_INFO.txt carries the target, commit, tools and floors and no builder
 test "the V8 line keeps the tag and commit and drops the builder V8's PROVENANCE names" {
     // The first lines scripts/build-v8-*.sh write, host name included.
     const lines = [_][]const u8{
-        "V8 15.7.112.43 (0123456789abcdef) for linux x86_64, built 2026-11-20T10:00:00Z on server1 by scripts/build-v8-15.7.sh\nICU: 77",
+        "V8 15.7.112.43 (0123456789abcdef) for linux x86_64, built 2026-11-20T10:00:00Z on server1 by scripts/build-v8.sh\nICU: 77",
         "V8 15.7.112.43 (0123456789abcdef), built by scripts/build-v8-official.sh on chat.localdomain 2026-11-20T10:00:00Z\nclang: x",
         "V8 15.7.112.43 (0123456789abcdef) dynamic component build for mac arm64, built 2026-11-20T10:00:00Z on chat.local by x",
     };

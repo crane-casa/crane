@@ -156,7 +156,7 @@ test "the program's and the library's assets ship LICENSE and THIRD_PARTY_NOTICE
 // ---- V8's license manifest (GitHub #493) ----
 //
 // THIRD_PARTY_NOTICES.md listed what V8's archives bundle by hand, read once
-// from the archives and the V8 tree. scripts/build-v8-15.7.sh's `licenses`
+// from the archives and the V8 tree. scripts/build-v8.sh's `licenses`
 // step now writes the list - each component, its version, its license and
 // the full text of its license files - and Crane commits it as
 // tools/release/engine_licenses.txt. These tests hold the notices to it, so a V8

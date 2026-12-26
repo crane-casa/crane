@@ -9,7 +9,9 @@
 //! listeners and its log, and stops it. And it must start from
 //! the snapshot built into it (GitHub #211): the binary runs from where the
 //! build put it, beside no snapshot file, and a program that says it started
-//! without one fails, however its page ran.
+//! without one fails, however its page ran. And it loads what every machine of
+//! its system has, and nothing else (linkage.zig): no page shows a library that
+//! the build machine happens to have.
 //!
 //! While it runs, a client of its DevTools port has a function with arguments
 //! run in a page, as every `page.evaluate()` of Puppeteer and Playwright does
@@ -26,6 +28,7 @@
 
 const std = @import("std");
 const cdp_ws = @import("cdp_ws");
+const linkage = @import("release_linkage");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
@@ -151,11 +154,32 @@ pub const Result = struct {
     snapshot: bool,
     /// The banner's first line (`crane <version> (<sha>)`), when printed.
     banner: []const u8,
+    /// What `foreignLibraries` says of the program: empty for one that passes.
+    foreign_libraries: []const u8 = "",
+
+    /// Frees what `run` made of it.
+    pub fn deinit(r: Result, gpa: Allocator) void {
+        gpa.free(r.banner);
+        gpa.free(r.foreign_libraries);
+    }
 
     pub fn passed(r: Result) bool {
-        return r.ran and r.evaluated_by_devtools and r.evaluated_by_mcp and r.snapshot and r.exit_status != null and r.exit_status.? == 0;
+        return r.ran and r.evaluated_by_devtools and r.evaluated_by_mcp and r.snapshot and r.exit_status != null and r.exit_status.? == 0 and r.foreign_libraries.len == 0;
     }
 };
+
+/// What `program`, a whole ELF or Mach-O file, loads that is not the system's, a line for each library; empty for one that brings all else along.
+pub fn foreignLibraries(gpa: Allocator, program: []const u8) ![]u8 {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var said: Io.Writer.Allocating = .init(gpa);
+    defer said.deinit();
+    // (The oldest glibc and macOS that it may ask for are a target's, which the release tool and `check-release-linkage` know.)
+    if (linkage.read(arena.allocator(), program)) |found| {
+        _ = try linkage.check(found, .{}, &said.writer);
+    } else |err| try said.writer.print("linkage: not a program that can be read ({t})\n", .{err});
+    return said.toOwnedSlice();
+}
 
 /// What a process says when it starts without a snapshot (browser
 /// process.zig `startOwn`: "starting without a snapshot: <why>"), as every
@@ -361,7 +385,10 @@ pub fn run(gpa: Allocator, io: Io, prefix: []const []const u8, binary: []const u
     defer gpa.free(text);
     const mcp_log = try std.fmt.allocPrint(gpa, "{s}.mcp", .{log_path});
     defer gpa.free(mcp_log);
+    const program = try Io.Dir.cwd().readFileAlloc(io, binary, gpa, .limited(4 << 30));
+    defer gpa.free(program);
     return .{
+        .foreign_libraries = try foreignLibraries(gpa, program),
         .ran = ran or sawRan(text),
         .evaluated_by_devtools = client.right,
         .evaluated_by_mcp = try evaluatesOverMcp(gpa, io, prefix, binary, mcp_log),
@@ -420,12 +447,14 @@ fn evaluatesOverMcp(gpa: Allocator, io: Io, prefix: []const []const u8, binary: 
 
 /// What a smoke found, in a line.
 pub fn words(gpa: Allocator, r: Result) ![]u8 {
-    return std.fmt.allocPrint(gpa, "{s}, {s}; an evaluation with arguments over the DevTools port {s}, over MCP {s}; exit status after SIGINT: {?d}", .{
+    return std.fmt.allocPrint(gpa, "{s}, {s}; an evaluation with arguments over the DevTools port {s}, over MCP {s}; exit status after SIGINT: {?d}{s}{s}", .{
         if (r.ran) "ran 42" else "NO ran 42",
         if (r.snapshot) "from its built-in snapshot" else "WITHOUT its snapshot",
         if (r.evaluated_by_devtools) "answered right" else "NOT ANSWERED RIGHT",
         if (r.evaluated_by_mcp) "answered right" else "NOT ANSWERED RIGHT",
         r.exit_status,
+        if (r.foreign_libraries.len == 0) "" else "; ",
+        std.mem.trimEnd(u8, r.foreign_libraries, "\n"),
     });
 }
 
