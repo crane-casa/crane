@@ -600,7 +600,6 @@ src/html/simple_dialogs.zig	html/webappapis	alert, confirm, prompt
 src/html/base64_utility.zig	html/webappapis	atob, btoa
 src/html/find_in_page.zig	html/dom	find in page
 src/html/origin_domain.zig	html/browsers	document.domain
-src/html/document_abort.zig	html/browsers,html/webappapis,fetch	document abort
 src/html/permissions_policy.zig	html/semantics/embedded-content,html/browsers,permissions,geolocation,clipboard-apis,fullscreen,screen-orientation	permissions policy
 src/html/user_agent_override.zig	html/webappapis,html/dom	the user agent string
 src/html/**	*	script execution, the parser, navigation, the window, workers, the microtask checkpoint: every page
