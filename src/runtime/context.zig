@@ -268,6 +268,18 @@ pub const ContextData = struct {
     /// main or principal realm (`TabScope.ofRealm`).
     tab_scope: ?*TabScope = null,
 
+    /// The navigable that this realm's Window shows (html BrowsingContext),
+    /// named while the Window holds it (BrowsingContext.window_holds): set as
+    /// the Window takes it and cleared at the Window's end (webidl Window.zig
+    /// carryNavigable and dropNavigable), so that who asks where a document is
+    /// shown - each step of an update of the rendering, for each document -
+    /// has it in one load, as Blink's DOMWindow has its frame
+    /// (dom.browser_state.navigableShowing). The navigable may show another
+    /// Window by now: whether it shows this one is its to say. Null otherwise,
+    /// and in an isolated world's realm: it is looked for among the Browser's
+    /// navigables then. Opaque here.
+    navigable: ?*anyopaque = null,
+
     /// [window_agent_microtask_queues] The key of the similar-origin window
     /// agent this realm is in (engine.WindowRealmOptions.agent_cluster, as
     /// the engine resolved it: a frame or popup made with 0 takes its

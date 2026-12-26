@@ -380,19 +380,25 @@ fn pairIs(x: []const u8, y: []const u8, p: []const u8, q: []const u8) bool {
     return (std.mem.eql(u8, x, p) and std.mem.eql(u8, y, q)) or (std.mem.eql(u8, x, q) and std.mem.eql(u8, y, p));
 }
 
-/// "loosely equivalent values": equivalent, or for fontSize a keyword
-/// x-small..xxx-large and the resolved font-size of the <font size>
-/// that keyword's legacy size gives.
-pub fn areLooselyEquivalent(edit: *Edit, command: Command, a: Value, b: Value) bool {
-    if (areEquivalent(edit, command, a, b)) return true;
-    if (command != .font_size or a == null or b == null) return false;
-    return keywordMatchesPixels(a.?, b.?) or keywordMatchesPixels(b.?, a.?);
+/// Whether the effective value of `node` for `command` is loosely equivalent
+/// to `value`.
+pub fn hasEffectiveValue(edit: *Edit, node: *Instance, command: Command, value: Value) anyerror!bool {
+    return areLooselyEquivalent(edit, command, node, try effectiveValue(edit, node, command), value);
 }
 
-fn keywordMatchesPixels(keyword: []const u8, pixels: []const u8) bool {
+/// "loosely equivalent values": equivalent, or for fontSize a keyword
+/// x-small..xxx-large and the resolved font-size of the <font size>
+/// that keyword's legacy size gives, in `node`, whose value one of them is.
+pub fn areLooselyEquivalent(edit: *Edit, command: Command, node: *Instance, a: Value, b: Value) bool {
+    if (areEquivalent(edit, command, a, b)) return true;
+    if (command != .font_size or a == null or b == null) return false;
+    return keywordMatchesPixels(node, a.?, b.?) or keywordMatchesPixels(node, b.?, a.?);
+}
+
+fn keywordMatchesPixels(node: *Instance, keyword: []const u8, pixels: []const u8) bool {
     const size = style_values.legacySizeOfKeyword(keyword) orelse return false;
     const px = style_values.parsePx(pixels) orelse return false;
-    return px == style_values.legacy_size_px[size - 1];
+    return px == style_values.legacySizePx(size, style_values.isMonospace(node));
 }
 
 /// Whether `value` is one of `command`'s inline command activated values
@@ -632,14 +638,14 @@ pub fn pushDownValues(edit: *Edit, node: *Instance, command: Command, new_value:
     const node_parent = (try common.parent(node)) orelse return;
     if (!common.isElement(node_parent)) return;
     // Step 3: already the value.
-    if (areLooselyEquivalent(edit, command, try effectiveValue(edit, node, command), new_value)) return;
+    if (try hasEffectiveValue(edit, node, command, new_value)) return;
     // Steps 4-6: the editable element ancestors whose effective value is
     // not the new one.
     var ancestor_list: std.ArrayList(*Instance) = .empty;
     var current_ancestor: ?*Instance = node_parent;
     while (current_ancestor) |c| {
         if (!common.isElement(c) or !try common.isEditable(c)) break;
-        if (areLooselyEquivalent(edit, command, try effectiveValue(edit, c, command), new_value)) break;
+        if (try hasEffectiveValue(edit, c, command, new_value)) break;
         try ancestor_list.append(scratch(edit), c);
         current_ancestor = try common.parent(c);
     }
@@ -680,7 +686,7 @@ pub fn pushDownValues(edit: *Edit, node: *Instance, command: Command, new_value:
     // "<b id=purple>bar [baz] qoz</b>": the data keeps the spec's result).
     if (new_value != null) {
         const top_parent = (try common.parent(ancestor_list.items[ancestor_list.items.len - 1])) orelse return;
-        if (!areLooselyEquivalent(edit, command, try effectiveValue(edit, top_parent, command), new_value)) {
+        if (!(try hasEffectiveValue(edit, top_parent, command, new_value))) {
             if (!splitsLikeTheBrowsers(command)) return;
             for (ancestor_list.items) |ancestor| if (!common.isInlineNode(ancestor)) return;
             return try splitDifferingAncestors(edit, node, ancestor_list.items, command, propagated_value);
@@ -932,7 +938,7 @@ const ForceCriteria = struct {
         if (!try isNamed(node, self.name)) return false;
         if (!try isSimpleModifiableElement(self.edit, node)) return false;
         if (!areEquivalent(self.edit, self.command, try specifiedValue(self.edit, node, self.command), self.new_value)) return false;
-        return areLooselyEquivalent(self.edit, self.command, try effectiveValue(self.edit, node, self.command), self.new_value);
+        return hasEffectiveValue(self.edit, node, self.command, self.new_value);
     }
 
     pub fn newParent(self: ForceCriteria, edit: *Edit) anyerror!?*Instance {
@@ -1004,11 +1010,11 @@ fn forceValueOf(edit: *Edit, node: *Instance, command: Command, new_value: []con
     // Step 5: "If node is invisible, abort this algorithm."
     if (try common.isInvisible(node)) return &.{};
     // Step 6: already the value.
-    if (areLooselyEquivalent(edit, command, try effectiveValue(edit, node, command), new_value)) return &.{};
+    if (try hasEffectiveValue(edit, node, command, new_value)) return &.{};
     // Step 7: not an allowed child of span - force its children instead.
     if (!try isAllowedChildOfName(node, "span")) return try childrenToForce(edit, node, command, new_value);
     // Step 8.
-    if (areLooselyEquivalent(edit, command, try effectiveValue(edit, node, command), new_value)) return &.{};
+    if (try hasEffectiveValue(edit, node, command, new_value)) return &.{};
     const css_styling = try overrides.cssStylingFlag(edit);
     // Before steps 9-20 make a new parent, a <font> or style-only <span>
     // that wraps exactly this node takes the value itself, as all three
@@ -1102,7 +1108,7 @@ fn forceValueOf(edit: *Edit, node: *Instance, command: Command, new_value: []con
     // Step 17: the relevant CSS property, when the wrapper does not have
     // the value already (and the value is valid for it).
     if (command.relevantProperty()) |property| {
-        if (!areLooselyEquivalent(edit, command, try effectiveValue(edit, wrapper, command), new_value)) {
+        if (!(try hasEffectiveValue(edit, wrapper, command, new_value))) {
             try style_values.setInline(wrapper, property, new_value);
         }
     }
@@ -1121,7 +1127,7 @@ fn forceValueOf(edit: *Edit, node: *Instance, command: Command, new_value: []con
     // Step 21: an element that still does not have the value (a
     // non-inline style rule, say) goes back out, and its children are
     // forced instead.
-    if (common.isElement(node) and !areLooselyEquivalent(edit, command, try effectiveValue(edit, node, command), new_value)) {
+    if (common.isElement(node) and !(try hasEffectiveValue(edit, node, command, new_value))) {
         const wrapper_parent = (try common.parent(wrapper)) orelse return &.{};
         try edit.movePreservingRanges(node, wrapper_parent, try common.indexOf(wrapper));
         try edit.removeNode(wrapper);
@@ -1264,7 +1270,7 @@ pub fn reorderModifiableDescendants(edit: *Edit, node: *Instance, command: Comma
     if (candidate == node) return;
     if (!try isSimpleModifiableElement(edit, candidate)) return;
     if (!areEquivalent(edit, command, try specifiedValue(edit, candidate, command), new_value)) return;
-    if (!areLooselyEquivalent(edit, command, try effectiveValue(edit, candidate, command), new_value)) return;
+    if (!(try hasEffectiveValue(edit, candidate, command, new_value))) return;
     // Step 4: candidate's children take its place, preserving ranges.
     const candidate_parent = (try common.parent(candidate)) orelse return;
     while (try common.firstChild(candidate)) |child| {
@@ -1415,7 +1421,7 @@ pub fn commandValue(edit: *Edit, command: Command) ![]const u8 {
         const pixel_size = (try effectiveValue(edit, node, .font_size)) orelse return "";
         const px = style_values.parsePx(pixel_size) orelse return "";
         // Step 3: its legacy font size.
-        return legacyDigit(style_values.legacyFontSizeFor(px));
+        return legacyDigit(style_values.legacyFontSizeFor(px, style_values.isMonospace(node)));
     }
     // Standard inline value command: the first formattable node's effective
     // value, else the start node's, else "".
@@ -1496,19 +1502,20 @@ pub fn queryValue(edit: *Edit, command: Command) ![]const u8 {
         if (command == .font_size) {
             // Step 2: "convert the value override to an integer number of
             // pixels and return the legacy font size for the result".
-            return legacyDigit(style_values.legacyFontSizeFor(overrideToPixels(override)));
+            return legacyDigit(legacySizeOfOverride(override, if (try edit.rangeStart()) |start| start.node else null));
         }
         return try scratch(edit).dupe(u8, override);
     }
     return try commandValue(edit, command);
 }
 
-/// A fontSize value override (a keyword from the action, or a resolved
-/// pixel size from record current states and values) as pixels.
-pub fn overrideToPixels(override: []const u8) f64 {
-    if (style_values.legacySizeOfKeyword(override)) |size| return style_values.legacy_size_px[size - 1];
-    if (style_values.parsePx(override)) |px| return px;
-    return style_values.legacy_size_px[2];
+/// The legacy font size of a fontSize value override: a keyword from the
+/// action, or a resolved pixel size from record current states and values, in
+/// the font of `node`.
+pub fn legacySizeOfOverride(override: []const u8, node: ?*Instance) u8 {
+    if (style_values.legacySizeOfKeyword(override)) |size| return size;
+    const px = style_values.parsePx(override) orelse return 3;
+    return style_values.legacyFontSizeFor(px, if (node) |its| style_values.isMonospace(its) else false);
 }
 
 // ============================================================================

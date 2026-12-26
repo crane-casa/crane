@@ -288,11 +288,23 @@ pub fn simpleColor(allocator: Allocator, text: []const u8, buffer: *[7]u8) ?[]co
 pub const legacy_keywords = [_][]const u8{ "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large" };
 
 /// The resolved font-size, in pixels, of a <font> whose size attribute is
-/// 1-7: the CSS absolute-size keyword it maps to (HTML 15.3.4), at the
-/// cascade's keyword sizes for a 16px medium (src/css/cascade.zig: x-small
-/// 10, small 13, medium 16, large 18, x-large 24, xx-large 32, xxx-large
-/// 48 - the sizes every browser uses).
-pub const legacy_size_px = [_]f64{ 10, 13, 16, 18, 24, 32, 48 };
+/// `size`, 1 to 7: that of the CSS absolute-size keyword it maps to (HTML
+/// 15.3.4), which is another one in `monospace` alone (all browsers: `medium`
+/// is 13px there, and 16px elsewhere).
+pub fn legacySizePx(size: u8, is_monospace: bool) f64 {
+    const Keyword = css.computed_style.SizeKeyword;
+    const keywords = [_]Keyword{ .x_small, .small, .medium, .large, .x_large, .xx_large, .xxx_large };
+    return keywords[size - 1].size(is_monospace);
+}
+
+/// Whether what is in `node`, an element or a text of one, is written in
+/// `monospace` alone.
+pub fn isMonospace(node: *Instance) bool {
+    const element = if (common.isElement(node)) node else (common.parent(node) catch null) orelse return false;
+    const style_hold = heldStyleOf(element) orelse return false;
+    defer style_hold.release();
+    return style_hold.style.isMonospace();
+}
 
 /// The 1-based legacy size of the keyword `text`, or null.
 pub fn legacySizeOfKeyword(text: []const u8) ?u8 {
@@ -307,12 +319,13 @@ pub fn parsePx(text: []const u8) ?f64 {
 }
 
 /// "legacy font size for" `pixel_size`: the first size 1-6 whose average
-/// with the next size's pixels exceeds pixel_size, else 7.
-pub fn legacyFontSizeFor(pixel_size: f64) u8 {
+/// with the next size's pixels exceeds pixel_size, else 7. The sizes are those
+/// of the font that the text is in (Blink: LegacyFontSizeFromCSSValue).
+pub fn legacyFontSizeFor(pixel_size: f64, is_monospace: bool) u8 {
     var returned_size: u8 = 1;
     while (returned_size < 7) : (returned_size += 1) {
-        const lower_bound = legacy_size_px[returned_size - 1];
-        const upper_bound = legacy_size_px[returned_size];
+        const lower_bound = legacySizePx(returned_size, is_monospace);
+        const upper_bound = legacySizePx(returned_size + 1, is_monospace);
         const average = (lower_bound + upper_bound) / 2;
         if (pixel_size < average) return returned_size;
     }
@@ -320,11 +333,12 @@ pub fn legacyFontSizeFor(pixel_size: f64) u8 {
 }
 
 test "legacy font size for pixel sizes" {
-    try std.testing.expectEqual(@as(u8, 1), legacyFontSizeFor(10));
-    try std.testing.expectEqual(@as(u8, 2), legacyFontSizeFor(13));
-    try std.testing.expectEqual(@as(u8, 3), legacyFontSizeFor(16));
-    try std.testing.expectEqual(@as(u8, 4), legacyFontSizeFor(17));
-    try std.testing.expectEqual(@as(u8, 5), legacyFontSizeFor(24));
-    try std.testing.expectEqual(@as(u8, 7), legacyFontSizeFor(48));
-    try std.testing.expectEqual(@as(u8, 7), legacyFontSizeFor(100));
+    try std.testing.expectEqual(@as(u8, 1), legacyFontSizeFor(10, false));
+    try std.testing.expectEqual(@as(u8, 2), legacyFontSizeFor(13, false));
+    try std.testing.expectEqual(@as(u8, 3), legacyFontSizeFor(16, false));
+    try std.testing.expectEqual(@as(u8, 4), legacyFontSizeFor(17, false));
+    try std.testing.expectEqual(@as(u8, 5), legacyFontSizeFor(24, false));
+    try std.testing.expectEqual(@as(u8, 7), legacyFontSizeFor(48, false));
+    try std.testing.expectEqual(@as(u8, 7), legacyFontSizeFor(100, false));
+    for ([_]f64{ 10, 12, 13, 16, 20, 26, 39 }, 1..) |pixels, size| try std.testing.expectEqual(size, legacyFontSizeFor(pixels, true));
 }
