@@ -1514,7 +1514,7 @@ fn writeMac(w: W, p: *const Page, week: *const Week) !void {
     const slow = week.slowTests();
     if (slow.tooMany()) try w.print(" Safari&rsquo;s times and cycles are left out: macOS ran {d} of its {d} tests on the slow cores, because its window was not visible. They are being measured again.", .{ slow.tests, slow.of }) else if (try week.slowRuns(arena)) |runs| try w.print(" Left out of the times and cycles are runs that the Mac made at under 3 GHz: {s}.", .{runs});
     if (buildOf(week.m, week.round, .safari).?.engine_info.stand_in) |of| {
-        try w.writeAll("</p>\n<p class=\"cap\">Safari&rsquo;s times, cycles and instructions are those of its engine in a web view of the system, with the slowing of hidden pages off; Chrome and Firefox run headless. Its memory is that of the whole browser.");
+        try w.writeAll("</p>\n<p class=\"cap\">Safari&rsquo;s times, cycles and instructions are those of its engine in a web view of the system, with the slowing of hidden pages off; Chrome and Firefox run headless. Safari&rsquo;s memory is that of the whole browser.");
         try w.print(" Over {d} tests the web view took {d:.2} of Safari&rsquo;s own time, {d:.2} of its instructions and {d:.2} of its cycles, for Safari&rsquo;s own program is not in it.", .{ of.tests, of.time, of.instructions, of.cycles });
     }
     try w.writeAll("</p>\n<div class=\"areas four\">\n");
@@ -3075,7 +3075,7 @@ test "a week in which a web view stood in for Safari says so, what it lacks, and
         r.engine.stand_in = .{ .tests = 24, .time = 1.01, .instructions = 0.99, .cycles = 0.96 };
     };
     const text = try textOf(a, try sectionOf((try render(a, .{ .linux = &linux, .safari = &try report.build(a, recs.items) }, .{})).index_html, "safari"));
-    try expectSays(text, "Safari\u{2019}s times, cycles and instructions are those of its engine in a web view of the system, with the slowing of hidden pages off; Chrome and Firefox run headless. Its memory is that of the whole browser.");
+    try expectSays(text, "Safari\u{2019}s times, cycles and instructions are those of its engine in a web view of the system, with the slowing of hidden pages off; Chrome and Firefox run headless. Safari\u{2019}s memory is that of the whole browser.");
     try expectSays(text, "Over 24 tests the web view took 1.01 of Safari\u{2019}s own time, 0.99 of its instructions and 0.96 of its cycles, for Safari\u{2019}s own program is not in it.");
 }
 
