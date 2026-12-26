@@ -1474,6 +1474,34 @@ fn checkStartupInputs(b: *std.Build, engine: *const engine_build.Engine, inputs:
     )).step);
 }
 
+/// Fail `check` for each program that writes the engine's startup data (`inputs`,
+/// the adapter's `StartupRequest.inputs`) and links a library for a module that it
+/// imports. It needs Crane's declarations and the engine, which its root module
+/// links. The browser's C libraries were built for it all the same, and in a
+/// release build that made a second set of them, in the mode of the tests: a
+/// seventh of all that a cold one does (GitHub #1816).
+fn checkStartupPrograms(b: *std.Build, inputs: []const std.Build.LazyPath, check: *std.Build.Step) void {
+    var programs: std.AutoArrayHashMapUnmanaged(*std.Build.Step.Compile, void) = .empty;
+    for (inputs) |input| {
+        if (input != .generated) continue;
+        const run = b.graph.generated_files.items[@backingInt(input.generated.index)].cast(std.Build.Step.Run) orelse continue;
+        for (run.argv.items) |arg| if (arg == .artifact) programs.put(b.allocator, arg.artifact.artifact, {}) catch @panic("OOM");
+    }
+    for (programs.keys()) |program| {
+        var modules: std.AutoArrayHashMapUnmanaged(*std.Build.Module, void) = .empty;
+        modules.put(b.allocator, program.root_module, {}) catch @panic("OOM");
+        var linking: std.ArrayList(u8) = .empty;
+        var next: usize = 0;
+        while (next < modules.count()) : (next += 1) {
+            const module = modules.keys()[next];
+            for (module.import_table.values()) |imported| modules.put(b.allocator, imported, {}) catch @panic("OOM");
+            if (module == program.root_module or module.link_objects.items.len == 0) continue;
+            linking.print(b.allocator, "\n  {s}: {d}", .{ moduleRootName(b, module), module.link_objects.items.len }) catch @panic("OOM");
+        }
+        if (linking.items.len > 0) check.dependOn(&b.addFail(b.fmt("{s}, which writes the engine's startup data, links libraries for the modules that it imports, and runs nothing of them:{s}", .{ program.name, linking.items })).step);
+    }
+}
+
 /// Fail `check` naming every Compile step reachable from the steps `roots`
 /// - through its dependencies and through the artifacts it links - that
 /// links a Compile artifact built for another CPU architecture or OS (lane
@@ -9230,8 +9258,9 @@ pub fn build(b: *std.Build) void {
     // the engine's startup data as an input (checkStartupInputs), so a
     // changed snapshot runs it again: part of the whole test run.
     declareStartupInputs(b, &engine, engine_startup_inputs.items);
-    const startup_inputs_step = b.step("check-startup-inputs", "Check that every Run step of an executable that links the engine declares the engine's startup data as an input, so a changed snapshot never replays a cached result (nothing is compiled)");
+    const startup_inputs_step = b.step("check-startup-inputs", "Check that every Run step of an executable that links the engine declares the engine's startup data as an input, so a changed snapshot never replays a cached result, and that the program which writes the data links the engine and no library beside it (nothing is compiled)");
     checkStartupInputs(b, &engine, engine_startup_inputs.items, startup_inputs_step);
+    checkStartupPrograms(b, engine_startup_inputs.items, startup_inputs_step);
     if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) test_step.dependOn(startup_inputs_step);
 
     // No Run step replays the configure-time environment from a cached
