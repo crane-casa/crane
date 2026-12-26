@@ -1136,13 +1136,16 @@ each before (arm64) and takes 1,253 and 304; with 32 MB semispaces 1,514 and
 503 before, and 1,193 and 281. The larger young generation alone did nothing
 for it: every collection was a full one at either size.
 
-After a young collection that found little dead, the next waits until V8 has had
-one, three and then seven collections of its own, and is then asked for at 1 MB
-more (`Pace`, the same file). A page that keeps what it makes has nothing for a
-young collection to free. Nor has one that makes trees with wrappers of several
-nodes and something of its own on one of them, as a component with a shadow root
-has: the others hold the tree as well, so a young collection keeps the changed
-one, and only a full one can say that they hold the tree for each other alone.
+A page that keeps what it makes has nothing for a young collection to free. Nor has
+one that makes trees with wrappers of several nodes and something of its own on one
+of them, as a component with a shadow root has: the others hold the tree as well, so a
+young collection keeps the changed one, and only a full one can say that they hold the
+tree for each other alone. Every collection of the agent says so for nothing, V8's own
+as well: after one that found less than half dead of what earlier tasks had made, none
+is asked for until V8 has had another; after one that was asked for, until V8 has had
+one, three and then seven, and then at 1 MB more. (What the task under way has made
+says nothing: it may have it in hand.) A young one that found more than half dead ends
+the waiting, whoever's it was (`Pace`, the same file).
 
 When the event loop has nothing to do and the agent's objects hold the same 100 ms
 later, one runs for as little as 256 KB (`rest_ns`, `least_at_rest`): what a page's

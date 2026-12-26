@@ -4427,6 +4427,18 @@ struct CraneYoungNodeHooks {
     void (*settle_all)(void* registry);
 };
 
+/// young_rounds.zig's `Hooks`, field for field: each collection of the agent, V8's own
+/// and those that it asked for ("YOUNG COLLECTIONS BETWEEN TASKS"), told with the agent's
+/// storage. In the collection's own callbacks: no call of V8's.
+struct CraneRoundHooks {
+    /// The collection number `collection` (IsolateData::collection_serial) begins, and has
+    /// found nothing yet. The agent's objects that are no nodes hold `live`.
+    void (*begins)(void* agent, uint32_t collection, bool full, size_t live);
+    /// It is over, and they hold `live`. (What its dead nodes hold goes at the next safe
+    /// point.)
+    void (*over)(void* agent, size_t live);
+};
+
 /// young_nodes.zig's `Shared`, field for field: what it reads and writes of the
 /// isolate's record.
 struct CraneYoungNodesShared {
@@ -6676,6 +6688,9 @@ struct IsolateData {
     Global<ObjectTemplate> young_sentinel_template;
     /// "YOUNG NODES": the registry's half, which goes with it.
     CraneYoungNodeHooks young_nodes{};
+    /// Who is told of each collection, and with what (v8_Isolate_SetRoundHooks).
+    CraneRoundHooks round_hooks{};
+    void* round_agent = nullptr;
     /// V8 marks for a full collection, from its first step to the end of that
     /// collection (gcMarkingPrologue, gcPauseEpilogue).
     bool marks = false;
@@ -7279,12 +7294,23 @@ bool v8_Isolate_SetArgumentKeys(Isolate* isolate, CraneArgumentKeys* keys) {
 static void settleYoungObjects(Isolate* isolate);
 [[noreturn]] static void youngObjectsNotAsked(const char* collection);
 
+/// A collection begins, and is over: whoever hears of each is told (CraneRoundHooks).
+static void roundBegins(Isolate* isolate, bool full) {
+    IsolateData* record = isolateData(isolate);
+    if (!record || !record->round_hooks.begins) return;
+    record->round_hooks.begins(record->round_agent, record->collection_serial, full, record->instance_bytes_live);
+}
+static void roundIsOver(IsolateData* record) {
+    if (record->round_hooks.over) record->round_hooks.over(record->round_agent, record->instance_bytes_live);
+}
+
 /// GCPauses' two callbacks, for mark-compacts only (kGCTypeMarkSweepCompact):
 /// the prologue starts a pause, the matching epilogue records it.
 static void gcPausePrologue(Isolate* isolate, GCType, GCCallbackFlags, void* data) {
     GCPauses* pauses = static_cast<GCPauses*>(data);
     settleYoungObjects(isolate);
     noteCollectionBegins(isolate, true);
+    roundBegins(isolate, true);
     if (pauses->depth++ == 0) pauses->started = std::chrono::steady_clock::now();
 }
 
@@ -7300,6 +7326,7 @@ static void gcMinorPrologue(Isolate* isolate, GCType, GCCallbackFlags, void* dat
     GCPauses* pauses = static_cast<GCPauses*>(data);
     pauses->minor_count += 1;
     noteCollectionBegins(isolate, false);
+    roundBegins(isolate, false);
     if (IsolateData* record = isolateData(isolate)) {
         record->open_slots = record->dropped_slots;
         if (record->young_nodes.begins) record->young_nodes.begins(record->node_wrappers);
@@ -7330,6 +7357,7 @@ static void gcMinorEpilogue(Isolate* isolate, GCType, GCCallbackFlags, void*) {
     // After them: they join the queue behind those.
     if (record->platform_wrappers_reset) record->platform_wrappers_reset(record->platform_wrappers, false);
     wrappedInstancesSurvived(record);
+    roundIsOver(record);
 }
 
 /// A full collection is over: the caches look for the records whose weak
@@ -7339,6 +7367,7 @@ static void gcPauseEpilogue(Isolate* isolate, GCType, GCCallbackFlags, void* dat
         if (record->platform_wrappers_reset) record->platform_wrappers_reset(record->platform_wrappers, true);
         wrappedInstancesSurvived(record);
         record->marks = false;
+        roundIsOver(record);
     }
     GCPauses* pauses = static_cast<GCPauses*>(data);
     // An epilogue with no prologue of ours: a collection already running
@@ -11995,28 +12024,29 @@ bool v8_Isolate_NextForegroundTaskDelay(Isolate* isolate, uint64_t* nanoseconds)
 /// Between two tasks of the agent: a young collection now, when what its objects hold has
 /// grown to `most` since the last collection. `grown` is what its nodes hold more; the
 /// others are counted here. False when it is not time, V8 has posted no task since the last
-/// collection, or script is on the stack: a loop that turns inside a task. `others`, or null:
-/// what the others had grown by, how much of them it found dead, and which collection it was,
-/// 0 when V8's task had none run (it marks for a full one).
-struct CraneYoungCollection {
-    size_t grown;
-    size_t died;
-    uint32_t collection;
-};
-bool v8_Isolate_RunYoungCollection(Isolate* isolate, size_t grown, size_t most, CraneYoungCollection* others) {
+/// collection, or script is on the stack: a loop that turns inside a task. (V8's task does
+/// nothing while V8 marks for a full one. What a collection finds the hooks of each hear.)
+bool v8_Isolate_RunYoungCollection(Isolate* isolate, size_t grown, size_t most) {
     IsolateData* record = isolateData(isolate);
     if (!record || grown + record->instance_bytes_young < most) return false;
     if (v8_Isolate_HasJavaScriptOnStack(isolate)) return false;
     std::unique_ptr<Task> task = record->foreground_tasks->takeYoungCollection();
     if (!task) return false;
-    const size_t young = record->instance_bytes_young;
-    const size_t live = record->instance_bytes_live;
-    const uint32_t before = record->collection_serial;
     // (The collecting isolate is the current one: collectingRecord.)
     CollectingScope collecting(isolate);
     task->Run();
-    if (others) *others = {young, live - std::min(live, record->instance_bytes_live), record->collection_serial == before ? 0 : record->collection_serial};
     return true;
+}
+
+/// Each collection of `isolate` is told to `hooks`, with `agent`, from here; to nobody with
+/// null. Where to read what the agent's objects that are no nodes hold which were made since
+/// the last one, BORROWED for the isolate's life; null for an isolate with no record.
+extern "C" const size_t* v8_Isolate_SetRoundHooks(Isolate* isolate, const CraneRoundHooks* hooks, void* agent) {
+    IsolateData* record = isolateData(isolate);
+    if (!record) return nullptr;
+    record->round_hooks = hooks ? *hooks : CraneRoundHooks{};
+    record->round_agent = agent;
+    return &record->instance_bytes_young;
 }
 
 /// What the agent's objects that are no nodes hold which were made since the last collection

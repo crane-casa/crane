@@ -123,11 +123,11 @@ fn keptAndThenDropped() !void {
         try testing.expect(seen.youngs <= 4);
     }
     try tasks.page.run("keeps = false;");
-    // V8's own collections are waited for first: seven at the most, each after a part of what the page keeps.
+    // V8's next collection is waited for first, whose last had found them alive. (Another may have begun to mark meanwhile.)
     {
         const seen = try tasks.run(160);
         errdefer std.debug.print("the same page, which drops 160 MB: {d} young collections, and {d} full ones\n", .{ seen.youngs, seen.fulls });
-        try testing.expect(seen.fulls <= 8);
+        try testing.expect(seen.fulls <= 3);
     }
     try Tasks.expectOneForFour(try tasks.run(40), 40, "elements again");
 }

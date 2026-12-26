@@ -13,7 +13,8 @@
 //! COLLECTIONS BETWEEN TASKS".
 //!
 //! What a young collection costs is what lives through it, and each object that lives is moved twice at most, whenever they come. One that
-//! finds little dead was for nothing, and the next waits then (`Pace`).
+//! finds little dead was for nothing. Each collection of the agent says so for nothing, V8's own as well, and the next is asked for by what
+//! the last one found (`Pace`, `Hooks`).
 //!
 //! AT REST. What a page's last tasks dropped is less than `most_grown`, and when no task comes any more it would stay for as long as the
 //! page is open. Before its young collections came in time every page had full ones, and V8's memory reducer comes behind those for the
@@ -70,39 +71,63 @@ pub const long_rest_ns: u64 = std.time.ns_per_s;
 /// page's heap grows by half as much until V8 comes to one by itself, when no young ones come in time.
 pub const much_dropped: u64 = 1 << 17;
 
-/// What the young collections that an agent asked for were worth, and when it may ask for the next (IsolateTemplates.young_pace).
+/// What has to have been made before a collection for it to say anything of the page (`Pace`): as much as one is asked for the soonest.
+pub const least_told = most_grown / 4;
+
+/// What an agent's collections were worth, V8's own and those that it asked for, and when it may ask for the next (IsolateTemplates.
+/// young_pace).
 ///
-/// In a page that keeps what it makes one finds little dead, and what has lived through two is old: a full collection frees it, and no
-/// other. So it is in a page that makes and drops trees with wrappers of several nodes and something of its own on one of them, as a
-/// component with a shadow root has: the others hold the tree as well, so a young collection keeps the changed one, and that they do so
+/// In a page that keeps what it makes a young collection finds little dead, and what has lived through two is old: a full collection frees
+/// it, and no other. So it is in a page that makes and drops trees with wrappers of several nodes and something of its own on one of them,
+/// as a component with a shadow root has: the others hold the tree as well, so a young collection keeps the changed one, and that they do so
 /// for each other alone a full one can say (young_nodes.zig `begins`). A young one moves all of these for nothing.
 ///
-/// So after one that found less than half of what was made since the last dead, the next waits until V8 has had a collection of its own,
-/// after a second in a row until V8 has had three, and seven after more. And it is asked for sooner then, at a quarter of the growth: it is
-/// to say whether they are worth it again, and in vain it moves a quarter as many. The first that was ends that. A page that kept its nodes
-/// and begins to drop them pays for no more than seven full collections before it has its young ones back.
+/// V8 has collections of its own meanwhile, and each says for nothing what became of what was made since the one before (`judge`):
+/// - LITTLE DEAD, AND MUCH OF IT FROM EARLIER TASKS: the page keeps what it makes. None is asked for until V8 has had another. V8's own come
+///   in the middle of a task, which has what it is building in hand and may drop all of it at its end. So what the task under way has made
+///   says nothing: the dead have to be less than half of what the tasks before it had made. A full one can say that too, for it finds the
+///   young dead with the old ones.
+/// - MORE THAN HALF DEAD: the young ones are worth it, whoever's it was, and all waiting is over. A page that kept its nodes and begins to
+///   drop them has its young collections back after V8's next. (A full one does not say it: its dead may all be old.)
+///
+/// After one that the agent asked for, and in vain, the next waits for longer each time: until V8 has had one of its own, then three, then
+/// seven. V8's own come seldom in a page of few and large objects, and have next to nothing to look at. The next is asked for sooner then, at
+/// a quarter of the growth: it is to say whether they are worth it again, and in vain it moves a quarter as many.
 ///
 /// In Gecko the nursery grows by how much of it was promoted (js/src/gc/Nursery.cpp, Nursery::targetSize), and V8's own semispace when more
 /// than it holds has lived (src/heap/heap.cc, survived_since_last_expansion_); in JavaScriptCore the next collection is a full one when a young one leaves
 /// less than a third of the room (Source/JavaScriptCore/heap/Heap.cpp, updateAllocationLimits). Crane has no such size to change: what
 /// it asks for is one collection.
 pub const Pace = struct {
-    state: enum(u8) {
-        /// The next is asked for when it is due.
-        open,
-        /// One was asked for in the last turn, whose dead have gone since: is it worth it?
-        asked,
-        /// None before the collection `until`.
-        waits,
-    } = .open,
-    /// How many in a row were not worth it, as far as that is counted.
-    in_vain: u2 = 0,
+    /// Which collection the last one was (v8_Isolate_CollectionSerial).
+    collection: u32 = 0,
+    /// The last one that had enough before it to say anything, until it has been judged.
+    last: ?Look = null,
+    /// By how much the agent's objects had grown when the task under way began (`betweenTasks`), since the last collection; 0 when that
+    /// came in this task.
+    before_task: usize = 0,
+    /// None is asked for before the collection `until`: the page keeps what it makes, says one of V8's own or one of ours.
+    waits: enum { no, for_v8s, for_ours } = .no,
     until: u32 = 0,
-    /// The one that was asked for: which collection it was, what the agent's nodes held when it began, how much its objects had grown since
-    /// the one before, and how much of those that are no nodes it found dead.
-    last: Asked = .{ .collection = 0, .nodes = 0, .grown = 0, .others_died = 0 },
+    /// How many of ours in a row were in vain, as far as that is counted; one for V8's own.
+    in_vain: u2 = 0,
     /// The event loop has had nothing to do since the agent's objects were what `rest.objects` says.
     rest: Rest = .{},
+
+    /// What a collection had before it, and found.
+    pub const Look = struct {
+        full: bool = false,
+        /// What the agent's nodes held when it began, and its other objects.
+        nodes: usize,
+        others: usize,
+        /// By how much both had grown since the one before, and how much of that the tasks before the one under way had made.
+        grown: usize,
+        before_task: usize,
+        /// What it found dead of the others.
+        others_died: usize = 0,
+        /// The agent had asked for it.
+        ours: bool = false,
+    };
 
     /// What an agent's objects are, as far as that says whether it works.
     pub const Objects = struct {
@@ -122,49 +147,78 @@ pub const Pace = struct {
         const over = std.math.maxInt(u64);
     };
 
-    pub const Asked = struct {
-        collection: u32,
-        nodes: usize,
-        grown: usize,
-        others_died: usize,
-    };
-
     /// By how much the agent's objects have grown when the next is due.
     pub inline fn due(self: *const Pace) usize {
-        return if (self.in_vain == 0) most_grown else most_grown / 4;
+        return if (self.in_vain == 0) most_grown else least_told;
     }
 
-    pub fn ask(self: *Pace, asked: Asked) void {
-        self.last = asked;
-        self.state = .asked;
+    /// The collection `collection` begins, a full one or a young one, and has found nothing yet. The agent's nodes hold `nodes` and its other
+    /// objects `others`, `grown` more than after the one before.
+    pub fn begins(self: *Pace, collection: u32, full: bool, nodes: usize, others: usize, grown: usize) void {
+        self.collection = collection;
+        const before_task = @min(self.before_task, grown);
+        self.before_task = 0;
+        if (grown < least_told) {
+            // It has next to nothing before it. One that no turn has asked about yet, the first of V8's two when memory is short, say, had
+            // all of that before it as well, and what this one finds dead of it counts with what that one did.
+            if (self.last) |*last| last.full = last.full or full;
+            return;
+        }
+        // (Of two that had much before them, between two turns, it cannot be said what the first found.)
+        self.last = .{ .full = full, .nodes = nodes, .others = others, .grown = grown, .before_task = before_task };
     }
 
-    /// Whether the next may be asked for. `collection` is the last that there was, and `nodes` what the agent's hold now, or the least since
-    /// then: without those that were found dead.
-    pub fn mayAsk(self: *Pace, collection: u32, nodes: usize) bool {
-        if (self.state == .asked) {
-            self.state = .open;
-            // (Of two collections it cannot be said what the first found.)
-            if (collection == self.last.collection) {
-                const died = self.last.others_died + (self.last.nodes -| nodes);
-                if (died >= self.last.grown / 2) {
-                    self.in_vain = 0;
-                } else {
-                    self.in_vain +|= 1;
-                    self.until = collection +% ((@as(u32, 1) << self.in_vain) - 1);
-                    self.state = .waits;
-                }
+    /// It is over: the agent's objects that are no nodes hold `others` now.
+    pub fn over(self: *Pace, others: usize) void {
+        if (self.last) |*last| last.others_died = last.others -| others;
+    }
+
+    /// The agent has asked for one, the last until then being `before`. False when none came of it.
+    pub fn asked(self: *Pace, before: u32) bool {
+        if (self.collection == before) return false;
+        if (self.last) |*last| last.ours = true;
+        return true;
+    }
+
+    /// The last collection is judged, once what it found dead has gone: `nodes` is what the agent's nodes hold, or the least since.
+    pub fn judge(self: *Pace, nodes: usize) void {
+        const last = self.last orelse return;
+        self.last = null;
+        const died = last.others_died + (last.nodes -| nodes);
+        if (!last.full and died >= last.grown / 2) {
+            self.waits = .no;
+            self.in_vain = 0;
+        } else if (last.before_task >= least_told and died < last.before_task / 2) {
+            if (last.ours) {
+                self.in_vain +|= 1;
+                self.waits = .for_ours;
+                self.until = self.collection +% ((@as(u32, 1) << self.in_vain) - 1);
+            } else {
+                self.in_vain = @max(self.in_vain, 1);
+                // (One of ours may have it wait for longer.)
+                if (self.waits == .for_ours and !self.isOver()) return;
+                self.waits = .for_v8s;
+                self.until = self.collection +% 1;
             }
         }
-        if (self.state == .waits and @as(i32, @bitCast(collection -% self.until)) >= 0) self.state = .open;
-        return self.state == .open;
+    }
+
+    /// Whether the next may be asked for.
+    pub fn mayAsk(self: *const Pace) bool {
+        return self.waits == .no or self.isOver();
+    }
+
+    /// V8 has had the collection that is waited for.
+    fn isOver(self: *const Pace) bool {
+        return @as(i32, @bitCast(self.until -% self.collection)) <= 0;
     }
 
     /// The event loop has nothing to do at `now`. The agent's objects are `objects`, and its young collections have dropped `dropped` of them
     /// since the last full one: how long from here it may wait until that is looked at. Null: for as long as it likes. Not at the young ones
-    /// alone where the last young collections found little dead.
+    /// alone where those that the agent asked for found little dead. (What V8's own found while a page was loaded says nothing of what is
+    /// left of that, and it is looked at once.)
     pub fn untilRest(self: *Pace, objects: Objects, dropped: u64, now: u64) ?u64 {
-        const young = objects.grown >= least_at_rest and self.state == .open;
+        const young = objects.grown >= least_at_rest and (self.waits != .for_ours or self.isOver());
         if (!young and dropped < much_dropped) {
             self.rest = .{};
             return null;
@@ -186,28 +240,68 @@ pub const Pace = struct {
     }
 };
 
+/// v8_wrapper.cpp's CraneRoundHooks, field for field: each collection of an agent is told, with its storage. In V8's collector.
+pub const Hooks = extern struct {
+    begins: *const fn (storage: ?*anyopaque, collection: u32, full: bool, live: usize) callconv(.c) void,
+    over: *const fn (storage: ?*anyopaque, live: usize) callconv(.c) void,
+};
+
+/// What an agent's objects that are no nodes hold which were made since the last collection, of an agent that nobody counts them for.
+pub const none_counted: usize = 0;
+
+/// The collections of the agent whose isolate and storage these are are told to it from here (isolate_templates.
+/// getOrCreateTemplateStorage), until `uninstall`.
+pub fn install(isolate: *ffi.Isolate, storage: *isolate_templates.IsolateTemplates) void {
+    if (ffi.v8_Isolate_SetRoundHooks(isolate, &.{ .begins = &beginsHook, .over = &overHook }, storage)) |young| storage.young_others = young;
+}
+
+pub fn uninstall(isolate: *ffi.Isolate) void {
+    _ = ffi.v8_Isolate_SetRoundHooks(isolate, null, null);
+}
+
+fn beginsHook(raw: ?*anyopaque, collection: u32, full: bool, live: usize) callconv(.c) void {
+    const storage: *isolate_templates.IsolateTemplates = @ptrCast(@alignCast(raw.?));
+    const memory = storage.external_memory;
+    const grown = storage.young_others.* + if (memory) |m| m.grown() else 0;
+    storage.young_pace.begins(collection, full, if (memory) |m| m.live else 0, live, grown);
+}
+
+fn overHook(raw: ?*anyopaque, live: usize) callconv(.c) void {
+    const storage: *isolate_templates.IsolateTemplates = @ptrCast(@alignCast(raw.?));
+    // Of a page whose nodes have no wrappers no collection finds any dead, and no safe point says that it was here. What the dead of any
+    // other hold goes at the next one (`ExternalMemory.collected`).
+    if (storage.external_memory) |memory| memory.countsFromHere();
+    storage.young_pace.over(live);
+}
+
 /// The event loop's turn, between two tasks of the agent whose isolate this is; it is entered.
 pub inline fn betweenTasks(isolate: *ffi.Isolate) void {
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return;
     const memory = storage.external_memory;
     const nodes = if (memory) |m| m.grown() else 0;
+    const grown = nodes + storage.young_others.*;
     const pace = &storage.young_pace;
+    pace.before_task = grown;
     if (pace.rest.due != 0 and collectsAtRest(isolate, storage, nodes)) return;
-    if (pace.state != .open and !pace.mayAsk(ffi.v8_Isolate_CollectionSerial(isolate), if (memory) |m| m.after_collection else 0)) return;
-    const held = if (memory) |m| m.live else 0;
-    var others: ffi.YoungCollection = undefined;
-    if (!ffi.v8_Isolate_RunYoungCollection(isolate, nodes, pace.due(), &others)) return;
-    // Of a page whose nodes have no wrappers no collection finds any dead, and none says that it was here: the next is due when there are
-    // as many more. So it is when V8 was marking for a full one, and this did nothing.
-    if (memory) |m| m.countsFromHere();
-    if (others.collection != 0) pace.ask(.{ .collection = others.collection, .nodes = held, .grown = nodes + others.grown, .others_died = others.died });
+    if (pace.last != null and canBeJudged(storage)) pace.judge(if (memory) |m| m.after_collection else 0);
+    if (grown < pace.due() or !pace.mayAsk()) return;
+    const before = pace.collection;
+    if (!ffi.v8_Isolate_RunYoungCollection(isolate, nodes, pace.due())) return;
+    // While V8 marks for a full one its task does nothing, and the next is due when there is as much more.
+    if (!pace.asked(before)) if (memory) |m| m.countsFromHere();
+}
+
+/// Whether what the last collection found dead has gone: the safe point after it was here (external_memory.zig `collectionOver`). An agent
+/// with no nodes has nothing to wait for.
+inline fn canBeJudged(storage: *const isolate_templates.IsolateTemplates) bool {
+    return storage.external_memory == null or storage.external_collection == storage.young_pace.collection;
 }
 
 /// `betweenTasks` where the loop has waited, with something to look at: whether it waited for long enough, and a collection came of it.
 noinline fn collectsAtRest(isolate: *ffi.Isolate, storage: *isolate_templates.IsolateTemplates, nodes: usize) bool {
     const pace = &storage.young_pace;
     const now = platform.monotonicNow().ns;
-    const objects = objectsOf(isolate, nodes);
+    const objects = objectsOf(storage, nodes);
     if (!pace.hasRested(objects, now)) {
         // It works again, and the turns from here ask no more.
         if (!std.meta.eql(pace.rest.objects, objects)) pace.rest = .{};
@@ -221,9 +315,10 @@ noinline fn collectsAtRest(isolate: *ffi.Isolate, storage: *isolate_templates.Is
     const what = pace.rest.what;
     pace.looked();
     switch (what) {
-        // (Not `Pace.ask`: what a page has at rest, one that has just loaded, say, tells nothing of what it drops while it works.)
         .young => {
-            if (!ffi.v8_Isolate_RunYoungCollection(isolate, nodes, least_at_rest, null)) return false;
+            if (!ffi.v8_Isolate_RunYoungCollection(isolate, nodes, least_at_rest)) return false;
+            // What a page has at rest, one that has just loaded, say, tells nothing of what it drops while it works.
+            pace.last = null;
             if (storage.external_memory) |memory| memory.countsFromHere();
         },
         // V8 marks beside the page from here, and ends that in tasks of its own.
@@ -236,13 +331,13 @@ noinline fn collectsAtRest(isolate: *ffi.Isolate, storage: *isolate_templates.Is
 /// something to look at then (`Pace.untilRest`). Null: for nothing of that.
 pub fn untilRest(isolate: *ffi.Isolate) ?u64 {
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return null;
-    const objects = objectsOf(isolate, if (storage.external_memory) |memory| memory.grown() else 0);
+    const objects = objectsOf(storage, if (storage.external_memory) |memory| memory.grown() else 0);
     const dropped = ffi.v8_Isolate_DroppedSinceFull(isolate);
     // (No clock is read for a page that makes nothing.)
     return storage.young_pace.untilRest(objects, dropped, if (objects.grown < least_at_rest and dropped < much_dropped) 0 else platform.monotonicNow().ns);
 }
 
 /// `nodes`: what of it the agent's nodes hold.
-fn objectsOf(isolate: *ffi.Isolate, nodes: usize) Pace.Objects {
-    return .{ .grown = nodes + ffi.v8_Isolate_YoungInstanceBytes(isolate), .collection = ffi.v8_Isolate_CollectionSerial(isolate) };
+fn objectsOf(storage: *const isolate_templates.IsolateTemplates, nodes: usize) Pace.Objects {
+    return .{ .grown = nodes + storage.young_others.*, .collection = storage.young_pace.collection };
 }

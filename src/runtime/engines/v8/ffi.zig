@@ -3983,15 +3983,16 @@ pub extern fn v8_Isolate_CloseForegroundTasks(isolate: *Isolate) void;
 pub extern fn v8_Isolate_NextForegroundTaskDelay(isolate: *Isolate, nanoseconds: *u64) bool;
 /// Between two tasks of the agent, its isolate entered: V8's young collection now, when what the agent's objects hold has grown to
 /// `most` bytes since the last collection (young_rounds.zig). `grown`: how much of that its nodes are. Whether V8 had a task of one
-/// waiting, which ran: what became of the agent's other objects is written to `others` then.
-pub extern fn v8_Isolate_RunYoungCollection(isolate: *Isolate, grown: usize, most: usize, others: ?*YoungCollection) bool;
-/// What the agent's objects that are no nodes hold which were made since the last collection. Any thread's that has the isolate to itself.
+/// waiting, which ran, and does nothing while V8 marks for a full one.
+pub extern fn v8_Isolate_RunYoungCollection(isolate: *Isolate, grown: usize, most: usize) bool;
+/// Each collection of the isolate is told to `hooks`, which are copied, with `agent`, from here (young_rounds.zig); to nobody with null.
+/// Where to read what the agent's objects that are no nodes hold which were made since the last one, BORROWED for the isolate's life; null
+/// for an isolate with no record.
+pub extern fn v8_Isolate_SetRoundHooks(isolate: *Isolate, hooks: ?*const @import("young_rounds.zig").Hooks, agent: ?*anyopaque) ?*const usize;
+/// That figure (tests).
 pub extern fn v8_Isolate_YoungInstanceBytes(isolate: *Isolate) usize;
 /// How many wrappers of the agent's objects, nodes and others, its young collections have dropped since the last full one began.
 pub extern fn v8_Isolate_DroppedSinceFull(isolate: *Isolate) u64;
-/// What v8_Isolate_RunYoungCollection says of the objects that are no nodes: how much of what they held was made since the last collection,
-/// how much of it all the one that ran found dead, and which collection that was (v8_Isolate_CollectionSerial), 0 when V8 had none run.
-pub const YoungCollection = extern struct { grown: usize, died: usize, collection: u32 };
 /// Whether V8's task of a young collection waits for the agent (tests).
 pub extern fn v8_Debug_KeepsYoungCollection(isolate: *Isolate) bool;
 /// How often V8 was asked how full its young generation is, counted in the builds that test alone.

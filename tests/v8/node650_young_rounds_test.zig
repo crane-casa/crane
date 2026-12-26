@@ -130,41 +130,146 @@ test "node650: a young collection runs between two tasks once the agent's object
         try collected(&page);
         try garbage(&page, 1);
         const before = collections(&page);
-        try testing.expect(!ffi.v8_Isolate_RunYoungCollection(isolate, most / 2, most, null));
+        try testing.expect(!ffi.v8_Isolate_RunYoungCollection(isolate, most / 2, most));
         try testing.expectEqual(before, collections(&page));
-        try testing.expect(ffi.v8_Isolate_RunYoungCollection(isolate, most, most, null));
+        try testing.expect(ffi.v8_Isolate_RunYoungCollection(isolate, most, most));
         try testing.expectEqual(before + 1, collections(&page));
     }
 }
 
-test "node650: a young collection that found little dead has the next wait, for longer each time, and one that was worth it ends that" {
-    var pace: v8.young_rounds.Pace = .{};
-    // (Across the end of what counts them, too.)
-    var collection: u32 = std.math.maxInt(u32) - 9;
-    const most = v8.young_rounds.most_grown;
-    try testing.expect(pace.mayAsk(collection, 100));
-    try testing.expectEqual(most, pace.due());
-    for ([_]u32{ 1, 3, 7, 7 }) |waits| {
-        // 80 more since the last, of which it finds 20 of the nodes' dead and 10 of the others'.
-        pace.ask(.{ .collection = collection, .nodes = 100, .grown = 80, .others_died = 10 });
-        for (0..waits) |more| try testing.expect(!pace.mayAsk(collection +% @as(u32, @intCast(more)), 80));
-        try testing.expect(pace.mayAsk(collection +% waits, 80));
-        // It is to say whether they are worth it again, for which a few are enough.
-        try testing.expectEqual(most / 4, pace.due());
-        collection +%= waits + 1;
+/// A collection as an agent's pace is told of it, and what it found dead, which has gone.
+const Collection = struct {
+    /// By how much they had grown since the last one, in units of `unit`, and how much of that tasks before the one under way had made; what
+    /// it found dead of the nodes and of the others.
+    grown: usize,
+    before_task: usize,
+    nodes_died: usize = 0,
+    others_died: usize = 0,
+    full: bool = false,
+    ours: bool = false,
+
+    const unit = v8.young_rounds.least_told / 40;
+
+    fn happens(self: Collection, pace: *v8.young_rounds.Pace) void {
+        const before = pace.collection;
+        pace.before_task = self.before_task * unit;
+        pace.begins(before +% 1, self.full, 1000 * unit, 500 * unit, self.grown * unit);
+        pace.over((500 - self.others_died) * unit);
+        if (self.ours) std.debug.assert(pace.asked(before));
+        pace.judge((1000 - self.nodes_died) * unit);
     }
-    pace.ask(.{ .collection = collection, .nodes = 100, .grown = 80, .others_died = 20 });
-    try testing.expect(pace.mayAsk(collection, 80));
+};
+
+test "node650: a young collection that was asked for and found little dead has the next wait, for longer each time, and one that was worth it ends that" {
+    // (Across the end of what counts them, too.)
+    var pace: v8.young_rounds.Pace = .{ .collection = std.math.maxInt(u32) - 9 };
+    const most = v8.young_rounds.most_grown;
+    // V8's own meanwhile have next to nothing to look at.
+    const little: Collection = .{ .grown = 39, .before_task = 39 };
+    try testing.expect(pace.mayAsk());
+    try testing.expectEqual(most, pace.due());
+    const in_vain: Collection = .{ .grown = 80, .before_task = 80, .nodes_died = 20, .others_died = 10, .ours = true };
+    for ([_]u32{ 1, 3, 7, 7 }) |waits| {
+        in_vain.happens(&pace);
+        for (0..waits) |_| {
+            try testing.expect(!pace.mayAsk());
+            little.happens(&pace);
+        }
+        try testing.expect(pace.mayAsk());
+        // It is to say whether they are worth it again, for which a few are enough.
+        try testing.expectEqual(v8.young_rounds.least_told, pace.due());
+    }
+    const worth_it: Collection = .{ .grown = 80, .before_task = 80, .nodes_died = 20, .others_died = 20, .ours = true };
+    worth_it.happens(&pace);
+    try testing.expect(pace.mayAsk());
     try testing.expectEqual(most, pace.due());
     // The first of a row again.
-    collection +%= 1;
-    pace.ask(.{ .collection = collection, .nodes = 100, .grown = 80, .others_died = 0 });
-    try testing.expect(!pace.mayAsk(collection, 100));
-    try testing.expect(pace.mayAsk(collection +% 1, 100));
-    // What another has come after says nothing.
-    collection +%= 2;
-    pace.ask(.{ .collection = collection, .nodes = 100, .grown = 80, .others_died = 0 });
-    try testing.expect(pace.mayAsk(collection +% 1, 100));
+    in_vain.happens(&pace);
+    try testing.expect(!pace.mayAsk());
+    little.happens(&pace);
+    try testing.expect(pace.mayAsk());
+    // One of V8's own says that they are worth it, in the middle of the waiting.
+    in_vain.happens(&pace);
+    try testing.expect(!pace.mayAsk());
+    (Collection{ .grown = 80, .before_task = 0, .nodes_died = 40 }).happens(&pace);
+    try testing.expect(pace.mayAsk());
+    try testing.expectEqual(most, pace.due());
+}
+
+test "node650: what V8's own collection finds alive says that the page keeps its objects only as far as earlier tasks had made them" {
+    const most = v8.young_rounds.most_grown;
+    // Whether the next is waited for after one of V8's own, and whether it is asked for sooner then.
+    const cases = [_]struct { Collection, bool }{
+        .{ .{ .grown = 200, .before_task = 200, .nodes_died = 99 }, true },
+        .{ .{ .grown = 200, .before_task = 200, .nodes_died = 100 }, false },
+        // The task has 150 in hand, and may drop them at its end: of the 50 at most 24 are dead, or 25.
+        .{ .{ .grown = 200, .before_task = 50, .nodes_died = 14, .others_died = 10 }, true },
+        .{ .{ .grown = 200, .before_task = 50, .nodes_died = 15, .others_died = 10 }, false },
+        // It has made all of them, or nearly.
+        .{ .{ .grown = 200, .before_task = 0 }, false },
+        .{ .{ .grown = 200, .before_task = 39 }, false },
+        // A full one that found nothing dead found none of these, and what it did find may have been old.
+        .{ .{ .grown = 200, .before_task = 200, .full = true }, true },
+        .{ .{ .grown = 200, .before_task = 200, .nodes_died = 180, .full = true }, false },
+    };
+    for (cases, 0..) |case, i| {
+        errdefer std.debug.print("case {d}\n", .{i});
+        const one, const waits = case;
+        var pace: v8.young_rounds.Pace = .{};
+        one.happens(&pace);
+        try testing.expectEqual(!waits, pace.mayAsk());
+        try testing.expectEqual(@as(usize, if (waits) v8.young_rounds.least_told else most), pace.due());
+        // As long as V8's own say so, whatever the number.
+        for (0..9) |_| {
+            one.happens(&pace);
+            try testing.expectEqual(!waits, pace.mayAsk());
+        }
+        // One with little before it says nothing, and ends the waiting.
+        (Collection{ .grown = 30, .before_task = 30 }).happens(&pace);
+        try testing.expect(pace.mayAsk());
+    }
+    // A full one with much dead says nothing of the young ones: the waiting for one of the agent's own goes on.
+    var pace: v8.young_rounds.Pace = .{};
+    const in_vain: Collection = .{ .grown = 80, .before_task = 80, .ours = true };
+    in_vain.happens(&pace);
+    (Collection{ .grown = 30, .before_task = 30 }).happens(&pace);
+    in_vain.happens(&pace);
+    (Collection{ .grown = 200, .before_task = 200, .nodes_died = 180, .full = true }).happens(&pace);
+    try testing.expect(!pace.mayAsk());
+}
+
+test "node650: a collection with next to nothing before it says nothing, and takes nothing from what the one before it found" {
+    const unit = Collection.unit;
+    // V8 has two full ones in a row when memory is short, and may have a full one behind a young one in the same task. What each finds
+    // dead, and whether the page is said to keep what it makes: of 200, that is to be more than half alive.
+    for ([_]struct { full: [2]bool, died: [2]usize, waits: bool }{
+        .{ .full = .{ true, true }, .died = .{ 0, 0 }, .waits = true },
+        .{ .full = .{ false, true }, .died = .{ 40, 0 }, .waits = true },
+        .{ .full = .{ false, false }, .died = .{ 40, 50 }, .waits = true },
+        .{ .full = .{ false, false }, .died = .{ 40, 60 }, .waits = false },
+        .{ .full = .{ true, false }, .died = .{ 100, 0 }, .waits = false },
+    }, 0..) |case, i| {
+        errdefer std.debug.print("case {d}\n", .{i});
+        var pace: v8.young_rounds.Pace = .{ .before_task = 200 * unit };
+        pace.begins(1, case.full[0], 1000 * unit, 500 * unit, 200 * unit);
+        pace.over((500 - case.died[0]) * unit);
+        pace.begins(2, case.full[1], 1000 * unit, (500 - case.died[0]) * unit, unit);
+        pace.over((500 - case.died[0] - case.died[1]) * unit);
+        try testing.expectEqual(@as(u32, 2), pace.collection);
+        pace.judge(1000 * unit);
+        try testing.expectEqual(!case.waits, pace.mayAsk());
+        try testing.expect(pace.last == null);
+    }
+    // What a full one finds dead may be old, whichever of the two it was: a page that is thought to keep what it makes is so still.
+    for ([_][2]bool{ .{ false, true }, .{ true, false } }) |full_ones| {
+        var pace: v8.young_rounds.Pace = .{ .collection = 1, .waits = .for_ours, .until = 9, .in_vain = 2, .before_task = 200 * unit };
+        pace.begins(2, full_ones[0], 1000 * unit, 500 * unit, 200 * unit);
+        pace.over(350 * unit);
+        pace.begins(3, full_ones[1], 1000 * unit, 350 * unit, unit);
+        pace.over(350 * unit);
+        pace.judge(1000 * unit);
+        try testing.expect(!pace.mayAsk());
+    }
 }
 
 /// Script makes events until the agent's objects hold `bytes` more than after the last collection: hundreds of bytes each, and next to
@@ -229,22 +334,43 @@ test "node650: a page that keeps what it makes is asked about it no more while V
     }
 }
 
-test "node650: a young collection says what it found of the objects that are no nodes, and which one it was" {
+test "node650: each collection is told with what it found of the objects that are no nodes, and which one it was" {
     var page = try Page.make();
     defer page.end();
     const isolate = isolateOf(&page);
     try ok(page.realm, "for (let i = 0; i < 100; i++) new Event('x'); 'ok'");
     try collected(&page);
-    try ok(page.realm, "globalThis.kept = []; for (let i = 0; i < 1500; i++) { new Event('x'); if (i % 3 === 0) kept.push(new Event('y')); } 'ok'");
+    const pace = &v8.isolate_templates.getTemplateStorage(isolate).?.young_pace;
+    try ok(page.realm, "globalThis.kept = []; 'ok'");
     ffi.v8_Isolate_Enter(isolate);
     defer ffi.v8_Isolate_Exit(isolate);
+    // Three of four are dropped. (One or two may be held still by the script that made them.)
+    while (ffi.v8_Isolate_YoungInstanceBytes(isolate) < v8.young_rounds.least_told) {
+        try ok(page.realm, "for (let i = 0; i < 1500; i++) { new Event('x'); if (i % 3 === 0) kept.push(new Event('y')); } 'ok'");
+    }
     const before = ffi.v8_Isolate_CollectionSerial(isolate);
-    var others: ffi.YoungCollection = undefined;
-    try testing.expect(ffi.v8_Isolate_RunYoungCollection(isolate, 0, 1, &others));
-    try testing.expectEqual(before + 1, others.collection);
-    // Three of four were dropped. (One or two may be held still by the script that made them.)
-    try testing.expect(others.grown >= 2000 * @sizeOf(usize));
-    try testing.expect(others.died <= others.grown / 4 * 3 and others.died >= others.grown / 10 * 7);
+    const grown = ffi.v8_Isolate_YoungInstanceBytes(isolate);
+    try testing.expectEqual(before, pace.collection);
+    try testing.expect(ffi.v8_Isolate_RunYoungCollection(isolate, 0, 1));
+    try testing.expectEqual(before + 1, pace.collection);
+    const last = pace.last orelse return error.NotTold;
+    try testing.expect(!last.full);
+    try testing.expectEqual(grown, last.grown);
+    try testing.expect(last.others_died <= grown / 4 * 3 and last.others_died >= grown / 10 * 7);
+    // The next has too little before it to say anything, and is known all the same. So is a full one.
+    const died = last.others_died;
+    try ok(page.realm, "'ok'");
+    try testing.expect(ffi.v8_Isolate_RunYoungCollection(isolate, 0, 0));
+    try testing.expectEqual(before + 2, pace.collection);
+    try testing.expectEqual(grown, pace.last.?.grown);
+    try testing.expect(pace.last.?.others_died >= died);
+    ffi.v8_test_Isolate_CollectWithoutDrain(isolate);
+    try testing.expectEqual(ffi.v8_Isolate_CollectionSerial(isolate), pace.collection);
+    try testing.expect(pace.collection > before + 2);
+    try testing.expect(pace.last.?.full);
+    // One that had enough stands in its place.
+    pace.judge(0);
+    try testing.expect(pace.last == null);
 }
 
 test "node650: objects that are no nodes count as nodes do" {
@@ -259,8 +385,8 @@ test "node650: objects that are no nodes count as nodes do" {
     try testing.expectEqual(before, collections(&page));
     ffi.v8_Isolate_Enter(isolate);
     defer ffi.v8_Isolate_Exit(isolate);
-    try testing.expect(!ffi.v8_Isolate_RunYoungCollection(isolate, 0, v8.young_rounds.most_grown, null));
-    try testing.expect(ffi.v8_Isolate_RunYoungCollection(isolate, 0, 200_000, null));
+    try testing.expect(!ffi.v8_Isolate_RunYoungCollection(isolate, 0, v8.young_rounds.most_grown));
+    try testing.expect(ffi.v8_Isolate_RunYoungCollection(isolate, 0, 200_000));
     try testing.expectEqual(before + 1, collections(&page));
 }
 
@@ -311,9 +437,14 @@ test "node650: an agent rests from the first time that its loop has nothing to d
         try testing.expect(pace.untilRest(.{ .grown = grown }, 0, at).? > tick);
         grown += 100;
     }
-    // Where young collections find little dead, none comes at rest.
-    pace.ask(.{ .collection = 1, .nodes = 100, .grown = 80, .others_died = 0 });
-    try testing.expect(!pace.mayAsk(1, 100));
+    // Where V8's own find little dead the agent's objects are looked at all the same, for V8 looked in the middle of a task.
+    pace = .{};
+    (Collection{ .grown = 80, .before_task = 80 }).happens(&pace);
+    try testing.expect(!pace.mayAsk());
+    try testing.expectEqual(@as(?u64, rounds.rest_ns), pace.untilRest(.{ .grown = least }, 0, now));
+    // Where those that it asked for do, none comes at rest.
+    (Collection{ .grown = 80, .before_task = 80, .ours = true }).happens(&pace);
+    try testing.expect(!pace.mayAsk());
     try testing.expectEqual(@as(?u64, null), pace.untilRest(.{ .grown = most_of_all }, 0, now));
     // But all of its garbage is looked at when they have dropped much since the last full one, and it has rested for longer.
     const much = rounds.much_dropped;
@@ -410,7 +541,7 @@ test "node650: an agent whose young collections have dropped much has a full one
 var answered: ?bool = null;
 
 fn collectNow(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
-    answered = ffi.v8_Isolate_RunYoungCollection(info.getIsolate(), 1, 1, null);
+    answered = ffi.v8_Isolate_RunYoungCollection(info.getIsolate(), 1, 1);
 }
 
 test "node650: with script on the stack no young collection runs, in a loop that turns inside a task" {
@@ -455,7 +586,7 @@ test "node650: a young collection that is due while V8 marks for a full one does
         try ok(page.realm, "globalThis.kept = Array.from({ length: 200 }, (_, i) => { const e = document.createElement('p'); e.id = 'k' + i; return e; }); 'ok'");
         try testing.expect(ffi.v8_test_Isolate_StartIncrementalMarking(isolate));
         const before = collections(&page);
-        try testing.expect(ffi.v8_Isolate_RunYoungCollection(isolate, most, most, null));
+        try testing.expect(ffi.v8_Isolate_RunYoungCollection(isolate, most, most));
         try testing.expectEqual(before, collections(&page));
         try ok(page.realm, "kept.every((e, i) => e.id === 'k' + i) ? 'ok' : 'lost while it marked'");
         // The marking ends, and the page's nodes are what they were.
@@ -465,7 +596,7 @@ test "node650: a young collection that is due while V8 marks for a full one does
         errdefer std.debug.print("round {d}\n", .{round});
         try garbage(&page, 1);
         const after = collections(&page);
-        try testing.expect(ffi.v8_Isolate_RunYoungCollection(isolate, most, most, null));
+        try testing.expect(ffi.v8_Isolate_RunYoungCollection(isolate, most, most));
         try testing.expectEqual(after + 1, collections(&page));
         try ok(page.realm, "kept.every((e, i) => e.id === 'k' + i) ? 'ok' : 'lost in the young one'");
     }
