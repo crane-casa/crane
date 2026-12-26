@@ -545,6 +545,17 @@ pub fn fontEnvironmentChanged(document: *runtime.Instance) void {
     set.environmentChanged();
 }
 
+/// What is in `element` is shown from now on, and no style in it is another for that: an object gave up its picture, or its page, and shows its
+/// own contents (HTML 15.4.1). The next frame looks for their images and fonts (GitHub #1717).
+pub fn contentsShown(element: *runtime.Instance) void {
+    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
+    const style = hooks.engineOf(document) orelse return;
+    const state = style.resourceState() orelse return;
+    if (!state.interested()) return;
+    state.touch(element, true);
+    state.invalidate();
+}
+
 pub fn installHooks() void {
     @import("../adopting_steps.zig").install(backgroundAdopted);
     @import("../document_fetches.zig").install(.{
