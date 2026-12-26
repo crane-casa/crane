@@ -5693,6 +5693,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/webdriver/main.zig"),
             .target = target,
             .optimize = optimize,
+            .strip = if (strip_programs) true else null,
         }),
     });
 
@@ -5911,6 +5912,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("tools/interfaces_main.zig"),
             .target = target,
             .optimize = optimize,
+            .strip = if (strip_programs) true else null,
             .imports = &.{
                 .{ .name = "interfaces", .module = interfaces_mod },
                 .{ .name = "runtime", .module = runtime_mod },
@@ -6020,7 +6022,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("tools/crane.zig"),
             .target = target,
             .optimize = optimize,
-            .strip = false,
+            .strip = strip_programs,
             .imports = &crane_cli_imports,
         }),
     });
@@ -6090,7 +6092,7 @@ pub fn build(b: *std.Build) void {
             .optimize = crane_release_modes.root,
             .sanitize_c = crane_release_modes.sanitize_c,
             // Its modules follow their root in this.
-            .strip = crane_release_modes.counting_console,
+            .strip = crane_release_modes.counting_console or strip_programs,
             .imports = &.{
                 .{ .name = "engine", .module = production_graph.engine },
                 .{ .name = "browser", .module = production_graph.browser },
@@ -6538,6 +6540,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("tools/gc_bench.zig"),
             .target = target,
             .optimize = gc_bench_modes.root,
+            .strip = if (strip_programs) true else null,
             .sanitize_c = gc_bench_modes.sanitize_c,
             .imports = &.{
                 .{ .name = "runtime", .module = runtime_mod },
@@ -6749,6 +6752,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .poisoning = poisoning_module,
         .wpt_debug = wpt_debug,
+        .strip = strip_programs,
         .check_target = check_target_step,
         .engine = &engine,
         .optimizer = counted_profile_tool,
@@ -6771,6 +6775,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .poisoning = poisoning_module,
         .wpt_debug = wpt_debug,
+        .strip = strip_programs,
         .check_target = check_target_step,
         .engine = &engine,
         .optimizer = counted_profile_tool,
@@ -7371,6 +7376,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/comprehensive_test.zig"),
             .target = target,
             .optimize = optimize,
+            .strip = if (strip_programs) true else null,
             .imports = &.{
                 .{ .name = "crane-specs", .module = crane_specs_mod },
                 .{ .name = "infra", .module = infra_mod },
@@ -9136,15 +9142,19 @@ pub fn build(b: *std.Build) void {
     // tables name a `__ubsan_handle_*` exactly when its modes need the
     // runtime (tools/ubsan_symbols.zig), as part of its own step.
     for (checked_builds) |checked| if (checked.step) |step| {
-        const check = b.addRunArtifact(ubsan_symbols_exe);
-        check.addArg(if (checked.needsUbsanRuntime()) "--expect=some" else "--expect=none");
-        check.addArg(b.fmt("--name={s}", .{checked.exe.name}));
-        check.addFileArg(checked.exe.getEmittedBin());
-        // Checked, not inherited: no side effects, so Zig's cache reruns it
-        // only when the binary (its file argument) changes, and its stderr
-        // is shown when it fails.
-        check.expectExitCode(0);
-        step.dependOn(&check.step);
+        // It reads names, which a stripped program has none of
+        // (-Dstrip-programs): its build with them is checked.
+        if (checked.exe.root_module.strip != true) {
+            const check = b.addRunArtifact(ubsan_symbols_exe);
+            check.addArg(if (checked.needsUbsanRuntime()) "--expect=some" else "--expect=none");
+            check.addArg(b.fmt("--name={s}", .{checked.exe.name}));
+            check.addFileArg(checked.exe.getEmittedBin());
+            // Checked, not inherited: no side effects, so Zig's cache reruns it
+            // only when the binary (its file argument) changes, and its stderr
+            // is shown when it fails.
+            check.expectExitCode(0);
+            step.dependOn(&check.step);
+        }
         // And its thread-local block is within the budget
         // (tools/thread_local_size.zig): what every thread of the build pays
         // for touching a thread-local. The budget is a file argument, so a
@@ -9561,6 +9571,8 @@ const WptRunnerContext = struct {
     poisoning: *std.Build.Module,
     /// -Dwpt-debug.
     wpt_debug: bool,
+    /// -Dstrip-programs.
+    strip: bool,
     check_target: *std.Build.Step,
     /// The build's engine, which the runner links.
     engine: *const engine_build.Engine,
@@ -9641,6 +9653,7 @@ fn addWptRunner(b: *std.Build, which: runner_build_mode.RunnerBuild, config: run
         .root_source_file = b.path("tests/wpt_runner/main.zig"),
         .target = ctx.target,
         .optimize = config.modes.root,
+        .strip = if (ctx.strip) true else null,
         // The sanitizer of the engine adapter's C++ (build_mode.zig, RunnerModes.sanitize_c):
         // the production run's is its release mode's own (.trap), as the
         // console's; the bug-finding run's is `.full`, so a failed check names
