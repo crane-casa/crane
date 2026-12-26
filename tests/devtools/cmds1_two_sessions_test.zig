@@ -174,3 +174,15 @@ test "the headers of two sessions go out together, and a session takes its own a
         }
     }.check);
 }
+
+test "a tab that is loaded again after its crash asks for nothing that a session refuses, though that enabled no domain" {
+    var fx: events.Fixture = .{};
+    try fx.start(.{ .js_memory_limit = events.memory_limit }, &pages);
+    defer fx.stop();
+    const page: Tab = .first(&fx);
+    try page.go("/page");
+    _ = try page.ok(by_rule, refuse);
+    try page.crash();
+    try page.goOn("/page");
+    try page.expect("TypeError", "fetch('/refused').then(answer => answer.text(), error => error.name)");
+}
