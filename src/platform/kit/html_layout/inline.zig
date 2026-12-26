@@ -1091,7 +1091,7 @@ const Breaker = struct {
     /// How wide the edges are that a word or an atomic inline at `at` has behind it, of the boxes that end there and of the empty ones between
     /// them (`endOfBoxes`): the line needs room for them too, or the word goes to the next one with them. Behind a space they may be out of the
     /// line, as the space is, but where nothing comes after it: what ends a paragraph is no space (CSS Text 3 4.1.2). So have it Chrome and Firefox.
-    /// (An empty box behind that space takes no word with it, though: it is out of the line in Chrome, and on one of its own in Firefox.)
+    /// (An empty box behind that space takes no word with it, though: it is out of the line in Chrome, and on one of its own in Firefox. With a `<wbr>` behind it, it does.)
     fn edgesAfter(pieces: []const Piece, at: usize) f64 {
         const rest = pieces[at + 1 ..];
         // Nearly every word is followed by a space and another one.
@@ -1121,7 +1121,8 @@ const Breaker = struct {
                     begun -|= 1;
                     x += p.width;
                 },
-                .word_break, .out_of_flow => {},
+                .word_break => apart = false,
+                .out_of_flow => {},
             }
             if (begun != 0) continue;
             if (!apart) all = x;
@@ -1141,6 +1142,12 @@ const Breaker = struct {
             .word, .atomic, .open, .forced_break, .block, .word_break => break,
         };
         return @max(0, width);
+    }
+
+    /// Whether the line may end right before the positioned box `p`, where it may end at all: not in a text that does not wrap, which goes on to the end of its box.
+    fn mayPart(self: *const Breaker, p: *const Piece) bool {
+        const tree = self.ctx.tree;
+        return tree.get(tree.get(p.box).parent).style.text_wrap_mode == .wrap;
     }
 
     /// Whether a line break in the text is what comes behind the positioned box that is piece `at`.
@@ -1237,18 +1244,18 @@ const Breaker = struct {
                     switch (p.kind) {
                         .forced_break, .block => {
                             // (The spaces before them collapse, whatever edges are behind those.)
-                            if (opened.wide and x - opened.spaces > band_right + grain) if (opened.beforeBreak(self.ctx.tree, pieces, last_break) orelse last_split orelse last_hyphen) |at| {
-                                end = at + 1;
-                                break;
-                            } else if (opened.begun and p.kind == .forced_break and x - opened.spaces > band_right + grain) if (opened.behind(self.ctx.tree, pieces, .atomic)) |at| {
-                                // (In Chrome and Firefox: behind an image that is too wide the line may end before the box that the line break is in.)
-                                end = at + 1;
-                                break;
-                            } else if (!has_content and !stays and self.wraps and band_right - band_left < self.width - 0.001) if (self.below(y)) |lower| {
-                                // Nothing but an edge, which is as a word is beside floats.
-                                y = lower;
-                                continue :line;
-                            };
+                            if (x - opened.spaces > band_right + grain) {
+                                // (Behind an image that is too wide the line may end before the box that the line break is in: Chrome and Firefox.)
+                                const image = if (opened.begun and p.kind == .forced_break) opened.behind(self.ctx.tree, pieces, .atomic) else null;
+                                if (image orelse if (opened.wide) opened.beforeBreak(self.ctx.tree, pieces, last_break) orelse last_split orelse last_hyphen else null) |at| {
+                                    end = at + 1;
+                                    break;
+                                }
+                                if (opened.wide and !has_content and !stays) if (self.roomBelow(y, band_left, band_right)) |lower| {
+                                    y = lower;
+                                    continue :line;
+                                };
+                            }
                             p.x = x;
                             end = if (p.kind == .block) i else i + 1;
                             break;
@@ -1285,7 +1292,7 @@ const Breaker = struct {
                         .out_of_flow => {
                             // A positioned box is on the next line where this one is too full and may end before it (Chrome and Firefox; before a line break it is on
                             // this one in Chrome, as the break is).
-                            if (x - spaces > band_right + grain and !self.ctx.tree.get(p.box).out_of_flow.isFloat() and !breaksNext(pieces, i)) if (opened.before(self.ctx.tree, pieces, last_break)) |at| {
+                            if (x - spaces > band_right + grain and !self.ctx.tree.get(p.box).out_of_flow.isFloat() and self.mayPart(p) and !breaksNext(pieces, i)) if (opened.before(self.ctx.tree, pieces, last_break)) |at| {
                                 end = at + 1;
                                 break;
                             };
@@ -1293,7 +1300,8 @@ const Breaker = struct {
                             if (!self.isWaitingFloat(p)) continue;
                             const width = try self.floatWidth(p.box);
                             // (An edge is on the line before the float as a letter is.)
-                            var fits = !(has_content or opened.wide) or (!floats_wait and x - spaces + width + (if (in_word) 0 else closingAfter(pieces, i)) <= band_right + 0.001);
+                            // (Nor do the spaces before an edge count: Chrome and Firefox.)
+                            var fits = !(has_content or opened.wide) or (!floats_wait and x - @max(spaces, opened.spaces) + width + (if (in_word) 0 else closingAfter(pieces, i)) <= band_right + 0.001);
                             // In a word that goes to the next line, the float
                             // goes with it. One behind its last letter goes below
                             // the line where there is no room for it and the edges
@@ -1366,6 +1374,10 @@ const Breaker = struct {
                     }
                 } else {
                     end = pieces.len;
+                    if (opened.wide and !has_content and !stays and x - opened.spaces > band_right + grain) if (self.roomBelow(y, band_left, band_right)) |lower| {
+                        y = lower;
+                        continue :line;
+                    };
                 }
                 break :line;
             }
@@ -1477,13 +1489,19 @@ const Breaker = struct {
                 // (A float behind a forced break is on the next line, which begins at it, and so is what ends behind it.)
                 if (forced) break;
                 if (!self.ctx.tree.get(p.box).out_of_flow.isFloat()) {
-                    if (begun != 0 or widthOf(pieces[start..at]) > room + grain) break;
+                    if (begun != 0 or (self.mayPart(p) and widthOf(pieces[start..at]) > room + grain)) break;
                     end = i + 1;
                 }
             },
             else => break,
         };
         return end;
+    }
+
+    /// Where a line that has nothing but an edge on it goes from `y`, beside floats that leave it no room between `band_left` and `band_right`: below them, as a word
+    /// does; null where none are beside it.
+    fn roomBelow(self: *const Breaker, y: f64, band_left: f64, band_right: f64) ?f64 {
+        return if (self.wraps and band_right - band_left < self.width - 0.001) self.below(y) else null;
     }
 
     /// How many of `pieces`, which begin a line and are before a word that has no room beside a float among them, are on a line of their own: those up to
@@ -1500,9 +1518,9 @@ const Breaker = struct {
                 begun -|= 1;
                 if (count != 0 and begun == 0) count = n;
             },
-            // (One that waits is on another line.)
+            // (One that waits is on another line, so nothing before it alone is parted from what comes behind it.)
             .out_of_flow => if (tree.get(p.box).out_of_flow.isFloat()) {
-                if (!p.placed) return null;
+                if (!p.placed and count == 0) return null;
                 count = n;
                 begun = 0;
             } else if (count != 0 and begun == 0) {
