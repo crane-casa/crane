@@ -6604,6 +6604,22 @@ fn inHiddenPicker(parent: *runtime.Instance, child: *NodeBase) bool {
     return picker.cached.style.display().box == .none;
 }
 
+/// The slot that the user agent has between `node`, an element, and its parent: a details has one for its first summary and one for the rest,
+/// which is ::details-content (HTML 15.5.5), and a select, an optgroup and an option have one or two for all that is in them (15.5.16). Chrome
+/// 160, Firefox 162 and Safari 27.3 have them in a details and in a select; Chrome in an option too, and Chrome and Safari in an optgroup.
+inline fn userAgentSlot(node: *NodeBase) css.cascade.Slot {
+    const parent = node.parent_node orelse return .none;
+    const vtable = (instanceOf(parent) orelse return .none).vtable;
+    if (vtable == &interfaces.HTMLDetailsElement.vtable) return if (isFirstSummary(parent, node)) .contents else .block;
+    if (vtable == &interfaces.HTMLSelectElement.vtable or vtable == &interfaces.HTMLOptGroupElement.vtable or vtable == &interfaces.HTMLOptionElement.vtable) return .contents;
+    return .none;
+}
+
+noinline fn isFirstSummary(details: *NodeBase, node: *NodeBase) bool {
+    const data = element_data.ofNode(node) orelse return false;
+    return data.name.is(.html, "summary") and details_contents.firstSummary(details) == node;
+}
+
 /// What base appearance the element or pseudo-element can have
 /// (css.cascade.AppearanceSupport): a select, and a drop-down select's
 /// ::picker(select).
@@ -6819,6 +6835,7 @@ inline fn contextOf(res: *Resolution, providers: *Providers, element: *runtime.I
         .appearance_support = appearanceSupport(element, pseudo),
         // A legend's computed display is blockified (css.cascade adjust).
         .blockify_display = pseudo == null and isHtmlLegend(element),
+        .slot = if (pseudo == null) userAgentSlot(providers.container.node) else .none,
         // Position 4 §3.1: an element in the top layer, or its ::backdrop.
         .top_layer = res.inTopLayer(element, pseudo),
         // CSS Pseudo 4 §3.5 highlight inheritance (pseudoStyle).
