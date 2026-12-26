@@ -184,7 +184,7 @@ Everything below is compiled into the `crane` program, into `libcrane.a`, or int
 
 ### Brotli
 
-- Version 1.2.0, commit `028fb5a23661f123017c060daa546b55cf4bde29` (https://github.com/google/brotli), pinned in `build.zig.zon` and compiled by `src/platform/kit/brotli/brotli_build.zig`.
+- Version 1.2.1, commit `db24a98aed38a16de78cc05ca15cdd8dc2a0d92d` (https://github.com/google/brotli), pinned in `build.zig.zon` and compiled by `src/platform/kit/brotli/brotli_build.zig`.
 - Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors.
 - License: MIT, Brotli's LICENSE (text S below).
 
@@ -2517,7 +2517,7 @@ misrepresented as being the original software.
 
 ### S. Brotli's LICENSE
 
-Source: `LICENSE` in Brotli 1.2.0 (`028fb5a23661`).
+Source: `LICENSE` in Brotli 1.2.1 (`db24a98aed38`).
 
 ```
 Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors.
