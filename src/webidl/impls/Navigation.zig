@@ -155,10 +155,10 @@ const EventRecord = struct {
     user_involvement: dom.navigation_api.UserInvolvement = .none,
     /// Set while the event is being dispatched (its dispatch flag).
     dispatching: bool = false,
-    /// Set while its handlers are being invoked: a handler can abort the
-    /// navigation (remove its frame, start another), and the record it
-    /// iterates must outlive that.
-    invoking: bool = false,
+    /// How many steps are under way that run script and go on with the record
+    /// (`hold`): the script can end the navigation - start another, remove the
+    /// frame - and the record must outlive that.
+    held: u32 = 0,
     /// Its destination's "is same document".
     same_document: bool = false,
     /// The navigate event intercept commit handler steps have run for it.
@@ -184,6 +184,17 @@ const EventRecord = struct {
         self.event_edge.release(self.navigation);
         self.controller_edge.release(self.navigation);
         allocator.destroy(self);
+    }
+
+    /// Whatever the script of a step does, the record is there until `letGo`.
+    fn hold(self: *EventRecord) void {
+        self.held += 1;
+    }
+
+    /// The step is over. A record that nothing else needs goes with the next
+    /// `collect`, which each caller has at its end.
+    fn letGo(self: *EventRecord) void {
+        self.held -= 1;
     }
 };
 
@@ -1113,7 +1124,7 @@ fn collect(internal: *InternalState) void {
     var r: usize = 0;
     while (r < internal.records.items.len) {
         const record = internal.records.items[r];
-        if (internal.ongoing_event == record or record.waits > 0 or record.dispatching or record.invoking) {
+        if (internal.ongoing_event == record or record.waits > 0 or record.dispatching or record.held > 0) {
             r += 1;
             continue;
         }
@@ -1889,7 +1900,7 @@ fn runPrecommitHandlers(instance: *runtime.Instance, internal: *InternalState, r
     // The list can grow while it is walked: a handler's own addHandler()
     // adds to the navigation handler list, not this one. The record is held
     // while they run: a handler can abort the navigation.
-    record.invoking = true;
+    record.hold();
     var i: usize = 0;
     while (i < record.precommit_handlers.items.len) : (i += 1) {
         const handler = record.precommit_handlers.items[i];
@@ -1905,7 +1916,7 @@ fn runPrecommitHandlers(instance: *runtime.Instance, internal: *InternalState, r
             continue;
         };
     }
-    record.invoking = false;
+    record.letGo();
     var values: std.ArrayListUnmanaged(runtime.JSValue) = .empty;
     defer values.deinit(internal.allocator);
     for (promises.items) |p| values.append(internal.allocator, p.value) catch {};
@@ -1921,6 +1932,10 @@ fn commit(instance: *runtime.Instance, internal: *InternalState, record: *EventR
     const scope = scopeOf(instance, internal) orelse return;
     // Step 4: "If event's abort controller's signal is aborted, then return."
     if (signalAborted(record)) return;
+    // The update below fires events, and a page that navigates again from one
+    // of them ends this navigation (GitHub #1537).
+    record.hold();
+    defer record.letGo();
     // Step 6: "Prepare to run script given navigation's relevant settings
     // object" - microtasks wait until the update below has fired its events
     // and invoked the handlers.
@@ -1931,10 +1946,9 @@ fn commit(instance: *runtime.Instance, internal: *InternalState, record: *EventR
     // Step 7.2. The URL change a push, replace or traverse makes is the
     // interception's: the host's navigation observer hears it as such
     // (takeInterceptedUrlChangeHook).
-    // The record is not touched after the update below: the update runs
-    // the event's handlers, which may end the navigation. A flag the update
-    // never took (it failed first) stays on an event no later change
-    // matches - a later navigation aborts it and is the ongoing one.
+    // A flag the update never took (it failed first) stays on an event no
+    // later change matches - a later navigation aborts it and is the ongoing
+    // one.
     record.url_change_pending = record.navigation_type != .reload;
     switch (record.navigation_type) {
         .push, .replace => {
@@ -2011,7 +2025,7 @@ fn interceptCommitHandlerSteps(instance: *runtime.Instance, internal: *InternalS
     // aborts the navigation, which would let the record go), and a handler
     // that calls intercept() again cannot add to it: interception state is
     // "committed".
-    record.invoking = true;
+    record.hold();
     var i: usize = 0;
     while (i < record.handlers.items.len) : (i += 1) {
         const handler = record.handlers.items[i];
@@ -2024,7 +2038,7 @@ fn interceptCommitHandlerSteps(instance: *runtime.Instance, internal: *InternalS
         };
         promises.append(internal.allocator, promise) catch promise.release();
     }
-    record.invoking = false;
+    record.letGo();
     var values: std.ArrayListUnmanaged(runtime.JSValue) = .empty;
     defer values.deinit(internal.allocator);
     for (promises.items) |p| values.append(internal.allocator, p.value) catch {};
@@ -2229,6 +2243,10 @@ fn processHandlerFailure(instance: *runtime.Instance, internal: *InternalState, 
     if (signalAborted(record)) return;
     // 3. "Assert: event is ... navigation API's ongoing navigate event."
     if (internal.ongoing_event != record) return;
+    // "Finish" moves the focus, which a listener hears.
+    record.hold();
+    defer collect(internal);
+    defer record.letGo();
     // 4. "If event's interception state is not "intercepted", then finish
     // event given false."
     if (record.interception_state != .intercepted) finish(instance, internal, record, false);
@@ -2400,6 +2418,11 @@ fn processScrollBehavior(instance: *runtime.Instance, internal: *InternalState, 
 /// HTML "abort a NavigateEvent" given `reason` (BORROWED).
 fn abortEvent(instance: *runtime.Instance, internal: *InternalState, record: *EventRecord, reason: runtime.JSValue) void {
     const realm = instance.ctx;
+    // The signal's `abort` and `navigateerror` are heard in the middle of
+    // these steps, and a listener that navigates again aborts the same event.
+    record.hold();
+    defer collect(internal);
+    defer record.letGo();
     reportDone(instance, internal, record);
     // 2. "Signal abort on event's abort controller given reason."
     interfaces.AbortController.call_abort(record.controller, webidl.Opt(runtime.JSValue).passed(reason)) catch {};
@@ -2441,7 +2464,6 @@ fn abortEvent(instance: *runtime.Instance, internal: *InternalState, record: *Ev
         transition.destroy(internal.allocator);
         internal.transition = null;
     }
-    collect(internal);
 }
 
 /// HTML "abort the ongoing navigation" given `error` (BORROWED; null: a new
@@ -2511,7 +2533,7 @@ fn reactivateHook(window: *runtime.Instance) void {
     const internal = target.internal;
     // 1.
     if (internal.ongoing_event) |record| {
-        if (record.interception_state == .none and record.waits == 0 and !record.dispatching and !record.invoking) {
+        if (record.interception_state == .none and record.waits == 0 and !record.dispatching and record.held == 0) {
             internal.ongoing_event = null;
             if (internal.ongoing_tracker) |tracker| {
                 if (record.tracker == tracker) record.tracker = null;
