@@ -1796,8 +1796,9 @@ pub fn showsItsText(element: *Instance) bool {
 /// width and height it is given (CSS 2 10.2 and 10.5: they do not apply to it), and has no ratio. In quirks mode one that has both of them
 /// is a box of that size.
 fn asItsText(element: *Instance, out: *LayoutStyle) void {
-    // (The sheet has the text of a field in the middle of it, and so that of every input; an image button's stands at its top, in Chrome too.)
-    out.align_content = .{};
+    // (The sheet has the text of a field in the middle of it, `unsafe center`, and so that of an image button too, which computes `normal` in Chrome and
+    // Firefox: it stands at the top, unless the page says otherwise.)
+    if (out.align_content.position == .center and out.align_content.unsafe) out.align_content = .{};
     const display = out.display;
     if (display.box != .normal or display.outer != .inline_ or display.inner != .flow) return;
     if (out.width.kind != .auto and out.height.kind != .auto) if (bridge.getNodeBase(element)) |node| if (node.documentBase()) |document| {

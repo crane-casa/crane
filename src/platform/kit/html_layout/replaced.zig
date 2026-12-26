@@ -205,7 +205,7 @@ fn withinLimits(w: f64, h: f64, ratio: f64, least: [2]f64, most: [2]f64) struct 
 ///
 /// A field and a drop-down box: their one line's, which is in the middle of the
 /// content box, higher than it or lower, but for a drop-down box's, which is
-/// never above its top. A file's: its line's, at the top. A
+/// never above its top. A file's: its line's, at the top but for `align-content`. A
 /// colour's: the content box's bottom edge. A box to tick has none, and stands on a
 /// line on its own edge (inline.zig `atomicBaseline`). Chrome 159, Firefox 161 and
 /// Safari 27.3 have all of these, but for a pixel or two of a box to tick in the last
@@ -218,7 +218,11 @@ pub fn baseline(box: *const Box, own: ?platform.NaturalSize, content_height: f64
     return switch (box.replaced) {
         .text_input => start + inTheMiddle(content_height, textLine(box.style, content_height, font), font),
         .date_input => start + inTheMiddle(content_height, fieldLine(box.style, font), font),
-        .file => start + fileLine(box.style, font)[0],
+        // (A block with that line in it, which `align-content` moves: Chrome and Firefox.)
+        .file => blk: {
+            const over, const under = fileLine(box.style, font);
+            break :blk start + block.belowTop(box.style, content_height - over - under) + over;
+        },
         .textarea => start + style_mod.leadingAbove(style_mod.lineHeight(box.style, font) - font.ascent() - font.descent()) + font.ascent(),
         .select => if (own != null and isListBox(own.?)) start + font.ascent() else start + inTheMiddle(@max(content_height, dropDownHeight(box.style, font)), labelHeight(box.style, font), font),
         .color => start + content_height,
