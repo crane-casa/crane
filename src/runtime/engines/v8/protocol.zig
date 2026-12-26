@@ -1981,6 +1981,9 @@ pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 /// - `node_wrapper_handles`: the current isolate's node wrappers that got a
 ///   handle so far, from the start or from the collection that found them
 ///   alive (young_nodes.zig), counted in the builds that test alone;
+/// - `node_wraps_by_calls`: the current isolate's node wrappers that were made and
+///   linked by calls of V8's so far, and not in one step (young_nodes.zig `make`),
+///   counted in the builds that test alone;
 /// - `young_wrapper_places`: how many wrappers of nodes the current isolate's list
 ///   of young ones has room for (young_nodes.zig);
 /// - `arrays_on_engine_heap`: the Uint8Arrays of a few bytes that the binding
@@ -2085,6 +2088,7 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "plain_object_ends", .value = @intCast(anchors.plain_object_ends) },
         .{ .name = "plain_object_runs", .value = @intCast(anchors.plain_object_runs) },
         .{ .name = "node_wrapper_handles", .value = @intCast(anchors.node_handles) },
+        .{ .name = "node_wraps_by_calls", .value = @intCast(anchors.node_wraps_here) },
         .{ .name = "young_wrapper_places", .value = @intCast(@import("node_wrappers.zig").youngPlacesOfCurrent()) },
         .{ .name = "arrays_on_engine_heap", .value = @intCast(ffi.v8_Debug_ArraysOnHeap(ffi.v8_Isolate_GetCurrent())) },
         .{ .name = "node_anchor_weak_ns_max", .value = @intCast(anchors.weak_ns_max) },

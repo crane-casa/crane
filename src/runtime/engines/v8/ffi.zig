@@ -1387,6 +1387,9 @@ pub const NodeAnchorStats = extern struct {
     /// Wrappers of nodes that got a handle of V8's (young_nodes.zig), in the
     /// builds that test.
     node_handles: u64 = 0,
+    /// Those that were made and linked by calls of V8's, and not in one step,
+    /// in the builds that test.
+    node_wraps_here: u64 = 0,
     /// The anchors' weak processing (NodeWrapperRegistry::ProcessWeak): its
     /// walk over the slots, and the slots.
     weak_ns_max: u64 = 0,

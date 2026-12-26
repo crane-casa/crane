@@ -6716,6 +6716,9 @@ struct IsolateData {
     uint64_t plain_object_runs = 0;
     /// Wrappers of nodes that got their handle ("YOUNG NODES"; COUNT_FOR_TESTS).
     uint64_t node_wrapper_handles = 0;
+    /// Those that were made and linked here, by calls of V8's, and not in one step on the
+    /// Zig side (young_nodes.zig `make`, `takeReceiver`; COUNT_FOR_TESTS).
+    uint64_t node_wraps_here = 0;
     /// What V8 was told of the pointer-table entries that dropped wrappers left
     /// behind (`reportDroppedTableEntries`): how many they are since the last
     /// full collection's start, which swept all before them, the accounter, and
@@ -8591,6 +8594,7 @@ struct CraneNodeAnchorStats {
     uint64_t plain_object_ends;
     uint64_t plain_object_runs;
     uint64_t node_handles;
+    uint64_t node_wraps_here;
     uint64_t weak_ns_max;
     uint64_t weak_slots_max;
     int64_t atomic_us_max;
@@ -8623,6 +8627,7 @@ extern "C" void v8_Debug_NodeAnchorStats(Isolate* isolate, CraneNodeAnchorStats*
     out->plain_object_ends = record->plain_object_ends;
     out->plain_object_runs = record->plain_object_runs;
     out->node_handles = record->node_wrapper_handles;
+    out->node_wraps_here = record->node_wraps_here;
     const GCPhaseStats& phases = record->gc_phases;
     out->weak_ns_max = phases.anchor_weak_ns_max;
     out->weak_slots_max = phases.anchor_weak_slots_max;
@@ -11167,6 +11172,7 @@ V8_INLINE static void holdNodeWrapper(Isolate* isolate, IsolateData* record, Loc
     COUNT_FOR_TESTS(record->node_wrapper_handles, 1);
 }
 V8_INLINE static NodeAnchor* anchorNodeWrapper(Isolate* isolate, IsolateData* record, Local<Object> object, void* slot) {
+    COUNT_FOR_TESTS(record->node_wraps_here, 1);
     // 3. The anchor: one a dropped wrapper left, in the registry already, or
     //    a new one.
     internal::CppHeapPointerHandle entry = 0;
