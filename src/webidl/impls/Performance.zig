@@ -36,6 +36,13 @@ pub const InternalState = struct {
     time_origin: hr_time.TimeOrigin,
     /// The global's performance timeline.
     timeline: performance_timeline.Timeline,
+
+    /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): the entries of
+    /// the timeline's buffers, in a collection's atomic pause. Read-only.
+    pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
+        const internal = getInternal(instance) orelse return;
+        internal.timeline.trace(tracer);
+    }
 };
 
 /// The hooks this type owns (src/dom), installed once, at process start,

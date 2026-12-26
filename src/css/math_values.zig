@@ -610,6 +610,19 @@ pub const Node = struct {
         for (self.children) |child| if (child.needsTreeCounts()) return true;
         return false;
     }
+
+    /// Its type where a percentage is no length: null where the two are added or compared.
+    fn typeWithoutHint(self: *const Node) ?Type {
+        if (self.typ.is(null)) return .{};
+        if (self.tag == .numeric) return .one(self.numeric.unit.base());
+        if (self.children.len == 0) return self.typ;
+        var all = self.children[0].typeWithoutHint() orelse return null;
+        for (self.children[1..]) |child| {
+            const other = child.typeWithoutHint() orelse return null;
+            if (self.tag == .product) all = all.multiply(other) catch return null else if (!all.eql(other)) return null;
+        }
+        return if (self.tag == .invert) all.invert() else all;
+    }
 };
 
 pub const Expression = struct {
@@ -664,6 +677,11 @@ pub const Expression = struct {
 
     pub fn needsTreeCounts(self: *const Expression) bool {
         return self.root.needsTreeCounts();
+    }
+
+    /// Whether it is a percentage and nothing else, `calc(50% * 2)` and not `calc(100% + 0px)`, where a length may stand too.
+    pub fn isPercentage(self: *const Expression) bool {
+        return (self.root.typeWithoutHint() orelse return false).is(.percent);
     }
 
     /// Whether a length in it is of a query container's size, which no style

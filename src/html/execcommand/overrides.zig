@@ -304,8 +304,8 @@ fn addedByAnchor(edit: *Edit, anchor: *Instance, command: Command, recorded: ?[]
         if (own_active == inline_formatting.isActivatedValue(command, inherited)) return false;
         return own_active == inline_formatting.isActivatedValue(command, recorded);
     }
-    if (inline_formatting.areLooselyEquivalent(edit, command, own, inherited)) return false;
-    return inline_formatting.areLooselyEquivalent(edit, command, own, recorded);
+    if (inline_formatting.areLooselyEquivalent(edit, command, anchor, own, inherited)) return false;
+    return inline_formatting.areLooselyEquivalent(edit, command, anchor, own, recorded);
 }
 
 /// record current states and values' steps 4-7 at `start_node`; with an
@@ -394,7 +394,7 @@ fn restoreTypingStyleAgainst(edit: *Edit, recorded: Overrides, node: *Instance) 
         const same = switch (pair.value) {
             .state => |state| state == inline_formatting.isActivatedValue(pair.command, effective),
             .value => |maybe| if (maybe) |value|
-                inline_formatting.areLooselyEquivalent(edit, pair.command, effective, value)
+                inline_formatting.areLooselyEquivalent(edit, pair.command, node, effective, value)
             else
                 true,
         };
@@ -448,9 +448,9 @@ pub fn restoreStatesAndValues(edit: *Edit, recorded: Overrides) !void {
                             const differs = if (try valueOverride(edit, .font_size)) |size|
                                 !std.mem.eql(u8, size, override)
                             else
-                                !inline_formatting.areLooselyEquivalent(edit, .font_size, try inline_formatting.effectiveValue(edit, node.?, .font_size), override);
+                                !(try inline_formatting.hasEffectiveValue(edit, node.?, .font_size, override));
                             if (!differs) continue;
-                            const legacy = @import("style_values.zig").legacyFontSizeFor(inline_formatting.overrideToPixels(override));
+                            const legacy = inline_formatting.legacySizeOfOverride(override, node);
                             const digits = [_][]const u8{ "1", "2", "3", "4", "5", "6", "7" };
                             _ = try inline_formatting.action(edit, .font_size, digits[legacy - 1]);
                         },

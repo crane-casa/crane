@@ -104,7 +104,7 @@ const Spawner = struct {
         /// never asks for a wrapper does.
         ask,
         /// engine.traceChild from the object being torn down, then
-        /// releaseIfUnwrapped - what mark resource timing does (holdEntry).
+        /// releaseIfUnwrapped - what an owner that keeps a child by an edge does.
         trace,
     };
 
