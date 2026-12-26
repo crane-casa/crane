@@ -124,6 +124,8 @@ pub const HashAlgorithm = hash.HashAlgorithm;
 pub const violations = @import("violations.zig");
 /// §5.5 report a violation: what a violation carries to its global's side.
 pub const violation_events = @import("violation_events.zig");
+/// A violation in words, for the console.
+pub const violation_text = @import("violation_text.zig");
 /// §4.2.3 should element's inline type behavior be blocked, per policy.
 pub const inline_check = @import("inline_check.zig");
 /// §4.4.1 and §4.5.1: string and WebAssembly compilation, per policy.

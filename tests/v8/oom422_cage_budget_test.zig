@@ -18,12 +18,14 @@ const engine = @import("engine");
 const interfaces = @import("interfaces");
 const v8 = @import("v8");
 
-/// The test build's hook (cage_budget.zig): the budget's capacity (0: the
+/// The test build's hook (cage_budget.zig): the budget's capacity and how
+/// long an agent waits for what the others give back (each with 0 for the
 /// production one), what is granted, how many idle agents the production
 /// budget holds, the asks and nudges so far, and the agents checked in the
 /// middle of their end (memory_limit.uninstall) with how many of them a
 /// nudge would have reached.
 extern fn crane_test_set_cage_budget_capacity(bytes: usize) usize;
+extern fn crane_test_set_cage_budget_wait(ns: u64) u64;
 extern fn crane_test_cage_budget_granted() usize;
 extern fn crane_test_cage_budget_idle_admission() usize;
 extern fn crane_test_cage_budget_asks() usize;
@@ -481,6 +483,35 @@ test "a young generation grows into the room that the agent's old one was promis
     try onThread(youngOutOfOwnRoom);
 }
 
+fn youngOutOfLittleRoom() !void {
+    const before = crane_test_cage_budget_granted();
+    const previous = crane_test_set_cage_budget_capacity(before + 200 * mb);
+    defer _ = crane_test_set_cage_budget_capacity(previous);
+    var agent: Agent = undefined;
+    try agent.init();
+    defer agent.deinit();
+    // More than half of what its old generation has, so twice the heap leaves nothing, and there is nothing beside what it has.
+    var buffer: [256]u8 = undefined;
+    try agent.expect("filled", try fillScript(&buffer, 60));
+    engine.requestGarbageCollection(agent.agent);
+    const held = crane_test_cage_budget_granted();
+    try std.testing.expect(held - before <= 110 * mb);
+    _ = crane_test_set_cage_budget_capacity(held);
+    // About 2 MB that survive: one step of the young generation.
+    try agent.expect("60000", "globalThis.kept = []; for (let i = 0; i < 30000; i++) { const n = kept.length; kept.push('k' + n, () => n); } String(kept.length)");
+    try std.testing.expect(v8.ffi.v8_Isolate_YoungSemispace(@ptrCast(@alignCast(agent.agent))) >= 3 * mb / 2);
+    try std.testing.expectEqual(held, crane_test_cage_budget_granted());
+    try std.testing.expectEqual(@as(u32, 0), agent.heard.limit_calls.load(.monotonic));
+}
+
+test "a young generation grows although its agent's old one uses more than half of its room, and nobody has to give or to wait (GitHub #1243)" {
+    try onThread(youngOutOfLittleRoom);
+}
+
+/// How long an agent waits for the others in a test whose others answer, or whose host ends it: a limit to give up at. The two
+/// seconds of production can go by on a busy machine before a thread has its turn.
+const until_answered_ns = 60 * std.time.ns_per_s;
+
 /// An idle Browser's loop, until `all` agents are done: it answers a nudge with a collection.
 fn idleUntil(agent: *Agent, done: *const std.atomic.Value(u32), all: u32) void {
     var answered = crane_test_cage_budget_nudges();
@@ -542,6 +573,8 @@ test "an agent at its ceiling waits for what an idle one gives back, and is not 
     var shared: Shared = .{};
     const previous = crane_test_set_cage_budget_capacity(before + 200 * mb);
     defer _ = crane_test_set_cage_budget_capacity(previous);
+    const previous_wait = crane_test_set_cage_budget_wait(until_answered_ns);
+    defer _ = crane_test_set_cage_budget_wait(previous_wait);
     const idle_thread = try std.Thread.spawn(.{ .stack_size = 16 * mb }, Run.idle, .{&shared});
     const asker_thread = try std.Thread.spawn(.{ .stack_size = 16 * mb }, Run.asker, .{&shared});
     asker_thread.join();
@@ -574,4 +607,146 @@ fn fewerFree() !void {
 
 test "where a build lets young generations grow large, the more agents share the process the smaller the next one's may be, never under 24 MB (GitHub #1243)" {
     try onThread(fewerFree);
+}
+
+/// Objects made without a pause, 7 MB of them kept at a time: what the young generation and the old one both grow with.
+const busy_script = "let kept = []; for (let turn = 0; turn < 300; turn++) { for (let i = 0; i < 4000; i++) kept.push({ i, at: [i, i + 1], name: 'n' + i }); if (kept.length > 80000) kept = kept.slice(40000); } kept = null; 'rested'";
+
+test "busy agents whose budget is soon all promised, and would hold more than twice what they use, all come to their end (GitHub #1243)" {
+    const agents = 6;
+    const Shared = struct {
+        made: std.atomic.Value(u32) = .init(0),
+        done: std.atomic.Value(u32) = .init(0),
+        results: [agents]anyerror!void = @splat({}),
+    };
+    const Run = struct {
+        fn thread(shared: *Shared, index: usize) void {
+            shared.results[index] = steps(shared);
+        }
+
+        fn steps(shared: *Shared) !void {
+            // Counted whatever comes of it, so that nobody waits for this one.
+            var made = false;
+            var done = false;
+            defer if (!made) {
+                _ = shared.made.fetchAdd(1, .acq_rel);
+            };
+            defer if (!done) {
+                _ = shared.done.fetchAdd(1, .acq_rel);
+            };
+            test_process.start();
+            var agent: Agent = undefined;
+            try agent.init();
+            defer agent.deinit();
+            _ = shared.made.fetchAdd(1, .acq_rel);
+            made = true;
+            // (One that waits for the others here is as idle as one that is done.)
+            idleUntil(&agent, &shared.made, agents);
+            try agent.expect("rested", busy_script);
+            try std.testing.expectEqual(@as(u32, 0), agent.heard.limit_calls.load(.monotonic));
+            _ = shared.done.fetchAdd(1, .acq_rel);
+            done = true;
+            idleUntil(&agent, &shared.done, agents);
+        }
+    };
+    if (engine.capabilities.memory_limit == .unsupported) return error.SkipZigTest;
+    test_process.start();
+    const before = crane_test_cage_budget_granted();
+    // The first is promised half of it, and the young generations alone grow to more than a third. Each needs 24 MB for that one, and
+    // for its old one twice what it uses, 16 at the most: where V8's own threads have to wait for a processor, garbage lies longer.
+    const previous = crane_test_set_cage_budget_capacity(before + 400 * mb);
+    defer _ = crane_test_set_cage_budget_capacity(previous);
+    const previous_wait = crane_test_set_cage_budget_wait(until_answered_ns);
+    defer _ = crane_test_set_cage_budget_wait(previous_wait);
+    var shared: Shared = .{};
+    var threads: [agents]std.Thread = undefined;
+    for (&threads, 0..) |*thread, i| thread.* = try std.Thread.spawn(.{ .stack_size = 16 * mb }, Run.thread, .{ &shared, i });
+    for (threads) |thread| thread.join();
+    for (shared.results) |result| try result;
+    try std.testing.expectEqual(before, crane_test_cage_budget_granted());
+}
+
+test "an agent that its host ends while it waits for the others' room waits no longer (GitHub #1243)" {
+    const Shared = struct {
+        idle_made: std.atomic.Value(bool) = .init(false),
+        asker: std.atomic.Value(?*engine.Agent) = .init(null),
+        /// Its script has come to its end, or it was not made.
+        asker_ran: std.atomic.Value(bool) = .init(false),
+        /// Its host is done with it, and it may go: until then it stays, whatever became of its script.
+        host_done: std.atomic.Value(bool) = .init(false),
+        asker_ended: std.atomic.Value(bool) = .init(false),
+        idle_result: anyerror!void = {},
+        asker_result: anyerror!void = {},
+
+        fn waitFor(flag: *const std.atomic.Value(bool)) void {
+            while (!flag.load(.acquire)) std.Thread.yield() catch {};
+        }
+    };
+    const Run = struct {
+        /// The first agent has half of the budget, and nobody is there to answer for it, as in a page that a dialog holds.
+        fn idle(shared: *Shared) void {
+            shared.idle_result = idleSteps(shared);
+            shared.idle_made.store(true, .release);
+        }
+
+        fn idleSteps(shared: *Shared) !void {
+            test_process.start();
+            var agent: Agent = undefined;
+            try agent.init();
+            defer agent.deinit();
+            shared.idle_made.store(true, .release);
+            Shared.waitFor(&shared.asker_ended);
+        }
+
+        fn asker(shared: *Shared) void {
+            shared.asker_result = askerSteps(shared);
+            shared.asker_ran.store(true, .release);
+            shared.asker_ended.store(true, .release);
+        }
+
+        fn askerSteps(shared: *Shared) !void {
+            test_process.start();
+            Shared.waitFor(&shared.idle_made);
+            var agent: Agent = undefined;
+            try agent.init();
+            defer agent.deinit();
+            defer {
+                shared.asker_ran.store(true, .release);
+                Shared.waitFor(&shared.host_done);
+            }
+            _ = crane_test_set_cage_budget_capacity(crane_test_cage_budget_granted());
+            shared.asker.store(agent.agent, .release);
+            var buffer: [256]u8 = undefined;
+            if (agent.run(try fillScript(&buffer, 60))) |value| {
+                std.testing.allocator.free(value);
+                return error.ScriptRanAfterItsHostEndedIt;
+            } else |_| {}
+            // Its host knows: it did it.
+            try std.testing.expectEqual(@as(u32, 0), agent.heard.limit_calls.load(.monotonic));
+        }
+    };
+    if (engine.capabilities.memory_limit == .unsupported) return error.SkipZigTest;
+    test_process.start();
+    const before = crane_test_cage_budget_granted();
+    var shared: Shared = .{};
+    const previous = crane_test_set_cage_budget_capacity(before + 200 * mb);
+    defer _ = crane_test_set_cage_budget_capacity(previous);
+    const previous_wait = crane_test_set_cage_budget_wait(until_answered_ns);
+    defer _ = crane_test_set_cage_budget_wait(previous_wait);
+    const nudges = crane_test_cage_budget_nudges();
+    const idle_thread = try std.Thread.spawn(.{ .stack_size = 16 * mb }, Run.idle, .{&shared});
+    const asker_thread = try std.Thread.spawn(.{ .stack_size = 16 * mb }, Run.asker, .{&shared});
+    // It has asked, and waits: the others are nudged ten times in each second of that.
+    while (crane_test_cage_budget_nudges() < nudges + 2 and !shared.asker_ran.load(.acquire)) std.Thread.yield() catch {};
+    const ran_before = shared.asker_ran.load(.acquire);
+    if (shared.asker.load(.acquire)) |agent| engine.killAgent(agent);
+    const at_its_end = crane_test_cage_budget_nudges();
+    shared.host_done.store(true, .release);
+    asker_thread.join();
+    idle_thread.join();
+    try shared.idle_result;
+    try shared.asker_result;
+    try std.testing.expect(!ran_before);
+    try std.testing.expect(crane_test_cage_budget_nudges() <= at_its_end + 2);
+    try std.testing.expectEqual(before, crane_test_cage_budget_granted());
 }

@@ -3154,7 +3154,7 @@ const DispatchReporter = struct {
     fn report(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
         const self: *DispatchReporter = @ptrCast(@alignCast(host.?));
         // DOM inner invoke 2.13.1: report for the callback's associated realm.
-        reportException(self.realm, info);
+        @import("html").report_exception.reportForRealm(self.realm, info);
         // DOM inner invoke 2.13.2: set the legacy output flag, if given.
         if (self.did_throw) |flag| flag.* = true;
     }
@@ -3164,30 +3164,6 @@ const DispatchReporter = struct {
         return .{ .report = .{ .report = report, .host = self } };
     }
 };
-
-/// DOM inner invoke step 2.11 / the event handler processing algorithm's
-/// rethrow: HTML "report an exception" for the global of the realm the engine
-/// names - the callback's associated realm - or else the target's (`host`).
-fn reportException(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
-    const target_realm: runtime.Context = @ptrCast(@alignCast(host orelse return));
-    const realm = info.realm orelse target_realm;
-    const record = realm.getRealm() orelse return;
-    const global: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return));
-    // Step 2's error information is the engine's, extracted where the
-    // exception was thrown.
-    const extracted: runtime.ErrorInfo = .{
-        .message = info.message,
-        .filename = info.filename,
-        .lineno = info.lineno,
-        .colno = info.colno,
-        .error_value = if (info.error_value == .undefined) null else info.error_value,
-        .muted = info.muted,
-        // The callback's realm: an isolated world's error event is that
-        // world's only (report_exception).
-        .realm = realm,
-    };
-    _ = @import("html").report_exception.reportErrorInfo(global, &extracted, .{});
-}
 
 /// Operation: when (Observable)
 /// Spec: https://wicg.github.io/observable-api/#dom-eventtarget-when

@@ -146,6 +146,8 @@ pub fn javascriptUrlInlineChecks(
             .policy = policy,
             .effective_directive = inline_check.effectiveDirectiveForInlineCheck(.navigation),
             .resource = .@"inline",
+            .inline_type = .navigation,
+            .source = request.serialized_url,
             .sample = violation_events.sampleFor(directive, request.serialized_url),
         });
         // 4.1.1.6.

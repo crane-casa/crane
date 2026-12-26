@@ -393,10 +393,17 @@ pub const Collector = struct {
     pub fn loadingFailed(self: *Collector, allocator: Allocator, params: std.json.ObjectMap) !void {
         const r = self.byRequestId(str(params.get("requestId"))) orelse return;
         // Chrome names no error for a request a client's list refused, only
-        // the reason: the list says which error that is.
+        // the reason: the list says which error that is. Nor for one that a
+        // rule of the page's refused, which reads as in DevTools' own network
+        // panel.
         const named = str(params.get("errorText"));
-        const refused = named.len == 0 and params.get("blockedReason") != null;
-        const copy = try allocator.dupe(u8, if (refused) "net::ERR_BLOCKED_BY_CLIENT" else named);
+        const reason = str(params.get("blockedReason"));
+        const copy = if (named.len > 0 or reason.len == 0)
+            try allocator.dupe(u8, named)
+        else if (std.mem.eql(u8, reason, "inspector"))
+            try allocator.dupe(u8, "net::ERR_BLOCKED_BY_CLIENT")
+        else
+            try std.fmt.allocPrint(allocator, "blocked:{s}", .{reason});
         if (r.failure) |f| allocator.free(f);
         r.failure = copy;
         r.finished = true;
@@ -528,7 +535,7 @@ test "headers: lower-cased names, merged in place, multi-line values joined" {
     try std.testing.expectEqualStrings("p, q", headers.get("x-two").?);
 }
 
-test "a request a client's blocked URLs refused reads net::ERR_BLOCKED_BY_CLIENT: the event names only the reason" {
+test "a request a client's blocked URLs refused reads net::ERR_BLOCKED_BY_CLIENT, and one a policy did its name: the event names only the reason" {
     const allocator = std.testing.allocator;
     var collector: Collector = .{};
     defer collector.deinit(allocator);
@@ -543,6 +550,12 @@ test "a request a client's blocked URLs refused reads net::ERR_BLOCKED_BY_CLIENT
     defer failed.deinit();
     try collector.loadingFailed(allocator, failed.value.object);
     try std.testing.expectEqualStrings("net::ERR_BLOCKED_BY_CLIENT", try collector.byRequestId("1.1").?.statusText(allocator));
+    const by_policy = try std.json.parseFromSlice(std.json.Value, allocator,
+        \\{"requestId":"1.1","type":"Script","errorText":"","canceled":false,"blockedReason":"csp"}
+    , .{});
+    defer by_policy.deinit();
+    try collector.loadingFailed(allocator, by_policy.value.object);
+    try std.testing.expectEqualStrings("blocked:csp", try collector.byRequestId("1.1").?.statusText(allocator));
 }
 
 test "redacted header lines: names kept, values off devtools-frontend's allowlist redacted" {

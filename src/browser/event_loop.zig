@@ -1134,7 +1134,7 @@ pub const EventLoop = struct {
         // caller, which may be waiting for what that work did, hears of it
         // within the millisecond it always did - and while something the
         // turn moves may be ready without a word to the sink (`waitCapMs`:
-        // the fetches in flight, the engine's background work). A turn that
+        // the engine's background work, a few waits of a fetch's). A turn that
         // found nothing to do otherwise sleeps until its next wake-up, as
         // Chromium's pump sleeps with no delayed work
         // (MessagePumpDefault::Run: event_.Wait()) and as this Browser's
@@ -1411,16 +1411,18 @@ pub const EventLoop = struct {
     /// when work came while the turn ran - a command step 3b ran may have
     /// queued a task, or the engine a task due now; a millisecond
     /// (native_timer.zig max_block_ms, the worker loop's busy slice) while
-    /// what the turn moves may be ready with no word to the sink - the
-    /// fetches in flight, pumped each turn, and the engine's background
-    /// work; otherwise no cap: every other source of work posts to the sink
-    /// or is a deadline step 3 counted.
+    /// the engine's background work may be ready with no word to the sink;
+    /// as long as the fetches in flight say, for the few things that they
+    /// have to ask for (AgentFetches.sleepBoundMs); otherwise no cap: every
+    /// other source of work posts to the sink or is a deadline step 3
+    /// counted. docs/event-loop-wake-ups.md lists each thing that a turn
+    /// looks at with what wakes the loop for it: a new one needs its row.
     fn waitCapMs(self: *Self) u64 {
         if (self.runnableQueued() or self.sink.hasPosted() or self.deferredPending()) return 0;
         var cap: u64 = std.math.maxInt(u64);
         if (engine.nextEngineTaskDelay(self.agent)) |ns| cap = ceilMs(ns);
-        if (self.fetches) |fetches| if (fetches.inFlight() > 0) {
-            cap = @min(cap, TimerManager.max_block_ms);
+        if (self.fetches) |fetches| if (fetches.sleepBoundMs()) |ms| {
+            cap = @min(cap, ms);
         };
         if (engine.hasPendingEngineWork(self.agent)) cap = @min(cap, TimerManager.max_block_ms);
         return cap;
@@ -1971,6 +1973,10 @@ pub const EventLoop = struct {
             // Gecko's InputLow: an input event while a frame is armed waits
             // for the page's tasks.
             if (self.drain_read == end) {
+                // There may be none: the turn began for the page's scheduler
+                // alone, and what ran between tasks took the last of its
+                // tasks in front (a client closed the page).
+                if (self.input_read == input_end) break;
                 self.runInputTask(after);
                 progressed = true;
                 continue;
@@ -4322,4 +4328,31 @@ test "a page's scheduler: a task waits with its document, and goes with it" {
     try tasks[5].schedule(.background);
     endTestLoop(&loop);
     try testing.expectEqualStrings("-4-5-6", log.items);
+}
+
+test "a page's scheduler: what runs between tasks takes the last task in front with its document, and the drain is over" {
+    var loop = try testLoop();
+    defer endTestLoop(&loop);
+    var log: std.ArrayListUnmanaged(u8) = .empty;
+    defer log.deinit(testing.allocator);
+    // A client closes the page: its document ends between two tasks.
+    const Closing = struct {
+        loop: *EventLoop,
+        document: TestDocument = .{},
+
+        fn run(data: ?*anyopaque) void {
+            const self: *@This() = @ptrCast(@alignCast(data.?));
+            self.loop.discardDocumentTasks(&self.document, 0);
+        }
+    };
+    var closing: Closing = .{ .loop = &loop };
+    for ([_]runtime.ScheduledPriority{ .user_blocking, .user_visible }, "12") |priority, name| {
+        var waiting: Scheduled = .{ .log = &log, .name = name, .loop = &loop };
+        waiting.entry.document = &closing.document;
+        try waiting.schedule(priority);
+        loop.eventLoop().queueTask(.{ .callback = &Closing.run, .context = &closing, .source = .internal, .in_parallel = true });
+        try testing.expect(loop.drainTasks(&TestDocument.classify, &noCheckpoint));
+        try testing.expect(!loop.runnableQueued());
+    }
+    try testing.expectEqualStrings("-1-2", log.items);
 }

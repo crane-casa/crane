@@ -1,4 +1,4 @@
-// Pictures of the kinds that pages have, made here so that none has to be fetched: PNG of every colour type and depth, each row filtered in another of its five ways; GIF, still and moving; BMP.
+// Pictures of the kinds that pages have, made here so that none has to be fetched: PNG of every colour type and depth, each row filtered in another of its five ways; GIF, still and moving; BMP; JPEG, in colour with each way to thin out the colours, and grey. WebP and AVIF, which take an encoder, lie beside the page: a photograph and a drawing with opacity of each.
 const bytesOf = (text) => Uint8Array.from(text, (c) => c.charCodeAt(0));
 const join = (parts) => {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
@@ -133,6 +133,95 @@ const bmp = (w, h, depth) => {
   for (let i = 0; i < line * h; i++) view.setUint8(start + i, shade(i % line, (i / line) | 0));
   return new Blob([view], { type: 'image/bmp' });
 };
+// `across` by `down` pixels to a sample of colour; 0: grey. Every symbol of a kind has a code of one length, which is a table of codes like any other.
+const jpeg = (w, h, across, down) => {
+  const order = [], symbols = [0, 0xf0], out = [], short = (n) => [n >> 8, n & 255];
+  for (let s = 0; s < 15; s++) {
+    for (let i = 0; i <= s; i++) {
+      const row = s % 2 ? i : s - i;
+      if (row < 8 && s - row < 8) order.push(row * 8 + s - row);
+    }
+  }
+  for (let run = 0; run < 16; run++) for (let size = 1; size < 11; size++) symbols.push(run << 4 | size);
+  const codes = new Map(symbols.map((symbol, code) => [symbol, code]));
+  const wave = Float64Array.from(
+    { length: 64 },
+    (_, i) => Math.cos((2 * (i & 7) + 1) * (i >> 3) * Math.PI / 16) * (i < 8 ? Math.SQRT1_2 : 1) / 2,
+  );
+  let held = 0, bits = 0;
+  const put = (value, size) => {
+    held = held << size | value;
+    for (bits += size; bits >= 8; bits -= 8) {
+      const byte = held >> (bits - 8) & 255;
+      out.push(byte);
+      if (byte === 255) out.push(0);
+    }
+    held &= (1 << bits) - 1;
+  };
+  const number = (n) => {
+    const size = 32 - Math.clz32(Math.abs(n));
+    return [size, n < 0 ? n + (1 << size) - 1 : n];
+  };
+  const rows = new Float64Array(64), numbers = new Int32Array(64);
+  const block = (at, last) => {
+    for (let y = 0; y < 8; y++) {
+      for (let u = 0; u < 8; u++) {
+        let sum = 0;
+        for (let x = 0; x < 8; x++) sum += (at(x, y) - 128) * wave[u * 8 + x];
+        rows[y * 8 + u] = sum;
+      }
+    }
+    order.forEach((where, k) => {
+      const u = where & 7, v = where >> 3;
+      let sum = 0;
+      for (let y = 0; y < 8; y++) sum += rows[y * 8 + u] * wave[v * 8 + y];
+      numbers[k] = Math.round(sum / (3 + k));
+    });
+    const [size, value] = number(numbers[0] - last);
+    put(size, 4);
+    put(value, size);
+    let run = 0;
+    for (let k = 1; k < 64; k++) {
+      if (numbers[k] === 0) {
+        run++;
+        continue;
+      }
+      for (; run > 15; run -= 16) put(1, 8);
+      const [size, value] = number(numbers[k]);
+      put(codes.get(run << 4 | size), 8);
+      put(value, size);
+      run = 0;
+    }
+    if (run) put(0, 8);
+    return numbers[0];
+  };
+  const wide = across || 1, high = down || 1, last = [0, 0, 0];
+  for (let top = 0; top < h; top += 8 * high) {
+    for (let left = 0; left < w; left += 8 * wide) {
+      for (let j = 0; j < high; j++) {
+        for (let i = 0; i < wide; i++) {
+          last[0] = block((x, y) => shade(left + i * 8 + x, top + j * 8 + y), last[0]);
+        }
+      }
+      for (let c = 1; across && c < 3; c++) {
+        last[c] = block((x, y) => shade((left + x * wide) >> c, top + y * high), last[c]);
+      }
+    }
+  }
+  put(127, 7);
+  const parts = across ? [1, 2, 3] : [1];
+  const lengths = (at, n) => Array.from({ length: 16 }, (_, i) => i === at - 1 ? n : 0);
+  return new Blob([join([
+    [0xff, 0xd8, 0xff, 0xdb, 0, 67, 0, ...order.map((_, k) => 3 + k)],
+    [0xff, 0xc0, 0, 8 + 3 * parts.length, 8, ...short(h), ...short(w), parts.length],
+    parts.flatMap((c) => [c, c === 1 ? wide << 4 | high : 0x11, 0]),
+    [0xff, 0xc4, 0, 31, 0, ...lengths(4, 12), ...Array(12).keys()],
+    [0xff, 0xc4, 0, 19 + symbols.length, 0x10, ...lengths(8, symbols.length), ...symbols],
+    [0xff, 0xda, 0, 6 + 2 * parts.length, parts.length, ...parts.flatMap((c) => [c, 0]), 0, 63, 0],
+    out,
+    [0xff, 0xd9],
+  ])], { type: 'image/jpeg' });
+};
 const show = async (blob, w, h) => {
   const address = URL.createObjectURL(blob);
   for (let i = 0; i < 4; i++) {
@@ -174,6 +263,20 @@ step('gif', async () => {
 });
 step('bmp', async () => {
   for (const depth of [8, 24, 32]) await show(bmp(160, 90, depth), 160, 90);
+});
+let jpegs;
+step('jpeg', async () => {
+  jpegs ??= [[2, 2], [2, 1], [1, 1], [0, 0]].map(([across, down]) => jpeg(240, 135, across, down));
+  for (const blob of jpegs) await show(blob, 240, 135);
+});
+step('webp and avif', async () => {
+  const files = [
+    ['photo.webp', 129, 70],
+    ['drawing.webp', 37, 23],
+    ['photo.avif', 200, 150],
+    ['drawing.avif', 37, 23],
+  ];
+  for (const [name, w, h] of files) await show(await (await fetch(name)).blob(), w, h);
 });
 step('what is no picture', async () => {
   for (let i = 0; i < 20; i++) {

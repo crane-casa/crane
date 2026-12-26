@@ -96,6 +96,11 @@ pub const Options = struct {
     /// and no flag (memory_pool.zig, which has the values and what each
     /// measured).
     memory_pool_timeout_s: ?u32,
+    /// `-Dv8-heap-growth-ceiling`: to how many percent of what lived after a
+    /// full collection a heap may grow until the next; null, not given, is
+    /// the adapter's default (heap_growth.zig, which has V8's rule, the paper
+    /// it is from, and what each value measured).
+    heap_growth_ceiling: ?u16,
     /// `-Dsnapshot-generator-optimize`: the snapshot generator's mode, for a
     /// diagnosis; null, not given, is its fixed mode
     /// (build/snapshot_generator_mode.zig, `addStartupData`).
@@ -225,6 +230,11 @@ pub fn declareOptions(b: *std.Build, target: std.Build.ResolvedTarget) Options {
             "v8-memory-pool-timeout-s",
             "V8: how many seconds its page pool keeps a page a collection freed before the operating system gets it back (default: not given = V8's own pool, 8 s, as Chrome ships - src/runtime/engines/v8/memory_pool.zig default_timeout_s); 0 = no pool: memory back at once, for a host of many short-lived pages",
         ),
+        .heap_growth_ceiling = b.option(
+            u16,
+            "v8-heap-growth-ceiling",
+            "V8: to how many percent of what lived after a full collection a heap may grow until the next (default: 200, src/runtime/engines/v8/heap_growth.zig default_ceiling; V8 16.0's own, and Chrome's, is 400): less holds less memory and collects more often",
+        ),
         .snapshot_generator_optimize = b.option(
             std.builtin.OptimizeMode,
             "snapshot-generator-optimize",
@@ -292,6 +302,7 @@ pub fn apply(options: Options, adapter_options: *std.Build.Step.Options) void {
     adapter_options.addOption(bool, "wrapper_trace_check", options.wrapper_trace_check);
     adapter_options.addOption(bool, "young_objects", options.young_objects);
     adapter_options.addOption(?u32, "memory_pool_timeout_s", options.memory_pool_timeout_s);
+    adapter_options.addOption(?u16, "heap_growth_ceiling", options.heap_growth_ceiling);
     adapter_options.addOption(bool, "jitless", options.jitless);
     adapter_options.addOption(bool, "v8_compilation_cache", options.compilation_cache);
     adapter_options.addOption([]const u8, "v8_extra_flags", std.mem.trim(u8, options.extra_flags, " "));

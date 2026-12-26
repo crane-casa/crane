@@ -1,6 +1,7 @@
 # Workflow: A Zig package tarball with a top directory can hash two ways
 
 **Date**: 2026-12-06
+**Status** (2026-12-25, #1355): met again with ECMA-262's tests, 53,687 files that GitHub's archive has under a directory of its own: one `zig fetch` of that address on a shared host, and every tree that named the package failed its configure there. A git address (`git+https://github.com/tc39/test262#<commit>`) has no such directory. It gives the same hash, and a build accepts it before and after a `zig fetch` by hand (checked on Linux and on a Mac). For a repository on GitHub that is the address to pin.
 **Status** (2026-12-08, GitHub #209): build.zig.zon now fetches the same googlesource archive from a byte-for-byte mirror, the release asset https://github.com/crane-casa/boringssl/releases/download/source-5b83e5d1abf0/boringssl-5b83e5d1abf0ae0033ae52ab579d906b67633b2c.tar.gz (same content hash, N-V-__8AACkfeA4Xius8...), because a 503 from googlesource failed a cold build. Seed a cache from the URL build.zig.zon names (the mirror); googlesource's own URL still gives the same hash, and a codeload tarball still does not.
 **Lesson**: Pin a large C/C++ package from an archive with no top directory (BoringSSL's googlesource `+archive`), and seed a host's Zig cache from that same URL: with the pinned Zig 0.17, `zig fetch` and the build's own fetch disagreed on GitHub's codeload tarball of BoringSSL, and the global cache keeps the raw archive under the content hash.
 

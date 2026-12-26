@@ -163,6 +163,7 @@ pub fn protocolErrorInfo(info: *const ffi.V8ErrorInfo, realm: ?Context) engine.E
         .error_value = if (info.exception) |exception| .{ .handle = .{ .ptr = exception } } else JSValue.jsUndefined,
         .realm = realm,
         .muted = info.muted,
+        .thrown_at = @ptrCast(info),
     };
 }
 

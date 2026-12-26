@@ -19,10 +19,16 @@ const HeaderList = @import("../internal/header_list.zig").HeaderList;
 /// Fetch "append a request `Cookie` header" for `request`: the value to
 /// append, or null when there is nothing to send. OWNED.
 pub fn requestCookieHeader(allocator: Allocator, request: *const InternalRequest) !?[]const u8 {
+    return requestCookieHeaderTo(allocator, request, request.currentUrl());
+}
+
+/// `requestCookieHeader` for `request` as it is sent to `sent_url`: its current
+/// URL, or the one that a client which held it gave.
+pub fn requestCookieHeaderTo(allocator: Allocator, request: *const InternalRequest, sent_url: []const u8) !?[]const u8 {
     // 1. If the user agent is configured to disable cookies for request,
     //    then it should return.
     const jar = request.cookie_jar orelse return null;
-    const url = RequestUrl.of(request.currentUrl()) orelse return null;
+    const url = RequestUrl.of(sent_url) orelse return null;
     if (!cookiestore.http_integration.hasCookiesForHost(jar, url.host)) return null;
     // 2. Let sameSite be the result of determining the same-site mode for
     //    request.

@@ -151,7 +151,7 @@ test "hc1 cache: clearing an origin removes its responses in every partition" {
     store.publish(try entry(allocator, "q", "https://a.test:443/y?z", "2"));
     store.publish(try entry(allocator, "p", "https://a.test:8443/x", "3"));
     store.publish(try entry(allocator, "p", "https://b.test/x", "4"));
-    store.clearOrigin("https://a.test");
+    store.clearOrigin("https://a.test", 0);
     try std.testing.expect(store.lookup("p", "https://a.test/x", true) == null);
     try std.testing.expect(store.lookup("q", "https://a.test:443/y?z", true) == null);
     store.lookup("p", "https://a.test:8443/x", true).?.release();

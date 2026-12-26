@@ -64,6 +64,16 @@ pub const Violation = struct {
     /// The first 40 characters of the inline source, when the violated
     /// directive asks for a sample; else empty.
     sample: []const u8 = "",
+    /// For an inline violation: the behaviour that was checked, and its source
+    /// (`violation_text`: the hash that would have let it in). `source` is
+    /// BORROWED for the call, as everything here.
+    inline_type: ?@import("inline_check.zig").InlineType = null,
+    source: []const u8 = "",
+    /// For a trusted types sink: the type that it takes ("TrustedHTML").
+    expected_type: []const u8 = "",
+    /// The script that did it is told by an exception, whose message says the
+    /// same: an EvalError, a CompileError.
+    thrown: bool = false,
     /// The location of the script that started what the violation was
     /// found in, when no script is running as it is found: a request's
     /// (fetch.internal.InternalRequest.csp_violation_location). The

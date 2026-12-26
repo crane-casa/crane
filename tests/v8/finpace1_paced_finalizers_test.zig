@@ -554,13 +554,31 @@ test "inside a callback the fresh finalizers run in slices too" {
 // whatever the budget (the bound), so the page's script runs before the
 // collection, and the objects are held strongly until all are armed at once
 // (a scavenge while they are made would queue the first ones earlier).
+/// Returns when calls that do nothing cost the same three times in a row: when
+/// what V8's helper threads had to do for the collection is over.
+fn settle(page: Page) !void {
+    var last: u64 = 0;
+    var same: usize = 0;
+    for (0..100_000) |_| {
+        var counter = try instruction_count.Counter.start();
+        defer counter.deinit();
+        try invoke(page, "nothing");
+        const cost = counter.read();
+        same = if (@max(cost, last) - @min(cost, last) <= last / 20) same + 1 else 0;
+        if (same == 2) return;
+        last = cost;
+        std.Thread.yield() catch {};
+    }
+    return error.TheHelperThreadsNeverRest;
+}
+
 test "inside a callback, a look's cost does not grow with the records that wait" {
     const self = try begin(0, 100_000, 0);
     defer end();
     const page = self.page;
     defer Builtins.page = null;
     try Builtins.define(page);
-    try page.run("globalThis.look = function () { kept.cancelBubble = false; };");
+    try page.run("globalThis.look = function () { kept.cancelBubble = false; }; globalThis.nothing = function () {};");
     try self.hold(100_000);
     self.armHeld();
     self.collect();
@@ -580,6 +598,12 @@ test "inside a callback, a look's cost does not grow with the records that wait"
     // come first"): a host that deschedules the thread inside a look
     // (finflake1: 36 ms on chat2 in 1 of 32 loaded launches) moves no count.
     page.slicing(.{ .in_script_ns = 0, .gap_ns = 0, .skip_exits = 0 });
+    // On macOS a count is the whole process's (instruction_count.zig), and V8's
+    // helper threads sweep what the collection left for a while after it has
+    // returned. The first look had them in its count: half a million to 1.8
+    // million with V8 16.0, over the bound in 3 of 200 runs, and so had a call
+    // that did nothing in its place.
+    try settle(page);
     const looks = 5;
     var costliest: u64 = 0;
     for (0..looks) |_| {

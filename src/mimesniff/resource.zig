@@ -193,6 +193,7 @@ fn getMimeTypeForExtension(extension: []const u8) ?[]const u8 {
     if (std.ascii.eqlIgnoreCase(extension, ".jpeg")) return "image/jpeg";
     if (std.ascii.eqlIgnoreCase(extension, ".gif")) return "image/gif";
     if (std.ascii.eqlIgnoreCase(extension, ".webp")) return "image/webp";
+    if (std.ascii.eqlIgnoreCase(extension, ".avif")) return "image/avif";
     if (std.ascii.eqlIgnoreCase(extension, ".svg")) return "image/svg+xml";
     if (std.ascii.eqlIgnoreCase(extension, ".ico")) return "image/x-icon";
     if (std.ascii.eqlIgnoreCase(extension, ".bmp")) return "image/bmp";

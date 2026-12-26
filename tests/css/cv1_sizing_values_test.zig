@@ -29,7 +29,8 @@ test "all sizing longhands parse compute and serialize their shared value gramma
     for (names) |name| {
         const maximum = std.mem.startsWith(u8, name, "max-");
         const initial = if (maximum) "none" else "auto";
-        try check(name, initial, initial, initial);
+        // An automatic minimum is told as 0px (Sizing 3 3.2, "resolved value"; GitHub #1377).
+        try check(name, initial, initial, if (std.mem.startsWith(u8, name, "min-")) "0px" else initial);
         try check(name, if (maximum) "auto" else "none", "", null);
         for ([_][]const u8{ "min-content", "max-content", "fit-content", "stretch" }) |keyword| try check(name, keyword, keyword, keyword);
         try check(name, "0", "0px", "0px");

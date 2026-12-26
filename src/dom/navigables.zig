@@ -136,7 +136,7 @@ pub const Implementation = struct {
     /// `navigateNavigable`.
     navigate_navigable: *const fn (realm: runtime.Context, navigable: u64, source: Source, request: Request) void,
     follow_hyperlink: *const fn (subject: *runtime.Instance, user_involvement: navigation_api.UserInvolvement) void,
-    download_hyperlink: *const fn (subject: *runtime.Instance, user_involvement: navigation_api.UserInvolvement) void,
+    download_hyperlink: *const fn (subject: *runtime.Instance, user_involvement: navigation_api.UserInvolvement) bool,
     traverse_navigable: *const fn (browsing_context: *anyopaque, entry_id: u64, url: []const u8, resource: ?[]const u8, from_entry_id: u64, waiter: ?TraversalWaiter, by: TraversedBy) bool,
     /// The .push_replace apply's step-12 job for `browsing_context` (lane
     /// nav2 F1): the rest of the cross-document navigation `navigation_id`
@@ -301,10 +301,11 @@ pub fn followHyperlink(subject: *runtime.Instance, user_involvement: navigation_
 
 /// HTML "download the hyperlink created by" `subject` - an `a` or `area`
 /// element with a download attribute - with no hyperlink suffix, with
-/// `user_involvement`.
-pub fn downloadHyperlink(subject: *runtime.Instance, user_involvement: navigation_api.UserInvolvement) void {
-    const impl = implementation.get() orelse return;
-    impl.download_hyperlink(subject, user_involvement);
+/// `user_involvement`. False where it is to be followed instead: the attribute
+/// is not heard for what is of another origin (docs/deviations.md).
+pub fn downloadHyperlink(subject: *runtime.Instance, user_involvement: navigation_api.UserInvolvement) bool {
+    const impl = implementation.get() orelse return true;
+    return impl.download_hyperlink(subject, user_involvement);
 }
 
 /// A history traversal changes `browsing_context`'s document (an
@@ -610,12 +611,15 @@ fn historyDocumentInfo(document: *anyopaque, allocator: std.mem.Allocator) anyer
 ///
 /// Deviation, stated: before "destroy a child navigable" runs, the frame's
 /// document and its descendants are unloaded - pagehide and unload fire at
-/// each, children first - as Chrome, Firefox and Safari all do when an
-/// iframe is removed. HTML's "destroy a child navigable" does not unload,
+/// each, children first - as Firefox 162 and Safari do when an iframe is
+/// removed, and Chrome did up to 157; Chrome 160 fires neither (measured
+/// December 25, 2026). HTML's "destroy a child navigable" does not unload,
 /// and WPT's dom/nodes/insertion-removing-steps/insertion-removing-steps-iframe
-/// removal subtests, which assert it, fail in all three browsers; pages
-/// rely on the browsers' order (fetch/api/cors/cors-keepalive's "in unload"
-/// posts to its parent from the frame's unload handler).
+/// removal subtests assert it; pages rely on the events (fetch/api/cors/
+/// cors-keepalive's "in unload" posts to its parent from the frame's unload
+/// handler). So script runs in the middle of "remove", and "insert" and
+/// "replace" ask again what it may have changed (dom.mutation askAgain;
+/// GitHub #1532, docs/deviations.md).
 pub fn destroyChildNavigable(container: *runtime.Instance, integration: *IFrameIntegration) void {
     // Step 4: "Inform the navigation API about child navigable destruction
     // given navigable" - before the unload below, which destroys the
@@ -1302,7 +1306,8 @@ test "without an installed implementation nothing navigates" {
     var element: runtime.Instance = undefined;
     navigateByTarget(&element, .{ .target = "", .url = "about:blank" });
     followHyperlink(&element, .activation);
-    downloadHyperlink(&element, .activation);
+    // Nothing is left to follow either.
+    try std.testing.expect(downloadHyperlink(&element, .activation));
     // No population starts.
     try std.testing.expect(!traverseNavigable(@ptrCast(&element), 1, "about:blank", null, 1, .{ .traversable_id = 1, .token = 1 }, .document));
     // No commit continues.

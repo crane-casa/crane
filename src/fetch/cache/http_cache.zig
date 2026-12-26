@@ -116,6 +116,7 @@ const storage = @import("storage");
 const Persistence = @import("persistence.zig").Persistence;
 const invariant = @import("invariant");
 const request_client = @import("../internal/request_client.zig");
+const origins = @import("../internal/origins.zig");
 
 pub const Config = struct {
     /// The cap on everything stored, in bytes. 0: no HTTP cache at all.
@@ -166,7 +167,8 @@ pub const InFlight = struct {
     /// not to be reusable, its key is remembered (`HttpCache.ReuseMemo`).
     waited: std.atomic.Value(bool) = .init(false),
     /// An unsafe request to its URL succeeded while it was on its way
-    /// (`HttpCache.invalidate`; GitHub #571): what it brings is not stored.
+    /// (`HttpCache.invalidate`; GitHub #571), or its origin's cache was
+    /// cleared (`HttpCache.clearOrigin`): what it brings is not stored.
     /// Set and read under the cache's mutex, where it decides; atomic for
     /// the waiters' reads without it.
     doomed: std.atomic.Value(bool) = .init(false),
@@ -256,6 +258,13 @@ pub const InFlight = struct {
 
     fn settle(self: *InFlight) void {
         self.settled.store(true, .release);
+    }
+
+    /// Under the cache's mutex: what it brings is not stored, and its waiters
+    /// look again.
+    fn doom(self: *InFlight) void {
+        self.doomed.store(true, .release);
+        self.settle();
     }
 
     fn key(self: *const InFlight) HttpCache.Key {
@@ -851,10 +860,7 @@ pub const HttpCache = struct {
             defer unlock(self);
             for ([_]bool{ true, false }) |credentialed| {
                 var record = self.in_flight.get(.{ .partition = partition, .url = url, .credentialed = credentialed });
-                while (record) |r| : (record = r.next_writer) {
-                    r.doomed.store(true, .release);
-                    r.settle();
-                }
+                while (record) |r| : (record = r.next_writer) r.doom();
                 if (self.map.fetchRemove(.{ .partition = partition, .url = url, .credentialed = credentialed })) |kv| {
                     self.guard.noteRemoval(&self.map);
                     self.unlink(kv.value);
@@ -868,29 +874,21 @@ pub const HttpCache = struct {
 
     /// Remove every response, in every partition, whose URL's origin is the
     /// serialized `origin` (Clear Site Data's "cache" type; its caller says
-    /// whose rule).
-    pub fn clearOrigin(self: *HttpCache, origin: []const u8) void {
+    /// whose rule), and doom each such that is on its way (GitHub #1214), as
+    /// Chrome 160 and Firefox 162 do: its fetch gets it, and nobody after it.
+    ///
+    /// Not that of `writer`, a request's address (`beginWrite`; 0: nobody's):
+    /// the response whose header this is comes to the cache after the clearing
+    /// - HTTP-network fetch runs the one, HTTP-network-or-cache fetch around
+    /// it does the other - and is stored if its own `Cache-Control` says so.
+    /// Chrome does the same; Firefox keeps no such response.
+    pub fn clearOrigin(self: *HttpCache, origin: []const u8, writer: usize) void {
         defer if (self.persistence) |persistence| persistence.deleteMatching(origin, struct {
             fn matches(serialized_origin: []const u8, url: []const u8) bool {
-                return sameOrigin(url, serialized_origin);
+                return origins.serializedUrlIsOf(url, serialized_origin);
             }
         }.matches);
-        if (self.entryCount() == 0) return;
-        var gone: ?*Node = null;
-        {
-            lock(self);
-            defer unlock(self);
-            var node = self.lru_head;
-            while (node) |n| {
-                node = n.next;
-                if (!sameOrigin(n.entry.url, origin)) continue;
-                if (self.map.remove(Key.of(n.entry))) self.guard.noteRemoval(&self.map);
-                self.unlink(n);
-                n.next = gone;
-                gone = n;
-            }
-        }
-        freeNodes(self.allocator, gone);
+        self.clearMemory(origin, writer);
     }
 
     /// Remove every response, in every partition and on the disk level, and
@@ -906,20 +904,33 @@ pub const HttpCache = struct {
                 return true;
             }
         }.any);
+        self.clearMemory(null, 0);
+    }
+
+    /// `clear` and `clearOrigin` in memory: the responses of `origin`, or all,
+    /// and those on their way but `writer`'s.
+    fn clearMemory(self: *HttpCache, origin: ?[]const u8, writer: usize) void {
         if (self.entryCount() == 0 and self.in_flight_count.load(.acquire) == 0) return;
         var gone: ?*Node = null;
         {
             lock(self);
             defer unlock(self);
             var writes = self.in_flight.valueIterator();
-            while (writes.next()) |head| {
-                var record: ?*InFlight = head.*;
-                while (record) |r| : (record = r.next_writer) {
-                    r.doomed.store(true, .release);
-                    r.settle();
-                }
+            while (writes.next()) |newest| {
+                // The records of one key have one URL.
+                if (origin) |only| if (!origins.serializedUrlIsOf(newest.*.url, only)) continue;
+                var record: ?*InFlight = newest.*;
+                while (record) |r| : (record = r.next_writer) if (writer == 0 or r.owner != writer) r.doom();
             }
-            gone = self.evictTo(0);
+            var node = self.lru_head;
+            while (node) |n| {
+                node = n.next;
+                if (origin) |only| if (!origins.serializedUrlIsOf(n.entry.url, only)) continue;
+                if (self.map.remove(Key.of(n.entry))) self.guard.noteRemoval(&self.map);
+                self.unlink(n);
+                n.next = gone;
+                gone = n;
+            }
         }
         freeNodes(self.allocator, gone);
     }
@@ -1003,36 +1014,6 @@ pub const HttpCache = struct {
         std.Io.Threaded.mutexUnlock(&self.mutex);
     }
 };
-
-/// Whether the serialized `url`'s origin is the serialized `origin`: scheme,
-/// host and port, a default port (80 for http, 443 for https) equal to none.
-fn sameOrigin(url: []const u8, origin: []const u8) bool {
-    const a = originParts(url) orelse return false;
-    const b = originParts(origin) orelse return false;
-    return std.ascii.eqlIgnoreCase(a.scheme, b.scheme) and std.ascii.eqlIgnoreCase(a.host, b.host) and a.port == b.port;
-}
-
-const OriginParts = struct { scheme: []const u8, host: []const u8, port: u16 };
-
-fn originParts(url: []const u8) ?OriginParts {
-    const sep = std.mem.indexOf(u8, url, "://") orelse return null;
-    const scheme = url[0..sep];
-    const rest = url[sep + 3 ..];
-    const end = std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len;
-    var authority = rest[0..end];
-    if (std.mem.lastIndexOfScalar(u8, authority, '@')) |at| authority = authority[at + 1 ..];
-    var host = authority;
-    var port: u16 = if (std.ascii.eqlIgnoreCase(scheme, "https")) 443 else if (std.ascii.eqlIgnoreCase(scheme, "http")) 80 else 0;
-    // A port follows the last colon that is past an IPv6 literal's bracket.
-    if (std.mem.lastIndexOfScalar(u8, authority, ':')) |colon| {
-        const bracket = std.mem.lastIndexOfScalar(u8, authority, ']');
-        if (bracket == null or colon > bracket.?) {
-            host = authority[0..colon];
-            port = std.fmt.parseInt(u16, authority[colon + 1 ..], 10) catch return null;
-        }
-    }
-    return .{ .scheme = scheme, .host = host, .port = port };
-}
 
 test "HttpCache: a long-lived cache at its byte cap keeps half its map's unused slots free while it evicts" {
     // Lane hashmaps1: a Browser's cache, at its cap, takes a response at a

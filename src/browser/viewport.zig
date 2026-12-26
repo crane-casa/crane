@@ -156,15 +156,22 @@ fn cssPosition(value: f64) i32 {
 /// window decides again. False when no open top-level traversable of this
 /// Browser has that id.
 pub fn setOverride(scope: *runtime.BrowserScope, traversable_id: u64, size: ?ViewportSize) bool {
-    const navigables = dom.browser_state.existingNavigablesIn(scope) orelse return false;
-    for (navigables.contexts()) |traversable| {
-        if (traversable.parent != null or traversable.is_closed or traversable.id != traversable_id) continue;
-        const before = traversable.traversableViewport();
-        traversable.viewport_override = size;
-        changed(traversable, before);
-        return true;
-    }
-    return false;
+    return setDevice(scope, traversable_id, size, false);
+}
+
+/// `setOverride` for a device whose size is `size`. A `mobile` one shows a
+/// page as a phone's browser does: laid out as wide as its viewport tag
+/// says, 980 pixels without one, and as much smaller as makes that fit
+/// (html.window.viewport_tag; CDP's `mobile`). With no size it has the
+/// platform's window's.
+pub fn setDevice(scope: *runtime.BrowserScope, traversable_id: u64, size: ?ViewportSize, mobile: bool) bool {
+    const traversable = topLevel(scope, traversable_id) orelse return false;
+    const before = traversable.traversableViewport();
+    traversable.phone = null;
+    traversable.viewport_override = size;
+    if (mobile) html.window.viewport_tag.emulate(traversable, traversable.traversableViewport() orelse .{ .width = default_window.width, .height = default_window.height });
+    changed(traversable, before);
+    return true;
 }
 
 /// The traversable's viewport may have moved from `before`: when it did, its

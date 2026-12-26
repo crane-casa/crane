@@ -295,6 +295,8 @@ pub const Registry = struct {
     /// resets it; anything else that reorders the list resets it to 0 (look
     /// again).
     judged_old: usize = 0,
+    /// How many waited for the end of a callback when that was last told to the figure, and what was predicted then (`tellWaiting`).
+    waited: struct { count: usize = 0, bytes: usize = 0 } = .{},
     /// How many of `released`, from its start, the step that last let go of
     /// some of it left (`letGoOf`): more now, and a collection has found
     /// those after them since.
@@ -459,6 +461,7 @@ pub const Registry = struct {
             return true;
         }
         self.judged_old = 0;
+        self.waited = .{};
         self.shrinkReleased();
         @import("external_memory.zig").collectionOver(self.isolate, self);
         // Every recorded reference is released: what a collection's end of
@@ -565,8 +568,26 @@ pub const Registry = struct {
         // What is left of them waits for the next return here, or for the callback around this one if there is none; what of the
         // collection's still stands is told to the engine after the last.
         if (self.judged.fresh < self.released.items.len) return .{ .done = true, .waiting = innermost, .more = true };
+        self.tellWaiting();
         @import("external_memory.zig").collectionOver(self.isolate, self);
         return .{ .done = true, .waiting = self.judged.waiting };
+    }
+
+    /// Those that wait for the end of a callback are as dead as those that went just now, and are none of what the engine is told is
+    /// alive (gc.ExternalMemory.waits). A look at some of them says about what they hold, when a collection has found more. Those that
+    /// went were paid for with what had been predicted of these, which is predicted again.
+    fn tellWaiting(self: *Registry) void {
+        const count = self.released.items.len;
+        if (count == 0) {
+            self.waited = .{};
+            return;
+        }
+        var bytes = self.waited.bytes;
+        if (count != self.waited.count) {
+            const now = runtime.lifetime.weigh(self.released.items);
+            bytes = if (count > self.waited.count) @max(bytes, now) else now;
+        }
+        self.waited = .{ .count = count, .bytes = @import("external_memory.zig").stillToGo(self.isolate, bytes) };
     }
 
     /// What a return into a callback's script lets go of at most, as the queue of dead trees frees at one (DeferredTeardown.

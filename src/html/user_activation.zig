@@ -201,17 +201,6 @@ pub fn userNavigationInvolvement(event: *Instance) dom.navigation_api.UserInvolv
     return if (trusted) .activation else .none;
 }
 
-/// HTML 4.6.2 step 5, "the user has expressed a preference to download the
-/// hyperlink": a click with the alt key, and with none that asks for a window
-/// or a tab. As in Chrome (Blink's NavigationPolicyFromEventModifiers) and in
-/// Safari; Firefox has a preference for it, which is off
-/// (browser.altClickSave).
-pub fn prefersDownload(event: *Instance) bool {
-    if (userNavigationInvolvement(event) != .activation or !event.implements(interfaces.MouseEvent.State)) return false;
-    if (!(interfaces.MouseEvent.get_altKey(event) catch false)) return false;
-    return !(interfaces.MouseEvent.get_shiftKey(event) catch true) and !(interfaces.MouseEvent.get_ctrlKey(event) catch true) and !(interfaces.MouseEvent.get_metaKey(event) catch true);
-}
-
 /// Whether the incumbent global object has transient activation: HTML
 /// "Location-object navigate" step 3 asks it of the script that navigates.
 /// No incumbent realm (a navigation engine code starts) is no activation.

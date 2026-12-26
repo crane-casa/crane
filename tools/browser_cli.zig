@@ -1710,6 +1710,7 @@ pub fn browserConfigWith(options: Options, rules: ?*ProxyRules, profile: ?*brows
         .profile = profile,
         .enable_test_utils = options.enable_test_utils,
         .enable_automation = options.enable_automation,
+        .first_page = !options.no_startup_window,
         .local_network = if (options.local_network_allowed) .allow else .permission,
         .address_space_overrides = options.address_space_overrides,
     };
@@ -1755,8 +1756,9 @@ pub fn allowedOrigins(options: Options, out: *[32][]const u8) []const []const u8
 /// one window; a tab opened beside it was a second page no browser has
 /// (lane mcp1's differential pass, main 2:44 PM ET 2026-11-23). Its initial
 /// about:blank is the page when no other URL is given (Chrome opens
-/// about:blank when none is). --no-startup-window: none (Chrome starts with
-/// no browser window; the client's Target.createTarget makes the first tab).
+/// about:blank when none is). --no-startup-window: none, for the Browser has
+/// not made a page then (`browserConfigWith`; Chrome starts with no browser
+/// window, and the client's Target.createTarget makes the first tab).
 pub fn openFirstWindow(host: *browser_mod.BrowserHost, options: Options) !void {
     if (options.no_startup_window) return;
     const need_nav = !std.mem.eql(u8, options.url, "about:blank");

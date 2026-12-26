@@ -1,2 +1,1332 @@
 # The runs of test262 that do not pass in Crane (tools/test262/main.zig; GitHub #1355): the test, the code it runs in, and what comes
 # instead. Written by `zig build test262 -Dtest262 -- --update`, never by hand.
+annexB/built-ins/RegExp/legacy-accessors/index/prop-desc.js	sloppy	Test262Error: $1 setter Expected SameValue(«function set $1() { [native code] }», «undefined») to be true
+annexB/built-ins/RegExp/legacy-accessors/index/prop-desc.js	strict	Test262Error: $1 setter Expected SameValue(«function set $1() { [native code] }», «undefined») to be true
+annexB/built-ins/RegExp/legacy-accessors/index/this-cross-realm-constructor.js	sloppy	Test262Error: RegExp.$1 getter throws for cross-realm receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/index/this-cross-realm-constructor.js	strict	Test262Error: RegExp.$1 getter throws for cross-realm receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/index/this-not-regexp-constructor.js	sloppy	Test262Error: RegExp.$1 getter throws for property descriptor receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/index/this-not-regexp-constructor.js	strict	Test262Error: RegExp.$1 getter throws for property descriptor receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/index/this-subclass-constructor.js	sloppy	Test262Error: RegExp.$1 getter throws for subclass receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/index/this-subclass-constructor.js	strict	Test262Error: RegExp.$1 getter throws for subclass receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/input/this-cross-realm-constructor.js	sloppy	Test262Error: RegExp.input getter throws for cross-realm receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/input/this-cross-realm-constructor.js	strict	Test262Error: RegExp.input getter throws for cross-realm receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/input/this-not-regexp-constructor.js	sloppy	Test262Error: RegExp.input getter throws for property descriptor receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/input/this-not-regexp-constructor.js	strict	Test262Error: RegExp.input getter throws for property descriptor receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/input/this-subclass-constructor.js	sloppy	Test262Error: RegExp.input getter throws for subclass receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/input/this-subclass-constructor.js	strict	Test262Error: RegExp.input getter throws for subclass receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/lastMatch/prop-desc.js	sloppy	Test262Error: `set` property Expected SameValue(«function set lastMatch() { [native code] }», «undefined») to be true
+annexB/built-ins/RegExp/legacy-accessors/lastMatch/prop-desc.js	strict	Test262Error: `set` property Expected SameValue(«function set lastMatch() { [native code] }», «undefined») to be true
+annexB/built-ins/RegExp/legacy-accessors/lastMatch/this-cross-realm-constructor.js	sloppy	Test262Error: RegExp.lastMatch getter throws for cross-realm receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/lastMatch/this-cross-realm-constructor.js	strict	Test262Error: RegExp.lastMatch getter throws for cross-realm receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/lastMatch/this-not-regexp-constructor.js	sloppy	Test262Error: RegExp.lastMatch getter throws for property descriptor receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/lastMatch/this-not-regexp-constructor.js	strict	Test262Error: RegExp.lastMatch getter throws for property descriptor receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/lastMatch/this-subclass-constructor.js	sloppy	Test262Error: RegExp.lastMatch getter throws for subclass receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/lastMatch/this-subclass-constructor.js	strict	Test262Error: RegExp.lastMatch getter throws for subclass receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/lastParen/prop-desc.js	sloppy	Test262Error: `set` property Expected SameValue(«function set lastParen() { [native code] }», «undefined») to be true
+annexB/built-ins/RegExp/legacy-accessors/lastParen/prop-desc.js	strict	Test262Error: `set` property Expected SameValue(«function set lastParen() { [native code] }», «undefined») to be true
+annexB/built-ins/RegExp/legacy-accessors/lastParen/this-cross-realm-constructor.js	sloppy	Test262Error: RegExp.lastParen getter throws for cross-realm receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/lastParen/this-cross-realm-constructor.js	strict	Test262Error: RegExp.lastParen getter throws for cross-realm receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/lastParen/this-not-regexp-constructor.js	sloppy	Test262Error: RegExp.lastParen getter throws for property descriptor receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/lastParen/this-not-regexp-constructor.js	strict	Test262Error: RegExp.lastParen getter throws for property descriptor receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/lastParen/this-subclass-constructor.js	sloppy	Test262Error: RegExp.lastParen getter throws for subclass receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/lastParen/this-subclass-constructor.js	strict	Test262Error: RegExp.lastParen getter throws for subclass receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/leftContext/prop-desc.js	sloppy	Test262Error: `set` property Expected SameValue(«function set leftContext() { [native code] }», «undefined») to be true
+annexB/built-ins/RegExp/legacy-accessors/leftContext/prop-desc.js	strict	Test262Error: `set` property Expected SameValue(«function set leftContext() { [native code] }», «undefined») to be true
+annexB/built-ins/RegExp/legacy-accessors/leftContext/this-cross-realm-constructor.js	sloppy	Test262Error: RegExp.leftContext getter throws for cross-realm receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/leftContext/this-cross-realm-constructor.js	strict	Test262Error: RegExp.leftContext getter throws for cross-realm receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/leftContext/this-not-regexp-constructor.js	sloppy	Test262Error: RegExp.leftContext getter throws for property descriptor receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/leftContext/this-not-regexp-constructor.js	strict	Test262Error: RegExp.leftContext getter throws for property descriptor receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/leftContext/this-subclass-constructor.js	sloppy	Test262Error: RegExp.leftContext getter throws for subclass receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/leftContext/this-subclass-constructor.js	strict	Test262Error: RegExp.leftContext getter throws for subclass receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/rightContext/prop-desc.js	sloppy	Test262Error: `set` property Expected SameValue(«function set rightContext() { [native code] }», «undefined») to be true
+annexB/built-ins/RegExp/legacy-accessors/rightContext/prop-desc.js	strict	Test262Error: `set` property Expected SameValue(«function set rightContext() { [native code] }», «undefined») to be true
+annexB/built-ins/RegExp/legacy-accessors/rightContext/this-cross-realm-constructor.js	sloppy	Test262Error: RegExp.rightContext getter throws for cross-realm receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/rightContext/this-cross-realm-constructor.js	strict	Test262Error: RegExp.rightContext getter throws for cross-realm receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/rightContext/this-not-regexp-constructor.js	sloppy	Test262Error: RegExp.rightContext getter throws for property descriptor receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/rightContext/this-not-regexp-constructor.js	strict	Test262Error: RegExp.rightContext getter throws for property descriptor receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/rightContext/this-subclass-constructor.js	sloppy	Test262Error: RegExp.rightContext getter throws for subclass receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/legacy-accessors/rightContext/this-subclass-constructor.js	strict	Test262Error: RegExp.rightContext getter throws for subclass receiver Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/prototype/compile/this-cross-realm-instance.js	sloppy	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/prototype/compile/this-cross-realm-instance.js	strict	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/prototype/compile/this-subclass-instance.js	sloppy	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
+annexB/built-ins/RegExp/prototype/compile/this-subclass-instance.js	strict	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
+annexB/language/function-code/block-decl-func-skip-arguments.js	sloppy	Test262Error: Expected SameValue(«"function arguments() {}"», «"[object Arguments]"») to be true
+annexB/language/function-code/block-decl-nested-blocks-with-fun-decl.js	sloppy	Test262Error: Expected SameValue(«2», «1») to be true
+built-ins/AbstractModuleSource/length.js	sloppy	Test262Error: Expected SameValue(«"undefined"», «"function"») to be true
+built-ins/AbstractModuleSource/name.js	sloppy	Test262Error: Expected SameValue(«"undefined"», «"function"») to be true
+built-ins/AbstractModuleSource/proto.js	sloppy	Test262Error: Expected SameValue(«"undefined"», «"function"») to be true
+built-ins/AbstractModuleSource/prototype.js	sloppy	Test262Error: Expected SameValue(«"undefined"», «"function"») to be true
+built-ins/AbstractModuleSource/prototype/Symbol.toStringTag.js	sloppy	Test262Error: Expected SameValue(«"undefined"», «"function"») to be true
+built-ins/AbstractModuleSource/prototype/constructor.js	sloppy	Test262Error: Expected SameValue(«"undefined"», «"function"») to be true
+built-ins/AbstractModuleSource/prototype/proto.js	sloppy	Test262Error: Expected SameValue(«"undefined"», «"function"») to be true
+built-ins/AbstractModuleSource/throw-from-constructor.js	sloppy	Test262Error: Expected SameValue(«"undefined"», «"function"») to be true
+built-ins/Array/prototype/concat/arg-length-near-integer-limit.js	sloppy	Test262Error: [].concat(spreadableHasPoisonedIndex) throws a Test262Error exception Expected a Test262Error to be thrown but no exception was thrown at all
+built-ins/Array/prototype/concat/arg-length-near-integer-limit.js	strict	Test262Error: [].concat(spreadableHasPoisonedIndex) throws a Test262Error exception Expected a Test262Error to be thrown but no exception was thrown at all
+built-ins/Array/prototype/methods-called-as-functions.js	sloppy	TypeError: Cannot define an indexed property on a WindowProxy
+built-ins/Array/prototype/methods-called-as-functions.js	strict	TypeError: Cannot define an indexed property on a WindowProxy
+built-ins/ArrayBuffer/prototype/immutable/prop-desc.js	sloppy	Test262Error: ArrayBuffer.prototype.immutable getter should be a function Expected SameValue(«"undefined"», «"function"») to be true
+built-ins/ArrayBuffer/prototype/immutable/prop-desc.js	strict	Test262Error: ArrayBuffer.prototype.immutable getter should be a function Expected SameValue(«"undefined"», «"function"») to be true
+built-ins/ArrayBuffer/prototype/immutable/return-immutable.js	sloppy	Test262Error: Expected SameValue(«undefined», «false») to be true
+built-ins/ArrayBuffer/prototype/immutable/return-immutable.js	strict	Test262Error: Expected SameValue(«undefined», «false») to be true
+built-ins/ArrayBuffer/prototype/immutable/this-has-no-arraybufferdata-internal.js	sloppy	TypeError: Cannot read properties of undefined (reading 'get')
+built-ins/ArrayBuffer/prototype/immutable/this-has-no-arraybufferdata-internal.js	strict	TypeError: Cannot read properties of undefined (reading 'get')
+built-ins/ArrayBuffer/prototype/immutable/this-is-not-object.js	sloppy	TypeError: Cannot read properties of undefined (reading 'get')
+built-ins/ArrayBuffer/prototype/immutable/this-is-not-object.js	strict	TypeError: Cannot read properties of undefined (reading 'get')
+built-ins/ArrayBuffer/prototype/immutable/this-is-sharedarraybuffer.js	sloppy	TypeError: Cannot read properties of undefined (reading 'get')
+built-ins/ArrayBuffer/prototype/immutable/this-is-sharedarraybuffer.js	strict	TypeError: Cannot read properties of undefined (reading 'get')
+built-ins/ArrayBuffer/prototype/resize/this-is-immutable-arraybuffer-object.js	sloppy	TypeError: (intermediate value).transferToImmutable is not a function
+built-ins/ArrayBuffer/prototype/resize/this-is-immutable-arraybuffer-object.js	strict	TypeError: (intermediate value).transferToImmutable is not a function
+built-ins/ArrayBuffer/prototype/sliceToImmutable/argument-coercion.js	sloppy	TypeError: ab.sliceToImmutable is not a function
+built-ins/ArrayBuffer/prototype/sliceToImmutable/argument-coercion.js	strict	TypeError: ab.sliceToImmutable is not a function
+built-ins/ArrayBuffer/prototype/sliceToImmutable/modify-source-after-return.js	sloppy	TypeError: source.sliceToImmutable is not a function
+built-ins/ArrayBuffer/prototype/sliceToImmutable/modify-source-after-return.js	strict	TypeError: source.sliceToImmutable is not a function
+built-ins/ArrayBuffer/prototype/sliceToImmutable/not-a-constructor.js	sloppy	Test262Error: isConstructor invoked with a non-function value
+built-ins/ArrayBuffer/prototype/sliceToImmutable/not-a-constructor.js	strict	Test262Error: isConstructor invoked with a non-function value
+built-ins/ArrayBuffer/prototype/sliceToImmutable/prop-desc.js	sloppy	Test262Error: sliceToImmutable should be a function Expected SameValue(«"undefined"», «"function"») to be true
+built-ins/ArrayBuffer/prototype/sliceToImmutable/prop-desc.js	strict	Test262Error: sliceToImmutable should be a function Expected SameValue(«"undefined"», «"function"») to be true
+built-ins/ArrayBuffer/prototype/sliceToImmutable/this-becomes-detached.js	sloppy	Test262Error: Method must exist. Expected SameValue(«"undefined"», «"function"») to be true
+built-ins/ArrayBuffer/prototype/sliceToImmutable/this-becomes-detached.js	strict	Test262Error: Method must exist. Expected SameValue(«"undefined"», «"function"») to be true
+built-ins/ArrayBuffer/prototype/sliceToImmutable/this-grows.js	sloppy	TypeError: source.sliceToImmutable is not a function
+built-ins/ArrayBuffer/prototype/sliceToImmutable/this-grows.js	strict	TypeError: source.sliceToImmutable is not a function
+built-ins/ArrayBuffer/prototype/sliceToImmutable/this-has-no-arraybufferdata-internal.js	sloppy	Test262Error: Method must exist. Expected SameValue(«"undefined"», «"function"») to be true
+built-ins/ArrayBuffer/prototype/sliceToImmutable/this-has-no-arraybufferdata-internal.js	strict	Test262Error: Method must exist. Expected SameValue(«"undefined"», «"function"») to be true
+built-ins/ArrayBuffer/prototype/sliceToImmutable/this-is-not-object.js	sloppy	Test262Error: Method must exist. Expected SameValue(«"undefined"», «"function"») to be true
+built-ins/ArrayBuffer/prototype/sliceToImmutable/this-is-not-object.js	strict	Test262Error: Method must exist. Expected SameValue(«"undefined"», «"function"») to be true
+built-ins/ArrayBuffer/prototype/sliceToImmutable/this-is-sharedarraybuffer.js	sloppy	Test262Error: Method must exist. Expected SameValue(«"undefined"», «"function"») to be true
+built-ins/ArrayBuffer/prototype/sliceToImmutable/this-is-sharedarraybuffer.js	strict	Test262Error: Method must exist. Expected SameValue(«"undefined"», «"function"») to be true
+built-ins/ArrayBuffer/prototype/sliceToImmutable/this-shrinks.js	sloppy	TypeError: source.sliceToImmutable is not a function
+built-ins/ArrayBuffer/prototype/sliceToImmutable/this-shrinks.js	strict	TypeError: source.sliceToImmutable is not a function
+built-ins/ArrayBuffer/prototype/transfer/this-is-immutable-arraybuffer.js	sloppy	TypeError: (intermediate value).transferToImmutable is not a function
+built-ins/ArrayBuffer/prototype/transfer/this-is-immutable-arraybuffer.js	strict	TypeError: (intermediate value).transferToImmutable is not a function
+built-ins/ArrayBuffer/prototype/transferToFixedLength/this-is-immutable-arraybuffer.js	sloppy	TypeError: (intermediate value).transferToImmutable is not a function
+built-ins/ArrayBuffer/prototype/transferToFixedLength/this-is-immutable-arraybuffer.js	strict	TypeError: (intermediate value).transferToImmutable is not a function
+built-ins/ArrayBuffer/prototype/transferToImmutable/new-length-coercion.js	sloppy	TypeError: ab.transferToImmutable is not a function
+built-ins/ArrayBuffer/prototype/transferToImmutable/new-length-coercion.js	strict	TypeError: ab.transferToImmutable is not a function
+built-ins/ArrayBuffer/prototype/transferToImmutable/not-a-constructor.js	sloppy	Test262Error: isConstructor invoked with a non-function value
+built-ins/ArrayBuffer/prototype/transferToImmutable/not-a-constructor.js	strict	Test262Error: isConstructor invoked with a non-function value
+built-ins/ArrayBuffer/prototype/transferToImmutable/prop-desc.js	sloppy	Test262Error: transferToImmutable should be a function Expected SameValue(«"undefined"», «"function"») to be true
+built-ins/ArrayBuffer/prototype/transferToImmutable/prop-desc.js	strict	Test262Error: transferToImmutable should be a function Expected SameValue(«"undefined"», «"function"») to be true
+built-ins/ArrayBuffer/prototype/transferToImmutable/this-has-no-arraybufferdata-internal.js	sloppy	Test262Error: Method must exist. Expected SameValue(«"undefined"», «"function"») to be true
+built-ins/ArrayBuffer/prototype/transferToImmutable/this-has-no-arraybufferdata-internal.js	strict	Test262Error: Method must exist. Expected SameValue(«"undefined"», «"function"») to be true
+built-ins/ArrayBuffer/prototype/transferToImmutable/this-is-not-detachable.js	sloppy	TypeError: (intermediate value).transferToImmutable is not a function
+built-ins/ArrayBuffer/prototype/transferToImmutable/this-is-not-detachable.js	strict	TypeError: (intermediate value).transferToImmutable is not a function
+built-ins/ArrayBuffer/prototype/transferToImmutable/this-is-not-object.js	sloppy	Test262Error: Method must exist. Expected SameValue(«"undefined"», «"function"») to be true
+built-ins/ArrayBuffer/prototype/transferToImmutable/this-is-not-object.js	strict	Test262Error: Method must exist. Expected SameValue(«"undefined"», «"function"») to be true
+built-ins/ArrayBuffer/prototype/transferToImmutable/this-is-sharedarraybuffer.js	sloppy	Test262Error: Method must exist. Expected SameValue(«"undefined"», «"function"») to be true
+built-ins/ArrayBuffer/prototype/transferToImmutable/this-is-sharedarraybuffer.js	strict	Test262Error: Method must exist. Expected SameValue(«"undefined"», «"function"») to be true
+built-ins/ArrayBuffer/prototype/transferToImmutable/to-larger.js	sloppy	TypeError: source.transferToImmutable is not a function
+built-ins/ArrayBuffer/prototype/transferToImmutable/to-larger.js	strict	TypeError: source.transferToImmutable is not a function
+built-ins/ArrayBuffer/prototype/transferToImmutable/to-same-or-smaller.js	sloppy	TypeError: source.transferToImmutable is not a function
+built-ins/ArrayBuffer/prototype/transferToImmutable/to-same-or-smaller.js	strict	TypeError: source.transferToImmutable is not a function
+built-ins/Atomics/add/immutable-buffer.js	sloppy	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/Atomics/add/immutable-buffer.js	strict	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/Atomics/and/immutable-buffer.js	sloppy	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/Atomics/and/immutable-buffer.js	strict	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/Atomics/compareExchange/immutable-buffer.js	sloppy	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/Atomics/compareExchange/immutable-buffer.js	strict	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/Atomics/exchange/immutable-buffer.js	sloppy	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/Atomics/exchange/immutable-buffer.js	strict	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/Atomics/notify/immutable-buffer-returns-0.js	sloppy	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/Atomics/notify/immutable-buffer-returns-0.js	strict	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/Atomics/or/immutable-buffer.js	sloppy	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/Atomics/or/immutable-buffer.js	strict	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/Atomics/store/immutable-buffer.js	sloppy	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/Atomics/store/immutable-buffer.js	strict	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/Atomics/sub/immutable-buffer.js	sloppy	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/Atomics/sub/immutable-buffer.js	strict	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/Atomics/wait/bigint/false-for-timeout.js	sloppy	TypeError: Atomics.wait cannot be called in this context
+built-ins/Atomics/wait/bigint/false-for-timeout.js	strict	TypeError: Atomics.wait cannot be called in this context
+built-ins/Atomics/wait/bigint/negative-timeout.js	sloppy	TypeError: Atomics.wait cannot be called in this context
+built-ins/Atomics/wait/bigint/negative-timeout.js	strict	TypeError: Atomics.wait cannot be called in this context
+built-ins/Atomics/wait/false-for-timeout.js	sloppy	TypeError: Atomics.wait cannot be called in this context
+built-ins/Atomics/wait/false-for-timeout.js	strict	TypeError: Atomics.wait cannot be called in this context
+built-ins/Atomics/wait/negative-timeout.js	sloppy	TypeError: Atomics.wait cannot be called in this context
+built-ins/Atomics/wait/negative-timeout.js	strict	TypeError: Atomics.wait cannot be called in this context
+built-ins/Atomics/wait/null-for-timeout.js	sloppy	TypeError: Atomics.wait cannot be called in this context
+built-ins/Atomics/wait/null-for-timeout.js	strict	TypeError: Atomics.wait cannot be called in this context
+built-ins/Atomics/wait/object-for-timeout.js	sloppy	TypeError: Atomics.wait cannot be called in this context
+built-ins/Atomics/wait/object-for-timeout.js	strict	TypeError: Atomics.wait cannot be called in this context
+built-ins/Atomics/wait/true-for-timeout.js	sloppy	TypeError: Atomics.wait cannot be called in this context
+built-ins/Atomics/wait/true-for-timeout.js	strict	TypeError: Atomics.wait cannot be called in this context
+built-ins/Atomics/xor/immutable-buffer.js	sloppy	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/Atomics/xor/immutable-buffer.js	strict	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/DataView/prototype/byteLength/detached-buffer.js	sloppy	TypeError: Cannot perform get DataView.prototype.byteLength on a detached or out-of-bounds ArrayBuffer
+built-ins/DataView/prototype/byteLength/detached-buffer.js	strict	TypeError: Cannot perform get DataView.prototype.byteLength on a detached or out-of-bounds ArrayBuffer
+built-ins/DataView/prototype/byteLength/resizable-array-buffer-auto.js	sloppy	TypeError: Cannot perform get DataView.prototype.byteLength on a detached or out-of-bounds ArrayBuffer
+built-ins/DataView/prototype/byteLength/resizable-array-buffer-auto.js	strict	TypeError: Cannot perform get DataView.prototype.byteLength on a detached or out-of-bounds ArrayBuffer
+built-ins/DataView/prototype/byteLength/resizable-array-buffer-fixed.js	sloppy	TypeError: Cannot perform get DataView.prototype.byteLength on a detached or out-of-bounds ArrayBuffer
+built-ins/DataView/prototype/byteLength/resizable-array-buffer-fixed.js	strict	TypeError: Cannot perform get DataView.prototype.byteLength on a detached or out-of-bounds ArrayBuffer
+built-ins/DataView/prototype/byteOffset/detached-buffer.js	sloppy	TypeError: Cannot perform get DataView.prototype.byteOffset on a detached or out-of-bounds ArrayBuffer
+built-ins/DataView/prototype/byteOffset/detached-buffer.js	strict	TypeError: Cannot perform get DataView.prototype.byteOffset on a detached or out-of-bounds ArrayBuffer
+built-ins/DataView/prototype/byteOffset/resizable-array-buffer-auto.js	sloppy	TypeError: Cannot perform get DataView.prototype.byteOffset on a detached or out-of-bounds ArrayBuffer
+built-ins/DataView/prototype/byteOffset/resizable-array-buffer-auto.js	strict	TypeError: Cannot perform get DataView.prototype.byteOffset on a detached or out-of-bounds ArrayBuffer
+built-ins/DataView/prototype/byteOffset/resizable-array-buffer-fixed.js	sloppy	TypeError: Cannot perform get DataView.prototype.byteOffset on a detached or out-of-bounds ArrayBuffer
+built-ins/DataView/prototype/byteOffset/resizable-array-buffer-fixed.js	strict	TypeError: Cannot perform get DataView.prototype.byteOffset on a detached or out-of-bounds ArrayBuffer
+built-ins/DataView/prototype/setBigInt64/immutable-buffer.js	sloppy	TypeError: (intermediate value).transferToImmutable is not a function
+built-ins/DataView/prototype/setBigInt64/immutable-buffer.js	strict	TypeError: (intermediate value).transferToImmutable is not a function
+built-ins/DataView/prototype/setBigUint64/immutable-buffer.js	sloppy	TypeError: (intermediate value).transferToImmutable is not a function
+built-ins/DataView/prototype/setBigUint64/immutable-buffer.js	strict	TypeError: (intermediate value).transferToImmutable is not a function
+built-ins/DataView/prototype/setFloat16/immutable-buffer.js	sloppy	TypeError: (intermediate value).transferToImmutable is not a function
+built-ins/DataView/prototype/setFloat16/immutable-buffer.js	strict	TypeError: (intermediate value).transferToImmutable is not a function
+built-ins/DataView/prototype/setFloat32/immutable-buffer.js	sloppy	TypeError: (intermediate value).transferToImmutable is not a function
+built-ins/DataView/prototype/setFloat32/immutable-buffer.js	strict	TypeError: (intermediate value).transferToImmutable is not a function
+built-ins/DataView/prototype/setFloat64/immutable-buffer.js	sloppy	TypeError: (intermediate value).transferToImmutable is not a function
+built-ins/DataView/prototype/setFloat64/immutable-buffer.js	strict	TypeError: (intermediate value).transferToImmutable is not a function
+built-ins/DataView/prototype/setInt16/immutable-buffer.js	sloppy	TypeError: (intermediate value).transferToImmutable is not a function
+built-ins/DataView/prototype/setInt16/immutable-buffer.js	strict	TypeError: (intermediate value).transferToImmutable is not a function
+built-ins/DataView/prototype/setInt32/immutable-buffer.js	sloppy	TypeError: (intermediate value).transferToImmutable is not a function
+built-ins/DataView/prototype/setInt32/immutable-buffer.js	strict	TypeError: (intermediate value).transferToImmutable is not a function
+built-ins/DataView/prototype/setInt8/immutable-buffer.js	sloppy	TypeError: (intermediate value).transferToImmutable is not a function
+built-ins/DataView/prototype/setInt8/immutable-buffer.js	strict	TypeError: (intermediate value).transferToImmutable is not a function
+built-ins/DataView/prototype/setUint16/immutable-buffer.js	sloppy	TypeError: (intermediate value).transferToImmutable is not a function
+built-ins/DataView/prototype/setUint16/immutable-buffer.js	strict	TypeError: (intermediate value).transferToImmutable is not a function
+built-ins/DataView/prototype/setUint32/immutable-buffer.js	sloppy	TypeError: (intermediate value).transferToImmutable is not a function
+built-ins/DataView/prototype/setUint32/immutable-buffer.js	strict	TypeError: (intermediate value).transferToImmutable is not a function
+built-ins/DataView/prototype/setUint8/immutable-buffer.js	sloppy	TypeError: (intermediate value).transferToImmutable is not a function
+built-ins/DataView/prototype/setUint8/immutable-buffer.js	strict	TypeError: (intermediate value).transferToImmutable is not a function
+built-ins/Error/prototype/stack/getter-foreign-new-target.js	sloppy	Test262Error: Error: property access returns undefined Expected SameValue(«"Error: msg"», «undefined») to be true
+built-ins/Error/prototype/stack/getter-foreign-new-target.js	strict	Test262Error: Error: property access returns undefined Expected SameValue(«"Error: msg"», «undefined») to be true
+built-ins/Error/prototype/stack/getter-this-not-object.js	sloppy	Test262Error: undefined Expected a TypeError to be thrown but no exception was thrown at all
+built-ins/Error/prototype/stack/getter-this-not-object.js	strict	Test262Error: undefined Expected a TypeError to be thrown but no exception was thrown at all
+built-ins/Error/prototype/stack/instance-no-own-stack.js	sloppy	Test262Error: Error: hasOwnProperty("stack") is false Expected SameValue(«true», «false») to be true
+built-ins/Error/prototype/stack/instance-no-own-stack.js	strict	Test262Error: Error: hasOwnProperty("stack") is false Expected SameValue(«true», «false») to be true
+built-ins/Error/prototype/stack/instance-not-enumerable.js	sloppy	Test262Error: Error: getOwnPropertyNames does not include "stack" Expected SameValue(«0», «-1») to be true
+built-ins/Error/prototype/stack/instance-not-enumerable.js	strict	Test262Error: Error: getOwnPropertyNames does not include "stack" Expected SameValue(«0», «-1») to be true
+built-ins/Error/prototype/stack/setter-creates-own-property.js	sloppy	Test262Error: Error: precondition: instance has no own "stack" property at construction Expected SameValue(«true», «false») to be true
+built-ins/Error/prototype/stack/setter-creates-own-property.js	strict	Test262Error: Error: precondition: instance has no own "stack" property at construction Expected SameValue(«true», «false») to be true
+built-ins/Error/prototype/stack/setter-cross-realm.js	sloppy	Test262Error: precondition: cross-realm Error instance has no own "stack" property Expected SameValue(«true», «false») to be true
+built-ins/Error/prototype/stack/setter-cross-realm.js	strict	Test262Error: precondition: cross-realm Error instance has no own "stack" property Expected SameValue(«true», «false») to be true
+built-ins/Error/prototype/stack/setter-empty-string.js	sloppy	Test262Error: stack descriptor value should be ; stack descriptor should be enumerable; stack descriptor should be writable
+built-ins/Error/prototype/stack/setter-empty-string.js	strict	Test262Error: stack descriptor value should be ; stack descriptor should be enumerable; stack descriptor should be writable
+built-ins/Error/prototype/stack/setter-no-argument.js	sloppy	Test262Error: Error Expected a TypeError to be thrown but no exception was thrown at all
+built-ins/Error/prototype/stack/setter-no-argument.js	strict	Test262Error: Error Expected a TypeError to be thrown but no exception was thrown at all
+built-ins/Error/prototype/stack/setter-non-extensible-receiver.js	sloppy	Test262Error: Error/preventExtensions: precondition: instance has no own "stack" property at construction Expected SameValue(«true», «false») to be true
+built-ins/Error/prototype/stack/setter-non-extensible-receiver.js	strict	Test262Error: Error/preventExtensions: precondition: instance has no own "stack" property at construction Expected SameValue(«true», «false») to be true
+built-ins/Error/prototype/stack/setter-non-string-value.js	sloppy	Test262Error: Error: undefined Expected a TypeError to be thrown but no exception was thrown at all
+built-ins/Error/prototype/stack/setter-non-string-value.js	strict	Test262Error: Error: undefined Expected a TypeError to be thrown but no exception was thrown at all
+built-ins/Error/prototype/stack/setter-non-writable-stack.js	sloppy	Test262Error: Error: non-writable own "stack" Expected a TypeError to be thrown but no exception was thrown at all
+built-ins/Error/prototype/stack/setter-non-writable-stack.js	strict	Test262Error: Error: non-writable own "stack" Expected a TypeError to be thrown but no exception was thrown at all
+built-ins/Error/prototype/stack/setter-own-accessor.js	sloppy	Test262Error: Error: own accessor without a setter Expected a TypeError to be thrown but no exception was thrown at all
+built-ins/Error/prototype/stack/setter-own-accessor.js	strict	Test262Error: Error: own accessor without a setter Expected a TypeError to be thrown but no exception was thrown at all
+built-ins/Error/prototype/stack/setter-proxy-trap-rejects.js	sloppy	Test262Error: set trap returns false Expected a TypeError to be thrown but no exception was thrown at all
+built-ins/Error/prototype/stack/setter-proxy-trap-rejects.js	strict	Test262Error: set trap returns false Expected a TypeError to be thrown but no exception was thrown at all
+built-ins/Error/prototype/stack/setter-receiver-is-prototype.js	sloppy	Test262Error: set.call(Error.prototype, "") Expected a TypeError to be thrown but no exception was thrown at all
+built-ins/Error/prototype/stack/setter-receiver-is-prototype.js	strict	Test262Error: set.call(Error.prototype, "") Expected a TypeError to be thrown but no exception was thrown at all
+built-ins/Error/prototype/stack/setter-this-not-object.js	sloppy	Test262Error: undefined Expected a TypeError to be thrown but no exception was thrown at all
+built-ins/Error/prototype/stack/setter-this-not-object.js	strict	Test262Error: undefined Expected a TypeError to be thrown but no exception was thrown at all
+built-ins/Error/prototype/stack/setter-via-assignment.js	sloppy	Test262Error: Error: null assignment Expected a TypeError to be thrown but no exception was thrown at all
+built-ins/Error/prototype/stack/setter-via-assignment.js	strict	Test262Error: Error: null assignment Expected a TypeError to be thrown but no exception was thrown at all
+built-ins/Function/internals/Construct/derived-this-uninitialized-realm.js	sloppy	Test262Error: Expected a ReferenceError but got a different error constructor with the same name
+built-ins/Function/internals/Construct/derived-this-uninitialized-realm.js	strict	Test262Error: Expected a ReferenceError but got a different error constructor with the same name
+built-ins/Function/prototype/arguments/prop-desc.js	sloppy	Test262Error: Function.prototype.arguments property getter/setter are the same function Expected SameValue(«function get arguments() { [native code] }», «function set arguments() { [native code] }
+built-ins/Function/prototype/arguments/prop-desc.js	strict	Test262Error: Function.prototype.arguments property getter/setter are the same function Expected SameValue(«function get arguments() { [native code] }», «function set arguments() { [native code] }
+built-ins/Function/prototype/caller-arguments/accessor-properties.js	sloppy	Test262Error: Function.prototype.arguments and Function.prototype.caller accessor functions should match (%ThrowTypeError%) Expected SameValue(«function get caller() { [native code] }», «function g
+built-ins/Function/prototype/caller-arguments/accessor-properties.js	strict	Test262Error: Function.prototype.arguments and Function.prototype.caller accessor functions should match (%ThrowTypeError%) Expected SameValue(«function get caller() { [native code] }», «function g
+built-ins/Function/prototype/caller/prop-desc.js	sloppy	Test262Error: Caller property getter/setter are the same function Expected SameValue(«function get caller() { [native code] }», «function set caller() { [native code] }») to be true
+built-ins/Function/prototype/caller/prop-desc.js	strict	Test262Error: Caller property getter/setter are the same function Expected SameValue(«function get caller() { [native code] }», «function set caller() { [native code] }») to be true
+built-ins/Function/prototype/toString/built-in-function-object.js	sloppy	Test262Error: Conforms to NativeFunction Syntax: "function get $&() { [native code] }" (%RegExp%.$&)
+built-ins/Function/prototype/toString/built-in-function-object.js	strict	Test262Error: Conforms to NativeFunction Syntax: "function get $&() { [native code] }" (%RegExp%.$&)
+built-ins/Iterator/concat/underlying-iterator-not-closed-when-step-throws.js	sloppy	Test262Error: return is not called on the underlying iterator Expected SameValue(«1», «0») to be true
+built-ins/Iterator/concat/underlying-iterator-not-closed-when-step-throws.js	strict	Test262Error: return is not called on the underlying iterator Expected SameValue(«1», «0») to be true
+built-ins/Iterator/prototype/chunks/argument-effect-order.js	sloppy	Test262Error: Expected a RangeError but got a TypeError
+built-ins/Iterator/prototype/chunks/argument-effect-order.js	strict	Test262Error: Expected a RangeError but got a TypeError
+built-ins/Iterator/prototype/chunks/argument-validation-failure-close-throws.js	sloppy	Test262Error: Expected a RangeError but got a TypeError
+built-ins/Iterator/prototype/chunks/argument-validation-failure-close-throws.js	strict	Test262Error: Expected a RangeError but got a TypeError
+built-ins/Iterator/prototype/chunks/argument-validation-failure-closes-underlying.js	sloppy	Test262Error: iterator closed when chunkSize is undefined Expected SameValue(«false», «true») to be true
+built-ins/Iterator/prototype/chunks/argument-validation-failure-closes-underlying.js	strict	Test262Error: iterator closed when chunkSize is undefined Expected SameValue(«false», «true») to be true
+built-ins/Iterator/prototype/chunks/callable.js	sloppy	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Iterator/prototype/chunks/callable.js	strict	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Iterator/prototype/chunks/chunkSize-out-of-range.js	sloppy	Test262Error: Expected a RangeError but got a TypeError
+built-ins/Iterator/prototype/chunks/chunkSize-out-of-range.js	strict	Test262Error: Expected a RangeError but got a TypeError
+built-ins/Iterator/prototype/chunks/chunks-evenly-divisible.js	sloppy	TypeError: g(...).chunks is not a function
+built-ins/Iterator/prototype/chunks/chunks-evenly-divisible.js	strict	TypeError: g(...).chunks is not a function
+built-ins/Iterator/prototype/chunks/chunks-last-chunk-partial.js	sloppy	TypeError: g(...).chunks is not a function
+built-ins/Iterator/prototype/chunks/chunks-last-chunk-partial.js	strict	TypeError: g(...).chunks is not a function
+built-ins/Iterator/prototype/chunks/chunks-size-1.js	sloppy	TypeError: g(...).chunks is not a function
+built-ins/Iterator/prototype/chunks/chunks-size-1.js	strict	TypeError: g(...).chunks is not a function
+built-ins/Iterator/prototype/chunks/chunks-size-larger-than-iterator.js	sloppy	TypeError: g(...).chunks is not a function
+built-ins/Iterator/prototype/chunks/chunks-size-larger-than-iterator.js	strict	TypeError: g(...).chunks is not a function
+built-ins/Iterator/prototype/chunks/completed-after-abrupt-completion.js	sloppy	TypeError: (intermediate value).chunks is not a function
+built-ins/Iterator/prototype/chunks/completed-after-abrupt-completion.js	strict	TypeError: (intermediate value).chunks is not a function
+built-ins/Iterator/prototype/chunks/exhaustion-does-not-call-return.js	sloppy	TypeError: (intermediate value).chunks is not a function
+built-ins/Iterator/prototype/chunks/exhaustion-does-not-call-return.js	strict	TypeError: (intermediate value).chunks is not a function
+built-ins/Iterator/prototype/chunks/get-next-method-only-once.js	sloppy	TypeError: iterator.chunks is not a function or its return value is not iterable
+built-ins/Iterator/prototype/chunks/get-next-method-only-once.js	strict	TypeError: iterator.chunks is not a function or its return value is not iterable
+built-ins/Iterator/prototype/chunks/get-next-method-throws.js	sloppy	Test262Error: Expected a Test262Error but got a TypeError
+built-ins/Iterator/prototype/chunks/get-next-method-throws.js	strict	Test262Error: Expected a Test262Error but got a TypeError
+built-ins/Iterator/prototype/chunks/get-return-method-throws.js	sloppy	TypeError: (intermediate value).chunks is not a function
+built-ins/Iterator/prototype/chunks/get-return-method-throws.js	strict	TypeError: (intermediate value).chunks is not a function
+built-ins/Iterator/prototype/chunks/is-function.js	sloppy	Test262Error: Expected SameValue(«"undefined"», «"function"») to be true
+built-ins/Iterator/prototype/chunks/is-function.js	strict	Test262Error: Expected SameValue(«"undefined"», «"function"») to be true
+built-ins/Iterator/prototype/chunks/iterator-already-exhausted.js	sloppy	TypeError: g(...).chunks is not a function
+built-ins/Iterator/prototype/chunks/iterator-already-exhausted.js	strict	TypeError: g(...).chunks is not a function
+built-ins/Iterator/prototype/chunks/iterator-return-method-throws.js	sloppy	TypeError: (intermediate value).chunks is not a function
+built-ins/Iterator/prototype/chunks/iterator-return-method-throws.js	strict	TypeError: (intermediate value).chunks is not a function
+built-ins/Iterator/prototype/chunks/length.js	sloppy	TypeError: Cannot convert undefined or null to object
+built-ins/Iterator/prototype/chunks/length.js	strict	TypeError: Cannot convert undefined or null to object
+built-ins/Iterator/prototype/chunks/name.js	sloppy	TypeError: Cannot convert undefined or null to object
+built-ins/Iterator/prototype/chunks/name.js	strict	TypeError: Cannot convert undefined or null to object
+built-ins/Iterator/prototype/chunks/next-method-returns-non-object.js	sloppy	TypeError: (intermediate value).chunks is not a function
+built-ins/Iterator/prototype/chunks/next-method-returns-non-object.js	strict	TypeError: (intermediate value).chunks is not a function
+built-ins/Iterator/prototype/chunks/next-method-returns-throwing-done.js	sloppy	TypeError: (intermediate value).chunks is not a function
+built-ins/Iterator/prototype/chunks/next-method-returns-throwing-done.js	strict	TypeError: (intermediate value).chunks is not a function
+built-ins/Iterator/prototype/chunks/next-method-returns-throwing-value-done.js	sloppy	TypeError: (intermediate value).chunks is not a function
+built-ins/Iterator/prototype/chunks/next-method-returns-throwing-value-done.js	strict	TypeError: (intermediate value).chunks is not a function
+built-ins/Iterator/prototype/chunks/next-method-returns-throwing-value.js	sloppy	TypeError: (intermediate value).chunks is not a function
+built-ins/Iterator/prototype/chunks/next-method-returns-throwing-value.js	strict	TypeError: (intermediate value).chunks is not a function
+built-ins/Iterator/prototype/chunks/next-method-throws.js	sloppy	TypeError: (intermediate value).chunks is not a function
+built-ins/Iterator/prototype/chunks/next-method-throws.js	strict	TypeError: (intermediate value).chunks is not a function
+built-ins/Iterator/prototype/chunks/prop-desc.js	sloppy	Test262Error: chunks should be an own property
+built-ins/Iterator/prototype/chunks/prop-desc.js	strict	Test262Error: chunks should be an own property
+built-ins/Iterator/prototype/chunks/proto.js	sloppy	TypeError: Cannot convert undefined or null to object
+built-ins/Iterator/prototype/chunks/proto.js	strict	TypeError: Cannot convert undefined or null to object
+built-ins/Iterator/prototype/chunks/result-is-iterator.js	sloppy	TypeError: (intermediate value)(...).chunks is not a function
+built-ins/Iterator/prototype/chunks/result-is-iterator.js	strict	TypeError: (intermediate value)(...).chunks is not a function
+built-ins/Iterator/prototype/chunks/return-is-forwarded-to-underlying-iterator.js	sloppy	TypeError: (intermediate value).chunks is not a function
+built-ins/Iterator/prototype/chunks/return-is-forwarded-to-underlying-iterator.js	strict	TypeError: (intermediate value).chunks is not a function
+built-ins/Iterator/prototype/chunks/return-is-not-forwarded-after-exhaustion.js	sloppy	TypeError: (intermediate value).chunks is not a function
+built-ins/Iterator/prototype/chunks/return-is-not-forwarded-after-exhaustion.js	strict	TypeError: (intermediate value).chunks is not a function
+built-ins/Iterator/prototype/chunks/this-non-callable-next.js	sloppy	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Iterator/prototype/chunks/this-non-callable-next.js	strict	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Iterator/prototype/chunks/this-plain-iterator.js	sloppy	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Iterator/prototype/chunks/this-plain-iterator.js	strict	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Iterator/prototype/chunks/throws-typeerror-when-generator-is-running.js	sloppy	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Iterator/prototype/chunks/throws-typeerror-when-generator-is-running.js	strict	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Iterator/prototype/chunks/underlying-iterator-advanced-in-parallel.js	sloppy	TypeError: iterator.chunks is not a function
+built-ins/Iterator/prototype/chunks/underlying-iterator-advanced-in-parallel.js	strict	TypeError: iterator.chunks is not a function
+built-ins/Iterator/prototype/chunks/underlying-iterator-closed-in-parallel.js	sloppy	TypeError: iterator.chunks is not a function
+built-ins/Iterator/prototype/chunks/underlying-iterator-closed-in-parallel.js	strict	TypeError: iterator.chunks is not a function
+built-ins/Iterator/prototype/chunks/underlying-iterator-not-closed-when-step-throws.js	sloppy	TypeError: (intermediate value).chunks is not a function
+built-ins/Iterator/prototype/chunks/underlying-iterator-not-closed-when-step-throws.js	strict	TypeError: (intermediate value).chunks is not a function
+built-ins/Iterator/prototype/chunks/yields-distinct-arrays.js	sloppy	TypeError: g(...).chunks is not a function
+built-ins/Iterator/prototype/chunks/yields-distinct-arrays.js	strict	TypeError: g(...).chunks is not a function
+built-ins/Iterator/prototype/windows/argument-effect-order.js	sloppy	Test262Error: Expected a RangeError but got a TypeError
+built-ins/Iterator/prototype/windows/argument-effect-order.js	strict	Test262Error: Expected a RangeError but got a TypeError
+built-ins/Iterator/prototype/windows/argument-validation-failure-close-throws.js	sloppy	Test262Error: return getter is still consulted Expected SameValue(«0», «1») to be true
+built-ins/Iterator/prototype/windows/argument-validation-failure-close-throws.js	strict	Test262Error: return getter is still consulted Expected SameValue(«0», «1») to be true
+built-ins/Iterator/prototype/windows/argument-validation-failure-closes-underlying.js	sloppy	Test262Error: iterator closed when windowSize is undefined Expected SameValue(«false», «true») to be true
+built-ins/Iterator/prototype/windows/argument-validation-failure-closes-underlying.js	strict	Test262Error: iterator closed when windowSize is undefined Expected SameValue(«false», «true») to be true
+built-ins/Iterator/prototype/windows/callable.js	sloppy	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Iterator/prototype/windows/callable.js	strict	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Iterator/prototype/windows/completed-after-abrupt-completion.js	sloppy	TypeError: (intermediate value).windows is not a function
+built-ins/Iterator/prototype/windows/completed-after-abrupt-completion.js	strict	TypeError: (intermediate value).windows is not a function
+built-ins/Iterator/prototype/windows/exhaustion-does-not-call-return.js	sloppy	TypeError: (intermediate value).windows is not a function
+built-ins/Iterator/prototype/windows/exhaustion-does-not-call-return.js	strict	TypeError: (intermediate value).windows is not a function
+built-ins/Iterator/prototype/windows/get-next-method-only-once.js	sloppy	TypeError: iterator.windows is not a function or its return value is not iterable
+built-ins/Iterator/prototype/windows/get-next-method-only-once.js	strict	TypeError: iterator.windows is not a function or its return value is not iterable
+built-ins/Iterator/prototype/windows/get-next-method-throws.js	sloppy	Test262Error: Expected a Test262Error but got a TypeError
+built-ins/Iterator/prototype/windows/get-next-method-throws.js	strict	Test262Error: Expected a Test262Error but got a TypeError
+built-ins/Iterator/prototype/windows/get-return-method-throws.js	sloppy	TypeError: (intermediate value).windows is not a function
+built-ins/Iterator/prototype/windows/get-return-method-throws.js	strict	TypeError: (intermediate value).windows is not a function
+built-ins/Iterator/prototype/windows/is-function.js	sloppy	Test262Error: Expected SameValue(«"undefined"», «"function"») to be true
+built-ins/Iterator/prototype/windows/is-function.js	strict	Test262Error: Expected SameValue(«"undefined"», «"function"») to be true
+built-ins/Iterator/prototype/windows/iterator-already-exhausted.js	sloppy	TypeError: g(...).windows is not a function
+built-ins/Iterator/prototype/windows/iterator-already-exhausted.js	strict	TypeError: g(...).windows is not a function
+built-ins/Iterator/prototype/windows/iterator-return-method-throws.js	sloppy	TypeError: (intermediate value).windows is not a function
+built-ins/Iterator/prototype/windows/iterator-return-method-throws.js	strict	TypeError: (intermediate value).windows is not a function
+built-ins/Iterator/prototype/windows/length.js	sloppy	TypeError: Cannot convert undefined or null to object
+built-ins/Iterator/prototype/windows/length.js	strict	TypeError: Cannot convert undefined or null to object
+built-ins/Iterator/prototype/windows/name.js	sloppy	TypeError: Cannot convert undefined or null to object
+built-ins/Iterator/prototype/windows/name.js	strict	TypeError: Cannot convert undefined or null to object
+built-ins/Iterator/prototype/windows/next-method-returns-non-object.js	sloppy	TypeError: (intermediate value).windows is not a function
+built-ins/Iterator/prototype/windows/next-method-returns-non-object.js	strict	TypeError: (intermediate value).windows is not a function
+built-ins/Iterator/prototype/windows/next-method-returns-throwing-done.js	sloppy	TypeError: (intermediate value).windows is not a function
+built-ins/Iterator/prototype/windows/next-method-returns-throwing-done.js	strict	TypeError: (intermediate value).windows is not a function
+built-ins/Iterator/prototype/windows/next-method-returns-throwing-value-done.js	sloppy	TypeError: (intermediate value).windows is not a function
+built-ins/Iterator/prototype/windows/next-method-returns-throwing-value-done.js	strict	TypeError: (intermediate value).windows is not a function
+built-ins/Iterator/prototype/windows/next-method-returns-throwing-value.js	sloppy	TypeError: (intermediate value).windows is not a function
+built-ins/Iterator/prototype/windows/next-method-returns-throwing-value.js	strict	TypeError: (intermediate value).windows is not a function
+built-ins/Iterator/prototype/windows/next-method-throws.js	sloppy	TypeError: (intermediate value).windows is not a function
+built-ins/Iterator/prototype/windows/next-method-throws.js	strict	TypeError: (intermediate value).windows is not a function
+built-ins/Iterator/prototype/windows/prop-desc.js	sloppy	Test262Error: windows should be an own property
+built-ins/Iterator/prototype/windows/prop-desc.js	strict	Test262Error: windows should be an own property
+built-ins/Iterator/prototype/windows/proto.js	sloppy	TypeError: Cannot convert undefined or null to object
+built-ins/Iterator/prototype/windows/proto.js	strict	TypeError: Cannot convert undefined or null to object
+built-ins/Iterator/prototype/windows/result-is-iterator.js	sloppy	TypeError: (intermediate value)(...).windows is not a function
+built-ins/Iterator/prototype/windows/result-is-iterator.js	strict	TypeError: (intermediate value)(...).windows is not a function
+built-ins/Iterator/prototype/windows/return-is-forwarded-to-underlying-iterator.js	sloppy	TypeError: (intermediate value).windows is not a function
+built-ins/Iterator/prototype/windows/return-is-forwarded-to-underlying-iterator.js	strict	TypeError: (intermediate value).windows is not a function
+built-ins/Iterator/prototype/windows/return-is-not-forwarded-after-exhaustion.js	sloppy	TypeError: (intermediate value).windows is not a function
+built-ins/Iterator/prototype/windows/return-is-not-forwarded-after-exhaustion.js	strict	TypeError: (intermediate value).windows is not a function
+built-ins/Iterator/prototype/windows/this-non-callable-next.js	sloppy	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Iterator/prototype/windows/this-non-callable-next.js	strict	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Iterator/prototype/windows/this-plain-iterator.js	sloppy	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Iterator/prototype/windows/this-plain-iterator.js	strict	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Iterator/prototype/windows/throws-typeerror-when-generator-is-running.js	sloppy	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Iterator/prototype/windows/throws-typeerror-when-generator-is-running.js	strict	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Iterator/prototype/windows/underlying-iterator-advanced-in-parallel.js	sloppy	TypeError: iterator.windows is not a function
+built-ins/Iterator/prototype/windows/underlying-iterator-advanced-in-parallel.js	strict	TypeError: iterator.windows is not a function
+built-ins/Iterator/prototype/windows/underlying-iterator-closed-in-parallel.js	sloppy	TypeError: iterator.windows is not a function
+built-ins/Iterator/prototype/windows/underlying-iterator-closed-in-parallel.js	strict	TypeError: iterator.windows is not a function
+built-ins/Iterator/prototype/windows/underlying-iterator-not-closed-when-step-throws.js	sloppy	TypeError: (intermediate value).windows is not a function
+built-ins/Iterator/prototype/windows/underlying-iterator-not-closed-when-step-throws.js	strict	TypeError: (intermediate value).windows is not a function
+built-ins/Iterator/prototype/windows/undersized-default.js	sloppy	TypeError: g(...).windows is not a function
+built-ins/Iterator/prototype/windows/undersized-default.js	strict	TypeError: g(...).windows is not a function
+built-ins/Iterator/prototype/windows/windowSize-out-of-range.js	sloppy	Test262Error: Expected a RangeError but got a TypeError
+built-ins/Iterator/prototype/windows/windowSize-out-of-range.js	strict	Test262Error: Expected a RangeError but got a TypeError
+built-ins/Iterator/prototype/windows/windows-allow-partial.js	sloppy	TypeError: g(...).windows is not a function
+built-ins/Iterator/prototype/windows/windows-allow-partial.js	strict	TypeError: g(...).windows is not a function
+built-ins/Iterator/prototype/windows/windows-basic.js	sloppy	TypeError: g(...).windows is not a function
+built-ins/Iterator/prototype/windows/windows-basic.js	strict	TypeError: g(...).windows is not a function
+built-ins/Iterator/prototype/windows/windows-size-1.js	sloppy	TypeError: g(...).windows is not a function
+built-ins/Iterator/prototype/windows/windows-size-1.js	strict	TypeError: g(...).windows is not a function
+built-ins/Iterator/prototype/windows/windows-size-3.js	sloppy	TypeError: g(...).windows is not a function
+built-ins/Iterator/prototype/windows/windows-size-3.js	strict	TypeError: g(...).windows is not a function
+built-ins/Iterator/prototype/windows/yields-distinct-arrays.js	sloppy	TypeError: g(...).windows is not a function
+built-ins/Iterator/prototype/windows/yields-distinct-arrays.js	strict	TypeError: g(...).windows is not a function
+built-ins/Promise/allKeyed/arg-is-function.js	sloppy	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/arg-is-function.js	strict	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/arg-not-object-reject-bigint.js	sloppy	Test262Error: Test262Error: BigInt Expected a TypeError to be thrown asynchronously but the function threw synchronously
+built-ins/Promise/allKeyed/arg-not-object-reject-bigint.js	strict	Test262Error: Test262Error: BigInt Expected a TypeError to be thrown asynchronously but the function threw synchronously
+built-ins/Promise/allKeyed/arg-not-object-reject.js	sloppy	Test262Error: Test262Error: undefined Expected a TypeError to be thrown asynchronously but the function threw synchronously
+built-ins/Promise/allKeyed/arg-not-object-reject.js	strict	Test262Error: Test262Error: undefined Expected a TypeError to be thrown asynchronously but the function threw synchronously
+built-ins/Promise/allKeyed/capability-executor-not-callable.js	sloppy	Test262Error: executor not called at all Expected SameValue(«""», «"a"») to be true
+built-ins/Promise/allKeyed/capability-executor-not-callable.js	strict	Test262Error: executor not called at all Expected SameValue(«""», «"a"») to be true
+built-ins/Promise/allKeyed/capability-resolve-throws-reject.js	sloppy	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Promise/allKeyed/capability-resolve-throws-reject.js	strict	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Promise/allKeyed/ctx-ctor-constructed.js	sloppy	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Promise/allKeyed/ctx-ctor-constructed.js	strict	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Promise/allKeyed/ctx-ctor-throws.js	sloppy	Test262Error: Expected a Test262Error but got a TypeError
+built-ins/Promise/allKeyed/ctx-ctor-throws.js	strict	Test262Error: Expected a Test262Error but got a TypeError
+built-ins/Promise/allKeyed/extensible.js	sloppy	Test262Error: Expected true but got false
+built-ins/Promise/allKeyed/extensible.js	strict	Test262Error: Expected true but got false
+built-ins/Promise/allKeyed/get-value-not-called-for-non-enumerable.js	sloppy	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/get-value-not-called-for-non-enumerable.js	strict	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/get-value-throws-reject.js	sloppy	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/get-value-throws-reject.js	strict	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/getownproperty-not-enumerable.js	sloppy	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/getownproperty-not-enumerable.js	strict	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/getownproperty-returns-undefined.js	sloppy	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/getownproperty-returns-undefined.js	strict	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/getownproperty-throws.js	sloppy	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/getownproperty-throws.js	strict	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/invoke-resolve-custom.js	sloppy	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Promise/allKeyed/invoke-resolve-custom.js	strict	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Promise/allKeyed/invoke-resolve-error-reject.js	sloppy	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/invoke-resolve-error-reject.js	strict	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/invoke-resolve-get-error-reject.js	sloppy	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/invoke-resolve-get-error-reject.js	strict	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/invoke-resolve-get-once.js	sloppy	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/invoke-resolve-get-once.js	strict	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/invoke-resolve-return.js	sloppy	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Promise/allKeyed/invoke-resolve-return.js	strict	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Promise/allKeyed/invoke-then-error-reject.js	sloppy	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/invoke-then-error-reject.js	strict	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/invoke-then-get-error-reject.js	sloppy	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/invoke-then-get-error-reject.js	strict	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/invoke-then-not-callable-reject.js	sloppy	Test262Error: Test262Error: Expected a TypeError to be thrown asynchronously but the function threw synchronously
+built-ins/Promise/allKeyed/invoke-then-not-callable-reject.js	strict	Test262Error: Test262Error: Expected a TypeError to be thrown asynchronously but the function threw synchronously
+built-ins/Promise/allKeyed/key-order-preserved.js	sloppy	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/key-order-preserved.js	strict	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/length.js	sloppy	TypeError: Cannot convert undefined or null to object
+built-ins/Promise/allKeyed/length.js	strict	TypeError: Cannot convert undefined or null to object
+built-ins/Promise/allKeyed/name.js	sloppy	TypeError: Cannot convert undefined or null to object
+built-ins/Promise/allKeyed/name.js	strict	TypeError: Cannot convert undefined or null to object
+built-ins/Promise/allKeyed/non-enumerable-properties-ignored.js	sloppy	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/non-enumerable-properties-ignored.js	strict	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/non-enumerable-properties-only.js	sloppy	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/non-enumerable-properties-only.js	strict	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/not-a-constructor.js	sloppy	Test262Error: isConstructor invoked with a non-function value
+built-ins/Promise/allKeyed/not-a-constructor.js	strict	Test262Error: isConstructor invoked with a non-function value
+built-ins/Promise/allKeyed/ownkeys-throws.js	sloppy	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/ownkeys-throws.js	strict	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/prop-desc.js	sloppy	Test262Error: allKeyed should be an own property
+built-ins/Promise/allKeyed/prop-desc.js	strict	Test262Error: allKeyed should be an own property
+built-ins/Promise/allKeyed/proto.js	sloppy	TypeError: Cannot convert undefined or null to object
+built-ins/Promise/allKeyed/proto.js	strict	TypeError: Cannot convert undefined or null to object
+built-ins/Promise/allKeyed/prototype-keys-ignored.js	sloppy	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/prototype-keys-ignored.js	strict	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/reject-deferred.js	sloppy	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/reject-deferred.js	strict	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/reject-first.js	sloppy	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/reject-first.js	strict	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/reject-immed.js	sloppy	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/reject-immed.js	strict	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/reject-last.js	sloppy	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/reject-last.js	strict	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/reject-second.js	sloppy	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/reject-second.js	strict	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/resolve-before-loop-exit.js	sloppy	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Promise/allKeyed/resolve-before-loop-exit.js	strict	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Promise/allKeyed/resolve-element-function-properties.js	sloppy	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Promise/allKeyed/resolve-element-function-properties.js	strict	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Promise/allKeyed/resolve-from-same-thenable.js	sloppy	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Promise/allKeyed/resolve-from-same-thenable.js	strict	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Promise/allKeyed/resolve-missing-reject-with-typeerror.js	sloppy	Test262Error: Test262Error: Expected a TypeError to be thrown asynchronously but the function threw synchronously
+built-ins/Promise/allKeyed/resolve-missing-reject-with-typeerror.js	strict	Test262Error: Test262Error: Expected a TypeError to be thrown asynchronously but the function threw synchronously
+built-ins/Promise/allKeyed/resolve-not-callable-reject-with-typeerror.js	sloppy	Test262Error: Test262Error: Expected a TypeError to be thrown asynchronously but the function threw synchronously
+built-ins/Promise/allKeyed/resolve-not-callable-reject-with-typeerror.js	strict	Test262Error: Test262Error: Expected a TypeError to be thrown asynchronously but the function threw synchronously
+built-ins/Promise/allKeyed/resolves-empty-object.js	sloppy	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/resolves-empty-object.js	strict	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/result-property-descriptors.js	sloppy	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/result-property-descriptors.js	strict	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/symbol-keys.js	sloppy	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allKeyed/symbol-keys.js	strict	TypeError: Promise.allKeyed is not a function
+built-ins/Promise/allSettledKeyed/arg-is-function.js	sloppy	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/arg-is-function.js	strict	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/arg-not-object-reject-bigint.js	sloppy	Test262Error: Test262Error: BigInt Expected a TypeError to be thrown asynchronously but the function threw synchronously
+built-ins/Promise/allSettledKeyed/arg-not-object-reject-bigint.js	strict	Test262Error: Test262Error: BigInt Expected a TypeError to be thrown asynchronously but the function threw synchronously
+built-ins/Promise/allSettledKeyed/arg-not-object-reject.js	sloppy	Test262Error: Test262Error: undefined Expected a TypeError to be thrown asynchronously but the function threw synchronously
+built-ins/Promise/allSettledKeyed/arg-not-object-reject.js	strict	Test262Error: Test262Error: undefined Expected a TypeError to be thrown asynchronously but the function threw synchronously
+built-ins/Promise/allSettledKeyed/capability-executor-not-callable.js	sloppy	Test262Error: executor not called at all Expected SameValue(«""», «"a"») to be true
+built-ins/Promise/allSettledKeyed/capability-executor-not-callable.js	strict	Test262Error: executor not called at all Expected SameValue(«""», «"a"») to be true
+built-ins/Promise/allSettledKeyed/capability-resolve-throws-reject.js	sloppy	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Promise/allSettledKeyed/capability-resolve-throws-reject.js	strict	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Promise/allSettledKeyed/ctx-ctor-constructed.js	sloppy	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Promise/allSettledKeyed/ctx-ctor-constructed.js	strict	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Promise/allSettledKeyed/ctx-ctor-throws.js	sloppy	Test262Error: Expected a Test262Error but got a TypeError
+built-ins/Promise/allSettledKeyed/ctx-ctor-throws.js	strict	Test262Error: Expected a Test262Error but got a TypeError
+built-ins/Promise/allSettledKeyed/element-function-properties.js	sloppy	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Promise/allSettledKeyed/element-function-properties.js	strict	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Promise/allSettledKeyed/extensible.js	sloppy	Test262Error: Expected true but got false
+built-ins/Promise/allSettledKeyed/extensible.js	strict	Test262Error: Expected true but got false
+built-ins/Promise/allSettledKeyed/get-value-not-called-for-non-enumerable.js	sloppy	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/get-value-not-called-for-non-enumerable.js	strict	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/get-value-throws-reject.js	sloppy	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/get-value-throws-reject.js	strict	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/getownproperty-not-enumerable.js	sloppy	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/getownproperty-not-enumerable.js	strict	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/getownproperty-returns-undefined.js	sloppy	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/getownproperty-returns-undefined.js	strict	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/getownproperty-throws.js	sloppy	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/getownproperty-throws.js	strict	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/invoke-resolve-custom.js	sloppy	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Promise/allSettledKeyed/invoke-resolve-custom.js	strict	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Promise/allSettledKeyed/invoke-resolve-error-reject.js	sloppy	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/invoke-resolve-error-reject.js	strict	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/invoke-resolve-get-error-reject.js	sloppy	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/invoke-resolve-get-error-reject.js	strict	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/invoke-resolve-get-once.js	sloppy	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/invoke-resolve-get-once.js	strict	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/invoke-resolve-return.js	sloppy	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Promise/allSettledKeyed/invoke-resolve-return.js	strict	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Promise/allSettledKeyed/invoke-then-error-reject.js	sloppy	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/invoke-then-error-reject.js	strict	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/invoke-then-get-error-reject.js	sloppy	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/invoke-then-get-error-reject.js	strict	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/invoke-then-not-callable-reject.js	sloppy	Test262Error: Test262Error: Expected a TypeError to be thrown asynchronously but the function threw synchronously
+built-ins/Promise/allSettledKeyed/invoke-then-not-callable-reject.js	strict	Test262Error: Test262Error: Expected a TypeError to be thrown asynchronously but the function threw synchronously
+built-ins/Promise/allSettledKeyed/key-order-preserved.js	sloppy	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/key-order-preserved.js	strict	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/length.js	sloppy	TypeError: Cannot convert undefined or null to object
+built-ins/Promise/allSettledKeyed/length.js	strict	TypeError: Cannot convert undefined or null to object
+built-ins/Promise/allSettledKeyed/name.js	sloppy	TypeError: Cannot convert undefined or null to object
+built-ins/Promise/allSettledKeyed/name.js	strict	TypeError: Cannot convert undefined or null to object
+built-ins/Promise/allSettledKeyed/non-enumerable-properties-ignored.js	sloppy	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/non-enumerable-properties-ignored.js	strict	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/non-enumerable-properties-only.js	sloppy	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/non-enumerable-properties-only.js	strict	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/not-a-constructor.js	sloppy	Test262Error: isConstructor invoked with a non-function value
+built-ins/Promise/allSettledKeyed/not-a-constructor.js	strict	Test262Error: isConstructor invoked with a non-function value
+built-ins/Promise/allSettledKeyed/ownkeys-throws.js	sloppy	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/ownkeys-throws.js	strict	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/prop-desc.js	sloppy	Test262Error: allSettledKeyed should be an own property
+built-ins/Promise/allSettledKeyed/prop-desc.js	strict	Test262Error: allSettledKeyed should be an own property
+built-ins/Promise/allSettledKeyed/proto.js	sloppy	TypeError: Cannot convert undefined or null to object
+built-ins/Promise/allSettledKeyed/proto.js	strict	TypeError: Cannot convert undefined or null to object
+built-ins/Promise/allSettledKeyed/prototype-keys-ignored.js	sloppy	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/prototype-keys-ignored.js	strict	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/reject-from-same-thenable.js	sloppy	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Promise/allSettledKeyed/reject-from-same-thenable.js	strict	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Promise/allSettledKeyed/resolve-before-loop-exit.js	sloppy	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Promise/allSettledKeyed/resolve-before-loop-exit.js	strict	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Promise/allSettledKeyed/resolve-from-same-thenable.js	sloppy	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Promise/allSettledKeyed/resolve-from-same-thenable.js	strict	TypeError: Cannot read properties of undefined (reading 'call')
+built-ins/Promise/allSettledKeyed/resolve-missing-reject-with-typeerror.js	sloppy	Test262Error: Test262Error: Expected a TypeError to be thrown asynchronously but the function threw synchronously
+built-ins/Promise/allSettledKeyed/resolve-missing-reject-with-typeerror.js	strict	Test262Error: Test262Error: Expected a TypeError to be thrown asynchronously but the function threw synchronously
+built-ins/Promise/allSettledKeyed/resolve-not-callable-reject-with-typeerror.js	sloppy	Test262Error: Test262Error: Expected a TypeError to be thrown asynchronously but the function threw synchronously
+built-ins/Promise/allSettledKeyed/resolve-not-callable-reject-with-typeerror.js	strict	Test262Error: Test262Error: Expected a TypeError to be thrown asynchronously but the function threw synchronously
+built-ins/Promise/allSettledKeyed/resolved-all-fulfilled.js	sloppy	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/resolved-all-fulfilled.js	strict	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/resolved-all-mixed.js	sloppy	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/resolved-all-mixed.js	strict	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/resolved-all-rejected.js	sloppy	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/resolved-all-rejected.js	strict	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/resolves-empty-object.js	sloppy	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/resolves-empty-object.js	strict	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/result-property-descriptors.js	sloppy	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/result-property-descriptors.js	strict	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/symbol-keys.js	sloppy	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Promise/allSettledKeyed/symbol-keys.js	strict	TypeError: Promise.allSettledKeyed is not a function
+built-ins/Proxy/revocable/tco-fn-realm.js	strict	Test262Error: Expected a TypeError but got a different error constructor with the same name
+built-ins/RegExp/unicode_restricted_identity_escape_alpha.js	sloppy	Test262Error: IdentityEscape in AtomEscape: 'A' Expected a SyntaxError to be thrown but no exception was thrown at all
+built-ins/RegExp/unicode_restricted_identity_escape_alpha.js	strict	Test262Error: IdentityEscape in AtomEscape: 'A' Expected a SyntaxError to be thrown but no exception was thrown at all
+built-ins/ShadowRealm/prototype/evaluate/globalthis-ordinary-object.js	sloppy	Test262Error: The [[Prototype]] of globalThis is Object.prototype Expected SameValue(«false», «true») to be true
+built-ins/ShadowRealm/prototype/evaluate/globalthis-ordinary-object.js	strict	Test262Error: The [[Prototype]] of globalThis is Object.prototype Expected SameValue(«false», «true») to be true
+built-ins/ShadowRealm/prototype/importValue/throws-if-exportname-not-string.js	sloppy	Test262Error: Expected a TypeError but got a Test262Error
+built-ins/ShadowRealm/prototype/importValue/throws-if-exportname-not-string.js	strict	Test262Error: Expected a TypeError but got a Test262Error
+built-ins/String/prop-desc.js	sloppy	ReferenceError: String is not defined
+built-ins/String/prop-desc.js	strict	ReferenceError: String is not defined
+built-ins/ThrowTypeError/unique-per-realm-function-proto.js	sloppy	Test262Error: arguments.get Expected SameValue(«function () { [native code] }», «function get arguments() { [native code] }») to be true
+built-ins/ThrowTypeError/unique-per-realm-function-proto.js	strict	Test262Error: arguments.get Expected SameValue(«function () { [native code] }», «function get arguments() { [native code] }») to be true
+built-ins/TypedArray/prototype/copyWithin/immutable-buffer.js	sloppy	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/TypedArray/prototype/copyWithin/immutable-buffer.js	strict	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/TypedArray/prototype/fill/immutable-buffer.js	sloppy	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/TypedArray/prototype/fill/immutable-buffer.js	strict	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/TypedArray/prototype/filter/speciesctor-destination-backed-by-immutable-buffer.js	sloppy	TypeError: (intermediate value).buffer.transferToImmutable is not a function (Testing with Float64Array and makePassthrough.)
+built-ins/TypedArray/prototype/filter/speciesctor-destination-backed-by-immutable-buffer.js	strict	TypeError: (intermediate value).buffer.transferToImmutable is not a function (Testing with Float64Array and makePassthrough.)
+built-ins/TypedArray/prototype/map/speciesctor-destination-backed-by-immutable-buffer.js	sloppy	TypeError: (intermediate value).buffer.transferToImmutable is not a function (Testing with Float64Array and makePassthrough.)
+built-ins/TypedArray/prototype/map/speciesctor-destination-backed-by-immutable-buffer.js	strict	TypeError: (intermediate value).buffer.transferToImmutable is not a function (Testing with Float64Array and makePassthrough.)
+built-ins/TypedArray/prototype/reverse/immutable-buffer.js	sloppy	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/TypedArray/prototype/reverse/immutable-buffer.js	strict	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/TypedArray/prototype/set/immutable-buffer.js	sloppy	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/TypedArray/prototype/set/immutable-buffer.js	strict	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/TypedArray/prototype/slice/speciesctor-destination-backed-by-immutable-buffer.js	sloppy	TypeError: (intermediate value).buffer.transferToImmutable is not a function (Testing with Float64Array and makePassthrough.)
+built-ins/TypedArray/prototype/slice/speciesctor-destination-backed-by-immutable-buffer.js	strict	TypeError: (intermediate value).buffer.transferToImmutable is not a function (Testing with Float64Array and makePassthrough.)
+built-ins/TypedArray/prototype/sort/immutable-buffer.js	sloppy	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/TypedArray/prototype/sort/immutable-buffer.js	strict	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/TypedArray/prototype/sort/sort-tonumber.js	sloppy	DOMException: DataCloneError
+built-ins/TypedArray/prototype/sort/sort-tonumber.js	strict	DOMException: DataCloneError
+built-ins/TypedArrayConstructors/from/custom-ctor-returns-immutable-arraybuffer.js	sloppy	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/TypedArrayConstructors/from/custom-ctor-returns-immutable-arraybuffer.js	strict	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/TypedArrayConstructors/internals/DefineOwnProperty/immutable-buffer.js	sloppy	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/TypedArrayConstructors/internals/DefineOwnProperty/immutable-buffer.js	strict	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/TypedArrayConstructors/internals/GetOwnProperty/immutable-buffer.js	sloppy	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/TypedArrayConstructors/internals/GetOwnProperty/immutable-buffer.js	strict	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/TypedArrayConstructors/internals/Set/immutable-buffer-key-is-canonical-non-strict.js	sloppy	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/TypedArrayConstructors/internals/Set/immutable-buffer-key-is-canonical-prototype-chain-non-strict.js	sloppy	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/TypedArrayConstructors/internals/Set/immutable-buffer-key-is-canonical-prototype-chain-strict.js	strict	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/TypedArrayConstructors/internals/Set/immutable-buffer-key-is-canonical-strict.js	strict	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/TypedArrayConstructors/of/custom-ctor-returns-immutable-arraybuffer.js	sloppy	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/TypedArrayConstructors/of/custom-ctor-returns-immutable-arraybuffer.js	strict	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/Uint8Array/prototype/setFromBase64/throws-when-target-is-backed-by-immutable-arraybuffer.js	sloppy	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/Uint8Array/prototype/setFromBase64/throws-when-target-is-backed-by-immutable-arraybuffer.js	strict	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/Uint8Array/prototype/setFromBase64/trailing-garbage.js	sloppy	SyntaxError: Found a character that cannot be part of a valid base64 string.
+built-ins/Uint8Array/prototype/setFromBase64/trailing-garbage.js	strict	SyntaxError: Found a character that cannot be part of a valid base64 string.
+built-ins/Uint8Array/prototype/setFromHex/throws-when-target-is-backed-by-immutable-arraybuffer.js	sloppy	Test262Error: no arg factories match include immutable and exclude undefined
+built-ins/Uint8Array/prototype/setFromHex/throws-when-target-is-backed-by-immutable-arraybuffer.js	strict	Test262Error: no arg factories match include immutable and exclude undefined
+intl402/DateTimeFormat/canonicalize-timezone.js	sloppy	Test262Error: Time zone name Australia/Canberra should be preserved and not canonicalized to Australia/Sydney Expected SameValue(«"Australia/Sydney"», «"Australia/Canberra"») to be true
+intl402/DateTimeFormat/canonicalize-timezone.js	strict	Test262Error: Time zone name Australia/Canberra should be preserved and not canonicalized to Australia/Sydney Expected SameValue(«"Australia/Sydney"», «"Australia/Canberra"») to be true
+intl402/DateTimeFormat/canonicalize-utc-timezone.js	sloppy	Test262Error: Time zone name Etc/GMT should be preserved and not canonicalized to 'UTC' Expected SameValue(«"UTC"», «"Etc/GMT"») to be true
+intl402/DateTimeFormat/canonicalize-utc-timezone.js	strict	Test262Error: Time zone name Etc/GMT should be preserved and not canonicalized to 'UTC' Expected SameValue(«"UTC"», «"Etc/GMT"») to be true
+intl402/DateTimeFormat/constructor-options-calendar-islamic-fallback.js	sloppy	Test262Error: no valid fallback for 'islamic' calendar option Expected SameValue(«false», «true») to be true
+intl402/DateTimeFormat/constructor-options-calendar-islamic-fallback.js	strict	Test262Error: no valid fallback for 'islamic' calendar option Expected SameValue(«false», «true») to be true
+intl402/DateTimeFormat/offset-timezone-no-unicode-minus-sign.js	sloppy	Test262Error: Expected a RangeError to be thrown but no exception was thrown at all
+intl402/DateTimeFormat/offset-timezone-no-unicode-minus-sign.js	strict	Test262Error: Expected a RangeError to be thrown but no exception was thrown at all
+intl402/DateTimeFormat/prototype/format/timedatestyle-en.js	sloppy	Test262Error: Result for full with {"hour12":true} Expected SameValue(«"02:12:47 PM Coordinated Universal Time"», «"2:12:47 PM Coordinated Universal Time"») to be true
+intl402/DateTimeFormat/prototype/format/timedatestyle-en.js	strict	Test262Error: Result for full with {"hour12":true} Expected SameValue(«"02:12:47 PM Coordinated Universal Time"», «"2:12:47 PM Coordinated Universal Time"») to be true
+intl402/DateTimeFormat/prototype/formatToParts/compare-to-temporal-lunisolar.js	sloppy	Test262Error: date = 2030-03-03[u-ca=chinese], day Expected SameValue(«30», «29») to be true
+intl402/DateTimeFormat/prototype/formatToParts/compare-to-temporal-lunisolar.js	strict	Test262Error: date = 2030-03-03[u-ca=chinese], day Expected SameValue(«30», «29») to be true
+intl402/DateTimeFormat/prototype/formatToParts/era.js	sloppy	Test262Error: islamic-civil eras (Anno Hegirae,Anno Hegirae) should be unique Expected SameValue(«1», «2») to be true
+intl402/DateTimeFormat/prototype/formatToParts/era.js	strict	Test262Error: islamic-civil eras (Anno Hegirae,Anno Hegirae) should be unique Expected SameValue(«1», «2») to be true
+intl402/DateTimeFormat/prototype/resolvedOptions/hourCycle-default.js	sloppy	Test262Error: Expected SameValue(«"h12"», «"h11"») to be true
+intl402/DateTimeFormat/prototype/resolvedOptions/hourCycle-default.js	strict	Test262Error: Expected SameValue(«"h12"», «"h11"») to be true
+intl402/DateTimeFormat/timezone-case-insensitive.js	sloppy	Test262Error: Time zone created from string "America/Argentina/Buenos_Aires" Expected SameValue(«"America/Buenos_Aires"», «"America/Argentina/Buenos_Aires"») to be true
+intl402/DateTimeFormat/timezone-case-insensitive.js	strict	Test262Error: Time zone created from string "America/Argentina/Buenos_Aires" Expected SameValue(«"America/Buenos_Aires"», «"America/Argentina/Buenos_Aires"») to be true
+intl402/DateTimeFormat/timezone-legacy-non-iana.js	sloppy	Test262Error: Time zone: ACT Expected a RangeError to be thrown but no exception was thrown at all
+intl402/DateTimeFormat/timezone-legacy-non-iana.js	strict	Test262Error: Time zone: ACT Expected a RangeError to be thrown but no exception was thrown at all
+intl402/DateTimeFormat/timezone-not-canonicalized.js	sloppy	Test262Error: Expected SameValue(«"Asia/Calcutta"», «"Asia/Kolkata"») to be true
+intl402/DateTimeFormat/timezone-not-canonicalized.js	strict	Test262Error: Expected SameValue(«"Asia/Calcutta"», «"Asia/Kolkata"») to be true
+intl402/DurationFormat/prototype/format/digital-style-with-hours-display-auto-with-zero-hour.js	sloppy	Test262Error: Duration is {"days":1,"hours":0,"minutes":1,"seconds":2} Expected SameValue(«"1 day:01:02"», «"1 day, 01:02"») to be true
+intl402/DurationFormat/prototype/format/digital-style-with-hours-display-auto-with-zero-hour.js	strict	Test262Error: Duration is {"days":1,"hours":0,"minutes":1,"seconds":2} Expected SameValue(«"1 day:01:02"», «"1 day, 01:02"») to be true
+intl402/DurationFormat/prototype/format/precision-exact-mathematical-values.js	sloppy	Test262Error: Duration is {"seconds":1,"milliseconds":2,"microseconds":3,"nanoseconds":9007199254740991} Expected SameValue(«"0:00:9007200.256743992"», «"0:00:9007200.256743991"») to be true
+intl402/DurationFormat/prototype/format/precision-exact-mathematical-values.js	strict	Test262Error: Duration is {"seconds":1,"milliseconds":2,"microseconds":3,"nanoseconds":9007199254740991} Expected SameValue(«"0:00:9007200.256743992"», «"0:00:9007200.256743991"») to be true
+intl402/FallbackSymbol/per-realm.js	sloppy	Test262Error: %Intl%.[[FallbackSymbol]] should exist in new realm Expected SameValue(«undefined», «undefined») to be false
+intl402/FallbackSymbol/per-realm.js	strict	Test262Error: %Intl%.[[FallbackSymbol]] should exist in new realm Expected SameValue(«undefined», «undefined») to be false
+intl402/Intl/getCanonicalLocales/unicode-ext-canonicalize-yes-to-true.js	sloppy	Test262Error: Expected SameValue(«"und-u-ka"», «"und-u-ka-yes"») to be true
+intl402/Intl/getCanonicalLocales/unicode-ext-canonicalize-yes-to-true.js	strict	Test262Error: Expected SameValue(«"und-u-ka"», «"und-u-ka-yes"») to be true
+intl402/Intl/supportedValuesOf/calendars-required-by-intl-era-monthcode.js	sloppy	Test262Error: Actual [buddhist, chinese, coptic, dangi, ethioaa, ethiopic, gregory, hebrew, indian, islamic, islamic-civil, islamic-rgsa, islamic-tbla, islamic-umalqura, iso8601, japanese, persian, ro
+intl402/Intl/supportedValuesOf/calendars-required-by-intl-era-monthcode.js	strict	Test262Error: Actual [buddhist, chinese, coptic, dangi, ethioaa, ethiopic, gregory, hebrew, indian, islamic, islamic-civil, islamic-rgsa, islamic-tbla, islamic-umalqura, iso8601, japanese, persian, ro
+intl402/Intl/supportedValuesOf/timeZones-include-non-continental.js	sloppy	Test262Error: non-continental timezone Etc/GMT+1 is not supported
+intl402/Intl/supportedValuesOf/timeZones-include-non-continental.js	strict	Test262Error: non-continental timezone Etc/GMT+1 is not supported
+intl402/Locale/constructor-options-firstDayOfWeek-valid.js	sloppy	Test262Error: new Intl.Locale("en", { firstDayOfWeek: yes }).toString() returns "en-u-fw-yes" Expected SameValue(«"en-u-fw"», «"en-u-fw-yes"») to be true
+intl402/Locale/constructor-options-firstDayOfWeek-valid.js	strict	Test262Error: new Intl.Locale("en", { firstDayOfWeek: yes }).toString() returns "en-u-fw-yes" Expected SameValue(«"en-u-fw"», «"en-u-fw-yes"») to be true
+intl402/Locale/constructor-unicode-extension-uvalue-yes.js	sloppy	Test262Error: new Intl.Locale("en-u-aa-yes").toString() must be "en-u-aa-yes" Expected SameValue(«"en-u-aa"», «"en-u-aa-yes"») to be true
+intl402/Locale/constructor-unicode-extension-uvalue-yes.js	strict	Test262Error: new Intl.Locale("en-u-aa-yes").toString() must be "en-u-aa-yes" Expected SameValue(«"en-u-aa"», «"en-u-aa-yes"») to be true
+intl402/Locale/prototype/calendar/canonicalize-case.js	sloppy	Test262Error: new Intl.Locale("de", {calendar: "UNKNOWN"}).calendar Expected SameValue(«"UNKNOWN"», «"unknown"») to be true
+intl402/Locale/prototype/calendar/canonicalize-case.js	strict	Test262Error: new Intl.Locale("de", {calendar: "UNKNOWN"}).calendar Expected SameValue(«"UNKNOWN"», «"unknown"») to be true
+intl402/Locale/prototype/collation/canonicalize-case.js	sloppy	Test262Error: new Intl.Locale("de", {collation: "UNKNOWN"}).collation Expected SameValue(«"UNKNOWN"», «"unknown"») to be true
+intl402/Locale/prototype/collation/canonicalize-case.js	strict	Test262Error: new Intl.Locale("de", {collation: "UNKNOWN"}).collation Expected SameValue(«"UNKNOWN"», «"unknown"») to be true
+intl402/Locale/prototype/firstDayOfWeek/valid-id.js	sloppy	Test262Error: new Intl.Locale("en-u-fw").firstDayOfWeek returns "" Expected SameValue(«"true"», «""») to be true
+intl402/Locale/prototype/firstDayOfWeek/valid-id.js	strict	Test262Error: new Intl.Locale("en-u-fw").firstDayOfWeek returns "" Expected SameValue(«"true"», «""») to be true
+intl402/Locale/prototype/firstDayOfWeek/valid-options.js	sloppy	Test262Error: new Intl.Locale("en", { firstDayOfWeek: NaN }).firstDayOfWeek returns "nan" Expected SameValue(«"NaN"», «"nan"») to be true
+intl402/Locale/prototype/firstDayOfWeek/valid-options.js	strict	Test262Error: new Intl.Locale("en", { firstDayOfWeek: NaN }).firstDayOfWeek returns "nan" Expected SameValue(«"NaN"», «"nan"») to be true
+intl402/Locale/prototype/getCollations/preferred-from-unicode-extension-true-empty.js	sloppy	Test262Error: collation with locale "und-u-co" Expected SameValue(«"true"», «""») to be true
+intl402/Locale/prototype/getCollations/preferred-from-unicode-extension-true-empty.js	strict	Test262Error: collation with locale "und-u-co" Expected SameValue(«"true"», «""») to be true
+intl402/Locale/prototype/getNumberingSystems/preferred-from-unicode-extension-true-empty.js	sloppy	Test262Error: numberingSystem with locale "und-u-nu" Expected SameValue(«"true"», «""») to be true
+intl402/Locale/prototype/getNumberingSystems/preferred-from-unicode-extension-true-empty.js	strict	Test262Error: numberingSystem with locale "und-u-nu" Expected SameValue(«"true"», «""») to be true
+intl402/Locale/prototype/getTextInfo/language-subtag-with-more-than-three-letters.js	sloppy	Test262Error: with locale "abcdefgh" Expected SameValue(«"ltr"», «undefined») to be true
+intl402/Locale/prototype/getTextInfo/language-subtag-with-more-than-three-letters.js	strict	Test262Error: with locale "abcdefgh" Expected SameValue(«"ltr"», «undefined») to be true
+intl402/Locale/prototype/getTextInfo/script-metadata-rtl-is-unknown.js	sloppy	Test262Error: with locale "und-Zyyy" Expected SameValue(«"ltr"», «undefined») to be true
+intl402/Locale/prototype/getTextInfo/script-metadata-rtl-is-unknown.js	strict	Test262Error: with locale "und-Zyyy" Expected SameValue(«"ltr"», «undefined») to be true
+intl402/Locale/prototype/getTextInfo/script-metadata-unlisted-language-script-is-rtl.js	sloppy	Test262Error: with locale 'ar-Zxxx'
+intl402/Locale/prototype/getTextInfo/script-metadata-unlisted-language-script-is-rtl.js	strict	Test262Error: with locale 'ar-Zxxx'
+intl402/Locale/prototype/getTextInfo/script-subtag-missing.js	sloppy	Test262Error: maximized script is undefined for locale "tlh" Expected SameValue(«"ltr"», «undefined») to be true
+intl402/Locale/prototype/getTextInfo/script-subtag-missing.js	strict	Test262Error: maximized script is undefined for locale "tlh" Expected SameValue(«"ltr"», «undefined») to be true
+intl402/Locale/prototype/getTextInfo/script-unregistered-or-privateuse.js	sloppy	Test262Error: with locale "und-Aaaa" Expected SameValue(«"ltr"», «undefined») to be true
+intl402/Locale/prototype/getTextInfo/script-unregistered-or-privateuse.js	strict	Test262Error: with locale "und-Aaaa" Expected SameValue(«"ltr"», «undefined») to be true
+intl402/Locale/prototype/numberingSystem/canonicalize-case.js	sloppy	Test262Error: new Intl.Locale("de", {numberingSystem: "UNKNOWN"}).numberingSystem Expected SameValue(«"UNKNOWN"», «"unknown"») to be true
+intl402/Locale/prototype/numberingSystem/canonicalize-case.js	strict	Test262Error: new Intl.Locale("de", {numberingSystem: "UNKNOWN"}).numberingSystem Expected SameValue(«"UNKNOWN"», «"unknown"») to be true
+intl402/String/prototype/toLocaleLowerCase/validates-all-locale-identifiers.js	sloppy	Test262Error: Expected a RangeError to be thrown but no exception was thrown at all
+intl402/String/prototype/toLocaleLowerCase/validates-all-locale-identifiers.js	strict	Test262Error: Expected a RangeError to be thrown but no exception was thrown at all
+intl402/String/prototype/toLocaleUpperCase/validates-all-locale-identifiers.js	sloppy	Test262Error: Expected a RangeError to be thrown but no exception was thrown at all
+intl402/String/prototype/toLocaleUpperCase/validates-all-locale-identifiers.js	strict	Test262Error: Expected a RangeError to be thrown but no exception was thrown at all
+intl402/Temporal/Instant/prototype/toLocaleString/hourcycle.js	sloppy	Test262Error: output for hour12: false should include 00:00:00 Expected SameValue(«false», «true») to be true
+intl402/Temporal/Instant/prototype/toLocaleString/hourcycle.js	strict	Test262Error: output for hour12: false should include 00:00:00 Expected SameValue(«false», «true») to be true
+intl402/Temporal/PlainDateTime/prototype/toLocaleString/hourcycle.js	sloppy	Test262Error: output for hour12: false should include 00:00:00 Expected SameValue(«false», «true») to be true
+intl402/Temporal/PlainDateTime/prototype/toLocaleString/hourcycle.js	strict	Test262Error: output for hour12: false should include 00:00:00 Expected SameValue(«false», «true») to be true
+intl402/Temporal/PlainTime/prototype/toLocaleString/hourcycle.js	sloppy	Test262Error: output for hour12: false should include 00:00:00 Expected SameValue(«false», «true») to be true
+intl402/Temporal/PlainTime/prototype/toLocaleString/hourcycle.js	strict	Test262Error: output for hour12: false should include 00:00:00 Expected SameValue(«false», «true») to be true
+intl402/Temporal/ZonedDateTime/prototype/toLocaleString/hourcycle.js	sloppy	Test262Error: output for hour12: false should include 00:00:00 Expected SameValue(«false», «true») to be true
+intl402/Temporal/ZonedDateTime/prototype/toLocaleString/hourcycle.js	strict	Test262Error: output for hour12: false should include 00:00:00 Expected SameValue(«false», «true») to be true
+language/destructuring/binding/keyed-destructuring-property-reference-target-evaluation-order-with-bindings.js	sloppy	Test262Error: Actual [binding::source, binding::sourceKey, sourceKey, get source, binding::defaultValue, binding::varTarget] and expected [binding::source, binding::sourceKey, sourceKey, binding::varT
+language/eval-code/direct/non-definable-function-with-function.js	sloppy	Test262Error: Expected SameValue(«[object Object]», «undefined») to be true
+language/eval-code/direct/non-definable-function-with-variable.js	sloppy	Test262Error: Expected SameValue(«[object Object]», «undefined») to be true
+language/eval-code/indirect/non-definable-function-with-function.js	sloppy	Test262Error: declaration preceding Expected SameValue(«[object Object]», «undefined») to be true
+language/eval-code/indirect/non-definable-function-with-function.js	strict	Test262Error: declaration preceding Expected SameValue(«[object Object]», «undefined») to be true
+language/eval-code/indirect/non-definable-function-with-variable.js	sloppy	Test262Error: declaration preceding Expected SameValue(«[object Object]», «undefined») to be true
+language/eval-code/indirect/non-definable-function-with-variable.js	strict	Test262Error: declaration preceding Expected SameValue(«[object Object]», «undefined») to be true
+language/expressions/assignment/S11.13.1_A5_T1.js	sloppy	Test262Error: #1: scope.x === 2. Actual: undefined
+language/expressions/assignment/S11.13.1_A5_T2.js	sloppy	Test262Error: #1: scope.x === 2. Actual: undefined
+language/expressions/assignment/S11.13.1_A5_T3.js	sloppy	Test262Error: #1: innerScope.x === 2. Actual: undefined
+language/expressions/assignment/S11.13.1_A6_T1.js	sloppy	Test262Error: #1: innerX === undefined. Actual: 1
+language/expressions/assignment/S11.13.1_A6_T2.js	sloppy	Test262Error: #1: innerX === 2. Actual: 1
+language/expressions/assignment/S11.13.1_A6_T3.js	sloppy	Test262Error: #1: scope.x === 2. Actual: 1
+language/expressions/call/tco-call-args.js	strict	RangeError: Maximum call stack size exceeded
+language/expressions/call/tco-member-args.js	strict	RangeError: Maximum call stack size exceeded
+language/expressions/call/tco-non-eval-function-dynamic.js	sloppy	RangeError: Maximum call stack size exceeded
+language/expressions/call/tco-non-eval-function.js	sloppy	RangeError: Maximum call stack size exceeded
+language/expressions/call/tco-non-eval-global.js	sloppy	RangeError: Maximum call stack size exceeded
+language/expressions/call/tco-non-eval-with.js	sloppy	RangeError: Maximum call stack size exceeded
+language/expressions/class/decorator/syntax/class-valid/decorator-member-expr-private-identifier.js	sloppy	SyntaxError: Invalid or unexpected token
+language/expressions/class/decorator/syntax/class-valid/decorator-member-expr-private-identifier.js	strict	SyntaxError: Invalid or unexpected token
+language/expressions/class/decorator/syntax/valid/decorator-call-expr-identifier-reference-yield.js	sloppy	SyntaxError: Invalid or unexpected token
+language/expressions/class/decorator/syntax/valid/decorator-call-expr-identifier-reference.js	sloppy	SyntaxError: Invalid or unexpected token
+language/expressions/class/decorator/syntax/valid/decorator-call-expr-identifier-reference.js	strict	SyntaxError: Invalid or unexpected token
+language/expressions/class/decorator/syntax/valid/decorator-member-expr-decorator-member-expr.js	sloppy	SyntaxError: Invalid or unexpected token
+language/expressions/class/decorator/syntax/valid/decorator-member-expr-decorator-member-expr.js	strict	SyntaxError: Invalid or unexpected token
+language/expressions/class/decorator/syntax/valid/decorator-member-expr-identifier-reference-yield.js	sloppy	SyntaxError: Invalid or unexpected token
+language/expressions/class/decorator/syntax/valid/decorator-member-expr-identifier-reference.js	sloppy	SyntaxError: Invalid or unexpected token
+language/expressions/class/decorator/syntax/valid/decorator-member-expr-identifier-reference.js	strict	SyntaxError: Invalid or unexpected token
+language/expressions/class/decorator/syntax/valid/decorator-parenthesized-expr-identifier-reference-yield.js	sloppy	SyntaxError: Invalid or unexpected token
+language/expressions/class/decorator/syntax/valid/decorator-parenthesized-expr-identifier-reference.js	sloppy	SyntaxError: Invalid or unexpected token
+language/expressions/class/decorator/syntax/valid/decorator-parenthesized-expr-identifier-reference.js	strict	SyntaxError: Invalid or unexpected token
+language/expressions/class/elements/syntax/valid/grammar-field-accessor.js	sloppy	SyntaxError: Unexpected identifier '$'
+language/expressions/class/elements/syntax/valid/grammar-field-accessor.js	strict	SyntaxError: Unexpected identifier '$'
+language/expressions/coalesce/tco-pos-null.js	strict	RangeError: Maximum call stack size exceeded
+language/expressions/coalesce/tco-pos-undefined.js	strict	RangeError: Maximum call stack size exceeded
+language/expressions/comma/tco-final.js	strict	RangeError: Maximum call stack size exceeded
+language/expressions/compound-assignment/S11.13.2_A5.10_T1.js	sloppy	Test262Error: #1: scope.x === 1. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A5.10_T2.js	sloppy	Test262Error: #1: scope.x === 1. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A5.10_T3.js	sloppy	Test262Error: #1: innerScope.x === 1. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A5.11_T1.js	sloppy	Test262Error: #1: scope.x === 6. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A5.11_T2.js	sloppy	Test262Error: #1: scope.x === 6. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A5.11_T3.js	sloppy	Test262Error: #1: innerScope.x === 6. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A5.1_T1.js	sloppy	Test262Error: #1: scope.x === 6. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A5.1_T2.js	sloppy	Test262Error: #1: scope.x === 6. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A5.1_T3.js	sloppy	Test262Error: #1: innerScope.x === 6. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A5.2_T1.js	sloppy	Test262Error: #1: scope.x === 2. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A5.2_T2.js	sloppy	Test262Error: #1: scope.x === 2. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A5.2_T3.js	sloppy	Test262Error: #1: innerScope.x === 2. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A5.3_T1.js	sloppy	Test262Error: #1: scope.x === 2. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A5.3_T2.js	sloppy	Test262Error: #1: scope.x === 2. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A5.3_T3.js	sloppy	Test262Error: #1: innerScope.x === 2. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A5.4_T1.js	sloppy	Test262Error: #1: scope.x === 3. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A5.4_T2.js	sloppy	Test262Error: #1: scope.x === 3. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A5.4_T3.js	sloppy	Test262Error: #1: innerScope.x === 3. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A5.5_T1.js	sloppy	Test262Error: #1: scope.x === 1. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A5.5_T2.js	sloppy	Test262Error: #1: scope.x === 1. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A5.5_T3.js	sloppy	Test262Error: #1: innerScope.x === 1. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A5.6_T1.js	sloppy	Test262Error: #1: scope.x === 16. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A5.6_T2.js	sloppy	Test262Error: #1: scope.x === 16. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A5.6_T3.js	sloppy	Test262Error: #1: innerScope.x === 16. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A5.7_T1.js	sloppy	Test262Error: #1: scope.x === 2. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A5.7_T2.js	sloppy	Test262Error: #1: scope.x === 2. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A5.7_T3.js	sloppy	Test262Error: #1: innerScope.x === 2. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A5.8_T1.js	sloppy	Test262Error: #1: scope.x === 2. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A5.8_T2.js	sloppy	Test262Error: #1: scope.x === 2. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A5.8_T3.js	sloppy	Test262Error: #1: innerScope.x === 2. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A5.9_T1.js	sloppy	Test262Error: #1: scope.x === 1. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A5.9_T2.js	sloppy	Test262Error: #1: scope.x === 1. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A5.9_T3.js	sloppy	Test262Error: #1: innerScope.x === 1. Actual: undefined
+language/expressions/compound-assignment/S11.13.2_A6.10_T1.js	sloppy	Test262Error: #1: innerX === 2. Actual: 5
+language/expressions/compound-assignment/S11.13.2_A6.11_T1.js	sloppy	Test262Error: #1: innerX === 2. Actual: 5
+language/expressions/compound-assignment/S11.13.2_A6.1_T1.js	sloppy	Test262Error: #1: innerX === 2. Actual: 12
+language/expressions/compound-assignment/S11.13.2_A6.2_T1.js	sloppy	Test262Error: #1: innerX === 2. Actual: 5
+language/expressions/compound-assignment/S11.13.2_A6.3_T1.js	sloppy	Test262Error: #1: innerX === 2. Actual: 3
+language/expressions/compound-assignment/S11.13.2_A6.4_T1.js	sloppy	Test262Error: #1: innerX === 2. Actual: 4
+language/expressions/compound-assignment/S11.13.2_A6.5_T1.js	sloppy	Test262Error: #1: innerX === 2. Actual: 4
+language/expressions/compound-assignment/S11.13.2_A6.6_T1.js	sloppy	Test262Error: #1: innerX === 2. Actual: 8
+language/expressions/compound-assignment/S11.13.2_A6.7_T1.js	sloppy	Test262Error: #1: innerX === 2. Actual: 4
+language/expressions/compound-assignment/S11.13.2_A6.8_T1.js	sloppy	Test262Error: #1: innerX === 2. Actual: 4
+language/expressions/compound-assignment/S11.13.2_A6.9_T1.js	sloppy	Test262Error: #1: innerX === 2. Actual: 1
+language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-add.js	sloppy	Test262Error: ToPropertyKey(prop) is performed once Expected SameValue(«2», «1») to be true
+language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-add.js	strict	Test262Error: ToPropertyKey(prop) is performed once Expected SameValue(«2», «1») to be true
+language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-bitand.js	sloppy	Test262Error: ToPropertyKey(prop) is performed once Expected SameValue(«2», «1») to be true
+language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-bitand.js	strict	Test262Error: ToPropertyKey(prop) is performed once Expected SameValue(«2», «1») to be true
+language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-bitor.js	sloppy	Test262Error: ToPropertyKey(prop) is performed once Expected SameValue(«2», «1») to be true
+language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-bitor.js	strict	Test262Error: ToPropertyKey(prop) is performed once Expected SameValue(«2», «1») to be true
+language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-bitxor.js	sloppy	Test262Error: ToPropertyKey(prop) is performed once Expected SameValue(«2», «1») to be true
+language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-bitxor.js	strict	Test262Error: ToPropertyKey(prop) is performed once Expected SameValue(«2», «1») to be true
+language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-div.js	sloppy	Test262Error: ToPropertyKey(prop) is performed once Expected SameValue(«2», «1») to be true
+language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-div.js	strict	Test262Error: ToPropertyKey(prop) is performed once Expected SameValue(«2», «1») to be true
+language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-exp.js	sloppy	Test262Error: ToPropertyKey(prop) is performed once Expected SameValue(«2», «1») to be true
+language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-exp.js	strict	Test262Error: ToPropertyKey(prop) is performed once Expected SameValue(«2», «1») to be true
+language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-lshift.js	sloppy	Test262Error: ToPropertyKey(prop) is performed once Expected SameValue(«2», «1») to be true
+language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-lshift.js	strict	Test262Error: ToPropertyKey(prop) is performed once Expected SameValue(«2», «1») to be true
+language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-mod.js	sloppy	Test262Error: ToPropertyKey(prop) is performed once Expected SameValue(«2», «1») to be true
+language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-mod.js	strict	Test262Error: ToPropertyKey(prop) is performed once Expected SameValue(«2», «1») to be true
+language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-mult.js	sloppy	Test262Error: ToPropertyKey(prop) is performed once Expected SameValue(«2», «1») to be true
+language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-mult.js	strict	Test262Error: ToPropertyKey(prop) is performed once Expected SameValue(«2», «1») to be true
+language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-rshift.js	sloppy	Test262Error: ToPropertyKey(prop) is performed once Expected SameValue(«2», «1») to be true
+language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-rshift.js	strict	Test262Error: ToPropertyKey(prop) is performed once Expected SameValue(«2», «1») to be true
+language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-srshift.js	sloppy	Test262Error: ToPropertyKey(prop) is performed once Expected SameValue(«2», «1») to be true
+language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-srshift.js	strict	Test262Error: ToPropertyKey(prop) is performed once Expected SameValue(«2», «1») to be true
+language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-sub.js	sloppy	Test262Error: ToPropertyKey(prop) is performed once Expected SameValue(«2», «1») to be true
+language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-sub.js	strict	Test262Error: ToPropertyKey(prop) is performed once Expected SameValue(«2», «1») to be true
+language/expressions/conditional/tco-cond.js	strict	RangeError: Maximum call stack size exceeded
+language/expressions/conditional/tco-pos.js	strict	RangeError: Maximum call stack size exceeded
+language/expressions/dynamic-import/catch/nested-arrow-import-catch-import-defer-specifier-tostring-abrupt-rejects.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/catch/nested-arrow-import-catch-import-defer-specifier-tostring-abrupt-rejects.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/catch/nested-arrow-import-catch-import-source-source-text-module.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-arrow-import-catch-import-source-source-text-module.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-arrow-import-catch-import-source-specifier-tostring-abrupt-rejects.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-arrow-import-catch-import-source-specifier-tostring-abrupt-rejects.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-arrow-import-catch-import-source-specifier-tostring.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-arrow-import-catch-import-source-specifier-tostring.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-arrow-function-await-import-defer-specifier-tostring-abrupt-rejects.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/catch/nested-async-arrow-function-await-import-defer-specifier-tostring-abrupt-rejects.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/catch/nested-async-arrow-function-await-import-source-source-text-module.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-arrow-function-await-import-source-source-text-module.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-arrow-function-await-import-source-specifier-tostring-abrupt-rejects.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-arrow-function-await-import-source-specifier-tostring-abrupt-rejects.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-arrow-function-await-import-source-specifier-tostring.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-arrow-function-await-import-source-specifier-tostring.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-arrow-function-return-await-import-defer-specifier-tostring-abrupt-rejects.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/catch/nested-async-arrow-function-return-await-import-defer-specifier-tostring-abrupt-rejects.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/catch/nested-async-arrow-function-return-await-import-source-source-text-module.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-arrow-function-return-await-import-source-source-text-module.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-arrow-function-return-await-import-source-specifier-tostring-abrupt-rejects.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-arrow-function-return-await-import-source-specifier-tostring-abrupt-rejects.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-arrow-function-return-await-import-source-specifier-tostring.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-arrow-function-return-await-import-source-specifier-tostring.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-function-await-import-defer-specifier-tostring-abrupt-rejects.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/catch/nested-async-function-await-import-defer-specifier-tostring-abrupt-rejects.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/catch/nested-async-function-await-import-source-source-text-module.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-function-await-import-source-source-text-module.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-function-await-import-source-specifier-tostring-abrupt-rejects.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-function-await-import-source-specifier-tostring-abrupt-rejects.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-function-await-import-source-specifier-tostring.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-function-await-import-source-specifier-tostring.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-function-import-defer-specifier-tostring-abrupt-rejects.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/catch/nested-async-function-import-defer-specifier-tostring-abrupt-rejects.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/catch/nested-async-function-import-source-source-text-module.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-function-import-source-source-text-module.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-function-import-source-specifier-tostring-abrupt-rejects.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-function-import-source-specifier-tostring-abrupt-rejects.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-function-import-source-specifier-tostring.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-function-import-source-specifier-tostring.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-function-return-await-import-defer-specifier-tostring-abrupt-rejects.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/catch/nested-async-function-return-await-import-defer-specifier-tostring-abrupt-rejects.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/catch/nested-async-function-return-await-import-source-source-text-module.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-function-return-await-import-source-source-text-module.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-function-return-await-import-source-specifier-tostring-abrupt-rejects.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-function-return-await-import-source-specifier-tostring-abrupt-rejects.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-function-return-await-import-source-specifier-tostring.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-function-return-await-import-source-specifier-tostring.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-gen-await-import-defer-specifier-tostring-abrupt-rejects.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/catch/nested-async-gen-await-import-defer-specifier-tostring-abrupt-rejects.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/catch/nested-async-gen-await-import-source-source-text-module.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-gen-await-import-source-source-text-module.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-gen-await-import-source-specifier-tostring-abrupt-rejects.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-gen-await-import-source-specifier-tostring-abrupt-rejects.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-gen-await-import-source-specifier-tostring.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-gen-await-import-source-specifier-tostring.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-gen-return-await-import-defer-specifier-tostring-abrupt-rejects.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/catch/nested-async-gen-return-await-import-defer-specifier-tostring-abrupt-rejects.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/catch/nested-async-gen-return-await-import-source-source-text-module.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-gen-return-await-import-source-source-text-module.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-gen-return-await-import-source-specifier-tostring-abrupt-rejects.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-gen-return-await-import-source-specifier-tostring-abrupt-rejects.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-gen-return-await-import-source-specifier-tostring.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-async-gen-return-await-import-source-specifier-tostring.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-block-import-catch-import-defer-specifier-tostring-abrupt-rejects.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/catch/nested-block-import-catch-import-defer-specifier-tostring-abrupt-rejects.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/catch/nested-block-import-catch-import-source-source-text-module.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-block-import-catch-import-source-source-text-module.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-block-import-catch-import-source-specifier-tostring-abrupt-rejects.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-block-import-catch-import-source-specifier-tostring-abrupt-rejects.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-block-import-catch-import-source-specifier-tostring.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-block-import-catch-import-source-specifier-tostring.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-block-labeled-import-defer-specifier-tostring-abrupt-rejects.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/catch/nested-block-labeled-import-defer-specifier-tostring-abrupt-rejects.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/catch/nested-block-labeled-import-source-source-text-module.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-block-labeled-import-source-source-text-module.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-block-labeled-import-source-specifier-tostring-abrupt-rejects.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-block-labeled-import-source-specifier-tostring-abrupt-rejects.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-block-labeled-import-source-specifier-tostring.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-block-labeled-import-source-specifier-tostring.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-do-while-import-defer-specifier-tostring-abrupt-rejects.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/catch/nested-do-while-import-defer-specifier-tostring-abrupt-rejects.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/catch/nested-do-while-import-source-source-text-module.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-do-while-import-source-source-text-module.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-do-while-import-source-specifier-tostring-abrupt-rejects.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-do-while-import-source-specifier-tostring-abrupt-rejects.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-do-while-import-source-specifier-tostring.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-do-while-import-source-specifier-tostring.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-else-import-catch-import-defer-specifier-tostring-abrupt-rejects.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/catch/nested-else-import-catch-import-defer-specifier-tostring-abrupt-rejects.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/catch/nested-else-import-catch-import-source-source-text-module.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-else-import-catch-import-source-source-text-module.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-else-import-catch-import-source-specifier-tostring-abrupt-rejects.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-else-import-catch-import-source-specifier-tostring-abrupt-rejects.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-else-import-catch-import-source-specifier-tostring.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-else-import-catch-import-source-specifier-tostring.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-function-import-catch-import-defer-specifier-tostring-abrupt-rejects.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/catch/nested-function-import-catch-import-defer-specifier-tostring-abrupt-rejects.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/catch/nested-function-import-catch-import-source-source-text-module.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-function-import-catch-import-source-source-text-module.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-function-import-catch-import-source-specifier-tostring-abrupt-rejects.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-function-import-catch-import-source-specifier-tostring-abrupt-rejects.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-function-import-catch-import-source-specifier-tostring.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-function-import-catch-import-source-specifier-tostring.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-if-import-catch-import-defer-specifier-tostring-abrupt-rejects.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/catch/nested-if-import-catch-import-defer-specifier-tostring-abrupt-rejects.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/catch/nested-if-import-catch-import-source-source-text-module.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-if-import-catch-import-source-source-text-module.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-if-import-catch-import-source-specifier-tostring-abrupt-rejects.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-if-import-catch-import-source-specifier-tostring-abrupt-rejects.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-if-import-catch-import-source-specifier-tostring.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-if-import-catch-import-source-specifier-tostring.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-while-import-catch-import-defer-specifier-tostring-abrupt-rejects.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/catch/nested-while-import-catch-import-defer-specifier-tostring-abrupt-rejects.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/catch/nested-while-import-catch-import-source-source-text-module.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-while-import-catch-import-source-source-text-module.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-while-import-catch-import-source-specifier-tostring-abrupt-rejects.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-while-import-catch-import-source-specifier-tostring-abrupt-rejects.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-while-import-catch-import-source-specifier-tostring.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/nested-while-import-catch-import-source-specifier-tostring.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/top-level-import-catch-import-defer-specifier-tostring-abrupt-rejects.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/catch/top-level-import-catch-import-defer-specifier-tostring-abrupt-rejects.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/catch/top-level-import-catch-import-source-source-text-module.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/top-level-import-catch-import-source-source-text-module.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/top-level-import-catch-import-source-specifier-tostring-abrupt-rejects.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/top-level-import-catch-import-source-specifier-tostring-abrupt-rejects.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/top-level-import-catch-import-source-specifier-tostring.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/catch/top-level-import-catch-import-source-specifier-tostring.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/import-defer/import-defer-async-module/main.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/import-defer/import-defer-transitive-async-module/main.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/import-defer/import-defer-transitive-async-module/promise-prototype-then-not-called.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/import-defer/sync-dependency-of-deferred-async-module/main.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/import-defer/sync/main.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-arrow-assignment-expression-import-defer-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-arrow-assignment-expression-import-defer-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-arrow-assignment-expression-import-defer-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-arrow-assignment-expression-import-defer-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-arrow-assignment-expression-import-source-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-arrow-assignment-expression-import-source-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-arrow-assignment-expression-import-source-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-arrow-assignment-expression-import-source-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-arrow-import-defer-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-arrow-import-defer-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-arrow-import-defer-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-arrow-import-defer-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-arrow-import-source-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-arrow-import-source-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-arrow-import-source-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-arrow-import-source-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-async-arrow-function-await-import-defer-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-async-arrow-function-await-import-defer-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-async-arrow-function-await-import-defer-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-async-arrow-function-await-import-defer-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-async-arrow-function-await-import-source-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-async-arrow-function-await-import-source-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-async-arrow-function-await-import-source-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-async-arrow-function-await-import-source-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-async-arrow-function-return-await-import-defer-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-async-arrow-function-return-await-import-defer-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-async-arrow-function-return-await-import-defer-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-async-arrow-function-return-await-import-defer-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-async-arrow-function-return-await-import-source-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-async-arrow-function-return-await-import-source-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-async-arrow-function-return-await-import-source-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-async-arrow-function-return-await-import-source-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-async-function-await-import-defer-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-async-function-await-import-defer-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-async-function-await-import-defer-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-async-function-await-import-defer-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-async-function-await-import-source-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-async-function-await-import-source-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-async-function-await-import-source-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-async-function-await-import-source-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-async-function-import-defer-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-async-function-import-defer-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-async-function-import-defer-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-async-function-import-defer-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-async-function-import-source-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-async-function-import-source-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-async-function-import-source-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-async-function-import-source-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-async-function-return-await-import-defer-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-async-function-return-await-import-defer-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-async-function-return-await-import-defer-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-async-function-return-await-import-defer-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-async-function-return-await-import-source-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-async-function-return-await-import-source-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-async-function-return-await-import-source-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-async-function-return-await-import-source-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-async-gen-await-import-defer-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-async-gen-await-import-defer-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-async-gen-await-import-defer-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-async-gen-await-import-defer-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-async-gen-await-import-source-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-async-gen-await-import-source-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-async-gen-await-import-source-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-async-gen-await-import-source-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-block-import-defer-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-block-import-defer-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-block-import-defer-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-block-import-defer-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-block-import-source-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-block-import-source-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-block-import-source-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-block-import-source-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-block-labeled-import-defer-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-block-labeled-import-defer-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-block-labeled-import-defer-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-block-labeled-import-defer-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-block-labeled-import-source-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-block-labeled-import-source-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-block-labeled-import-source-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-block-labeled-import-source-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-do-while-import-defer-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-do-while-import-defer-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-do-while-import-defer-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-do-while-import-defer-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-do-while-import-source-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-do-while-import-source-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-do-while-import-source-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-do-while-import-source-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-else-braceless-import-defer-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-else-braceless-import-defer-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-else-braceless-import-defer-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-else-braceless-import-defer-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-else-braceless-import-source-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-else-braceless-import-source-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-else-braceless-import-source-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-else-braceless-import-source-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-else-import-defer-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-else-import-defer-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-else-import-defer-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-else-import-defer-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-else-import-source-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-else-import-source-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-else-import-source-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-else-import-source-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-function-import-defer-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-function-import-defer-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-function-import-defer-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-function-import-defer-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-function-import-source-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-function-import-source-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-function-import-source-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-function-import-source-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-function-return-import-defer-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-function-return-import-defer-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-function-return-import-defer-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-function-return-import-defer-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-function-return-import-source-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-function-return-import-source-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-function-return-import-source-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-function-return-import-source-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-if-braceless-import-defer-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-if-braceless-import-defer-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-if-braceless-import-defer-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-if-braceless-import-defer-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-if-braceless-import-source-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-if-braceless-import-source-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-if-braceless-import-source-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-if-braceless-import-source-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-if-import-defer-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-if-import-defer-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-if-import-defer-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-if-import-defer-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-if-import-source-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-if-import-source-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-if-import-source-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-if-import-source-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-while-import-defer-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-while-import-defer-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-while-import-defer-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-while-import-defer-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-while-import-source-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-while-import-source-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-while-import-source-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-while-import-source-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-with-expression-import-defer-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-with-expression-import-defer-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-with-expression-import-source-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-with-expression-import-source-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-with-import-defer-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-with-import-defer-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/nested-with-import-source-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/nested-with-import-source-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/top-level-import-defer-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/top-level-import-defer-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/top-level-import-defer-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/top-level-import-defer-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'defer'
+language/expressions/dynamic-import/syntax/valid/top-level-import-source-empty-str-is-valid-assign-expr.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/top-level-import-source-empty-str-is-valid-assign-expr.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/top-level-import-source-script-code-valid.js	sloppy	SyntaxError: Unexpected identifier 'source'
+language/expressions/dynamic-import/syntax/valid/top-level-import-source-script-code-valid.js	strict	SyntaxError: Unexpected identifier 'source'
+language/expressions/logical-and/tco-right.js	strict	RangeError: Maximum call stack size exceeded
+language/expressions/logical-assignment/lgcl-and-assignment-operator-topropertykey-once.js	sloppy	Test262Error: ToPropertyKey(prop) is performed once Expected SameValue(«2», «1») to be true
+language/expressions/logical-assignment/lgcl-and-assignment-operator-topropertykey-once.js	strict	Test262Error: ToPropertyKey(prop) is performed once Expected SameValue(«2», «1») to be true
+language/expressions/logical-assignment/lgcl-nullish-assignment-operator-topropertykey-once.js	sloppy	Test262Error: ToPropertyKey(prop) is performed once Expected SameValue(«2», «1») to be true
+language/expressions/logical-assignment/lgcl-nullish-assignment-operator-topropertykey-once.js	strict	Test262Error: ToPropertyKey(prop) is performed once Expected SameValue(«2», «1») to be true
+language/expressions/logical-assignment/lgcl-or-assignment-operator-topropertykey-once.js	sloppy	Test262Error: ToPropertyKey(prop) is performed once Expected SameValue(«2», «1») to be true
+language/expressions/logical-assignment/lgcl-or-assignment-operator-topropertykey-once.js	strict	Test262Error: ToPropertyKey(prop) is performed once Expected SameValue(«2», «1») to be true
+language/expressions/logical-or/tco-right.js	strict	RangeError: Maximum call stack size exceeded
+language/expressions/postfix-decrement/S11.3.2_A5_T1.js	sloppy	Test262Error: #1: scope.x === 1. Actual: undefined
+language/expressions/postfix-decrement/S11.3.2_A5_T2.js	sloppy	Test262Error: #1: scope.x === 1. Actual: undefined
+language/expressions/postfix-decrement/S11.3.2_A5_T3.js	sloppy	Test262Error: #1: innerScope.x === 1. Actual: undefined
+language/expressions/postfix-decrement/S11.3.2_A6_T3.js	sloppy	Test262Error: Expected true but got false
+language/expressions/postfix-decrement/S11.3.2_A6_T3.js	strict	Test262Error: Expected true but got false
+language/expressions/postfix-increment/S11.3.1_A5_T1.js	sloppy	Test262Error: #1: scope.x === 3. Actual: undefined
+language/expressions/postfix-increment/S11.3.1_A5_T2.js	sloppy	Test262Error: #1: scope.x === 3. Actual: undefined
+language/expressions/postfix-increment/S11.3.1_A5_T3.js	sloppy	Test262Error: #1: innerScope.x === 3. Actual: undefined
+language/expressions/postfix-increment/S11.3.1_A6_T3.js	sloppy	Test262Error: Expected true but got false
+language/expressions/postfix-increment/S11.3.1_A6_T3.js	strict	Test262Error: Expected true but got false
+language/expressions/prefix-decrement/S11.4.5_A5_T1.js	sloppy	Test262Error: #1: scope.x === 1. Actual: undefined
+language/expressions/prefix-decrement/S11.4.5_A5_T2.js	sloppy	Test262Error: #1: scope.x === 1. Actual: undefined
+language/expressions/prefix-decrement/S11.4.5_A5_T3.js	sloppy	Test262Error: #1: innerScope.x === 1. Actual: undefined
+language/expressions/prefix-decrement/S11.4.5_A6_T3.js	sloppy	Test262Error: Expected true but got false
+language/expressions/prefix-decrement/S11.4.5_A6_T3.js	strict	Test262Error: Expected true but got false
+language/expressions/prefix-increment/S11.4.4_A5_T1.js	sloppy	Test262Error: #1: scope.x === 3. Actual: undefined
+language/expressions/prefix-increment/S11.4.4_A5_T2.js	sloppy	Test262Error: #1: scope.x === 3. Actual: undefined
+language/expressions/prefix-increment/S11.4.4_A5_T3.js	sloppy	Test262Error: #1: innerScope.x === 3. Actual: undefined
+language/expressions/prefix-increment/S11.4.4_A6_T3.js	sloppy	Test262Error: Expected true but got false
+language/expressions/prefix-increment/S11.4.4_A6_T3.js	strict	Test262Error: Expected true but got false
+language/expressions/tagged-template/tco-call.js	strict	RangeError: Maximum call stack size exceeded
+language/expressions/tagged-template/tco-member.js	strict	RangeError: Maximum call stack size exceeded
+language/expressions/tco-pos.js	strict	RangeError: Maximum call stack size exceeded
+language/global-code/script-decl-func-err-non-configurable.js	sloppy	Test262Error: writable, non-enumerable data property Expected a TypeError but got a SyntaxError
+language/global-code/script-decl-func-err-non-configurable.js	strict	Test262Error: writable, non-enumerable data property Expected a TypeError but got a SyntaxError
+language/global-code/script-decl-func-err-non-extensible.js	sloppy	TypeError: Cannot prevent extensions
+language/global-code/script-decl-func-err-non-extensible.js	strict	TypeError: Cannot prevent extensions
+language/global-code/script-decl-func.js	sloppy	TypeError: Cannot prevent extensions
+language/global-code/script-decl-func.js	strict	TypeError: Cannot prevent extensions
+language/global-code/script-decl-lex.js	sloppy	TypeError: Cannot prevent extensions
+language/global-code/script-decl-lex.js	strict	TypeError: Cannot prevent extensions
+language/global-code/script-decl-var-collision.js	sloppy	Test262Error: no bindings created (script declaring a `var` on a `let` binding) Expected a ReferenceError to be thrown but no exception was thrown at all
+language/global-code/script-decl-var-collision.js	strict	Test262Error: no bindings created (script declaring a `var` on a `let` binding) Expected a ReferenceError to be thrown but no exception was thrown at all
+language/global-code/script-decl-var-err.js	sloppy	TypeError: Cannot prevent extensions
+language/global-code/script-decl-var-err.js	strict	TypeError: Cannot prevent extensions
+language/global-code/script-decl-var.js	sloppy	TypeError: Cannot prevent extensions
+language/global-code/script-decl-var.js	strict	TypeError: Cannot prevent extensions
+language/identifier-resolution/assign-to-global-undefined.js	strict	no ReferenceError at its runtime
+language/import/import-bytes/bytes-from-empty.js	sloppy	TypeError: Unsupported module type
+language/import/import-bytes/bytes-from-js.js	sloppy	TypeError: Unsupported module type
+language/import/import-bytes/bytes-from-json.js	sloppy	TypeError: Unsupported module type
+language/import/import-bytes/bytes-from-png.js	sloppy	TypeError: Unsupported module type
+language/import/import-bytes/bytes-from-txt.js	sloppy	TypeError: Unsupported module type
+language/import/import-defer/deferred-namespace-object/exotic-object-behavior.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/deferred-namespace-object/identity.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/deferred-namespace-object/json-module.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/deferred-namespace-object/reexport-deferred-ns-evaluation.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/deferred-namespace-object/to-string-tag.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/errors/get-other-while-dep-evaluating-async/main.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/errors/get-other-while-dep-evaluating/main.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/errors/get-other-while-evaluating-async/main.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/errors/get-other-while-evaluating/main.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/errors/get-self-while-defer-evaluating/main.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/errors/get-self-while-evaluating-async/main.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/errors/get-self-while-evaluating.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/errors/module-throws/defer-import-after-evaluation.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/errors/module-throws/third-party-evaluation-after-defer-import.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/errors/module-throws/trigger-evaluation.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-sync/import-defer-does-not-evaluate.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-sync/module-imported-defer-and-eager.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-top-level-await/async-cycle-dependency-of-deferred-module/main.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-top-level-await/flattening-order/main.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-top-level-await/import-defer-async-module/main.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-top-level-await/import-defer-transitive-async-module/main.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-top-level-await/sync-dependency-of-deferred-async-module/main.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-exported-then-defineOwnProperty.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-exported-then-delete.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-exported-then-get-in-prototype.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-exported-then-get.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-exported-then-getOwnProperty.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-exported-then-hasProperty-in-prototype.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-exported-then-hasProperty.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-exported-then-super-get.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-exported-then-super-property-define.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-exported-then-super-property-set-exported.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-getPrototypeOf.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-isExtensible.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-not-exported-then-defineOwnProperty.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-not-exported-then-delete.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-not-exported-then-get-in-prototype.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-not-exported-then-get.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-not-exported-then-getOwnProperty.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-not-exported-then-hasProperty-in-prototype.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-not-exported-then-hasProperty.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-not-exported-then-super-get.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-not-exported-then-super-property-define.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-not-exported-then-super-property-set-exported.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-preventExtensions.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-private-name-access.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-set-string-exported.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-set-string-not-exported.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-setPrototypeOf.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-symbol-other-defineOwnProperty.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-symbol-other-delete.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-symbol-other-get-in-prototype.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-symbol-other-get.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-symbol-other-getOwnProperty.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-symbol-other-hasProperty-in-prototype.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-symbol-other-hasProperty.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-symbol-other-super-get.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-symbol-other-super-property-define.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-symbol-other-super-property-set-exported.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-symbol-toStringTag-defineOwnProperty.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-symbol-toStringTag-delete.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-symbol-toStringTag-get-in-prototype.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-symbol-toStringTag-get.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-symbol-toStringTag-getOwnProperty.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-symbol-toStringTag-hasProperty-in-prototype.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-symbol-toStringTag-hasProperty.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-symbol-toStringTag-super-get.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-symbol-toStringTag-super-property-define.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/ignore-symbol-toStringTag-super-property-set-exported.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/trigger-exported-string-defineOwnProperty.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/trigger-exported-string-delete.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/trigger-exported-string-get-in-prototype.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/trigger-exported-string-get.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/trigger-exported-string-getOwnProperty.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/trigger-exported-string-hasProperty-in-prototype.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/trigger-exported-string-hasProperty.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/trigger-exported-string-super-get.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/trigger-exported-string-super-property-define.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/trigger-exported-string-super-property-set-exported.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/trigger-not-exported-string-defineOwnProperty.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/trigger-not-exported-string-delete.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/trigger-not-exported-string-get-in-prototype.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/trigger-not-exported-string-get.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/trigger-not-exported-string-getOwnProperty.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/trigger-not-exported-string-hasProperty-in-prototype.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/trigger-not-exported-string-hasProperty.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/trigger-not-exported-string-super-get.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/trigger-not-exported-string-super-property-define.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/trigger-not-exported-string-super-property-set-exported.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/trigger-ownPropertyKey-names.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/trigger-ownPropertyKeys-symbols.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/evaluation-triggers/trigger-ownPropertyKeys.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/syntax/import-attributes.js	sloppy	SyntaxError: Unexpected token '*'
+language/import/import-defer/syntax/valid-defer-namespace.js	sloppy	SyntaxError: Unexpected token '*'
+language/module-code/ambiguous-export-bindings/namespace-unambiguous-if-import-source-and-export.js	sloppy	SyntaxError: Unexpected identifier 'mod'
+language/module-code/source-phase-import/import-source.js	sloppy	Test262Error: Test262Error: ./import-source-binding-name-2_FIXTURE.js: Promise should be rejected with a non-SyntaxError
+language/module-code/source-phase-import/import-source.js	strict	Test262Error: Test262Error: ./import-source-binding-name-2_FIXTURE.js: Promise should be rejected with a non-SyntaxError
+language/module-code/source-phase-import/reexport-source-binding-named-import.js	sloppy	SyntaxError: Unexpected identifier 'x'
+language/module-code/source-phase-import/reexport-source-binding-namespace-get.js	sloppy	SyntaxError: Unexpected identifier 'x'
+language/module-code/top-level-await/await-dynamic-import-rejection.js	sloppy	no TypeError at its runtime
+language/statements/block/tco-stmt-list.js	strict	RangeError: Maximum call stack size exceeded
+language/statements/block/tco-stmt.js	strict	RangeError: Maximum call stack size exceeded
+language/statements/class/decorator/syntax/class-valid/decorator-member-expr-private-identifier.js	sloppy	SyntaxError: Invalid or unexpected token
+language/statements/class/decorator/syntax/class-valid/decorator-member-expr-private-identifier.js	strict	SyntaxError: Invalid or unexpected token
+language/statements/class/decorator/syntax/valid/class-element-decorator-call-expr-identifier-reference.js	sloppy	SyntaxError: Invalid or unexpected token
+language/statements/class/decorator/syntax/valid/class-element-decorator-call-expr-identifier-reference.js	strict	SyntaxError: Invalid or unexpected token
+language/statements/class/decorator/syntax/valid/class-element-decorator-member-expr-decorator-member-expr.js	sloppy	SyntaxError: Invalid or unexpected token
+language/statements/class/decorator/syntax/valid/class-element-decorator-member-expr-decorator-member-expr.js	strict	SyntaxError: Invalid or unexpected token
+language/statements/class/decorator/syntax/valid/class-element-decorator-member-expr-identifier-reference.js	sloppy	SyntaxError: Invalid or unexpected token
+language/statements/class/decorator/syntax/valid/class-element-decorator-member-expr-identifier-reference.js	strict	SyntaxError: Invalid or unexpected token
+language/statements/class/decorator/syntax/valid/class-element-decorator-parenthesized-expr-identifier-reference.js	sloppy	SyntaxError: Invalid or unexpected token
+language/statements/class/decorator/syntax/valid/class-element-decorator-parenthesized-expr-identifier-reference.js	strict	SyntaxError: Invalid or unexpected token
+language/statements/class/decorator/syntax/valid/decorator-call-expr-identifier-reference-yield.js	sloppy	SyntaxError: Invalid or unexpected token
+language/statements/class/decorator/syntax/valid/decorator-call-expr-identifier-reference.js	sloppy	SyntaxError: Invalid or unexpected token
+language/statements/class/decorator/syntax/valid/decorator-call-expr-identifier-reference.js	strict	SyntaxError: Invalid or unexpected token
+language/statements/class/decorator/syntax/valid/decorator-member-expr-decorator-member-expr.js	sloppy	SyntaxError: Invalid or unexpected token
+language/statements/class/decorator/syntax/valid/decorator-member-expr-decorator-member-expr.js	strict	SyntaxError: Invalid or unexpected token
+language/statements/class/decorator/syntax/valid/decorator-member-expr-identifier-reference-yield.js	sloppy	SyntaxError: Invalid or unexpected token
+language/statements/class/decorator/syntax/valid/decorator-member-expr-identifier-reference.js	sloppy	SyntaxError: Invalid or unexpected token
+language/statements/class/decorator/syntax/valid/decorator-member-expr-identifier-reference.js	strict	SyntaxError: Invalid or unexpected token
+language/statements/class/decorator/syntax/valid/decorator-parenthesized-expr-identifier-reference-yield.js	sloppy	SyntaxError: Invalid or unexpected token
+language/statements/class/decorator/syntax/valid/decorator-parenthesized-expr-identifier-reference.js	sloppy	SyntaxError: Invalid or unexpected token
+language/statements/class/decorator/syntax/valid/decorator-parenthesized-expr-identifier-reference.js	strict	SyntaxError: Invalid or unexpected token
+language/statements/class/elements/arrow-body-arguments-label.js	sloppy	SyntaxError: 'arguments' is not allowed in class field initializer or static initialization block
+language/statements/class/elements/arrow-body-arguments-label.js	strict	SyntaxError: 'arguments' is not allowed in class field initializer or static initialization block
+language/statements/class/elements/private-class-field-on-nonextensible-objects.js	strict	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
+language/statements/class/elements/syntax/valid/grammar-field-accessor.js	sloppy	SyntaxError: Unexpected identifier '$'
+language/statements/class/elements/syntax/valid/grammar-field-accessor.js	strict	SyntaxError: Unexpected identifier '$'
+language/statements/class/static-init-arguments-label.js	sloppy	SyntaxError: 'arguments' is not allowed in class field initializer or static initialization block
+language/statements/class/static-init-arguments-label.js	strict	SyntaxError: 'arguments' is not allowed in class field initializer or static initialization block
+language/statements/class/subclass/private-class-field-on-nonextensible-return-override.js	strict	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
+language/statements/do-while/tco-body.js	strict	RangeError: Maximum call stack size exceeded
+language/statements/for/tco-const-body.js	strict	RangeError: Maximum call stack size exceeded
+language/statements/for/tco-let-body.js	strict	RangeError: Maximum call stack size exceeded
+language/statements/for/tco-lhs-body.js	strict	RangeError: Maximum call stack size exceeded
+language/statements/for/tco-var-body.js	strict	RangeError: Maximum call stack size exceeded
+language/statements/if/tco-else-body.js	strict	RangeError: Maximum call stack size exceeded
+language/statements/if/tco-if-body.js	strict	RangeError: Maximum call stack size exceeded
+language/statements/labeled/tco.js	strict	RangeError: Maximum call stack size exceeded
+language/statements/return/tco.js	strict	RangeError: Maximum call stack size exceeded
+language/statements/switch/tco-case-body-dflt.js	strict	RangeError: Maximum call stack size exceeded
+language/statements/switch/tco-case-body.js	strict	RangeError: Maximum call stack size exceeded
+language/statements/switch/tco-dftl-body.js	strict	RangeError: Maximum call stack size exceeded
+language/statements/try/tco-catch-finally.js	strict	RangeError: Maximum call stack size exceeded
+language/statements/try/tco-catch.js	strict	RangeError: Maximum call stack size exceeded
+language/statements/try/tco-finally.js	strict	RangeError: Maximum call stack size exceeded
+language/statements/variable/binding-resolution.js	sloppy	Test262Error: Expected SameValue(«undefined», «true») to be true
+language/statements/while/tco-body.js	strict	RangeError: Maximum call stack size exceeded
+language/statements/with/get-binding-value-call-with-proxy-env.js	sloppy	Test262Error: Actual [has:Object, get:Symbol(Symbol.unscopables), get:Object] and expected [has:Object, get:Symbol(Symbol.unscopables), has:Object, get:Object] should have the same contents. 
+language/statements/with/get-binding-value-idref-with-proxy-env.js	sloppy	Test262Error: Actual [has:Object, get:Symbol(Symbol.unscopables), get:Object] and expected [has:Object, get:Symbol(Symbol.unscopables), has:Object, get:Object] should have the same contents. 
+language/statements/with/get-mutable-binding-binding-deleted-in-get-unscopables-strict-mode.js	sloppy	Test262Error: Expected a ReferenceError to be thrown but no exception was thrown at all
+language/statements/with/set-mutable-binding-binding-deleted-in-get-unscopables-strict-mode.js	sloppy	Test262Error: Expected a ReferenceError to be thrown but no exception was thrown at all
+language/statements/with/set-mutable-binding-binding-deleted-with-typed-array-in-proto-chain-strict-mode.js	sloppy	Test262Error: Expected a ReferenceError but got a TypeError
+language/statements/with/set-mutable-binding-idref-compound-assign-with-proxy-env.js	sloppy	Test262Error: Actual [has:p, get:Symbol(Symbol.unscopables), get:p, has:p, get:Symbol(Symbol.unscopables), set:p, getOwnPropertyDescriptor:p, defineProperty:p] and expected [has:p, get:Symbol(Symbol.u
+language/statements/with/set-mutable-binding-idref-with-proxy-env.js	sloppy	Test262Error: Actual [has:p, get:Symbol(Symbol.unscopables), set:p, getOwnPropertyDescriptor:p, defineProperty:p] and expected [has:p, get:Symbol(Symbol.unscopables), has:p, set:p, getOwnPropertyDescr
+language/statements/with/unscopables-inc-dec.js	sloppy	Test262Error: Expected SameValue(«2», «1») to be true
+staging/decorators/private-auto-accessor.js	sloppy	SyntaxError: Unexpected identifier '#x'
+staging/decorators/private-auto-accessor.js	strict	SyntaxError: Unexpected identifier '#x'
+staging/decorators/public-auto-accessor.js	sloppy	SyntaxError: Unexpected identifier 'x0'
+staging/decorators/public-auto-accessor.js	strict	SyntaxError: Unexpected identifier 'x0'
+staging/sm/Function/function-caller-restrictions.js	sloppy	Test262Error: Expected SameValue(«function*() {     yield caller(); }», «null») to be true
+staging/sm/PrivateName/modify-non-extensible.js	sloppy	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
+staging/sm/RegExp/unicode-disallow-extended.js	sloppy	Test262Error: Expected a SyntaxError to be thrown but no exception was thrown at all
+staging/sm/RegExp/unicode-disallow-extended.js	strict	Test262Error: Expected a SyntaxError to be thrown but no exception was thrown at all
+staging/sm/TypedArray/seal-and-freeze.js	strict	Test262Error: Expected SameValue(«true», «false») to be true
+staging/sm/TypedArray/test-integrity-level.js	sloppy	Test262Error: Expected SameValue(«true», «false») to be true
+staging/sm/TypedArray/test-integrity-level.js	strict	Test262Error: Expected SameValue(«true», «false») to be true
+staging/sm/class/superCallOrder.js	sloppy	TypeError: Super constructor null of beforeSwizzle is not a constructor
+staging/sm/class/superCallOrder.js	strict	TypeError: Super constructor null of beforeSwizzle is not a constructor
+staging/sm/class/superPropOrdering.js	sloppy	TypeError: Cannot set properties of null (setting 'prop')
+staging/sm/class/superPropOrdering.js	strict	TypeError: Cannot set properties of null (setting 'prop')
+staging/sm/expressions/short-circuit-compound-assignment-property-key-evaluation.js	sloppy	Test262Error: Expected SameValue(«2», «1») to be true
+staging/sm/expressions/short-circuit-compound-assignment-property-key-evaluation.js	strict	Test262Error: Expected SameValue(«2», «1») to be true
+staging/sm/extensions/ArrayBuffer-slice-arguments-detaching.js	sloppy	Test262Error: start weirdness should have thrown Expected a TypeError but got a Error
+staging/sm/extensions/ArrayBuffer-slice-arguments-detaching.js	strict	Test262Error: start weirdness should have thrown Expected a TypeError but got a Error
+staging/sm/extensions/DataView-construct-arguments-detaching.js	sloppy	Test262Error: byteOffset weirdness should have thrown Expected a TypeError but got a Error
+staging/sm/extensions/DataView-construct-arguments-detaching.js	strict	Test262Error: byteOffset weirdness should have thrown Expected a TypeError but got a Error
+staging/sm/extensions/DataView-set-arguments-detaching.js	sloppy	Test262Error: Expected a TypeError but got a Error
+staging/sm/extensions/DataView-set-arguments-detaching.js	strict	Test262Error: Expected a TypeError but got a Error
+staging/sm/extensions/dataview.js	sloppy	Error: no collection
+staging/sm/extensions/dataview.js	strict	Error: no collection
+staging/sm/extensions/recursion.js	sloppy	Error: no collection
+staging/sm/extensions/regress-650753.js	sloppy	Error: no collection
+staging/sm/extensions/regress-650753.js	strict	Error: no collection
+staging/sm/extensions/set-property-non-extensible.js	sloppy	TypeError: Cannot freeze
+staging/sm/extensions/typedarray-set-detach.js	sloppy	Error: no collection
+staging/sm/extensions/typedarray-set-detach.js	strict	Error: no collection
+staging/sm/extensions/weakmap.js	sloppy	Error: no collection
+staging/sm/extensions/weakmap.js	strict	Error: no collection
+staging/sm/generators/gen-with-call-obj.js	sloppy	Error: no collection
+staging/sm/generators/gen-with-call-obj.js	strict	Error: no collection
+staging/sm/generators/iteration.js	sloppy	Error: no collection
+staging/sm/global/adding-global-var-nonextensible-error.js	sloppy	TypeError: Cannot prevent extensions
+staging/sm/object/clear-dictionary-accessor-getset.js	sloppy	Error: no collection
+staging/sm/object/clear-dictionary-accessor-getset.js	strict	Error: no collection
+staging/sm/regress/regress-1507322-deep-weakmap.js	sloppy	Error: no collection
+staging/sm/regress/regress-1507322-deep-weakmap.js	strict	Error: no collection
+staging/sm/regress/regress-592556-c35.js	sloppy	Error: no collection
+staging/sm/regress/regress-592556-c35.js	strict	Error: no collection
+staging/sm/regress/regress-596103.js	sloppy	Error: no collection
+staging/sm/regress/regress-596103.js	strict	Error: no collection
+staging/sm/regress/regress-633741.js	sloppy	TypeError: Cannot prevent extensions
+staging/sm/statements/for-in-with-gc-and-unvisited-deletion.js	sloppy	Error: no collection
+staging/sm/statements/for-in-with-gc-and-unvisited-deletion.js	strict	Error: no collection
+staging/sm/statements/property-reference-self-assignment.js	sloppy	Test262Error: toString calls for obj[p]++ Expected SameValue(«2», «1») to be true
+staging/sm/statements/property-reference-self-assignment.js	strict	Test262Error: toString calls for obj[p]++ Expected SameValue(«2», «1») to be true
+staging/source-phase-imports/import-source-source-text-module.js	sloppy	SyntaxError: Unexpected identifier 'source'
+staging/source-phase-imports/import-source-source-text-module.js	strict	SyntaxError: Unexpected identifier 'source'
+staging/source-phase-imports/module-source-prototype-chain.js	sloppy	SyntaxError: Unexpected identifier 'source'
+staging/source-phase-imports/module-source-prototype-chain.js	strict	SyntaxError: Unexpected identifier 'source'

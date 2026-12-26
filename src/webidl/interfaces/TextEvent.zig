@@ -177,8 +177,7 @@ pub const TextEvent = struct {
     }
 
     pub fn get_data(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_data) @compileError("TextEventImpl declares no get_data: TextEvent.data is not implemented");
-        return try TextEventImpl.get_data(instance);
+        return if (comptime @hasDecl(TextEventImpl, "get_data")) try TextEventImpl.get_data(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_data);
     }
 
     pub fn call_initTextEvent(instance: *runtime.Instance, @"type": runtime.DOMString, bubbles: webidl.Opt(bool), cancelable: webidl.Opt(bool), view: webidl.Opt(?*runtime.Instance), data: webidl.Opt(runtime.DOMString)) anyerror!void {
@@ -186,6 +185,10 @@ pub const TextEvent = struct {
 
         return try TextEventImpl.call_initTextEvent(instance, @"type", bubbles, cancelable, view, data);
     }
+
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_data = TextEventImpl.direct_data;
 
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements
@@ -200,7 +203,7 @@ pub const TextEvent = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_data = false, // TextEventImpl.get_data is a NotImplemented stub
-        .call_initTextEvent = false, // TextEventImpl.call_initTextEvent is a NotImplemented stub
+        .get_data = true,
+        .call_initTextEvent = @hasDecl(TextEventImpl, "call_initTextEvent"),
     };
 };
