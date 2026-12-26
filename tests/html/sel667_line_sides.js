@@ -180,6 +180,9 @@ globalThis.keptBehindEdges = () => {
     'a word that has room, spaces and the end': [6, `x yy${b('    ')}`, 1, 0],
     'a word that has room, spaces and a block': [6, `x yy${b('    <p style="margin: 0">zz</p>')}`, 2, 0],
     'a word that may be parted': [5, `<div style="overflow-wrap: anywhere">xxxxxxx${b('    <br>yyyy')}</div>`, 3, 1],
+    'a word as long as the line': [5, `xxxxx${b('  <br>y')}`, 2, 0],
+    'one that may be parted': [5, `<div style="overflow-wrap: anywhere">xxxxx${b('  <br>y')}</div>`, 3, 1],
+    'one that may be parted, and a word': [5, `<div style="overflow-wrap: anywhere">xxxxx${b('  yy')}</div>`, 2, 1],
   };
   for (const [name, [width, html, lines, first]] of Object.entries(rows)) {
     at.innerHTML = `<div style="width: ${px(width) + 1}px; white-space: pre-wrap">${html}</div>`;

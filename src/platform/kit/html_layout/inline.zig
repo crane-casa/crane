@@ -1041,6 +1041,9 @@ const Breaker = struct {
         begun: bool = false,
         /// A space came that is kept there, and hangs: the line may end behind the last of them, and not between two (UAX #14 LB7).
         hanging: bool = false,
+        /// How far the line needs room for the last edge, without the spaces before that which collapse. One behind a space that hangs needs none: it goes over
+        /// the end of the line with that (Chrome; in Firefox the line ends before the word all the same).
+        needs: f64 = 0,
         /// Where the line could end before that word.
         last_break: ?usize = null,
         /// That word or image.
@@ -1247,19 +1250,19 @@ const Breaker = struct {
                     p.skipped = false;
                     switch (p.kind) {
                         .forced_break, .block => {
-                            // (The spaces before them collapse, whatever edges are behind those, and kept ones behind the last edge hang.)
-                            if (x - @max(spaces, opened.spaces) > band_right + grain) {
-                                // (Behind an image that is too wide the line may end before the box that the line break is in: Chrome and Firefox.)
-                                const image = if (opened.begun and p.kind == .forced_break) opened.behind(self.ctx.tree, pieces, .atomic) else null;
-                                if (image orelse if (opened.wide) opened.beforeBreak(self.ctx.tree, pieces, last_break) orelse last_split orelse last_hyphen else null) |at| {
-                                    end = at + 1;
-                                    break;
-                                }
-                                if (opened.wide and !has_content and !stays) if (self.roomBelow(y, band_left, band_right)) |lower| {
-                                    y = lower;
-                                    continue :line;
-                                };
+                            // (Behind an image that is too wide the line may end before the box that the line break is in: Chrome and Firefox.)
+                            const is_over = x - @max(spaces, opened.spaces) > band_right + grain;
+                            const image = if (is_over and opened.begun and p.kind == .forced_break) opened.behind(self.ctx.tree, pieces, .atomic) else null;
+                            // (The spaces before them collapse or hang, whatever edges are behind those.)
+                            const has_no_room = opened.wide and opened.needs > band_right + grain;
+                            if (image orelse if (has_no_room) opened.beforeBreak(self.ctx.tree, pieces, last_break) orelse last_split orelse last_hyphen else null) |at| {
+                                end = at + 1;
+                                break;
                             }
+                            if (has_no_room and !has_content and !stays) if (self.roomBelow(y, band_left, band_right)) |lower| {
+                                y = lower;
+                                continue :line;
+                            };
                             p.x = x;
                             end = if (p.kind == .block) i else i + 1;
                             break;
@@ -1291,7 +1294,10 @@ const Breaker = struct {
                             if (p.kind == .open and opened.spaces != 0) opened.begun = true;
                             if (p.width != 0) {
                                 spaces = 0;
-                                if (p.kind == .open) opened.wide = true;
+                                if (!opened.hanging) {
+                                    if (p.kind == .open) opened.wide = true;
+                                    opened.needs = x - opened.spaces;
+                                }
                             }
                         },
                         .out_of_flow => {
@@ -1380,7 +1386,7 @@ const Breaker = struct {
                     }
                 } else {
                     end = pieces.len;
-                    if (opened.wide and !has_content and !stays and x - @max(spaces, opened.spaces) > band_right + grain) if (self.roomBelow(y, band_left, band_right)) |lower| {
+                    if (opened.wide and !has_content and !stays and opened.needs > band_right + grain) if (self.roomBelow(y, band_left, band_right)) |lower| {
                         y = lower;
                         continue :line;
                     };
