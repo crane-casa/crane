@@ -138,6 +138,13 @@ pub const Host = struct {
     tuning: ?[]const u8 = null,
 };
 
+/// Safari has no headless mode, and macOS slows a page down that nobody can see.
+/// So a round may time its engine in a web view of the system, whose page is told
+/// that it is seen (GitHub #1799). How that stood against the browser itself, in
+/// a control: over so many tests, each alone on its page, what the view took of
+/// the browser's own time, instructions and cycles.
+pub const StandIn = struct { tests: u32, time: f64, instructions: f64, cycles: f64 };
+
 pub const Engine = struct {
     name: EngineName,
     /// The engine's own version: Chrome's "157.0.8103.38"; Crane's commit.
@@ -157,6 +164,9 @@ pub const Engine = struct {
     /// never ran much. Absent for a build without a profile, and from rows
     /// written before it was recorded (GitHub #1703).
     counted: ?f64 = null,
+    /// What ran is not the browser itself but its engine in a view of the
+    /// system's (`StandIn`).
+    stand_in: ?StandIn = null,
     /// Crane: the CPU its code was generated for, as `-Dcpu` spells it
     /// ("apple_m1"; "apple_m4 (native)" for a build that took its build
     /// host's CPU) - tests/wpt_runner/build_mode.zig `writeCpu`, read from
@@ -604,6 +614,110 @@ test "a timed record is written as exactly the pinned line" {
     defer out.deinit();
     try writeLine(&out.writer, sampleTimed());
     try testing.expectEqualStrings(golden_timed, out.written());
+}
+
+/// The clock, in GHz, under which a page ran on a Mac's slow cores: its fast
+/// ones run one at 3.2 to 4.5, its slow ones at 1.0 to 2.6.
+pub const slow_clock = 3.0;
+
+/// Whether macOS ran the row on the slow cores, or on a fast one whose clock
+/// was still rising: its time and its cycles then say how slow those are, and
+/// not what the test costs in the browser. Its instructions and its memory are
+/// what they are on the others (GitHub #1799).
+pub fn isSlow(r: *const Record) bool {
+    if (!std.mem.startsWith(u8, r.host.os, "macOS")) return false;
+    return (clockOf(r) orelse return false) < slow_clock;
+}
+
+/// The clock a row ran at, in GHz: its cycles over its CPU time, where the host
+/// counts cycles.
+pub fn clockOf(r: *const Record) ?f64 {
+    const cpu = r.cpu_ms orelse return null;
+    return if (cpu > 0) @as(f64, @floatFromInt(r.cycles orelse return null)) / (cpu * 1e6) else null;
+}
+
+/// How many rows of each browser were slow, of those whose clock is known.
+pub const SlowRows = struct {
+    of: std.EnumArray(EngineName, struct { slow: u32 = 0, rows: u32 = 0 }) = .initFill(.{}),
+
+    pub fn add(s: *SlowRows, r: *const Record) void {
+        if (clockOf(r) == null) return;
+        const n = s.of.getPtr(r.engine.name);
+        n.rows += 1;
+        if (isSlow(r)) n.slow += 1;
+    }
+
+    pub fn addAll(s: *SlowRows, more: *const SlowRows) void {
+        for (std.enums.values(EngineName)) |e| {
+            s.of.getPtr(e).slow += more.of.get(e).slow;
+            s.of.getPtr(e).rows += more.of.get(e).rows;
+        }
+    }
+
+    /// The line at a round's end; nothing where no row was slow.
+    pub fn write(s: *const SlowRows, w: *Io.Writer) Io.Writer.Error!void {
+        var said = false;
+        for (std.enums.values(EngineName)) |e| {
+            const n = s.of.get(e);
+            if (n.slow == 0) continue;
+            try w.print("{s} {t} {d} of {d} rows", .{ if (said) "," else "perf_bench: under 3 GHz:", e, n.slow, n.rows });
+            said = true;
+        }
+        if (said) try w.writeByte('\n');
+    }
+};
+
+test "a row of a Mac under 3 GHz is a slow one, and a round's end says how many each browser had (GitHub #1799)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var r = sampleTimed();
+    r.host.os = "macOS 27.3 (26C62)";
+    r.cpu_ms = 10;
+    var rows: SlowRows = .{};
+    for ([_]struct { EngineName, ?u64, bool }{
+        .{ .crane, 42_000_000, false },
+        .{ .crane, 25_100_000, true },
+        .{ .chrome, 30_000_000, false },
+        .{ .safari, 11_000_000, true },
+        .{ .safari, 29_900_000, true },
+        // No count of cycles: nobody knows.
+        .{ .firefox, null, false },
+    }) |c| {
+        r.engine.name = c[0];
+        r.cycles = c[1];
+        try testing.expectEqual(c[2], isSlow(&r));
+        rows.add(&r);
+    }
+    var out: Io.Writer.Allocating = .init(a);
+    try rows.write(&out.writer);
+    try testing.expectEqualStrings("perf_bench: under 3 GHz: crane 1 of 2 rows, safari 2 of 2 rows\n", out.written());
+    // With another launcher's beside them (`--at-once`).
+    var both: SlowRows = .{};
+    both.addAll(&rows);
+    both.addAll(&rows);
+    out.clearRetainingCapacity();
+    try both.write(&out.writer);
+    try testing.expectEqualStrings("perf_bench: under 3 GHz: crane 2 of 4 rows, safari 4 of 4 rows\n", out.written());
+    // A server's processor has another clock, and no slow cores.
+    r.cycles = 11_000_000;
+    r.host.os = "Ubuntu 26.04 LTS (Linux 7.0.0)";
+    try testing.expect(!isSlow(&r));
+    out.clearRetainingCapacity();
+    try (SlowRows{}).write(&out.writer);
+    try testing.expectEqualStrings("", out.written());
+}
+
+test "a row says that a web view stood in for Safari, and how that did against Safari itself (GitHub #1799)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try testing.expect(std.mem.indexOf(u8, golden_timed, "stand_in") == null);
+    var r = sampleTimed();
+    r.engine.stand_in = .{ .tests = 24, .time = 1.01, .instructions = 0.99, .cycles = 0.96 };
+    var out: Io.Writer.Allocating = .init(a);
+    try writeLine(&out.writer, r);
+    try testing.expectEqualDeep(r.engine.stand_in, (try parseLine(a, std.mem.trimEnd(u8, out.written(), "\n"))).engine.stand_in);
 }
 
 test "a row says how much of its counted profile Crane could use, and a build that says nothing of it is what it was (GitHub #1703)" {

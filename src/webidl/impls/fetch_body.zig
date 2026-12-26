@@ -1251,8 +1251,9 @@ const FullRead = struct {
 
     fn takeFromPipe(self: *FullRead, pipe: *BodyPipe) error{OutOfMemory}!void {
         try self.bytes.ensureUnusedCapacity(self.allocator, pipe.buffered.items.len);
+        const from = pipe.allocator;
         const taken = try pipe.take();
-        defer self.allocator.free(taken);
+        defer from.free(taken);
         self.bytes.appendSliceAssumeCapacity(taken);
     }
 
@@ -1816,8 +1817,9 @@ const PipeStream = struct {
             return true;
         }
         if (pipe.hasBytes()) {
+            const from = pipe.allocator;
             const bytes = pipe.take() catch return false;
-            defer self.allocator.free(bytes);
+            defer from.free(bytes);
             self.enqueue(realm, controller, bytes);
             if (self.detached) return true;
             if (pipe.state == .closed) srd.byteControllerClose(realm, controller) catch {};

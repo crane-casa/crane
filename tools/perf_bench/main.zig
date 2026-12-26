@@ -204,6 +204,7 @@ pub const standing = @import("standing.zig");
 pub const relabel = @import("relabel.zig");
 pub const shadow = @import("shadow.zig");
 pub const toolchain = @import("toolchain.zig");
+pub const safari_view = @import("safari_view.zig");
 const cost_rows = @import("cost_rows");
 
 /// The fatal path, bounded (lane infra1, queue 254, [ruling infra1-4]):
@@ -222,7 +223,7 @@ const crash_handler = @import("crash_handler");
 const fatal_deadline_s = 15;
 
 const usage =
-    \\usage: perf_bench run|count|check|check-suite|gc-bench|validate|report|relabel|cost|fences|daily-check|window|shadow|toolchain|serve|load [options]
+    \\usage: perf_bench run|count|check|check-suite|gc-bench|validate|report|relabel|cost|fences|daily-check|window|shadow|toolchain|serve|safari-view|load [options]
     \\       (docs/performance.md; tools/perf_bench/main.zig lists every option)
     \\
 ;
@@ -301,6 +302,9 @@ pub fn main(init: std.process.Init) !void {
             };
             std.debug.print("perf_bench: {s} OK: {d} path patterns, {d} calls\n", .{ path, list.patterns.len, list.calls.len });
         }
+    } else if (std.mem.eql(u8, cmd, "safari-view")) {
+        // Safari's engine in a web view of the system, driven as safaridriver is.
+        safari_view.run(init.gpa, io, std.fmt.parseInt(u16, args.need("port"), 10) catch fail("--port=: a port", .{})) catch |err| fail("safari-view: {t}", .{err});
     } else if (std.mem.eql(u8, cmd, "check")) {
         const inputs = try checkInputs(arena, io, &args);
         try checkLaunches(init.gpa, arena, io, &args, inputs, init.environ_map);
@@ -1482,6 +1486,49 @@ test "what the rounds say of themselves is read from their directories, with a j
     }
 }
 
+/// What the newest week below `dir_path` that has a journal says of itself: the
+/// file `remark.txt` beside the journal.
+fn readWeekWords(arena: Allocator, io: Io, dir_path: []const u8) !?[]const u8 {
+    var dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch |err| fail("{s}: {t}", .{ dir_path, err });
+    defer dir.close(io);
+    var newest: []const u8 = "";
+    var entries = dir.iterate();
+    while (try entries.next(io)) |e| {
+        // "week-2026-12-26": the later day is the later text.
+        if (!std.mem.startsWith(u8, e.name, "week-") or std.mem.order(u8, e.name, newest) != .gt) continue;
+        dir.access(io, try std.fmt.allocPrint(arena, "{s}/journal.jsonl", .{e.name}), .{}) catch continue;
+        newest = try arena.dupe(u8, e.name);
+    }
+    const path = try std.fmt.allocPrint(arena, "{s}/{s}", .{ newest, linux_report.Remark.file });
+    const bytes = dir.readFileAlloc(io, path, arena, .limited(1 << 16)) catch |err| switch (err) {
+        error.FileNotFound, error.NotDir => return null,
+        else => fail("{s}/{s}: {t}", .{ dir_path, path, err }),
+    };
+    const text = std.mem.trim(u8, bytes, " \t\r\n");
+    return if (text.len == 0) null else text;
+}
+
+test "the words of the newest week on a Mac are read from beside its journal, and none of an older one (GitHub #1799)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    try std.testing.expectEqual(null, try readWeekWords(a, io, dir));
+    for ([_][2][]const u8{ .{ "week-2026-12-13/journal.jsonl", "" }, .{ "week-2026-12-13/remark.txt", "Of the older one.\n" }, .{ "week-2026-12-20/remark.txt", "Of one without a journal.\n" } }) |f| {
+        try tmp.dir.createDirPath(io, std.fs.path.dirname(f[0]).?);
+        try tmp.dir.writeFile(io, .{ .sub_path = f[0], .data = f[1] });
+    }
+    try std.testing.expectEqualStrings("Of the older one.", (try readWeekWords(a, io, dir)).?);
+    try tmp.dir.createDirPath(io, "week-2026-12-26");
+    try tmp.dir.writeFile(io, .{ .sub_path = "week-2026-12-26/journal.jsonl", .data = "" });
+    try std.testing.expectEqual(null, try readWeekWords(a, io, dir));
+    try tmp.dir.writeFile(io, .{ .sub_path = "week-2026-12-26/remark.txt", .data = "Of the newest.\n" });
+    try std.testing.expectEqualStrings("Of the newest.", (try readWeekWords(a, io, dir)).?);
+}
+
 /// How much of its counted profile the build of `binary` could use, by the
 /// report that the build puts beside it, in percent; null where there is none.
 fn countedBeside(arena: Allocator, io: Io, binary: []const u8) !?f64 {
@@ -1520,7 +1567,7 @@ fn writeLinuxReport(arena: Allocator, io: Io, args: *const Args) !void {
     const archive = try report.build(arena, try readJournals(arena, io, args.need("archive")));
     var safari_model: report.Model = undefined;
     const safari: ?*const report.Model = if (args.get("safari")) |dir| blk: {
-        safari_model = try report.build(arena, try readJournals(arena, io, dir));
+        safari_model = try report.buildWith(arena, try readJournals(arena, io, dir), .{ .leave_out_slow = true });
         break :blk &safari_model;
     } else null;
     for (linux.cells) |c| if (!std.mem.startsWith(u8, c.host.os, "Ubuntu") and std.mem.indexOf(u8, c.host.os, "Linux") == null)
@@ -1530,7 +1577,7 @@ fn writeLinuxReport(arena: Allocator, io: Io, args: *const Args) !void {
     }
     const site_url = args.get("site-url") orelse report.default_site_url;
     const remarks = try readRemarks(arena, io, args.need("journals"));
-    const page = try linux_report.render(arena, .{ .linux = &linux, .remarks = remarks, .safari = safari }, .{ .site_url = site_url });
+    const page = try linux_report.render(arena, .{ .linux = &linux, .remarks = remarks, .safari = safari, .week_words = if (args.get("safari")) |dir| try readWeekWords(arena, io, dir) else null }, .{ .site_url = site_url });
     const archive_page = try linux_report.renderArchive(arena, &archive, .{ .site_url = site_url });
     const out_dir = args.need("out");
     const written = try writePageFiles(io, arena, out_dir, page);
@@ -1546,6 +1593,7 @@ test {
     _ = proc;
     _ = server;
     _ = engines;
+    _ = safari_view;
     _ = cdp;
     _ = mcp;
     _ = webdriver;

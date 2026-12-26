@@ -15,6 +15,11 @@
 //! it was inlined into (scripts/build-v8.sh, "THE CHECKS") - and the
 //! symbols package carries that list as `v8-checks.tsv`: a failed check is
 //! answered with its line.
+//!
+//! A program built with -Dstrip-programs has no names to ask for. The same commit
+//! built without that option has the same machine code, and answers for it:
+//! `-- <that build> --crashed=<the program that crashed> [<entry>]`. The two are
+//! compared first, byte for byte of their code (`sameCode`).
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -46,11 +51,15 @@ pub const Entry = struct {
 };
 
 /// The entry in `text`, which may have anything before and after it
-/// (tools/crash_handler.zig `writeModuleSections` writes it).
+/// (tools/crash_handler.zig `writeModuleSections` writes it). Or the trace of a
+/// program that keeps std's, as the WPT runners and gc_bench do: its frames are
+/// addresses in memory, and a line before them says where the program was loaded
+/// (`writeLoadedAt`).
 pub fn parseEntry(arena: Allocator, text: []const u8) !Entry {
     var entry: Entry = .{ .build_id = "", .arch = null, .frames = &.{} };
     var frames: std.ArrayList(Entry.Frame) = .empty;
     var crane_image: ?[]const u8 = null;
+    var loaded_at: ?u64 = null;
     var section: enum { none, images, frames } = .none;
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |raw| {
@@ -72,7 +81,24 @@ pub fn parseEntry(arena: Allocator, text: []const u8) !Entry {
         var words = std.mem.tokenizeScalar(u8, line, ' ');
         const index = words.next() orelse continue;
         switch (section) {
-            .none => continue,
+            .none => {
+                // Program: <elf|macho> <arch> <build ID> loaded at 0x<start>
+                if (std.mem.eql(u8, index, "Program:") and std.mem.indexOf(u8, line, " loaded at 0x") != null) {
+                    if (loaded_at != null) break; // Another crash.
+                    _ = words.next();
+                    entry.arch = std.meta.stringToEnum(std.Target.Cpu.Arch, words.next() orelse return error.BadImage);
+                    const build_id = words.next() orelse return error.BadImage;
+                    if (!std.mem.eql(u8, build_id, "-")) entry.build_id = build_id;
+                    loaded_at = std.fmt.parseInt(u64, line[std.mem.lastIndexOf(u8, line, "0x").? + 2 ..], 16) catch return error.BadImage;
+                    continue;
+                }
+                // <file>:<line>:<column>: 0x<address> in <function> (<unit>)
+                const start = loaded_at orelse continue;
+                const at = std.mem.indexOf(u8, line, ": 0x") orelse continue;
+                const end = std.mem.indexOfPos(u8, line, at, " in ") orelse continue;
+                const address = std.fmt.parseInt(u64, line[at + 4 .. end], 16) catch continue;
+                try frames.append(arena, if (address < start) .{ .elsewhere = "in no module" } else .{ .crane = address - start });
+            },
             .images => {
                 // <i> <elf|macho> <arch> <build ID> 0x<span> <crane|system>
                 _ = words.next() orelse return error.BadImage;
@@ -160,8 +186,53 @@ pub fn write(w: *Io.Writer, arena: Allocator, io: Io, entry: Entry, program: *Pr
     }
 }
 
+/// The code of a program: where it is loaded and its bytes, the segments (ELF) or the
+/// section (Mach-O) that a processor may run.
+const Code = struct { address: u64, bytes: []const u8 };
+
+fn codeOf(arena: Allocator, program: *const Program) ![]const Code {
+    var code: std.ArrayList(Code) = .empty;
+    switch (program.file) {
+        .elf => |*elf| {
+            var reader: Io.Reader = .fixed(elf.mapped_file);
+            const header = try std.elf.Header.read(&reader);
+            var segments = header.iterateProgramHeadersBuffer(elf.mapped_file);
+            while (try segments.next()) |segment| {
+                if (segment.type != .LOAD or !segment.flags.X) continue;
+                if (segment.offset + segment.filesz > elf.mapped_file.len) return error.UnsupportedProgram;
+                try code.append(arena, .{ .address = segment.vaddr, .bytes = elf.mapped_file[segment.offset..][0..segment.filesz] });
+            }
+        },
+        .macho => |*macho| {
+            const file = macho.mapped_memory;
+            const header = std.mem.bytesAsValue(std.macho.mach_header_64, file[0..@sizeOf(std.macho.mach_header_64)]).*;
+            if (header.magic != std.macho.MH_MAGIC_64) return error.UnsupportedProgram;
+            var commands: std.macho.LoadCommandIterator = try .init(&header, file[@sizeOf(std.macho.mach_header_64)..]);
+            while (try commands.next()) |command| {
+                if (command.hdr.cmd != .SEGMENT_64) continue;
+                for (command.getSections()) |section| {
+                    if (!std.mem.eql(u8, section.segName(), "__TEXT") or !std.mem.eql(u8, section.sectName(), "__text")) continue;
+                    if (section.offset + section.size > file.len) return error.UnsupportedProgram;
+                    try code.append(arena, .{ .address = section.addr, .bytes = file[section.offset..][0..section.size] });
+                }
+            }
+        },
+    }
+    return code.items;
+}
+
+/// Whether two programs have the same machine code at the same addresses: then the
+/// names and the lines of one are the other's.
+pub fn sameCode(arena: Allocator, a: *const Program, b: *const Program) !bool {
+    const of_a = try codeOf(arena, a);
+    const of_b = try codeOf(arena, b);
+    if (of_a.len == 0 or of_a.len != of_b.len) return false;
+    for (of_a, of_b) |x, y| if (x.address != y.address or !std.mem.eql(u8, x.bytes, y.bytes)) return false;
+    return true;
+}
+
 fn usage() noreturn {
-    std.debug.print("usage: zig build crash-symbols -- <program> [--checks=<" ++ checks_name ++ ">] [<crash entry>]\n", .{});
+    std.debug.print("usage: zig build crash-symbols -- <program> [--checks=<" ++ checks_name ++ ">] [--crashed=<the program that crashed, built with -Dstrip-programs>] [<crash entry>]\n", .{});
     std.process.exit(2);
 }
 
@@ -174,11 +245,14 @@ pub fn main(init: std.process.Init) !void {
     var program_path: ?[]const u8 = null;
     var entry_path: ?[]const u8 = null;
     var checks_path: ?[]const u8 = null;
+    var crashed_path: ?[]const u8 = null;
     var args = try init.minimal.args.iterateAllocator(arena);
     _ = args.next();
     while (args.next()) |arg| {
         if (std.mem.startsWith(u8, arg, "--checks=")) {
             checks_path = arg["--checks=".len..];
+        } else if (std.mem.startsWith(u8, arg, "--crashed=")) {
+            crashed_path = arg["--crashed=".len..];
         } else if (std.mem.startsWith(u8, arg, "--")) {
             usage();
         } else if (program_path == null) {
@@ -200,10 +274,18 @@ pub fn main(init: std.process.Init) !void {
     }
     var program = try Program.load(arena, io, path, entry.arch orelse builtin.cpu.arch);
     try openLines(&program, arena);
-    if (entry.build_id.len > 0 and program.build_id.len > 0 and !std.mem.eql(u8, entry.build_id, program.build_id)) {
-        std.debug.print("crash-symbols: the entry is of build {s}, {s} is {s}: its names and lines would be another program's\n", .{ entry.build_id, path, program.build_id });
+    // The program that the entry is of: one without names has them from `program`,
+    // whose code is the same.
+    const crashed = if (crashed_path) |stripped| try Program.load(arena, io, stripped, entry.arch orelse builtin.cpu.arch) else program;
+    if (entry.build_id.len > 0 and crashed.build_id.len > 0 and !std.mem.eql(u8, entry.build_id, crashed.build_id)) {
+        std.debug.print("crash-symbols: the entry is of build {s}, {s} is {s}: its names and lines would be another program's\n", .{ entry.build_id, crashed_path orelse path, crashed.build_id });
+        if (crashed_path == null) std.debug.print("crash-symbols: for a program made with -Dstrip-programs, name it too: --crashed=<it>\n", .{});
         std.process.exit(1);
     }
+    if (crashed_path) |stripped| if (!try sameCode(arena, &program, &crashed)) {
+        std.debug.print("crash-symbols: the machine code of {s} is not that of {s}: build the commit that crashed, for the same target and with the same options, only without -Dstrip-programs\n", .{ path, stripped });
+        std.process.exit(1);
+    };
     const checks: ?[]const u8 = Io.Dir.cwd().readFileAlloc(io, checks_path orelse try std.fs.path.join(arena, &.{ std.fs.path.dirname(path) orelse ".", checks_name }), arena, .limited(1 << 28)) catch |err| switch (err) {
         error.FileNotFound => if (checks_path == null) null else return err,
         else => return err,
@@ -241,6 +323,31 @@ test "parseEntry: Crane's own frames, those of the system, and those of nobody" 
     try testing.expectEqual(@as(u64, 0x27fa99b), entry.frames[2].crane);
     try testing.expectEqualStrings("in no module", entry.frames[3].elsewhere);
     try testing.expectEqual(@as(usize, 0), (try parseEntry(arena_state.allocator(), "no entry\n")).frames.len);
+}
+
+test "parseEntry: a trace of std's, with the line that says where the program was loaded" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const entry = try parseEntry(arena_state.allocator(),
+        \\TEST-START | /dom/nodes/a.html
+        \\Program: macho aarch64 63b8c294d6793a5ca8f77a24b17d8a54 loaded at 0x102310000
+        \\thread 9223 panic: index out of bounds: index 3, len 3
+        \\???:?:?: 0x102312514 in ??? (wpt_runner)
+        \\???:?:?: 0x1026fa99b in ??? (wpt_runner)
+        \\???:?:?: 0x18f2b1d54 in _pthread_start (libsystem_pthread.dylib)
+        \\???:?:?: 0x10 in ??? (???)
+        \\TEST-END | 0x1 in all
+        \\Program: macho aarch64 - loaded at 0x100000000
+        \\???:?:?: 0x100000010 in ??? (wpt_runner)
+        \\
+    );
+    try testing.expectEqualStrings("63b8c294d6793a5ca8f77a24b17d8a54", entry.build_id);
+    try testing.expectEqual(std.Target.Cpu.Arch.aarch64, entry.arch.?);
+    try testing.expectEqual(@as(usize, 4), entry.frames.len);
+    try testing.expectEqual(@as(u64, 0x2514), entry.frames[0].crane);
+    try testing.expectEqual(@as(u64, 0x3ea99b), entry.frames[1].crane);
+    try testing.expectEqual(@as(u64, 0x8cfa1d54), entry.frames[2].crane);
+    try testing.expectEqualStrings("in no module", entry.frames[3].elsewhere);
 }
 
 test "findCheck: by its function and its offset, or the byte after an int3" {
@@ -344,6 +451,35 @@ test "an entry of this program: a frame's function and line, and a frame of V8's
         try write(&told.writer, a, io, entry, &program, list);
         try testing.expect(std.mem.indexOf(u8, told.written(), "a check of V8's failed: src/heap/heap.cc:7: CHECK(kept);") != null);
     }
+}
+
+test "sameCode: a program and a copy of it, and one with another byte in its code" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.process.executablePathAlloc(io, a);
+    const program: Program = try .load(a, io, path, builtin.cpu.arch);
+    try testing.expect(try sameCode(a, &program, &program));
+
+    // The copy differs behind its code, as a stripped program does, and is the same.
+    const whole = try Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 30));
+    try tmp.dir.writeFile(io, .{ .sub_path = "longer", .data = try std.mem.concat(a, u8, &.{ whole, "no code" }) });
+    const longer: Program = try .load(a, io, try tmp.dir.realPathFileAlloc(io, "longer", a), builtin.cpu.arch);
+    try testing.expect(try sameCode(a, &program, &longer));
+
+    // One byte in the middle of its code.
+    const code = (try codeOf(a, &program))[0].bytes;
+    const mapped: []const u8 = switch (program.file) {
+        .elf => |elf| elf.mapped_file,
+        .macho => |macho| macho.mapped_memory,
+    };
+    whole[@intFromPtr(code.ptr) - @intFromPtr(mapped.ptr) + code.len / 2] ^= 1;
+    try tmp.dir.writeFile(io, .{ .sub_path = "other", .data = whole });
+    const other: Program = try .load(a, io, try tmp.dir.realPathFileAlloc(io, "other", a), builtin.cpu.arch);
+    try testing.expect(!try sameCode(a, &program, &other));
 }
 
 test "ownCheck: the check that a process stands at, by its own symbols" {

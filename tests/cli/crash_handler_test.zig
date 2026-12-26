@@ -752,6 +752,50 @@ test "crash log (268a): an entry lists the fixture's own module with the build I
     try testing.expect(std.mem.indexOf(u8, log, "Frames:").? < std.mem.indexOf(u8, log, "crash_fixture.zig").?);
 }
 
+test "a program without debug information (1453): the same program with it names the frames of its crash log entry and of its trace" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try scratchPath(&tmp);
+    defer testing.allocator.free(dir);
+    const log_path = try std.fs.path.join(testing.allocator, &.{ dir, "crashes.log" });
+    defer testing.allocator.free(log_path);
+    const log_flag = try std.fmt.allocPrint(testing.allocator, "--crash-log={s}", .{log_path});
+    defer testing.allocator.free(log_flag);
+    const trace_path = try std.fs.path.join(testing.allocator, &.{ dir, "trace.txt" });
+    defer testing.allocator.free(trace_path);
+    const crashed_flag = try std.fmt.allocPrint(testing.allocator, "--crashed={s}", .{cli_fixtures.stripped_crash_fixture});
+    defer testing.allocator.free(crashed_flag);
+
+    // The CLI's crash, by its log; the pool tools' fault and panic, by what they write.
+    const Case = struct { mode: []const u8, function: []const u8, by_log: bool = false };
+    for ([_]Case{
+        .{ .mode = "panic", .function = "triggerPanic", .by_log = true },
+        .{ .mode = "tool-fault", .function = "triggerNullRead" },
+        .{ .mode = "tool-panic", .function = "triggerToolPanic" },
+    }) |case| {
+        const crash = try std.process.run(testing.allocator, testing.io, .{ .argv = &.{ cli_fixtures.stripped_crash_fixture, case.mode, log_flag } });
+        defer testing.allocator.free(crash.stdout);
+        defer testing.allocator.free(crash.stderr);
+        errdefer std.debug.print("\n{s}:\n{s}\n", .{ case.mode, crash.stderr });
+        try testing.expect(std.mem.indexOf(u8, crash.stderr, case.function) == null);
+        if (!case.by_log) try tmp.dir.writeFile(testing.io, .{ .sub_path = "trace.txt", .data = crash.stderr });
+
+        const told = try std.process.run(testing.allocator, testing.io, .{ .argv = &.{ cli_fixtures.crash_lines, cli_fixtures.crash_fixture, crashed_flag, if (case.by_log) log_path else trace_path } });
+        defer testing.allocator.free(told.stdout);
+        defer testing.allocator.free(told.stderr);
+        errdefer std.debug.print("\ncrash_lines:\n{s}{s}\n", .{ told.stdout, told.stderr });
+        try testing.expect(std.mem.indexOf(u8, told.stdout, case.function) != null);
+        try testing.expect(std.mem.indexOf(u8, told.stdout, "crash_fixture.zig:") != null);
+
+        // Of another program's crash it says nothing: the program with the names alone is none that crashed.
+        const refused = try std.process.run(testing.allocator, testing.io, .{ .argv = &.{ cli_fixtures.crash_lines, cli_fixtures.crash_fixture, if (case.by_log) log_path else trace_path } });
+        defer testing.allocator.free(refused.stdout);
+        defer testing.allocator.free(refused.stderr);
+        try testing.expectEqualStrings("", refused.stdout);
+        try testing.expect(std.mem.indexOf(u8, refused.stderr, "--crashed=") != null);
+    }
+}
+
 test "crash log (51): a frame that repeats is said once, with how often, and the frames below it are there" {
     // V8's build 2 had no unwind table on arm64 Macs: a trace that met it
     // said one frame ten thousand times, on stderr and in the log.
