@@ -752,15 +752,69 @@ test "crash log (268a): an entry lists the fixture's own module with the build I
     try testing.expect(std.mem.indexOf(u8, log, "Frames:").? < std.mem.indexOf(u8, log, "crash_fixture.zig").?);
 }
 
-test "a program without debug information (1453): the same program with it names the frames of its crash log entry and of its trace" {
+test "a program without debug information (1453): its trace says which program it is of and where that was loaded" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const dir = try scratchPath(&tmp);
     defer testing.allocator.free(dir);
     const log_path = try std.fs.path.join(testing.allocator, &.{ dir, "crashes.log" });
     defer testing.allocator.free(log_path);
+    const file = try std.Io.Dir.cwd().readFileAlloc(testing.io, cli_fixtures.stripped_crash_fixture, testing.allocator, .limited(512 << 20));
+    defer testing.allocator.free(file);
+    const id = (try fileBuildId(testing.allocator, file)) orelse return error.FixtureHasNoBuildId;
+    defer testing.allocator.free(id);
+
+    // How long its image is: the entry of a crash of it says so.
+    const size = size: {
+        const crash = try runStripped("panic", log_path);
+        testing.allocator.free(crash.stdout);
+        testing.allocator.free(crash.stderr);
+        const log = try readLog(log_path);
+        defer testing.allocator.free(log);
+        const images = try sectionLines(testing.allocator, log, "Images:");
+        defer testing.allocator.free(images);
+        for (images) |line| if (std.mem.endsWith(u8, line, " crane")) {
+            const words = line[0 .. line.len - " crane".len];
+            break :size try std.fmt.parseInt(u64, words[std.mem.findLast(u8, words, " 0x").? + 3 ..], 16);
+        };
+        return error.NoCraneImage;
+    };
+    for ([_][]const u8{ "tool-fault", "tool-panic" }) |mode| {
+        const crash = try runStripped(mode, log_path);
+        defer testing.allocator.free(crash.stdout);
+        defer testing.allocator.free(crash.stderr);
+        errdefer std.debug.print("\n{s}:\n{s}\n", .{ mode, crash.stderr });
+        const start = std.mem.indexOf(u8, crash.stderr, "Program: ") orelse return error.NoSuchLine;
+        const line = std.mem.sliceTo(crash.stderr[start..], '\n');
+        const says = try std.fmt.allocPrint(testing.allocator, "Program: {s} {t} {s} loaded at 0x", .{ if (builtin.os.tag.isDarwin()) "macho" else "elf", builtin.cpu.arch, id });
+        defer testing.allocator.free(says);
+        try testing.expectStringStartsWith(line, says);
+        const loaded_at = try std.fmt.parseInt(u64, line[says.len..], 16);
+        // The trace after it: the function that crashed and main are frames inside the program.
+        var inside: usize = 0;
+        var lines = std.mem.splitScalar(u8, crash.stderr[start..], '\n');
+        while (lines.next()) |frame| {
+            const at = std.mem.indexOf(u8, frame, ": 0x") orelse continue;
+            const address = std.fmt.parseInt(u64, std.mem.sliceTo(frame[at + 4 ..], ' '), 16) catch continue;
+            if (address >= loaded_at and address - loaded_at < size) inside += 1;
+        }
+        try testing.expect(inside >= 2);
+    }
+}
+
+fn runStripped(mode: []const u8, log_path: []const u8) !std.process.RunResult {
     const log_flag = try std.fmt.allocPrint(testing.allocator, "--crash-log={s}", .{log_path});
     defer testing.allocator.free(log_flag);
+    return std.process.run(testing.allocator, testing.io, .{ .argv = &.{ cli_fixtures.stripped_crash_fixture, mode, log_flag } });
+}
+
+test "a program without debug information (1453): one with it names the frames of its crash log entry and of its trace, if the two have the same code, and else says so" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try scratchPath(&tmp);
+    defer testing.allocator.free(dir);
+    const log_path = try std.fs.path.join(testing.allocator, &.{ dir, "crashes.log" });
+    defer testing.allocator.free(log_path);
     const trace_path = try std.fs.path.join(testing.allocator, &.{ dir, "trace.txt" });
     defer testing.allocator.free(trace_path);
     const crashed_flag = try std.fmt.allocPrint(testing.allocator, "--crashed={s}", .{cli_fixtures.stripped_crash_fixture});
@@ -773,7 +827,7 @@ test "a program without debug information (1453): the same program with it names
         .{ .mode = "tool-fault", .function = "triggerNullRead" },
         .{ .mode = "tool-panic", .function = "triggerToolPanic" },
     }) |case| {
-        const crash = try std.process.run(testing.allocator, testing.io, .{ .argv = &.{ cli_fixtures.stripped_crash_fixture, case.mode, log_flag } });
+        const crash = try runStripped(case.mode, log_path);
         defer testing.allocator.free(crash.stdout);
         defer testing.allocator.free(crash.stderr);
         errdefer std.debug.print("\n{s}:\n{s}\n", .{ case.mode, crash.stderr });
@@ -784,6 +838,16 @@ test "a program without debug information (1453): the same program with it names
         defer testing.allocator.free(told.stdout);
         defer testing.allocator.free(told.stderr);
         errdefer std.debug.print("\ncrash_lines:\n{s}{s}\n", .{ told.stdout, told.stderr });
+        // The compiler gives its optimizer other code to start from where there is
+        // no debug information to write. x86-64 Linux's two fixtures come out the
+        // same all the same, those of macOS and of arm64 Linux do not: then no name
+        // is right, and none is given.
+        const other_code = std.mem.indexOf(u8, told.stderr, "crash-symbols: the machine code of ") != null;
+        if (builtin.os.tag == .linux and builtin.cpu.arch == .x86_64) try testing.expect(!other_code);
+        if (other_code) {
+            try testing.expectEqualStrings("", told.stdout);
+            continue;
+        }
         try testing.expect(std.mem.indexOf(u8, told.stdout, case.function) != null);
         try testing.expect(std.mem.indexOf(u8, told.stdout, "crash_fixture.zig:") != null);
 
