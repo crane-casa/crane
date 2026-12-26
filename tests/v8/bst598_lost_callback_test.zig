@@ -4,6 +4,10 @@
 //! each hold that it does not find, whoever else has the function. So one that came between the making of the holds and the moment that the
 //! registry had the definition lost the class for good, and nobody made the page's elements from then on. V8 makes such a collection where
 //! memory is asked for: each call here is made with one at every one of its places (every_allocation.zig, `everyPlace`).
+//!
+//! An observer's callback is such a hold, too, before the observer has its object. The adapter makes an object of its own with the first young
+//! object after each collection (young_objects.zig `Names.arm`), and it was between the two: a page's second observer after a collection was
+//! never called (GitHub #1671).
 
 const std = @import("std");
 const testing = std.testing;
@@ -28,25 +32,38 @@ test "bst598 lost callback: a custom element's definition has its class, whateve
     );
 }
 
+/// What comes right before each observer, and how many places its constructor has then at the least. It has one after a collection alone, where it makes the first
+/// young object since.
+const befores = [_]struct { says: []const u8, script: []const u8, least: u8 }{
+    .{ .says = "after nothing", .script = "0", .least = 0 },
+    // The generic callback answers the first one where the collection moved the map that the constructor is known by.
+    .{ .says = "after a full collection and an observer", .script = "collectAt(1, true), document.createElement('i'), one()", .least = 0 },
+    .{ .says = "after two observers and a young collection", .script = "one(), one(), collectAt(1, false), document.createElement('i')", .least = 1 },
+};
+
 test "bst598 lost callback: no collection empties the hold of an observer that is being made" {
-    // An observer has its callback before it has its object, and nothing between the two asks for memory.
+    // An observer has its callback before it has its object.
     var page = try Page.make();
     defer page.end();
     try every_allocation.install(page.realm);
     const isolate: *ffi.Isolate = @ptrCast(@alignCast(page.agent));
-    for ([_][]const u8{ "MutationObserver", "IntersectionObserver", "ResizeObserver", "PerformanceObserver", "ReportingObserver" }) |name| {
+    var lost: usize = 0;
+    for (befores) |before| for ([_][]const u8{ "MutationObserver", "IntersectionObserver", "ResizeObserver", "PerformanceObserver", "ReportingObserver" }) |name| {
         ffi.v8_Isolate_RequestGarbageCollection(isolate);
-        var before: u64 = 0;
-        ffi.v8_test_TracedHolds_Stats(isolate, null, null, &before);
+        var emptied: u64 = 0;
+        ffi.v8_test_TracedHolds_Stats(isolate, null, null, &emptied);
         var buffer: [512]u8 = undefined;
         // Each observer stays, so that no hold is emptied because its owner is gone.
         try fixture.ok(page.realm, try std.fmt.bufPrint(&buffer,
             \\globalThis.kept = globalThis.kept ?? [];
-            \\everyPlace({{ make: () => null, call: () => {{ kept.push(new {s}(() => {{}})); return kept.at(-1); }}, right: (_, got) => got instanceof {s}, least: 1 }})
-        , .{ name, name }));
-        var after: u64 = 0;
-        ffi.v8_test_TracedHolds_Stats(isolate, null, null, &after);
-        errdefer std.debug.print("{s}: {d} holds were emptied\n", .{ name, after - before });
-        try testing.expectEqual(before, after);
-    }
+            \\globalThis.one = () => {{ kept.push(new {s}(() => {{}})); return kept.at(-1); }};
+            \\everyPlace({{ make: () => ({s}), call: one, right: (_, got) => got instanceof {s}, least: {d} }})
+        , .{ name, before.script, name, before.least }));
+        var now: u64 = 0;
+        ffi.v8_test_TracedHolds_Stats(isolate, null, null, &now);
+        if (now == emptied) continue;
+        std.debug.print("{s} {s}: {d} holds were emptied\n", .{ name, before.says, now - emptied });
+        lost += now - emptied;
+    };
+    try testing.expectEqual(0, lost);
 }
