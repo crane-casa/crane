@@ -82,8 +82,8 @@ const Cell = wrapper_cache.Cell;
 const Chunk = wrapper_cache.Chunk;
 
 /// The V8 whose young collections `judge` reads, by the four numbers of its own v8-version.h. What Crane's archives of it have behind them
-/// ("15.7.112.43-3": which build of it, build/archives.zig) is no part of that, and of no weight here.
-const read_from = layout.versionNumber(15, 7, 112, 43);
+/// ("16.0.141.32-1": which build of it, build/archives.zig) is no part of that, and of no weight here.
+const read_from = layout.versionNumber(16, 0, 141, 32);
 
 /// In every build but one that was told not to: nobody loses this without hearing of it. Whoever moves the pin makes the build option's
 /// default `false` with it (engine_build.zig), reads the new version's collections (v8_layout_reads.zig `afterYoungCollection` names the
@@ -91,7 +91,7 @@ const read_from = layout.versionNumber(15, 7, 112, 43);
 /// it on again.
 pub const enabled = adapter_options.young_objects;
 comptime {
-    if (enabled and layout.v8_version != read_from) @compileError("young_objects.zig reads two words of V8's heap as V8 15.7.112.43 has them, and this is another V8: see `enabled`. Until its collections are read, build with -Dv8-young-objects=false, which costs a page about 1,000 instructions for every object that it makes and drops");
+    if (enabled and layout.v8_version != read_from) @compileError("young_objects.zig reads two words of V8's heap as V8 16.0.141.32 has them, and this is another V8: see `enabled`. Until its collections are read, build with -Dv8-young-objects=false, which costs a page about 1,000 instructions for every object that it makes and drops");
 }
 
 /// Whether V8 has a weak handle beside each young object, which says what `judge` must have read (builds whose adapter is Debug).

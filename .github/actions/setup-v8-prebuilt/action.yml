@@ -1,7 +1,7 @@
 name: Prebuilt V8
 description: >-
-  Fetch, verify and unpack Crane's prebuilt V8 15.7.112.43 (with ICU) tarball from the
-  v8-prebuilt-15.7.112.43-3 GitHub pre-release and export CRANE_V8_DIR for -Dv8-dir.
+  Fetch, verify and unpack Crane's prebuilt V8 16.0.141.32 (with ICU) tarball from the
+  v8-prebuilt-16.0.141.32-1 GitHub pre-release and export CRANE_V8_DIR for -Dv8-dir.
 
 inputs:
   link:
@@ -9,13 +9,13 @@ inputs:
     required: false
     default: 'static'
   version:
-    description: "V8's version and the number of Crane's build of it (scripts/build-v8-15.7.sh, V8_BUILD)"
+    description: "V8's version and the number of Crane's build of it (scripts/build-v8.sh, V8_BUILD)"
     required: false
-    default: '15.7.112.43-3'
+    default: '16.0.141.32-1'
   tag:
     description: 'GitHub release tag holding the prebuilt V8 tarballs'
     required: false
-    default: 'v8-prebuilt-15.7.112.43-3'
+    default: 'v8-prebuilt-16.0.141.32-1'
   repo:
     description: 'GitHub repository hosting the prebuilt V8 release'
     required: false
@@ -90,7 +90,7 @@ runs:
         tar -xzf "$dl_dir/$asset" -C "$unpack_dir"
         rm -rf "$dl_dir"
 
-        # Support both a top-level wrapper directory (e.g. v8-15.7.112.43-3-<target>-<link>/)
+        # Support both a top-level wrapper directory (e.g. v8-16.0.141.32-1-<target>-<link>/)
         # and a flat archive. Static puts include/ at root; dynamic puts out/dynamic/include/.
         if [ "$V8_LINK" = "static" ]; then
           if [ -d "$unpack_dir/include" ]; then

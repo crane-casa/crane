@@ -142,11 +142,13 @@ test "a default build starts V8 with the product's flags only; -Dv8-extra-flags 
     // (v8up_memory_pool_option_test.zig holds it to exactly that); it is not
     // the default build this allowlist pins.
     if (v8.memory_pool.flag.len != 0) return error.SkipZigTest;
+    // Nor is one that is given another ceiling for its heaps than the default's (node650_heap_growth_option_test.zig).
+    if (v8.heap_growth.requested_ceiling != null) return error.SkipZigTest;
     // An allowlist: a flag that reaches the product's set from anywhere else
     // fails here by name.
     var it = std.mem.tokenizeScalar(u8, loader.RUNTIME_V8_FLAGS, ' ');
     while (it.next()) |flag| {
-        const known = for ([_][]const u8{ "--harmony-shadow-realm", "--no-compilation-cache", "--no-handle-weak-ref-weakly-in-minor-gc", "--no-parallel-reclaim-unmodified-wrappers", "--max-valid-polymorphic-map-count=10", "--no-maglev-build-code-on-background", "--no-maglev-deopt-data-on-background", "--no-concurrent-sparkplug", "--jitless" }) |product| {
+        const known = for ([_][]const u8{ "--harmony-shadow-realm", "--no-compilation-cache", "--no-handle-weak-ref-weakly-in-minor-gc", "--no-parallel-reclaim-unmodified-wrappers", "--max-valid-polymorphic-map-count=10", "--no-maglev-build-code-on-background", "--no-maglev-deopt-data-on-background", "--no-concurrent-sparkplug", "--sqrt-allocation-limits-max-growing-factor=2.00", "--scavenger-fast-growth", "--jitless" }) |product| {
             if (std.mem.eql(u8, flag, product)) break true;
         } else false;
         if (!known) {

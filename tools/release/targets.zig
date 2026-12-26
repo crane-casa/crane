@@ -25,7 +25,7 @@ pub const default_mac_host = "macos-1.local";
 pub const Run = enum { native, rosetta, qemu };
 
 /// Chromium's Debian Bullseye sysroot's glibc, which both Linux V8 archives
-/// are compiled against (scripts/build-v8-15.7.sh LINUX_GLIBC_FLOOR): the
+/// are compiled against (scripts/build-v8.sh LINUX_GLIBC_FLOOR): the
 /// oldest glibc a Linux release starts on - Ubuntu 20.04, Debian 11, RHEL 9
 /// and newer.
 pub const glibc_floor = "2.31";
