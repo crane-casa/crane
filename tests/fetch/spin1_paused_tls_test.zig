@@ -291,3 +291,51 @@ test "a reader that pauses on an HTTP/2 connection: the network thread waits unt
     if (!http2 or !kit.trust.enabled) return error.SkipZigTest;
     try readerPaused("paused reader, HTTP/2", .h2);
 }
+
+// A reader that has paused, and an upload beside it on its connection: the
+// upload arrives, and the thread sleeps again after it (GitHub #1633).
+test "an upload beside a reader that has paused on an HTTP/2 connection arrives, and the network thread waits again" {
+    if (!http2 or !kit.trust.enabled) return error.SkipZigTest;
+    try network.globalInit();
+    defer network.globalCleanup();
+    var setup: Setup = undefined;
+    try setup.init(.h2, hold_at);
+    defer setup.deinit();
+    const job = try setup.start();
+    try setup.pumpUntil("the body's first part", struct {
+        fn f(s: *Setup) bool {
+            return s.collect.bytes == hold_at;
+        }
+    }.f);
+    const thread = setup.thread();
+    const before = thread.turns.load(.acquire);
+    setup.scheduler.pause(job);
+    try waitUntil("the turn that applies the pause", Turned{ .thread = thread, .past = before }, Turned.reached);
+
+    const upload = try testing.allocator.alloc(u8, 2 * 1024 * 1024);
+    defer testing.allocator.free(upload);
+    @memset(upload, 'u');
+    var url_buf: [128]u8 = undefined;
+    var request = setup.request;
+    request.url = try setup.server.url(&url_buf, "/upload");
+    request.method = "POST";
+    request.body = upload;
+    var answer: Collect = .{};
+    const upload_job = try setup.scheduler.startStreaming(testing.allocator, &request, answer.client());
+    // The server counts a request when its last byte has come.
+    try setup.pumpUntil("the upload to arrive whole", struct {
+        fn f(s: *Setup) bool {
+            return s.server.requests.load(.acquire) == 2;
+        }
+    }.f);
+    // Its answer is as long as every body here: this reader pauses too.
+    const later = thread.turns.load(.acquire);
+    setup.scheduler.pause(upload_job);
+    try waitUntil("the turn that applies the second pause", Turned{ .thread = thread, .past = later }, Turned.reached);
+    setup.server.release();
+    try waitUntil("the peer's bytes past the pauses", Ahead{ .server = setup.server, .taken = hold_at + answer.bytes }, Ahead.reached);
+    try expectAsleep("paused reader beside an upload, HTTP/2", thread);
+    setup.scheduler.unpause(job);
+    setup.scheduler.unpause(upload_job);
+    try setup.drain();
+}

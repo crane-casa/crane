@@ -579,7 +579,8 @@ test "set_logpoints: slow source map times out with Chrome's messages, continues
     const nav_args = try std.fmt.allocPrint(a, "{{\"pageId\":1,\"url\":\"{s}/lp-sm/slow.html\"}}", .{origin});
     _ = try h.tool("navigate_page", nav_args);
     // Keep the wait short so test-verify runs fast; the message still reports Chrome's 5-second wording.
-    h.mcp_server.session.pages.items[0].logpoints.source_map_timeout_ms = 80;
+    h.hold().pages.items[0].logpoints.source_map_timeout_ms = 80;
+    h.letGo();
 
     // 1. Served script whose source map is still loading: refuses with Chrome's message.
     const r_served = try h.tool("set_logpoints", "{\"pageId\":1,\"logpoints\":[\"slow.js:1 'x'\"]}");
@@ -596,7 +597,8 @@ test "set_logpoints: slow source map times out with Chrome's messages, continues
     );
 
     // 3. Release the held source map; background load finishes and retry succeeds.
-    h.mcp_server.session.pages.items[0].logpoints.source_map_timeout_ms = 5_000;
+    h.hold().pages.items[0].logpoints.source_map_timeout_ms = 5_000;
+    h.letGo();
     site.release_slow.store(true, .release);
     const r_retry = try h.tool("set_logpoints", "{\"pageId\":1,\"logpoints\":[\"src/slow.ts:3 'out', out\"]}");
     try testing.expect(!r_retry.is_error);

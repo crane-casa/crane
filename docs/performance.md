@@ -463,6 +463,7 @@ touched: both its sides run the harness of one tree.
 | `signals.controller-heard` | an AbortController made, its signal given one `abort` listener, and aborted with a number (GitHub #927; this row to `exceptions.failed-call`: workloads/aborts.html) | |
 | `signals.controller-unheard` | one whose signal nobody listens to, aborted with no reason: the browser makes the DOMException | |
 | `signals.any` | `AbortSignal.any()` of two signals | |
+| `signals.first-read` | an AbortController made and its `signal` read, once (GitHub #950) | |
 | `exceptions.construct` | `new DOMException(message, name)` (GitHub #928) | |
 | `exceptions.failed-call` | a DOM call that throws, caught | |
 | `dom.tree-walker-next` | a TreeWalker's `nextNode()` over 1,000 elements that script holds, round and round (GitHub #785; this row to `dom.node-iterator-next`: workloads/traversal.html) | |
@@ -509,6 +510,7 @@ touched: both its sides run the harness of one tree.
 | `url.set-parts` | `pathname`, `search` and `hash` of one URL set in turn, and its `href` read (GitHub #829) | |
 | `url.reflect` | `script.src`, `link.href` and `form.action` of references to the page's own host read (GitHub #829) | |
 | `fetch.request-construct` | `new Request('/api/orders?page=' + n)` and its `url` read, as every `fetch()` makes one (GitHub #920) | |
+| `fetch.response-headers` | `new Response()` and its `headers` read, once (GitHub #950) | |
 | `encoding.decode-view` | `decoder.decode(memory.subarray(from, to))` of eight short strings in turn, out of a WebAssembly memory (GitHub #906) | |
 | `encoding.encode-text` | `encoder.encode(text)` of eight short strings in turn (GitHub #906) | |
 | `encoding.encode-into` | `encoder.encodeInto(text, memory)` of the same eight, into a WebAssembly memory (GitHub #906) | |
@@ -1012,16 +1014,16 @@ zig build crane-release -j2 -Dwpt-runner-release-fast -Dcpu=apple_m1 # the Relea
 # Crane's pins (the browsers' pins are written by their setup scripts on the host); `optimize`
 # and `target_cpu` are the build's own crane.modes lines. For the ReleaseFast build:
 # name=crane_fast, <fast>/. `v8` is the LINKED archive's version - the directory -Dv8 selects,
-# jsengines/v8/15.7.112.43-3/include/v8-version.h (jsengines/v8/include is still 13.1.203's and is
-# linked by nothing) - checked in the binary's own bytes before the pin is written:
-LC_ALL=C grep -a -q -F 15.7.112.43 <safe>/crane
+# jsengines/v8/16.0.141.32-2/include/v8-version.h - checked in the binary's own bytes before the pin
+# is written:
+LC_ALL=C grep -a -q -F 16.0.141.32 <safe>/crane
 cat > crane.pin <<PIN
 name=crane
 version=$(git rev-parse --short=11 HEAD)
 commit=$(git rev-parse --short=11 HEAD)
 build=release: -Dwpt-runner-release -Dcpu=apple_m1 (ReleaseSafe everywhere, C .trap, libc malloc)
 $(cat <safe>/crane.modes)
-v8=15.7.112.43 static
+v8=16.0.141.32 static
 binary=<safe>/crane
 sha256=$(shasum -a 256 <safe>/crane | cut -d' ' -f1)
 PIN
@@ -1220,7 +1222,7 @@ toolchain. Where the bytes were timed made no difference. A copy is the same byt
   sum of the V8 library) and `built_for=` (the target) must be the same on both sides; a console that
   names no `v8_lib=` is taken as before, and the window says that it was not compared;
 - **the V8 that is measured is the V8 that is released** (GitHub #51): every host links the published
-  archives, `jsengines/v8/15.7.112.43-3`, compiled with Chromium's profiles and link-time optimization
+  archives, `jsengines/v8/16.0.141.32-2`, compiled with Chromium's profiles and link-time optimization
   (docs/building-v8.md, "With a Profile"). A figure from a tree that links `15.7.112.43-icu` is of a V8
   without them: the suite stands at 0.978 of its instructions since, JavaScript alone at 0.95 to 0.96, code
   that runs for the first time at 0.82. Until then the hosts linked archives of their own building, the
@@ -1320,7 +1322,7 @@ crane's code in its modes, with every check in place, WITHOUT that second optimi
 information:
 
 ```bash
-crane-remote.sh --os linux <wN-l> 'zig build crane-release perf-bench -Dcounting-console -j2 --summary line && D=$HOME/crane-work/<lane>-bins/count-<sha> && mkdir -p $D && cp -p zig-out/counting/crane zig-out/counting/crane.modes zig-out/bin/perf_bench $D/ && echo "host=$(hostname -s) kind=counting console v8=15.7.112.43 commit=<full sha>" > $D/BUILD_INFO'
+crane-remote.sh --os linux <wN-l> 'zig build crane-release perf-bench -Dcounting-console -j2 --summary line && D=$HOME/crane-work/<lane>-bins/count-<sha> && mkdir -p $D && cp -p zig-out/counting/crane zig-out/counting/crane.modes zig-out/bin/perf_bench $D/ && echo "host=$(hostname -s) kind=counting console v8=16.0.141.32 commit=<full sha>" > $D/BUILD_INFO'
 crane-remote.sh --os linux <wN-l> 'B=$HOME/crane-work/<lane>-bins; $B/count-<tip>/perf_bench count --suite=tests/perf/suite.json --root=tests/perf --out=$B/out-<tip> [--only=<row or page>] $B/count-<base> $B/count-<tip>'
 ```
 
@@ -2743,6 +2745,10 @@ or a text of the head that names Chrome without Firefox. In order:
    there. Of each measure the total over the tests that all of them finished, and beside it how often each is behind
    another. Where that day's Crane is not the round's, it says that Crane has changed since. A line over the first four
    charts says that Safari is not in them and links to it.
+   A week in which macOS ran more than one in twenty of Safari's tests on the Mac's slow cores (`Week.slowTests`: under
+   3 GHz, the journal's cycles over its CPU time) has no times and no cycles, and the section says why. macOS slows a
+   page down whose window nobody can see, and Safari has no headless mode; Chrome and Firefox run headless there and
+   are not slowed.
 5. **How it is measured**: how often each test ran, from which rounds the other browsers' figures are, the machine (its
    CPU, cores, OS, never its name), what each figure is; behind summaries, what each browser did not finish, and the
    engines with version, build and flags. How much of its counted profile the round's Crane could use stands there too, and

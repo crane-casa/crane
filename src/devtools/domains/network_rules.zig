@@ -59,6 +59,13 @@ pub fn compileRules(allocator: Allocator, params: N.emulateNetworkConditionsByRu
     return .{ .rules = rules };
 }
 
+/// Whether `rules` are about addresses. One rule for every address is none of
+/// them: it is its page's connection.
+pub fn nameAddresses(rules: []const NetworkRule) bool {
+    for (rules) |rule| if (rule.url_pattern.len != 0) return true;
+    return false;
+}
+
 /// Free what `compileRules` made: the matchers and the list (the patterns'
 /// text is the params', borrowed).
 pub fn freeRules(allocator: Allocator, rules: []NetworkRule) void {

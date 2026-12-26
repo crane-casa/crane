@@ -636,6 +636,14 @@ pub const FetchJob = struct {
             }
             self.request.header_list.set(header.name, header.value) catch return FetchError.OutOfMemory;
         }
+        // One that may go on without its page keeps what the page's requests
+        // are held to: a redirect that comes when the page has gone goes
+        // nowhere that the page could not have gone (GitHub #1534).
+        if (self.request.keepalive and self.request.override_snapshot == null) {
+            const said = http_fetch.userAgentOverrideOf(self.request);
+            self.request.setOverrideSnapshotWithNetwork(said.user_agent, said.accept_language, said.extra_headers, said.network_rules) catch return FetchError.OutOfMemory;
+            self.request.setOverrideSnapshotUserAgentMetadata(said.user_agent_metadata) catch return FetchError.OutOfMemory;
+        }
 
         // The Browser's fetch observer hears the fetch begin (Blink's
         // probe::WillSendRequest), and names it. One that a preload answers

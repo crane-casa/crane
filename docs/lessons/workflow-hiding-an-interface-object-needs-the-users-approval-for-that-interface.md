@@ -1,6 +1,7 @@
 # Workflow: Hiding an interface object needs the user's approval for that interface
 
 **Date**: 2026-12-09
+**Status** (2026-12-26, lane parse2; GitHub #145, #1605, #1617): still right, for members as for interfaces, and the user has said what a name goes for: nothing is behind it, or a real page goes wrong because of it. That another browser lacks it is no reason ("if we already have oscpu working why would we remove it?"). So before a name goes to the user, press it: call it, set it, fire its event, and say in one word what came. Of 51 names that no browser has on a computer, which had been put together by who has them, four did their work (`capture` of a file input, three values of a Touch) and stayed. Three interface objects are in the table since: GroupEffect, SequenceEffect and XSLTProcessor, each with the issue that brings it back when the feature is whole.
 **Lesson**: Leaving an interface object off a global that its [Exposed] names, by any table, needs the user's explicit approval for that interface. Approving a group of interfaces at once is not enough.
 
 **Why**: An interface object the IDL exposes is part of the platform's surface: idlharness and every test that names the interface read it, and taking it off a global costs passing subtests in each. The decision weighs "no browser exposes it" against what Crane implements, and the user makes it interface by interface, not by group.

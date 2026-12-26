@@ -301,7 +301,7 @@ test "navigableTree lists every tab with its frames, and a root's subtree to a d
     defer browser.deinit();
     const tab = try browser.createTab(.{});
     try (try tabContext(browser, tab)).loadHTML("<!doctype html><iframe srcdoc='<iframe></iframe>'></iframe>", .{ .base_url = "http://example.test/frames.html" });
-    try browser.runEventLoop(100);
+    try waitForLoad(browser, tab);
 
     const tree = try browser.navigableTree(testing.allocator, null, null);
     defer Browser.freeNavigableTree(testing.allocator, tree);

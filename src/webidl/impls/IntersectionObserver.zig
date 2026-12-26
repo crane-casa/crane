@@ -258,6 +258,10 @@ pub fn deinit(instance: *runtime.Instance) void {
     // NOTE: Do NOT call runtime.Instance.deinit() - GC layer handles slab freeing
 }
 
+fn notAMargin(comptime member: []const u8, text: []const u8) error{SyntaxError} {
+    return runtime.exception_text.failWith(error.SyntaxError, "'" ++ member ++ "' must be one to four lengths in pixels or percent, and {f} is not.", .{runtime.exception_text.quoted(text)});
+}
+
 /// new IntersectionObserver(callback, options): "initialize a new
 /// IntersectionObserver" (3.2.1).
 ///
@@ -279,9 +283,9 @@ pub fn call_constructor(instance: *runtime.Instance, callback: callbacks.Interse
     //    Otherwise, throw a SyntaxError exception." (default "0px")
     //    An absent member is its default, "0px", which parses to
     //    margin.zero (src/dom/intersection_margin.zig pins it): no parse.
-    const root_margin = if (opts.rootMargin) |text| margin.parse(text.asSlice()) orelse return error.SyntaxError else margin.zero;
+    const root_margin = if (opts.rootMargin) |text| margin.parse(text.asSlice()) orelse return notAMargin("rootMargin", text.asSlice()) else margin.zero;
     // 4. The same from options.scrollMargin, into [[scrollMargin]].
-    const scroll_margin = if (opts.scrollMargin) |text| margin.parse(text.asSlice()) orelse return error.SyntaxError else margin.zero;
+    const scroll_margin = if (opts.scrollMargin) |text| margin.parse(text.asSlice()) orelse return notAMargin("scrollMargin", text.asSlice()) else margin.zero;
 
     // 5. "Let thresholds be a list equal to options.threshold." (default 0)
     var single: [1]f64 = .{0};
@@ -295,7 +299,7 @@ pub fn call_constructor(instance: *runtime.Instance, callback: callbacks.Interse
     } else &single;
     // 6. "If any value in thresholds is less than 0.0 or greater than 1.0,
     //    throw a RangeError exception."
-    for (given) |value| if (value < 0.0 or value > 1.0) return error.RangeError;
+    for (given) |value| if (value < 0.0 or value > 1.0) return runtime.exception_text.failWith(error.RangeError, "A threshold must be from 0 to 1, and {d} is not.", .{value});
 
     const internal = getInternal(instance);
     const allocator = runtime.allocatorOf(instance);
@@ -994,7 +998,11 @@ fn computeIntersections(observer: *runtime.Instance, internal: *InternalState) !
         var intersection_ratio: f64 = 0;
         if (target_area > 0 and is_intersecting) {
             const intersect_area = intersect.width * intersect.height;
-            intersection_ratio = @min(intersect_area / target_area, 1.0);
+            const part = intersect_area / target_area;
+            // All of it is 1, which `threshold: 1` asks for, whatever the
+            // last digits are after the sums on the way through a frame that
+            // is scaled and back: less than all of a box is less by far more.
+            intersection_ratio = if (part > 1 - 1e-9) 1 else part;
         } else if (target_area == 0 and is_intersecting) {
             // Per spec: if target area is 0 but intersecting, ratio is 1
             intersection_ratio = 1.0;
@@ -1011,6 +1019,15 @@ fn computeIntersections(observer: *runtime.Instance, internal: *InternalState) !
                 break;
             }
         }
+        // Deviation from step 11: a target whose ratio is below the first
+        // threshold does not intersect, and nothing is said of it when it
+        // comes to touch the root or leaves it. With `threshold: 1` a page asks
+        // whether a box can be seen whole, and is told so. Chrome 160, Firefox
+        // 162 and Safari 27.3 do the same (asked, tests/html/
+        // sites2_observer_thresholds_test.zig; w3c/IntersectionObserver#432),
+        // and WPT expects it (intersection-observer/isIntersecting-threshold.html;
+        // docs/deviations.md). GitHub #1648, [ruling sites2-13].
+        if (threshold_index == 0) is_intersecting = false;
 
         // Check if we need to queue an entry (threshold crossing or intersection state change)
         const should_queue = (threshold_index != obs.previous_threshold_index) or

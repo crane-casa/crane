@@ -36,6 +36,13 @@ pub const InternalState = struct {
     time_origin: hr_time.TimeOrigin,
     /// The global's performance timeline.
     timeline: performance_timeline.Timeline,
+
+    /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): the entries of
+    /// the timeline's buffers, in a collection's atomic pause. Read-only.
+    pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
+        const internal = getInternal(instance) orelse return;
+        internal.timeline.trace(tracer);
+    }
 };
 
 /// The hooks this type owns (src/dom), installed once, at process start,
@@ -403,7 +410,7 @@ fn convertNameToTimestamp(instance: *runtime.Instance, name: []const u8) !f64 {
             // 4-5. Zero means unavailable; a nonzero epoch timestamp equal
             // to navigationStart is available and converts to zero.
             const end_time = try @field(interfaces.PerformanceTiming, "get_" ++ attribute)(timing);
-            if (end_time == 0) return error.InvalidAccessError;
+            if (end_time == 0) return runtime.exception_text.fail(error.InvalidAccessError, "There is no time of '" ++ attribute ++ "' yet.");
             // 6. Subtract before converting to a high resolution timestamp.
             // Keep the difference signed: an earlier event can be negative.
             return @floatFromInt(@as(i128, end_time) - @as(i128, start_time));
@@ -419,11 +426,12 @@ fn convertMarkToTimestamp(instance: *runtime.Instance, mark: MarkValue) !f64 {
             // 1. A PerformanceTiming attribute's name.
             if (performance_timeline.isPerformanceTimingAttribute(name)) return convertNameToTimestamp(instance, name);
             // 2. The most recent mark of that name, or SyntaxError.
-            return performance_timeline.mostRecentStartTime(try timeline(instance), .mark, name) orelse error.SyntaxError;
+            return performance_timeline.mostRecentStartTime(try timeline(instance), .mark, name) orelse
+                runtime.exception_text.failWith(error.SyntaxError, "The mark {f} does not exist.", .{runtime.exception_text.quoted(name)});
         },
         // 3. A negative timestamp is a TypeError.
         .timestamp => |timestamp| {
-            if (timestamp < 0) return error.TypeError;
+            if (timestamp < 0) return runtime.exception_text.fail(error.TypeError, "A time must not be negative.");
             return timestamp;
         },
     }
