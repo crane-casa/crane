@@ -101,6 +101,7 @@ test "node650: a long list of the dead goes with them, and the next one is made 
 test "node650: when a page rests its lists have no room, and its loop sleeps" {
     var page = try Page.make();
     defer page.end();
+    // counted wait: a round is a page that works and then rests, and the second says that it may do so again.
     for (0..2) |_| {
         for (0..3) |_| try makesAndCollects(&page, many);
         try testing.expect((try Lists.of(&page)).released_room >= many / 3);
