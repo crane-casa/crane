@@ -68,6 +68,13 @@
 //! sections of ab-compare.txt name each one, those files, and in how many of
 //! the re-runs it came again; merge_gate asks for the issue that owns it.
 //!
+//! A VERIFY REPEATS WHAT IS NOT KNOWN YET (GitHub #1415). A file that ended by
+//! its time-out in the comparison and in every re-run, on both sides and with
+//! the same results each time, is left out: the log names it, and the step's
+//! END line says how many there were (`alwaysTimedOut`). The others are run ten
+//! times, the files of each repetition beside each other (`--repeat=10 --verify
+//! --parallel=<runners>`: repeat.zig).
+//!
 //! A LOSS THAT COMES BACK IS NOT CHANCE either. The LOST AGAIN section names
 //! every lost file and subtest and in how many of the re-runs it was lost
 //! again; merge_gate then takes a ruling on one only with the open issue that
@@ -457,6 +464,50 @@ fn writeSubtestName(w: *Io.Writer, s: SubtestChange) !void {
 /// One re-run of the files the A/B changed: each side's records and results. Against a generation, which froze no runner,
 /// the base's are its full run's.
 pub const Rerun = struct { base: []const journal.Record, tip: []const journal.Record, base_run: *const build_compare.Run, tip_run: *const build_compare.Run };
+
+/// The files of `list` that a verify need not repeat, by what `runs` say of them: the comparison first, then its re-runs
+/// (GitHub #1415). Each ended by its time-out in every one of them on both sides, and on `about`, the side that is
+/// verified, with the same counts and the same result for every subtest each time. Ten runs more of such a file are ten
+/// time-outs more, and say what those runs have said. A file that moved between two of them stays in: that is what a
+/// verify looks for. Without a re-run nothing is known of any file.
+pub fn alwaysTimedOut(arena: Allocator, list: []const []const u8, runs: []const Rerun, about: enum { base, tip }) ![]const []const u8 {
+    if (runs.len < 2) return &.{};
+    const Records = std.StringHashMapUnmanaged(journal.Record);
+    const sides = try arena.alloc([2]Records, runs.len);
+    for (runs, sides) |r, *s| {
+        s.* = .{ .empty, .empty };
+        for ([_][]const journal.Record{ r.base, r.tip }, s) |records, *of| for (records) |x| {
+            if (x.status == .timeout) try of.put(arena, x.path, x);
+        };
+    }
+    var counted: std.ArrayList([]const u8) = .empty;
+    files: for (list) |p| {
+        var first: ?journal.Record = null;
+        for (sides) |s| {
+            const base = s[0].get(p) orelse continue :files;
+            const tip = s[1].get(p) orelse continue :files;
+            const x = if (about == .base) base else tip;
+            const y = first orelse x;
+            if (x.passed != y.passed or x.failed != y.failed or x.timed_out != y.timed_out or x.notrun != y.notrun) continue :files;
+            first = y;
+        }
+        try counted.append(arena, p);
+    }
+    // The counts can be the same and the subtests others.
+    var moved: std.StringHashMapUnmanaged(void) = .empty;
+    if (counted.items.len > 0) for (runs[1..]) |r| {
+        const changes = if (about == .base) try subtestChanges(arena, runs[0].base_run, r.base_run, counted.items) else try subtestChanges(arena, runs[0].tip_run, r.tip_run, counted.items);
+        for (changes) |c| try moved.put(arena, c.source, {});
+    };
+    return without(arena, counted.items, &moved);
+}
+
+/// `list` without the files of `gone`, in its order.
+fn without(arena: Allocator, list: []const []const u8, gone: *const std.StringHashMapUnmanaged(void)) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = try .initCapacity(arena, list.len);
+    for (list) |p| if (!gone.contains(p)) out.appendAssumeCapacity(p);
+    return out.items;
+}
 
 /// In how many of `reruns` the listed file of `f`, a loss, was lost, newly blocking or crashing again.
 pub fn fileLostAgain(arena: Allocator, f: FileChange, reruns: []const Rerun) !u32 {
@@ -1790,6 +1841,9 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
     var ab_files: []const FileChange = &.{};
     var ab_subs: []const SubtestChange = &.{};
     var ab_base_run: build_compare.Run = .{};
+    var ab_tip_run: build_compare.Run = .{};
+    // The comparison itself, as a run of the changed files like its re-runs.
+    var ab_itself: ?Rerun = null;
     var reruns: std.ArrayList(Rerun) = .empty;
     // What a production crash is run again on: both sides, or the tip alone against a generation, which froze no runner.
     const both = [_]Window.Replay{ .{ .side = "the tip", .suffix = "tip", .runner = tip.runner }, .{ .side = "the base", .suffix = "base", .runner = if (base) |b| b.runner else "" } };
@@ -1888,6 +1942,8 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
                 ab_files = files;
                 ab_subs = subs;
                 ab_base_run = base_run;
+                ab_tip_run = tip_run;
+                ab_itself = .{ .base = base_records, .tip = tip_records, .base_run = &ab_base_run, .tip_run = &ab_tip_run };
                 _ = try w.writeList("changed.txt", changed);
                 const findings = Findings.of(files, subs);
                 var report: Io.Writer.Allocating = .init(arena);
@@ -2020,8 +2076,8 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
                 var vlist: std.ArrayList([]const u8) = .empty;
                 try vlist.appendSlice(arena, opts.crane_tests);
                 try vlist.appendSlice(arena, changed);
-                const v = try sortUnique(arena, vlist.items);
-                if (try emptyListProblem(arena, @tagName(step), v, "no --crane-tests and the A/B changed no file")) |p| {
+                const all = try sortUnique(arena, vlist.items);
+                if (try emptyListProblem(arena, @tagName(step), all, "no --crane-tests and the A/B changed no file")) |p| {
                     w.say("== {s}", .{p});
                     continue;
                 }
@@ -2029,12 +2085,27 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
                     w.say("== verifybase: the base is a generation's run, no runner: not run", .{});
                     continue;
                 };
+                // What always ends by its time-out is known from the runs before, and named; the rest is repeated,
+                // the slow files first, so that the runners of a repetition end together.
+                var known: std.ArrayList(Rerun) = .empty;
+                if (ab_itself) |itself| try known.append(arena, itself);
+                try known.appendSlice(arena, reruns.items);
+                const left_out = try alwaysTimedOut(arena, all, known.items, if (on_base) .base else .tip);
+                var gone: std.StringHashMapUnmanaged(void) = .empty;
+                for (left_out) |p| try gone.put(arena, p, {});
+                const v = try slowFirst(arena, if (ab_itself) |itself| itself.tip else &.{}, try without(arena, all, &gone));
+                if (left_out.len > 0) w.say("-- {t}: {d} of the {d} files are left out: each ended by its time-out in the comparison and in all {d} re-runs, on both sides, with the same results each time (GitHub #1415): {s}", .{ step, left_out.len, all.len, reruns.items.len, try std.mem.join(arena, ", ", left_out) });
+                if (v.len == 0) {
+                    w.say("-- {t} END {s}: nothing left to repeat, {d} left out: STABLE", .{ step, w.when(false), left_out.len });
+                    continue;
+                }
                 const r = try w.sweep(@tagName(step), runner, v, opts.runners, &.{ try std.fmt.allocPrint(arena, "--repeat={d}", .{opts.verify_repeat}), "--verify" });
                 // The runner's tally (repeat.zig): "verify<label>: STABLE over
                 // N runs" or "UNSTABLE - ...", and exit 1 when unstable.
                 const tally = Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(arena, &.{ r.dir, "repeat-tally.txt" }), arena, .limited(64 << 20)) catch "";
                 const stable = verifyStable(r.rc, tally);
-                w.say("-- {t} END {s} rc={d} over {d} files: {s}", .{ step, w.when(false), r.rc, v.len, if (stable) "STABLE" else "NOT STABLE (its log has the unstable entries)" });
+                const but = if (left_out.len > 0) try std.fmt.allocPrint(arena, ", {d} left out", .{left_out.len}) else "";
+                w.say("-- {t} END {s} rc={d} over {d} files{s}: {s}", .{ step, w.when(false), r.rc, v.len, but, if (stable) "STABLE" else "NOT STABLE (its log has the unstable entries)" });
                 if (!stable and !on_base) w.findings = true;
             },
         }
@@ -2681,6 +2752,46 @@ test "the ADDED section: the tip's figures over the added files, each blocking o
     , out.written());
     // The section begins with a line that is not indented: a reader of THE A/B block (merge_gate parseCompare) ends there.
     try testing.expect(out.written()[0] != ' ');
+}
+
+test "a file that ended by its time-out in every run of both sides, the same way each time, is not repeated; one that moved is (GitHub #1415)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const list = [_][]const u8{ "enc/always.html", "enc/a-count-moved.html", "enc/a-subtest-moved.html", "enc/right-on-the-base.html", "enc/once-in-time.html", "enc/quick.html" };
+    const results = struct {
+        /// The streams of one run: the subtest of `a-subtest-moved.html` that ran into the time-out, by its name.
+        fn f(alloc: Allocator, late: []const u8, early: []const u8) !*build_compare.Run {
+            const r = try alloc.create(build_compare.Run);
+            r.* = .{};
+            try r.addStream(alloc, try std.fmt.allocPrint(alloc, "{{\"test\": \"/enc/a-subtest-moved.html\", \"status\": \"TIMEOUT\", \"message\": null, \"duration\": 1, \"subtests\": [{{\"name\": \"{s}\", \"status\": \"TIMEOUT\", \"message\": null}}, {{\"name\": \"{s}\", \"status\": \"PASS\", \"message\": null}}]}}\n" ++
+                "{{\"test\": \"/enc/always.html\", \"status\": \"TIMEOUT\", \"message\": null, \"duration\": 1, \"subtests\": [{{\"name\": \"hyperlink auditing\", \"status\": \"TIMEOUT\", \"message\": null}}]}}\n", .{ late, early }));
+            return r;
+        }
+    }.f;
+    const one = try results(a, "x", "y");
+    const other = try results(a, "y", "x");
+    // The base passed fewer of always.html: that is the change, and the tip's 87 are the same each time.
+    const base = [_]journal.Record{ rec("enc/always.html", .timeout, 1, 92), rec("enc/a-count-moved.html", .timeout, 1, 1), rec("enc/a-subtest-moved.html", .timeout, 1, 0), rec("enc/right-on-the-base.html", .ok, 4, 0), rec("enc/once-in-time.html", .timeout, 0, 1), rec("enc/quick.html", .ok, 0, 1) };
+    const tip = [_]journal.Record{ rec("enc/always.html", .timeout, 87, 6), rec("enc/a-count-moved.html", .timeout, 2, 0), rec("enc/a-subtest-moved.html", .timeout, 1, 0), rec("enc/right-on-the-base.html", .timeout, 3, 0), rec("enc/once-in-time.html", .timeout, 1, 0), rec("enc/quick.html", .ok, 1, 0) };
+    var moved = tip;
+    moved[1].passed = 3;
+    var in_time = base;
+    in_time[4].status = .ok;
+    const runs = [_]Rerun{
+        .{ .base = &base, .tip = &tip, .base_run = one, .tip_run = one },
+        .{ .base = &base, .tip = &moved, .base_run = one, .tip_run = one },
+        .{ .base = &in_time, .tip = &tip, .base_run = one, .tip_run = other },
+    };
+    const left = try alwaysTimedOut(a, &list, &runs, .tip);
+    try testing.expectEqual(@as(usize, 1), left.len);
+    try testing.expectEqualStrings("enc/always.html", left[0]);
+    // For the base's own verify it is the base that has to say the same each time.
+    const on_base = try alwaysTimedOut(a, &list, &runs, .base);
+    try testing.expectEqual(@as(usize, 3), on_base.len);
+    for ([_][]const u8{ "enc/always.html", "enc/a-count-moved.html", "enc/a-subtest-moved.html" }, on_base) |want, got| try testing.expectEqualStrings(want, got);
+    // Without a re-run nothing is known, and nothing is left out.
+    try testing.expectEqual(@as(usize, 0), (try alwaysTimedOut(a, &list, runs[0..1], .tip)).len);
 }
 
 test "a verify run is stable only when it exited 0 and its tally says so" {

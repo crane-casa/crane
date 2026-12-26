@@ -557,7 +557,7 @@ pub fn call_elementFromPoint(instance: *runtime.Instance, x: f64, y: f64) anyerr
     const hits = try @import("html").layout_reads.hitTestOf(document, x, y, .pointer, .child_of, allocator);
     defer allocator.free(hits);
     if (hits.len == 0) return null;
-    return @import("dom").retarget.retargetAgainst(hits[0], instance);
+    return @import("dom").retarget.retargetAgainst(@import("html").pointer_point.inImageMap(hits[0], .{ .x = x, .y = y }), instance);
 }
 
 /// elementsFromPoint(x, y) on a ShadowRoot (see `call_elementFromPoint`):

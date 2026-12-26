@@ -57,7 +57,7 @@ pub const InsecureCertsTask = struct {
     pub fn post(side: *BrowserSide, ignore: bool) void {
         const task = side.allocator.create(InsecureCertsTask) catch return;
         task.* = .{ .side = side.retain(), .ignore = ignore };
-        _ = side.host.post(task, run, drop);
+        _ = host_bridge.postSessionMessage(side.host, task, run, drop);
     }
 
     fn run(context: ?*anyopaque, b: *host_bridge.Browser) void {

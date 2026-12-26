@@ -107,6 +107,13 @@ const Socket = struct {
     folded: std.ArrayList(u8) = .empty,
     response_headers: std.ArrayList(platform.Header) = .empty,
     result: ?platform.WebSocketHandshake = null,
+    /// The request's text is kept, and over HTTP/2 the answer's fields as one
+    /// (`handshakeText`).
+    keeps_text: bool,
+    request_text: std.ArrayList(u8) = .empty,
+    response_text: std.ArrayList(u8) = .empty,
+    /// Why no connection was made.
+    outcome: platform.TransferOutcome = .ok,
     encoder: frames.Encoder = .{},
     decoder: frames.Decoder = .{},
     /// A Ping to answer once the frame being sent is done (5.5.2: "an
@@ -271,6 +278,7 @@ pub fn open(allocator: std.mem.Allocator, request: *const platform.WebSocketRequ
         .fields = fields,
         .network = network,
         .offer_h2 = http2 and secure,
+        .keeps_text = request.keeps_text,
         .key = handshake.keyFrom(random),
     };
     try startConnection(socket);
@@ -416,7 +424,16 @@ pub fn pollHandshake(handle: *platform.WebSocket) platform.HttpError!?platform.W
         const done = while (c.curl_multi_info_read(socket.multi, &queued)) |message| {
             if (message.*.msg == c.CURLMSG_DONE) break message.*.data.result;
         } else return null;
-        if (done != c.CURLE_OK) return failHandshake(socket);
+        if (done != c.CURLE_OK) {
+            socket.outcome = switch (done) {
+                c.CURLE_COULDNT_RESOLVE_HOST, c.CURLE_COULDNT_RESOLVE_PROXY => .dns_failed,
+                c.CURLE_COULDNT_CONNECT => .connect_failed,
+                c.CURLE_OPERATION_TIMEDOUT => .timed_out,
+                c.CURLE_SSL_CONNECT_ERROR, c.CURLE_PEER_FAILED_VERIFICATION, c.CURLE_SSL_CERTPROBLEM, c.CURLE_SSL_CACERT_BADFILE => .tls_failed,
+                else => .other,
+            };
+            return failHandshake(socket);
+        }
         try connected(socket);
     }
     pump(socket) catch |err| switch (err) {
@@ -429,6 +446,16 @@ pub fn pollHandshake(handle: *platform.WebSocket) platform.HttpError!?platform.W
         .h2_settings, .h2_handshake => if (http2) try h2Handshake(socket),
     }
     return socket.result;
+}
+
+pub fn handshakeText(handle: *platform.WebSocket) platform.WebSocketHandshakeText {
+    const socket = Socket.of(handle);
+    return .{
+        .request = .from(socket.request_text.items),
+        // (HTTP/1.1's was read into memory of its own as it came.)
+        .response = .from(if (socket.head_bytes.items.len != 0) socket.head_bytes.items else socket.response_text.items),
+        .outcome = socket.outcome,
+    };
 }
 
 /// The connection is up: start the handshake ALPN chose.
@@ -446,7 +473,9 @@ fn connected(socket: *Socket) platform.HttpError!void {
     // be a user-agent defined "permessage-deflate" extension header value";
     // append (`Sec-WebSocket-Extensions`, permessageDeflate).
     if (deflate_available) fields.appendAssumeCapacity(.{ .name = "Sec-WebSocket-Extensions", .value = deflate.offer });
+    const before = socket.out.items.len;
     handshake.writeRequest(socket.allocator, &socket.out, .{ .host = socket.host, .port = socket.port, .resource = socket.resource }, &socket.key, socket.network.user_agent, socket.authorization, fields.items) catch return error.OutOfMemory;
+    if (socket.keeps_text) try socket.request_text.appendSlice(socket.allocator, socket.out.items[before..]);
     socket.phase = .h1_handshake;
 }
 
@@ -644,6 +673,7 @@ fn h2Handshake(socket: *Socket) platform.HttpError!void {
         }
         if (socket.authorization) |value| if (!has_authorization) fields.appendAssumeCapacity(.{ .name = "authorization", .value = value });
         session.connect(.{ .scheme = "https", .authority = authority, .path = socket.resource }, fields.items) catch |err| return mapH2(err);
+        if (socket.keeps_text) for (fields.items) |field| try socket.request_text.print(socket.allocator, "{s}: {s}\r\n", .{ field.name, field.value });
         socket.phase = .h2_handshake;
         pump(socket) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -659,6 +689,7 @@ fn h2Handshake(socket: *Socket) platform.HttpError!void {
     }
     try socket.response_headers.ensureTotalCapacity(socket.allocator, session.fields.items.len);
     for (session.fields.items) |field| socket.response_headers.appendAssumeCapacity(.{ .name = .from(field.name), .value = .from(field.value) });
+    if (socket.keeps_text) for (session.fields.items) |field| try socket.response_text.print(socket.allocator, "{s}: {s}\r\n", .{ field.name, field.value });
     socket.phase = .done;
     // RFC 8441 section 5: a 2xx response opens the tunnel; there is no
     // Sec-WebSocket-Accept to check, and the extensions are as on HTTP/1.1.
@@ -887,6 +918,8 @@ pub fn release(handle: *platform.WebSocket) void {
     socket.head_bytes.deinit(allocator);
     socket.folded.deinit(allocator);
     socket.response_headers.deinit(allocator);
+    socket.request_text.deinit(allocator);
+    socket.response_text.deinit(allocator);
     allocator.free(socket.host);
     allocator.free(socket.resource);
     allocator.free(socket.connect_url);

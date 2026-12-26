@@ -3,13 +3,13 @@
 Targets: macOS (arm64, x86_64) and Linux (x86_64, arm64).
 
 > [!WARNING]
-> **Never run a bare `zig build`.** Name a step and pass `-j2` (`zig build crane -j2`): a bare build compiles about nineteen artifacts at once, each analysing the whole tree at ~6 GB of memory.
+> **Never run a bare `zig build`.** Name a step and pass `-j2` (`zig build crane -j2`): a bare build compiles about nineteen artifacts at once, each analysing the whole tree at 6 to 20 GB of memory.
 
 ## Requirements
 
 | Requirement | |
 | :--- | :--- |
-| **Zig `0.17.1-dev+77c319a0f0`** | The 0.17.x branch at `77c319a0f00a`; `build.zig` refuses any other Zig by name ([`tools/zig_toolchain.zig`](../tools/zig_toolchain.zig)), 0.17.0 included (ziglang/zig#37061, #37142). Builds for all four targets are on the [`toolchain-zig-0.17.1-dev.77c319a0f0`](https://github.com/crane-casa/crane/releases/tag/toolchain-zig-0.17.1-dev.77c319a0f0) pre-release. |
+| **Zig `0.17.1`** | From [ziglang.org](https://ziglang.org/download/) or a package manager that has this version; `build.zig` refuses an older one by name ([`tools/zig_toolchain.zig`](../tools/zig_toolchain.zig)), 0.17.0 included (ziglang/zig#37061, #37142). |
 | **V8 15.7.112.43 with ICU** | Built against Chromium's hardened `libc++`; a system or Homebrew V8 will not link. See [Getting V8](#getting-v8). |
 | **Python 3** | For the WPT server and for building V8 from source. |
 
@@ -27,17 +27,17 @@ Set up a local build of Crane (https://github.com/crane-casa/crane) on this mach
    - Linux x86_64: ZIG_TARGET=x86_64-linux, V8_TARGET=linux-x86_64
    Any other platform is unsupported: stop and say so.
 
-2. Check the prerequisites: git, curl, tar, xz, python3, and about 20 GB of free disk. On macOS, also the Xcode Command Line Tools (`xcode-select -p`; if missing, run `xcode-select --install` and wait for it). Ask me before installing anything that is missing.
+2. Check the prerequisites: git, curl, tar, xz, python3, about 20 GB of free disk, and the machine's memory: step 6 needs 32 GB. With less, tell me so before you start, and in step 6 build `$ZIG build crane -j1` instead, which needs 16 GB on Linux x86_64 and 24 GB elsewhere; with less than that, stop and tell me to install a finished program (docs/install.md). On macOS, also the Xcode Command Line Tools (`xcode-select -p`; if missing, run `xcode-select --install` and wait for it). Ask me before installing anything that is missing.
 
 3. Clone the repository and work inside it:
    git clone https://github.com/crane-casa/crane.git && cd crane
    Do not fetch the tests/wpt submodule; the build does not need it.
 
-4. Install the pinned Zig, 0.17.1-dev+77c319a0f0. No other Zig works: build.zig refuses it by name.
-   - From the GitHub release `toolchain-zig-0.17.1-dev.77c319a0f0` of crane-casa/crane, download `zig-$ZIG_TARGET-0.17.1-dev.77c319a0f0.tar.xz` and `SHA256SUMS`.
-   - Verify the checksum (`shasum -a 256 -c --ignore-missing SHA256SUMS` on macOS, `sha256sum -c --ignore-missing SHA256SUMS` on Linux).
-   - Unpack it under ~/.local/share/crane/toolchains/. Call the binary by its absolute path, `<that dir>/zig-$ZIG_TARGET-0.17.1-dev.77c319a0f0/bin/zig`, for every command below; it is ZIG from here on.
-   - Check that `$ZIG version` prints exactly `0.17.1-dev+77c319a0f0`.
+4. Install Zig 0.17.1. An older Zig does not work: build.zig refuses it by name.
+   - If `zig version` prints `0.17.1` already, use that Zig: it is ZIG from here on.
+   - Else download https://ziglang.org/download/0.17.1/zig-$ZIG_TARGET-0.17.1.tar.xz, and compare its SHA-256 (`shasum -a 256` on macOS, `sha256sum` on Linux) with the `shasum` that https://ziglang.org/download/index.json has under "0.17.1" and the platform's name.
+   - Unpack it under ~/.local/share/crane/toolchains/. Call the binary by its absolute path, `<that dir>/zig-$ZIG_TARGET-0.17.1/zig`, for every command below; it is ZIG from here on.
+   - Check that `$ZIG version` prints exactly `0.17.1`.
 
 5. Install V8 15.7.112.43, prebuilt. A system or Homebrew V8 will not link.
    - From the GitHub release `v8-prebuilt-15.7.112.43-3`, download `v8-15.7.112.43-3-$V8_TARGET-static.tar.gz` and `SHA256SUMS`, and verify the checksum as in step 4.
@@ -51,7 +51,7 @@ Set up a local build of Crane (https://github.com/crane-casa/crane) on this mach
 6. Build the release CLI:
    set -o pipefail
    $ZIG build crane-release -j2
-   - Never run a bare `zig build`, and always pass `-j2`. Every artifact compiles the whole tree at about 6 GB of memory, and a bare build compiles about nineteen of them at once.
+   - Never run a bare `zig build`, and always pass `-j2`. Every artifact compiles the whole tree at 6 to 20 GB of memory, and a bare build compiles about nineteen of them at once.
    - The first build takes about 15 to 45 minutes. Run it in the foreground or wait for it; do not start a second build while it runs.
 
 7. Check the result:
@@ -61,6 +61,18 @@ Set up a local build of Crane (https://github.com/crane-casa/crane) on this mach
 
 8. Report back: the Zig path, the V8 directory, the `crane --version` line and the `<html><head></head><body>42</body></html>` line. On a failure, report the command and its first error line, and do not try fixes beyond these steps; the build rules are in AGENTS.md and docs/building-v8.md.
 ```
+
+## How much memory a build takes
+
+Zig compiles a program as one unit, so the whole of Crane is in memory at once, and a release is optimized a second time as a whole at its link. The largest compile of each build, the usual figure and the most that was seen of many (December 2026):
+
+| Build | Linux x86_64 | Linux arm64 | macOS arm64 |
+| :--- | :--- | :--- | :--- |
+| `zig build crane` (Debug) | 7 GB, up to 9 | 18 GB, up to 20 | 9 to 15 GB, up to 17 |
+| `zig build crane-release` | 19 GB, up to 29 | 19 GB, up to 35 | 25 GB, up to 28 |
+| `zig build crane-release -Dcounted-profile=none` | 17 GB, up to 21 | 17 GB, up to 30 | 18 to 21 GB, up to 24 |
+
+With `-j2` two compiles may run at the same time; `-j1` keeps it to the figures above, and takes longer. `-Dcounted-profile=none` leaves out the last whole-program step: the program does the same and is some 10 to 15 % slower. On a machine that has less memory than its build needs, install a finished program ([install.md](install.md)). That Crane can be built with 16 GB is GitHub #1453.
 
 ## Getting V8
 
@@ -103,6 +115,7 @@ A dynamically linked `crane` loads those libraries from the V8 directory it was 
 ```bash
 zig build crane -j2                  # the CLI at -Doptimize (zig-out/bin/crane)
 zig build crane-release -j2          # the release CLI: ReleaseSafe, debug information kept (and crane.dSYM on macOS)
+zig build crane-release crane-smoke -j2  # and starts it as its users do: a page, evaluations as Puppeteer and an MCP client send them, Ctrl-C; one line, crane-smoke: PASS or FAIL
 zig build crane-release -j2 -Dcounted-profile=none  # without the count of how often each block of Crane runs: either side of a comparison of two builds (docs/releasing.md, "The counted profile")
 zig build crane-release -j2 -Dcounting-console  # zig-out/counting/crane, to count a change of your own with: never a release (docs/performance.md, "Counting a change of your own")
 zig build check-release-linkage -j2  # the release CLI loads only the system's libraries (with -Dtarget=<arch>-linux-gnu.2.31: and needs no newer glibc)

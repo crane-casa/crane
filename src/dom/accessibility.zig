@@ -17,12 +17,18 @@ const slots = @import("slot_helpers.zig");
 const style = @import("style/engine.zig");
 const generated_text = @import("style/generated_text.zig");
 const layout_source = @import("layout_source.zig");
+const embedded_rendering = @import("embedded_rendering.zig");
 const Instance = runtime.Instance;
 const Allocator = std.mem.Allocator;
 const NodeBase = @import("node_base.zig").NodeBase;
 const tree_maps = @import("tree_ordered_map.zig");
 const image_maps = @import("image_maps.zig");
 const spaces = " \t\n\r\x0c";
+
+fn isSpace(byte: u8) bool {
+    return std.mem.indexOfScalar(u8, spaces, byte) != null;
+}
+
 const unicode_case = @import("infra").unicode_case;
 
 /// CSS Text 3 capitalize: whether the code point at `index` starts a word -
@@ -425,6 +431,23 @@ pub fn displayHidden(node: *Instance) anyerror!bool {
     return false;
 }
 
+/// Whether what is in `element` is no part of the page: a video, an audio, a progress or a meter shows itself, and its contents are for
+/// a browser that does not know it (HTML 4.8.8, 4.8.9, 4.10.13, 4.10.14); so does an object, unless it represents its contents (4.8.7).
+/// They have no place in Chrome's tree or Firefox's: a page that says "Your browser does not support this video" in one says it to nobody.
+pub fn hidesContents(element: *Instance) bool {
+    if (!isHtml(element)) return false;
+    const tag = localName(element);
+    return oneOf(tag, .{ "video", "audio", "progress", "meter" }) or (eq(tag, "object") and !embedded_rendering.representsNestedContent(element));
+}
+
+/// Whether the words in `element` are no part of those beside it though it stands in a line with them and its display does not say so: it
+/// is a control (Blink's IsControl: `one<span role=button>two</span>` is "one two" in Chrome 160 and Firefox 162), a drawing or a canvas.
+fn standsApart(element: *Instance, role_name: []const u8) bool {
+    if (oneOf(role_name, .{ "button", "checkbox", "combobox", "html-summary", "listbox", "menu", "menubar", "menuitem", "menuitemcheckbox", "menuitemradio", "option", "radio", "radiogroup", "scrollbar", "searchbox", "slider", "spinbutton", "switch", "tab", "tablist", "textbox", "toolbar", "tree", "treeitem" })) return true;
+    const tag = localName(element);
+    return if (isHtml(element)) eq(tag, "canvas") else isSvgElement(element) and eq(tag, "svg");
+}
+
 pub fn nameFromContent(role_name: []const u8) bool {
     return oneOf(role_name, .{ "button", "cell", "checkbox", "columnheader", "gridcell", "heading", "link", "menuitem", "menuitemcheckbox", "menuitemradio", "option", "radio", "row", "rowheader", "switch", "tab", "tooltip", "treeitem", "html-summary" });
 }
@@ -448,6 +471,72 @@ const Walk = struct {
 /// computes is within this. Each node also asks its ancestors whether they
 /// hide it: a name without a bound costs the square of its depth.
 const max_name_depth = 256;
+
+/// Whether there is anything to read in `text`: neither white space alone nor a no-break space, which pages write in a link that
+/// is a picture of their style sheet's (`<a class=search title=Search>&nbsp;</a>`).
+pub fn saysAnything(text: []const u8) bool {
+    var at: usize = 0;
+    while (at < text.len) {
+        if (isSpace(text[at])) {
+            at += 1;
+        } else if (std.mem.startsWith(u8, text[at..], "\u{A0}")) {
+            at += "\u{A0}".len;
+        } else return true;
+    }
+    return false;
+}
+
+/// What a node gives a name.
+///
+/// The letters of what is inline follow one another: `<a>one<b>two</b></a>` is "onetwo". But a label, a picture's alternative text, a
+/// title or the value of a control is no part of the word beside it: `<a>one<img alt=two></a>` is "one two" in Chrome 160 and Firefox 162
+/// alike (Blink's ShouldInsertSpaceBetweenObjectsIfNeeded, ax_node_object.cc; Gecko's nsTextEquivUtils::AppendString), and so it is
+/// for one in a `<b>`. (AccName leaves the spaces open, w3c/accname#225.)
+const Given = struct {
+    text: []const u8 = "",
+    /// Its first word, and its last one, are no part of the word before, and after.
+    apart_before: bool = false,
+    apart_after: bool = false,
+
+    /// A text that stands for a node in place of its contents. (An empty one parts nothing: `<a>one<img alt="">two</a>` is "onetwo".)
+    fn standing(text: []const u8) Given {
+        return .{ .text = text, .apart_before = text.len > 0, .apart_after = text.len > 0 };
+    }
+};
+
+/// The contents of a node as they are put together (AccName 2F).
+const Contents = struct {
+    allocator: Allocator,
+    out: std.ArrayList(u8) = .empty,
+    /// The next word is no part of the one before it.
+    apart: bool = false,
+    /// What `Given.apart_before` is of the first text.
+    begins_apart: bool = false,
+
+    /// Text of the node's own: of the inline contents that it is in.
+    fn letters(self: *Contents, text: []const u8) !void {
+        return self.add(.{ .text = text });
+    }
+
+    fn add(self: *Contents, more: Given) !void {
+        if (more.text.len == 0) {
+            self.apart = self.apart or more.apart_before or more.apart_after;
+            return;
+        }
+        const apart = self.apart or more.apart_before;
+        if (self.out.items.len == 0) {
+            self.begins_apart = apart;
+        } else if (apart and !isSpace(self.out.items[self.out.items.len - 1]) and !isSpace(more.text[0])) {
+            try self.out.append(self.allocator, ' ');
+        }
+        try self.out.appendSlice(self.allocator, more.text);
+        self.apart = more.apart_after;
+    }
+
+    fn given(self: *const Contents) Given {
+        return .{ .text = self.out.items, .apart_before = self.begins_apart, .apart_after = self.apart };
+    }
+};
 
 const Name = struct {
     allocator: Allocator,
@@ -522,33 +611,37 @@ const Name = struct {
     }
 
     fn text(self: *Name, node: *Instance, walk: Walk) anyerror![]const u8 {
-        if (node == self.root and walk.native_label) return "";
-        if (walk.depth > max_name_depth) return "";
+        return (try self.given(node, walk)).text;
+    }
+
+    fn given(self: *Name, node: *Instance, walk: Walk) anyerror!Given {
+        if (node == self.root and walk.native_label) return .{};
+        if (walk.depth > max_name_depth) return .{};
         const entry = try self.seen.getOrPut(self.allocator, node);
-        if (entry.found_existing) return "";
+        if (entry.found_existing) return .{};
         var under = walk;
         under.depth += 1;
         return self.alternative(node, under);
     }
 
-    fn alternative(self: *Name, node: *Instance, walk: Walk) anyerror![]const u8 {
-        const base = bridge.getNodeBase(node) orelse return "";
+    fn alternative(self: *Name, node: *Instance, walk: Walk) anyerror!Given {
+        const base = bridge.getNodeBase(node) orelse return .{};
         if (!walk.include_hidden) {
-            if (try self.subtreeHidden(node)) return "";
+            if (try self.subtreeHidden(node)) return .{};
             if (try visibilityHidden(node)) {
                 // A hidden visibility ancestor has no text of its own, but
                 // unlike display:none it can contain visible descendants.
-                return if (base.node_type == NodeBase.ELEMENT_NODE) self.contents(node, walk) else "";
+                return if (base.node_type == NodeBase.ELEMENT_NODE) self.contents(node, walk) else .{};
             }
         }
         if (base.node_type == NodeBase.TEXT_NODE or base.node_type == NodeBase.CDATA_SECTION_NODE) {
             var value = try interfaces.CharacterData.get_data(node);
             defer value.deinit(node.ctx.allocator);
-            return try self.renderedText(node, value.asSlice());
+            return .{ .text = try self.renderedText(node, value.asSlice()) };
         }
-        if (base.node_type != NodeBase.ELEMENT_NODE) return "";
+        if (base.node_type != NodeBase.ELEMENT_NODE) return .{};
         const tag = localName(node);
-        if (oneOf(tag, .{ "script", "style", "template" })) return "";
+        if (oneOf(tag, .{ "script", "style", "template" })) return .{};
         // AccName 2B: a relation traversal never follows another labelledby.
         if (!walk.relation) {
             const targets = try related(self.allocator, node, .labelledby);
@@ -560,11 +653,11 @@ const Name = struct {
                     // obtain its own aria-label without following 2B again.
                     const self_entry = try self.self_labels.getOrPut(self.allocator, node);
                     if (self_entry.found_existing) continue;
-                    break :blk try self.alternative(target, relation_walk);
+                    break :blk (try self.alternative(target, relation_walk)).text;
                 } else try self.text(target, relation_walk);
                 try self.append(&labelled, text_value, true);
             }
-            if (std.mem.trim(u8, labelled.items, spaces).len > 0) return labelled.items;
+            if (std.mem.trim(u8, labelled.items, spaces).len > 0) return .standing(labelled.items);
         }
         const role_name = try role(self.allocator, node, self.options);
         // 2C: embedded values precede labels (including editable text).
@@ -572,28 +665,33 @@ const Name = struct {
             if (try self.embedded(node, role_name, walk)) |value| return value;
         }
         // 2D. A slot's ARIA label does not replace its assigned nodes.
-        if (!eq(tag, "slot")) if (try effective(self.allocator, node, "aria-label", "ariaLabel")) |value| if (std.mem.trim(u8, value, spaces).len > 0) return value;
+        if (!eq(tag, "slot")) if (try effective(self.allocator, node, "aria-label", "ariaLabel")) |value| if (std.mem.trim(u8, value, spaces).len > 0) return .standing(value);
         // HTML-AAM 4.1.10: an explicitly empty image alternative suppresses
         // title even when it makes the image presentational (Chrome/Safari).
-        if (isHtml(node) and eq(tag, "img")) if (attribute(node, "alt")) |value| return value;
+        if (isHtml(node) and eq(tag, "img")) if (attribute(node, "alt")) |value| return .standing(value);
         // 2E: host-language text alternatives, through public interfaces.
-        if (!eq(role_name, "none")) if (try self.native(node, walk)) |value| return value;
+        if (!eq(role_name, "none")) if (try self.native(node, walk)) |value| return .standing(value);
         // 2F/2H: rendered children, not textContent's light-DOM traversal.
         const native_row = isHtml(node) and eq(tag, "tr") and attribute(node, "role") == null;
         const from_contents = if (node == self.root and self.root_from_contents != null) self.root_from_contents.? else (!native_row and nameFromContent(role_name));
+        var content: Given = .{};
         if (from_contents or walk.relation or walk.native_label or walk.recursive) {
             if (!(walk.recursive and !walk.relation and node != self.root and try self.groupKeepsContents(node, role_name))) {
-                const content = try self.contents(node, walk);
-                if (content.len > 0) return content;
+                content = try self.contents(node, walk);
+                // 2F.5 returns "the accumulated text if it is not the empty string". Every browser goes on to the tooltip after white
+                // space alone (Chrome 160, Firefox 162). After a no-break space Firefox does and Chrome does not, whose user is told of
+                // a link named " " while its title says "Search": Crane goes on (docs/deviations.md).
+                if (saysAnything(content.text)) return if (standsApart(node, role_name)) .standing(content.text) else content;
             }
         }
         // 2I / HTML-AAM 4.1.1: tooltip, then text-input placeholders.
-        if (attribute(node, "title")) |value| if (value.len > 0) return value;
+        if (attribute(node, "title")) |value| if (value.len > 0) return .standing(value);
         if (oneOf(role_name, .{ "textbox", "searchbox", "html-input-password" })) {
-            if (attribute(node, "placeholder")) |value| if (value.len > 0) return value;
-            if (try effective(self.allocator, node, "aria-placeholder", "ariaPlaceholder")) |value| return value;
+            if (attribute(node, "placeholder")) |value| if (value.len > 0) return .standing(value);
+            if (try effective(self.allocator, node, "aria-placeholder", "ariaPlaceholder")) |value| return .standing(value);
         }
-        return "";
+        // Nothing but spaces: they part the words around them.
+        return content;
     }
 
     /// Whether a group met while descending for a name from contents (or a
@@ -647,16 +745,18 @@ const Name = struct {
         try out.appendSlice(self.allocator, value);
     }
 
-    fn contents(self: *Name, node: *Instance, inherited: Walk) anyerror![]const u8 {
-        var out: std.ArrayList(u8) = .empty;
+    fn contents(self: *Name, node: *Instance, inherited: Walk) anyerror!Given {
+        // What is in it is for a browser that does not know it.
+        if (hidesContents(node)) return .{};
+        var out: Contents = .{ .allocator = self.allocator };
         // AccName 2F.2 / Content 3 1.2: generated text and slash alternatives.
         try self.generated(&out, node, "marker");
         try self.generated(&out, node, "before");
         var walk = inherited;
         walk.recursive = true;
-        const base = bridge.getNodeBase(node) orelse return "";
+        const base = bridge.getNodeBase(node) orelse return .{};
         if (shadows.rootForHost(node)) |shadow| {
-            try self.children(&out, bridge.getNodeBase(shadow) orelse return "", walk);
+            try self.children(&out, bridge.getNodeBase(shadow) orelse return .{}, walk);
         } else if (slots.slotState(base)) |slot| {
             if (slot.hasAssignedNodes()) {
                 for (slot.assigned_nodes.items) |ref| if (ref.get()) |assigned| if (instance(assigned)) |assigned_node| try self.child(&out, assigned_node, walk, false);
@@ -669,10 +769,10 @@ const Name = struct {
             if (self.owners.get(owned) == node) try self.child(&out, owned, walk, true);
         }
         try self.generated(&out, node, "after");
-        return out.items;
+        return out.given();
     }
 
-    fn generated(self: *Name, out: *std.ArrayList(u8), node: *Instance, pseudo: []const u8) !void {
+    fn generated(self: *Name, out: *Contents, node: *Instance, pseudo: []const u8) !void {
         if (eq(pseudo, "marker")) {
             const own_hold = (try style.computedStyle(node, null)) orelse return;
             defer own_hold.release();
@@ -690,9 +790,11 @@ const Name = struct {
         // the text as it is, and "Part 2: Methods" is what the heading says.)
         if (value.content.alternate == null and generated_text.isCounted(value)) {
             const texts = (try self.countedTexts(node)) orelse return;
-            return out.appendSlice(self.allocator, texts.textOf(layout_source.idOf(node, std.meta.stringToEnum(layout_source.Pseudo, pseudo).?).id));
+            return out.letters(texts.textOf(layout_source.idOf(node, std.meta.stringToEnum(layout_source.Pseudo, pseudo).?).id));
         }
-        try value.content.appendAccessible(out, self.allocator);
+        var written: std.ArrayList(u8) = .empty;
+        try value.content.appendAccessible(&written, self.allocator);
+        try out.letters(written.items);
     }
 
     /// The document of `node`'s, as they are now: no script runs while names are computed.
@@ -703,12 +805,12 @@ const Name = struct {
         return self.counted;
     }
 
-    fn children(self: *Name, out: *std.ArrayList(u8), base: *NodeBase, walk: Walk) !void {
+    fn children(self: *Name, out: *Contents, base: *NodeBase, walk: Walk) !void {
         var at = base.firstChild();
         while (at) |current| : (at = current.next_sibling) if (instance(current)) |element| try self.child(out, element, walk, false);
     }
 
-    fn child(self: *Name, out: *std.ArrayList(u8), node: *Instance, walk: Walk, from_owns: bool) anyerror!void {
+    fn child(self: *Name, out: *Contents, node: *Instance, walk: Walk, from_owns: bool) anyerror!void {
         if (!from_owns and self.owners.contains(node)) return;
         var separate = eq(localName(node), "br");
         if (try style.computedStyle(node, null)) |computed| {
@@ -718,10 +820,10 @@ const Name = struct {
             // block boxes; AccName #225 tracks the whitespace prose.
             separate = separate or display.outer == .block or display.box == .internal or display.inner == .flow_root or display.inner == .flex or display.inner == .grid or display.inner == .table;
         }
-        const value = try self.text(node, walk);
-        if (separate and out.items.len > 0) try out.append(self.allocator, ' ');
-        try self.append(out, value, false);
-        if (separate) try out.append(self.allocator, ' ');
+        const value = try self.given(node, walk);
+        if (separate) out.apart = true;
+        try out.add(value);
+        if (separate) out.apart = true;
     }
 
     fn native(self: *Name, node: *Instance, walk: Walk) anyerror!?[]const u8 {
@@ -843,45 +945,45 @@ const Name = struct {
         return false;
     }
 
-    fn embedded(self: *Name, node: *Instance, role_name: []const u8, walk: Walk) anyerror!?[]const u8 {
+    fn embedded(self: *Name, node: *Instance, role_name: []const u8, walk: Walk) anyerror!?Given {
         if (node.stateAs(interfaces.HTMLElement.State) != null and try interfaces.HTMLElement.get_isContentEditable(node)) return try self.contents(node, walk);
         if (oneOf(role_name, .{ "textbox", "searchbox", "html-input-password" })) {
             if (node.stateAs(interfaces.HTMLInputElement.State) != null) {
                 var value = try interfaces.HTMLInputElement.get_value(node);
                 defer value.deinit(node.ctx.allocator);
-                return try self.allocator.dupe(u8, value.asSlice());
+                return .standing(try self.allocator.dupe(u8, value.asSlice()));
             }
             if (node.stateAs(interfaces.HTMLTextAreaElement.State) != null) {
                 var value = try interfaces.HTMLTextAreaElement.get_value(node);
                 defer value.deinit(node.ctx.allocator);
-                return try self.allocator.dupe(u8, value.asSlice());
+                return .standing(try self.allocator.dupe(u8, value.asSlice()));
             }
-            return try self.contents(node, walk);
+            return .standing((try self.contents(node, walk)).text);
         }
         if (oneOf(role_name, .{ "slider", "spinbutton", "scrollbar", "progressbar", "meter" })) {
-            if (try effective(self.allocator, node, "aria-valuetext", "ariaValueText")) |value| return value;
-            if (try effective(self.allocator, node, "aria-valuenow", "ariaValueNow")) |value| return value;
+            if (try effective(self.allocator, node, "aria-valuetext", "ariaValueText")) |value| return .standing(value);
+            if (try effective(self.allocator, node, "aria-valuenow", "ariaValueNow")) |value| return .standing(value);
             if (node.stateAs(interfaces.HTMLInputElement.State) != null) {
                 var value = try interfaces.HTMLInputElement.get_value(node);
                 defer value.deinit(node.ctx.allocator);
-                return try self.allocator.dupe(u8, value.asSlice());
+                return .standing(try self.allocator.dupe(u8, value.asSlice()));
             }
-            return attribute(node, "value") orelse "";
+            return .standing(attribute(node, "value") orelse "");
         }
         if (oneOf(role_name, .{ "combobox", "listbox" })) {
             if (node.stateAs(interfaces.HTMLInputElement.State) != null) {
                 var value = try interfaces.HTMLInputElement.get_value(node);
                 defer value.deinit(node.ctx.allocator);
-                return try self.allocator.dupe(u8, value.asSlice());
+                return .standing(try self.allocator.dupe(u8, value.asSlice()));
             }
             var out: std.ArrayList(u8) = .empty;
             if (node.stateAs(interfaces.HTMLSelectElement.State) != null) {
                 try self.selectOptionsSelected(node, &out, walk);
             } else {
                 try self.selectedOptions(node, &out, walk);
-                if (out.items.len == 0 and eq(role_name, "combobox")) return try self.contents(node, walk);
+                if (out.items.len == 0 and eq(role_name, "combobox")) return .standing((try self.contents(node, walk)).text);
             }
-            return out.items;
+            return .standing(out.items);
         }
         return null;
     }
@@ -1115,7 +1217,7 @@ pub const Names = struct {
             const walk: Walk = .{ .relation = true, .include_hidden = try self.computation.hidden(target) };
             // AccName 2D example 5: a self reference takes the node's own
             // aria-label, not 2B again (alternative() skips 2B on a relation).
-            const value = if (target == node) try self.computation.alternative(target, walk) else try self.computation.text(target, walk);
+            const value = if (target == node) (try self.computation.alternative(target, walk)).text else try self.computation.text(target, walk);
             try out.append(arena, .{ .node = target, .text = value });
         }
         return out.items;
@@ -1142,7 +1244,7 @@ pub const Names = struct {
     pub fn contentsText(self: *Names, node: *Instance, root_hidden: bool) ![]const u8 {
         self.begin(node);
         _ = try self.computation.seen.getOrPut(self.computation.allocator, node);
-        return flatten(self.computation.allocator, try self.computation.contents(node, .{ .include_hidden = root_hidden }));
+        return flatten(self.computation.allocator, (try self.computation.contents(node, .{ .include_hidden = root_hidden })).text);
     }
 
     /// The text `element` - a legend, a caption, an SVG title - gives `node`

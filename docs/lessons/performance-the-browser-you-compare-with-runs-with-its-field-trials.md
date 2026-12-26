@@ -10,3 +10,7 @@
 **Fix**: `chrome --headless=new --js-flags=--print-flag-values --dump-dom data:text/html,x` prints every flag once per process: the first print is V8's defaults and the renderer's the ones in force. Compare the two before looking for a difference in code, and write down which flags the reference browser had.
 
 **Takeaway**: **When the same V8 code costs more in Crane, compare the flags of the two running processes first. What the other browser's source says is its default is not what its binary runs with.**
+
+**2026-12-25**: so it is with behaviour. Chrome for Testing 160 has a canvas with nothing in it in its accessibility tree, and a TLS
+extension of its own in its ClientHello, only by the trials of its testing configuration. With `--disable-field-trial-config` both are
+gone, as in the browser that people have. Ask twice before calling something Chrome's.

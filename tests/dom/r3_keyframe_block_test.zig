@@ -8,7 +8,7 @@ const keyframes = dom.animations.keyframes;
 
 fn frameOf(allocator: Allocator, pairs: []const [2][]const u8) !keyframes.Keyframe {
     var frame: keyframes.Keyframe = .{};
-    errdefer freeFrame(allocator, &frame);
+    errdefer frame.deinit(allocator);
     for (pairs) |pair| {
         const name = try allocator.dupe(u8, pair[0]);
         errdefer allocator.free(name);
@@ -17,14 +17,6 @@ fn frameOf(allocator: Allocator, pairs: []const [2][]const u8) !keyframes.Keyfra
         try frame.properties.append(allocator, .{ .name = name, .value = value });
     }
     return frame;
-}
-
-fn freeFrame(allocator: Allocator, frame: *keyframes.Keyframe) void {
-    for (frame.properties.items) |p| {
-        allocator.free(p.name);
-        allocator.free(p.value);
-    }
-    frame.properties.deinit(allocator);
 }
 
 fn expectDeclared(block: anytype, allocator: Allocator, name: []const u8, expected: []const u8) !void {
@@ -45,14 +37,13 @@ fn conflicts(allocator: Allocator) !void {
         .{ "margin-left", "3px" },
         .{ "margin", "1px" },
     });
-    defer freeFrame(allocator, &frame);
-    var block = try keyframes.declarationBlock(allocator, &frame);
-    defer block.deinit();
-    try expectDeclared(&block, allocator, "border-top-color", "rgb(0, 0, 255)");
-    try expectDeclared(&block, allocator, "border-top-width", "1px");
-    try expectDeclared(&block, allocator, "border-right-color", "rgb(255, 0, 0)");
-    try expectDeclared(&block, allocator, "margin-left", "3px");
-    try expectDeclared(&block, allocator, "margin-right", "1px");
+    defer frame.deinit(allocator);
+    const block = try frame.declarations(allocator);
+    try expectDeclared(block, allocator, "border-top-color", "rgb(0, 0, 255)");
+    try expectDeclared(block, allocator, "border-top-width", "1px");
+    try expectDeclared(block, allocator, "border-right-color", "rgb(255, 0, 0)");
+    try expectDeclared(block, allocator, "margin-left", "3px");
+    try expectDeclared(block, allocator, "margin-right", "1px");
     // Every declaration is normal.
     for (block.entries.items) |*entry| try testing.expect(!entry.important());
 }
@@ -73,9 +64,8 @@ fn physicalAfterLogical(allocator: Allocator) !void {
         .{ "margin-inline-start", "2px" },
         .{ "margin", "1px" },
     });
-    defer freeFrame(allocator, &frame);
-    var block = try keyframes.declarationBlock(allocator, &frame);
-    defer block.deinit();
+    defer frame.deinit(allocator);
+    const block = try frame.declarations(allocator);
     var logical: ?usize = null;
     var physical: ?usize = null;
     for (block.entries.items, 0..) |*entry, i| {

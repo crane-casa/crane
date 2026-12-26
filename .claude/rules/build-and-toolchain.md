@@ -55,12 +55,14 @@ mid-run. Both are gone; but on a shared machine prefer the binary directly:
 ./zig-out/bin/wpt_runner --from-file=<list> --parallel=1 --wpt-root=tests/wpt --output=<dir>
 ```
 
-**The toolchain is Zig 0.17, pinned** (the user, 2026-10-28): a build of the
-0.17.x branch at 77c319a0f00a (`zig version`: `0.17.1-dev+77c319a0f0`), because
-0.17.0 cannot build aarch64-ios (ziglang/zig#37061, fixed for 0.17.1). It lives
-at `~/crane-toolchains/zig-0.17.1-dev+77c319a0f0/` on the Mac and every pool
-host, and the pool's zig shim (`~/crane-bin/zig`) runs it for every command.
-Switch to 0.17.1 when it ships.
+**The toolchain is Zig 0.17, pinned** (the user, 2026-10-28 and 2026-12-24):
+0.17.1, the archive that ziglang.org publishes, unchanged. 0.17.0 cannot build
+aarch64-ios (ziglang/zig#37061), so until 0.17.1 shipped the pin was a build of
+the 0.17.x branch at 77c319a0f00a, 13 commits before it. It lives
+at `~/crane-toolchains/zig-0.17.1/` (`bin/zig` and `lib/zig`) on the Mac and every
+pool host, and the pool's zig shim (`~/crane-bin/zig`) runs it for every command.
+What v0.1.0 and the nightlies up to December 2026 were built with stays published
+(`toolchain-zig-0.17.1-dev.77c319a0f0`), since they build from it.
 
 - **Zig 0.16 is retired** (lane z17f, 2026-11-21): no host or script runs it.
   `build.zig.zon`'s `minimum_zig_version` (0.17.0) is not enforced, so
@@ -147,7 +149,7 @@ The hosts' records of December 23 and 24, for the one program `tests-html`:
 **The release crane runs before every merge** (the user, 2026-11-24 7:01 AM ET: "do it"; 2026-12-16 10:08 AM ET, retiring the browser console: "There should be another way to confirm the build with the crane bin"; lane norepl1, [ruling norepl1-1]): the branch's own release crane - the binary that ships, built as the published macOS binaries are: `zig build crane-release -j2 -Dcpu=apple_m1` (a native-CPU build did NOT inline the 2026-11-23 break and passed; `-Dwpt-runner-release` names the same build and may be given; `-Dwpt-runner-release-fast` is the ReleaseFast column and does not count) - dumps the smoke page, `./zig-out/bin/crane --dump-dom 'data:text/html,<body><script>document.body.textContent=6*7</script>'`, and prints exactly `<html><head></head><body>42</body></html>` after the build, on the tree that merges, whatever cost exemption the lane claims; the merge report quotes the line. The page's script writes 6*7 as the body's text, so `42` is printed only when the page loaded and its script ran, and the number is nowhere in the command. A crane that says it started without its snapshot fails, as in the release tool's smoke. The dump opens no listener and reads no input, so the smoke runs beside other jobs on a pool Mac with no port to collide on. One macOS job, the dump its last command (merge_gate reads what follows the last Build Summary):
 
 ```
-crane-remote.sh --os macos <mirror> "zig build crane-release -j2 -Dcpu=apple_m1 --summary line && ./zig-out/bin/crane --dump-dom 'data:text/html,<body><script>document.body.textContent=6*7</script>'"
+crane-remote.sh --os macos <mirror> "zig build crane-release crane-smoke -j2 -Dcpu=apple_m1 --summary line && ./zig-out/bin/crane --dump-dom 'data:text/html,<body><script>document.body.textContent=6*7</script>'"
 ```
 
 A pool Mac keeps each release crane it built that way for a clean tree in its store (tmp/remote/console-store.sh, `~/crane-consoles/<tree40>/crane/`), and a smoke at exactly that tree may run the store's copy instead of a rebuild: one macOS crane-remote job whose whole command is `bash $HOME/crane-console-store.sh smoke <tree40>` (the 40 hex digits of `git rev-parse <rev>^{tree}`, written out: the host has no git), which checks the entry (BUILD_INFO's tree= and zig=, SHA256SUMS, crane.modes ReleaseSafe + apple_m1), runs the clone's dump of the smoke page and prints `the crane exited <rc>`; merge_gate counts it only when the entry's BUILD_INFO tree= is the git tree that merges and its SHA256SUMS hold (lane gate3, [rulings gate3-1, gate3-2]). Debug tests and the WPT runner (its own entry point) cannot see a release-only break: on 2026-11-23 a 1 MiB stack buffer inlined into the console's start made every script throw for ~11 hours (lesson in docs/lessons/).
