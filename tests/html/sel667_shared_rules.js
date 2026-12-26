@@ -411,6 +411,21 @@ globalThis.lineRows = [
   ['a canvas of a bad width', '<div><canvas width=x height=5></canvas></div>', 'div 0,0 600x20 | canvas 0,10 300x5 | all 20'],
   ['a canvas of width 0 that floats', '<div><canvas width=0 height=5 style="float: left"></canvas></div>', 'div 0,0 600x0 | canvas 0,0 0x5 | all 5'],
   ['a canvas of width 0 in a flex container', '<div style="display: flex"><canvas width=0 height=5></canvas></div>', 'div 0,0 600x5 | canvas 0,0 0x5 | all 5'],
+  // A text that does not wrap goes on to the end of its box, and what is positioned in it is on its line; an edge has the room beside a float that a word has.
+  ['a nowrap text that is too wide, a positioned one at its end', '<div style="width: 196px"><br> i cccc <span style="white-space: nowrap"><span><br clear=all> aaaaaa hhhhhh</span> b aaaaaaa d d <b style="position: absolute"></b></span> </div>', 'div 0,0 196x60 | br 0,0 0x19 | span 57.8,20 0x19 + 0,40 260.1x19 | span 57.8,20 0x19 + 0,40 125.2x19 | br 57.8,20 0x19 | b 260.1,40 0x0 | all 60'],
+  ['the same alone', '<div style="width: 96px"><span style="white-space: nowrap">aaaaaa hhhhhh <b style="position: absolute"></b></span> </div>', 'div 0,0 96x20 | span 0,0 125.2x19 | b 125.2,0 0x0 | all 20'],
+  ['the same behind a word that wraps', '<div style="width: 96px">i <span style="white-space: nowrap">aaaaaa hhhhhh <b style="position: absolute"></b></span> </div>', 'div 0,0 96x40 | span 0,20 125.2x19 | b 125.2,20 0x0 | all 40'],
+  ['nowrap, a wide inline-block, positioned, a float', '<div style="width: 194px; white-space: pre-line"><br><span style="margin: 0 6px; white-space: nowrap">eeeee c <i style="display: inline-block; width: 178px"></i> <b style="position: absolute"></b><canvas width=10 height=6 style="float: left"></canvas></span> <b style="position: absolute"></b></div>', 'div 0,0 194x40 | br 0,0 0x19 | span 6,20 255.1x19 | i 83.1,35 178x0 | b 261.1,20 0x0 | canvas 0,40 10x6 | b 10,40 0x0 | all 46'],
+  ['an edge alone beside a wide float', '<div><div style="float: left; width: 69px; height: 40px"></div><div style="width: 51px"><u style="padding: 0 1px"></u> </div></div>', 'div 0,0 600x60 | div 0,0 69x40 | div 0,0 51x60 | u 0,40 2x19 | all 60'],
+  ['an edge alone beside a wide float, no space', '<div><div style="float: left; width: 69px; height: 40px"></div><div style="width: 51px"><u style="padding: 0 1px"></u></div></div>', 'div 0,0 600x60 | div 0,0 69x40 | div 0,0 51x60 | u 0,40 2x19 | all 60'],
+  ['rtl, a float in a box with edges', '<div style="width: 157px; direction: rtl">eeeeee ee <u style="padding: 0 5px"><i style="float: left; width: 51px; height: 5px"></i></u></div>', 'div 0,0 157x20 | u 60.3,0 10x19 | i 0,0 51x5 | all 20'],
+  ['ltr the same', '<div style="width: 157px">eeeeee ee <u style="padding: 0 5px"><i style="float: left; width: 51px; height: 5px"></i></u></div>', 'div 0,0 157x20 | u 137.7,0 10x19 | i 0,0 51x5 | all 20'],
+  ['ltr with less room', '<div style="width: 147px">eeeeee ee <u style="padding: 0 5px"><i style="float: left; width: 51px; height: 5px"></i></u></div>', 'div 0,0 147x20 | u 86.7,0 10x19 | i 0,20 51x5 | all 25'],
+  ['ltr with a little more', '<div style="width: 153px">eeeeee ee <u style="padding: 0 5px"><i style="float: left; width: 51px; height: 5px"></i></u></div>', 'div 0,0 153x20 | u 137.7,0 10x19 | i 0,0 51x5 | all 20'],
+  ['the same not raised', '<div style="width: 145px">gggg eeeeee aaaaaaa <i style="float: left; width: 22px; height: 14px"></i><i style="display: inline-block; width: 298px; height: 5px"></i> </div>', 'div 0,0 145x60 | i 0,20 22x14 | i 0,50 298x5 | all 60'],
+  ['the same with a word', '<div style="width: 145px">gggg eeeeee aaaaaaa <i style="float: left; width: 22px; height: 14px"></i>bbbbbbbbbbbbbbbbbbbbb </div>', 'div 0,0 145x60 | i 0,20 22x14 | all 60'],
+  ['one that is held, on the line', '<div>x<i style="display: inline-block; max-height: 23px"><canvas width=10 height=28 style="display: block"></canvas></i> aa</div>', 'div 0,0 600x28 | i 9.6,0 10x23 | canvas 9.6,0 10x28 | all 28'],
+  ['an edge that ends behind a space has no room', '<div style="width: 75px">aaa <u style="padding-right: 20px">bbb </u></div>', 'div 0,0 75x40 | u 0,20 48.9x19 | all 40'],
 ];
 
 globalThis.boxesOf = (html) => {
