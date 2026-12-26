@@ -8,10 +8,12 @@
 //! And a Browser whose process ends right behind it (Browser.leave) lets leave what its workers want sent, as what its pages do
 //! (tests/browser/node650_leave_test.zig).
 //!
-//! Firefox 162 and Safari 27.3 deliver every such request, behind a preflight too; Chrome 160 loses some, and nearly all that wait for a preflight.
+//! Asked with a worker that sends one request and goes, Firefox 162 and Safari 27.3 delivered every one, behind a preflight too; Chrome 160 lost some,
+//! and nearly all that waited for a preflight.
 const std = @import("std");
 const testing = std.testing;
 const browser_mod = @import("browser");
+const fetch = @import("fetch");
 const engine = @import("engine");
 const WorkerRegistry = @import("html").WorkerRegistry;
 const give_up = @import("give_up");
@@ -207,4 +209,96 @@ fn aBrowserLeaves() !void {
 
 test "parse2_worker_last_request: what a worker wants sent whatever becomes of it has left when its Browser has" {
     try helpers.onFreshThread(aBrowserLeaves);
+}
+
+/// What waits for the window agent, whose loop does not turn here.
+fn untilLeft(web: Web, want: u32) !void {
+    const left = &web.browser.agent_host.fetches.left;
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the workers to have left their requests")) {
+        if (left.waiting.load(.acquire) == want) return;
+        std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
+    }
+    std.debug.print("left: {d} of {d}\n", .{ left.waiting.load(.acquire), want });
+    return error.TheWorkersLeftNothing;
+}
+
+fn aBrowserEnds() !void {
+    const web = try Web.open();
+    var is_there = true;
+    defer if (is_there) web.close();
+    try web.run("for (let i = 0; i < 3; i++) start('http://other.test/json', { method: 'POST', body: '1', keepalive: true, headers: { 'content-type': 'application/json' } }, 'closes_itself');");
+    try untilLeft(web, 3);
+    is_there = false;
+    web.browser.deinit();
+    defer web.server.stop();
+    // Nobody waited for the answers to their preflights, and nobody hears them now.
+    const asked = web.server.count("/json");
+    web.server.release();
+    try testing.expect(asked <= 3);
+    try testing.expectEqual(asked, web.server.count("/json"));
+}
+
+test "parse2_worker_last_request: a Browser that ends while what its workers left waits for it ends all of it" {
+    try helpers.onFreshThread(aBrowserEnds);
+}
+
+/// Whoever watches the Browser's fetches (DevTools does), and what he hears of each host.
+const Watcher = struct {
+    of_page: u32 = 0,
+    of_worker: u32 = 0,
+
+    fn observer(self: *Watcher) fetch.network.observer.Observer {
+        return .{ .context = self, .will_send_request = willSend, .request_sent = sent, .response_received = received, .loading_finished = finished, .loading_failed = failed };
+    }
+
+    fn hears(context: *anyopaque, request: *const fetch.internal.InternalRequest) void {
+        const self: *Watcher = @ptrCast(@alignCast(context));
+        const count = if (std.mem.indexOf(u8, request.currentUrl(), "/json") != null) &self.of_worker else &self.of_page;
+        count.* += 1;
+    }
+
+    fn willSend(context: *anyopaque, request: *const fetch.internal.InternalRequest) u64 {
+        hears(context, request);
+        return 1;
+    }
+
+    fn sent(context: *anyopaque, request: *const fetch.internal.InternalRequest, _: *const fetch.network.NetworkRequest) void {
+        hears(context, request);
+    }
+
+    fn received(context: *anyopaque, request: *const fetch.internal.InternalRequest, _: *const fetch.internal.InternalResponse) void {
+        hears(context, request);
+    }
+
+    fn finished(context: *anyopaque, request: *const fetch.internal.InternalRequest, _: u64) void {
+        hears(context, request);
+    }
+
+    fn failed(context: *anyopaque, request: *const fetch.internal.InternalRequest, _: []const u8, _: bool) void {
+        hears(context, request);
+    }
+};
+
+fn whoWatchesThePage() !void {
+    const web = try Web.open();
+    defer web.close();
+    var watcher: Watcher = .{};
+    const context = web.browser.scope.existing(fetch.network.NetworkContext) orelse return error.NoNetwork;
+    try context.setObserver(watcher.observer());
+    defer context.clearObserver();
+    try web.run("start('http://other.test/json', { method: 'POST', body: '1', keepalive: true, headers: { 'content-type': 'application/json' } }, 'closes_itself')");
+    try web.untilEnded(1);
+    try web.untilHeard("/json", 1);
+    web.server.release();
+    try web.untilHeard("/json", 2);
+    try web.run("fetch('/last').catch(() => {});");
+    try web.untilHeard("/last", 1);
+    try loop_settle.settle(web.browser);
+    try testing.expect(watcher.of_page >= 3);
+    try testing.expectEqual(0, watcher.of_worker);
+}
+
+test "parse2_worker_last_request: who watches the page's requests hears nothing of a worker's, on whose behalf the page's agent goes on" {
+    try helpers.onFreshThread(whoWatchesThePage);
 }

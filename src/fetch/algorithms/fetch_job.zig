@@ -484,16 +484,34 @@ pub const FetchJob = struct {
         return self;
     }
 
-    pub fn destroy(self: *FetchJob) void {
-        const allocator = self.allocator;
-        // A fetch its observer saw begin and never saw end: canceled (its
-        // client went, or it was aborted). And its preflight, if it waits for
-        // one.
+    /// A fetch its observer saw begin and never saw end: canceled (its client
+    /// went, or it was aborted). And its preflight, if it waits for one.
+    fn observeCanceled(self: *FetchJob) void {
         self.observePreflightEnd(.{ .failed = .{ .text = "net::ERR_ABORTED", .canceled = true } });
         if (self.observed_start and !self.observed_end) {
             self.observed_end = true;
             if (self.observer()) |o| if (o.loading_failed) |failed| failed(o.context, self.request, "net::ERR_ABORTED", true);
         }
+    }
+
+    /// The agent ends and the fetch goes on without it (left_fetches.zig):
+    /// whoever watched it hears what he would have heard of its end, nobody
+    /// watches it from here on - the Browser's DevTools never knew of it, whose
+    /// thread it goes on - and it has nothing any more that is the agent's.
+    pub fn leaveAgent(self: *FetchJob) void {
+        self.observeCanceled();
+        self.agent_observer = &watched_by_nobody;
+        self.script_parser = null;
+        // The fetch asks neither, and their environments go with the agent.
+        self.request.client = null;
+        self.request.reserved_client = null;
+    }
+
+    const watched_by_nobody: ?network.observer.Observer = .{ .context = undefined };
+
+    pub fn destroy(self: *FetchJob) void {
+        const allocator = self.allocator;
+        self.observeCanceled();
         if (self.authentication_realm) |realm| allocator.free(realm);
         if (self.pending_prompt) |prompt| prompt.deinit(allocator);
         if (self.prompt_origin) |origin| allocator.free(origin);

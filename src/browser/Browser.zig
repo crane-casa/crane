@@ -841,6 +841,9 @@ pub const Browser = struct {
         // when it shares a Profile, the Profile's Browsers' (the Profile's
         // handler, Profile.create), this one among them until its end.
         if (config.profile == null) network.site_data = @import("clear_site_data.zig").clearerFor(scope);
+        // What its workers send as they end goes on with its window agent
+        // (fetch.algorithms.LeftFetches), until that ends (AgentHost.deinit).
+        agent_host.fetches.left.open(network, scope, &agent_host.fetches.scheduler.waker);
         const site_data_browsers = if (config.profile != null) try scope.of(@import("clear_site_data.zig").ProfileBrowsers) else null;
         if (site_data_browsers) |browsers| try browsers.attach(scope);
         errdefer if (site_data_browsers) |browsers| browsers.detach(scope);
@@ -953,11 +956,11 @@ pub const Browser = struct {
     /// is a tenth to a third of the instructions of a whole `--dump-dom` run,
     /// and the system takes all of the memory back at once.
     ///
-    /// Here only what is there after the process is seen to: what the pages
-    /// want sent whatever becomes of them has left (AgentFetches.sendKept) -
-    /// a beacon, a fetch with keepalive, a fetchLater(), which a page's end
-    /// sends - or `send_limit_ms` have gone by; the workers end, which may be
-    /// writing; what the stores have pending is written, with the Profile's
+    /// Here only what is there after the process is seen to: the workers end,
+    /// which may be writing; what they and the pages want sent whatever becomes
+    /// of them has left (AgentFetches.sendKept) - a beacon, a fetch with
+    /// keepalive, a fetchLater(), which a page's end sends - or `send_limit_ms`
+    /// have gone by; what the stores have pending is written, with the Profile's
     /// where this Browser is its last holder; whoever waits on another thread
     /// for what it asked of the Browser is told that it is gone. As at `deinit`
     /// no page hears of its end. Everything else stands as it is, and the
@@ -970,11 +973,11 @@ pub const Browser = struct {
     /// profile is written (AppShutdown::DoImmediateExit).
     pub fn leave(self: *Browser) void {
         @import("dom").deferred_fetches.terminateAll(self.scope);
-        self.agent_host.fetches.sendKept(send_limit_ms);
         if (self.scope.existing(@import("html").WorkerRegistry)) |registry| {
             registry.terminateAll();
             registry.joinAll();
         }
+        self.agent_host.fetches.sendKept(send_limit_ms);
         self.failPendingEvaluations();
         @import("dom").indexeddb.browserLeaves(self.scope);
         // As at `deinit`: this Browser's own writes, then its stores'.

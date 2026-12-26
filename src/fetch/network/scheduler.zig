@@ -96,6 +96,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const platform = @import("platform");
+const invariant = @import("invariant");
 const curl_backend = @import("curl_backend.zig");
 const backend = @import("backend.zig");
 const Transfer = curl_backend.Transfer;
@@ -201,6 +202,13 @@ pub const NetworkScheduler = struct {
     /// What another thread than the network's tells of what it has for the
     /// agent: it wakes whom the network wakes (`setWake`).
     waker: Waker = .{},
+    /// The ports of agents that have ended, whose jobs are among `jobs` now
+    /// (`join`), each with this scheduler's reference; closed with the last of
+    /// its jobs.
+    left: std.ArrayListUnmanaged(*Port) = .empty,
+    /// A job has left with `port` (`part`), which this agent's end does not
+    /// close.
+    port_leaves: bool = false,
 
     /// A wake target: the agent's event loop, whose wait the network ends
     /// when it has something for the agent (`WakeTarget`).
@@ -234,8 +242,13 @@ pub const NetworkScheduler = struct {
         self.waker.set(null);
         while (self.jobs.items.len > 0) self.cancel(self.jobs.items[self.jobs.items.len - 1]);
         self.jobs.deinit(self.allocator);
-        if (self.port) |port| {
+        for (self.left.items) |port| {
             port.close();
+            port.release();
+        }
+        self.left.deinit(self.allocator);
+        if (self.port) |port| {
+            if (self.port_leaves) port.setWake(null) else port.close();
             port.release();
             self.port = null;
         }
@@ -400,6 +413,56 @@ pub const NetworkScheduler = struct {
         self.finalize(job);
     }
 
+    /// `job` is to outlive its agent, which ends (GitHub #1636): it is not
+    /// this scheduler's any more. For the network thread nothing changes: it
+    /// goes on listing the job's news in the port that it was started with,
+    /// which stays open for it. The port wakes nobody, and nothing looks into
+    /// it, until the job is another agent's (`join`) or nobody's (`drop`).
+    /// Either comes after this scheduler's `deinit`, which ends the port's
+    /// other jobs, and all that left with one port go from one thread to
+    /// another at once: whoever looks into it reads what each exchange says of
+    /// its job. The network thread has to stay too: it is a network context's.
+    pub fn part(self: *NetworkScheduler, job: *Job) void {
+        invariant.assert(job.exchange.thread != self.private_thread, @src());
+        _ = self.jobs.orderedRemove(self.indexOf(job).?);
+        job.exchange.port.parted += 1;
+        self.port_leaves = true;
+    }
+
+    /// `jobs`, whose agents have ended (`part`), are this agent's from here
+    /// on: `pump` hands out their news with that of its own, which wakes whom
+    /// its own wakes. Out of memory, none of them is.
+    pub fn join(self: *NetworkScheduler, jobs: []const *Job) NetworkError!void {
+        if (jobs.len == 0) return;
+        self.jobs.ensureUnusedCapacity(self.allocator, jobs.len) catch return NetworkError.OutOfMemory;
+        self.left.ensureUnusedCapacity(self.allocator, jobs.len) catch return NetworkError.OutOfMemory;
+        const own = try self.ensurePort(jobs[0].exchange.allocator);
+        for (jobs) |job| {
+            self.jobs.appendAssumeCapacity(job);
+            const port = job.exchange.port;
+            if (std.mem.indexOfScalar(*Port, self.left.items, port) != null) continue;
+            self.left.appendAssumeCapacity(port.retain());
+            port.setWake(.{ .context = own.retain(), .wake = Port.nudge, .release = Port.letGo });
+        }
+    }
+
+    /// End `job`, whose agent has ended (`part`) and which joins no other. Its
+    /// callback never runs.
+    pub fn drop(job: *Job) void {
+        const ex = job.exchange;
+        if (traced) log.debug("{d} dropped by nobody's {x}", .{ traceMs(), @intFromPtr(ex) });
+        lock(&ex.mutex);
+        ex.cancelled = true;
+        unlock(&ex.mutex);
+        ex.thread.poke();
+        ex.job = null;
+        // The last of those that left with its port: nobody will look there.
+        ex.port.parted -= 1;
+        if (ex.port.parted == 0) ex.port.close();
+        ex.release();
+        job.allocator.destroy(job);
+    }
+
     /// Stop receiving `job`'s body for now - its reader is behind. The
     /// network thread stops reading the socket (CURLPAUSE_RECV), so the peer
     /// is held back by TCP flow control; what arrived already waits in the
@@ -473,12 +536,51 @@ pub const NetworkScheduler = struct {
     /// ran.
     pub fn pump(self: *NetworkScheduler) bool {
         const port = self.port orelse return false;
+        const delivered = self.pumpPort(port);
+        if (self.left.items.len != 0) {
+            @branchHint(.unlikely);
+            return self.pumpLeft(port) or delivered;
+        }
+        return delivered;
+    }
+
+    /// What came in the ports of agents that have ended (`join`), whose news
+    /// `own`, this agent's, was told of. One whose last job is over is closed.
+    noinline fn pumpLeft(self: *NetworkScheduler, own: *Port) bool {
+        own.forgetNudge();
+        var delivered = false;
+        var i: usize = 0;
+        while (i < self.left.items.len) {
+            const port = self.left.items[i];
+            if (self.pumpPort(port)) delivered = true;
+            const at = std.mem.indexOfScalar(*Port, self.left.items, port) orelse continue;
+            const goes_on = for (self.jobs.items) |job| {
+                if (job.exchange.port == port) break true;
+            } else false;
+            if (goes_on) {
+                i = at + 1;
+                continue;
+            }
+            _ = self.left.orderedRemove(at);
+            i = at;
+            port.close();
+            port.release();
+        }
+        // The last of them is closed: whatever one told meanwhile, there is
+        // nothing to look for (`Port.waitForNews` would not wait).
+        if (self.left.items.len == 0) own.forgetNudge();
+        return delivered;
+    }
+
+    fn pumpPort(self: *NetworkScheduler, port: *Port) bool {
         // News that there was no memory to list, or to take, last time: any
         // transfer may have it.
         if (port.left_behind.load(.acquire)) {
             @branchHint(.unlikely);
             port.left_behind.store(false, .release);
-            for (self.jobs.items) |job| port.listAgain(job.exchange);
+            for (self.jobs.items) |job| {
+                if (job.exchange.port == port) port.listAgain(job.exchange);
+            }
         }
         var news: std.ArrayListUnmanaged(*Exchange) = .empty;
         defer news.deinit(self.allocator);
@@ -511,6 +613,9 @@ pub const NetworkScheduler = struct {
     /// a while (`AgentFetches.sleepBoundMs`).
     pub fn leftNewsBehind(self: *const NetworkScheduler) bool {
         const port = self.port orelse return false;
+        for (self.left.items) |left| {
+            if (left.left_behind.load(.acquire)) return true;
+        }
         return port.left_behind.load(.acquire);
     }
 
@@ -708,6 +813,13 @@ pub const Port = struct {
     /// There is news that is not listed, or was not taken, for want of
     /// memory: the next pump looks at every transfer of the agent's.
     left_behind: std.atomic.Value(bool) = .init(false),
+    /// Under `mutex`: a port that this agent has of one that ended has news
+    /// (`NetworkScheduler.join`), and no pump has looked since.
+    nudged: bool = false,
+    /// How many jobs have left their agent with it (`NetworkScheduler.part`),
+    /// less those that ended with no other (`drop`): the last of these closes
+    /// it. Theirs who has the jobs.
+    parted: u32 = 0,
 
     pub fn create(allocator: Allocator) Allocator.Error!*Port {
         const self = try allocator.create(Port);
@@ -823,7 +935,30 @@ pub const Port = struct {
     pub fn hasNews(self: *Port) bool {
         lock(&self.mutex);
         defer unlock(&self.mutex);
-        return self.ready.items.len > 0;
+        return self.ready.items.len > 0 or self.nudged;
+    }
+
+    /// The wake target of a port whose agent has ended (`NetworkScheduler.
+    /// join`): its news wakes the agent that has it now, which this port is.
+    fn nudge(context: *anyopaque) void {
+        const self: *Port = @ptrCast(@alignCast(context));
+        lock(&self.mutex);
+        self.nudged = true;
+        if (self.target) |t| t.wake(t.context);
+        unlock(&self.mutex);
+        self.bump();
+    }
+
+    fn letGo(context: *anyopaque) void {
+        const self: *Port = @ptrCast(@alignCast(context));
+        self.release();
+    }
+
+    /// The agent looks into all its ports now.
+    fn forgetNudge(self: *Port) void {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        self.nudged = false;
     }
 
     /// The agent, with nothing to do: wait until news comes or `ms` pass.
