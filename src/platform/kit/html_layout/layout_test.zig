@@ -1903,6 +1903,45 @@ test "a box's scroll size is the same whatever its overflow says, when its conte
     try expectScrollSize(&f, around, 200, 100);
 }
 
+test "an empty paragraph at the end of a box, whose margins go through it and through the box's end, makes the box's scroll size no larger (CSS Overflow 3 3.3, CSS 2 8.3.1; GitHub #1676)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const plain = test_tree.block();
+    // Behind a box of 20 with a margin of 10 below it, and one above it that goes through the box's top.
+    const Case = struct { box: platform.LayoutStyle, above: f64 = 10, last: []const platform.LayoutStyle, scrolls: f64 };
+    var bordered = plain;
+    bordered.border = .{ 1, 0, 1, 0 };
+    var hides = plain;
+    hides.overflow_x = .hidden;
+    hides.overflow_y = .hidden;
+    const paragraph = withMargins(plain, .{ 10, 0, 10, 0 });
+    // (Chrome 160, Firefox 162 and Safari 27.3 have the same of all of them.)
+    const cases = [_]Case{
+        .{ .box = plain, .last = &.{paragraph}, .scrolls = 20 },
+        .{ .box = plain, .last = &.{withMargins(sized(plain, null, 0), .{ 10, 0, 0, 0 })}, .scrolls = 20 },
+        .{ .box = plain, .last = &.{ paragraph, withMargins(plain, .{ 12, 0, 12, 0 }) }, .scrolls = 20 },
+        .{ .box = sized(plain, null, 15), .last = &.{paragraph}, .scrolls = 20 },
+        // Those that it does not go through, or that scroll, have the margin in them; and what is behind the paragraph is below it.
+        .{ .box = bordered, .above = 0, .last = &.{paragraph}, .scrolls = 30 },
+        .{ .box = hides, .above = 0, .last = &.{paragraph}, .scrolls = 30 },
+        .{ .box = plain, .last = &.{ paragraph, withMargins(sized(plain, null, 20), .{ 10, 0, 10, 0 }) }, .scrolls = 50 },
+        .{ .box = plain, .last = &.{sized(plain, 0, 100)}, .scrolls = 130 },
+    };
+    var boxes: [cases.len]u64 = undefined;
+    for (cases, &boxes) |case, *box| {
+        box.* = try f.tree.element(body, "div", case.box);
+        _ = try f.tree.element(box.*, "div", withMargins(sized(plain, 30, 20), .{ case.above, 0, 10, 0 }));
+        for (case.last) |last| _ = try f.tree.element(box.*, "div", last);
+        _ = try f.tree.element(body, "div", sized(plain, null, 1));
+    }
+    f.start();
+    for (cases, boxes, 0..) |case, box, i| {
+        errdefer std.debug.print("case {d}\n", .{i});
+        try testing.expectEqual(case.scrolls, f.layout.layoutBox(TestTree.document, .{ .id = box }).?.scroll_height);
+    }
+}
+
 test "a box clips at its overflow clip edge: an edge of it, moved out, on the axes that clip; paint containment on both, whatever the viewport takes (CSS Overflow 3 3.2, CSS Contain 2 3.4; GitHub #898, #958)" {
     const Style = platform.LayoutStyle;
     const Case = struct { overflow: [2]Style.Overflow = .{ .clip, .clip }, paint: bool = false, box: Style.ClipBox = .padding_box, margin: f32 = 0, edge: [2]f64 };
