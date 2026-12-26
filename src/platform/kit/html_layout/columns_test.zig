@@ -8413,6 +8413,40 @@ test "a positioned box that nothing in the columns holds stands where its insets
     });
 }
 
+test "a float that a margin has above the top of its column ends there with its margin below, not below the top (CSS 2 9.5, CSS Multicol 1 7.1)" {
+    // (The three browsers are alike.)
+    try test_page.expectPieces(&.{
+        .{
+            .what = "both margins come to nothing",
+            .page =
+            \\<div t=c style="width:120px;columns:2;column-gap:0"><div t=a style="float:left;width:9px;height:0;margin-top:-5px;margin-bottom:5px"></div></div>
+            ,
+            .browser = "c=0,0,120,0 | a=0,-5,9,0",
+        },
+        .{
+            .what = "the one above is larger",
+            .page =
+            \\<div t=c style="width:120px;columns:2;column-gap:0"><div t=a style="float:left;width:9px;height:0;margin-top:-15px;margin-bottom:10px"></div></div>
+            ,
+            .browser = "c=0,0,120,0 | a=0,-15,9,0",
+        },
+        .{
+            .what = "with a height, that is less than the margin above",
+            .page =
+            \\<div t=c style="width:120px;columns:2;column-gap:0"><div t=a style="float:left;width:9px;height:3px;margin-top:-5px;margin-bottom:2px"></div></div>
+            ,
+            .browser = "c=0,0,120,0 | a=0,-5,9,3",
+        },
+        .{
+            .what = "the one below is larger, in one column",
+            .page =
+            \\<div t=c style="width:120px;columns:1;column-gap:0"><div t=a style="float:left;width:9px;height:0;margin-top:-5px;margin-bottom:10px"></div></div>
+            ,
+            .browser = "c=0,0,120,5 | a=0,-5,9,0",
+        },
+    });
+}
+
 test "lines that are no pixel high have a baseline, and their container has it (CSS 2 10.8.1, CSS Multicol 1 5; CSS Align 3 9.1)" {
     // (Chrome 160 and Firefox 162. In Safari 27.3 the first and the last stand at the top of the line.)
     try test_page.expectPieces(&.{
