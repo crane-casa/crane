@@ -1807,8 +1807,9 @@ pub const FetchJob = struct {
         const whole = if (self.orb_whole) |*w| w else return true;
         if (arriving) |pipe| {
             if (pipe.hasBytes()) {
+                const from = pipe.allocator;
                 const bytes = pipe.take() catch return self.orbOutOfMemory();
-                defer self.allocator.free(bytes);
+                defer from.free(bytes);
                 whole.feed(bytes) catch return self.orbOutOfMemory();
             }
             switch (pipe.state) {

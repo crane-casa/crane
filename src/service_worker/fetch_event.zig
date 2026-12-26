@@ -547,7 +547,7 @@ pub const InternalBodyPump = struct {
         if (self.pipe.hasBytes()) {
             const bytes = self.pipe.take() catch return self.finish(false);
             const written = self.relay.write(bytes);
-            self.allocator.free(bytes);
+            self.pipe.allocator.free(bytes);
             if (!written) return self.finish(false);
         }
         switch (self.pipe.state) {
