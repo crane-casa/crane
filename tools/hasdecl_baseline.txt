@@ -12,7 +12,6 @@ src/runtime/engine_build_protocol.zig 1
 src/runtime/engine_protocol.zig 2
 src/runtime/engines/v8/binding_plumbing.zig 1
 src/runtime/engines/v8/conversions.zig 3
-src/runtime/engines/v8/external_references.zig 3
 src/runtime/engines/v8/interface.zig 10
 src/runtime/engines/v8/interface_bindings.zig 34
 src/runtime/engines/v8/serializable_objects.zig 2
@@ -49,7 +48,7 @@ tests/v8/html_constructor_shape_test.zig 2
 tests/v8/interface_type_tables_test.zig 4
 tests/v8/object_type_conversion_test.zig 1
 tests/v8/tmpl1_window_interfaces_test.zig 9
-tests/v8/v8_flags_test.zig 3
+tests/v8/v8_flags_test.zig 2
 tests/v8/v8up_memory_pool_option_test.zig 6
 tests/v8/wrap1_platform_anchor_test.zig 2
 tests/v8/xw1_byte_string_values_test.zig 5
