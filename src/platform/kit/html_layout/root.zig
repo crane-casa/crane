@@ -1585,6 +1585,7 @@ test {
     _ = @import("table_test.zig");
     _ = @import("grid_test.zig");
     _ = @import("columns_test.zig");
+    _ = @import("list_box_test.zig");
     _ = @import("frames.zig");
     _ = @import("foreign.zig");
     _ = @import("ratio_test.zig");

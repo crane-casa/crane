@@ -174,7 +174,10 @@ pub const Page = struct {
                     if (!(@abs(is - want) <= tolerance)) any = true;
                 }
             }
-            if (places.next() != null) any = true;
+            // (An element without a box has none: "a=".)
+            if (places.next()) |rest| if (rest.len != 0) {
+                any = true;
+            };
         }
         return any or wanted.next() != null;
     }
@@ -240,7 +243,10 @@ const Reader = struct {
         while (tree.at(up).style.display.box == .contents) up = tree.at(up).parent;
         const container = tree.at(up).style;
         if (std.mem.eql(u8, name, "svg")) declared = try self.drawing(created, declared);
+        self.ofListBox(&style, created);
         try Style.read(self.page.grids.allocator(), &style, declared, &container);
+        // (`min-block-size: 1.2em`, of the font size that the page says.)
+        if (std.mem.eql(u8, name, "option") and style.min_height.kind == .auto) style.min_height = LayoutLength.fixed(1.2 * style.font_size);
         tree.at(created).style = style;
         // (The layout asks for round corners where a point is in a box: they are no part of a style.)
         if (std.mem.indexOf(u8, declared, "border-radius:")) |at| {
@@ -254,6 +260,33 @@ const Reader = struct {
         const after = std.mem.indexOfScalar(u8, close, '>') orelse return error.NoEndTag;
         if (!std.mem.eql(u8, close[2..after], name)) return error.WrongEndTag;
         self.at += after + 1;
+    }
+
+    /// What the style sheet of the browser says of a list box, which element `node` is where that is answered, and of what is in one (html.css).
+    fn ofListBox(self: *Reader, style: *LayoutStyle, node: u64) void {
+        const tree = &self.page.tree;
+        const name = tree.at(node).name;
+        if (std.mem.eql(u8, name, "select")) {
+            const rows = std.fmt.parseInt(u32, tree.attributeValue(node, "size") orelse "0", 10) catch 0;
+            if (rows <= 1 and tree.attributeValue(node, "multiple") == null) return;
+            style.display = .{ .outer = .inline_, .inner = .flow_root };
+            style.box_sizing = .border_box;
+            style.border = @splat(1);
+            style.overflow_x = .hidden;
+            style.overflow_y = .scroll;
+            style.vertical_align = .{ .kind = .text_bottom };
+            style.white_space_collapse = .collapse;
+            style.text_wrap_mode = .nowrap;
+            return;
+        }
+        const is_option = std.mem.eql(u8, name, "option");
+        if (!is_option and !std.mem.eql(u8, name, "optgroup")) return;
+        if (tree.attributeValue(node, "label")) |label| tree.at(node).text = label;
+        if (!is_option) return;
+        const at_start = LayoutLength.fixed(if (std.mem.eql(u8, tree.at(tree.at(node).parent).name, "optgroup")) 20 else 2);
+        const at_end = LayoutLength.fixed(2);
+        const is_rtl = style.direction == .rtl;
+        style.padding = .{ .{}, if (is_rtl) at_start else at_end, LayoutLength.fixed(1), if (is_rtl) at_end else at_start };
     }
 
     /// What every browser's own sheet says of the elements of tables.

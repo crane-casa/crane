@@ -225,6 +225,12 @@ pub const TestTree = struct {
         try attributes.append(self.allocator, .{ name, value });
     }
 
+    /// The value of an attribute of `node`; null where it has none of that name.
+    pub fn attributeValue(self: *TestTree, node: u64, name: []const u8) ?[]const u8 {
+        for (self.nodes.items[node - 1].attributes.items) |attribute| if (std.mem.eql(u8, attribute[0], name)) return attribute[1];
+        return null;
+    }
+
     pub fn setNatural(self: *TestTree, node: u64, natural: platform.NaturalSize) void {
         self.nodes.items[node - 1].natural = natural;
     }
@@ -381,6 +387,7 @@ pub const TestTree = struct {
     fn valueOf(self: *TestTree, n: *const Node) LayoutStyle {
         var out = self.ownValueOf(n);
         if (n.isBreak()) out.size_container = false;
+        if (isListBox(n)) asListBox(&out);
         // As Crane's source has the box of a foreignObject.
         if (!self.isForeign(n)) return out;
         if (out.display.box != .none) out.display = .{ .outer = .block };
@@ -394,6 +401,31 @@ pub const TestTree = struct {
         out.clip_path = false;
         out.size_container = false;
         return out;
+    }
+
+    /// Whether `n` is a select that shows its options in rows.
+    fn isListBox(n: *const Node) bool {
+        if (!isSelect(n)) return false;
+        for (n.attributes.items) |attribute| {
+            if (std.mem.eql(u8, attribute[0], "multiple")) return true;
+            if (std.mem.eql(u8, attribute[0], "size") and (std.fmt.parseInt(u32, attribute[1], 10) catch 0) > 1) return true;
+        }
+        return false;
+    }
+
+    /// As Crane's source has the box of one (dom.layout_source `asListBox`).
+    fn asListBox(out: *LayoutStyle) void {
+        const display = &out.display;
+        if (display.box == .none or display.box == .contents) return;
+        const on_a_line = display.box == .internal or display.outer == .inline_;
+        display.* = .{ .outer = if (on_a_line) .inline_ else .block, .inner = .flow_root, .was_inline = display.was_inline };
+        if (out.overflow_x == .visible and out.overflow_y == .visible) {
+            out.overflow_x = .hidden;
+            out.overflow_y = .scroll;
+        }
+        out.column_count = 0;
+        out.column_width = std.math.nan(f64);
+        out.line_clamp = 0;
     }
 
     fn ownValueOf(self: *TestTree, n: *const Node) LayoutStyle {
@@ -538,6 +570,14 @@ pub const TestTree = struct {
         if (isSelect(n)) {
             if (!self.keeps_marks) self.unmark(n);
             return platform.Str.from(self.labelsOf(node.id));
+        }
+        // An option's label: its attribute's (`text`), or the texts in it.
+        if (n.kind == .element and std.mem.eql(u8, n.name, "option")) {
+            if (!self.keeps_marks) self.unmark(n);
+            if (n.text.len != 0) return platform.Str.from(n.text);
+            self.labels.clearRetainingCapacity();
+            self.textsIn(node.id);
+            return platform.Str.from(self.labels.items);
         }
         return platform.Str.from(n.text);
     }
