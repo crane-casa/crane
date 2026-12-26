@@ -8297,6 +8297,33 @@ test "a box with an empty block in an inline box has no line that would be kept 
     });
 }
 
+test "what stands at the very end of a column, where the lengths above it add up to a hair more or less than that is high (CSS Fragmentation 3 5.5)" {
+    // (In the browsers each length is a whole number of 64ths of a pixel, or of 60ths, and the two together are less than the column.)
+    try test_page.expectPieces(&.{
+        .{
+            .what = "20.1 and 40.2 are more than 60.3: what has no height has room there all the same",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:200px;column-fill:auto;height:60.3px"><div style="position:relative"><div style="height:20.1px"></div><div style="height:40.2px"></div><div t=a style="position:absolute;width:20px;height:0"></div></div></div>
+            ,
+            .browser = "c=0,0,200,60.3 | a=0,60.3,20,0",
+        },
+        .{
+            .what = "... at the end of a row",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:200px;column-fill:auto;height:60.3px"><div style="height:20.1px"></div><div style="display:flex;position:relative;height:40.2px;align-items:end"><div t=a style="position:absolute;width:20px;height:0"></div></div></div>
+            ,
+            .browser = "c=0,0,200,60.3 | a=0,60.3,20,0",
+        },
+        .{
+            .what = "10.1 and 20.2 are less than 30.3: what has a height has no room there (in the browsers a 64th of a pixel of it has)",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:200px;column-fill:auto;height:30.3px"><div style="position:relative"><div style="height:10.1px"></div><div style="height:20.2px"></div><div t=a style="position:absolute;width:20px;height:10px"></div></div></div>
+            ,
+            .browser = "c=0,0,200,30.3 | a=100,0,20,10",
+        },
+    });
+}
+
 test "how large a box in columns says that it is, and how far it can be scrolled: what is in it counts one below the other (CSSOM View 1 6, 7; GitHub #1372)" {
     // scrollWidth, scrollHeight, clientWidth, clientHeight, offsetLeft, offsetTop, offsetWidth and offsetHeight of each box. Chrome 160 has these but where a
     // row says it. Firefox 162 has the same offsets, and how large the first piece of a box is for the first four. Safari 27.3 has the same first four, and
