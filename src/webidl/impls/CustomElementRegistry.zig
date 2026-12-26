@@ -350,8 +350,14 @@ pub fn call_define(instance: *runtime.Instance, name: runtime.DOMString, constru
     // attributes observedAttributes, lifecycle callbacks lifecycleCallbacks,
     // form-associated formAssociated, disable internals disableInternals,
     // and disable shadow disableShadow."
+    // Asked before the holds below are made, since it allocates.
+    const constructs_plainly = engine.constructsPlainly(realm, constructor_value);
     // Convert the strong step-14 holds to TracedCallbacks now that no more
     // user getters run before step 16 attaches the definition to the registry.
+    // Nothing traces one before that, so nothing between may ask the engine
+    // for memory: a full collection there empties each hold, whoever else has
+    // its function, and the page's element is made by nobody from then on
+    // (GitHub #1652).
     const traced_constructor = toTracedCallback(constructor);
     var def_owns_constructor = false;
     defer if (!def_owns_constructor) traced_constructor.release();
@@ -372,7 +378,7 @@ pub fn call_define(instance: *runtime.Instance, name: runtime.DOMString, constru
     def.form_associated = collected.form_associated;
     def.disable_internals = collected.disable_internals;
     def.disable_shadow = collected.disable_shadow;
-    def.constructs_plainly = engine.constructsPlainly(realm, constructor_value);
+    def.constructs_plainly = constructs_plainly;
     var registered = false;
     errdefer if (!registered) def.deinit();
 
