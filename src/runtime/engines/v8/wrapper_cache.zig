@@ -2059,6 +2059,9 @@ const Left = struct {
         const queue = self.queue orelse return;
         // A realm that left its agent's map, or is detached, makes no more.
         if (!cache.in_realm_map or cache.is_tearing_down or cache.detached_holder != null) return;
+        // The record of an object whose own realm had ended before anything read it is in the cache of the realm that did (conversions.
+        // instanceToV8InWorld): that one's storage is not for it, and nothing gives back what waits with an ended one (GitHub #1545).
+        if (cacheOf(instance) != cache) return;
         const realms = queue.dead_objects.storageFor(queue.allocator, instance.ctx, instance.vtable, self.collection, self.waiting);
         cache.dead_objects = instance.ctx.dead_objects;
         const storage = realms orelse return;
