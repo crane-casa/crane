@@ -137,16 +137,8 @@ pub fn appendKey(out: *std.ArrayListUnmanaged(u8), allocator: Allocator, key: ID
             try out.append(allocator, tag_string);
             var units: std.ArrayListUnmanaged(u8) = .empty;
             defer units.deinit(allocator);
-            var points = std.unicode.Wtf8View.initUnchecked(text).iterator();
-            while (points.nextCodepoint()) |point| {
-                if (point <= 0xffff) {
-                    try appendUnit(&units, allocator, @intCast(point));
-                } else {
-                    const offset = point - 0x10000;
-                    try appendUnit(&units, allocator, @intCast(0xd800 + (offset >> 10)));
-                    try appendUnit(&units, allocator, @intCast(0xdc00 + (offset & 0x3ff)));
-                }
-            }
+            var all = @import("infra").wtf8.codeUnits(text);
+            while (all.next()) |unit| try appendUnit(&units, allocator, unit);
             try appendEscaped(out, allocator, units.items);
         },
         .binary => |bytes| {

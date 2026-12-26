@@ -249,9 +249,11 @@ fn actionReplacing(edit: *Edit, value: []const u8, insert_paragraph: ParagraphAc
     // in two cannot be stored in a Crane string, and every browser inserts
     // a non-BMP character whole (editing/other/insert-text-with-surrogate-
     // pairs.html, all three pass).
-    if ((std.unicode.utf8CountCodepoints(value) catch 1) > 1) {
-        var iterator = std.unicode.Utf8Iterator{ .bytes = value, .i = 0 };
-        while (iterator.nextCodepointSlice()) |code_point| _ = try actionReplacing(edit, code_point, insert_paragraph, replaced_in_place);
+    var characters = @import("infra").wtf8.codePoints(value);
+    _ = characters.next();
+    if (characters.at < value.len) {
+        characters.at = 0;
+        while (characters.nextBytes()) |character| _ = try actionReplacing(edit, character, insert_paragraph, replaced_in_place);
         return true;
     }
     // Step 4: "If value is the empty string, return true."

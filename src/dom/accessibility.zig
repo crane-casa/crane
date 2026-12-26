@@ -1074,9 +1074,8 @@ pub fn transformedText(allocator: Allocator, text_node: *Instance, bytes: []cons
     if (case == .none) return try allocator.dupe(u8, bytes);
     var points: std.ArrayList(u21) = .empty;
     defer points.deinit(allocator);
-    const view = std.unicode.Wtf8View.init(bytes) catch return try allocator.dupe(u8, bytes);
-    var it = view.iterator();
-    while (it.nextCodepoint()) |cp| try points.append(allocator, cp);
+    var it = @import("infra").wtf8.codePoints(bytes);
+    while (it.next()) |cp| try points.append(allocator, cp);
     var out: std.ArrayList(u8) = .empty;
     for (points.items, 0..) |cp, index| {
         const mode: ?unicode_case.CaseMode = switch (case) {

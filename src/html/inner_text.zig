@@ -1598,8 +1598,8 @@ const Collector = struct {
         // Text separately. Only capitalize's word boundary sees preceding
         // inline text (WHATWG/CSS Text, ruling Q8): `word`.
         self.points.clearRetainingCapacity();
-        var codepoints = (try std.unicode.Wtf8View.init(text.bytes)).iterator();
-        while (codepoints.nextCodepoint()) |cp| try self.points.append(self.allocator, cp);
+        var characters = infra.wtf8.codePoints(text.bytes);
+        while (characters.next()) |cp| try self.points.append(self.allocator, cp);
         const points = self.points.items;
         var mapped: std.ArrayList(u8) = .empty;
         errdefer mapped.deinit(self.allocator);
@@ -2186,8 +2186,8 @@ test "a run's capitalize context read from its end is the one stepped through it
     const runs = [_][]const u8{ "", "ab", "ab ", "a_", "_", "\u{345}", "a\u{345}", " \u{345}", "x 12", "\u{3b1}\u{3b2}", "a.", "\xed\xa0\xbd", "\u{2170}" };
     for ([_]bool{ false, true }) |before| for (runs) |run| {
         var stepped: WordState = .{ .letter = before };
-        var points = (try std.unicode.Wtf8View.init(run)).iterator();
-        while (points.nextCodepoint()) |cp| stepped.step(cp);
+        var points = infra.wtf8.codePoints(run);
+        while (points.next()) |cp| stepped.step(cp);
         var read: WordState = .{ .letter = before };
         read.advance(run);
         try std.testing.expectEqual(stepped.letter, read.letter);

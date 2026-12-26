@@ -331,10 +331,7 @@ fn pathMember(realm: runtime.Context, value: runtime.JSValue, identifier: []cons
     if (engine.typeOf(realm, value) == .string and std.mem.eql(u8, identifier, "length")) {
         const string = try engine.convertToDOMString(realm, value, realm.allocator);
         defer realm.allocator.free(string);
-        var points = std.unicode.Wtf8View.initUnchecked(string).iterator();
-        var length: usize = 0;
-        while (points.nextCodepoint()) |point| length += if (point > 0xffff) @as(usize, 2) else 1;
-        return try engine.retainValue(realm, .{ .number = @floatFromInt(length) });
+        return try engine.retainValue(realm, .{ .number = @floatFromInt(@import("infra").wtf8.codeUnitLength(string)) });
     }
     if (isArrayExoticObject(realm, value) and std.mem.eql(u8, identifier, "length")) {
         return try engine.retainValue(realm, .{ .number = @floatFromInt(try arrayLength(realm, value)) });

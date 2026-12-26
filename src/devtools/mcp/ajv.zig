@@ -533,13 +533,7 @@ fn jsNumber(arena: Allocator, v: Value) ![]const u8 {
 }
 
 /// util.ucs2length: code points (a surrogate pair counts one).
-fn ucs2length(s: []const u8) usize {
-    const view = std.unicode.Utf8View.init(s) catch return s.len;
-    var it = view.iterator();
-    var n: usize = 0;
-    while (it.nextCodepoint()) |_| n += 1;
-    return n;
-}
+const ucs2length = @import("infra").wtf8.codePointLength;
 
 const identifier_start = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ$_";
 
