@@ -2125,10 +2125,10 @@ pub const layout_longhands = [_]Longhand{
     .unicode_bidi,         .row_gap,             .justify_content,         .align_content,
     .align_items,          .align_self,          .flex_grow,               .flex_shrink,
     .flex_basis,           .order,               ._webkit_box_orient,      ._webkit_box_align,
-    ._webkit_box_pack,     .justify_self,        .justify_items,           .grid_template_columns,
-    .grid_template_rows,   .grid_auto_columns,   .grid_auto_rows,          .grid_template_areas,
-    .grid_auto_flow,       .grid_row_start,      .grid_row_end,            .grid_column_start,
-    .grid_column_end,
+    ._webkit_box_pack,     .justify_self,        .justify_items,           .border_collapse,
+    .border_spacing,       .caption_side,        .grid_template_columns,   .grid_template_rows,
+    .grid_auto_columns,    .grid_auto_rows,      .grid_template_areas,     .grid_auto_flow,
+    .grid_row_start,       .grid_row_end,        .grid_column_start,       .grid_column_end,
 };
 
 const Longhand = css.properties.Longhand;
@@ -2483,8 +2483,15 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         // Backgrounds 3 3.3: a none or hidden side has a used width of 0.
         out.border[i] = if (computed.undrawnBorderWidth(side[3])) 0 else px(computed.get(side[3]));
     }
+    inline for ([_]Longhand{ .border_top_style, .border_right_style, .border_bottom_style, .border_left_style }, 0..) |side, i| {
+        if (computed.keyword(side) == .hidden) out.border_hidden |= @as(u8, 1) << i;
+    }
     out.overflow_x = overflow(computed.keyword(.overflow_x));
     out.overflow_y = overflow(computed.keyword(.overflow_y));
+    if (!takesOverflow(out.display, .{ out.overflow_x, out.overflow_y })) {
+        out.overflow_x = .visible;
+        out.overflow_y = .visible;
+    }
     out.visibility = switch (computed.keyword(.visibility)) {
         .hidden => .hidden,
         .collapse => .collapse,
@@ -2604,6 +2611,12 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
     };
     out.appearance_none = computed.keyword(.appearance) == .none;
     out.table_layout_fixed = computed.keyword(.table_layout) == .fixed;
+    out.border_collapse = computed.keyword(.border_collapse) == .collapse;
+    out.caption_bottom = computed.keyword(.caption_side) == .bottom;
+    const spacing = computed.get(.border_spacing);
+    if (spacing == .corner_radius) for (&out.border_spacing, spacing.corner_radius.axes()) |*side, length| {
+        side.* = px(length);
+    };
     out.list_style_position = if (computed.keyword(.list_style_position) == .inside) .inside else .outside;
     out.list_style_none = out.display.list_item and isNone(computed.get(.list_style_type)) and isNone(computed.get(.list_style_image));
     aspectRatio(computed.get(.aspect_ratio), out);
@@ -2736,6 +2749,21 @@ fn alignment(value: Value) platform.LayoutAlign {
         },
         .safe = own.modifier == .safe,
         .unsafe = own.modifier == .unsafe,
+    };
+}
+
+/// Whether `overflow` says something of a box of that `display`: of a table where it is `hidden` or `clip`, on both axes, and of no row, group of rows or column
+/// (CSS Tables 3 3.6.1; Chrome, Firefox and Safari).
+fn takesOverflow(display: platform.LayoutDisplay, axes: [2]LayoutStyle.Overflow) bool {
+    return switch (display.box) {
+        .normal => display.inner != .table or for (axes) |axis| {
+            if (axis != .hidden and axis != .clip) break false;
+        } else true,
+        .internal => switch (display.internal) {
+            .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column => false,
+            else => true,
+        },
+        .none, .contents => true,
     };
 }
 

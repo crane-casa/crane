@@ -22,10 +22,10 @@
 //! adjoin (it collapses through).
 //!
 //! APPROXIMATIONS (GitHub #512 replaces them): a grid container stacks its items
-//! as blocks, a table its rows, and a row its cells; an absolutely positioned
-//! child of a grid container is where a block would have it. A flex container's
-//! items are flex.zig's. A relatively positioned box is laid out in the flow,
-//! then moved (`relativeOffset`): its position stays the flow's (Tree.offsets).
+//! as blocks; an absolutely positioned child of a grid container is where a block
+//! would have it. A flex container's items are flex.zig's, and what is in a table
+//! is table.zig's. A relatively positioned box is laid out in the flow, then moved
+//! (`relativeOffset`): its position stays the flow's (Tree.offsets).
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -38,6 +38,7 @@ const style_mod = @import("style.zig");
 const replaced = @import("replaced.zig");
 const inline_layout = @import("inline.zig");
 const flex = @import("flex.zig");
+const table = @import("table.zig");
 const frames = @import("frames.zig");
 const foreign = @import("foreign.zig");
 const grid = @import("grid.zig");
@@ -89,6 +90,9 @@ pub const Context = struct {
     measuring: bool = false,
     /// How many were met so.
     unfinished: usize = 0,
+    /// The cell that is measured now, if a length says how high it is, or its table: a box right in it that scrolls and has a percentage of its height
+    /// takes no room for that ("a 0px height", CSS Tables 3 3.10.2).
+    restricted: Index = box_tree.none,
     /// The box whose layout asks how wide contents are: a height that is of what is
     /// around it is looked for no further up than there (`definiteHeight`).
     known: Known = .{},
@@ -138,7 +142,7 @@ pub const Fresh = struct {
         return .{ .boxes = try .initEmpty(scratch, tree.boxes.items.len) };
     }
 
-    fn note(self: *Fresh, index: Index) void {
+    pub fn note(self: *Fresh, index: Index) void {
         self.boxes.set(index);
         self.news = true;
     }
@@ -744,7 +748,7 @@ fn rootLaidOut(tree: *Tree) void {
 /// not reading what a parent's floats or a quirk would change.
 fn cacheHit(ctx: *const Context, index: Index, available: Available, mode: WidthMode) bool {
     const box = ctx.tree.get(index);
-    if (!box.flags.laid_out or box.flags.needs_layout) return false;
+    if (!box.flags.laid_out or box.flags.needs_layout or isPressed(ctx, box)) return false;
     if (box.flags.mode_shrink != (mode == .shrink)) return false;
     if (ctx.beside.box == index or box.flags.beside_floats) {
         const room = if (ctx.beside.box == index) ctx.beside.room else null;
@@ -836,6 +840,12 @@ fn passUnchanged(tree: *Tree, first: Index, unchanged: Unchanged, stack: *Stack)
     return at;
 }
 
+/// Whether `box` takes no room now, for the cell that it is right in is measured (`Context.restricted`): what it kept is of any other time.
+inline fn isPressed(ctx: *const Context, box: *const Box) bool {
+    if (ctx.restricted == box_tree.none or box.parent != ctx.restricted) return false;
+    return box.style.height.has_percent and (box.style.overflow_y == .auto or box.style.overflow_y == .scroll);
+}
+
 fn sameOptional(stored: f64, offered: ?f64) bool {
     const value = offered orelse return std.math.isNan(stored);
     return !std.math.isNan(stored) and stored == value;
@@ -876,21 +886,29 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
         .none => {},
         .inline_level => try level.layoutLines(ctx, index),
         .blocks => level.flow = try layoutBlockChildren(ctx, index, &level.child_available, level.top_separated, &level.result.top),
-        .items => if (ctx.tree.get(index).isFlexContainer()) try flex.layout(ctx, index, &level, &available) else try grid.layout(ctx, index, &level, &available),
-        .frames, .foreign => try layoutInRoom(ctx, index, &level),
+        else => try layoutInside(ctx, index, &level, &available),
     }
     return level.finish(ctx, index, &available, mode);
 }
 
-/// The frames of a frameset, or what is in the foreignObjects of a drawing: in the room
-/// that the box has, which they make no larger. (No part of `layoutBlockLevel`: each
-/// level of a page has the frame of that on the stack.)
-noinline fn layoutInRoom(ctx: *Context, index: Index, level: *Midway) Allocator.Error!void {
+/// What is in a box and is no line and no block of its flow: the items of a flex or a grid
+/// container, the parts of a table; or the frames of a frameset and what is in the foreignObjects of a
+/// drawing, in the room that the box has, which they make no larger. (No part of
+/// `layoutBlockLevel`: each level of a page has the frame of that on the stack, with a place
+/// for each call that is in it.)
+noinline fn layoutInside(ctx: *Context, index: Index, level: *Midway, available: *const Available) Allocator.Error!void {
     const width = level.child_available.width;
     const height = level.child_available.height orelse 0;
-    if (level.contents == .foreign) return foreign.layout(ctx, index, width, height);
-    level.content_height = height;
-    try frames.layout(ctx, index, width, height);
+    switch (level.contents) {
+        .items => if (ctx.tree.get(index).isFlexContainer()) try flex.layout(ctx, index, level, available) else try grid.layout(ctx, index, level, available),
+        .table => try table.layout(ctx, index, level, available),
+        .foreign => try foreign.layout(ctx, index, width, height),
+        .frames => {
+            level.content_height = height;
+            try frames.layout(ctx, index, width, height);
+        },
+        .none, .inline_level, .blocks => {},
+    }
 }
 
 /// Whether box `index` answers from its last layout (`cacheHit`), if only with
@@ -1002,10 +1020,14 @@ pub const Midway = struct {
     /// (CSS 2 9.4.1), the rest share their context's.
     own_floats: FloatContext,
     result: Result,
-    contents: enum { none, inline_level, blocks, items, frames, foreign },
+    contents: enum { none, inline_level, blocks, items, table, frames, foreign },
     /// What its block-level children left (`.blocks`), or its items (`.items`: how
-    /// high their lines are, and its baseline).
+    /// high their lines are, and its baseline), or a table's parts.
     flow: FlowResult,
+    /// How wide the content box of a table would be with the columns that it hides.
+    grid_width: f64,
+    /// It is `Context.restricted`'s, and takes no room.
+    pressed: bool,
     frame_v: f64,
     extra_v: f64,
     /// A replaced box's, or its lines'; how far down its items go.
@@ -1052,7 +1074,11 @@ pub const Midway = struct {
         if (beside != null or box.flags.beside_floats) try tree.setRoom(ctx.allocator, index, beside);
         const border = box.border();
         box.padding = style_mod.paddings(style, cb_width);
-        const margins = style_mod.margins(style, cb_width);
+        const part = box.part();
+        // A cell is as large as its table says: its margins count for nothing (CSS 2 8.3), nor does an aspect ratio, a least or a largest size (CSS
+        // Sizing 4 4, CSS 2 10.7; the three browsers).
+        const is_cell = part == .cell;
+        const margins: [4]?f64 = if (is_cell) @splat(0) else style_mod.margins(style, cb_width);
         const extra_h = style_mod.sizingExtra(style, box.padding, border, true);
         const extra_v = style_mod.sizingExtra(style, box.padding, border, false);
         const frame_h = box.padding[left] + box.padding[right] + border[left] + border[right];
@@ -1077,14 +1103,15 @@ pub const Midway = struct {
         // Its height as far as it is not by its contents or its width, and whether
         // a percentage in it is of that.
         const height_basis = percentHeightBasis(ctx, box, available);
-        const own_height: ?f64 = if (given_height) |h| @max(0, h - frame_v) else if (given.by_contents) null else style_mod.contentSize(style, style.height, height_basis, extra_v) orelse placed_height;
+        level.pressed = isPressed(ctx, box);
+        const own_height: ?f64 = if (given_height) |h| @max(0, h - frame_v) else if (given.by_contents) null else if (level.pressed) 0 else style_mod.contentSize(style, style.height, height_basis, extra_v) orelse placed_height;
         const known_height: ?f64 = if (given_height != null) (if (given.definite) own_height else null) else if (own_height) |h| style_mod.clamp(style, h, style.min_height, style.max_height, height_basis, extra_v) else null;
         // (An anonymous box is ignored by a percentage in it, CSS 2 9.2.1.1: that is of
         // what the box is in.)
         const ignored = box.kind == .anonymous_block;
         const around: [2]?f64 = .{ available.width, available.height };
         const known: Known = if (ignored) .{ .box = index, .around = around, .height = available.height, .quirk_height = available.quirk_height } else .{ .box = index, .around = around, .height = known_height, .quirk_height = known_height orelse if (passesQuirkHeight(box)) available.quirk_height else null };
-        const sizes: ?Intrinsic = if (box.replaced == .no and isHeldByContents(style) and (given_width == null or growsWithContents(style)))
+        const sizes: ?Intrinsic = if (box.replaced == .no and !is_cell and isHeldByContents(style) and (given_width == null or part == .table))
             // (What its contents take where its height is known is what the ratio says.)
             (if (style.aspect_ratio > 0 and known_height != null) evenly(ratioWidth(style, known_height.?, extra_h, extra_v)) else bothByRatio(style, try widthsAs(ctx, known), height_basis, extra_h, extra_v))
         else
@@ -1120,14 +1147,14 @@ pub const Midway = struct {
             }
             content_width = within(style, content_width, cb_width, extra_h, sizes, fill);
         } else {
-            // A table's auto width is its content's (CSS Tables 3 3.9.2,
-            // approximated): shrink-to-fit. So is a button's: "if the computed value of
+            // A table's auto width is its content's (CSS Tables 3 3.9.1):
+            // shrink-to-fit. So is a button's: "if the computed value of
             // 'inline-size' is 'auto', then the used value is the fit-content inline size"
             // (HTML 15.5.3), but between two insets (Chrome and Firefox). And so is that
             // of a flex container whose lines are vertical: it is how high the lines
             // make it, its "block size" (CSS Writing Modes 4 7.3).
             const of_contents = box.html_role.isButton() or (box.isFlexContainer() and style.writing_mode != .horizontal_tb);
-            const width_mode: WidthMode = if (style.display.inner == .table) .shrink else if (stretched != null) .normal else if (of_contents) .shrink else mode;
+            const width_mode: WidthMode = if (part == .table) .shrink else if (stretched != null) .normal else if (of_contents) .shrink else mode;
             // From its content: a change inside it may change its width
             // (incremental.zig lays it out again).
             box.flags.shrink = width_mode == .shrink or isNamed(style.width);
@@ -1136,6 +1163,8 @@ pub const Midway = struct {
             content_width = within(style, content_width, cb_width, extra_h, sizes, fill);
         }
         if (sizes != null) box.flags.shrink = true;
+        level.grid_width = content_width;
+        if (part == .table) content_width = try table.shownWidth(ctx, index, content_width, &known);
         // 10.3.3's constraint: auto margins take what is left (both: centred), and
         // are 0 where that is less than nothing; over-constrained, the end margin
         // gives (ltr: the right one).
@@ -1164,7 +1193,7 @@ pub const Midway = struct {
         // height with a preferred aspect ratio is the width's through it (CSS
         // Sizing 4), as a minimum the content may exceed (its automatic minimum).
         // One that is called after its contents (`max-content`) is an automatic one.
-        const ratio_height = if (replaced_height == null and own_height == null) ratioHeight(style, content_width, extra_h, extra_v) else null;
+        const ratio_height = if (replaced_height == null and own_height == null and !is_cell) ratioHeight(style, content_width, extra_h, extra_v) else null;
         const specified_height = replaced_height orelse own_height;
         const bfc = establishesBfc(tree, box);
         const shares = !bfc and available.floats != null;
@@ -1201,7 +1230,7 @@ pub const Midway = struct {
         const may_collapse_through = !top_separated and zero_height and frame_v == 0;
         box.baseline = std.math.nan(f64);
 
-        level.contents = if (box.isDrawing()) (if (box.first_child == box_tree.none) .none else .foreign) else if (box.replaced != .no) .none else if (box.isItemContainer()) .items else if (box.html_role == .frameset) .frames else if (hasOnlyInlineChildren(tree, index)) .inline_level else .blocks;
+        level.contents = if (box.isDrawing()) (if (box.first_child == box_tree.none) .none else .foreign) else if (box.replaced != .no) .none else if (box.isItemContainer()) .items else if (part == .table) .table else if (box.html_role == .frameset) .frames else if (hasOnlyInlineChildren(tree, index)) .inline_level else .blocks;
         level.content_height = replaced_height orelse 0;
         if (box.replaced != .no) box.baseline = replaced.baseline(box, tree.naturals.get(index), replaced_height.?) orelse std.math.nan(f64);
         level.lines_end = null;
@@ -1305,7 +1334,7 @@ pub const Midway = struct {
         const own_floats = &level.own_floats;
         const result = &level.result;
         var content_height = level.content_height;
-        if (level.contents == .items) {
+        if (level.contents == .items or level.contents == .table) {
             content_height = level.flow.end;
             box.baseline = if (level.flow.baseline) |b| b + border[top] + box.padding[top] else std.math.nan(f64);
         } else if (level.contents == .blocks) {
@@ -1336,7 +1365,7 @@ pub const Midway = struct {
         // WPT css-overflow/line-clamp/line-clamp-with-floats-016 and -017). (What a
         // box would be of itself contains them too, for one that is held by that; and
         // so do the contents that are moved as one.)
-        if (bfc and (level.specified_height == null or isHeldHigh(style) or alignsContents(style)) and style.line_clamp == 0) if (own_floats.lowest()) |bottom_edge| {
+        if (bfc and (level.specified_height == null or isHeldHigh(style) or alignsContents(style) or box.part() == .cell) and style.line_clamp == 0) if (own_floats.lowest()) |bottom_edge| {
             content_height = @max(content_height, bottom_edge);
         };
         const contents_height = content_height;
@@ -1389,6 +1418,8 @@ pub const Midway = struct {
         box.more.asked_inside = level.child_available.baseline;
         box.flags.collapses_through = result.collapses_through;
         box.cache = .{ .width = available.width, .height = optional(available.height), .quirk_height = optional(available.quirk_height), .top = result.top, .bottom = result.bottom };
+        // (It is as high as anything else when its cell is not measured.)
+        if (level.pressed) box.cache.width = std.math.nan(f64);
         if (tree.itemOf(index)) |item| {
             item.given = item.offered;
             item.contents = .{ .height = contents_height, .end = ends };
@@ -1409,9 +1440,12 @@ pub const Midway = struct {
 
     /// How high the content box of the box is, if its contents are `contents` high.
     pub fn usedHeight(level: *const Midway, ctx: *const Context, index: Index, available: *const Available, contents: f64) f64 {
+        // A table's height is that of its rows, whatever is said of it.
+        if (level.contents == .table) return contents;
         // Its container has said it.
         if (ctx.tree.itemOf(index)) |item| if (!std.math.isNan(item.offered.height)) return level.specified_height.?;
         const box = ctx.tree.get(index);
+        if (box.part() == .cell) return contents;
         const style = level.style;
         var height = level.specified_height orelse contained(box, contents);
         // CSS Sizing 4 4.3: its automatic minimum is what its contents take.
@@ -1441,9 +1475,13 @@ pub const Midway = struct {
     }
 };
 
-/// Whether the contents of a block container of that style may begin below its top (`belowTop`).
+/// Whether the contents of a block container of that style may begin below its top (`belowTop`). (Its table moves those of a cell: table.zig.)
 fn alignsContents(style: *const LayoutStyle) bool {
-    return style.align_content.position != .normal or (style.display.box == .internal and style.display.internal == .table_cell and style.vertical_align.kind != .baseline);
+    return style.align_content.position != .normal and !isCell(style);
+}
+
+fn isCell(style: *const LayoutStyle) bool {
+    return style.display.box == .internal and style.display.internal == .table_cell;
 }
 
 /// How far below the top of a block container's content box its contents begin, "the entire
@@ -1456,19 +1494,11 @@ fn alignsContents(style: *const LayoutStyle) bool {
 /// container too, whose first lines nobody could scroll to otherwise; in Safari it is not
 /// (RenderBlockFlow::shiftForAlignContent). docs/deviations.md.
 pub fn belowTop(style: *const LayoutStyle, free: f64) f64 {
-    const is_cell = style.display.box == .internal and style.display.internal == .table_cell;
-    if (!is_cell and (style.display.box != .normal or (style.display.inner != .flow and style.display.inner != .flow_root))) return 0;
+    if (style.display.box != .normal or (style.display.inner != .flow and style.display.inner != .flow_root)) return 0;
     if (free < 0 and !style.align_content.unsafe) return 0;
     return switch (style.align_content.position) {
         .center, .space_around, .space_evenly => free / 2,
         .end, .flex_end, .last_baseline => free,
-        // A table's cell: as `vertical-align` says. (APPROXIMATION: one on the baseline of its
-        // row stands at the top.)
-        .normal => if (is_cell) switch (style.vertical_align.kind) {
-            .middle => free / 2,
-            .bottom => free,
-            else => 0,
-        } else 0,
         else => 0,
     };
 }
@@ -1811,7 +1841,7 @@ const Children = struct {
         self.* = .{
             .stack = .{ .at_top = !top_separated, .trimming_start = ctx.tree.get(index).style.margin_trim_block_start },
             .trailing_through = .empty,
-            .unchanged = if (available.clamp == null) Unchanged.of(ctx, ctx.tree.get(index), available) else null,
+            .unchanged = if (available.clamp == null and ctx.restricted != index) Unchanged.of(ctx, ctx.tree.get(index), available) else null,
             .it = ctx.tree.children(index),
             .child = box_tree.none,
             .offer = undefined,
@@ -2254,21 +2284,14 @@ fn ofContents(sizes: Intrinsic, available: f64, kind: platform.LayoutLength.Kind
 }
 
 /// Whether the least or the largest width of a box of `style` is of what is in
-/// it: it is named so, or the box is a table that `growsWithContents`.
+/// it: it is named so, or the box is a table, which is as wide as its columns need,
+/// whatever width it has (CSS Tables 3 3.9.1; table_columns.zig `limits`).
 pub fn isHeldByContents(style: *const LayoutStyle) bool {
-    return growsWithContents(style) or isNamed(style.min_width) or isNamed(style.max_width);
+    return isTable(style) or isNamed(style.min_width) or isNamed(style.max_width);
 }
 
-fn isTable(style: *const LayoutStyle) bool {
+pub fn isTable(style: *const LayoutStyle) bool {
     return style.display.box == .normal and style.display.inner == .table;
-}
-
-/// Whether it is a table that is as wide as its contents need, whatever width it
-/// has (CSS Tables 3 3.9.1): any but one in fixed mode (3.5.1), whose columns are
-/// as wide as it and its first row say.
-pub fn growsWithContents(style: *const LayoutStyle) bool {
-    if (!isTable(style)) return false;
-    return !style.table_layout_fixed or style.width.kind == .auto or style.width.kind == .max_content;
 }
 
 /// Whether a box of `style` is a table, or a part of one that has no box here.
@@ -2291,7 +2314,7 @@ pub fn within(style: *const LayoutStyle, width: f64, basis: ?f64, extra: f64, si
     const most = if (isNamed(style.max_width)) ofContents(own, room, style.max_width.kind) else style_mod.clamp(style, width, .{}, style.max_width, basis, extra);
     const held = @min(width, most);
     const least = if (isNamed(style.min_width)) ofContents(own, room, style.min_width.kind) else style_mod.clamp(style, held, style.min_width, .{ .kind = .none }, basis, extra);
-    return @max(held, least, if (growsWithContents(style)) own.min else 0);
+    return @max(held, least, if (isTable(style)) own.min else 0);
 }
 
 /// Whether the least or the largest height of a box of `style` is of what is in it.
@@ -2362,6 +2385,8 @@ noinline fn heightOf(ctx: *const Context, index: Index, passes: bool) ?f64 {
         const style = box.style;
         // CSS 2 9.2.1.1: a percentage is of what an anonymous block is in.
         if (box.kind == .anonymous_block or box.kind == .inline_box) continue;
+        // (A cell is asked before its row has a height: a percentage makes none, whatever height the table is given. Chrome and Firefox.)
+        if (style.height.has_percent and box.part() == .cell) break null;
         if (!style.height.has_percent and !isStretched(tree, at) and style.height.kind != .stretch) {
             const frame = Frame.of(style, 0);
             const own = style_mod.contentSize(style, style.height, null, frame.extra) orelse {
@@ -2429,6 +2454,8 @@ pub fn intrinsicContent(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
     if (try intrinsicOfItself(ctx, index, &out)) return try remembered(ctx, index, out);
     if (ctx.tree.get(index).isFlexContainer()) {
         out = try flex.intrinsic(ctx, index);
+    } else if (ctx.tree.get(index).part() == .table) {
+        out = try table.intrinsic(ctx, index);
     } else if (ctx.tree.get(index).isGridContainer()) {
         out = try grid.intrinsic(ctx, index);
     } else if (hasOnlyInlineChildren(ctx.tree, index)) {
@@ -2731,12 +2758,12 @@ pub fn roomOf(tree: *const Tree, viewport: platform.Size, index: Index) Room {
             if (!holds(a, placed_as)) continue;
             if (a.kind == .inline_box) return roomOfInline(tree, at);
             const x, const y = tree.absolute(at);
-            const border = a.border();
+            const edges = a.edges();
             var room: Room = .{
-                .x = x + border[left],
-                .y = y + border[top],
-                .width = a.width - border[left] - border[right],
-                .height = a.height - border[top] - border[bottom],
+                .x = x + edges[left],
+                .y = y + edges[top],
+                .width = a.width - edges[left] - edges[right],
+                .height = a.height - edges[top] - edges[bottom],
                 .direction = a.style.direction,
                 .writing_mode = a.style.writing_mode,
             };

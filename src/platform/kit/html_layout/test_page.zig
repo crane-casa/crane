@@ -406,6 +406,7 @@ pub const Style = struct {
             .{ "grid", .{ .outer = .block, .inner = .grid } },
             .{ "inline-grid", .{ .outer = .inline_, .inner = .grid } },
             .{ "table", .{ .outer = .block, .inner = .table } },
+            .{ "inline-table", .{ .outer = .inline_, .inner = .table } },
             .{ "table-row", .{ .box = .internal, .internal = .table_row } },
             .{ "table-cell", .{ .box = .internal, .internal = .table_cell } },
             .{ "none", .{ .box = .none } },

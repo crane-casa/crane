@@ -66,9 +66,15 @@ fn absolute() LayoutStyle {
     return style;
 }
 
-fn cell() LayoutStyle {
+fn table() LayoutStyle {
     var style = test_tree.block();
-    style.display = .{ .box = .internal, .internal = .table_cell };
+    style.display = .{ .outer = .block, .inner = .table };
+    return style;
+}
+
+fn part(internal: platform.LayoutDisplay.Internal) LayoutStyle {
+    var style = test_tree.block();
+    style.display = .{ .box = .internal, .internal = internal };
     return style;
 }
 
@@ -79,7 +85,7 @@ fn fitted() LayoutStyle {
 }
 
 test "an element in more boxes than a box can be in has none, nor has anything under it, whatever kind they are" {
-    const kinds = [_]LayoutStyle{ test_tree.block(), test_tree.inlineBox(), test_tree.inlineBlock(), flex(), flexed(.column, .nowrap), flexed(.column, .wrap), grid(.block), floated(), absolute(), cell(), fitted() };
+    const kinds = [_]LayoutStyle{ test_tree.block(), test_tree.inlineBox(), test_tree.inlineBlock(), flex(), flexed(.column, .nowrap), flexed(.column, .wrap), grid(.block), floated(), absolute(), fitted() };
     for (kinds, 0..) |style, kind| {
         errdefer std.debug.print("kind {d}\n", .{kind});
         var f = try Fixture.init();
@@ -100,13 +106,17 @@ test "an element in more boxes than a box can be in has none, nor has anything u
     }
 }
 
-test "a details element's contents are in a box that counts too: a chain of them is as many boxes deep as any other" {
+test "a details element's contents are in a box that counts too, and so is a cell that is in no table: a chain of them is as many boxes deep as any other" {
+    var details = test_tree.block();
+    details.details = true;
+    details.details_open = true;
+    for ([_]LayoutStyle{ details, part(.table_cell) }) |style| try expectTwiceAsDeep(style);
+}
+
+fn expectTwiceAsDeep(style: LayoutStyle) !void {
     var f = try Fixture.init();
     defer f.deinit();
     _, const body = try test_tree.page(&f.tree);
-    var style = test_tree.block();
-    style.details = true;
-    style.details_open = true;
     const first = try chain(&f, body, max_depth, style);
     // Each is in two boxes for each one above it.
     const last_box = first + (max_depth - 1 - above) / 2;
@@ -290,7 +300,8 @@ test "a page as deep as a box can be takes 3 MB of the stack at the most, and 2 
     // the most were 2,800 bytes in a Debug build and 1,728 in an optimized one, of
     // the floats and the inline-blocks; the blocks took 2,656 and 1,472.
     const most: usize = if (builtin.mode == .debug) 3072 else 2048;
-    const Kind = struct { what: []const u8, styles: []const LayoutStyle, beside: bool = false };
+    // How many boxes each of the elements of `styles` is for, too: a cell that is in no table is in one of nobody.
+    const Kind = struct { what: []const u8, styles: []const LayoutStyle, beside: bool = false, boxes: usize = 1 };
     const kinds = [_]Kind{
         .{ .what = "blocks", .styles = &.{test_tree.block()} },
         .{ .what = "blocks after a text", .styles = &.{test_tree.block()}, .beside = true },
@@ -315,13 +326,16 @@ test "a page as deep as a box can be takes 3 MB of the stack at the most, and 2 
         .{ .what = "floats after a text", .styles = &.{floated()}, .beside = true },
         .{ .what = "floats and blocks", .styles = &.{ floated(), test_tree.block() } },
         .{ .what = "absolutely positioned boxes", .styles = &.{absolute()} },
-        .{ .what = "cells", .styles = &.{cell()} },
+        .{ .what = "tables", .styles = &.{ table(), part(.table_row), part(.table_cell) } },
+        .{ .what = "tables of one row and nothing else", .styles = &.{ table(), part(.table_cell) } },
+        .{ .what = "cells without a table", .styles = &.{part(.table_cell)}, .boxes = 2 },
+        .{ .what = "captions", .styles = &.{ table(), part(.table_caption) } },
         .{ .what = "widths by content", .styles = &.{fitted()} },
         .{ .what = "widths by content, each after a text", .styles = &.{fitted()}, .beside = true },
     };
     var over: usize = 0;
     for (kinds) |kind| {
-        const bytes = try stackOfALevel(kind.styles, kind.beside);
+        const bytes = try stackOfALevel(kind.styles, kind.beside) / kind.boxes;
         if (bytes <= most) continue;
         over += 1;
         std.debug.print("{s} in one another take {d} bytes of the stack each, and {d} are for them\n", .{ kind.what, bytes, most });

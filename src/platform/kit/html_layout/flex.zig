@@ -258,11 +258,9 @@ pub fn layOutAfter(ctx: *block.Context, index: Index) void {
 /// Item `index`, just laid out in `offer` with no height given, is so high. `placed`: what
 /// is in it has its place too.
 pub fn keepMeasure(ctx: *const block.Context, index: Index, offer: *const block.Available, width: f64, placed: bool) Allocator.Error!void {
-    const tree = ctx.tree;
-    const box = tree.get(index);
-    const record = tree.itemOf(index).?;
-    const before = record.measured;
-    record.measured = .{
+    const box = ctx.tree.get(index);
+    const record = ctx.tree.itemOf(index).?;
+    return remember(ctx, index, .{
         .available_width = offer.width,
         .available_height = offer.height orelse nan,
         .given_width = width,
@@ -273,7 +271,16 @@ pub fn keepMeasure(ctx: *const block.Context, index: Index, offer: *const block.
         .height = box.height,
         .contents = if (style_mod.holdsHeight(box.style)) @max(0, box.style.contain_intrinsic_height) else record.contents.height,
         .baseline = box.baseline,
-    };
+    });
+}
+
+/// `measured` is what item `index` answered last, and what it had answered before is kept if it
+/// was asked something else.
+pub fn remember(ctx: *const block.Context, index: Index, measured: box_tree.Item.Measure) Allocator.Error!void {
+    const tree = ctx.tree;
+    const record = tree.itemOf(index).?;
+    const before = record.measured;
+    record.measured = measured;
     if (!record.measure_holds) {
         if (tree.keptAnswers(index)) |kept| kept.measures.clearRetainingCapacity();
     } else if (!before.isOf(&record.measured)) {
@@ -911,7 +918,7 @@ const Flex = struct {
         item.by_contents = base == null;
         const min = if (across) style.min_width else style.min_height;
         const max = if (across) style.max_width else style.max_height;
-        item.asks = item.by_contents or block.isNamed(min) or block.isNamed(max) or block.growsWithContents(style) or
+        item.asks = item.by_contents or block.isNamed(min) or block.isNamed(max) or block.isTable(style) or
             (self.hasAutomaticMinimum(box) and !self.staysAbove(box, item, base.?));
         if (!item.asks or box.replaced != .no) return .nothing;
         return if (across) .widths else .height;
@@ -1001,7 +1008,7 @@ const Flex = struct {
         item.least = if (self.hasAutomaticMinimum(box))
             (if (item.asks) @min(self.specified(box, item) orelse inf, contents.suggested, item.most) else 0)
         else if (block.isNamed(min)) contents.named(min.kind, room) else if (min.kind == .stretch) filling_size orelse 0 else if (style_mod.resolve(style, min, main)) |least| @max(0, least - extra) else 0;
-        if (block.growsWithContents(style)) item.least = @max(item.least, contents.least);
+        if (block.isTable(style)) item.least = @max(item.least, contents.least);
         item.most = @max(item.most, item.least);
         item.hypothetical = @max(item.least, @min(item.most, item.base));
         item.main = item.hypothetical;

@@ -711,6 +711,15 @@ container (`align_self`, `flex_grow`, `flex_shrink`, `flex_basis`, `order`) is i
 not know what the element is in, and a renderer reads these where it lays the box out as an item. So `min_width` and
 `min_height` may be `auto`: 0, but for an item, which has its automatic minimum (4.5).
 
+**Tables** (CSS Tables 3; GitHub #512). Which box is what part of a table its `display` says, and what a table says for
+all that is in it is in its own `LayoutStyle`: `table_layout_fixed`, `border_collapse` and `border_spacing`. The parts say
+`caption_bottom` and `border_hidden`. Over how many columns and rows a cell is, and how many columns a `col` or a
+`colgroup` is for, are attributes (`colspan`, `rowspan`, `span`; `nowrap` in quirks mode), which a renderer reads of the
+HTML elements of these names; it hears of a change as an `.attribute` report. The box of a table's element is that of its
+wrapper, around the table and its captions (CSS 2 17.4): `layoutBox`, `boxSize` and `clientRects` answer with that, whose
+client box is all of it, since it has no border, and `usedBox` and `contentBox` with the table's own content box. Of a cell
+whose table's borders collapse the border is half of what stands on each side.
+
 **Grids** (CSS Grid 2; GitHub #512). What a grid container says of its tracks, the names of their lines, its areas and the
 way that its items go is in `LayoutStyle.grid`, null for one that says nothing and for any other box; where a box is to
 be in a grid is in `LayoutStyle.placement`, null for one that says nothing, and in the style of any box, as what an item

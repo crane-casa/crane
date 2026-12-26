@@ -67,6 +67,7 @@ pub const Fixture = struct {
         } else if (n.has_style) {
             std.debug.print(" {s}/{s}/{s} pos={s} float={s} w={s}:{d} h={s}:{d} ws={s} fs={d}{s}", .{ @tagName(st.display.box), @tagName(st.display.outer), @tagName(st.display.inner), @tagName(st.position), @tagName(st.float), @tagName(st.width.kind), st.width.px, @tagName(st.height.kind), st.height.px, @tagName(st.white_space_collapse), st.font_size, if (st.size_container) " (a size container)" else "" });
             if (n.of_container) |percent| std.debug.print(" ({d}% of its container)", .{percent});
+            if (st.display.box == .internal) std.debug.print(" {s}", .{@tagName(st.display.internal)});
             dumpRest(&st);
             std.debug.print("\n", .{});
         } else std.debug.print("\n", .{});
@@ -296,6 +297,9 @@ pub const Fixture = struct {
             const height = if (!root.style.holdsHeight(box.style)) 0 else @max(0, box.height - border[0] - border[2] - box.padding[0] - box.padding[2]);
             const told: platform.Size = self.tree.told.get(node) orelse .{ .width = -1, .height = -1 };
             if (@abs(told.width - width) < 1e-6 and @abs(told.height - height) < 1e-6) continue;
+            self.dump(TestTree.document.id, 0);
+            std.debug.print("BOXES\n", .{});
+            dumpBoxes(tree, tree.root, 0);
             std.debug.print("after: {s}\ncontainer {d} is {d}x{d}, and was said to be {d}x{d}\n", .{ self.log.items, node, width, height, told.width, told.height });
             return error.TestUnexpectedResult;
         }
@@ -313,6 +317,11 @@ pub const Fixture = struct {
         for (tree.boxes.items) |*box| {
             if (box.flags.free) continue;
             const count = try holders.getOrPutValue(testing.allocator, box.style, 0);
+            count.value_ptr.* += 1;
+        }
+        // (And one that a box has in another's place: `Tree.useStyle`.)
+        for (tree.node_styles.values()) |style| {
+            const count = try holders.getOrPutValue(testing.allocator, style, 0);
             count.value_ptr.* += 1;
         }
         for (tree.styles.set.keys()) |kept| try testing.expectEqual(holders.get(&kept.style) orelse 0, kept.refs);
@@ -347,7 +356,8 @@ fn dumpBoxes(tree: *root.box_tree.Tree, index: root.box_tree.Index, depth: usize
     const box = tree.get(index);
     for (0..depth) |_| std.debug.print("  ", .{});
     const ax, const ay = tree.absolute(index);
-    std.debug.print("[{d}] node {d} {s} rel {d},{d} abs {d},{d} {d}x{d} m={d},{d} laid={} frags={d}", .{ index, box.node.id, @tagName(box.kind), box.x, box.y, ax, ay, box.width, box.height, box.margin[0], box.margin[3], box.flags.laid_out, box.fragment_count });
+    std.debug.print("[{d}] node {d} {s} rel {d},{d} abs {d},{d} {d}x{d} m={d},{d} b={d} laid={} frags={d}", .{ index, box.node.id, @tagName(box.kind), box.x, box.y, ax, ay, box.width, box.height, box.margin[0], box.margin[3], box.baseline, box.flags.laid_out, box.fragment_count });
+    if (box.part() != .none) std.debug.print(" {s}", .{@tagName(box.part())});
     if (box.fragment_count > 0) {
         const r = tree.fragmentsOf(box)[0];
         std.debug.print(" f0={d},{d} {d}x{d}", .{ r.x, r.y, r.width, r.height });
@@ -3270,6 +3280,7 @@ const Fuzz = struct {
     /// What a new element is called.
     fn newName(self: *Fuzz) []const u8 {
         if (!self.skipsContents()) return "div";
+        if (self.drawsTables() and self.rand.boolean()) return ([_][]const u8{ "td", "th", "td", "col", "colgroup", "table" })[self.rand.uintLessThan(usize, 6)];
         if (self.version >= 29 and self.rand.uintLessThan(u8, 5) == 0) return "svg";
         if (self.version >= 22 and self.rand.uintLessThan(u8, 5) == 0) return "wbr";
         if (self.version >= 19 and self.rand.uintLessThan(u8, 5) == 0) return "select";
@@ -3487,9 +3498,53 @@ const Fuzz = struct {
         }
         if (self.version < 30) return s;
         self.asStretched(&s);
-        if (self.version < 31) return s;
+        if (self.drawsTables()) self.asPart(&s);
+        if (self.version < 32) return s;
         self.asGrid(&s) catch @panic("a grid of the fuzz is none");
         return s;
+    }
+
+    /// Version 31 has tables, 32 grids, and 33 both.
+    fn drawsTables(self: *const Fuzz) bool {
+        return self.version >= 31 and self.version != 32;
+    }
+
+    /// Two thirds of the boxes in the flow are tables, or parts of one, wherever they are.
+    fn asPart(self: *Fuzz, s: *LayoutStyle) void {
+        const r = self.rand;
+        s.border_spacing = if (r.boolean()) @splat(0) else .{ @floatFromInt(r.uintLessThan(u32, 8)), @floatFromInt(r.uintLessThan(u32, 8)) };
+        s.border_collapse = r.uintLessThan(u8, 3) == 0;
+        s.caption_bottom = r.uintLessThan(u8, 4) == 0;
+        if (r.uintLessThan(u8, 6) == 0) s.border_hidden = r.uintLessThan(u8, 16);
+        for (&s.border, 0..) |*border, side| if (s.border_hidden >> @intCast(side) & 1 != 0) {
+            border.* = 0;
+        };
+        if (s.display.box != .normal or s.float != .none or (s.position != .static and s.position != .relative) or r.uintLessThan(u8, 3) == 0) return;
+        if (r.uintLessThan(u8, 3) == 0) s.visibility = .visible;
+        if (r.uintLessThan(u8, 4) == 0) {
+            s.display.inner = .table;
+            s.display.list_item = false;
+            s.table_layout_fixed = r.uintLessThan(u8, 3) == 0;
+        } else {
+            const kinds = [_]platform.LayoutDisplay.Internal{ .table_row, .table_row, .table_row, .table_cell, .table_cell, .table_cell, .table_cell, .table_row_group, .table_row_group, .table_header_group, .table_footer_group, .table_caption, .table_column, .table_column_group };
+            s.display = .{ .box = .internal, .internal = kinds[r.uintLessThan(usize, kinds.len)] };
+            s.vertical_align = .{ .kind = ([_]platform.LayoutVerticalAlign.Kind{ .baseline, .top, .middle, .bottom })[r.uintLessThan(usize, 4)] };
+        }
+        // (None of these is of a table or of a part of one: dom.layout_source. A table that said how large it is to what is in it
+        // would be as wide as that makes it.)
+        s.size_containment = .none;
+        s.size_container = false;
+        s.line_clamp = 0;
+        if (r.uintLessThan(u8, 3) == 0) s.width = self.amount(150);
+        if (r.uintLessThan(u8, 3) == 0) s.height = self.amount(100);
+        if (r.uintLessThan(u8, 8) == 0) s.visibility = .collapse;
+    }
+
+    /// Over how many columns and rows cell or column `id` is.
+    fn span(self: *Fuzz, id: u64) !void {
+        const r = self.rand;
+        const counts = [_][]const u8{ "1", "2", "3", "0", " +2", "-1", "x", "5" };
+        try self.f.tree.setAttribute(id, ([_][]const u8{ "colspan", "rowspan", "span" })[r.uintLessThan(usize, 3)], counts[r.uintLessThan(usize, counts.len)]);
     }
 
     /// Sizes that fill what the box is in, and contents that stand in the middle of their
@@ -3603,6 +3658,7 @@ const Fuzz = struct {
     /// What a new element of that name has besides a style.
     fn dress(self: *Fuzz, id: u64) !void {
         self.decide(id);
+        if (self.drawsTables() and self.rand.uintLessThan(u8, 3) == 0) try self.span(id);
         if (self.version >= 29) {
             const n = self.f.tree.at(id);
             if (std.mem.eql(u8, n.name, "svg")) n.namespace = .svg else if (self.rand.boolean()) self.draw(id);
@@ -3780,6 +3836,11 @@ const Fuzz = struct {
             const element = self.elements.items[r.uintLessThan(usize, self.elements.items.len)];
             if (f.tree.at(element).foreign == null) return;
             self.draw(element);
+            return f.mutated(element, .attribute);
+        }
+        if (self.drawsTables() and self.elements.items.len != 0 and r.uintLessThan(u8, 6) == 0) {
+            const element = self.elements.items[r.uintLessThan(usize, self.elements.items.len)];
+            try self.span(element);
             return f.mutated(element, .attribute);
         }
         switch (r.uintLessThan(u8, if (self.version >= 2) 7 else 6)) {
@@ -4965,9 +5026,9 @@ test "fuzz (version 29): drawings whose foreignObjects come and go, grow, turn a
     for (0..90) |n| try fuzzRoundWith(prng.random().int(u64), 29, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
 }
 
-test "fuzz (version 31): grids among them, their tracks of every kind, their items placed by lines, names, spans or not at all: every box is where the whole layout has it (GitHub #512)" {
+test "fuzz (version 32): grids among them, their tracks of every kind, their items placed by lines, names, spans or not at all: every box is where the whole layout has it (GitHub #512)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x3512);
-    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 31, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 32, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }
 
 test "fuzz (version 26), of few changes: what a container keeps of its items is old once something in one of them is another one (GitHub #512)" {
@@ -4978,4 +5039,43 @@ test "fuzz (version 26), of few changes: what a container keeps of its items is 
 test "fuzz (version 30): boxes that fill what they are in, blocks whose contents stand in their middle or at their end, and boxes that align the blocks in them: every one is where the whole layout has it (GitHub #1395, #1390, #1489)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1395);
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 30, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
+}
+
+test "fuzz (version 31): tables and their parts, in one another and in anything else, over some columns and rows, with borders that collapse, hidden rows and columns: every box is where the whole layout has it (GitHub #512)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x3512);
+    for (0..90) |n| try fuzzRoundWith(prng.random().int(u64), 31, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
+}
+
+test "fuzz (version 33): tables and grids in one another and in anything else: every box is where the whole layout has it (GitHub #512)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x33512);
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 33, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
+}
+
+test "fuzz rounds that once differed (version 33): a caption in a table of nobody's, whose direction is another one with that of the inline box it is in; a table left what is around it to be laid out (GitHub #512)" {
+    try fuzzRoundWith(0xd298bd6649ba7d36, 33, .{ .marks = true, .changes = 40 });
+    try fuzzRoundWith(0x41222b6d9db6512e, 33, .{ .marks = false, .changes = 40 });
+}
+
+test "fuzz rounds that once differed (version 31): something in an item was still to be laid out when its container asked it again; cells had the borders of a table that they were in no longer; what stood in a cell had been moved with its contents; a table had been measured at another width; one was asked how wide it is before it heard of a cell; what takes no room in a cell that is measured was as high as in one that is not; a box in a cell of nobody's did not hear of a row that begins at the other side; a group of rows forgot that it had such a cell; and a details element had boxes in a group of columns (GitHub #512)" {
+    try fuzzRoundWith(0x35afd301d15c387d, 31, .{ .marks = true, .changes = 40 });
+    try fuzzRoundWith(0xd217e52e97f8abf, 31, .{ .marks = true, .changes = 40 });
+    try fuzzRoundWith(0x6d5526e945884d76, 31, .{ .marks = false, .changes = 40 });
+    try fuzzRoundWith(0xc4259546589361c, 31, .{ .marks = true, .changes = 40 });
+    try fuzzRoundWith(0x441bd7b59640e148, 31, .{ .marks = false, .changes = 3 });
+    try fuzzRoundWith(0x345b850579e1e06a, 31, .{ .marks = false, .changes = 3 });
+    try fuzzRoundWith(0x36bf356549f82adb, 31, .{ .marks = false, .changes = 1 });
+    try fuzzRoundWith(0x6909c96f4493f33d, 31, .{ .marks = false, .changes = 40 });
+    try fuzzRoundWith(0x1a2ba573ddf0b243, 31, .{ .marks = true, .changes = 3 });
+    try fuzzRoundWith(0x3697a294e5dbd9e3, 31, .{ .marks = false, .changes = 1 });
+    // (How high a box is that says it, below one that nobody knows the height of: block.zig `heightOf`.)
+    try fuzzRoundWith(0x7ae9cd6b060aab59, 31, .{ .marks = false, .changes = 40 });
+    // (What waited in the inner cell was laid out for the second question that its table was asked: incremental.zig `markAround`.)
+    try fuzzRoundWith(0xca84449ea75d128a, 31, .{ .marks = true, .changes = 40 });
+    // (What came to one drawing out of another, whose own boxes went after the first one was asked: incremental.zig `readDrawings`.)
+    try fuzzRoundWith(0x987bd0f89ff5dc98, 31, .{ .marks = false, .changes = 40 });
+    // (A pseudo-element had its first style when its container's size was known, and the source of these tests said that nothing had changed:
+    // test_tree.zig `mix`.)
+    try fuzzRoundWith(0x714b8d1ca8232bdc, 31, .{ .marks = false, .changes = 1 });
+    // (A `<wbr>` that is called a column was one in a group of columns, with all that was in it, and is an inline box: box_tree.zig `isNoPart`.)
+    try fuzzRoundWith(0x486bbde63741b9d5, 31, .{ .marks = false, .changes = 40 });
 }

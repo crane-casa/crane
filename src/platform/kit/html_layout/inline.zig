@@ -2123,6 +2123,28 @@ pub fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!block.Intrin
     return widthsOf(&collector, index);
 }
 
+/// The table cell width calculation quirk (Quirks Mode 3.8): in how narrow such a cell can be, a picture "must not have a soft wrap opportunity before or after"
+/// it.
+fn keepsPictures(ctx: *const block.Context, index: Index) bool {
+    const box = ctx.tree.get(index);
+    return ctx.quirks == .quirks and box.part() == .cell and box.style.width.kind == .auto;
+}
+
+/// Whether piece `i` is a picture, or what is behind it on the line.
+fn isAtPicture(collector: *const Collector, i: usize) bool {
+    const pieces = collector.pieces.items;
+    if (isPicture(collector.ctx.tree, &pieces[i])) return true;
+    for (pieces[i + 1 ..]) |*next| switch (next.kind) {
+        .open, .close => {},
+        else => return isPicture(collector.ctx.tree, next),
+    };
+    return false;
+}
+
+fn isPicture(tree: *const Tree, piece: *const Piece) bool {
+    return piece.kind == .atomic and tree.get(piece.box).replaced == .image;
+}
+
 /// `intrinsic` of the pieces that `collector` has of `index`'s content.
 noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!block.Intrinsic {
     var out: block.Intrinsic = .{};
@@ -2144,7 +2166,8 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
     var before_space: ?f64 = null;
     var begun: usize = 0;
     var floats: FloatsOfLine = .{};
-    for (collector.pieces.items) |*p| {
+    const keeps_pictures = keepsPictures(collector.ctx, index);
+    for (collector.pieces.items, 0..) |*p, i| {
         if (taken_apart and p.kind != .close) {
             if (p.kind != .space) {
                 out.min = @max(out.min, run);
@@ -2232,7 +2255,7 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                         run = 0;
                     }
                 }
-                if (p.break_after) {
+                if (p.break_after and !(keeps_pictures and isAtPicture(collector, i))) {
                     out.min = @max(out.min, run + hyphen);
                     run = 0;
                 }

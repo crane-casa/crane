@@ -142,7 +142,7 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
             // border edge, as Chrome and Safari have it and WPT css/cssom-view/
             // offsetTopLeft-inline-offsetParent.html asks; Firefox has the
             // padding edge (docs/deviations.md).
-            const p_border: [4]f64 = if (pb.kind == .inline_box) @splat(0) else pb.border();
+            const p_border: [4]f64 = if (pb.kind == .inline_box) @splat(0) else pb.edges();
             offset.x = x - (px + p_border[left]);
             offset.y = y - (py + p_border[top]);
         }
@@ -194,7 +194,7 @@ pub fn contentOf(tree: *const Tree, index: Index) platform.ContentBox {
     const box = tree.get(index);
     const inline_box = isInline(box);
     return .{
-        .content = if (inline_box) .{} else contentBox(box),
+        .content = if (inline_box) .{} else contentBox(tree, index),
         .offset = .{ .width = box.width, .height = box.height },
         .inline_box = inline_box,
     };
@@ -208,7 +208,7 @@ pub fn usedBox(tree: *const Tree, frame: Frame, index: Index) platform.UsedBox {
     const style = box.style;
     const inline_box = isInline(box);
     const around = basisOf(tree, frame.viewport, index);
-    const content = contentBox(box);
+    const content = contentBox(tree, index);
     // A margin has no effect on the boxes in a table (CSS 2 8.3).
     const in_table = style.display.box == .internal and style.display.internal != .table_caption;
     var used: platform.UsedBox = .{
@@ -239,7 +239,7 @@ fn basisOf(tree: *const Tree, viewport: platform.Size, index: Index) Basis {
     const around = tree.frameOf(index);
     if (around == box_tree.none) return .{ .width = viewport.width, .height = viewport.height };
     const container = tree.get(around);
-    const content = contentBox(container);
+    const content = contentBox(tree, around);
     const definite: ?f64 = if (container.kind == .anonymous_block)
         given(container.cache.height)
     else if (!style_mod.isAuto(container.style, container.style.height, given(container.cache.height)) or (container.out_of_flow.isPositioned() and fillsDown(tree, viewport, around)))
@@ -270,7 +270,7 @@ fn usedInsets(tree: *const Tree, viewport: platform.Size, index: Index, around: 
         basis = .{ .width = viewport.width, .height = viewport.height };
         var at = tree.containingBlock(index);
         while (at != box_tree.none) : (at = tree.containingBlock(at)) if (isScrollContainer(tree, at)) {
-            const content = contentBox(tree.get(at));
+            const content = contentBox(tree, at);
             basis = .{ .width = content.width, .height = content.height };
             break;
         };
@@ -307,14 +307,18 @@ fn isInline(box: *const Box) bool {
     };
 }
 
-fn contentBox(box: *const Box) Rect {
+/// The content box of box `index`: of a table that of the table itself, whose captions are outside of it (CSS 2 17.4: what its `height` is of. In
+/// Chrome that has the captions in it, in Firefox it does not).
+fn contentBox(tree: *const Tree, index: Index) Rect {
+    const box = tree.get(index);
     const border = box.border();
     const padding = box.padding;
+    const above, const below = tree.captionsOf(index);
     return .{
         .x = padding[left],
-        .y = padding[top],
+        .y = padding[top] + above,
         .width = @max(0, box.width - border[left] - border[right] - padding[left] - padding[right]),
-        .height = @max(0, box.height - border[top] - border[bottom] - padding[top] - padding[bottom]),
+        .height = @max(0, box.height - border[top] - border[bottom] - padding[top] - padding[bottom] - above - below),
     };
 }
 
@@ -331,7 +335,7 @@ fn clientBox(tree: *const Tree, frame: Frame, index: Index) Rect {
     const viewport_client = (index == tree.root and frame.quirks != .quirks) or (box.html_role == .body and frame.quirks == .quirks);
     if (viewport_client) return .{ .width = frame.viewport.width, .height = frame.viewport.height };
     if (isInline(box)) return .{};
-    const border = box.border();
+    const border = box.edges();
     const in_left, const in_right = if (box.replaced == .text_input) .{ box.padding[left], box.padding[right] } else .{ 0, 0 };
     return .{
         .x = border[left] + in_left,
@@ -359,7 +363,7 @@ noinline fn controlScrollSize(tree: *const Tree, index: Index, client: Rect) str
     const box = tree.get(index);
     const text = tree.control orelse return .{ client.width, client.height };
     if (text.index != index) return .{ client.width, client.height };
-    const content = contentBox(box);
+    const content = contentBox(tree, index);
     const across = if (isRightToLeft(box.style)) content.width - text.left else text.right;
     if (box.replaced == .text_input) return .{ @max(client.width, across), client.height };
     const before = box.padding[if (isRightToLeft(box.style)) right else left];
@@ -1112,9 +1116,10 @@ fn endOf(rect: Rect) Reach {
 }
 
 /// Whether `overflow` applies to `box`: to "block containers, flex containers,
-/// and grid containers" (CSS Overflow 3 3.1), so to no text and no inline box.
+/// and grid containers" (CSS Overflow 3 3.1), so to no text, no inline box, and no
+/// row of a table, group of them or column.
 pub inline fn takesOverflow(box: *const Box) bool {
-    return box.isFrame();
+    return box.isFrame() and !box.part().isBare();
 }
 
 /// Whether a box of `style` lets out all that overflows it: `overflow` is

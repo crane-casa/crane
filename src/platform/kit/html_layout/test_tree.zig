@@ -210,7 +210,12 @@ pub const TestTree = struct {
     }
 
     pub fn setAttribute(self: *TestTree, node: u64, name: []const u8, value: []const u8) !void {
-        try self.nodes.items[node - 1].attributes.append(self.allocator, .{ name, value });
+        const attributes = &self.nodes.items[node - 1].attributes;
+        for (attributes.items) |*attribute| if (std.mem.eql(u8, attribute[0], name)) {
+            attribute[1] = value;
+            return;
+        };
+        try attributes.append(self.allocator, .{ name, value });
     }
 
     pub fn setNatural(self: *TestTree, node: u64, natural: platform.NaturalSize) void {
@@ -684,7 +689,9 @@ pub const TestTree = struct {
     }
 
     fn mix(self: *TestTree, hasher: *std.hash.Wyhash, n: *const Node) void {
-        const has_style: u8 = @intFromBool(n.has_style);
+        // (One whose style waits for the size of its container has none yet. The
+        // first that it has is another answer than that.)
+        const has_style: u8 = @intFromBool(n.has_style and !self.isEarly(n));
         hasher.update(std.mem.asBytes(&has_style));
         const value = self.valueOf(n);
         const style_hash = style_mod.hashStyle(&value);
