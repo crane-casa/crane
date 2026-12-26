@@ -19,7 +19,7 @@ December 26, 2026, for [#1453](https://github.com/crane-casa/crane/issues/1453).
 | 0 | **A memory budget.** Each heavy step says what it needs, the build runs only what fits, and a check fails at 12 GB and keeps the figures. | Two large compiles no longer stand side by side: the test loop on arm64 Linux 21 to 12 GB, on a Mac 14 to 7 (measured) | next |
 | 1 | **Debug information only where somebody reads it.** None on our own machines, none by default where LLVM makes the code of a person's Debug build, all of it by one flag. What ships keeps names, lines and inlined frames. | Cold release 22.5 to 13.3 trillion and 41 to 19 GB (measured) | the option is made |
 | 2 | **One small program for the snapshot,** the engine's adapter and V8 alone, in place of a second browser. | That program after one changed line: 550 to 30 billion instructions and 2.3 to 0.8 GB on x86-64 Linux, 1,002 to 33 billion and 9.4 to 0.5 GB on arm64 Linux, 982 to 42 billion and 6.4 to 0.8 GB on a Mac (measured) | made, being tested |
-| 3 | **Fewer inlined calls in a Debug build:** 205 small functions are inlined for speed, which only a release needs. | A Debug build with all debug information on arm64 Linux: 10.2 to 2.3 trillion (measured) | made, being tested |
+| 3 | **Fewer inlined calls in a Debug build:** 201 small functions are inlined for speed, which only a release needs. | A Debug build with all debug information on arm64 Linux: 10.2 to 2.3 trillion (measured) | made, being tested |
 | 4 | **Zig's analysis and LLVM in two processes,** one after the other. | The larger of the two counts, no longer their sum: a test program on arm64 Linux from 12 GB to about 9 (the two halves were measured on a Debug `crane`: 2.8 and 8.7 GB) | to do |
 | 5 | **LLVM's work in eight parts,** each a process of its own. | LLVM's share of a Debug build 8.7 to 1.7 GB (measured: a Debug `crane` made so runs pages); the thread checker 27 to about 7 GB (estimated) | proved on Crane, to be built |
 | 6 | **The code between V8 and Crane as tables** in place of a copy for each member ([#960](https://github.com/crane-casa/crane/issues/960)). | 15 to 25 % of every build on every system (estimated) | to do |
@@ -111,9 +111,9 @@ Each is an issue of its own under [#1453](https://github.com/crane-casa/crane/is
 
 ### 3. Fewer inlined calls in a Debug build
 
-- **What:** a function that is inline for its speed alone says `callconv(hot)`: inline in a release, plain in a Debug build. `invariant.assert` is one function in a Debug build and says the caller's place as before. A counter reads the number of inlined calls from a program, and it only goes down.
+- **What:** a function that is inline for its speed alone says `callconv(hot)`: inline in a release, plain in a Debug build. `invariant.assert` is one function in a Debug build and says the caller's place as before. `zig build check-inlined-calls` counts the inlined calls of a Debug `crane` from its debug information, against a number that only goes down.
 - **Measured, all debug information kept:** arm64 Linux, analysis 8,978 to 1,391 billion instructions and 4.9 to 3.8 GB, LLVM 1,263 to 946 billion and 17.8 to 12.4 GB. x86-64 Linux, whole, 701 to 565 billion, and the program 2.6 to 1.7 GB.
-- **Why it is so much:** the compiler's writer of debug information stores one record for each inlined call in a table, all under the same hash. 830,000 of them are searched one after the other.
+- **Why it is so much:** the compiler's writer of debug information stores one record for each function and each inlined call in a table, all under the same hash: 830,000 of them, searched one after the other.
 - **For a release:** two functions that are empty outside Debug make 33,900 of its 596,000 records and can go without a change of the machine code. More than that changes the shipped program's code and needs the proof of its speed.
 - **Size:** 300 to 800.
 
