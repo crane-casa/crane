@@ -260,6 +260,18 @@ const acts = [_][]const u8{
     "for (let i = 0; i < 30; i++) document.body.append(document.createElement('div').cloneNode(true))",
 };
 
+/// Whether `text` is the answer to the command `id`. An event has no "id" at its front, but one of its own may be further in: a new context's, an
+/// animation's.
+fn answers(text: []const u8, id: u32) bool {
+    return std.mem.startsWith(u8, text, "{\"id\":") and cdp_ws.responseId(text) == id;
+}
+
+test "an event that has a number of its own is no answer" {
+    try testing.expect(answers("{\"id\":5,\"result\":{}}", 5));
+    try testing.expect(!answers("{\"id\":51,\"result\":{}}", 5));
+    try testing.expect(!answers("{\"method\":\"Runtime.executionContextCreated\",\"params\":{\"context\":{\"id\":5}}}", 5));
+}
+
 const Client = struct {
     gpa: Allocator,
     arena: Allocator,
@@ -308,7 +320,7 @@ const Client = struct {
         const id = try self.send(method, params, session);
         while (try self.next(self.deadline)) |text| {
             defer self.gpa.free(text);
-            if (cdp_ws.responseId(text) == id) return try self.arena.dupe(u8, text);
+            if (answers(text, id)) return try self.arena.dupe(u8, text);
         }
         return error.NoAnswer;
     }
