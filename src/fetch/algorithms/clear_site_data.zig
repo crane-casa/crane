@@ -58,6 +58,9 @@ pub const Site = struct {
     /// ClearDataFromPrincipal, whose principal has the partition; WebKit processClearSiteDataHeader's ClientOrigin). Null below no site, an
     /// opaque origin: nothing is kept there.
     partition: ?cookiestore.PartitionKey,
+    /// The address of the request that the response answers, never followed: its answer goes into the HTTP cache after the clearing
+    /// (`HttpCache.clearOrigin`). 0: no request's.
+    writer: usize = 0,
 };
 
 /// What a Browser clears for a site: 4.2 steps 4-6 but the cookies, which the
@@ -148,5 +151,5 @@ pub fn clearSiteDataForResponse(allocator: Allocator, request: *const InternalRe
     const network = request.network orelse return;
     if (types.cookies) if (partition) |own| try network.auth_entries.removeSite(own.top_level_site, response_url);
     const clearer = network.site_data orelse return;
-    clearer.clear(clearer.context, .{ .origin = origin, .partition = partition }, types);
+    clearer.clear(clearer.context, .{ .origin = origin, .partition = partition, .writer = @intFromPtr(request) }, types);
 }

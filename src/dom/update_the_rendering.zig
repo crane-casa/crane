@@ -473,6 +473,7 @@ pub fn look(document: *runtime.Instance) Look {
             style_engine.stylesStillMoved(document);
             return .work;
         }
+        if (focus.fixupWaitsForBoxes(document)) return .work;
         if (audits and focus.fixupActs(document)) invariant.fail(@src(), "nothing was found that takes the focus from an element that is no focusable area any more");
     }
     return if (waits) .nothing else .nobody;
@@ -559,6 +560,31 @@ pub fn styleAndLayout(document: *runtime.Instance, frame: Frame) void {
     @import("scroll_events.zig").settle(document);
     // 4.
     @import("resize_observations.zig").run(document);
+}
+
+/// The styles of `document`, brought up to date apart from its frames: Document
+/// asks as its parser ends and before its `load` event, so that what the page
+/// changes from then on starts its transitions from what it had until then
+/// (GitHub #1378). CSS Transitions 1, 3, "does not define when a style change
+/// event occurs". Firefox 162 has one before the load event
+/// (nsDocumentViewer::LoadComplete flushes the layout "so it's up-to-date by
+/// the time onload is called"); Blink and WebKit as the parser ends
+/// (Document::FinishedParsing, Document::finishedParsing). Both here: a timer of
+/// the page may come before a load that waits for a picture. The first frame
+/// finds the styles as they are and makes none of them again.
+///
+/// As in step 16, where nothing of the document may start a transition or an
+/// animation nobody could tell, and none is made. A client's DOM and CSS agents
+/// are told as there: one that goes on at the load has heard of the page's
+/// sheets (GitHub #1407; Chrome 160 tells of them between DOMContentLoaded and
+/// the load event). The images and the fonts that the styles use are not
+/// selected here: a frame does that, and holds no load back.
+pub fn styleAsItLoads(document: *runtime.Instance) void {
+    if (style_engine.declaresAnimations(document)) {
+        @import("engine").runInRealm(document.ctx, recalculateStyles, document) catch {};
+    }
+    const inspector_probes = @import("inspector_probes.zig");
+    if (inspector_probes.active()) inspector_probes.renderingUpdated(document);
 }
 
 fn recalculateStyles(context: ?*anyopaque) void {

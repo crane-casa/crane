@@ -45,6 +45,8 @@ Ask it of each issue before filing, and name the reason in the table that puts i
 | 0.5 | The large web APIs: WebGL, WebGPU, WebRTC, Web Audio, HTTP/3. |
 | 0.6 | More than one process. |
 
+**0.2 is frozen from December 27, 2026** (the user, 2026-12-25: "freeze"). From then on a new issue goes into 0.2 for three reasons only: it crashes, it loses data, or it got worse than in an earlier build. Everything else, also what somebody could repair in an hour, goes to 0.3 or later, and nobody works on it before 0.2 is out. What stands in 0.2 already stays and is finished.
+
 In doubt between two, the later one: an issue moves forward when somebody meets it. Look at the milestones again once a day, at the issues opened since the last look.
 
 ## The body forms

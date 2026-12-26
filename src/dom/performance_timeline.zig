@@ -48,6 +48,8 @@ const document_activity = @import("document_activity.zig");
 const Hook = @import("hook.zig").Hook;
 const callbacks = @import("callbacks");
 const event_timing = @import("event_timing.zig");
+const frame_timing = @import("frame_timing.zig");
+const long_tasks = @import("long_tasks.zig");
 
 const Instance = runtime.Instance;
 
@@ -350,10 +352,57 @@ pub const Link = struct {
 /// availableFromTimeline and dropped entries count.
 pub const Buffer = struct {
     entries: std.ArrayListUnmanaged(*Instance) = .empty,
+    /// The entries that nobody has asked for yet (`queueRecord`): they count, and have no object.
+    unasked: std.ArrayListUnmanaged(Unasked) = .empty,
     /// null: infinite.
     max_size: ?usize,
     available_from_timeline: bool,
     dropped_entries_count: u64 = 0,
+};
+
+/// What an entry is made of whose kind the browser tells a window of by itself, whether or not the window listens. OWNED.
+///
+/// A long task is told to every window of its page, a long frame to each of its origins, and a news page has hundreds of windows, most of
+/// them an advertiser's pixel. An object for each cost it tens of milliseconds for every long task, and made the next frame a long one too
+/// (GitHub #1460). So a window where no observer asks for the kind keeps the record, and the object is made when somebody asks for what
+/// was before (`makeObjects`). Blink has a WindowPerformance make every entry as it comes; it has few, for a page's other sites have other
+/// processes.
+pub const Record = union(enum) {
+    long_task: long_tasks.Task,
+    long_frame: *LongFrame,
+
+    fn entryType(self: Record) EntryType {
+        return switch (self) {
+            .long_task => .longtask,
+            .long_frame => .@"long-animation-frame",
+        };
+    }
+
+    fn make(self: *const Record, realm: runtime.Context) !*Instance {
+        return switch (self.*) {
+            .long_task => |*task| createLongTask(realm, task),
+            .long_frame => |record| createLongAnimationFrame(realm, &record.frame),
+        };
+    }
+
+    fn deinit(self: *Record) void {
+        switch (self.*) {
+            .long_task => |*task| task.deinit(),
+            .long_frame => |record| {
+                record.frame.deinit(record.allocator);
+                record.allocator.destroy(record);
+            },
+        }
+    }
+};
+
+pub const LongFrame = struct { allocator: std.mem.Allocator, frame: frame_timing.CompletedFrame };
+
+/// An entry with no object: its record, and what queueing it gave it.
+const Unasked = struct {
+    record: Record,
+    id: u64,
+    navigation_id: u64,
 };
 
 /// One global's performance timeline. Kept by the global's Performance
@@ -428,7 +477,11 @@ pub const Timeline = struct {
         if (self.navigation_timing) |*timing| timing.deinit();
         self.navigation_timing = null;
         var it = self.buffers.iterator();
-        while (it.next()) |kv| kv.value.entries.deinit(self.allocator);
+        while (it.next()) |kv| {
+            kv.value.entries.deinit(self.allocator);
+            for (kv.value.unasked.items) |*unasked| unasked.record.deinit();
+            kv.value.unasked.deinit(self.allocator);
+        }
         self.resource.secondary_buffer.deinit(self.allocator);
         // An observer still listed must not reach back into this timeline
         // through a link its own teardown checks: the owner's generation
@@ -444,6 +497,14 @@ pub const Timeline = struct {
         return self.last_entry_id;
     }
 
+    /// Whether a registered observer asks for entries of `entry_type`.
+    fn isObserved(self: *const Timeline, entry_type: EntryType) bool {
+        for (self.observers.items) |observer| {
+            if (observer.optionsFor(entry_type) != null) return true;
+        }
+        return false;
+    }
+
     fn isRegistered(self: *const Timeline, observer: *const Observer) bool {
         for (self.observers.items) |listed| {
             if (listed == observer) return true;
@@ -455,7 +516,7 @@ pub const Timeline = struct {
 /// "determine if a performance entry buffer is full" (5.6).
 fn isBufferFull(buffer: *Buffer) bool {
     const max = buffer.max_size orelse return false;
-    if (buffer.entries.items.len < max) return false;
+    if (buffer.entries.items.len + buffer.unasked.items.len < max) return false;
     buffer.dropped_entries_count += 1;
     return true;
 }
@@ -512,6 +573,55 @@ pub fn queueEntryBuffered(timeline: *Timeline, entry: *Instance) !bool {
     return buffered;
 }
 
+/// "queue a PerformanceEntry" (5.1) that `record` is made into, which this takes: one with an object where an observer asks for its type,
+/// and else the record alone. (Of a type that every one "should be added" to its buffer.)
+pub fn queueRecord(timeline: *Timeline, record: Record) void {
+    var taken = record;
+    const entry_type = taken.entryType();
+    if (timeline.isObserved(entry_type)) {
+        defer taken.deinit();
+        const entry = taken.make(timeline.owner.ctx) catch return;
+        const generation = runtime.SlabAllocator.generationOf(entry);
+        // One that no buffer and no observer kept is the caller's to free.
+        defer entry.releaseIfUnwrapped(generation);
+        return queueEntry(timeline, entry) catch {};
+    }
+    // 1, 5 and 6. Its id and its navigationId, as of now. 7 and 8. No observer asks for it, and 13. so there is none for the task to call.
+    const id = timeline.generateId();
+    // 9-12. The buffer, unless it is full.
+    const buffer = timeline.buffers.getPtr(entry_type);
+    if (isBufferFull(buffer)) return taken.deinit();
+    buffer.unasked.append(timeline.allocator, .{ .record = taken, .id = id, .navigation_id = timeline.most_recent_navigation_id }) catch taken.deinit();
+}
+
+/// Somebody asks for the entries of `entry_type` that `timeline` has: those with no object get one, and their places among the others,
+/// which observers heard of as they came. One that there is no memory for is lost, as it would have been at its time.
+fn makeObjects(timeline: *Timeline, entry_type: EntryType) void {
+    const buffer = timeline.buffers.getPtr(entry_type);
+    if (buffer.unasked.items.len == 0) return;
+    var asked = buffer.unasked;
+    buffer.unasked = .empty;
+    defer asked.deinit(timeline.allocator);
+    for (asked.items) |*unasked| {
+        defer unasked.record.deinit();
+        const entry = unasked.record.make(timeline.owner.ctx) catch continue;
+        const generation = runtime.SlabAllocator.generationOf(entry);
+        defer entry.releaseIfUnwrapped(generation);
+        const data = dataOf(entry) orelse continue;
+        data.id = unasked.id;
+        data.navigation_id = unasked.navigation_id;
+        holdEntry(timeline.owner, entry) catch continue;
+        buffer.entries.append(timeline.allocator, entry) catch releaseEntry(timeline.owner, entry);
+    }
+    // The ids rise in the order in which the entries came.
+    const Order = struct {
+        fn before(_: void, a: *Instance, b: *Instance) bool {
+            return (dataOf(a) orelse return false).id < (dataOf(b) orelse return false).id;
+        }
+    };
+    std.sort.insertion(*Instance, buffer.entries.items, {}, Order.before);
+}
+
 /// "filter buffer by name and type" (5.5): the entries of `buffer` whose
 /// entryType is `entry_type` and whose name is `entry_name` (null: any),
 /// appended to `result` in chronological order of startTime. Returns how
@@ -540,11 +650,15 @@ pub fn filterBufferMap(timeline: *Timeline, allocator: std.mem.Allocator, entry_
         // 4. The tuple of `type`: none for a type the map has no entry for.
         const t = EntryType.fromName(wanted) orelse return result.toOwnedSlice(allocator);
         const buffer = timeline.buffers.getPtr(t);
-        if (buffer.available_from_timeline) try filterBuffer(allocator, &result, buffer.entries.items, entry_name, entry_type);
+        if (buffer.available_from_timeline) {
+            makeObjects(timeline, t);
+            try filterBuffer(allocator, &result, buffer.entries.items, entry_name, entry_type);
+        }
     } else {
         var it = timeline.buffers.iterator();
         while (it.next()) |kv| {
             if (!kv.value.available_from_timeline) continue;
+            makeObjects(timeline, kv.key);
             try filterBuffer(allocator, &result, kv.value.entries.items, entry_name, null);
         }
     }
@@ -771,6 +885,7 @@ pub fn observe(timeline: *Timeline, observer: *Observer, request: ObserveRequest
     // 7.5. buffered: the buffer's entries (those "should add entry"
     // accepts) go to the observer buffer, and the task is queued.
     if (request.buffered) {
+        makeObjects(timeline, t);
         const buffer = timeline.buffers.getPtr(t);
         for (buffer.entries.items) |entry| {
             if (!shouldAddEntry(entry, t, &options)) continue;

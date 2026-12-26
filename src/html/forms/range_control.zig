@@ -141,28 +141,30 @@ const Lines = struct {
     }
 };
 
-/// Where the thumb goes: the slider's content box, in the page.
+/// Where the thumb goes: the slider's content box.
 const Track = struct {
-    start: f64,
+    slider: *Instance,
     length: f64,
     lines: Lines,
     range: Range,
 
     fn of(slider: *Instance) ?Track {
         const inner = layout_reads.contentBox(slider) orelse return null;
-        const document = interfaces.Node.get_ownerDocument(slider) catch return null;
-        const origin = (pointer_point.contentBoxOrigin(slider) orelse return null).plus(pointer_point.viewportOrigin(document orelse return null));
         const lines: Lines = .of(slider);
         return .{
-            .start = if (lines.vertical) origin.y else origin.x,
+            .slider = slider,
             .length = if (lines.vertical) inner.content.height else inner.content.width,
             .lines = lines,
             .range = .of(slider),
         };
     }
 
+    /// How far along it `point` of the page is.
     fn along(self: Track, point: Point) f64 {
-        const from = (if (self.lines.vertical) point.y else point.x) - self.start;
+        const document = (interfaces.Node.get_ownerDocument(self.slider) catch null) orelse return 0;
+        const at = pointer_point.fromPage(document, point);
+        const inside = pointer_point.intoContentBox(self.slider, .{ .x = at.x, .y = at.y }) orelse return 0;
+        const from = if (self.lines.vertical) inside.y else inside.x;
         return if (self.lines.reversed) self.length - from else from;
     }
 

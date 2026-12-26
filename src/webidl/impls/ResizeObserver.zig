@@ -273,13 +273,22 @@ pub fn direct_constructor(realm: runtime.Context, callback: callbacks.ResizeObse
 pub fn call_observe(instance: *runtime.Instance, target: *runtime.Instance, options: webidl.Opt(dictionaries.ResizeObserverOptions)) anyerror!void {
     const internal = getInternal(instance);
     forgetCollectedTargets(instance, internal);
-    // 1. If target is in [[observationTargets]], call unobserve() with it -
-    //    the observation only: the new one takes its place at once, so what
-    //    the observer holds while it observes stays.
-    const replaced = removeObservation(internal, target);
     // 2. Let observedBox be options' box.
     const opts = if (options.was_passed) options.value else dictionaries.ResizeObserverOptions{};
     const observed_box: Box = opts.box orelse ._content_box_;
+    // 1. If target is in [[observationTargets]], call unobserve() with it -
+    //    the observation only: the new one takes its place at once, so what
+    //    the observer holds while it observes stays. A departure where the
+    //    box is the same (GitHub #1293, docs/deviations.md): that one goes on,
+    //    with the size that it last reported. The new one would have none, and
+    //    a page whose callback observes again would be called in each frame,
+    //    with an error each time. Blink (ResizeObserver::observeInternal),
+    //    Gecko (ResizeObserver::Observe) and WebKit
+    //    (ResizeObserver::observeInternal) return here.
+    for (internal.observations.items()) |*observation| {
+        if (observation.target.instance == target and observation.target.isLive() and observation.observed_box == observed_box) return;
+    }
+    const replaced = removeObservation(internal, target);
     // 3-4. A new ResizeObservation(target, observedBox), added.
     internal.observations.append(runtime.allocatorOf(instance), .{ .target = same_object.Link.to(target), .observed_box = observed_box }) catch |err| {
         if (replaced) holdWhileObserving(instance, internal);
@@ -663,29 +672,11 @@ fn invokeCallback(observer: *runtime.Instance, internal: *InternalState, entries
     const returned = try callbacks.call.ResizeObserverCallback.invoke(realm, &callback, .{ .value = .{ .instance = observer } }, .{
         .entries = entries,
         .observer = observer,
-    }, .{ .report = .{ .report = reportException, .host = realm } }, allocator);
+    }, .{ .report = @import("html").report_exception.realmReporter(realm) }, allocator);
     switch (returned) {
         .normal => |held| held.release(allocator),
         .throw => |thrown| thrown.release(),
     }
-}
-
-/// HTML "report an exception" for the callback's realm's global - or else
-/// the observer's (`host`).
-fn reportException(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
-    const observer_realm: runtime.Context = @ptrCast(@alignCast(host orelse return));
-    const realm = info.realm orelse observer_realm;
-    const record = realm.getRealm() orelse return;
-    const global: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return));
-    const extracted: runtime.ErrorInfo = .{
-        .message = info.message,
-        .filename = info.filename,
-        .lineno = info.lineno,
-        .colno = info.colno,
-        .error_value = if (info.error_value == .undefined) null else info.error_value,
-        .muted = info.muted,
-    };
-    _ = @import("html").report_exception.reportErrorInfo(global, &extracted, .{});
 }
 
 /// 3.4.6 Deliver resize loop error notification: an ErrorEvent whose message
@@ -701,9 +692,9 @@ fn deliverLoopError(document: *runtime.Instance) void {
         .lineno = 0,
         .colno = 0,
         .error_value = null,
-        .muted = false, // the user agent's own; no script threw
+        .muted = false,
     };
-    _ = @import("html").report_exception.reportErrorInfo(global, &info, .{});
+    _ = @import("html").report_exception.reportErrorInfo(global, &info, .{ .no_script = true });
 }
 
 // ============================================================================

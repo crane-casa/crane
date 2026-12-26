@@ -19,6 +19,7 @@
 const std = @import("std");
 const browser_mod = @import("browser");
 const engine = @import("engine");
+const loop_settle = @import("loop_settle.zig");
 
 fn run(browser: *browser_mod.Browser, source: []const u8) !void {
     const result = try browser.evaluateScript(source);
@@ -42,7 +43,7 @@ fn collect(browser: *browser_mod.Browser) !void {
     };
     for (0..3) |_| {
         try engine.runInRealm(browser.getRealm().?, Collect.steps, browser.getAgent().?);
-        _ = try browser.runEventLoopBlocking(5);
+        try loop_settle.settle(browser);
     }
 }
 
@@ -62,12 +63,12 @@ fn moduleFrameCycle(browser: *browser_mod.Browser, keep: []const u8) !void {
         \\})();
         \\0;
     );
-    _ = try browser.runEventLoopBlocking(20);
+    try loop_settle.settle(browser);
     try expectTrue(browser, "pendingFrame.contentWindow.moduleRan === true");
     const source = try std.mem.concat(std.testing.allocator, u8, &.{ keep, "; pendingFrame.remove(); pendingFrame = null; 0" });
     defer std.testing.allocator.free(source);
     try run(browser, source);
-    _ = try browser.runEventLoopBlocking(20);
+    try loop_settle.settle(browser);
     try collect(browser);
 }
 
@@ -134,7 +135,7 @@ fn navigationCycle(browser: *browser_mod.Browser) !void {
     try browser.navigateWithOptions("about:blank", .window, .{ .skip_load = true });
     const page = browser.current_context orelse return error.NoPage;
     try page.loadHTML("<!doctype html><body><script type=module>const d = document; window.moduleRan = d !== null; export {};</script></body>", .{ .base_url = "about:blank" });
-    _ = try browser.runEventLoopBlocking(20);
+    try loop_settle.settle(browser);
     try expectTrue(browser, "window.moduleRan === true");
     try collect(browser);
 }

@@ -22,6 +22,7 @@ const pages = [_]events.Page{
     .{ "/g1", "<!doctype html><title>g1</title>g1", "" },
     .{ "/f1", "<!doctype html><title>f1</title>f1", "" },
     .{ "/f2", "<!doctype html><title>f2</title>f2", "" },
+    .{ "/said", "<!doctype html><title>" ++ events.Site.own_request ++ "</title>", "" },
 };
 
 fn start(f: *Fixture) !void {
@@ -155,12 +156,18 @@ test "a reload past the cache is one, though it ends a navigation that was on it
     try f.settle();
     const requests = try f.site.takeAsked(f.arena_state.allocator());
     try testing.expectEqualStrings("/a pragma: no-cache cache-control: no-cache\n", requests);
-    // One right behind it that asks for nothing of the kind takes its place.
+    // One right behind it that asks for nothing of the kind takes its place: the
+    // page that is shown answers that one. (Each request has a connection of its
+    // own, and the first one can be the last to come in; GitHub #1224.)
+    try f.navigate("/said");
+    try testing.expectEqualStrings("/said", try f.evaluate("document.title"));
+    _ = try f.call("Page.reload", "{\"ignoreCache\":true}");
+    try f.settle();
+    try testing.expectEqualStrings("/said pragma: no-cache cache-control: no-cache", try f.evaluate("document.title"));
     _ = try f.rec.send("Page.reload", "{\"ignoreCache\":true}", f.session);
     _ = try f.call("Page.reload", "{}");
     try f.settle();
-    const second = try f.site.takeAsked(f.arena_state.allocator());
-    try testing.expect(std.mem.endsWith(u8, second, "/a cache-control: max-age=0\n") or std.mem.endsWith(u8, second, "/a\n"));
+    try testing.expectEqualStrings("/said cache-control: max-age=0", try f.evaluate("document.title"));
 }
 
 test "the MCP server loads a page again that is on its way to one that never answers (GitHub #961)" {

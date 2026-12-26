@@ -78,6 +78,7 @@ test "uaf430: the decode thread's answer writes nothing to the asker's loop's si
     var asker: Asker = .{};
     const job = try Job.create(testing.allocator, .{
         .encoded = encoded,
+        .pixel_bytes = 0,
         .sink = sink,
         .global = .none,
         .owner = &asker,

@@ -82,6 +82,7 @@ pub const live_range_list = @import("live_range_list.zig");
 pub const node_document = @import("node_document.zig");
 pub const template_contents = @import("template_contents.zig");
 pub const navigable_container = @import("navigable_container.zig");
+pub const frame_reads = @import("frame_reads.zig");
 pub const document_lifecycle = @import("document_lifecycle.zig");
 pub const document_fetches = @import("document_fetches.zig");
 /// Fire-and-forget fetches (sendBeacon, Reporting uploads, hyperlink
@@ -213,6 +214,7 @@ pub const policy_containers = @import("policy_containers.zig");
 /// CSP 5.5 report a violation: the securitypolicyviolation event at the
 /// global's side.
 pub const csp_violations = @import("csp_violations.zig");
+pub const console_messages = @import("console_messages.zig");
 /// HTML 2.5.6 nonce hiding for the parser's html/body attribute merge.
 pub const nonce_hiding = @import("nonce_hiding.zig");
 pub const sri_reporting = @import("sri_reporting.zig");

@@ -105,6 +105,8 @@ fn stableDom(ctx: *Context, page: *Page) !void {
     var r = ctx.session.client.call("Runtime.evaluate", params, page.session_id, stable_dom_timeout_ms + 100) catch |err| switch (err) {
         // Bounded: a paused page (an open dialog) is not waited on longer.
         error.Timeout => return,
+        // What was asked is done, and closed the page.
+        error.PageClosed => return,
         else => return err,
     };
     r.deinit();

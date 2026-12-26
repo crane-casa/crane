@@ -62,10 +62,6 @@ pub const Area = struct {
         const both: Area = .{ .left = @max(self.left, other.left), .top = @max(self.top, other.top), .right = @min(self.right, other.right), .bottom = @min(self.bottom, other.bottom) };
         return if (both.right >= both.left and both.bottom >= both.top and other.right >= other.left and other.bottom >= other.top) both else null;
     }
-
-    pub fn movedBy(self: Area, by: platform.Point) Area {
-        return .{ .left = self.left + by.x, .top = self.top + by.y, .right = self.right + by.x, .bottom = self.bottom + by.y };
-    }
 };
 
 /// Up to where: a box of the target's own page, its page, or the top-level one.
@@ -79,15 +75,13 @@ pub const Shown = struct {
     /// What is left of it, in the viewport coordinates of the root's page: not
     /// clipped to the root itself.
     area: Area,
-    /// From the viewport of the target's page to the root's.
-    origin: platform.Point,
 };
 
 /// What is shown of `area`, a part of `target` in the coordinates of its page's
 /// viewport; null for nothing. A scroll container shows `margins` more of what is
 /// in it ("apply scroll margin to a scrollport"), and so does a frame's viewport.
 pub fn shownOf(target: *Instance, area: Area, root: Root, margins: Margins) ?Shown {
-    var out: Shown = .{ .area = area, .origin = .{} };
+    var out: Shown = .{ .area = area };
     var at = target;
     for (0..frame_depth) |_| {
         while (layout_reads.clipAround(at, if (root == .element) root.element else null)) |clip| : (at = clip.element) {
@@ -99,13 +93,16 @@ pub fn shownOf(target: *Instance, area: Area, root: Root, margins: Margins) ?Sho
         const container = focus.containerOf(document) orelse return out;
         const width, const height = viewportOf(document) orelse return null;
         out.area = out.area.within(Area.size(width, height).grownBy(margins)) orelse return null;
-        const inside = pointer_point.contentBoxOrigin(container) orelse return null;
-        const origin: platform.Point = .{ .x = inside.x, .y = inside.y };
-        out.area = out.area.movedBy(origin);
-        out.origin = .{ .x = out.origin.x + origin.x, .y = out.origin.y + origin.y };
+        out.area = .of(pointer_point.outOfContentBox(container, out.area.rect()) orelse return null);
         at = container;
     }
     return null;
+}
+
+/// `area` of the page that `root` is in, in the viewport coordinates of `target`'s.
+pub fn inPageOf(target: *Instance, area: Area, root: Root) Area {
+    if (root != .top) return area;
+    return .of(pointer_point.rectFromPage(documentOf(target) orelse return area, area.rect()));
 }
 
 /// How deep frames go here, as in `focus.topLevelDocumentOf`.

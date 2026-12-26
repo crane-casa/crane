@@ -262,11 +262,17 @@ pub const HeaderList = struct {
         self.changes +%= 1;
     }
 
+    /// Take out the header at `index`, which is the caller's then (freed with
+    /// the list's allocator).
+    pub fn takeAt(self: *HeaderList, index: usize) Header {
+        self.changes +%= 1;
+        return self.entries.orderedRemove(index);
+    }
+
     /// Take out the header at `index`.
     pub fn removeAt(self: *HeaderList, index: usize) void {
-        var removed = self.entries.orderedRemove(index);
+        var removed = self.takeAt(index);
         removed.deinit(self.allocator);
-        self.changes +%= 1;
     }
 
     /// Take out every header.

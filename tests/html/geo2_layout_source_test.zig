@@ -170,6 +170,39 @@ test "computed values, typed: display, sizes and percentages, calc(), margins, b
     try testing.expectEqual(platform.LayoutDisplay.Box.none, none.display.box);
 }
 
+test "a flex container says how it places its items, an item what it takes of the room, and any other element neither (CSS Flexbox 1; GitHub #512)" {
+    const page = try Page.open("<!DOCTYPE html><div id=c style=\"display:flex; flex-flow:column wrap-reverse; justify-content:space-between; align-items:safe center; align-content:last baseline; gap:5px 10%\"><p id=i style=\"flex:2 3 40px; order:-2; align-self:flex-end; min-width:0\">x</p><p id=j style=\"flex-basis:content\">y</p></div><div id=b style=\"flex-flow:column wrap; justify-content:center\">z</div><div id=w style=\"display:-webkit-box; -webkit-box-orient:vertical; -webkit-box-pack:center; -webkit-box-align:end\">w</div>");
+    defer page.close();
+    const container = try page.style(try page.id("c"));
+    try testing.expectEqual(platform.LayoutStyle.FlexDirection.column, container.flex_direction);
+    try testing.expectEqual(platform.LayoutStyle.FlexWrap.wrap_reverse, container.flex_wrap);
+    try testing.expectEqual(platform.LayoutAlign{ .position = .space_between }, container.justify_content);
+    try testing.expectEqual(platform.LayoutAlign{ .position = .center, .safe = true }, container.align_items);
+    try testing.expectEqual(platform.LayoutAlign{ .position = .last_baseline }, container.align_content);
+    try testing.expectEqual(platform.LayoutLength.fixed(5), container.row_gap);
+    try testing.expectEqual(platform.LayoutLength.percentage(10), container.column_gap);
+    const item = try page.style(try page.id("i"));
+    try testing.expectEqual(@as(f32, 2), item.flex_grow);
+    try testing.expectEqual(@as(f32, 3), item.flex_shrink);
+    try testing.expectEqual(platform.LayoutLength.fixed(40), item.flex_basis);
+    try testing.expectEqual(@as(i32, -2), item.order);
+    try testing.expectEqual(platform.LayoutAlign{ .position = .flex_end }, item.align_self);
+    try testing.expectEqual(platform.LayoutLength.fixed(0), item.min_width);
+    const other = try page.style(try page.id("j"));
+    try testing.expectEqual(platform.LayoutLength.Kind.content, other.flex_basis.kind);
+    try testing.expectEqual(platform.LayoutAlign{ .position = .auto }, other.align_self);
+    try testing.expectEqual(platform.LayoutLength.Kind.auto, other.min_width.kind);
+    const block = try page.style(try page.id("b"));
+    try testing.expectEqual(platform.LayoutStyle.FlexDirection.row, block.flex_direction);
+    try testing.expectEqual(platform.LayoutAlign{}, block.justify_content);
+    // CSS Flexbox 1, Appendix B.
+    const legacy = try page.style(try page.id("w"));
+    try testing.expectEqual(platform.LayoutDisplay.Inner.flex, legacy.display.inner);
+    try testing.expectEqual(platform.LayoutStyle.FlexDirection.column, legacy.flex_direction);
+    try testing.expectEqual(platform.LayoutAlign{ .position = .center }, legacy.justify_content);
+    try testing.expectEqual(platform.LayoutAlign{ .position = .flex_end }, legacy.align_items);
+}
+
 test "the revision's tree part moves with a mutation, its document part with a style sheet that reaches all of it, neither with a read" {
     const page = try Page.open("<!doctype html><body><div id=t>x</div></body>");
     defer page.close();

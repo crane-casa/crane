@@ -8,7 +8,7 @@
 //!   curl/curl_build.zig                  libcurl, with the BoringSSL, zlib and nghttp2 it links; mbedTLS
 //!   curl/boringssl_build.zig             BoringSSL, Chrome's TLS library (the network's, queue 276)
 //!   brotli/brotli_build.zig              Brotli, the RFC 7932 codec
-//!   image_codecs/image_codecs_build.zig  the testing image codecs (libjpeg-turbo, Expat, NanoSVG)
+//!   image_codecs/image_codecs_build.zig  the testing image codecs (libjpeg-turbo, libwebp, dav1d, Expat, NanoSVG)
 //!   sqlite/sqlite_build.zig              SQLite, kit/sqlite's storage engine
 //!
 //! The root build reaches this file through the platform protocol's build
@@ -168,21 +168,29 @@ pub fn vectorizesAtLink(target: std.Target) bool {
 /// 19.2 GB at their most where eight held 17.3, took no less time, and gave a
 /// program of the same speed.
 ///
-/// One for an Intel Mac. For x86-64 LLVM keeps a table of addresses as their
-/// distances from the table (RelLookupTableConverter), and Mach-O has no
-/// distance to what another object has: "symbol '___anon_1586276' can not be
-/// undefined in a subtraction expression". LLVM itself makes no such tables for
-/// an arm64 Mac.
+/// One for a Mac. What one part has and another uses gets a name for the whole
+/// link, the functions among it that were private by then, and of those LLVM may
+/// have changed how they take their arguments. Some are functions of a C++
+/// header that the engine's library has as well. Zig's Mach-O link gave its calls of
+/// `std::vector<uint8_t>::emplace_back(const uint8_t&)` Crane's, which took the
+/// byte itself where the engine passes its address: the DevTools protocol then refused
+/// each array and each null (GitHub #1394). An ELF link has read the libraries
+/// before it optimizes, and leaves what they use as it is.
+///
+/// On an Intel Mac there is a second reason. For x86-64 LLVM keeps a table of
+/// addresses as their distances from the table (RelLookupTableConverter), and
+/// Mach-O has no distance to what another object has: "symbol '___anon_1586276'
+/// can not be undefined in a subtraction expression".
 pub fn linkTimeParts(target: std.Target) u8 {
-    return if (target.ofmt == .macho and target.cpu.arch == .x86_64) 1 else 8;
+    return if (target.ofmt == .macho) 1 else 8;
 }
 
 /// A program `optimizeAtLink` optimizes.
 pub const LinkedCode = struct {
     name: []const u8,
     target: std.Target,
-    /// tools/release/counted_profile.zig, which runs the optimizer where that
-    /// is more than one program can say in its arguments.
+    /// tools/release/counted_profile.zig, which runs the optimizer and reads
+    /// what it made.
     tool: *std.Build.Step.Compile,
     /// Its LLVM code: the engine adapter's own C++, and Crane's Zig
     /// (`compiledForLink`).
@@ -274,13 +282,16 @@ pub const Optimized = struct {
 /// what machine code it wants, so the objects are Mach-O ones, and Zig's own
 /// linker links them with the rest. The ELF linker reads no Mach-O library: the
 /// tool reads what they take from the code (tools/release/taken_symbols.zig).
+///
+/// On every system the tool then reads the objects, and fails the build when one
+/// shows the last link a function that the optimizer took for the program's own
+/// under a name that a library uses or has (GitHub #1394).
 pub fn optimizeAtLink(b: *std.Build, linked: LinkedCode) Optimized {
     var made: Optimized = .{ .objects = &.{} };
     const macho = linked.target.ofmt == .macho;
-    const by_tool = macho or linked.counts != .none;
-    const run = if (by_tool) b.addRunArtifact(linked.tool) else std.Build.Step.Run.create(b, "optimize");
+    const run = b.addRunArtifact(linked.tool);
     run.setName(b.fmt("optimize {s} as one program", .{linked.name}));
-    if (by_tool) run.addArg("optimize");
+    run.addArg("optimize");
     switch (linked.counts) {
         .none => {},
         .profile => |file| {
@@ -292,11 +303,10 @@ pub fn optimizeAtLink(b: *std.Build, linked: LinkedCode) Optimized {
         .record => made.functions = run.addPrefixedOutputFileArg("--record=", b.fmt("{s}.functions", .{linked.name})),
     }
     if (linked.counts != .none) for (linked.code) |file| run.addPrefixedFileArg("--code=", file);
-    if (macho) {
-        _ = run.addPrefixedOutputFileArg("--taken=", b.fmt("{s}.taken", .{linked.name}));
-        for (linked.archives) |file| run.addPrefixedFileArg("--library=", file);
-    }
-    if (by_tool) run.addArg("--");
+    if (macho) run.addArg("--format=macho");
+    _ = run.addPrefixedOutputFileArg("--taken=", b.fmt("{s}.taken", .{linked.name}));
+    for (linked.archives) |file| run.addPrefixedFileArg("--library=", file);
+    run.addArg("--");
     run.addFileArg(.zig_exe);
     run.addArgs(&.{ "ld.lld", "--lto-O3", "-O3", "--disable-verify" });
     const parts = linkTimeParts(linked.target);
@@ -406,7 +416,7 @@ pub fn libraries(b: *std.Build, target: std.Build.ResolvedTarget, mode: std.buil
     const brotli_libraries = brotli.buildBrotli(b, target, mode, sanitize_c, prepare);
     const codecs = image_codecs.buildImageCodecs(b, target, mode, sanitize_c, prepare);
     if (request.image_codecs_step) {
-        const image_codecs_step = b.step("platform-image-codecs", "Build the testing JPEG/SVG libraries (also for cross targets)");
+        const image_codecs_step = b.step("platform-image-codecs", "Build the testing JPEG, WebP, AV1 and SVG libraries (also for cross targets)");
         if (codecs) |library| image_codecs_step.dependOn(&b.addInstallArtifact(library, .{}).step);
     }
     const brotli_enabled = for (request.without) |name| {
@@ -567,7 +577,7 @@ pub const Modules = struct {
 pub const Tested = struct { name: []const u8, module: *std.Build.Module };
 
 /// The kit parts with test blocks of their own (`Modules.tested`).
-const tested_parts = [_][]const u8{ "sfnt", "inflate", "media_decoding", "posix", "image_encoding", "html_layout" };
+const tested_parts = [_][]const u8{ "sfnt", "inflate", "media_decoding", "posix", "image_encoding", "html_layout", "image_codecs" };
 
 pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, prepare: ?PrepareC, request: ModulesRequest) Modules {
     // The kit: one module per part, each importing the facade for its types;
@@ -608,7 +618,7 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, prepare: ?Prepar
     kit_modules[10].addImport("kit_inflate", kit_modules[9]);
     kit_modules[10].addImport("kit_brotli", if (request.libraries.brotli != null) kit_modules[7] else kit_modules[1]);
     // kit/image_decoding (D1, the user 2026-11-09): every built-in platform's
-    // image decoders - PNG through kit/inflate, JPEG and SVG through
+    // image decoders - PNG through kit/inflate, JPEG, WebP, AVIF and SVG through
     // kit/image_codecs. Found by name, so a part appended after it keeps it.
     const image_decoding_part = comptime for (kit_parts, 0..) |part, i| {
         if (std.mem.eql(u8, part, "image_decoding")) break i;
@@ -815,13 +825,13 @@ test {
 }
 
 test "the lint's library keys are the kit parts' words, in the parts' order" {
-    try testing.expectEqualStrings("curl,mbedtls,nghttp2,zlib,boringssl,brotli,jpeg,expat,nanosvg,sqlite", lint_words);
+    try testing.expectEqualStrings("curl,mbedtls,nghttp2,zlib,boringssl,brotli,jpeg,webp,dav1d,nasm,expat,nanosvg,sqlite", lint_words);
 }
 
 test "libcurl keeps its own C sanitizer, off in every mode; zlib none as shipped; every other kit library takes its build's" {
     for ([_]bool{ false, true }) |as_shipped| {
         try testing.expectEqual(@as(?std.zig.SanitizeC, .off), expectedSanitizer("curl", as_shipped));
-        for ([_][]const u8{ "mbedtls", "nghttp2", boringssl.crypto_name, boringssl.ssl_name, boringssl.pki_name, boringssl.verifier_name, "brotlicommon", "brotlidec", "brotlienc", "jpeg", "expat", "crane_image_codecs", "sqlite3" }) |name| {
+        for ([_][]const u8{ "mbedtls", "nghttp2", boringssl.crypto_name, boringssl.ssl_name, boringssl.pki_name, boringssl.verifier_name, "brotlicommon", "brotlidec", "brotlienc", "jpeg", "webp", "webp_sse41", "webp_avx2", "dav1d", "dav1d_8", "dav1d_16", "expat", "crane_image_codecs", "sqlite3" }) |name| {
             try testing.expectEqual(@as(?std.zig.SanitizeC, null), expectedSanitizer(name, as_shipped));
         }
     }
@@ -836,9 +846,9 @@ test "the targets that are optimized at link time: all that the release is built
     for ([_]Expected{
         .{ .target = "x86_64-linux-gnu.2.31", .compile = .full },
         .{ .target = "aarch64-linux-gnu.2.31", .vectorizes = false },
-        .{ .target = "aarch64-macos.13.0", .vectorizes = false },
+        .{ .target = "aarch64-macos.13.0", .vectorizes = false, .parts = 1 },
         .{ .target = "x86_64-macos.13.0", .parts = 1 },
-        .{ .target = "aarch64-ios.17.0", .lto = null, .vectorizes = false },
+        .{ .target = "aarch64-ios.17.0", .lto = null, .vectorizes = false, .parts = 1 },
     }) |expected| {
         const target = try std.zig.system.resolveTargetQuery(testing.io, try std.Target.Query.parse(.{ .arch_os_abi = expected.target }));
         try testing.expectEqual(expected.lto, linkTimeOptimization(target));

@@ -39,22 +39,23 @@ const log = std.log.scoped(.browser_state);
 /// Debug build checks (`checkWindowAgentThread`).
 pub fn navigablesOf(realm: runtime.Context) ?*Navigables {
     const scope = realm.browserScope() orelse return null;
-    checkWindowAgentThread(scope);
+    checkWindowAgentThread(scope, "browsing contexts");
     return scope.table(.navigables, Navigables) catch null;
 }
 
 /// `scope`'s browsing contexts if it made any list; never makes one. The
 /// window agent's thread only, as `navigablesOf`.
 pub fn existingNavigablesIn(scope: *runtime.BrowserScope) ?*Navigables {
-    checkWindowAgentThread(scope);
+    checkWindowAgentThread(scope, "browsing contexts");
     return scope.existingTable(.navigables, Navigables);
 }
 
-/// Debug: a Browser's browsing contexts are read on its window agent's
-/// thread alone - the thread whose agent claimed the Browser's DOM memory
-/// (runtime.gc.ExternalMemory.claim), which makes, discards and frees every
-/// browsing context. A read from any other thread - a worker's realm, whose
-/// end runs on the worker's thread - races those changes: lane crash1's
+/// Debug: `what` of a Browser's - its browsing contexts, a list that a type
+/// keeps for its Windows (MediaQueryList's `KeptLists`) - is read on its window
+/// agent's thread alone - the thread whose agent claimed the Browser's DOM
+/// memory (runtime.gc.ExternalMemory.claim), which makes, discards and frees
+/// every browsing context. A read from any other thread - a worker's realm,
+/// whose end runs on the worker's thread - races those changes: lane crash1's
 /// crash, a worker's end walking the list while the window agent removed
 /// frames, panicked "incorrect alignment" once in a 13,683-file sweep. Here
 /// it fails on every such read, in the unit tests and the bug-finding
@@ -62,13 +63,13 @@ pub fn existingNavigablesIn(scope: *runtime.BrowserScope) ?*Navigables {
 /// has claimed (an engine-less test's, a Browser's end after its agent let
 /// go) is not checked, as its DOM memory is not (element_name's
 /// checkOwnerThread, the same check for element names).
-fn checkWindowAgentThread(scope: *runtime.BrowserScope) void {
+pub fn checkWindowAgentThread(scope: *runtime.BrowserScope, comptime what: []const u8) void {
     if (comptime !debug_checks or @TypeOf(scope.dom_memory.thread) == void) return;
     const owner = scope.dom_memory.thread orelse return;
     const current = std.Thread.getCurrentId();
     if (owner == current) return;
-    log.err("a Browser's browsing contexts were read on thread {d}; its window agent's thread is {d}", .{ current, owner });
-    @panic("a Browser's browsing contexts were read on a thread other than its window agent's");
+    log.err("a Browser's " ++ what ++ " were read on thread {d}; its window agent's thread is {d}", .{ current, owner });
+    @panic("a Browser's " ++ what ++ " were read on a thread other than its window agent's");
 }
 
 const debug_checks = builtin.mode == .debug;

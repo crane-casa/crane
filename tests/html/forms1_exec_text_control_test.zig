@@ -50,7 +50,8 @@ fn execCommandInControl() !void {
     // code point does not fit in 10, and a surrogate pair is never split.
     try expectScript(page, "String(document.execCommand('insertHTML', false, '\\u{1F468}\\u200D\\u{1F469}\\u200D\\u{1F467}\\u200D\\u{1F466}'))", "true");
     try expectScript(page, "document.getElementById('i').value === '\\u{1F468}\\u200D\\u{1F469}\\u200D\\u{1F467}\\u200D' ? 'cut' : JSON.stringify(document.getElementById('i').value)", "cut");
-    try expectScript(page, "events.join(',')", "beforeinput,input");
+    // A page's own command is not asked about (GitHub #1362).
+    try expectScript(page, "events.join(',')", "input");
     try expectScript(page, "const t = document.getElementById('t'); t.focus(); t.setSelectionRange(1, 1); document.execCommand('insertText', false, 'b'); t.value + '|' + t.selectionStart", "abc|2");
     // insertHTML into a text control inserts the markup's text.
     try expectScript(page, "const i2 = document.getElementById('i'); i2.value = ''; i2.focus(); document.execCommand('insertHTML', false, '<b>bo</b>ld'); i2.value", "bold");

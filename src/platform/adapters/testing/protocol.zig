@@ -578,7 +578,7 @@ pub const protocol = struct {
         // answers none chosen (kit/headless), so an input's picker is
         // dismissed with `cancel`, and only host-chosen files are selected.
         c.file_picker = .emulated;
-        // kit/image_decoding, compiled in: PNG, BMP, GIF, JPEG and SVG.
+        // kit/image_decoding, compiled in: PNG, BMP, GIF, JPEG, WebP, AVIF and SVG.
         c.image_decoding = .native;
         // kit/image_encoding, compiled in: PNG.
         if (image_encoding_built_in) c.image_encoding = .native;
@@ -873,9 +873,11 @@ pub const protocol = struct {
     pub const clipAround = layout_ops.clipAround;
     pub const textPlace = layout_ops.textPlace;
     pub const textRects = layout_ops.textRects;
+    pub const textBoxes = layout_ops.textBoxes;
     pub const textMetrics = layout_ops.textMetrics;
     pub const measureText = layout_ops.measureText;
     pub const clientRects = layout_ops.clientRects;
+    pub const mapRect = layout_ops.mapRect;
     pub const scrollPosition = layout_ops.scrollPosition;
     pub const setScrollPosition = layout_ops.setScrollPosition;
     pub const hitTest = layout_ops.hitTest;

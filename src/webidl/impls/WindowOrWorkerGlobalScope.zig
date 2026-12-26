@@ -427,7 +427,7 @@ pub fn call_clearInterval(instance: *runtime.Instance, id: webidl.Opt(i32)) anye
 /// "Queue a microtask to invoke callback with « » and "report"."
 pub fn call_queueMicrotask(instance: *runtime.Instance, callback: callbacks.VoidFunction) anyerror!void {
     // A script function of this realm: the engine queues it itself.
-    if (try engine.queueFunctionMicrotask(instance.ctx, .{ .identifier = "VoidFunction", .report = reportException }, callback)) return;
+    if (try engine.queueFunctionMicrotask(instance.ctx, .{ .identifier = "VoidFunction", .report = @import("html").report_exception.reportForRealm }, callback)) return;
     // The callback is BORROWED for the call: kept before anything can fail.
     const function = callback.keep();
     const task = instance.ctx.allocator.create(Microtask) catch {
@@ -467,7 +467,7 @@ const Microtask = struct {
         // HTML queueMicrotask() step 1's microtask: "invoke callback with «
         // » and "report"" - its generated invoker.
         const returned = callbacks.call.VoidFunction.invoke(self.realm, &self.callback, .undefined, .{}, .{
-            .report = .{ .report = reportException, .host = self.realm },
+            .report = @import("html").report_exception.realmReporter(self.realm),
         }, self.allocator) catch return;
         switch (returned) {
             .normal => |held| held.release(self.allocator),
@@ -480,27 +480,6 @@ const Microtask = struct {
         self.allocator.destroy(self);
     }
 };
-
-/// HTML "report an exception" for the global of the realm the engine names -
-/// the callback's associated realm - or else the queueing global's (`host`).
-fn reportException(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
-    const queued_in: runtime.Context = @ptrCast(@alignCast(host orelse return));
-    const realm = info.realm orelse queued_in;
-    const record = realm.getRealm() orelse return;
-    const global: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return));
-    const extracted: runtime.ErrorInfo = .{
-        .message = info.message,
-        .filename = info.filename,
-        .lineno = info.lineno,
-        .colno = info.colno,
-        .error_value = if (info.error_value == .undefined) null else info.error_value,
-        .muted = info.muted,
-        // The callback's realm: an isolated world's error event is that
-        // world's only (report_exception).
-        .realm = realm,
-    };
-    _ = @import("html").report_exception.reportErrorInfo(global, &extracted, .{});
-}
 
 /// Operation: structuredClone
 /// Spec: https://html.spec.whatwg.org/multipage/structured-data.html#dom-structuredclone

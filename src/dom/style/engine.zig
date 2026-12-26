@@ -64,6 +64,7 @@ const slot_helpers = @import("../slot_helpers.zig");
 const custom_elements = @import("../custom_elements.zig");
 const tree_scope = @import("../tree_scope.zig");
 const navigable_container = @import("../navigable_container.zig");
+const frame_reads = @import("../frame_reads.zig");
 const container_sizes = @import("container_sizes.zig");
 const top_layer_mod = @import("../top_layer.zig");
 const svg_use_shadow = @import("../svg_use_shadow.zig");
@@ -696,7 +697,7 @@ pub const StyleEngine = struct {
     /// HTML 4.2.5.1, "the page's supported color schemes": the color scheme
     /// support the first valid color-scheme meta element names
     /// (`Support.none` for null), as of the last style read that found
-    /// `page_color_schemes_dirty` set. The engine is embedded in Document's
+    /// `page_colors_dirty` set. The engine is embedded in Document's
     /// state, so both bytes sit in this struct's tail padding: see
     /// tests/dom/style_engine_size_test.zig before adding a field.
     page_color_schemes: css.color_scheme.Support = .none,
@@ -705,9 +706,11 @@ pub const StyleEngine = struct {
     /// was found ("user agents must re-run the above algorithm"): the next
     /// style read runs it, once for a whole batch of changes (Blink's
     /// Document::ColorSchemeMetaChanged and WebKit's
-    /// metaElementColorSchemeChanged walk on every change). Set at first:
+    /// metaElementColorSchemeChanged walk on every change). Or the colors that
+    /// the body names for the document's links may be others
+    /// (`linkColorsChanged`), which are found at the same time. Set at first:
     /// nothing has run it for this document.
-    page_color_schemes_dirty: bool = true,
+    page_colors_dirty: bool = true,
     /// A registered sheet owner moved by DOM "move" (`movingSteps`): it ran
     /// no removing or insertion steps, so `owners` may be out of tree order
     /// until `orderOwners` sorts it - once, at the next read of the list.
@@ -817,6 +820,8 @@ pub const StyleEngine = struct {
         /// only (`collectMatched`). Null while no transition wrote rules.
         view_transitions: @import("../view_transitions.zig").DocumentState = .{},
         view_transition_sheet: ?*Contents = null,
+        /// `StyleEngine.linkColors`.
+        link_colors: css.color.LinkColors = .{},
         /// The style invalidation's state (invalidation.zig).
         invalidation: InvalidationState = .{},
         /// The document's inspector style sheet (Blink's StyleEngine::
@@ -1726,6 +1731,15 @@ pub const StyleEngine = struct {
         };
     }
 
+    /// A tree of `document`, whose engine this is, has `records` by adoption: one
+    /// that may start a transition or an animation opens the gate, as the sheet of
+    /// an element does when it joins (`addOwner`). They have no owner to say it
+    /// for them, and where nobody read a style nobody else did (GitHub #1378).
+    pub fn sheetsAdopted(self: *StyleEngine, document: *runtime.Instance, records: []const *SheetRecord) void {
+        if (self.declaresAnimations()) return;
+        for (records) |record| if (record.mayAnimate()) return self.noteAnimationDeclaration(document);
+    }
+
     /// The sheets that the shadow root `root` of `document` adopted are others, or
     /// it came into the document with some (`adopts`), or left it. Nothing else
     /// says that a tree without a style element is in it: one that had adopted
@@ -2039,7 +2053,20 @@ pub const StyleEngine = struct {
     /// (HTMLMetaElement's own steps call it): the next style read finds
     /// them again.
     pub fn pageColorSchemesChanged(self: *StyleEngine) void {
-        self.page_color_schemes_dirty = true;
+        self.page_colors_dirty = true;
+    }
+
+    /// Another body may be the document's, or name other colors for its links
+    /// (HTMLBodyElement's own steps call it): the next style read finds them
+    /// again (dimension_hints.linkColors).
+    pub fn linkColorsChanged(self: *StyleEngine) void {
+        self.page_colors_dirty = true;
+    }
+
+    /// The colors that the document's body names for its links, as of the last
+    /// style read that found `page_colors_dirty` set.
+    pub fn linkColors(self: *const StyleEngine) css.color.LinkColors {
+        return if (self.rare) |rare| rare.link_colors else .{};
     }
 
     /// The default language of `document`, whose engine this is, is another one
@@ -2303,7 +2330,7 @@ pub const StyleEngine = struct {
         // The active sheets (`ensureActive`): changed ones move
         // `sheets_version` when each reports here.
         const active = if (self.active) |*a| a else return false;
-        if (active.sheets_version != self.sheets_version or !active.reported() or active.quirks != (state.mode == .quirks) or self.page_color_schemes_dirty) return false;
+        if (active.sheets_version != self.sheets_version or !active.reported() or active.quirks != (state.mode == .quirks) or self.page_colors_dirty) return false;
         // What `ensureActive` observes.
         const top_layer: u64 = if (state.interaction_state) |shared| (if (shared.top_layer) |layer| layer.revision else 0) else 0;
         if (top_layer != rare.top_layer_revision or environment.variablesRevision() != rare.environment_revision) return false;
@@ -3172,7 +3199,7 @@ fn flatParent(node: *NodeBase, slotted: *bool) FlatParent {
         NodeBase.ELEMENT_NODE => {
             // A host's light child is in the flat tree only through a slot.
             if (parent.is_shadow_host) return .none;
-            if (showsAssignedNodes(parent)) return .none;
+            if (hidesItsChildren(parent)) return .none;
             return .{ .element = parent };
         },
         NodeBase.DOCUMENT_FRAGMENT_NODE => {
@@ -3184,11 +3211,20 @@ fn flatParent(node: *NodeBase, slotted: *bool) FlatParent {
     }
 }
 
-/// Whether `element` is a slot with a node assigned to it, which it shows in place of its own children.
-inline fn showsAssignedNodes(element: *NodeBase) bool {
-    const instance = instanceOf(element) orelse return false;
-    if (instance.vtable != &interfaces.HTMLSlotElement.vtable) return false;
-    return (slot_helpers.slotState(element) orelse return false).hasAssignedNodes();
+/// Whether `element` shows something else in place of its own children: a slot the nodes that are assigned to it, and a video, an
+/// audio, a progress or a meter itself, as if it were the host of a shadow tree that has no slot (what is in one is for a browser
+/// that does not know it: HTML 4.8.8, 4.8.9, 4.10.13, 4.10.14; GitHub #1411). Blink has such a tree in each of the four, and Gecko
+/// in the first two.
+inline fn hidesItsChildren(element: *NodeBase) bool {
+    const vtable = (instanceOf(element) orelse return false).vtable;
+    if (vtable == &interfaces.HTMLSlotElement.vtable) return (slot_helpers.slotState(element) orelse return false).hasAssignedNodes();
+    return vtable == &interfaces.HTMLVideoElement.vtable or vtable == &interfaces.HTMLAudioElement.vtable or
+        vtable == &interfaces.HTMLProgressElement.vtable or vtable == &interfaces.HTMLMeterElement.vtable;
+}
+
+/// Whether `element` is an object that shows its resource, and so not what is in it (HTML 4.8.7), which has a style all the same.
+inline fn showsResource(element: *runtime.Instance) bool {
+    return element.vtable == &interfaces.HTMLObjectElement.vtable and !@import("../embedded_rendering.zig").representsNestedContent(element);
 }
 
 /// Whether `node`, an element of a document, is in its flat tree.
@@ -4315,7 +4351,7 @@ pub const WalkedStyles = struct {
 /// is usually proven in its turn.
 fn frameHolds(window: *runtime.Instance, element: *runtime.Instance, active: *const Active) Error!bool {
     const container = navigable_container.of(window) orelse return false;
-    if (container == element or !try containerRendered(container)) return false;
+    if (container == element or !try frameRendered(window, .boxed)) return false;
     const width: f64 = @floatFromInt(interfaces.Window.get_innerWidth(window) catch return false);
     const height: f64 = @floatFromInt(interfaces.Window.get_innerHeight(window) catch return false);
     return active.media.width == width and active.media.height == height;
@@ -4780,12 +4816,12 @@ pub const TreeStyleReader = struct {
     /// reader's walks write a page down for someone who cannot open one, and
     /// the text of its contents is in what they write.
     pub fn isBeingRenderedOrDelegating(self: *TreeStyleReader, element: *runtime.Instance) Error!bool {
-        return renderedInFlatTreeWith(null, self, element, true, false, .shown);
+        return renderedInFlatTreeWith(null, self, element, .{ .delegates = true, .skipped = .open });
     }
 
     /// `isBeingRendered(element)` in the same way.
     pub fn isBeingRendered(self: *TreeStyleReader, element: *runtime.Instance) Error!bool {
-        return renderedInFlatTreeWith(null, self, element, false, false, .shown);
+        return renderedInFlatTreeWith(null, self, element, .{ .skipped = .open });
     }
 
     /// The index in `lineage` of `node`, searched from the deepest entry.
@@ -5100,17 +5136,22 @@ fn prepare(engine: *StyleEngine, document: *runtime.Instance, into: *?Prepared) 
         rare.prepares += 1;
     };
     const active = try engine.ensureActive(document);
-    // HTML 4.2.5.1's re-run, when a meta element's own steps asked for it.
+    // HTML 4.2.5.1's re-run, when a meta element's own steps asked for it, and
+    // the link colors of 15.3.2, when a body's did.
     // A changed answer moves the generation every cached style is keyed
     // on: the meta's post-connection steps run after the whole batch was
     // inserted, so a style read in between (a script earlier in the same
     // fragment) has cached styles under the tree version that is still
     // current.
-    if (engine.page_color_schemes_dirty) {
+    if (engine.page_colors_dirty) {
         const found = try pageColorSchemes(engine.allocator, document);
-        engine.page_color_schemes_dirty = false;
-        if (!found.eql(engine.page_color_schemes)) {
+        const links = dimension_hints.linkColors(document);
+        // (Only a document whose body names one has them.)
+        if (links.any()) _ = try engine.ensureRare();
+        engine.page_colors_dirty = false;
+        if (!found.eql(engine.page_color_schemes) or !links.eql(engine.linkColors())) {
             engine.page_color_schemes = found;
+            if (engine.rare) |rare| rare.link_colors = links;
             engine.moveGeneration(.color_schemes);
         }
     }
@@ -5450,6 +5491,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             // is known.
             const serial_before: u32 = if (state.cached) |c| c.serial else 0;
             const subtree_marked = state.walk.subtree;
+            const new_to_update = state.cached == null and !(if (reader) |r| r.in_update else false);
             const begun: *?script_timing.StyleWork = (if (reader) |r| r.recalculation else null) orelse &forced;
             if (begun.* == null and !(if (reader) |r| r.in_update else false)) {
                 begun.* = script_timing.beginForcedStyleRecalculation(document);
@@ -5543,6 +5585,8 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
                 old.rendered == resolved.rendered and old.generated == res.generated and !@import("../layout_source.zig").layoutValuesDiffer(old.style, resolved.style)
             else
                 false;
+            // The same box to the layout, and seen somewhere else (GitHub #513).
+            const is_moved = layout_same and @import("../layout_source.zig").transformsDiffer(state.cached.?.style, resolved.style);
             // (One that is not displayed, and was not, has no box. One that never
             // had a style never had a box, and below an element that is shown now,
             // and was not, it gets its own with that one's.)
@@ -5587,7 +5631,23 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             // the update's walk of this subtree may not take it as theirs
             // (Walk.resolved). A kept one is, so they stand.
             if (subtree_marked and state.cached.?.serial != serial_before) state.walk.resolved = true;
+            // The update finds what is new in the document by its having no
+            // style, and makes the styles of all that is in it (`collectMarked`).
+            // This one has its own from here on, by a read of a script's or of
+            // the layout's, so a mark leads the update on (GitHub #1474). (Such a
+            // read brings the whole document up to date in the browsers: Blink's
+            // Document::UpdateStyleAndLayoutTreeForElement, WebKit's
+            // Document::updateStyleIfNeeded, Gecko's FlushPendingNotifications.)
+            if (new_to_update) switch (leftToStyle(entry.node, res.generated, engine)) {
+                .nothing => {},
+                .below => state.walk.descendants = true,
+                .whole => {
+                    state.walk.subtree = true;
+                    state.walk.resolved = true;
+                },
+            };
             if (layout_same) state.layout.own = layout_was.own;
+            if (is_moved) @import("../layout_source.zig").changed(e, .transform);
             if (alone) @import("../layout_source.zig").restyled(e, entry.node, !layout_same, reaches_layout, res.generated);
             if (laid_out and !told_alone) {
                 // A read by itself: no update comes to it again. (A layout's own
@@ -6268,6 +6328,7 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
         prev.rendered == resolved.rendered and !@import("../layout_source.zig").layoutValuesDiffer(prev.style, resolved.style)
     else
         false;
+    const is_moved = layout_same and @import("../layout_source.zig").transformsDiffer(had.?.style, resolved.style);
     const layout_was = state.layout;
     if (laid_out and !layout_same) noteCounted(res.engine, node, if (had) |prev| prev.style else null, resolved.style, false);
     try state.setPseudoCached(p, .{
@@ -6284,6 +6345,7 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
         .rendered = resolved.rendered,
     });
     if (layout_same) state.layout.restorePseudo(p, layout_was) else if (laid_out and !res.in_layout) @import("../layout_source.zig").changed(element, .style);
+    if (is_moved) @import("../layout_source.zig").changed(element, .transform);
     if (res.engine.resourceState()) |resources| if (resources.interested()) resources.touch(element, false);
     return &state.pseudoCached(p).?.cached;
 }
@@ -6566,6 +6628,7 @@ inline fn contextOf(res: *Resolution, providers: *Providers, element: *runtime.I
         .is_root = is_root and pseudo == null,
         .page_color_scheme = res.page_color_scheme,
         .preferred_color_scheme = res.preferred_color_scheme,
+        .link_colors = if (res.engine.rare) |rare| &rare.link_colors else null,
         // CSS Variables 1 §2.1: a url() substitution brings in resolves
         // against the consuming declaration's base, in this element's realm.
         .url_resolver = .{ .context = element, .resolve = substitutedUrl },
@@ -8282,29 +8345,6 @@ fn isGeneratedPseudo(name: []const u8) bool {
     return std.mem.eql(u8, name, "before") or std.mem.eql(u8, name, "after") or std.mem.eql(u8, name, "marker");
 }
 
-/// The cellpadding attribute of the HTML table cell `cell`'s table: its
-/// row's parent when that is a table, else the row group's parent (HTML
-/// 4.9's table model: a cell's row is a tr child of the table or of a
-/// thead, tbody or tfoot child of it).
-fn tableCellpadding(cell: *NodeBase) ?[]const u8 {
-    const row = cell.parent_node orelse return null;
-    if (!isHtmlNamed(row, "tr")) return null;
-    var table = row.parent_node orelse return null;
-    if (isHtmlNamed(table, "thead") or isHtmlNamed(table, "tbody") or isHtmlNamed(table, "tfoot")) table = table.parent_node orelse return null;
-    if (!isHtmlNamed(table, "table")) return null;
-    const instance = table.registeredInstance() orelse return null;
-    const data = element_data.of(instance) orelse return null;
-    return data.findValue(null, "cellpadding");
-}
-
-fn isHtmlNamed(node: *NodeBase, local: []const u8) bool {
-    if (node.node_type != NodeBase.ELEMENT_NODE) return false;
-    const instance = node.registeredInstance() orelse return false;
-    const data = element_data.of(instance) orelse return false;
-    const ns = data.namespaceSlice() orelse return false;
-    return std.mem.eql(u8, ns, html_namespace) and std.mem.eql(u8, data.localName(), local);
-}
-
 /// The root of `element`'s tree (a document or a shadow root).
 fn rootOf(element: *runtime.Instance) ?*NodeBase {
     var root = instance_bridge.getNodeBase(element) orelse return null;
@@ -9005,9 +9045,9 @@ noinline fn appendHints(res: *Resolution, element: *runtime.Instance, node: *Nod
     if (kinds.font) try appendHint(res, try font_hints.fontHint(state, given.font), .{});
     if (kinds.dimension) {
         var attributes = given.dimension;
-        // 15.3.8: a td's or th's table's cellpadding (the table the cell's
-        // row is in: tr, then a row group or the table itself).
-        if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) attributes.set(.table_cellpadding, tableCellpadding(node));
+        // 15.3.8: a td's or th's table's cellpadding and border (the table the
+        // cell's row is in: tr, then a row group or the table itself).
+        if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) attributes.takeTableOf(node);
         try appendHint(res, try dimension_hints.dimensionHint(state, local, attributes), .{ .serial = own_scope });
     }
     // (Few items of a list have any, and few had.)
@@ -9956,6 +9996,47 @@ pub fn cachedStyleSerialForTest(element: *runtime.Instance) ?u32 {
     return cached.serial;
 }
 
+/// Tests only: how many of `document`'s elements that are displayed have no style, or one that is not of now. Right after an update there is none: what one leaves
+/// behind nobody comes to until a script reads it, so no transition of it runs and nothing that it uses is asked for.
+pub fn leftBehindForTest(document: *runtime.Instance) Error!usize {
+    if (!builtin.is_test) @compileError("leftBehindForTest is for tests");
+    if (builtin.mode != .debug) return 0;
+    const engine = hooks.engineOf(document) orelse return 0;
+    var room: ?Prepared = null;
+    const prepared = try prepare(engine, document, &room);
+    var count: usize = 0;
+    var nodes = @import("../tree_helpers.zig").ShadowIncludingWalk.init(instance_bridge.getNodeBase(document) orelse return 0);
+    while (nodes.next()) |node| {
+        if (node.node_type != NodeBase.ELEMENT_NODE) continue;
+        if (!isShownForTest(node)) {
+            nodes.passOver(node);
+            continue;
+        }
+        const check = explainInvalid(prepared, instanceOf(node) orelse continue, node) orelse continue;
+        if (check == .cache_volatile or check == .parent_volatile) continue;
+        var slotted = false;
+        _ = flatParent(node, &slotted);
+        if (count < 8) std.debug.print("left behind by the update: a {s}{s}, by its {t}\n", .{ if (element_data.ofNode(node)) |data| data.localName() else "?", if (slotted) " in a slot" else "", check });
+        count += 1;
+    }
+    return count;
+}
+
+/// Whether `node` is in the flat tree, and nothing hides what it is in there.
+fn isShownForTest(node: *NodeBase) bool {
+    var at = node;
+    while (true) {
+        if (isSkippedContent(at)) return false;
+        var slotted = false;
+        at = switch (flatParent(at, &slotted)) {
+            .root => return true,
+            .none => return false,
+            .element => |parent| parent,
+        };
+        if (element_style.existingOfNode(at)) |state| if (state.cached) |cached| if (!cached.rendered) return false;
+    }
+}
+
 /// Notify the style engine that `element`'s dynamic pseudo-class state
 /// changed without a DOM tree mutation (see StyleEngine.notifyDynamicStateChanged).
 pub fn dynamicStateChanged(element: *runtime.Instance) void {
@@ -10089,7 +10170,7 @@ fn updateStyles(document: *runtime.Instance, engine: *StyleEngine, rare: *StyleE
         rare.animations.counts.recordFull(caller, causes, ns);
         if (rare.animations.trace) update_counts.traceUpdate(document, caller, true, causes, ns);
     }
-    rare.animations.updated_volatile = updateSubtree(engine.allocator, root, true) catch |err| {
+    rare.animations.updated_volatile = updateSubtree(engine.allocator, root) catch |err| {
         if (err != error.Unsized) return;
         rare.animations.updated = null;
         return error.Unsized;
@@ -10136,15 +10217,32 @@ pub fn stylesStillMoved(document: *runtime.Instance) void {
     if (engine.rare) |rare| rare.invalidation.asked = null;
 }
 
-/// Whether it is known, with no style resolved, that `element` is being rendered as a focusable area is (`isRenderedForFocus`):
-/// each style of its flat-tree lineage is there and nothing has made it stale (`readStyleIn`'s test of a cached one), and none
-/// of them hides it. False may mean no more than that a read would have to resolve one.
+/// Whether it is known, with no style resolved, that `element` is being rendered as a focusable area is (`isRenderedForFocus`),
+/// for all that its document says; of the frames around that `isKnownShown` does. False may mean no more than that a read would
+/// have to resolve a style.
 pub fn isKnownRenderedForFocus(element: *runtime.Instance) bool {
+    return isKnownRendered(element, .focus);
+}
+
+/// Whether it is known so that `document` is shown, for all that the frames around it are (`documentIsShown`; GitHub #787).
+pub fn isKnownShown(document: *runtime.Instance) bool {
+    var window = (interfaces.Document.get_defaultView(document) catch null) orelse return false;
+    while (navigable_container.of(window)) |container| {
+        if (!isKnownRendered(container, .frame)) return false;
+        const around = (interfaces.Node.get_ownerDocument(container) catch null) orelse return false;
+        window = (interfaces.Document.get_defaultView(around) catch null) orelse return false;
+    }
+    return true;
+}
+
+/// Whether each style of the flat-tree lineage of `element` is there, nothing has made it stale (`readStyleIn`'s test of a
+/// cached one), and none of them hides it: an element that has the focus, or the container of a frame, which a box shows.
+fn isKnownRendered(element: *runtime.Instance, comptime as: enum { focus, frame }) bool {
     const node = instance_bridge.getNodeBase(element) orelse return false;
     if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) return false;
     const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return false;
     const engine = hooks.engineOf(document) orelse return false;
-    if (!engine.settled(document) or engine.page_color_schemes_dirty) return false;
+    if (!engine.settled(document) or engine.page_colors_dirty) return false;
     if (engine.rare) |rare| if (containersMove(rare, document)) return false;
     const registry = animations.registry.of(document.ctx) orelse return false;
     // A read would begin another epoch (effect_stack.beginStyleReadOn).
@@ -10162,7 +10260,10 @@ pub fn isKnownRenderedForFocus(element: *runtime.Instance) bool {
         if (child) |below| {
             if (below.parent_serial != cached.serial) return false;
             if (@import("content_visibility.zig").contentsSkipped(e, cached.style)) return false;
-        } else if (!takesFocus(cached.style)) return false;
+        } else switch (as) {
+            .focus => if (!takesFocus(cached.style)) return false,
+            .frame => if (cached.style.display().box == .contents) return false,
+        }
         if (cached.style.display().box == .none) return false;
         child = cached;
         var slotted = false;
@@ -10261,14 +10362,27 @@ fn anyMarked(root: *NodeBase) bool {
 /// it passes - and, through each slot in those subtrees, the elements
 /// assigned to it (`appendSlotted`). Returns whether any resolved style is
 /// volatile.
+///
+/// Each element is gone to before all that inherits from it, wherever that is
+/// in the document (GitHub #1454): what is marked below it, or slotted there,
+/// is next. The marked ones are found in tree order, a host's shadow tree
+/// before its children, and so a slot is before what is slotted into it. After
+/// something in it that changed too, that would have its new style already,
+/// from that one's read, and all else in it would be left out as below an
+/// element that keeps its style. The browsers go down the flat tree (Blink's
+/// HTMLSlotElement::RecalcStyleForSlotChildren, WebKit's
+/// Style::TreeResolver::resolveComposedTree, Gecko's
+/// GeckoElement::traversal_children).
 fn updateInvalidated(allocator: Allocator, root: *NodeBase) !bool {
     // Most updates are for a few elements: their list stays on the stack.
     var room: [32 * @sizeOf(*NodeBase)]u8 align(@alignOf(*NodeBase)) = undefined;
     var first: std.heap.BufferFirstAllocator = .init(&room, allocator);
     const lists = first.allocator();
-    var subtrees: std.ArrayList(*NodeBase) = .empty;
-    defer subtrees.deinit(lists);
-    try collectMarked(lists, root, true, &subtrees);
+    // What is still to be gone to, the next one last.
+    var ahead: std.ArrayList(*NodeBase) = .empty;
+    defer ahead.deinit(lists);
+    try collectMarked(lists, root, true, &ahead);
+    std.mem.reverse(*NodeBase, ahead.items);
     // One walk context for the whole update (GitHub #586): its reads
     // prepared once and each started at its flat-tree parent's entry
     // (UpdateWalk.reader). Made at the first subtree, as the filter below:
@@ -10290,9 +10404,7 @@ fn updateInvalidated(allocator: Allocator, root: *NodeBase) !bool {
     }
     walk.filter = &filter;
     var any_volatile = false;
-    var i: usize = 0;
-    while (i < subtrees.items.len) : (i += 1) {
-        const node = subtrees.items[i];
+    while (ahead.pop()) |node| {
         if (!node.is_connected) continue;
         // The invalidated element first. When it keeps its serial (it
         // computed the style it had, and only subject-only changes reached
@@ -10319,8 +10431,10 @@ fn updateInvalidated(allocator: Allocator, root: *NodeBase) !bool {
         const done = try walk.update(node);
         if (done.@"volatile") any_volatile = true;
         if (done.below == .still_hidden) continue;
+        const below = ahead.items.len;
+        defer std.mem.reverse(*NodeBase, ahead.items[below..]);
         if (keep_candidate and cachedSerialOf(node) == serial) {
-            try collectMarked(lists, node, false, &subtrees);
+            try collectMarked(lists, node, false, &ahead);
             continue;
         }
         // Its subtree below it: it was resolved just above (GitHub #586: the
@@ -10329,9 +10443,7 @@ fn updateInvalidated(allocator: Allocator, root: *NodeBase) !bool {
         if (done.below == .shown) if (try updateSubtreeWith(allocator, node, &filter, &reader.?, .below_root)) {
             any_volatile = true;
         };
-        // Bounded: past it the rest resolve when read, or at the next full
-        // update.
-        if (subtrees.items.len < max_slotted_subtrees) try appendSlotted(lists, &subtrees, node);
+        try appendSlotted(lists, &ahead, node);
     }
     return any_volatile;
 }
@@ -10410,9 +10522,6 @@ fn pushMarked(allocator: Allocator, stack: *std.ArrayList(*NodeBase), node: *Nod
     if (node.is_shadow_host) if (@import("../tree_helpers.zig").shadowRootForHost(node)) |shadow| try stack.append(allocator, shadow);
 }
 
-/// The most subtrees the update follows through slots (`appendSlotted`).
-const max_slotted_subtrees = 4096;
-
 /// The elements assigned to the slots of `root`'s shadow-including subtree
 /// that are not in it themselves: a slot's assigned nodes are its children
 /// in the flat tree (CSS Scoping 3 3.1, "flattening"), which inherit from
@@ -10420,15 +10529,19 @@ const max_slotted_subtrees = 4096;
 /// change above a slot reaches them only through it. The browsers' style
 /// recalc walks the flat tree (Blink's Element::RecalcStyle through
 /// FlatTreeTraversal, WebKit's Style::TreeResolver over the composed tree).
+///
+/// All that is in each is gone through (`Walk.resolved`): it has another style
+/// from its slot, and a script may have read that already.
 fn appendSlotted(allocator: Allocator, out: *std.ArrayList(*NodeBase), root: *NodeBase) Allocator.Error!void {
     var walk = @import("../tree_helpers.zig").ShadowIncludingWalk.init(root);
     while (walk.next()) |node| {
-        const state = slot_helpers.slotState(node) orelse continue;
-        for (state.assigned_nodes.items) |ref| {
+        const slot = slot_helpers.slotState(node) orelse continue;
+        for (slot.assigned_nodes.items) |ref| {
             const assigned = ref.get() orelse continue;
             if (assigned.node_type != NodeBase.ELEMENT_NODE) continue;
             if (shadowIncludingInclusiveAncestor(root, assigned)) continue;
             try out.append(allocator, assigned);
+            if (element_style.existingOfNode(assigned)) |state| state.walk.resolved = true;
         }
     }
 }
@@ -10455,16 +10568,16 @@ inline fn isSkippedContent(node: *const NodeBase) bool {
 
 /// Resolve every connected element of the shadow-including subtree of
 /// `root` that is displayed, and each that is not where its parent is (and
-/// the pseudo-element styles each has cached). Returns whether
-/// any resolved style is volatile. `begun`: the caller began the style
-/// recalculation this is (`TreeStyleReader.in_update`).
-fn updateSubtree(allocator: Allocator, root: *NodeBase, begun: bool) !bool {
+/// the pseudo-element styles each has cached), as the style recalculation that
+/// the caller began (`TreeStyleReader.in_update`). Returns whether any resolved
+/// style is volatile.
+fn updateSubtree(allocator: Allocator, root: *NodeBase) !bool {
     var filter: ancestor_filter.Walk = .{ .allocator = allocator };
     defer filter.deinit();
     defer if (builtin.mode == .debug) countFilterPushes(root, filter.pushes);
     var reader: TreeStyleReader = .init(allocator);
     defer reader.deinit();
-    reader.in_update = begun;
+    reader.in_update = true;
     return updateSubtreeWith(allocator, root, &filter, &reader, .inclusive);
 }
 
@@ -10694,6 +10807,22 @@ fn countWalkVisit(element: *runtime.Instance) void {
     rare.update_walk_visits += 1;
 }
 
+/// What an update has left to do at `node`, an element of `engine`'s document that has just had its first style from a read.
+fn leftToStyle(node: *NodeBase, generated: element_style.Generated, engine: *StyleEngine) enum {
+    /// Nothing: a page that adds elements with a text each, and reads the style of each.
+    nothing,
+    /// The styles of what is in it and has none yet.
+    below,
+    /// Those of what is slotted into it, or the animations of its pseudo-elements that have boxes (`generated`).
+    whole,
+} {
+    if (slot_helpers.ownSlotState(node) != null or generated != element_style.Generated{} and engine.declaresAnimations()) return .whole;
+    if (node.is_shadow_host) return .below;
+    var child = node.firstChild();
+    while (child) |c| : (child = c.next_sibling) if (c.node_type == NodeBase.ELEMENT_NODE) return .below;
+    return .nothing;
+}
+
 /// The serial of `node`'s cached style; 0 when it has none.
 fn cachedSerialOf(node: *NodeBase) u32 {
     const element = instanceOf(node) orelse return 0;
@@ -10769,9 +10898,9 @@ fn generatedPseudoRules(node: *NodeBase) bool {
 /// CSS Transitions 2 6.2 "requirements on pending style changes": before
 /// getAnimations() answers, the pending style changes of `root` - an
 /// element (its subtree too with `subtree`), a document or a shadow root -
-/// are processed. The element itself is always resolved; a subtree only in a
-/// document that declares transitions or animations (none can start
-/// elsewhere).
+/// are processed. The element itself is always resolved; a subtree, with the
+/// rest of its document, only in one that declares transitions or animations
+/// (none can start elsewhere).
 pub fn flushForAnimations(root: *runtime.Instance, subtree: bool) void {
     const node = instance_bridge.getNodeBase(root) orelse return;
     if (node.node_type == NodeBase.ELEMENT_NODE) {
@@ -10805,9 +10934,22 @@ pub fn flushForAnimations(root: *runtime.Instance, subtree: bool) void {
         if (!subtree) return;
     }
     const document = if (node.node_type == NodeBase.DOCUMENT_NODE) root else (interfaces.Node.get_ownerDocument(root) catch null) orelse return;
+    if (!declaresAnimations(document)) return;
+    // The document's, as in the browsers (Blink's Document::UpdateStyleAndLayoutTreeForSubtree, WebKit's Document::updateStyleIfNeeded, Gecko's
+    // FlushPendingNotifications). One of this tree alone took the marks off a slot in it, and no later one came to what is slotted there
+    // (GitHub #1454).
+    @import("engine").runInRealm(document.ctx, recalculateForAnimations, document) catch {};
+}
+
+/// The update of `flushForAnimations`. Which rules hold is asked first, as a read of a style asks: where the document's frame has another size than the active
+/// sheets were built for, nothing in the document says so, and the resize steps that would (`StyleEngine.viewportMoved`) run at the next rendering. The browsers
+/// lay the document around the frame out before they update the one in it, whose rules may ask for its size (Blink's ParentLayoutUpgrade in
+/// core/css/layout_upgrade.h, WebKit's Document::matchingAnimations, Gecko's Document::FlushPendingNotifications).
+fn recalculateForAnimations(context: ?*anyopaque) void {
+    const document: *runtime.Instance = @ptrCast(@alignCast(context orelse return));
     const engine = hooks.engineOf(document) orelse return;
-    if (!engine.declaresAnimations()) return;
-    _ = updateSubtree(engine.allocator, node, false) catch {};
+    _ = engine.ensureActive(document) catch {};
+    recalculate(document, .forced_read);
 }
 
 /// CSS View Transitions 1 §7.1.1: `document`'s view transition state, made
@@ -10854,15 +10996,16 @@ pub fn matchesFullscreenSheet(document: *runtime.Instance) bool {
 /// the element is connected, in a document with a browsing context, in the
 /// flat tree, and neither it nor any flat-tree ancestor has `display:
 /// none`; an element with `display: contents` has no box of its own (it is
-/// "delegating its rendering to its children").
+/// "delegating its rendering to its children"). And nothing is in the document
+/// of a frame that is not (`frameRendered`).
 pub fn isBeingRendered(element: *runtime.Instance) Error!bool {
-    return renderedInFlatTree(null, element, false, false);
+    return renderedInFlatTree(null, element, .{});
 }
 
 /// HTML 6.6.2 also accepts an element delegating rendering to its children.
 /// Accepting its own display:contents does not bypass a hidden ancestor.
 pub fn isBeingRenderedOrDelegating(element: *runtime.Instance) Error!bool {
-    return renderedInFlatTree(null, element, true, false);
+    return renderedInFlatTree(null, element, .{ .delegates = true });
 }
 
 /// HTML focusability and CSS UI 4 §6.3. Reuse the target's style read for
@@ -10874,7 +11017,7 @@ pub fn isBeingRenderedOrDelegating(element: *runtime.Instance) Error!bool {
 /// what is not `visible`, and so does Crane: a menu that a page closes with
 /// `visibility: hidden` is no place for the keyboard (docs/deviations.md).
 pub fn isRenderedForFocus(element: *runtime.Instance) Error!bool {
-    return renderedInFlatTree(null, element, true, true);
+    return renderedInFlatTree(null, element, .{ .delegates = true, .focus = true });
 }
 
 /// Whether `element` or one of its flat-tree ancestors has a computed
@@ -10911,7 +11054,7 @@ pub fn displayNoneInFlatTree(element: *runtime.Instance) Error!?bool {
 /// LayoutObject" (dom.containing_block reads it; lane io2). An element
 /// whose style cannot be resolved has none.
 pub fn generatesPrincipalBox(element: *runtime.Instance) bool {
-    return renderedInFlatTree(null, element, false, false) catch false;
+    return renderedInFlatTree(null, element, .{}) catch false;
 }
 
 /// What `node` is in: its assigned slot, its parent, or the host of the shadow
@@ -10938,9 +11081,26 @@ pub fn flatTreeParentElement(element: *runtime.Instance) ?*runtime.Instance {
     };
 }
 
+/// What `renderedInFlatTree` is asked.
+const Asks = struct {
+    /// An element with `display: contents` counts too.
+    delegates: bool = false,
+    /// One that is rendered takes the focus as well (`takesFocus`).
+    focus: bool = false,
+    skipped: Skipped = .hidden,
+    /// Nothing of the frame around the document: what this one loads for its
+    /// boxes, it loads whether that is seen or not.
+    in_document: bool = false,
+};
+
+/// What the contents that something skips are to who asks for an element in them:
+/// those of a closed details (dom.details_contents), and what `content-visibility`
+/// hides (CSS Contain 2 4).
+const Skipped = frame_reads.Skipped;
+
 /// `selection`: the resource selection asking, if one is (its count).
-fn renderedInFlatTree(selection: ?*ResourceSelection, element: *runtime.Instance, comptime accepts_contents: bool, comptime for_focus: bool) Error!bool {
-    return renderedInFlatTreeWith(selection, null, element, accepts_contents, for_focus, .skipped);
+fn renderedInFlatTree(selection: ?*ResourceSelection, element: *runtime.Instance, comptime asks: Asks) Error!bool {
+    return renderedInFlatTreeWith(selection, null, element, asks);
 }
 
 /// Whether `style`, a rendered element's own, lets it have the focus. (Both
@@ -10949,17 +11109,13 @@ fn takesFocus(style: *const ComputedStyle) bool {
     return style.keyword(.interactivity) != .inert and style.keyword(.visibility) == .visible;
 }
 
-/// What the contents of a closed details are to who asks (dom.details_contents): not rendered, or as if it were open.
-const ClosedDetails = enum { skipped, shown };
-
 /// renderedInFlatTree, the element's style read through `reader` when one
 /// is given (TreeStyleReader.isBeingRendered*).
-fn renderedInFlatTreeWith(selection: ?*ResourceSelection, reader: ?*TreeStyleReader, element: *runtime.Instance, comptime accepts_contents: bool, comptime for_focus: bool, comptime closed_details: ClosedDetails) Error!bool {
+fn renderedInFlatTreeWith(selection: ?*ResourceSelection, reader: ?*TreeStyleReader, element: *runtime.Instance, comptime asks: Asks) Error!bool {
     const node = instance_bridge.getNodeBase(element) orelse return false;
     if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) return false;
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return false;
-    const view = interfaces.Document.get_defaultView(document) catch null;
-    if (view == null) return false;
+    const view = (interfaces.Document.get_defaultView(document) catch null) orelse return false;
     // Resolve the flat-tree lineage ONCE; every ancestor's cached style is
     // guaranteed current immediately after this call, avoiding an O(depth^2)
     // loop of redundant resolvedStyle calls.
@@ -10967,31 +11123,66 @@ fn renderedInFlatTreeWith(selection: ?*ResourceSelection, reader: ?*TreeStyleRea
     const filter = if (reader) |r| &r.filter else null;
     const style = (try sizedStyle(element, null, filter, reader, resolvedStyleWith(element, null, filter, reader))) orelse return false;
     if (style.display().box == .none) return false;
-    if (!accepts_contents and style.display().box == .contents) return false;
+    if (!asks.delegates and style.display().box == .contents) return false;
     // Inherited computed interactivity is checked on the target only. An
     // explicit auto can restore CSS interaction, but not HTML inertness.
     // Chrome's extra propagation anticipates unmerged WHATWG/html#10956
     // (crbug.com/413291835); the current text and WPT require this rule.
-    if (for_focus and !takesFocus(style)) return false;
-    if (ResourceSelection.sharing(selection)) |shared| return sharedLineage(shared, node);
-    return ancestorsRendered(selection, node, closed_details);
+    if (asks.focus and !takesFocus(style)) return false;
+    const rendered = if (ResourceSelection.sharing(selection)) |shared| try sharedLineage(shared, node) else try ancestorsRendered(selection, node, asks.skipped);
+    return rendered and (asks.in_document or try frameRendered(view, asks.skipped));
 }
 
-/// Whether `container` - a frame's, for its document's reads - is being
-/// rendered (`isBeingRendered`): its style proven first, as its document's
-/// own reads are.
-fn containerRendered(container: *runtime.Instance) Error!bool {
-    const style = (try provenStyle(container)) orelse return isBeingRendered(container);
-    // The proof validated the lineage, so its cached styles are current; and
-    // it holds only for a document with a view.
-    const box = style.display().box;
-    if (box == .none or box == .contents) return false;
-    return ancestorsRendered(null, instance_bridge.getNodeBase(container) orelse return false, .skipped);
+/// Whether the document that `window` shows is on screen itself, if it is a
+/// frame's: the container is being rendered, and so is the document around it, up
+/// to the top (HTML: an element is "if it has any associated CSS layout boxes", and
+/// a document in a frame without one has none; GitHub #787).
+///
+/// Each frame is asked once in a read (dom.frame_reads): what is asked of one has the
+/// document around it ask of its own (GitHub #1373).
+fn frameRendered(window: *runtime.Instance, comptime skipped: Skipped) Error!bool {
+    const container = navigable_container.of(window) orelse return true;
+    const read: frame_reads.Read = .begin(window);
+    defer read.end();
+    if (read.rendered(skipped)) |known| return known;
+    const found = try containerRendered(container, skipped);
+    read.keepRendered(skipped, found);
+    return found;
+}
+
+/// `frameRendered` of the frame of `container`. Its style is proven first, as its
+/// document's own reads are, and that proof has asked for the boxes of the frames
+/// around it (`frameHolds`).
+fn containerRendered(container: *runtime.Instance, comptime skipped: Skipped) Error!bool {
+    if (try provenStyle(container)) |style| {
+        // The proof validated the lineage, so its cached styles are current; and
+        // it holds only for a document with a view.
+        const box = style.display().box;
+        if (box == .none or box == .contents) return false;
+        if (!try ancestorsRendered(null, instance_bridge.getNodeBase(container) orelse return false, skipped)) return false;
+        if (skipped == .boxed) return true;
+    } else if (!try renderedInFlatTree(null, container, .{ .skipped = skipped, .in_document = true })) return false;
+    const document = (interfaces.Node.get_ownerDocument(container) catch null) orelse return false;
+    return frameRendered((interfaces.Document.get_defaultView(document) catch null) orelse return false, skipped);
+}
+
+/// Whether `document` has boxes at all: not that of a frame that has none, or is in
+/// one. (What something skips has boxes, for who asks for them.)
+pub fn documentHasBoxes(document: *runtime.Instance) bool {
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return false;
+    return frameRendered(window, .boxed) catch true;
+}
+
+/// Whether anything in `document` may be seen, for all that the frames around it are:
+/// not in a frame without a box, nor in one that something skips.
+pub fn documentIsShown(document: *runtime.Instance) bool {
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return false;
+    return frameRendered(window, .hidden) catch true;
 }
 
 /// Whether no flat-tree ancestor of `node`, whose lineage's cached styles
 /// are current, keeps it from being rendered.
-fn ancestorsRendered(selection: ?*ResourceSelection, node: *NodeBase, comptime closed_details: ClosedDetails) Error!bool {
+fn ancestorsRendered(selection: ?*ResourceSelection, node: *NodeBase, comptime skipped: Skipped) Error!bool {
     var current: *NodeBase = node;
     while (true) {
         var slotted = false;
@@ -10999,9 +11190,10 @@ fn ancestorsRendered(selection: ?*ResourceSelection, node: *NodeBase, comptime c
             .root => return true,
             .none => return false,
             .element => |p| {
-                if (closed_details == .skipped and details_contents.skips(p, current)) return false;
+                if (skipped == .hidden and details_contents.skips(p, current)) return false;
                 current = p;
                 const e = instanceOf(current) orelse return false;
+                if (showsResource(e)) return false;
                 ResourceSelection.noteRead(selection);
                 const st = element_style.existingOf(e) orelse return false;
                 const c = st.cached orelse return false;
@@ -11009,7 +11201,7 @@ fn ancestorsRendered(selection: ?*ResourceSelection, node: *NodeBase, comptime c
                 if (s.display().box == .none) return false;
                 // CSS Contain 2 section 4: skipped contents produce no boxes,
                 // but the containing element keeps its own box.
-                if (@import("content_visibility.zig").contentsSkipped(e, s)) return false;
+                if (skipped != .boxed and @import("content_visibility.zig").contentsSkipped(e, s)) return false;
             },
         }
     }
@@ -11017,14 +11209,16 @@ fn ancestorsRendered(selection: ?*ResourceSelection, node: *NodeBase, comptime c
 
 /// CSSOM 7.2 step 5's condition on `element`, but the flat tree's (which
 /// computedStyle's null answers): connected, and its shadow-including root
-/// has a browsing context whose container, if any, is being rendered.
+/// has a browsing context whose container, if any, is being rendered: up to the top,
+/// as Firefox has it, and one in what something skips too, as an element there has a
+/// style (Chrome and Firefox).
 pub fn hasComputedStyle(element: *runtime.Instance) Error!bool {
     const node = instance_bridge.getNodeBase(element) orelse return false;
     if (!node.is_connected) return false;
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return false;
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return false;
     if (navigable_container.of(window)) |container| {
-        if (container != element and !try containerRendered(container)) return false;
+        if (container != element and !try frameRendered(window, .boxed)) return false;
     }
     // In the flat tree: computedStyle answers null otherwise, without this
     // resolving the style twice.
@@ -11132,6 +11326,7 @@ fn sharedLineage(selection: *ResourceSelection, node: *NodeBase) Error!bool {
             .element => |parent| {
                 if (details_contents.skips(parent, current)) break false;
                 const e = instanceOf(parent) orelse break false;
+                if (showsResource(e)) break false;
                 ResourceSelection.noteRead(selection);
                 const st = element_style.existingOf(e) orelse break false;
                 const c = st.cached orelse break false;
@@ -11212,7 +11407,7 @@ pub fn fontStyleForText(selection: ?*ResourceSelection, node: *NodeBase) Error!?
         .root, .none => return null,
     };
     // (What is rendered has nothing above it that is not: `isCssImageResourceOriginIn` holds for it too.)
-    if (!try renderedInFlatTree(selection, parent, true, false)) return null;
+    if (!try renderedInFlatTree(selection, parent, .{ .delegates = true, .in_document = true })) return null;
     ResourceSelection.noteRead(selection);
     const style = (try resolvedStyle(parent, null)) orelse return null;
     return if (contentsSkipped(parent, style)) null else held_style.hold(parent.ctx, style);
@@ -11222,7 +11417,7 @@ pub fn fontStyleForText(selection: ?*ResourceSelection, node: *NodeBase) Error!?
 /// first-available-font metrics request fonts, including empty controls.
 /// HELD, as `computedStyle` holds.
 pub fn fontStyleForControl(selection: ?*ResourceSelection, element: *runtime.Instance) Error!?HeldStyle {
-    if (!try renderedInFlatTree(selection, element, false, false)) return null;
+    if (!try renderedInFlatTree(selection, element, .{ .in_document = true })) return null;
     ResourceSelection.noteRead(selection);
     const style = (try resolvedStyle(element, null)) orelse return null;
     return if (contentsSkipped(element, style)) null else held_style.hold(element.ctx, style);
@@ -11233,7 +11428,7 @@ pub fn fontStyleForControl(selection: ?*ResourceSelection, element: *runtime.Ins
 /// eligibility, while font matching reads the pseudo-element's style (the
 /// caller's, held).
 pub fn generatedTextSelectsFonts(selection: ?*ResourceSelection, element: *runtime.Instance) Error!bool {
-    if (!try renderedInFlatTree(selection, element, true, false)) return false;
+    if (!try renderedInFlatTree(selection, element, .{ .delegates = true, .in_document = true })) return false;
     ResourceSelection.noteRead(selection);
     const origin = (try resolvedStyle(element, null)) orelse return false;
     return !contentsSkipped(element, origin);
@@ -11297,8 +11492,8 @@ pub fn resourceEligibilityAgreesForTest(document: *runtime.Instance) !usize {
 
 fn eligibilityForTest(comptime which: []const u8, selection: ?*ResourceSelection, element: *runtime.Instance) Error!bool {
     if (comptime std.mem.eql(u8, which, "origin")) return isCssImageResourceOriginIn(selection, element);
-    if (comptime std.mem.eql(u8, which, "rendered")) return renderedInFlatTree(selection, element, false, false);
-    if (comptime std.mem.eql(u8, which, "delegating")) return renderedInFlatTree(selection, element, true, false);
+    if (comptime std.mem.eql(u8, which, "rendered")) return renderedInFlatTree(selection, element, .{ .in_document = true });
+    if (comptime std.mem.eql(u8, which, "delegating")) return renderedInFlatTree(selection, element, .{ .delegates = true, .in_document = true });
     return generatedTextSelectsFonts(selection, element);
 }
 
@@ -11452,6 +11647,9 @@ pub fn reportMediaQueryChanges(document: *runtime.Instance) void {
     const engine = hooks.engineOf(document) orelse return;
     const rare = engine.rare orelse return;
     if (rare.media_query_lists.isEmpty()) return;
+    // Nobody updates the rendering of a frame that has no box, and its lists hear
+    // of nothing until it has one (Chrome and Firefox).
+    if (!documentHasBoxes(document)) return;
     const lists = engine.allocator.alloc(Owner, rare.media_query_lists.count()) catch return;
     defer engine.allocator.free(lists);
     var taken = rare.media_query_lists.unlistedWalk();

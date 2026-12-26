@@ -391,7 +391,7 @@ pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, step: *const runt
     if (paced and waits) {
         const memory = &slice.scope.dom_memory;
         // The dead are none of what the engine is told is alive, the ones that wait neither.
-        if (memory.predicted == 0) memory.foretell(weighEvenly(dead[0..left]));
+        if (!step.goes_on or memory.predicted == 0) memory.waits(weighEvenly(dead[0..left]));
         memory.step_held = memory.held();
         prepared_elements.askForTheNextStep(slice.scope);
     }
@@ -414,7 +414,8 @@ fn stepOf(memory: *const runtime.gc.ExternalMemory, step: *const runtime.lifetim
 /// A look reads what the page made long ago, which the step will read again when it is its turn: so there are few, by their
 /// nodes. Any first few of them are taken evenly from the whole list: their places are the multiples of the golden section
 /// (D. Knuth, "The Art of Computer Programming" 3, 6.4, on multiplicative hashing).
-fn weighEvenly(rest: []const runtime.lifetime.DeadWrapper) usize {
+pub fn weighEvenly(rest: []const runtime.lifetime.DeadWrapper) usize {
+    if (rest.len == 0) return 0;
     const refcount = @import("refcount.zig");
     const golden = 0x9E3779B97F4A7C15;
     var measured: tree_teardown.Measure = .none;

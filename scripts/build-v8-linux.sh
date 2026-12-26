@@ -52,7 +52,7 @@
 # link test printed 28; include/ is the Mac's, 119 files.
 #
 # Environment: V8_ROOT (gclient root), CRANE_V8 (install target, default
-# ~/projects/crane/jsengines/v8), ZIG (the pinned Zig, default ~/crane-toolchains/zig-0.17.1-dev+77c319a0f0/bin/zig),
+# ~/projects/crane/jsengines/v8), ZIG (the pinned Zig, default ~/crane-toolchains/zig-0.17.1/bin/zig),
 # JOBS (ninja -j, default the number of CPUs), STOP (a file whose existence stops the script between steps),
 # OUT (the build directory under $V8, default out/static-linux), WRAP and ZIG_RT (the clang wrapper
 # directory and Zig's libc++ runtime, default under $V8_ROOT) - a second build beside another's sets
@@ -64,8 +64,8 @@ V8_COMMIT=e85c59cee0e2714a720fa759384c19023f8fa8a3 # refs/tags/13.1.203, "Versio
 V8_ROOT="${V8_ROOT:-$HOME/v8-$V8_TAG}"
 V8="$V8_ROOT/v8"
 CRANE_V8="${CRANE_V8:-$HOME/projects/crane/jsengines/v8}"
-ZIG="${ZIG:-$HOME/crane-toolchains/zig-0.17.1-dev+77c319a0f0/bin/zig}"
-ZIG_VERSION=0.17.1-dev+77c319a0f0
+ZIG="${ZIG:-$HOME/crane-toolchains/zig-0.17.1/bin/zig}"
+ZIG_VERSION=0.17.1
 JOBS="${JOBS:-$(nproc)}"
 STOP="${STOP:-$V8_ROOT/STOP}"
 OUT="${OUT:-out/static-linux}"
