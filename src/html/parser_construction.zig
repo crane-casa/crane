@@ -625,13 +625,18 @@ pub const RunPlace = struct {
 /// control is among them, and none has steps when the parser pops it
 /// (dom.finish_parsing_children).
 ///
-/// A node goes under its parent while no document holds either
+/// A node goes under its parent while neither a document nor a shadow root holds the two
 /// (dom.mutation.appendParserBuilt: no step of "insert" it skips does anything then). One
-/// whose parent is the connected target waits for the rest of its subtree and is inserted with
-/// it: its insertion steps run once, over the subtree, as for a fragment's child - unless
-/// something hears each insertion: a MutationObserver on the target or above it, whose records
-/// are one an insertion, or CDP's DOM agents. Then each node is inserted in its connected parent
+/// whose parent is a target that one of them holds waits for the rest of its subtree and is
+/// inserted with it: its insertion steps run once, over the subtree, as for a fragment's child -
+/// unless something hears each insertion: a MutationObserver on the target or above it, whose
+/// records are one an insertion, or CDP's DOM agents. Then each node is inserted in its parent
 /// in turn.
+///
+/// A shadow root holds its nodes whether a document holds it or not: it keeps the elements by
+/// their IDs (dom.tree_ordered_map), which is a part of "insert" that appendParserBuilt leaves
+/// out. The parser meets one that no document holds in a fragment that takes declarative shadow
+/// roots, setHTMLUnsafe()'s, and in the content of a template (GitHub #1615).
 ///
 /// Where nothing hears them the nodes are made and linked as a list (`Births`); otherwise one by
 /// one.
@@ -647,6 +652,7 @@ pub fn insertContentRun(allocator: Allocator, ctx: runtime.Context, place: RunPl
         var births: Births = undefined;
         if (births.begin(place.document, place.registry)) return births.insertRun(target, connected, run, attribute_run, made);
     }
+    const held = connected or dom.tree_ordered_map.inScope(target);
     var waiting: ?*dom.NodeBase = null;
     errdefer if (waiting) |root| destroyBuilt(root);
     for (run.nodes.items) |*node| {
@@ -656,9 +662,9 @@ pub fn insertContentRun(allocator: Allocator, ctx: runtime.Context, place: RunPl
         };
         const base = dom.instance_bridge.getNodeBase(instance) orelse return error.InvalidStateError;
         const parent = if (node.parent == fast_fragment.Node.top_level) target else made.items[node.parent];
-        if (connected and heard) {
+        if (held and heard) {
             try insertBuilt(base, parent);
-        } else if (connected and parent == target) {
+        } else if (held and parent == target) {
             const complete = waiting;
             waiting = base;
             if (complete) |root| try insertBuilt(root, target);
@@ -862,17 +868,19 @@ pub const Births = struct {
 
     /// `insertContentRun` where nothing hears an insertion under `target`.
     fn insertRun(self: *Births, target: *dom.NodeBase, connected: bool, run: *const fast_fragment.Parser, attribute_run: ?*dom.element_attributes.ParserRun, made: *std.ArrayListUnmanaged(*dom.NodeBase)) !void {
-        // The connected target's child whose subtree is being made.
+        // The child whose subtree is being made, of a target that a document or a shadow root holds.
         var waiting: ?*dom.NodeBase = null;
         errdefer if (waiting) |root| destroyBuilt(root);
         defer self.settle();
-        // Under the target while no document holds it, else under the first child the run gives it:
-        // every other child's tree is one like that.
+        // Under the target while neither of them holds it, else under the first child the run gives
+        // it: every other child's tree is one like that. `linksUnder` says no in a shadow root, and
+        // for what has steps of its own, so only then is it asked which of the two it was.
         var links: ?dom.mutation.DetachedCopies = if (connected) null else self.linksUnder(target);
+        const held = connected or (links == null and dom.tree_ordered_map.inScope(target));
         for (run.nodes.items) |*node| {
             const base = try self.make(node, run.attributes.items, attribute_run);
             const top = node.parent == fast_fragment.Node.top_level;
-            if (connected and top) {
+            if (held and top) {
                 self.standsAlone(base);
                 const complete = waiting;
                 waiting = base;
@@ -895,7 +903,7 @@ pub const Births = struct {
             made.appendAssumeCapacity(base);
         }
         self.settle();
-        if (!connected) if (links) |*list| list.end(target);
+        if (!held) if (links) |*list| list.end(target);
         if (waiting) |root| {
             waiting = null;
             try insertBuilt(root, target);
