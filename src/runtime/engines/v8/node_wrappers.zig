@@ -225,8 +225,9 @@ pub const DroppedSlots = extern struct {
     }
 };
 
-/// The least capacity that `Registry.released` has behind a drain.
+/// The least capacity that `Registry.released` has behind a drain, and the most: half a megabyte (`Registry.shrinkReleased`).
 const released_floor = 64;
+const most_kept_released = 512 * 1024 / @sizeOf(Released);
 
 /// How many bytes of room the lists of an agent have when it is worth a turn of a resting loop to give them back (`hasRoomToGive`).
 const room_to_give = 64 * 1024;
@@ -262,10 +263,10 @@ pub const Registry = struct {
     /// counted in Debug builds alone).
     left_in_place: u64 = 0,
     released: std.ArrayListUnmanaged(Released) = .empty,
-    /// The most that waited in it since it was last empty, and the room that it keeps for the next collections: as much as the last needed,
+    /// The most that waited in it since a drain last left it empty, and how many the next collection is likely to write: as many as the last,
     /// or an eighth less than before (`shrinkReleased`).
     most_released: usize = 0,
-    released_room: usize = 0,
+    released_need: usize = 0,
     /// The wrappers that no collection has seen, which have no handle of V8's.
     young: @import("young_nodes.zig").Young = .{},
     /// The young collection's under way (v8_Isolate_SetDroppedSlots).
@@ -359,18 +360,26 @@ pub const Registry = struct {
     /// The dead wrapper's reference on `target`, `instance`'s counted object,
     /// waits for the agent's safe point (`drain`). Inside a collection.
     pub fn record(self: *Registry, target: *anyopaque, instance: *runtime.Instance) void {
-        self.released.append(self.allocator, .{
+        const len = self.released.items.len;
+        if (len == self.released.capacity) {
+            @branchHint(.unlikely);
+            self.expectDropped(@max(released_floor, len / 2, self.released_need -| len));
+            if (len == self.released.capacity) {
+                self.lost_releases += 1;
+                return;
+            }
+        }
+        self.released.appendAssumeCapacity(.{
             .target = target,
             .instance = instance,
             .generation = runtime.SlabAllocator.generationOf(instance),
-        }) catch {
-            self.lost_releases += 1;
-        };
+        });
     }
 
     /// Room in `released` for `more`. A list that grows by itself copies itself at each step, and Zig fills each block it
     /// gets and each it gives back: 200 bytes of memory were written for each of these 24, for a hundred thousand of them a
-    /// collection. Their number is known here, and the block is written once, by who has something to write.
+    /// collection. Here the block is written by who has something to write, and what is never written holds no memory. A young collection
+    /// knows how many there will be.
     pub fn expectDropped(self: *Registry, more: usize) void {
         const len = self.released.items.len;
         if (self.released.capacity - len >= more) return;
@@ -409,6 +418,7 @@ pub const Registry = struct {
     /// lets go of first, and then this one is the last (dom.refcount_teardown.releaseDead). No V8 call, no free.
     fn letStandingGo(self: *Registry, from: usize) void {
         const items = self.released.items;
+        self.most_released = @max(self.most_released, items.len);
         var to = from;
         for (items[from..], from..) |released, i| {
             if (items.len - i > 8) @prefetch(items[i + 8].target, .{ .rw = .write });
@@ -461,7 +471,6 @@ pub const Registry = struct {
     fn drain(self: *Registry, at: At) bool {
         if (self.ended or self.isHeldBack()) return false;
         self.held_back = false;
-        self.most_released = @max(self.most_released, self.released.items.len);
         const queue = if (at == .walks_end) null else if (@import("isolate_templates.zig").getTemplateStorage(self.isolate)) |storage| storage.deferred_teardown else null;
         if (at == .in_script and self.left_by_step != 0 and self.left_by_step < self.released.items.len) {
             while (self.left_by_step != 0) _ = self.letGoOf(0, self.left_by_step, queue, .safe_point);
@@ -506,6 +515,7 @@ pub const Registry = struct {
     /// can run what wraps and collects, whose weak processing appends here.
     /// Whether it was a step, and those that are left wait for the next.
     fn letGoOf(self: *Registry, from: usize, until: usize, queue: ?*runtime.gc.DeferredTeardown, at: At) bool {
+        self.most_released = @max(self.most_released, self.released.items.len);
         const went = runtime.lifetime.releaseDead(self.released.items[from..until], &.{
             .queue = queue,
             .in_callback = at == .callback,
@@ -658,16 +668,19 @@ pub const Registry = struct {
         self.judged = .{ .fresh = fresh, .waiting = waiting, .callback = innermost };
     }
 
-    /// The list that a drain emptied keeps the room that the page's collections need, and not its high water: that was 24 bytes for each of
-    /// the most wrappers that one collection ever found, for the agent's life (design 7 P4). With no room at all, as it was until GitHub
-    /// #1417, a page that makes a hundred thousand nodes from one full collection to the next had two megabytes from the system at each, page
-    /// by page, and gave them back behind it. Collections that find little come between those, so what was needed is forgotten slowly. When
-    /// the agent rests, all of it goes (`giveRoomBack`).
+    /// The list that a drain emptied keeps its room, so that the next collection writes where this one did: with none, as it was until GitHub
+    /// #1417, its pages came from the system at each collection and went back behind it. As much as the page's collections need, and not the
+    /// high water, 24 bytes for each of the most wrappers that one collection ever found (design 7 P4); some find little between two that find
+    /// much, so a need is forgotten slowly. When the agent rests, all of it goes (`giveRoomBack`).
+    ///
+    /// Not a long one (`most_kept_released`). A page that makes three hundred thousand nodes from one full collection to the next has eight
+    /// megabytes of them, which are in use from that collection to the agent's next safe point, and would be held until the next. So they go,
+    /// and the next list is asked for in one piece as long as this one was (`record`), and not a block for each step in which it grows.
     fn shrinkReleased(self: *Registry) void {
         if (self.released.items.len != 0) return;
-        self.released_room = @max(self.most_released, self.released_room - self.released_room / 8);
+        self.released_need = @max(self.most_released, self.released_need - self.released_need / 8);
         self.most_released = 0;
-        const room = @max(released_floor, self.released_room);
+        const room = if (self.released_need > most_kept_released) released_floor else @max(released_floor, self.released_need);
         if (self.released.capacity <= room * 4) return;
         self.setReleasedRoom(room);
     }
@@ -676,7 +689,10 @@ pub const Registry = struct {
     fn setReleasedRoom(self: *Registry, room: usize) void {
         freeRaw(Released, self.allocator, self.released.allocatedSlice());
         self.released = .empty;
-        self.released.ensureTotalCapacityPrecise(self.allocator, room) catch {};
+        // (Its pages are the system's until something is written there: `expectDropped`.)
+        const block = rawSlice(Released, self.allocator, room) orelse return;
+        self.released = .fromOwnedSlice(block);
+        self.released.items.len = 0;
     }
 
     /// Whether the lists of an agent that rests have room that is worth it.
@@ -687,7 +703,7 @@ pub const Registry = struct {
 
     /// The agent rests, or memory is short: its lists have no more room than what is in them needs, until a collection has more to write.
     pub fn giveRoomBack(self: *Registry) void {
-        self.released_room = 0;
+        self.released_need = 0;
         if (self.released.items.len == 0 and self.released.capacity > released_floor) self.setReleasedRoom(released_floor);
         self.young.giveRoomBack(self.allocator);
     }
@@ -714,7 +730,8 @@ pub const Registry = struct {
 
     fn deinit(self: *Registry) void {
         self.young.deinit(self.allocator);
-        self.released.deinit(self.allocator);
+        freeRaw(Released, self.allocator, self.released.allocatedSlice());
+        self.released = .empty;
         self.keeps.deinit(self.allocator);
         self.visited.deinit(self.allocator);
         self.traced.deinit(self.allocator);

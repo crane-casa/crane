@@ -1,11 +1,11 @@
 //! GitHub #1417: the lists that a page's collections write keep their room while the page works.
 //!
 //! A full collection writes down each node whose wrapper it found dead (node_wrappers.zig `released`), and the agent has a list of the wrappers
-//! that no collection has seen (young_nodes.zig). In a page that makes a hundred thousand nodes from one collection to the next both are a
-//! megabyte or two, which went back to the system behind each collection and were taken again, page by page, in the next: 84,000 page faults
-//! more for six million nodes. What this file pins:
+//! that no collection has seen (young_nodes.zig). Both went back to the system behind each collection and were taken again, page by page, in
+//! the next, which in a page that keeps its last hundred thousand nodes was as many page faults as all the rest of it. What this file pins:
 //! - the next collection writes where the last one wrote;
 //! - what a page needs no more goes though it never rests;
+//! - a list of the dead of more than half a megabyte goes once they have, and the next is made for as many;
 //! - when it rests, all of it goes, and its loop sleeps after that.
 
 const std = @import("std");
@@ -78,6 +78,21 @@ test "node650: the room that a page's collections need no more goes though the p
     const lists = try Lists.of(&page);
     try testing.expect(lists.released_room < many / 100);
     try testing.expect(lists.young_room < many / 10);
+}
+
+test "node650: a long list of the dead goes with them, and the next one is made for as many" {
+    var page = try Page.make();
+    defer page.end();
+    // Three times what half a megabyte has places for.
+    const more = 3 * 512 * 1024 / 24;
+    for (0..3) |_| {
+        try makesAndCollects(&page, more);
+        const registry = try registryOf(&page);
+        try testing.expect(registry.released.capacity <= 256);
+        try testing.expect(registry.released_need >= more / 3);
+        // The young wrappers' list is in use whenever the page works, so it stays.
+        try testing.expect(registry.young.room >= more / 3);
+    }
 }
 
 test "node650: when a page rests its lists have no room, and its loop sleeps" {

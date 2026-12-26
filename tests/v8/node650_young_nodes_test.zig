@@ -607,19 +607,39 @@ const Client = struct {
     }
 };
 
-test "node650: the list of an agent's young wrappers holds no memory past the next full collection" {
+/// How many wrappers no collection has seen yet.
+fn onTheList(registry: *const v8.node_wrappers.Registry) i64 {
+    return @intCast((@intFromPtr(registry.young.next) - @intFromPtr(registry.young.first)) / @sizeOf(*anyopaque));
+}
+
+test "node650: the list of an agent's young wrappers is empty behind a full collection, has its places for the next ones, and gives them back when the agent rests" {
     if (!v8.young_objects.enabled) return error.SkipZigTest;
     var queue = DeferredTeardown.init(testing.allocator);
     defer queue.deinit();
     var page = try Page.makeWithQueue(.{}, &queue);
     defer page.end();
+    const registry = v8.node_wrappers.registryOf(isolateOf(&page)).?;
     for (0..3) |_| {
         try ok(page.realm, "globalThis.kept = []; for (let i = 0; i < 3000; i++) kept.push(document.createElement('div')); 'ok'");
         try testing.expect(try counter("young_wrapper_places") >= 3000);
         full(&page);
-        try testing.expectEqual(@as(i64, 0), try counter("young_wrapper_places"));
+        try testing.expectEqual(0, onTheList(registry));
+        // (Until the page rests: node650_lists_room_test.zig.)
+        try testing.expect(try counter("young_wrapper_places") >= 3000);
         try ok(page.realm, "kept.every((n) => n.localName === 'div') ? 'ok' : 'lost'");
     }
+    registry.giveRoomBack();
+    try testing.expect(try counter("young_wrapper_places") <= 256);
+    // With wrappers on it that no collection has seen it keeps their places.
+    try ok(page.realm, "for (let i = 0; i < 1000; i++) kept.push(document.createElement('p')); 'ok'");
+    const waiting = onTheList(registry);
+    registry.giveRoomBack();
+    try testing.expectEqual(waiting, onTheList(registry));
+    try testing.expectEqual(@max(256, waiting), try counter("young_wrapper_places"));
+    try ok(page.realm, "for (let i = 0; i < 1000; i++) kept.push(document.createElement('b')); 'ok'");
+    try young(&page);
+    full(&page);
+    try ok(page.realm, "kept.map((n) => n.localName).join() === ['div'.concat(',').repeat(3000), 'p,'.repeat(1000), 'b,'.repeat(1000)].join('').slice(0, -1) ? 'ok' : 'lost'");
 }
 
 test "node650: a client that has every object counted, or a snapshot taken, finds the young wrappers as they are" {
