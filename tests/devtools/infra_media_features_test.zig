@@ -295,7 +295,15 @@ test "a page on a computer, and one on a phone that a client emulates: the point
     while (waiting.on("orientationchange")) {
         if (try page.evalBool("turns.length > 0")) break;
     } else return error.TimedOut;
-    try expectSaid(&page, "turns.join() + ' ' + window.orientation", "-90 -90");
+    try expectSaid(&page, "turns.splice(0).join() + ' ' + window.orientation", "-90 -90");
+    // The handlers hear the touches that the client sends.
+    try expectSaid(&page, "String(document.ontouchstart = document.ontouchend = e => turns.push(e.type + e.changedTouches.length)).length > 0 ? 'set' : ''", "set");
+    for ([_][]const u8{ "{\"type\":\"touchStart\",\"touchPoints\":[{\"x\":10,\"y\":10}]}", "{\"type\":\"touchEnd\",\"touchPoints\":[]}" }) |params| {
+        var answer = try page.client.call("Input.dispatchTouchEvent", params, page.session);
+        defer answer.deinit();
+        try testing.expect(cdp.at(answer.value, "error") == null);
+    }
+    try expectSaid(&page, "turns.join()", "touchstart1,touchend1");
     // The client lets go of the phone: the next page is on a computer.
     try setTouch(&page, "{\"enabled\":false}");
     var cleared = try page.client.call("Emulation.clearDeviceMetricsOverride", "{}", page.session);

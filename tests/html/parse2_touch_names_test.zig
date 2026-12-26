@@ -103,6 +103,8 @@ test "parse2_touch_names: the handlers of touch and of a phone that is turned ar
         try tab.say("log.length = 0; document.body.dispatchEvent(new Event('touchend')); log.join()", "content attribute");
         try tab.say("p.setHTML('<b ontouchstart=\"x()\" onclick=\"x()\">b</b>'); p.innerHTML", "<b>b</b>");
         try tab.say("trustedTypes.getAttributeType('b', 'ontouchstart')", "TrustedScript");
+        // A popup is a tab of its own, which emulates nothing until its client says so.
+        try tab.say("(() => { const popup = window.open('about:blank'), names = ['ontouchstart' in popup, 'orientation' in popup].join(); popup.close(); return names; })()", "false,false");
         if (!visit.touch) continue;
         try tab.say("own('ontouchstart')", everywhere);
         try tab.say("log.length = 0; p.ontouchstart = function (e) { log.push(this === p, e.type); }; p.dispatchEvent(new TouchEvent('touchstart')); log.join()", "listener,true,touchstart");

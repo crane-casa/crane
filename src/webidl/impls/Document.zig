@@ -3800,9 +3800,8 @@ pub fn call_createEvent(instance: *runtime.Instance, interface: runtime.DOMStrin
     // interface in the table is exposed on Window here, and a document's
     // relevant global is a Window. A page without the legacy touch event APIs
     // (`ontouchstart` is not in document) has no TouchEvent to make this way
-    // either (dom/nodes/Document-createEvent-touchevent.window.js): Chrome 160
-    // and Firefox 162 throw on a computer too, and Safari 27.3 has no
-    // TouchEvent there.
+    // either (dom/nodes/Document-createEvent-touchevent.window.js). Chrome 160,
+    // Firefox 162 and Safari 27.3 throw so on a computer.
     if (constructor == .TouchEvent and !@import("dom").event_handlers.touchIsExposed(instance.ctx)) return error.NotSupportedError;
 
     // Step 5: "Let event be the result of creating an event given
