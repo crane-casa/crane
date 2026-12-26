@@ -283,6 +283,10 @@ static void releaseWeakArmRaw(void* handle);
 template <typename T>
 static void forgetCountedHandle(Global<T>* handle);
 
+// Defined with the live context count below: a context's handle is uncounted by
+// v8_Context_Dispose, and where v8_Snapshot_ClearGlobalHandles resets it instead.
+static inline void uncountContextGlobal();
+
 // A Global's node carries a 16-bit wrapper class id that V8 reads and writes
 // inline (PersistentBase::WrapperClassId / SetWrapperClassId: one load or store
 // at Internals::kNodeClassIdOffset) and clears when it frees the node
@@ -456,6 +460,7 @@ static void resetGlobalHandle(void* ptr) {
     releaseWeakArmRaw(ptr);
     Global<T>* handle = static_cast<Global<T>*>(ptr);
     forgetCountedHandle(handle);
+    if constexpr (std::is_same_v<T, Context>) uncountContextGlobal();
     handle->Reset();
     delete handle;
 }
@@ -12631,6 +12636,12 @@ static inline void countContextGlobal() {
 #endif
 }
 
+static inline void uncountContextGlobal() {
+#if CRANE_COUNT_LIVE_HANDLES
+    g_live_context_globals.fetch_sub(1, std::memory_order_relaxed);
+#endif
+}
+
 Global<Context>* v8_Isolate_GetCurrentContext(Isolate* isolate) {
     HandleScope handle_scope(isolate);
     Local<Context> ctx = isolate->GetCurrentContext();
@@ -13434,9 +13445,7 @@ void v8_Context_Dispose(Global<Context>* context) {
     // Snapshot-mode guarded like the other disposals: trackHandle registers these
     // for bulk cleanup while the snapshot is built.
     if (g_snapshot_mode) return;
-#if CRANE_COUNT_LIVE_HANDLES
-    g_live_context_globals.fetch_sub(1, std::memory_order_relaxed);
-#endif
+    uncountContextGlobal();
     releaseWeakArm(context);
     context->Reset();
     delete context;
