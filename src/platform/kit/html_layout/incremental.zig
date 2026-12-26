@@ -843,7 +843,9 @@ const Pass = struct {
                 .contents => return self.regenerateLevel(p, true),
                 else => {},
             }
-            const box_kind, const out_of_flow = box_tree.Builder.kindOf(style, .no, .other, !parent_box.isFlexContainer());
+            // (An inline-level one is on a line whatever it is.)
+            const what = if (style.display.outer == .block) self.builder.breakIn(child) else .other;
+            const box_kind, const out_of_flow = box_tree.Builder.kindOf(style, .no, what, !parent_box.isFlexContainer());
             in_flow = out_of_flow == .no;
             block_level = box_kind == .block;
         }

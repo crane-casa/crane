@@ -2312,7 +2312,8 @@ pub const LayoutStyle = extern struct {
     /// (LayoutSource.containerSized) the size that the box has in this layout,
     /// or, for one that keeps its boxes, had in the last one: it lays the box out
     /// as if it were empty, which is as large on the axes that are asked for
-    /// (`size_containment`), and its contents after it was told.
+    /// (`size_containment`), and its contents after it was told. A `br` and a `wbr`
+    /// are none, whatever their style says: they are a part of the text around them.
     size_container: bool = false,
     /// Which of the positioned boxes in it the box is the containing block of for
     /// a transform, a perspective or a filter that it has, or that `will-change`
