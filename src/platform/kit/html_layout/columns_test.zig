@@ -8488,6 +8488,41 @@ test "lines that are no pixel high have a baseline, and their container has it (
     });
 }
 
+test "a break that is asked for in a positioned box counts nothing for the height that its columns are first given (CSS Multicol 1 7.1, CSS Fragmentation 3 5.5)" {
+    // (Chrome 160: that is so much as all of the box takes in them. Firefox 162 the same but for the third, where it has the second break alone, and the
+    // last, where it has none in one column. Safari 27.3 has the first and the second half a pixel higher, and none of these breaks.)
+    try test_page.expectPieces(&.{
+        .{
+            .what = "below something with a height",
+            .page =
+            \\<div t=m style="columns:2;column-gap:0;width:200px"><div t=z style="height:10px"></div><div style="position:relative"><div t=p style="position:absolute;width:30px"><div t=a style="break-after:column">AA</div><div t=b>BB</div></div></div></div>
+            ,
+            .browser = "m=0,0,200,20 | z=0,0,100,10 | p=0,10,30,10 + 100,0,30,10 | a=0,10,30,10 | b=100,0,30,10",
+        },
+        .{
+            .what = "below something in the box",
+            .page =
+            \\<div t=m style="columns:2;column-gap:0;width:200px"><div style="position:relative"><div t=p style="position:absolute;width:30px"><div t=y style="height:7px"></div><div t=a style="break-after:column">AA</div><div t=b>BB</div></div></div></div>
+            ,
+            .browser = "m=0,0,200,17 | p=0,0,30,17 + 100,0,30,10 | y=0,0,30,7 | a=0,7,30,10 | b=100,0,30,10",
+        },
+        .{
+            .what = "two breaks",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:200px;"><div t=o style="position:relative;"><div t=p style="position:absolute;width:30px;"><div t=a style="break-after:column">AA</div><div t=b style="break-after:column">BB</div><div t=e>CC</div></div></div></div>
+            ,
+            .browser = "c=0,0,200,15 | o=0,0,100,0 | p=0,0,30,15 + 100,0,30,15 + 200,0,30,10 | a=0,0,30,10 | b=100,0,30,10 | e=200,0,30,10",
+        },
+        .{
+            .what = "in a box with a border, in one column",
+            .page =
+            \\<div t=c style="columns:1;column-gap:0;width:200px;"><div t=o style="position:relative;"><div t=p style="position:absolute;width:30px;"><div t=q style="border:1px solid"><div t=a style="break-after:column">AA</div><div t=b>BB</div></div></div></div></div>
+            ,
+            .browser = "c=0,0,200,22 | o=0,0,200,0 | p=0,0,30,22 + 200,0,30,11 | q=0,0,30,22 + 200,0,30,11 | a=1,1,28,10 | b=201,0,28,10",
+        },
+    });
+}
+
 test "a break that is asked for in a positioned box, where nothing in the columns has a height: what is above it has none either (CSS Fragmentation 3 3.1)" {
     // (Chrome 160 has a break there too, below a column that is 1px high; in Firefox 162 and Safari 27.3 the box is in one column.)
     try test_page.expectPieces(&.{.{
