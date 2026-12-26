@@ -56,10 +56,26 @@ pub const Os2 = struct {
     cap_height: i16 = 0,
 };
 
-/// A Unicode cmap subtable a lookup reads (format 4 or 12).
-pub const Subtable = struct {
+/// The subtable of `cmap` that says which glyph a character has (format 4 or 12).
+pub const Map = struct {
     format: u16,
     data: []const u8,
+    /// It is a symbol font's (3,0), whose characters from U+F000 to U+F0FF are
+    /// those from U+0000 to U+00FF as well.
+    is_of_symbols: bool = false,
+
+    /// Null where the face does not have the character. (Glyph 0, .notdef, is no
+    /// glyph, and neither is one past the last: a format 4's delta, which OTS does
+    /// not add, can lead to it, and FreeType reads such a character as one without
+    /// a glyph.)
+    pub fn glyphOf(self: *const Map, num_glyphs: u16, code_point: u21) ?u16 {
+        const glyph = switch (self.format) {
+            12 => lookup12(self.data, code_point),
+            else => if (code_point <= 0xFFFF) lookup4(self.data, @intCast(code_point)) else null,
+        } orelse 0;
+        if (glyph != 0 and glyph < num_glyphs) return glyph;
+        return if (self.is_of_symbols and code_point <= 0xFF) self.glyphOf(num_glyphs, 0xF000 + code_point) else null;
+    }
 };
 
 /// A face, checked: what it needs to be described.
@@ -72,9 +88,7 @@ pub const Checked = struct {
     vertical: ?struct { header: MetricsHeader, vmtx: []const u8 } = null,
     os2: Os2,
     name: []const u8,
-    /// The best Unicode subtables, best first (fontTools' getBestCmap
-    /// order): a full-repertoire format 12, then a BMP format 4.
-    cmap: [2]?Subtable = .{ null, null },
+    cmap: ?Map = null,
     loca: ?[]const u8 = null,
     glyf: ?[]const u8 = null,
     outlines: Outlines,
@@ -355,9 +369,12 @@ const Header = struct { platform: u16, encoding: u16, offset: u32, format: u16 =
 /// OTS cmap.cc: version 0, at least one subtable, offsets and lengths in
 /// the table, subtables not overlapping (two may share exactly), and each
 /// subtable OTS reads - (0,0|1|3,4), (3,0|1,4), (0,3|4,12), (3,10,12),
-/// (3,10,13), (0,5,14), (1,0,0) - valid. Returns the subtables a Unicode
-/// lookup uses.
-fn checkCmap(allocator: std.mem.Allocator, data: []const u8, num_glyphs: u16) Error![2]?Subtable {
+/// (3,10,13), (0,5,14), (1,0,0) - valid. Returns the best of them, and that one
+/// alone says what the face has, as in HarfBuzz (`find_best_subtable`): a symbol
+/// font's, a format 12 of all of Unicode, a format 4. (HarfBuzz and Chrome 160 take
+/// the first of these before a Unicode one too, as Windows does: its issue 1918.
+/// Firefox 162 does not.)
+fn checkCmap(allocator: std.mem.Allocator, data: []const u8, num_glyphs: u16) Error!?Map {
     var r = Reader.init(data);
     if (try r.u16_() != 0) return error.Corrupt;
     const count = try r.u16_();
@@ -418,25 +435,22 @@ fn checkCmap(allocator: std.mem.Allocator, data: []const u8, num_glyphs: u16) Er
         if (open > 1) return error.Corrupt;
     }
 
-    var full: ?Subtable = null; // format 12
-    var full_rank: u8 = 0;
-    var bmp: ?Subtable = null; // format 4
-    var bmp_rank: u8 = 0;
+    var best: ?Map = null;
+    var best_rank: u8 = 0;
     seen.clearRetainingCapacity();
     for (headers) |h| {
-        // What OTS reads, and how good it is for a Unicode lookup: (3,0) is a
-        // symbol font's, and no lookup's.
+        // What OTS reads, and how good it is; 0 for one that is no such map.
         const rank: u8 = switch (h.platform) {
             0 => switch (h.format) {
                 4 => if (h.encoding == 3) 2 else if (h.encoding == 0 or h.encoding == 1) 1 else continue,
-                12 => if (h.encoding == 3 or h.encoding == 4) 1 else continue,
+                12 => if (h.encoding == 3 or h.encoding == 4) 4 else continue,
                 14 => if (h.encoding == 5) 0 else continue,
                 else => continue,
             },
             1 => if (h.encoding == 0 and h.format == 0) 0 else continue,
             3 => switch (h.format) {
-                4 => if (h.encoding == 1) 3 else if (h.encoding == 0) 0 else continue,
-                12 => if (h.encoding == 10) 2 else continue,
+                4 => if (h.encoding == 1) 3 else if (h.encoding == 0) 6 else continue,
+                12 => if (h.encoding == 10) 5 else continue,
                 13 => if (h.encoding == 10) 0 else continue,
                 else => continue,
             },
@@ -450,15 +464,12 @@ fn checkCmap(allocator: std.mem.Allocator, data: []const u8, num_glyphs: u16) Er
             13 => try checkFormat13(sub, num_glyphs),
             else => try checkFormat14(sub),
         };
-        if (h.format == 4 and rank > bmp_rank) {
-            bmp = .{ .format = 4, .data = sub };
-            bmp_rank = rank;
-        } else if (h.format == 12 and rank > full_rank) {
-            full = .{ .format = 12, .data = sub };
-            full_rank = rank;
+        if (rank > best_rank) {
+            best = .{ .format = h.format, .data = sub, .is_of_symbols = h.platform == 3 and h.encoding == 0 };
+            best_rank = rank;
         }
     }
-    return .{ full, bmp };
+    return best;
 }
 
 /// OTS ParseFormat4: language 0; segCountX2 and searchRange even and the
@@ -589,7 +600,7 @@ fn checkFormat14(data: []const u8) Error!void {
             if (ranges == 0 or d.remaining() / 4 < ranges) return error.Corrupt;
             var last: u32 = 0;
             for (0..ranges) |j| {
-                const start = try d.u24_();
+                const start: u32 = try d.u24_();
                 const extra = try d.u8_();
                 if (start + extra > 0x10FFFF) return error.Corrupt;
                 if (j > 0 and start <= last) return error.Corrupt;
@@ -612,22 +623,10 @@ fn checkFormat14(data: []const u8) Error!void {
     }
 }
 
-/// The glyph `code_point` maps to through the face's Unicode subtables, or
-/// null (glyph 0, .notdef, is no glyph, and neither is one that the face does
-/// not have: a format 4's delta, which OTS does not add, can lead to it, and
-/// FreeType reads such a character as one without a glyph).
+/// The glyph that the face shows `code_point` with, or null.
 pub fn glyphFor(checked: Checked, code_point: u21) ?u16 {
-    for (checked.cmap) |maybe| {
-        const sub = maybe orelse continue;
-        const glyph = switch (sub.format) {
-            12 => lookup12(sub.data, code_point),
-            else => if (code_point <= 0xFFFF) lookup4(sub.data, @intCast(code_point)) else null,
-        };
-        if (glyph) |g| {
-            if (g != 0 and g < checked.num_glyphs) return g;
-        }
-    }
-    return null;
+    const map = checked.cmap orelse return null;
+    return map.glyphOf(checked.num_glyphs, code_point);
 }
 
 fn lookup4(data: []const u8, code_point: u16) ?u16 {

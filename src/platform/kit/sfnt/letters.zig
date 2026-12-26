@@ -1,0 +1,329 @@
+//! What a text is measured with that is set in a font of the page's own (protocol `FontLetters`; GitHub #514): how far each character that the face has
+//! takes the line on, and what the face has between two of them, at the weight, the width and the size that a style asks a variable font for.
+//!
+//! It is read once, with the font (root.zig `decode`), and the file is a stranger's. `cmap`, `hhea` and `hmtx` are those that tables.zig has checked. The
+//! others - `fvar`, `avar`, `HVAR`, `GPOS`, `kern` - are checked by no sanitizer (OTS hands them to HarfBuzz as they are): each number is read within its
+//! table or not at all, and a table that says something else than it can counts as not there. The font has its advances then, and no more. What one face can
+//! cost has an end: `most_page_bytes` here, and as much in each of the others (variation.zig, pairs.zig, ligatures.zig).
+//!
+//! Left out: what a letter looks like beside others (`GSUB`, but for the ligatures: ligatures.zig), a mark's place over its letter, and the variation of the
+//! kerning, of the ligatures and of the lines' metrics.
+//! (HarfBuzz, by which Blink, Gecko and WebKit's ports shape a text, does all of that; Crane draws nothing, and measures.)
+
+const std = @import("std");
+const platform = @import("platform");
+const bytes = @import("bytes.zig");
+const sfnt = @import("sfnt.zig");
+const tables = @import("tables.zig");
+const pairs = @import("pairs.zig");
+const ligatures = @import("ligatures.zig");
+const Variation = @import("variation.zig").Variation;
+
+const Allocator = std.mem.Allocator;
+const Advances = platform.FontAdvances;
+const Pairs = platform.FontPairs;
+const tag = bytes.tag;
+const u16At = bytes.u16At;
+const i16At = bytes.i16At;
+const u32At = bytes.u32At;
+
+/// Of the pages of one instance: as many as a face of all of Unicode's first two planes takes, whose pages of ideographs are mostly one.
+pub const most_page_bytes = 256 << 10;
+/// How many instances of one face are kept. A style that asks for one more gets the last.
+const most_instances = 32;
+
+const units_per_em = 2048;
+
+const Error = error{ Corrupt, OutOfMemory };
+
+/// The letters of `face`, which `checked` describes; null where the face has no character.
+pub fn read(allocator: Allocator, face: sfnt.Face, checked: tables.Checked) error{OutOfMemory}!?*platform.FontLetters {
+    const map = checked.cmap orelse return null;
+    const self = try allocator.create(Letters);
+    self.* = .{ .allocator = allocator, .arena = .init(allocator), .letters = .{ .context = self, .functions = &Letters.functions }, .units = checked.units_per_em };
+    errdefer Letters.deinit(self);
+    const arena = self.arena.allocator();
+    self.average = i16At(face.find(tag("OS/2")) orelse &.{}, 2) catch 0;
+    if (face.find(tag("head"))) |head| self.widest = @as(i32, i16At(head, 40) catch 0) - (i16At(head, 36) catch 0);
+    self.zero = tables.glyphFor(checked, '0');
+    const whole: Characters = .{ .map = map, .hmtx = checked.hmtx, .num_metrics = checked.hhea.num_metrics, .num_glyphs = checked.num_glyphs };
+    var few: Few = .{ .allocator = allocator };
+    defer few.list.deinit(allocator);
+    if (face.find(tag("GPOS")) != null or face.find(tag("kern")) != null or face.find(tag("GSUB")) != null) {
+        try eachCharacter(&whole, &few, Few.take);
+    }
+    self.pairs = try pairs.read(arena, allocator, face, self.units, checked.num_glyphs, few.list.items);
+    self.ligatures = try ligatures.read(arena, allocator, face, checked.num_glyphs, few.list.items, whole.advances(self.units));
+    const variation: ?Variation = if (face.find(tag("fvar"))) |fvar| Variation.of(face, fvar) catch null else null;
+    if (variation) |*found| {
+        // Another instance is made when a style asks for it: what that takes stays.
+        var glyphs: Glyphs = .{ .allocator = allocator, .seen = try .initEmpty(allocator, checked.num_glyphs) };
+        defer glyphs.deinit();
+        if (found.hvar.len == 0) try eachCharacter(&whole, &glyphs, Glyphs.take);
+        self.variation = try found.keep(arena, allocator, face, checked, glyphs.list.items);
+        for (found.axes[0..found.count]) |axis| if (axis.tag == tag("opsz")) {
+            self.letters.has_sizes = true;
+        };
+        var kept = whole;
+        kept.hmtx = try arena.dupe(u8, whole.hmtx);
+        kept.map.data = try arena.dupe(u8, whole.map.data);
+        self.characters = kept;
+        return &self.letters;
+    }
+    _ = try self.make(whole, &.{});
+    return &self.letters;
+}
+
+/// Which glyph a character has, and how wide each is, as the font itself is drawn.
+const Characters = struct {
+    map: tables.Map,
+    hmtx: []const u8,
+    num_metrics: u16,
+    num_glyphs: u16,
+
+    /// By glyph, in 1/2048 em, as the font itself is drawn.
+    fn advances(self: *const Characters, units: u16) struct {
+        characters: *const Characters,
+        units: u16,
+
+        pub fn of(its: @This(), glyph: u16) ?u16 {
+            if (glyph >= its.characters.num_glyphs) return null;
+            return scaledTo(its.units, tables.advance(its.characters.hmtx, its.characters.num_metrics, glyph));
+        }
+    } {
+        return .{ .characters = self, .units = units };
+    }
+};
+
+/// The characters below the ideographs and the syllables of Korean, in their order: those that may make a pair, or be one glyph with others.
+const Few = struct {
+    allocator: Allocator,
+    list: std.ArrayList(pairs.Character) = .empty,
+
+    fn take(self: *Few, character: u21, glyph: u16) error{OutOfMemory}!void {
+        if (character < Pairs.end) try self.list.append(self.allocator, .{ .character = @intCast(character), .glyph = glyph });
+    }
+};
+
+/// The glyphs that the characters of a face have, each once.
+const Glyphs = struct {
+    allocator: Allocator,
+    seen: std.DynamicBitSetUnmanaged,
+    list: std.ArrayList(u16) = .empty,
+
+    fn deinit(self: *Glyphs) void {
+        self.seen.deinit(self.allocator);
+        self.list.deinit(self.allocator);
+    }
+
+    fn take(self: *Glyphs, _: u21, glyph: u16) error{OutOfMemory}!void {
+        if (self.seen.isSet(glyph)) return;
+        self.seen.set(glyph);
+        try self.list.append(self.allocator, glyph);
+    }
+};
+
+const Letters = struct {
+    allocator: Allocator,
+    arena: std.heap.ArenaAllocator,
+    letters: platform.FontLetters,
+    units: u16,
+    /// Of an average character and of the widest glyph, in the font's units; and the glyph of a zero.
+    average: i32 = 0,
+    widest: i32 = 0,
+    zero: ?u16 = null,
+    pairs: Pairs = .{},
+    ligatures: platform.FontLigatures = .{},
+    /// Of a variable font: what an instance is made of.
+    variation: ?Variation = null,
+    characters: ?Characters = null,
+    instances: std.ArrayList(Instance) = .empty,
+
+    const Instance = struct { at: [Variation.most_axes]i16, advances: *Advances };
+
+    const functions: platform.FontLetters.Functions = .{ .at = at, .deinit = deinit };
+
+    fn deinit(context: *anyopaque) void {
+        const self: *Letters = @ptrCast(@alignCast(context));
+        self.arena.deinit();
+        self.instances.deinit(self.allocator);
+        self.allocator.destroy(self);
+    }
+
+    /// In 1/2048 em.
+    fn scaled(self: *const Letters, units: i32) u16 {
+        return scaledTo(self.units, @max(units, 0));
+    }
+
+    /// How far `glyph` takes the line on where the axes stand as `scalars` say, in the font's units.
+    fn unitsOf(self: *const Letters, characters: *const Characters, scalars: []const f32, glyph: u16, steps: *usize) i32 {
+        const own: i32 = tables.advance(characters.hmtx, characters.num_metrics, glyph);
+        return if (self.variation) |*variation| own + variation.advanceDelta(glyph, scalars, steps) else own;
+    }
+
+    /// What a text field counts, in 1/2048 em, where a zero is as wide as `zero` (protocol `FontAdvances.average`).
+    fn ofFields(self: *const Letters, zero: ?i32) struct { f32, ?f32 } {
+        const em: f32 = units_per_em / @as(f32, @floatFromInt(self.units));
+        const average: f32, const widest: f32 = .{ @floatFromInt(@max(self.average, 0)), @floatFromInt(@max(self.widest, 0)) };
+        if (zero) |units| {
+            const wide: f32 = @floatFromInt(@max(units, 0));
+            if (average > 1.7 * wide) return .{ wide * em, null };
+        }
+        return .{ average * em, widest * em };
+    }
+
+    /// The advances where the axes stand at `axes`.
+    fn at(context: *anyopaque, axes: platform.FontAxes) error{OutOfMemory}!*const Advances {
+        const self: *Letters = @ptrCast(@alignCast(context));
+        const variation = if (self.variation) |*its| its else return self.instances.items[0].advances;
+        const place = variation.placeOf(axes);
+        for (self.instances.items) |*instance| if (std.mem.eql(i16, &instance.at, &place)) return instance.advances;
+        if (self.instances.items.len == most_instances) return self.instances.items[most_instances - 1].advances;
+        return self.make(self.characters.?, &place);
+    }
+
+    /// The instance at `place`, the axes' places between -1 and 1 in 1/16384; none where the font has no axis.
+    fn make(self: *Letters, characters: Characters, place: []const i16) error{OutOfMemory}!*const Advances {
+        try self.instances.ensureUnusedCapacity(self.allocator, 1);
+        const arena = self.arena.allocator();
+        const advances = try arena.create(Advances);
+        advances.* = .{ .pairs = self.pairs, .ligatures = self.ligatures };
+        const scalars: []f32 = if (self.variation) |*variation| try variation.scalars(self.allocator, place) else &.{};
+        defer self.allocator.free(scalars);
+        var steps: usize = Variation.most_steps;
+        advances.average, advances.widest = self.ofFields(if (self.zero) |glyph| self.unitsOf(&characters, scalars, glyph, &steps) else null);
+        var pages: Pages = .{ .allocator = self.allocator };
+        defer pages.deinit();
+        const Taker = struct {
+            of: *const Letters,
+            characters: *const Characters,
+            scalars: []const f32,
+            steps: *usize,
+            pages: *Pages,
+
+            fn take(taker: *const @This(), character: u21, glyph: u16) error{OutOfMemory}!void {
+                // (A character is never told as not there: 0xFFFF is that.)
+                try taker.pages.set(character, @min(taker.of.scaled(taker.of.unitsOf(taker.characters, taker.scalars, glyph, taker.steps)), Advances.absent - 1));
+            }
+        };
+        const taker: Taker = .{ .of = self, .characters = &characters, .scalars = scalars, .steps = &steps, .pages = &pages };
+        try eachCharacter(&characters, &taker, Taker.take);
+        try pages.finish(arena, advances);
+        var instance: Instance = .{ .at = @splat(0), .advances = advances };
+        @memcpy(instance.at[0..place.len], place);
+        self.instances.appendAssumeCapacity(instance);
+        return advances;
+    }
+};
+
+fn scaledTo(units_of_font: u16, units: i32) u16 {
+    if (units_of_font == units_per_em) return std.math.cast(u16, units) orelse std.math.maxInt(u16);
+    const wide = @divFloor(@as(i64, units) * units_per_em * 2 + units_of_font, @as(i64, units_of_font) * 2);
+    return std.math.cast(u16, wide) orelse std.math.maxInt(u16);
+}
+
+/// Gives `take` each character of the face and its glyph, in their order; `.notdef` is no glyph.
+fn eachCharacter(characters: *const Characters, context: anytype, comptime take: fn (@TypeOf(context), u21, u16) error{OutOfMemory}!void) error{OutOfMemory}!void {
+    const map = &characters.map;
+    // (Of a symbol font each of the first ones may be the one from U+F000 on.)
+    const least: u21 = if (map.is_of_symbols) 0x100 else 0;
+    for (0..least) |character| if (map.glyphOf(characters.num_glyphs, @intCast(character))) |glyph| try take(context, @intCast(character), glyph);
+    (if (map.format == 12) each12(map.data, characters.num_glyphs, context, take) else each4(map.data, least, characters.num_glyphs, context, take)) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        // (It was checked.)
+        error.Corrupt => {},
+    };
+}
+
+fn each4(data: []const u8, least: u21, num_glyphs: u16, context: anytype, comptime take: fn (@TypeOf(context), u21, u16) error{OutOfMemory}!void) Error!void {
+    const segments: usize = try u16At(data, 6) >> 1;
+    const starts = 14 + 2 * segments + 2;
+    const deltas = starts + 2 * segments;
+    const offsets = deltas + 2 * segments;
+    for (0..segments) |i| {
+        const last = try u16At(data, 14 + 2 * i);
+        const first = try u16At(data, starts + 2 * i);
+        const delta = try u16At(data, deltas + 2 * i);
+        var offset = try u16At(data, offsets + 2 * i);
+        if (offset & 1 != 0) offset = 0;
+        if (first > last) continue;
+        var character: u32 = @max(first, least);
+        while (character <= last and character != 0xFFFF) : (character += 1) {
+            const glyph: u16 = if (offset == 0) @as(u16, @intCast(character)) +% delta else glyph: {
+                const own = try u16At(data, offsets + 2 * i + offset + 2 * (character - first));
+                break :glyph if (own == 0) 0 else own +% delta;
+            };
+            if (glyph != 0 and glyph < num_glyphs) try take(context, @intCast(character), glyph);
+        }
+    }
+}
+
+fn each12(data: []const u8, num_glyphs: u16, context: anytype, comptime take: fn (@TypeOf(context), u21, u16) error{OutOfMemory}!void) Error!void {
+    for (0..try u32At(data, 12)) |i| {
+        const first = try u32At(data, 16 + 12 * i);
+        const last = @min(try u32At(data, 20 + 12 * i), 0x10FFFF);
+        const glyph = try u32At(data, 24 + 12 * i);
+        if (first > last) continue;
+        for (first..last + 1) |character| {
+            const its = glyph + (character - first);
+            if (its != 0 and its < num_glyphs) try take(context, @intCast(character), @intCast(its));
+        }
+    }
+}
+
+/// The advances of 256 characters each, while they are found.
+const Pages = struct {
+    allocator: Allocator,
+    /// By their number, the character's upper bits.
+    open: std.AutoArrayHashMapUnmanaged(u16, *[256]u16) = .empty,
+    /// The one that was written last.
+    last: ?struct { u16, *[256]u16 } = null,
+
+    fn deinit(self: *Pages) void {
+        for (self.open.values()) |page| self.allocator.destroy(page);
+        self.open.deinit(self.allocator);
+    }
+
+    fn set(self: *Pages, character: u21, advance: u16) error{OutOfMemory}!void {
+        const number: u16 = @intCast(character >> 8);
+        const page = if (self.last != null and self.last.?[0] == number) self.last.?[1] else page: {
+            const entry = try self.open.getOrPut(self.allocator, number);
+            if (!entry.found_existing) {
+                errdefer _ = self.open.pop();
+                entry.value_ptr.* = try self.allocator.create([256]u16);
+                entry.value_ptr.*.* = @splat(Advances.absent);
+            }
+            self.last = .{ number, entry.value_ptr.* };
+            break :page entry.value_ptr.*;
+        };
+        page[character & 0xFF] = advance;
+    }
+
+    /// Into `out`, each page once: a face of ideographs has a hundred that are the same.
+    fn finish(self: *Pages, arena: Allocator, out: *Advances) error{OutOfMemory}!void {
+        var highest: usize = 0;
+        for (self.open.keys()) |number| highest = @max(highest, number);
+        if (self.open.count() == 0) return;
+        const tops = try arena.alloc(u16, highest + 1);
+        @memset(tops, 0);
+        var kept: std.ArrayList([256]u16) = .empty;
+        defer kept.deinit(self.allocator);
+        var known: std.AutoHashMapUnmanaged(u64, u16) = .empty;
+        defer known.deinit(self.allocator);
+        for (self.open.keys(), self.open.values()) |number, page| {
+            const entry = try known.getOrPut(self.allocator, std.hash.Wyhash.hash(0, std.mem.asBytes(page)));
+            if (!entry.found_existing) {
+                // The characters beyond are those of another font.
+                if ((kept.items.len + 1) * @sizeOf([256]u16) > most_page_bytes) {
+                    _ = known.remove(entry.key_ptr.*);
+                    continue;
+                }
+                try kept.append(self.allocator, page.*);
+                entry.value_ptr.* = @intCast(kept.items.len);
+            }
+            tops[number] = entry.value_ptr.*;
+        }
+        out.tops = tops;
+        out.pages = try arena.dupe([256]u16, kept.items);
+    }
+};
