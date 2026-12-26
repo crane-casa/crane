@@ -14,7 +14,8 @@
 //!
 //! What a test can count: the engine's live agents (every Browser holds one;
 //! engine.diagnosticCounters `live_agents`, both OSes) and, on Linux, the
-//! process's threads (/proc/self/task). Each wait is for the count to come
+//! process's threads (/proc/self/task) but the engine's helpers, whose number
+//! is no renderer's (`engine_helper`). Each wait is for the count to come
 //! back, with a give-up limit, never a time.
 
 const std = @import("std");
@@ -48,15 +49,53 @@ fn liveAgents() !i64 {
     return error.CounterMissing;
 }
 
-/// The process's threads, from /proc/self/task; null where the system has
-/// no such listing (macOS).
+/// The name of the threads that the engine hands work to, as far as Linux
+/// keeps it (15 characters). They are one pool for the process, whatever the
+/// number of its renderers: as many as the machine has cores but one, and 16
+/// at most. V8 15.7 made all of them when the process started; 16.0 makes one
+/// then, and another whenever work comes and none is free
+/// (src/libplatform/default-worker-threads-task-runner.cc). So their number
+/// says how much the engine had to do at one time, and nothing about a
+/// renderer that has ended.
+const engine_helper = "V8 DefaultWorke";
+
+/// The process's threads, from /proc/self/task, without the engine's helpers;
+/// null where the system has no such listing (macOS).
 fn threadCount() ?usize {
     var tasks = std.Io.Dir.cwd().openDir(testing.io, "/proc/self/task", .{ .iterate = true }) catch return null;
     defer tasks.close(testing.io);
     var count: usize = 0;
     var entries = tasks.iterate();
-    while (entries.next(testing.io) catch return null) |_| count += 1;
+    while (entries.next(testing.io) catch return null) |thread| {
+        var buffer: [name_room]u8 = undefined;
+        // One that ended while the listing was read has no name.
+        const name = threadName(tasks, thread.name, &buffer) orelse continue;
+        if (!std.mem.eql(u8, name, engine_helper)) count += 1;
+    }
     return count;
+}
+
+/// Linux's 15 characters of a thread's name, and the line's end.
+const name_room = 16;
+
+/// The name of the thread `id` of /proc/self/task, in `buffer`; null when the
+/// thread has ended.
+fn threadName(tasks: std.Io.Dir, id: []const u8, buffer: *[name_room]u8) ?[]const u8 {
+    var path_buffer: [64]u8 = undefined;
+    const path = std.fmt.bufPrint(&path_buffer, "{s}/comm", .{id}) catch return null;
+    const line = tasks.readFile(testing.io, path, buffer) catch return null;
+    return std.mem.trimEnd(u8, line, "\n");
+}
+
+/// Every thread that the process has, by name: what a wait that gave up says.
+fn printThreads() void {
+    var tasks = std.Io.Dir.cwd().openDir(testing.io, "/proc/self/task", .{ .iterate = true }) catch return;
+    defer tasks.close(testing.io);
+    var entries = tasks.iterate();
+    while (entries.next(testing.io) catch return) |thread| {
+        var buffer: [name_room]u8 = undefined;
+        std.debug.print("  thread {s}: {s}\n", .{ thread.name, threadName(tasks, thread.name, &buffer) orelse "ended" });
+    }
 }
 
 /// What the process holds when no context but the default one has a tab.
@@ -93,7 +132,8 @@ const Baseline = struct {
             };
             if (agents <= self.agents and threads_back) return;
             if (deadline.expired()) {
-                std.debug.print("{s}: {d} live agents (baseline {d}), {?d} threads (baseline {?d})\n", .{ what, agents, self.agents, threads, self.threads });
+                std.debug.print("{s}: {d} live agents (baseline {d}), {?d} threads but the engine's helpers (baseline {?d})\n", .{ what, agents, self.agents, threads, self.threads });
+                printThreads();
                 return error.RendererStillRunning;
             }
             try testing.io.sleep(.fromMilliseconds(10), .awake);
