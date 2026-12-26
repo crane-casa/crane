@@ -162,15 +162,21 @@ test "an import map answers its mappings, a scope's before the top level" {
     const document = try interfaces.Document.init(testing.allocator, fixture.ctx());
     defer interfaces.Document.deinit(document);
 
-    try testing.expect(!dom.document_modules.importMapAcquired(document));
-    try dom.document_modules.addImportMapping(document, "lib", "https://example.test/lib.js");
-    try dom.document_modules.addScopedImportMapping(document, "https://example.test/scoped/", "lib", "https://example.test/scoped-lib.js");
-    dom.document_modules.acquireImportMap(document);
-    try testing.expect(dom.document_modules.importMapAcquired(document));
+    const modules = dom.document_modules;
+    const allocator = modules.allocator(document) orelse return error.NoDocument;
+    // What a script resolved before the map came is the script's for good.
+    try modules.noteResolved(document, "https://example.test/app.js", "early", true);
+    var map: dom.import_map.ImportMap = .{};
+    defer map.deinit(allocator);
+    try map.imports.put(allocator, "lib", "https://example.test/lib.js", .replace);
+    try map.imports.put(allocator, "early", "https://example.test/late.js", .replace);
+    try (try map.scopeOf(allocator, "https://example.test/scoped/")).put(allocator, "lib", "https://example.test/scoped-lib.js", .replace);
+    try modules.mergeImportMap(document, &map);
 
-    try testing.expectEqualStrings("https://example.test/lib.js", dom.document_modules.resolveImportSpecifier(document, "lib", "https://example.test/app.js").?);
-    try testing.expectEqualStrings("https://example.test/scoped-lib.js", dom.document_modules.resolveImportSpecifier(document, "lib", "https://example.test/scoped/app.js").?);
-    try testing.expect(dom.document_modules.resolveImportSpecifier(document, "other", "https://example.test/app.js") == null);
+    try testing.expectEqualStrings("https://example.test/lib.js", modules.findImport(document, "lib", "https://example.test/app.js", true).?.address);
+    try testing.expectEqualStrings("https://example.test/scoped-lib.js", modules.findImport(document, "lib", "https://example.test/scoped/app.js", true).?.address);
+    try testing.expect(modules.findImport(document, "other", "https://example.test/app.js", true) == null);
+    try testing.expect(modules.findImport(document, "early", "https://example.test/app.js", true) == null);
 }
 
 test "the window a Document's browsing context is given is what defaultView answers" {

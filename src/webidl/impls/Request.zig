@@ -133,7 +133,6 @@ pub fn installHooks() void {
 
 fn bodyTextStream(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const owner = bodyOwner(instance) orelse return error.InvalidState;
-    if (fetch_body.isUnusable(owner)) return error.TypeError;
     return fetch_body.textStream(owner);
 }
 
@@ -702,7 +701,7 @@ pub fn call_constructor(instance: *runtime.Instance, input: typedefs.RequestInfo
     // Step 41.1, checked before anything is made: if initBody is null and
     // inputBody is non-null, and inputBody is unusable, throw a TypeError.
     if (!has_init_body and input_has_body) {
-        if (fetch_body.isUnusable(bodyOwner(input_request.?).?)) return fetch_body.unusable();
+        try fetch_body.checkUsable(bodyOwner(input_request.?).?);
     }
 
     // Step 27: "If init["priority"] exists, then: 1. If request's internal
@@ -1053,7 +1052,7 @@ pub fn call_clone(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const internal = state.own._internal.?;
 
     // Step 1: If this is unusable, throw a TypeError.
-    if (fetch_body.isUnusable(bodyOwner(instance).?)) return fetch_body.unusable();
+    try fetch_body.checkUsable(bodyOwner(instance).?);
 
     // Step 2: Clone the internal request
     // (its body is copied below its stream: fetch_body.takeBackStream).
