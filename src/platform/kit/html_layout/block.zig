@@ -484,7 +484,7 @@ pub const FloatContext = struct {
 
     /// The top that the waiting floats are at is `top_edge` now: those with none
     /// of the flow above them go there, in their order.
-    fn moveTop(self: *FloatContext, tree: *Tree, allocator: Allocator, top_edge: f64) Allocator.Error!void {
+    pub fn moveTop(self: *FloatContext, tree: *Tree, allocator: Allocator, top_edge: f64) Allocator.Error!void {
         if (self.waiting.items.len == 0 or @abs(top_edge - self.waiting_at) <= rounding(top_edge)) return;
         try self.left.copyFrom(allocator, &self.before_waiting.left);
         try self.right.copyFrom(allocator, &self.before_waiting.right);
@@ -500,7 +500,7 @@ pub const FloatContext = struct {
     }
 
     /// No margin moves the top any more: what comes next in the flow is there.
-    fn settle(self: *FloatContext) void {
+    pub fn settle(self: *FloatContext) void {
         self.waiting.clearRetainingCapacity();
     }
 
@@ -525,8 +525,11 @@ pub const FloatContext = struct {
         var x: f64 = undefined;
         while (true) {
             const l, const r = self.band(y, y + @max(h, 0.01), left_edge, right_edge);
-            x = if (side == .left) l else r - w;
-            if (r - l >= w - 0.001) break;
+            // (Beside floats that are wider than the room there is as much of it as one without a width takes: Chrome and Firefox.)
+            const room = @max(0, r - l);
+            x = if (side == .left) l else l + room - w;
+            // One that is wider than what it is in is where no float takes any of that.
+            if (room >= w - 0.001 or (l <= left_edge and r >= right_edge)) break;
             y = goingDown(y, self.widerBelow(y) orelse break) orelse break;
         }
         const edge = switch (side) {
@@ -536,7 +539,9 @@ pub const FloatContext = struct {
         // One with no width takes no room from a line (Blink and Gecko leave
         // it out of theirs too); where the next may begin, it says.
         if (w > 0 and h > 0) try edge.add(allocator, self, y, y + h, if (side == .left) x + w else -x);
-        edge.bottom = @max(edge.bottom orelse y + h, y + h);
+        // One that a negative margin makes less than nothing high ends where it begins, as in Chrome and Firefox: what clears it is not above what came before it.
+        const end = y + @max(0, h);
+        edge.bottom = @max(edge.bottom orelse end, end);
         self.last_top = y;
         self.count += 1;
         return .{ x, y };
@@ -824,6 +829,7 @@ fn passUnchanged(tree: *Tree, first: Index, unchanged: Unchanged, stack: *Stack)
     stack.baseline = baseline;
     stack.collapses_through = false;
     stack.last_collapsed = false;
+    stack.held = false;
     return at;
 }
 
@@ -1114,20 +1120,18 @@ pub const Midway = struct {
             content_width = within(style, content_width, cb_width, extra_h, sizes, fill);
         }
         if (sizes != null) box.flags.shrink = true;
-        // 10.3.3's constraint: auto margins take what is left (both: centred);
-        // over-constrained, the end margin gives (ltr: the right one).
+        // 10.3.3's constraint: auto margins take what is left (both: centred), and
+        // are 0 where that is less than nothing; over-constrained, the end margin
+        // gives (ltr: the right one).
         box.margin = .{ margins[top] orelse 0, margins[right] orelse 0, margins[bottom] orelse 0, margins[left] orelse 0 };
         if (mode == .normal and box.out_of_flow == .no) {
             const rest = (beside orelse cb_width) - content_width - frame_h;
-            if (margins[left] == null and margins[right] == null) {
-                const each = @max(0, rest) / 2;
-                box.margin[left] = each;
-                box.margin[right] = rest - each;
-            } else if (margins[left] == null) {
-                box.margin[left] = rest - box.margin[right];
-            } else if (margins[right] == null) {
-                box.margin[right] = rest - box.margin[left];
-            } else if (alignedBeside(tree, box, rest - box.margin[left] - box.margin[right])) |before| {
+            const left_over = rest - box.margin[left] - box.margin[right];
+            const automatic = margins[left] == null or margins[right] == null;
+            if (automatic and left_over >= 0) {
+                if (margins[left] == null) box.margin[left] = if (margins[right] == null) left_over / 2 else left_over;
+                if (margins[right] == null) box.margin[right] = rest - box.margin[left];
+            } else if (if (automatic) null else alignedBeside(tree, box, left_over)) |before| {
                 box.margin[left] += before;
                 box.margin[right] = rest - box.margin[left];
             } else if (containerDirection(tree, box) == .rtl) {
@@ -1695,6 +1699,11 @@ pub const Stack = struct {
     trimming_start: bool = false,
     /// The last one placed collapses through.
     last_collapsed: bool = false,
+    /// `pending` has the margins of one that has clearance and collapses through:
+    /// they join those of what comes next, "but that resulting margin does not
+    /// collapse with the bottom margin of the parent block" (8.3.1), which is so
+    /// much higher.
+    held: bool = false,
 
     /// What comes next in `box` is cut off by the line-clamp container of `clamp`.
     pub fn cutOff(self: *const Stack, allocator: Allocator, clamp: *Clamp, box: Index) Allocator.Error!void {
@@ -1710,7 +1719,7 @@ pub const Stack = struct {
     pub fn finish(self: Stack) FlowResult {
         // A box collapsed through at the top keeps its strut with the
         // parent's top: nothing trails.
-        return .{ .end = self.cursor, .trailing = if (self.at_top) .{} else self.pending, .collapses_through = self.collapses_through, .baseline = self.baseline };
+        return .{ .end = if (self.held) self.next() else self.cursor, .trailing = if (self.at_top or self.held) .{} else self.pending, .collapses_through = self.collapses_through, .baseline = self.baseline };
     }
 
     /// `child`, which has its place, gives the box its baseline: the first that
@@ -1868,6 +1877,7 @@ const Children = struct {
         // the last content edge.
         if (ctx.tree.get(index).style.margin_trim_block_end) {
             self.stack.pending = .{};
+            self.stack.held = false;
             if (!self.stack.at_top) for (self.trailing_through.items) |t| {
                 ctx.tree.get(t).y = self.stack.cursor;
             };
@@ -1970,9 +1980,11 @@ noinline fn besideFloats(ctx: *Context, child: Index, available: *const Availabl
     while (true) {
         const l, const r = floats.band(y, y + 1, from, to);
         if (l <= from and r >= to) break;
-        // The sides of its border box.
-        const own_l = if (l > from) @max(l, from + at_left) else from + at_left;
-        const own_r = if (r < to) @min(r, to - at_right) else to - at_right;
+        // The sides of its border box. A negative margin has it go over a side of the box that it is in only where no float is
+        // beside it, on either side. (Chrome and Firefox; BlockLayoutAlgorithm::LayoutNewFormattingContext, nsBlockFrame::
+        // ReplacedElementISizeToClear's caller. The text leaves open where it stands beside one.)
+        const own_l = @max(l, from + @max(0, at_left));
+        const own_r = @min(r, to - @max(0, at_right));
         const needed = least orelse try leastWidth(ctx, child, available);
         least = needed;
         // (The margin at the line's end is out of the room if it has to be.)
@@ -2113,8 +2125,11 @@ fn settle(tree: *Tree, child: Index, result: Result, shift: f64, clears: ?f64, a
         stack.takeBaseline(tree, child, available.baseline);
         stack.at_top = false;
         stack.collapses_through = false;
-        stack.cursor = cb.y + cb.height;
-        stack.pending = r.bottom;
+        stack.last_collapsed = r.collapses_through;
+        stack.held = r.collapses_through;
+        // Its bottom margin adjoins its top one, which is above it by now.
+        stack.cursor = if (r.collapses_through) cb.y - r.top.sum() else cb.y + cb.height;
+        stack.pending = if (r.collapses_through) r.top.join(r.bottom) else r.bottom;
         return stack;
     }
     if (r.collapses_through) {
@@ -2138,6 +2153,7 @@ fn settle(tree: *Tree, child: Index, result: Result, shift: f64, clears: ?f64, a
     }
     stack.takeBaseline(tree, child, available.baseline);
     stack.at_top = false;
+    stack.held = false;
     stack.collapses_through = false;
     stack.cursor = cb.y + cb.height;
     stack.pending = r.bottom;
@@ -2408,9 +2424,9 @@ pub fn intrinsicContent(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
 }
 
 /// How wide a block container is at the most whose block-level children have floats
-/// among them: one that establishes a formatting context stands beside those before it,
-/// and no line of it is under them, so that the container has room for both (CSS 2 9.5,
-/// 10.3.5; Chrome and Firefox).
+/// among them: one that establishes a formatting context, or is a picture or another
+/// replaced element, stands beside those before it, and no line of it is under them, so
+/// that the container has room for both (CSS 2 9.5, 10.3.5; Chrome and Firefox).
 const BesideFloats = struct {
     /// Those since the last child that is none.
     at_left: f64 = 0,
@@ -2429,7 +2445,7 @@ const BesideFloats = struct {
         const floats = self.*;
         self.* = .{};
         if (floats.at_left == 0 and floats.at_right == 0) return width;
-        if (!establishesBfc(tree, box)) return width;
+        if (box.replaced == .no and !establishesBfc(tree, box)) return width;
         // Its margins are under the floats.
         const margins = style_mod.margins(style, 0);
         const at_left = margins[left] orelse 0;
@@ -2994,11 +3010,12 @@ fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
 
     // Automatic margins take what is left between two insets: both of them
     // half of it each, but the start one none where there is less than
-    // nothing along the lines.
+    // nothing along the lines. The insets leave no less than nothing (CSS
+    // Position 3 3.5.2: the one at the end gives).
     const margins = style_mod.margins(style, cb.width);
     for (&placed.margin, margins) |*used, margin| used.* = margin orelse 0;
     if (across) {
-        const rest = leaves_width - placed.width - placed.margin[left] - placed.margin[right];
+        const rest = @max(0, leaves_width) - placed.width - placed.margin[left] - placed.margin[right];
         const start: usize, const end: usize = if (on_x.from_last) .{ right, left } else .{ left, right };
         if (margins[left] == null and margins[right] == null) {
             placed.margin[start] = if (isAlongLines(cb.writing_mode, .across)) @max(0, rest) / 2 else rest / 2;
@@ -3010,7 +3027,7 @@ fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
         }
     }
     if (down) {
-        const rest = leaves_height - placed.height - placed.margin[top] - placed.margin[bottom];
+        const rest = @max(0, leaves_height) - placed.height - placed.margin[top] - placed.margin[bottom];
         const start: usize, const end: usize = if (on_y.from_last) .{ bottom, top } else .{ top, bottom };
         if (margins[top] == null and margins[bottom] == null) {
             placed.margin[start] = if (isAlongLines(cb.writing_mode, .down)) @max(0, rest) / 2 else rest / 2;
