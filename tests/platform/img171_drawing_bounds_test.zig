@@ -21,8 +21,11 @@ fn draw(text: []const u8) !platform.DecodedImage {
     return svg.decode(testing.allocator, text, checks.limits);
 }
 
+/// Draws `text` for its work to be counted: in libc's memory, as `readHeader` does (`metadata` names it), and not in the test's, which takes a stack for each
+/// block that is asked for or given back.
 fn drawAndDrop(text: []const u8) !void {
-    (try draw(text)).free(testing.allocator);
+    const memory = std.heap.c_allocator;
+    (try svg.decode(memory, text, checks.limits)).free(memory);
 }
 
 fn readHeader(text: []const u8) !void {
@@ -57,6 +60,7 @@ test "many edges on one line take the work of as many, and not of their square" 
     defer some.deinit(testing.allocator);
     var twice = try dashes(40_000);
     defer twice.deinit(testing.allocator);
+    try expectWhole(twice.items);
     const one = try instruction_count.of(drawAndDrop, .{some.items});
     const two = try instruction_count.of(drawAndDrop, .{twice.items});
     if (two > one * 28 / 10) {
