@@ -2,13 +2,19 @@
 //! it can be (GitHub #53). What the two agree on needs no test; what they do not is found here before a page finds it.
 //!
 //!     zig build random-pages
-//!     ./zig-out/bin/random_pages --chrome=<binary> --crane=<binary> --font=<Ahem.ttf> --out=<dir>
+//!     ./zig-out/bin/random_pages --chrome=<binary> --crane=<binary> --font=<Ahem.ttf> --out=<dir> [--firefox=<binary>]
 //!                                [--seed=<n>] [--cases=<n>] [--parts=<n>] [--shrink=<n>] [--batch=<n>]
+//!
+//! With `--firefox` a case differs only where Chrome and Firefox agree and Crane does not (GitHub #1540). Where the two have boxes
+//! of their own a text leaves it open, or one of them is wrong; a page on which they agree has a right answer, whether a text says
+//! it or not. So it is one of the checks before a release (docs/releasing.md), and ends with 1 where a case differs.
 //!
 //! A piece ("case") is a few elements in a formatting context of its own, 320 px wide: floats, margins, `clear`, inline boxes and
 //! lists, and with `--parts=2` tables, flex containers, more inline-blocks, percentages, least and largest sizes and positioned
-//! boxes too. Its lengths are whole 64ths of a pixel, in which Chrome counts, and its letters are Ahem's squares, so two layouts
-//! that are right agree but for a 64th; a difference of no more is none.
+//! boxes too; `--parts=3` adds what flex containers and grids do with their items, ratios, sizes by contents, canvases, lines
+//! from right to left and spaces that are kept. Its lengths are whole 64ths of a pixel, in which Chrome counts, and its letters are
+//! Ahem's squares, so two layouts that are right agree but for a 64th; a difference of no more is none. (Firefox counts in 60ths,
+//! and what it adds up is at times a few of them away.)
 //!
 //! Many cases stand on one page. The page writes the rectangles of all of their elements into itself, and the browser is started
 //! with `--dump-dom`: nothing else is asked of either. A case that differs is taken apart (`smaller`): an element, a declaration or
@@ -84,6 +90,30 @@ const properties = [_]Property{
     .{ .name = "left", .values = &.{ "10px", "-5px", "25%" }, .on = .{ .block = true, .inlines = true }, .of = 14, .since = 2 },
     .{ .name = "right", .values = &.{ "10px", "25%" }, .on = .{ .block = true, .inlines = true }, .of = 18, .since = 2 },
     .{ .name = "top", .values = &.{ "5px", "-10px" }, .on = .{ .block = true, .inlines = true }, .of = 14, .since = 2 },
+    .{ .name = "display", .values = &.{ "flex", "grid", "inline-flex", "inline-grid", "contents" }, .on = .{ .block = true, .inlines = true }, .of = 5, .since = 3 },
+    .{ .name = "flex-direction", .values = &.{ "column", "row-reverse", "column-reverse" }, .on = .{ .block = true }, .of = 6, .since = 3 },
+    .{ .name = "flex-wrap", .values = &.{ "wrap", "wrap-reverse" }, .on = .{ .block = true }, .of = 7, .since = 3 },
+    .{ .name = "justify-content", .values = &.{ "center", "flex-end", "space-between", "space-around" }, .on = .{ .block = true }, .of = 8, .since = 3 },
+    .{ .name = "align-items", .values = &.{ "center", "flex-end", "baseline", "flex-start" }, .on = .{ .block = true }, .of = 7, .since = 3 },
+    .{ .name = "align-content", .values = &.{ "center", "end", "space-between" }, .on = .{ .block = true }, .of = 14, .since = 3 },
+    .{ .name = "gap", .values = &.{ "10px", "5px 2.5px", "10%" }, .on = .{ .block = true }, .of = 8, .since = 3 },
+    .{ .name = "grid-template-columns", .values = &.{ "100px 1fr", "1fr 1fr", "auto auto", "min-content 50%", "repeat(auto-fit, minmax(60px, 1fr))" }, .on = .{ .block = true }, .of = 6, .since = 3 },
+    .{ .name = "flex", .values = &.{ "1", "none", "0 1 40px", "2 1 auto" }, .on = .{ .block = true, .inlines = true }, .of = 8, .since = 3 },
+    .{ .name = "align-self", .values = &.{ "center", "flex-end", "stretch", "baseline" }, .on = .{ .block = true, .inlines = true }, .of = 12, .since = 3 },
+    .{ .name = "order", .values = &.{ "1", "-1" }, .on = .{ .block = true, .inlines = true }, .of = 24, .since = 3 },
+    .{ .name = "aspect-ratio", .values = &.{ "1", "2 / 1", "1 / 2", "auto 3 / 2" }, .on = .{ .block = true, .inlines = true }, .of = 12, .since = 3 },
+    .{ .name = "width", .values = &.{ "-webkit-fill-available", "0" }, .on = .{ .block = true, .inlines = true }, .of = 20, .since = 3 },
+    .{ .name = "min-width", .values = &.{ "min-content", "max-content", "fit-content" }, .on = .{ .block = true, .inlines = true }, .of = 18, .since = 3 },
+    .{ .name = "max-width", .values = &.{ "min-content", "max-content", "fit-content" }, .on = .{ .block = true, .inlines = true }, .of = 18, .since = 3 },
+    .{ .name = "direction", .values = &.{"rtl"}, .on = .{ .block = true, .inlines = true }, .of = 16, .since = 3 },
+    .{ .name = "white-space", .values = &.{ "pre-wrap", "pre-line", "nowrap" }, .on = .{ .block = true, .inlines = true }, .of = 14, .since = 3 },
+    .{ .name = "overflow-wrap", .values = &.{"anywhere"}, .on = .{ .block = true, .inlines = true }, .of = 20, .since = 3 },
+    .{ .name = "word-break", .values = &.{"break-all"}, .on = .{ .block = true, .inlines = true }, .of = 20, .since = 3 },
+    .{ .name = "overflow", .values = &.{ "auto", "clip" }, .on = .{ .block = true, .inlines = true }, .of = 16, .since = 3 },
+    .{ .name = "inset", .values = &.{ "0", "10px", "25%" }, .on = .{ .block = true, .inlines = true }, .of = 20, .since = 3 },
+    .{ .name = "bottom", .values = &.{ "10px", "0" }, .on = .{ .block = true, .inlines = true }, .of = 20, .since = 3 },
+    .{ .name = "padding-top", .values = &.{ "5%", "25%" }, .on = .{ .block = true, .inlines = true }, .of = 20, .since = 3 },
+    .{ .name = "border", .values = &.{ "2px solid", "5px solid" }, .on = .{ .block = true, .inlines = true }, .of = 12, .since = 3 },
 };
 
 const Declaration = struct { property: u8, value: u8 };
@@ -98,9 +128,17 @@ const Tag = enum {
     table,
     tr,
     td,
+    wbr,
+    /// 20 by 10 px, and never anything in it.
+    canvas,
 
     fn isInline(self: Tag) bool {
-        return self == .span or self == .b or self == .br;
+        return self == .span or self == .b or self == .br or self == .wbr or self == .canvas;
+    }
+
+    /// Whether nothing is in it, nor an end tag behind it but a canvas's.
+    fn isEmpty(self: Tag) bool {
+        return self == .br or self == .wbr or self == .canvas;
     }
 
     /// What alone can be in it; null where anything can.
@@ -177,6 +215,8 @@ const Generator = struct {
 
     fn tagIn(self: *Generator, parent: Tag) ?Tag {
         if (self.parts >= 2 and !parent.isInline() and self.oneIn(14)) return .table;
+        if (self.parts >= 3 and self.oneIn(16)) return .canvas;
+        if (self.parts >= 3 and self.oneIn(40)) return .wbr;
         const n = self.random.uintLessThan(u32, 100);
         if (parent.isInline()) return if (n < 60) null else if (n < 85) .span else if (n < 93) .b else if (n < 96) .br else .div;
         return if (n < 45) .div else if (n < 53) .ul else if (n < 78) null else if (n < 92) .span else if (n < 96) .b else .br;
@@ -184,7 +224,7 @@ const Generator = struct {
 
     fn node(self: *Generator, tag: ?Tag, depth: usize) Allocator.Error!Node {
         const t = tag orelse return .{ .words = try self.text() };
-        if (t == .br) return .{ .tag = t };
+        if (t == .br or t == .wbr) return .{ .tag = t };
         var declarations: std.ArrayList(Declaration) = .empty;
         // Half of the elements are plain ones.
         if (self.random.boolean()) for (properties, 0..) |property, i| {
@@ -192,7 +232,7 @@ const Generator = struct {
             if (t.isOfTable()) if (std.mem.eql(u8, property.name, "display") or std.mem.eql(u8, property.name, "float") or std.mem.eql(u8, property.name, "position")) continue;
             try declarations.append(self.arena, .{ .property = @intCast(i), .value = @intCast(self.random.uintLessThan(usize, property.values.len)) });
         };
-        return .{ .tag = t, .declarations = declarations.items, .children = if (depth < 4) try self.children(t, depth + 1) else &.{} };
+        return .{ .tag = t, .declarations = declarations.items, .children = if (depth < 4 and !t.isEmpty()) try self.children(t, depth + 1) else &.{} };
     }
 
     fn text(self: *Generator) Allocator.Error![]const u8 {
@@ -213,6 +253,7 @@ fn write(w: *Io.Writer, nodes: []const Node) Io.Writer.Error!void {
             continue;
         };
         try w.print("<{t}", .{tag});
+        if (tag == .canvas) try w.writeAll(" width=20 height=10");
         if (node.declarations.len > 0) {
             try w.writeAll(" style=\"");
             for (node.declarations, 0..) |d, i| {
@@ -222,7 +263,7 @@ fn write(w: *Io.Writer, nodes: []const Node) Io.Writer.Error!void {
             try w.writeByte('"');
         }
         try w.writeByte('>');
-        if (tag == .br) continue;
+        if (tag == .br or tag == .wbr) continue;
         try write(w, node.children);
         try w.print("</{t}>", .{tag});
     }
@@ -421,6 +462,8 @@ const script =
     \\  }).join('|');
     \\  document.body.textContent = 'boxes ' + said + ' end';
     \\  document.body.id = 'said';
+    \\  // Firefox dumps no page, but a page dumps what it has to say there, and closes the window that it is alone in.
+    \\  if (self.dump) { dump('\nboxes ' + said + ' end\n'); close(); }
     \\})()</script>
 ;
 
@@ -460,6 +503,17 @@ fn answers(arena: Allocator, printed: []const u8, count: usize) ![]const []const
 
 /// Whether two answers about one case are the same but for a 64th of a pixel.
 fn same(a: []const u8, b: []const u8) bool {
+    return within(a, b, 1);
+}
+
+/// Whether a case is one that Crane has to have another answer for: as Chrome answers it or, where `firefox` was asked too, as both do. That one counts in
+/// 60ths of a pixel, so what it adds up is 4 64ths away at the most.
+fn isDefect(chrome: []const u8, firefox: ?[]const u8, crane: []const u8) bool {
+    if (firefox) |other| if (!within(chrome, other, 4) or within(crane, other, 4)) return false;
+    return !same(chrome, crane);
+}
+
+fn within(a: []const u8, b: []const u8, units: u64) bool {
     if (std.mem.eql(u8, a, b)) return true;
     var one = std.mem.splitAny(u8, a, ",;+");
     var other = std.mem.splitAny(u8, b, ",;+");
@@ -469,7 +523,7 @@ fn same(a: []const u8, b: []const u8) bool {
         if (std.mem.eql(u8, x, y)) continue;
         const v = std.fmt.parseInt(i64, x, 10) catch return false;
         const u = std.fmt.parseInt(i64, y, 10) catch return false;
-        if (@abs(v - u) > 1) return false;
+        if (@abs(v - u) > units) return false;
     }
 }
 
@@ -494,11 +548,13 @@ fn sameShape(a: []const u8, b: []const u8) bool {
 const Options = struct {
     chrome: []const u8 = "",
     crane: []const u8 = "",
+    /// Where it is asked too, only a case that it and Chrome agree on differs.
+    firefox: []const u8 = "",
     font: []const u8 = "",
     out: []const u8 = "",
     seed: u64 = 1,
     cases: usize = 4000,
-    /// What the cases are made of: 1, blocks, floats, lines and lists; 2, tables, flex containers and the rest too.
+    /// What the cases are made of: 1, blocks, floats, lines and lists; 2, tables, flex containers and the rest too; 3, grids, ratios and more.
     parts: u8 = 1,
     /// How many of those that differ are made smaller.
     shrink: usize = 150,
@@ -507,7 +563,7 @@ const Options = struct {
 };
 
 const usage =
-    \\usage: random_pages --chrome=<binary> --crane=<binary> --font=<Ahem.ttf> --out=<dir>
+    \\usage: random_pages --chrome=<binary> --crane=<binary> --font=<Ahem.ttf> --out=<dir> [--firefox=<binary>]
     \\                    [--seed=<n>] [--cases=<n>] [--parts=<n>] [--shrink=<n>] [--batch=<n>]
     \\
 ;
@@ -537,6 +593,7 @@ const Browsers = struct {
     /// How each browser answered the cases that were asked last.
     chrome_said: []const []const u8 = &.{},
     crane_said: []const []const u8 = &.{},
+    firefox_said: ?[]const []const u8 = null,
 
     fn oracle(self: *Browsers) Oracle {
         return .{ .context = self, .differ = &ask };
@@ -546,6 +603,7 @@ const Browsers = struct {
         const self: *Browsers = @ptrCast(@alignCast(context));
         const chrome_said = try arena.alloc([]const u8, cases.len);
         const crane_said = try arena.alloc([]const u8, cases.len);
+        const firefox_said: ?[][]const u8 = if (self.options.firefox.len != 0) try arena.alloc([]const u8, cases.len) else null;
         var at: usize = 0;
         while (at < cases.len) : (at += self.options.batch) {
             const some = cases[at..@min(cases.len, at + self.options.batch)];
@@ -554,15 +612,33 @@ const Browsers = struct {
             const real = try Io.Dir.cwd().realPathFileAlloc(self.io, path, arena);
             const url = try std.fmt.allocPrint(arena, "file://{s}", .{real});
             self.pages += 1;
-            const profile = try std.fmt.allocPrint(arena, "--user-data-dir={s}/profile", .{std.fs.path.dirname(real).?});
+            const folder = std.fs.path.dirname(real).?;
+            const profile = try std.fmt.allocPrint(arena, "--user-data-dir={s}/profile", .{folder});
             const by_chrome = try self.dump(arena, &.{ self.options.chrome, "--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--hide-scrollbars", "--force-device-scale-factor=1", "--window-size=800,600", "--virtual-time-budget=10000", profile, "--dump-dom", url });
             const by_crane = try self.dump(arena, &.{ self.options.crane, "--viewport=800x600", "--wait-selector=#said", "--dump-dom", url });
             @memcpy(chrome_said[at..][0..some.len], try self.said("chrome", arena, by_chrome, some.len));
             @memcpy(crane_said[at..][0..some.len], try self.said("crane", arena, by_crane, some.len));
+            if (firefox_said) |out_of| @memcpy(out_of[at..][0..some.len], try self.said("firefox", arena, try self.askFirefox(arena, folder, url), some.len));
         }
-        for (chrome_said, crane_said, out) |a, b, *differs| differs.* = !same(a, b);
+        for (chrome_said, crane_said, out, 0..) |a, b, *differs, i| differs.* = isDefect(a, if (firefox_said) |said_there| said_there[i] else null, b);
         self.chrome_said = chrome_said;
         self.crane_said = crane_said;
+        self.firefox_said = firefox_said;
+    }
+
+    /// What Firefox prints of the page at `url`, with a profile in `folder` that lets a page print and close its window.
+    fn askFirefox(self: *Browsers, arena: Allocator, folder: []const u8, url: []const u8) ![]const u8 {
+        const profile = try std.fmt.allocPrint(arena, "{s}/firefox-profile", .{folder});
+        try Io.Dir.cwd().createDirPath(self.io, profile);
+        try Io.Dir.cwd().writeFile(self.io, .{ .sub_path = try std.fmt.allocPrint(arena, "{s}/user.js", .{profile}), .data =
+            \\user_pref("browser.dom.window.dump.enabled", true);
+            \\user_pref("dom.allow_scripts_to_close_windows", true);
+            \\user_pref("browser.shell.checkDefaultBrowser", false);
+            \\user_pref("datareporting.policy.dataSubmissionEnabled", false);
+            \\user_pref("toolkit.startup.max_resumed_crashes", -1);
+            \\
+        });
+        return self.dump(arena, &.{ self.options.firefox, "--headless", "--no-remote", "--profile", profile, url });
     }
 
     fn said(self: *Browsers, who: []const u8, arena: Allocator, printed: []const u8, count: usize) ![]const []const u8 {
@@ -634,11 +710,14 @@ pub fn main(init: std.process.Init) !void {
     try w.print("seed {d}, parts {d}: {d} of {d} cases differ ({d:.2}%), {d} of them made smaller, on {d} pages\n", .{ options.seed, options.parts, all, cases.len, 100 * @as(f64, @floatFromInt(all)) / @as(f64, @floatFromInt(@max(1, cases.len))), some.len, browsers.pages });
     for (kinds.items, 1..) |kind, n| {
         const text = try markup(arena, some[kind.smallest]);
-        try w.print("\n{d}. {s}: {d} of {d}\n   {s}\n   Chrome {s}\n   Crane  {s}\n", .{ n, kind.name, kind.count, some.len, text, try inPixels(arena, browsers.chrome_said[kind.smallest]), try inPixels(arena, browsers.crane_said[kind.smallest]) });
+        try w.print("\n{d}. {s}: {d} of {d}\n   {s}\n   Chrome  {s}\n", .{ n, kind.name, kind.count, some.len, text, try inPixels(arena, browsers.chrome_said[kind.smallest]) });
+        if (browsers.firefox_said) |said| try w.print("   Firefox {s}\n", .{try inPixels(arena, said[kind.smallest])});
+        try w.print("   Crane   {s}\n", .{try inPixels(arena, browsers.crane_said[kind.smallest])});
         try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fmt.allocPrint(arena, "{s}/{d}.html", .{ options.out, n }), .data = try page(arena, browsers.font, &.{some[kind.smallest]}) });
     }
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fmt.allocPrint(arena, "{s}/report.txt", .{options.out}), .data = report.written() });
     std.debug.print("{s}", .{report.written()});
+    if (options.firefox.len != 0 and all != 0) std.process.exit(1);
 }
 
 /// An answer for a person: pixels, an element's rectangles between bars.
@@ -690,19 +769,24 @@ test "a seed is one page, and what is drawn is what a parser reads: a list has i
         }
     }.check;
     var tables: usize = 0;
-    for ([_]u8{ 1, 2 }) |parts| for (0..500) |seed| {
+    var canvases: usize = 0;
+    for ([_]u8{ 1, 2, 3 }) |parts| for (0..500) |seed| {
         const case = try drawn(arena, seed, parts);
         const text = try markup(arena, case);
         try testing.expectEqualStrings(text, try markup(arena, try drawn(arena, seed, parts)));
         try holds(case, .div);
         for (try smaller(arena, case)) |less| try holds(less, .div);
         const has_table = std.mem.indexOf(u8, text, "<td") != null;
-        try testing.expect(parts == 2 or !has_table);
+        try testing.expect(parts >= 2 or !has_table);
         tables += @intFromBool(has_table);
+        const has_canvas = std.mem.indexOf(u8, text, "<canvas width=20 height=10") != null;
+        try testing.expect(parts == 3 or !has_canvas);
+        canvases += @intFromBool(has_canvas);
         // What the first parts have of a property stays as it was: no value of a later one.
-        try testing.expect(parts == 2 or std.mem.indexOf(u8, text, "flex") == null and std.mem.indexOf(u8, text, "position") == null);
+        try testing.expect(parts >= 2 or std.mem.indexOf(u8, text, "flex") == null and std.mem.indexOf(u8, text, "position") == null);
+        try testing.expect(parts == 3 or std.mem.indexOf(u8, text, "grid") == null and std.mem.indexOf(u8, text, "aspect-ratio") == null);
     };
-    try testing.expect(tables > 20);
+    try testing.expect(tables > 40 and canvases > 40);
 }
 
 test "a table that differs is made a block with its cells' contents where that is enough" {
@@ -735,6 +819,20 @@ test "two answers are the same but for a 64th of a pixel, and are not where one 
     try testing.expect(!same("1;0,0,1,1+2,2,2,2", "1;0,0,1,1;2,2,2,2"));
     try testing.expect(!same("1;", "1;0,0,0,0"));
     try testing.expect(same("1;;", "1;;"));
+}
+
+test "with a second browser a case differs only where the two agree and Crane does not" {
+    const chrome = "1280;0,0,640,1280;";
+    // Nobody else is asked.
+    try testing.expect(isDefect(chrome, null, "1280;0,2,640,1280;"));
+    try testing.expect(!isDefect(chrome, null, "1280;0,1,640,1280;"));
+    // It counts in 60ths.
+    try testing.expect(isDefect(chrome, "1280;0,3,640,1281;", "1280;0,64,640,1280;"));
+    // The two have boxes of their own, and Crane one of the two, or a third one.
+    try testing.expect(!isDefect(chrome, "1280;0,64,640,1280;", "1280;0,64,640,1280;"));
+    try testing.expect(!isDefect(chrome, "1280;0,64,640,1280;", "1280;0,32,640,1280;"));
+    // Between the two, where they count in other units.
+    try testing.expect(!isDefect(chrome, "1280;0,3,640,1280;", "1280;0,2,640,1280;"));
 }
 
 test "a browser's answer is found in the page that it printed" {

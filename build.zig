@@ -6897,7 +6897,7 @@ pub fn build(b: *std.Build) void {
     // only, and it starts the two browsers it is given.
     const random_pages_module = b.createModule(.{ .root_source_file = b.path("tools/random_pages.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     const random_pages_exe = b.addExecutable(.{ .name = "random_pages", .root_module = random_pages_module });
-    b.step("random-pages", "Build the tool that compares small random pages with Chrome alone (zig-out/bin/random_pages)").dependOn(&b.addInstallArtifact(random_pages_exe, .{}).step);
+    b.step("random-pages", "Build the tool that compares small random pages with Chrome, or with it and Firefox where the two agree (zig-out/bin/random_pages)").dependOn(&b.addInstallArtifact(random_pages_exe, .{}).step);
     const run_random_pages_tests = addSuiteRun(b, launch, b.addTest(.{ .root_module = random_pages_module }), "tools-random_pages", null);
     test_step.dependOn(&run_random_pages_tests.step);
     b.step("random-pages-test", "Run tools/random_pages.zig's tests alone").dependOn(&run_random_pages_tests.step);
