@@ -302,10 +302,14 @@ pub fn showsContents(content: *const Content) bool {
 /// replaced box, or (its fallback) an ordinary element (HTML 15.4.1;
 /// dom.embedded_rendering) - so a change tells the platform's layout, as an
 /// image's natural size arriving does: nothing in the DOM or the style moved.
+/// What is in it is rendered from then on, or is not, which the end of the task
+/// looks at as at a style that moved: the focus may have to go (GitHub #1592).
 fn setRepresents(content: *Content, represents: Represents) void {
     if (content.represents == represents) return;
     content.represents = represents;
-    if (content.kind == .object and !content.element_gone) @import("layout_reads.zig").invalidate(content.element);
+    if (content.kind != .object or content.element_gone) return;
+    @import("layout_reads.zig").invalidate(content.element);
+    if (interfaces.Node.get_ownerDocument(content.element) catch null) |document| dom.style.engine.stylesStillMoved(document);
 }
 
 /// The element's attribute change steps for `local_name` (no namespace).
