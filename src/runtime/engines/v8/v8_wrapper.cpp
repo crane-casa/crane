@@ -6024,6 +6024,8 @@ struct IsolateData {
         uint32_t left = 0;
         /// Whether that is a full one.
         bool full = false;
+        /// Whether V8 only begins to mark for one there.
+        bool marks = false;
         /// What a collection does here is no place.
         bool within = false;
         /// The last number that a build drew which collects by itself: the same ones in each run.
@@ -10028,7 +10030,7 @@ V8_INLINE static PlatformAnchor* linkPlatformWrapper(Isolate* isolate, IsolateDa
     if (anchor) [[likely]] {
         COUNT_FOR_TESTS(record->node_anchors_reused, 1);
     } else {
-        CppHeap* heap = isolate->GetCppHeap();
+        CppHeap* heap = CRANE_COLLECTS_HERE(isolate)->GetCppHeap();
         if (holds_nodes) {
             anchor = cppgc::MakeGarbageCollected<HolderAnchor>(heap->GetAllocationHandle(), instance);
         } else {
@@ -11159,7 +11161,7 @@ extern "C" bool v8_NodeWrapper_Wrappable(Isolate* isolate, Global<Object>* box) 
     // 83f1e0e187b).
     if (anchors.size() == anchors.capacity()) anchors.reserve(std::max<size_t>(NodeWrapperRegistry::kShrinkFloor, anchors.capacity() * 2));
     // A collection this allocation starts runs before the anchor exists.
-    NodeAnchor* anchor = cppgc::MakeGarbageCollected<NodeAnchor>(isolate->GetCppHeap()->GetAllocationHandle(), slot);
+    NodeAnchor* anchor = cppgc::MakeGarbageCollected<NodeAnchor>(CRANE_COLLECTS_HERE(isolate)->GetCppHeap()->GetAllocationHandle(), slot);
     anchors.push_back(anchor);
     record->node_anchors_made += 1;
     return anchor;
@@ -36099,11 +36101,21 @@ static void collectHere(Isolate* isolate, IsolateData* record, bool full) {
     record->collects.within = false;
 }
 
+/// V8 begins to mark for a full collection, as it does where an allocation takes what its heap holds over a limit: beside the page's
+/// script, and each object that is made or linked from here on is marked as it is made.
+static void markHere(Isolate* isolate, IsolateData* record) {
+    record->collects.within = true;
+    isolate->MemoryPressureNotification(MemoryPressureLevel::kModerate);
+    record->collects.within = false;
+}
+
 /// `isolate`, once it has collected or not: collects.h.
 static Isolate* collects(Isolate* isolate) {
     IsolateData* record = isolate && isolate == Isolate::TryGetCurrent() && !g_snapshot_mode ? isolateData(isolate) : nullptr;
     if (!record || record->collects.within) return isolate;
-    if (record->collects.left != 0 && --record->collects.left == 0) collectHere(isolate, record, record->collects.full);
+    if (record->collects.left != 0 && --record->collects.left == 0) {
+        if (record->collects.marks) markHere(isolate, record); else collectHere(isolate, record, record->collects.full);
+    }
 #if CRANE_COLLECT_YOUNG || CRANE_COLLECT_FULL
     uint64_t& drawn = record->collects.drawn;
     drawn ^= drawn << 13;
@@ -36127,6 +36139,18 @@ extern "C" uint32_t v8_test_Isolate_CollectAt(Isolate* isolate, uint32_t place, 
 #if CRANE_COLLECTS
     auto& told = isolateData(isolate)->collects;
     told.full = full;
+    told.marks = false;
+    return std::exchange(told.left, place);
+#else
+    return 0;
+#endif
+}
+
+/// Tests alone: the same, and what comes at the place is no collection: V8 begins to mark for one there.
+extern "C" uint32_t v8_test_Isolate_MarkAt(Isolate* isolate, uint32_t place) {
+#if CRANE_COLLECTS
+    auto& told = isolateData(isolate)->collects;
+    told.marks = true;
     return std::exchange(told.left, place);
 #else
     return 0;

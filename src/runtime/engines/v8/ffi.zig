@@ -4561,6 +4561,8 @@ pub extern fn v8_test_Isolate_LeaveYoung(isolate: *Isolate, room: u32) bool;
 /// How many places were left to the one that it was told before: 0 when that
 /// one has come.
 pub extern fn v8_test_Isolate_CollectAt(isolate: *Isolate, place: u32, full: bool) u32;
+/// The same, and V8 begins to mark for a full collection there, beside the page's script.
+pub extern fn v8_test_Isolate_MarkAt(isolate: *Isolate, place: u32) u32;
 /// tests/v8/wr8_anchor_free_test.zig: a full collection V8 does not force
 /// (critical memory pressure), after which the C++ heap sweeps lazily; whether
 /// the C++ heap is still collecting when it returns.
