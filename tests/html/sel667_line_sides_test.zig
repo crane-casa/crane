@@ -26,6 +26,14 @@ test "a line has room for the padding that an element begins with, and an elemen
     try helpers.onFreshThread(rows);
 }
 
+fn behindBreaks() !void {
+    try answers("floatsBehindBreaks()");
+}
+
+test "a float right behind a line break is at the top of the next line, whatever elements end behind it" {
+    try helpers.onFreshThread(behindBreaks);
+}
+
 fn kept() !void {
     try answers("keptSpaces(1449, 400)");
 }
