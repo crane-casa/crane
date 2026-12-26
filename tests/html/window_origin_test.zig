@@ -13,6 +13,7 @@ const std = @import("std");
 const testing = std.testing;
 const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
+const loop_settle = @import("loop_settle.zig");
 
 fn answer(browser: *Browser, script: []const u8) ![]u8 {
     const page = browser.current_context orelse return error.NoPage;
@@ -60,7 +61,7 @@ test "a sandboxed srcdoc frame's window has an opaque origin, which its parent c
         \\<iframe sandbox="allow-scripts" srcdoc="<script>parent.postMessage(self.origin, '*')</script>"></iframe>
     ;
     try page.loadHTML(html, .{ .base_url = "http://web-platform.test:8000/a.html" });
-    _ = try browser.runEventLoopBlocking(100);
+    try loop_settle.waitForLoad(browser);
     try awaitAnswer(browser, "answer", "null");
     try expectAnswer(browser, access_location, "SecurityError");
     try expectAnswer(browser, access_document, "SecurityError");
@@ -89,7 +90,7 @@ test "a same-origin frame stays reachable" {
     defer browser.deinit();
     const page = browser.current_context orelse return error.NoPage;
     try page.loadHTML("<!doctype html><body><iframe srcdoc='<p>x'></iframe>", .{ .base_url = "http://web-platform.test:8000/a.html" });
-    _ = try browser.runEventLoopBlocking(100);
+    try loop_settle.waitForLoad(browser);
     try expectAnswer(browser, access_location, "about:srcdoc");
     try expectAnswer(browser, "String(frames[0].origin)", "http://web-platform.test:8000");
 }

@@ -24,6 +24,7 @@ const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 const runtime = @import("runtime");
+const loop_settle = @import("loop_settle.zig");
 
 const isolated_worlds = browser_mod.isolated_worlds;
 
@@ -107,7 +108,7 @@ test "a frame's world WindowProxy held by world script reaches the frame's new W
     try ctx.loadHTML(
         \\<!DOCTYPE html><html><body><iframe srcdoc="<p id=one>one</p>"></iframe></body></html>
     , .{ .base_url = "http://localhost/worlds.html" });
-    _ = try browser.runEventLoopBlocking(100);
+    try loop_settle.waitForLoad(browser);
     const page = ctx.realm orelse return error.NoRealm;
     const utility = try isolated_worlds.createIsolatedWorld(page, navigable, "__utility__", true);
 
@@ -123,7 +124,7 @@ test "a frame's world WindowProxy held by world script reaches the frame's new W
 
     // The frame navigates; the world's proxy goes on to its new Window.
     try expect(page, "document.querySelector('iframe').srcdoc = '<p id=two>two</p>'; 'ok'", "ok");
-    _ = try browser.runEventLoopBlocking(100);
+    try loop_settle.waitForAnswer(browser, page, "String(Boolean(document.querySelector('iframe').contentDocument?.getElementById('two')))", "true");
     try expect(utility,
         \\String(kept === document.querySelector('iframe').contentWindow) + ':' + String(kept.document.getElementById('two') !== null)
     , "true:true");

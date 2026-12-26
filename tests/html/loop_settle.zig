@@ -25,9 +25,17 @@
 //! test leaves running - a worker, an interval - keeps its loop from ever
 //! going idle, and the test waited the whole 120 seconds and passed. A test
 //! ends what it started, then settles.
-const browser_mod = @import("browser");
-const engine = @import("engine");
+//!
+//! A page that keeps its loop at work - an interval, a worker, an animation -
+//! never settles. `waitForLoad` and `waitForAnswer` wait for the one thing
+//! that the test reads next. A run with the loop held (-Dheld-loop=500;
+//! GitHub #1447) finds the tests that read it after a fixed time instead.
+const std = @import("std");
 const give_up = @import("give_up");
+const dom = @import("dom");
+const engine = @import("engine");
+const runtime = @import("runtime");
+const browser_mod = @import("browser");
 
 /// The most one run until idle takes, and a settle makes two at most: a net
 /// for a loop that never goes idle (`error.LoopNeverIdle`), far past any work
@@ -74,4 +82,34 @@ pub fn turnsWithin(browser: *browser_mod.Browser, span_ms: u64) !u64 {
         if (!engine_works) turns += 1;
     }
     return turns;
+}
+
+/// Turn `browser`'s event loop until its page has completely loaded, and the
+/// frames of the page's markup with it: a document's load waits for theirs.
+pub fn waitForLoad(browser: *browser_mod.Browser) !void {
+    const page = browser.current_context orelse return error.NoPage;
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the page's load")) {
+        if (dom.document_lifecycle.isCompletelyLoaded(page.document_instance orelse return error.NoDocument)) return;
+        _ = try browser.runEventLoopBlocking(10);
+    }
+    return error.PageNotLoaded;
+}
+
+/// Turn `browser`'s event loop until `script` answers `want` in `realm`, the
+/// page's own or another of its realms.
+pub fn waitForAnswer(browser: *browser_mod.Browser, realm: runtime.Context, script: []const u8, want: []const u8) !void {
+    const Report = struct {
+        fn threw(_: ?*anyopaque, info: *const engine.ErrorInfo) void {
+            std.debug.print("reported: {s}\n", .{info.message});
+        }
+    };
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(script)) {
+        const got = try engine.evaluateClassicScriptToString(realm, .{ .utf8 = script }, "", null, std.testing.allocator, .{ .report = Report.threw, .host = null });
+        defer std.testing.allocator.free(got);
+        if (std.mem.eql(u8, got, want)) return;
+        _ = try browser.runEventLoopBlocking(10);
+    }
+    return error.NoSuchAnswer;
 }

@@ -17,6 +17,7 @@
 const std = @import("std");
 const testing = std.testing;
 const probe = @import("refcount_probe.zig");
+const loop_settle = @import("loop_settle.zig");
 const Page = probe.Page;
 
 /// Not a regression bound against a control: absolute. The page's own
@@ -162,7 +163,10 @@ fn resizeObserverLiveCallbackSurvivesGC() !void {
         \\ro.observe(target);
     );
     try page.run("TestUtils.gc(); TestUtils.gc();");
-    _ = try page.browser.runEventLoopBlocking(50);
+    // One observation, delivered once: no more of them when the loop has
+    // nothing left to do.
+    try loop_settle.waitForAnswer(page.browser, page.browser.getRealm() orelse return error.NoRealm, "String(globalThis.fired)", "1");
+    try loop_settle.settle(page.browser);
     try page.expect("String(globalThis.fired)", "1");
     try page.run("ro.disconnect(); globalThis.ro = null; globalThis.target = null;");
 }

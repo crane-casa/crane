@@ -215,10 +215,8 @@ time, which a loaded or starved host need not give the work at all, and
 test-verify on a quiet host never shows it. Prove such a fix red and green
 by starving the test ([lesson](../docs/lessons/testing-starve-a-test-of-cpu-to-reproduce-a-flake-that-needs-a-stalled-host.md);
 [lesson](../docs/lessons/testing-a-test-that-waits-one-turn-races-a-step-that-went-parallel.md)),
-or without any load, on any machine, by a hold that takes the whole time of each
-call before its first turn, so that a wait of any length is one turn
-(`Browser.run_probe`, as `held_for_its_time` in
-tests/html/tl1_pending_timer_helpers.zig; GitHub #1414).
+or without any load, on any machine, with the loop held (`-Dheld-loop=500`,
+below): a wait of any length is then one turn (GitHub #1414, #1447).
 
 **src/ inline tests run too, and a check holds that** (lane core1, 2026-11-24). Every src/ module with test blocks is the root of a test executable (`src-<module>`, through `addSuiteRun`). `zig build check-src-tests`, part of `test`, fails on any src/ test block that no executable lists (tools/AGENTS.md). Test-verify takes a src/ file too (`-Dverify-files=src/html/structured_clone/transfer.zig`): every src/ root whose directory holds the file verifies its own tests of that file, and says so when the file belongs to another module there (`--verify-may-miss`).
 
@@ -325,8 +323,8 @@ there). Both use the per-directory binaries; the per-file executables of
 `-Dtest-isolation=file` (1,592 of them, about four times the CPU) are retired
 (2026-11-01, lane v8order1, once tests-v8 passed both shapes).
 
-**Two variants, run every night** (tmp/remote/nightly-tests.sh; results in
-tmp/nightly/, `latest` and `index.tsv`), and by hand with `test` or
+**Three variants.** The first two run every night (tmp/remote/nightly-tests.sh; results in
+tmp/nightly/, `latest` and `index.tsv`), and each runs by hand with `test` or
 `test-launch` (lane tsan1, 2026-11-02):
 
 - **`-Dsanitize-thread`**: every test executable built with ThreadSanitizer -
@@ -354,9 +352,21 @@ tmp/nightly/, `latest` and `index.tsv`), and by hand with `test` or
   .report`, TEMPORARY, naming its findings file): every verdict printed and
   recorded in tmp/test-launch/<suite>.many-browsers.jsonl, the step passes.
 
-The two combine (`-Dsanitize-thread -Dmany-browsers`: races between two
+- **`-Dheld-loop=MS`** (GitHub #1447): each call that turns a Browser's event
+  loop (`runEventLoopBlocking` and its siblings) loses its own time before its
+  first turn, MS milliseconds at most, as on a machine that has none to spare;
+  the first 50 calls of each Browser do. A test that gives the loop a fixed time
+  and then reads what came of it fails with `-Dheld-loop=500` every time, and
+  not once in a thousand runs: it is fixed to wait for what it reads
+  (tests/html/loop_settle.zig `waitForLoad`, `waitForAnswer`, `settle`). Run it
+  for the tests you add or change:
+  `zig build test-launch -Dspec=html -Dheld-loop=500 -Dtest-filter='<file>*' -j2`.
+  It cannot show a test that waits to see that something does not happen: such a
+  test passes when it sees less.
+
+The variants combine (`-Dsanitize-thread -Dmany-browsers`: races between two
 instances). A variant's results go beside the suite's own:
-tmp/test-launch/<suite>.tsan.jsonl, .many-browsers.jsonl.
+tmp/test-launch/<suite>.tsan.jsonl, .many-browsers.jsonl, .held-loop.jsonl.
 
 Two kinds this codebase keeps needing:
 

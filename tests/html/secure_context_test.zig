@@ -15,6 +15,7 @@ const std = @import("std");
 const testing = std.testing;
 const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
+const loop_settle = @import("loop_settle.zig");
 
 fn expectAnswer(page: anytype, script: []const u8, expected: []const u8) !void {
     const result = try page.evaluateScriptToString(script, testing.allocator);
@@ -22,11 +23,11 @@ fn expectAnswer(page: anytype, script: []const u8, expected: []const u8) !void {
     try testing.expectEqualStrings(expected, result);
 }
 
-/// Load `html` as the page at `url` and run its tasks for a while.
+/// Load `html` as the page at `url`, with the frames in it.
 fn load(browser: *Browser, html: []const u8, url: []const u8) !void {
     const page = browser.current_context orelse return error.NoPage;
     try page.loadHTML(html, .{ .base_url = url });
-    _ = try browser.runEventLoopBlocking(100);
+    try loop_settle.waitForLoad(browser);
 }
 
 /// Run the event loop until `script` evaluates to something other than

@@ -422,6 +422,37 @@ pub const Browser = struct {
         /// Called with the call's `timeout_ms` at that step, on the
         /// Browser's thread. Set before the call.
         before_first_turn: ?RunHold = null,
+        /// How long, in milliseconds, a call of this Browser is held at most
+        /// where it has no such hold. Null: as long as the test runner says
+        /// that every Browser's is (`ofTheRun`).
+        held_ms: ?u64 = null,
+        /// How many calls of this Browser were held so.
+        held: u32 = 0,
+
+        /// No more calls of one Browser are held than these: a machine takes
+        /// its time from a thread for a while and not for good, and some of
+        /// what a test looks for needs a call with time left, or thousands of
+        /// turns.
+        const most_held = 50;
+
+        /// Before the first turn of a call that was given `timeout_ms`: the
+        /// Browser's own hold, or the call's own time, `held_ms` of it at most,
+        /// and two milliseconds more, because the clock's whole milliseconds
+        /// round the call's end down. A call that asks for no time loses none.
+        fn hold(probe: *RunProbe, timeout_ms: u64) void {
+            if (probe.before_first_turn) |own| return own.call(own.context, timeout_ms);
+            const most = probe.held_ms orelse ofTheRun();
+            if (most == 0 or timeout_ms == 0 or probe.held == most_held) return;
+            probe.held += 1;
+            platform.sleepThread((@min(timeout_ms, most) + 2) * std.time.ns_per_ms);
+        }
+
+        /// What the test runner says of the whole run: 0 but with -Dheld-loop
+        /// (tests/test_runner/runner.zig `held_loop_ms`; GitHub #1447).
+        fn ofTheRun() u64 {
+            const runner = @import("root");
+            return if (comptime @hasDecl(runner, "held_loop_ms")) runner.held_loop_ms else 0;
+        }
     };
 
     /// `RunProbe.before_first_turn`.
@@ -1399,7 +1430,7 @@ pub const Browser = struct {
         const deadline = start_time + @as(i64, @intCast(timeout_ms));
         var did_work = false;
         // A test build's hold at this step (`run_probe`).
-        if (comptime builtin.is_test) if (self.run_probe.before_first_turn) |hold| hold.call(hold.context, timeout_ms);
+        if (comptime builtin.is_test) self.run_probe.hold(timeout_ms);
 
         // A run until idle on a loop with nothing pending: its one turn
         // waits for nothing (GH #630). Looked at after the hold, just
