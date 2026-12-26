@@ -321,3 +321,34 @@ test "a smoke says in a line what did not pass" {
     defer testing.allocator.free(text);
     try testing.expectEqualStrings("ran 42, from its built-in snapshot; an evaluation with arguments over the DevTools port NOT ANSWERED RIGHT, over MCP answered right; exit status after SIGINT: 0", text);
 }
+
+/// A Mach-O program that loads `library` (<mach-o/loader.h>: the header of 32 bytes and one LC_LOAD_DYLIB).
+fn programLoading(comptime library: []const u8) [32 + 24 + library.len + 1]u8 {
+    const command = 24 + library.len + 1;
+    var bytes: [32 + command]u8 = @splat(0);
+    std.mem.writeInt(u32, bytes[0..4], 0xfeedfacf, .little); // MH_MAGIC_64
+    std.mem.writeInt(u32, bytes[12..16], 2, .little); // MH_EXECUTE
+    std.mem.writeInt(u32, bytes[16..20], 1, .little); // ncmds
+    std.mem.writeInt(u32, bytes[20..24], command, .little); // sizeofcmds
+    std.mem.writeInt(u32, bytes[32..36], 0xc, .little); // LC_LOAD_DYLIB
+    std.mem.writeInt(u32, bytes[36..40], command, .little);
+    std.mem.writeInt(u32, bytes[40..44], 24, .little); // dylib.name
+    @memcpy(bytes[56..][0..library.len], library);
+    return bytes;
+}
+
+test "a program that loads a library that is not the system's does not pass, whatever it does when it runs, and the smoke names it" {
+    // The programs with V8 16.0's first archives took the C++ exception runtime from macOS. Every test, every web test and this smoke passed
+    // on them, and the release tool refused them, a night later.
+    const foreign = try smoke.foreignLibraries(testing.allocator, &programLoading("/usr/lib/libc++.1.dylib"));
+    defer testing.allocator.free(foreign);
+    const refused: smoke.Result = .{ .ran = true, .evaluated_by_devtools = true, .evaluated_by_mcp = true, .exit_status = 0, .snapshot = true, .banner = "", .foreign_libraries = foreign };
+    try testing.expect(!refused.passed());
+    const text = try smoke.words(testing.allocator, refused);
+    defer testing.allocator.free(text);
+    try testing.expect(std.mem.indexOf(u8, text, "loads /usr/lib/libc++.1.dylib, which is not the system's") != null);
+
+    const none = try smoke.foreignLibraries(testing.allocator, &programLoading("/usr/lib/libSystem.B.dylib"));
+    defer testing.allocator.free(none);
+    try testing.expectEqualStrings("", none);
+}

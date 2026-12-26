@@ -380,3 +380,169 @@ fn randomInputs() !void {
 test "parse2: content runs build the token-by-token DOM for 4,000 random inputs and contexts" {
     try onFreshThread(randomInputs);
 }
+
+/// `script`, a function's body, in a page: the text it returns.
+fn answer(browser: *@import("browser").Browser, script: []const u8) ![]u8 {
+    const whole = try std.fmt.allocPrint(testing.allocator, "(() => {{\n{s}\n}})()", .{script});
+    defer testing.allocator.free(whole);
+    return browser.current_context.?.evaluateScriptToString(whole, testing.allocator);
+}
+
+/// A shadow root keeps its elements by their IDs whether a document holds it or not (DOM 4.2.4 "getElementById()", GitHub #1615). The parser meets one that no
+/// document holds in what setHTMLUnsafe() is given and in the content of a template, and what it takes in runs there is found like the rest. The answers are
+/// Chrome 159's.
+fn foundInShadowRoots() !void {
+    const browser = try dom_dump.openPage();
+    defer dom_dump.closePage(browser);
+    const result = try answer(browser,
+        \\  const out = [], text = n => n ? n.localName + '(' + n.textContent + ')' : String(n);
+        \\  const card = (s, inner = '') => '<section><template shadowrootmode=open shadowrootclonable><div><p id=x class=k>' + s + '</p>' +
+        \\    '<ul><li id=y><b id=x>two</b></li></ul><em aria-labelledby=y>e</em></div>' + inner + '<p id=x>last</p></template></section>';
+        \\  const ask = (name, host) => {
+        \\    const r = host.shadowRoot, k = r.querySelector('.k'), at = k.parentNode;
+        \\    const said = [text(r.getElementById('x')), text(r.querySelector('#x')), r.querySelectorAll('#x').length, text(r.querySelector('li#y b')), r.querySelector('em').ariaLabelledByElements.map(text)];
+        \\    k.remove();
+        \\    said.push('without it', text(r.getElementById('x')), r.querySelectorAll('#x').length);
+        \\    at.prepend(k);
+        \\    k.id = 'z';
+        \\    said.push('renamed', text(r.getElementById('z')), text(r.getElementById('x')));
+        \\    k.id = 'x';
+        \\    out.push(name + ': ' + said.join(' '));
+        \\  };
+        \\  const box = document.body.appendChild(document.createElement('div')), away = document.createElement('div');
+        \\  box.setHTMLUnsafe(card('set'));
+        \\  ask('setHTMLUnsafe()', box.firstChild);
+        \\  away.setHTMLUnsafe(card('away'));
+        \\  ask('in no document', away.firstChild);
+        \\  box.replaceChildren(away.firstChild);
+        \\  ask('then in the page', box.firstChild);
+        \\  box.setHTMLUnsafe(card('outer', card('inner')));
+        \\  ask('a root', box.firstChild);
+        \\  ask('and one in it', box.firstChild.shadowRoot.querySelector('section'));
+        \\  away.setHTMLUnsafe('<template>' + card('content') + '</template>');
+        \\  const content = away.firstChild.content;
+        \\  ask('the content of a template', content.firstChild);
+        \\  box.replaceChildren(content.cloneNode(true));
+        \\  ask('its clone', box.firstChild);
+        \\  // A page that is still being parsed, of which a script has the shadow root already.
+        \\  const page = document.body.appendChild(document.createElement('iframe')).contentDocument;
+        \\  page.open();
+        \\  page.write('<!doctype html><body><template id=t><section><template shadowrootmode=open><div class=w><input id=a>');
+        \\  const root = page.getElementById('t').content.firstChild.shadowRoot, w = root.querySelector('.w'), lists = [w.getElementsByTagName('p'), w.children];
+        \\  const now = () => [lists.map(l => l.length), ['x', 'y', 'v', 'a'].map(id => text(root.getElementById(id)))].join(' ');
+        \\  const observer = new MutationObserver(() => {}), written = [now()];
+        \\  observer.observe(w, { childList: true, subtree: true });
+        \\  page.write('<p id=x>one <b>b</b></p><ul><li id=y>i</li></ul>');
+        \\  written.push(now(), 'records ' + observer.takeRecords().length);
+        \\  observer.disconnect();
+        \\  page.write('<p id=v>three</p>');
+        \\  written.push(now());
+        \\  page.write('</div></template></section></template><p id=x>of the page</p>');
+        \\  page.close();
+        \\  out.push('written: ' + written.join(', then ') + ', ' + text(page.getElementById('x')));
+        \\  return out.join('\n');
+    );
+    defer testing.allocator.free(result);
+    try testing.expectEqualStrings(
+        \\setHTMLUnsafe(): p(set) p(set) 3 b(two) li(two) without it b(two) 2 renamed p(set) b(two)
+        \\in no document: p(away) p(away) 3 b(two) li(two) without it b(two) 2 renamed p(away) b(two)
+        \\then in the page: p(away) p(away) 3 b(two) li(two) without it b(two) 2 renamed p(away) b(two)
+        \\a root: p(outer) p(outer) 3 b(two) li(two) without it b(two) 2 renamed p(outer) b(two)
+        \\and one in it: p(inner) p(inner) 3 b(two) li(two) without it b(two) 2 renamed p(inner) b(two)
+        \\the content of a template: p(content) p(content) 3 b(two) li(two) without it b(two) 2 renamed p(content) b(two)
+        \\its clone: p(content) p(content) 3 b(two) li(two) without it b(two) 2 renamed p(content) b(two)
+        \\written: 0,1 null,null,null,input(), then 1,3 p(one b),li(i),null,input(), then records 7, then 2,4 p(one b),li(i),p(three),input(), p(of the page)
+    , result);
+}
+
+test "parse2: an ID finds its element in a shadow root that no document held when the parser filled it (#1615)" {
+    try onFreshThread(foundInShadowRoots);
+}
+
+/// What else hears of a node that comes into such a tree: the slots and what is assigned to them, components defined before and after, the shadow root's own
+/// style sheet, lists that a script holds, and the slotchange events. The answers are Chrome 159's.
+fn heardInShadowRoots() !void {
+    const browser = try dom_dump.openPage();
+    defer dom_dump.closePage(browser);
+    const result = try answer(browser,
+        \\  const out = [], text = n => n.nodeType === 1 ? n.localName + '(' + n.textContent + ')' : n.nodeName;
+        \\  customElements.define('x-early', class extends HTMLElement { constructor() { super(); this.made = 1; } connectedCallback() { this.on = (this.on || 0) + 1; } });
+        \\  const card = s => '<section><template shadowrootmode=open shadowrootclonable><style>.k { width: 7px } ::slotted(p) { width: 9px }</style>' +
+        \\    '<div><p class=k>' + s + '</p><ul><li><x-early><i>in</i></x-early></li></ul><b><x-late-' + s + '><i>in</i></x-late-' + s + '></b></div>' +
+        \\    '<slot><p>fallback <u>u</u></p></slot><slot name=a><p>none</p></slot><slot name=b><p>still <u>b</u></p></slot></template><p>light <b>b</b></p><p slot=a>named</p>text</section>';
+        \\  const ask = (name, host) => {
+        \\    const r = host.shadowRoot, d = r.querySelector('div'), early = r.querySelector('x-early'), late = d.lastChild.firstChild, was = late.matches(':defined');
+        \\    if (!customElements.get(late.localName)) customElements.define(late.localName, class extends HTMLElement { constructor() { super(); this.made = 1; } });
+        \\    const p = d.getElementsByTagName('p'), held = [p.length, d.children.length];
+        \\    d.append(document.createElement('p'));
+        \\    held.push(p.length, d.children.length);
+        \\    d.lastChild.remove();
+        \\    out.push(name + ': ' + [...r.querySelectorAll('slot')].map(s => s.name + '[' + s.assignedNodes({ flatten: true }).map(text) + ']').join(' ') +
+        \\      ' ' + [...host.children].map(c => c.assignedSlot && c.assignedSlot.name === (c.slot || '')) + ' early ' + [early.made, early.on] + ' late ' + [was, late.matches(':defined'), late.made] +
+        \\      ' style ' + [getComputedStyle(d.firstChild).width, getComputedStyle(host.children[0]).width, r.styleSheets.length] + ' lists ' + [...held, p.length, d.children.length]);
+        \\  };
+        \\  const box = document.body.appendChild(document.createElement('div')), away = document.createElement('div');
+        \\  box.setHTMLUnsafe(card('set'));
+        \\  ask('setHTMLUnsafe()', box.firstChild);
+        \\  away.setHTMLUnsafe(card('away'));
+        \\  ask('in no document', away.firstChild);
+        \\  box.replaceChildren(away.firstChild);
+        \\  ask('then in the page', box.firstChild);
+        \\  away.setHTMLUnsafe('<template>' + card('content') + '</template>');
+        \\  const content = away.firstChild.content;
+        \\  ask('the content of a template', content.firstChild);
+        \\  box.replaceChildren(content);
+        \\  ask('then in the page', box.firstChild);
+        \\  box.setHTMLUnsafe('<section><template shadowrootmode=open><slot></slot><slot name=a><p>fallback</p></slot></template><p>one</p></section>');
+        \\  globalThis.changes = [];
+        \\  box.firstChild.shadowRoot.addEventListener('slotchange', e => changes.push(e.target.name + '!'));
+        \\  return out.join('\n');
+    );
+    defer testing.allocator.free(result);
+    try testing.expectEqualStrings(
+        \\setHTMLUnsafe(): [p(light b),#text] a[p(named)] b[p(still b)] true,true early 1,1 late false,true,1 style 7px,9px,1 lists 1,3,2,4,1,3
+        \\in no document: [p(light b),#text] a[p(named)] b[p(still b)] true,true early 1, late false,false, style ,,0 lists 1,3,2,4,1,3
+        \\then in the page: [p(light b),#text] a[p(named)] b[p(still b)] true,true early 1,1 late true,true,1 style 7px,9px,1 lists 1,3,2,4,1,3
+        \\the content of a template: [p(light b),#text] a[p(named)] b[p(still b)] true,true early , late false,false, style ,,0 lists 1,3,2,4,1,3
+        \\then in the page: [p(light b),#text] a[p(named)] b[p(still b)] true,true early 1,1 late true,true,1 style 7px,9px,1 lists 1,3,2,4,1,3
+    , result);
+    try @import("loop_settle.zig").settle(browser);
+    const changes = try answer(browser, "return changes.join(' ');");
+    defer testing.allocator.free(changes);
+    try testing.expectEqualStrings("a! !", changes);
+}
+
+test "parse2: slots, components, styles and lists have what a content run brings into a shadow root that no document holds" {
+    try onFreshThread(heardInShadowRoots);
+}
+
+fn randomShadowRoots() !void {
+    const browser = try dom_dump.openPage();
+    defer dom_dump.closePage(browser);
+    const document = browser.current_context.?.document_instance orelse return error.NoDocument;
+    var prng = std.Random.DefaultPrng.init(0x5eed_1615);
+    const random = prng.random();
+    const one = try dom_dump.build(testing.allocator, document, .{ .data = "<section><template shadowrootmode=open><div><p id=q>x</template>y", .context = "div", .shadow_roots = true }, .site);
+    defer testing.allocator.free(one);
+    try testing.expect(std.mem.indexOf(u8, one, "#shadow-root") != null);
+    var input: std.ArrayList(u8) = .empty;
+    defer input.deinit(testing.allocator);
+    var total: Counts = .{};
+    const inputs = 1500;
+    for (0..inputs) |_| {
+        input.clearRetainingCapacity();
+        for (0..random.intRangeAtMost(usize, 1, 2)) |_| try input.appendSlice(testing.allocator, "<section><template shadowrootmode=open><div>");
+        try randomMarkup(random, testing.allocator, &input);
+        try input.appendSlice(testing.allocator, "</template>");
+        try randomMarkup(random, testing.allocator, &input);
+        const counts = try hold(document, .{ .data = input.items, .context = ([_]?[]const u8{ null, "div", "body", "template" })[random.intRangeLessThan(usize, 0, 4)], .shadow_roots = true });
+        total.runs += counts.runs;
+        total.nodes += counts.nodes;
+    }
+    try testing.expect(total.runs > inputs);
+    try testing.expect(total.nodes > 4 * inputs);
+}
+
+test "parse2: content runs build the token-by-token DOM in 1,500 random shadow roots, and every ID there finds its first element (#1615)" {
+    try onFreshThread(randomShadowRoots);
+}

@@ -41,6 +41,20 @@ pub fn defaultState(name: types.PermissionName, is_secure_context: bool) types.P
     return if (name == .clipboard_write) .granted else .prompt;
 }
 
+/// `defaultState` of the permission `name`, for a settings object whose origin is,
+/// or is not, its top-level origin.
+///
+/// A deviation from Permissions 5.1, by which a frame's state is the page's:
+/// notifications, and push, which is the same permission, are the page's own to
+/// ask for. A frame of another origin has "denied" where nobody has said
+/// anything, so that an advertisement cannot ask in the name of the page. Chrome
+/// and Firefox say so too, and Safari denies its request. What a client grants the
+/// page holds for its frames (docs/deviations.md).
+pub fn defaultStateOf(name: types.PermissionName, is_secure_context: bool, is_top_level_origin: bool) types.PermissionState {
+    if (!is_top_level_origin and (name == .notifications or name == .push)) return .denied;
+    return defaultState(name, is_secure_context);
+}
+
 /// What a page is told of `state`, the state that the permission of
 /// `descriptor` has.
 pub fn resultState(descriptor: types.PermissionDescriptor, state: types.PermissionState) types.PermissionState {

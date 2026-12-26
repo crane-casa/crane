@@ -16,6 +16,7 @@ const held_results = @import("held_results.zig");
 const field_attributes = @import("field_attributes.zig");
 const same_object_children = @import("same_object_children.zig");
 const stubs_mod = @import("stubs.zig");
+const unshipped_members = @import("unshipped_members.zig");
 
 /// Whether `union_types` is a (TrustedType or DOMString/USVString) pattern -
 /// a Trusted Types sink's type. Its arguments and attribute setters take a
@@ -661,12 +662,12 @@ pub fn writeMetadata(
         }
     }
 
-    // Golden rule 2: the globals with no property for this interface's
-    // interface object (interface_object_removals.zig). The bindings
+    // The globals with no property for this interface's interface object, by
+    // the user's word for it (interface_object_removals.zig). The bindings
     // subtract them; the interface stays exposed, its members with it.
     if (@import("interface_object_removals.zig").find(&@import("interface_object_removals.zig").table, interface_name)) |removal| {
-        try writer.writeAll("\n        /// Globals with no interface object for this interface (golden rule 2:\n");
-        try writer.writeAll("        /// src/webidl/codegen/interface_object_removals.zig); \"*\" is every global.\n");
+        try writer.print("\n        /// Globals with no interface object for this interface, until GitHub #{d} brings it back\n", .{removal.issue});
+        try writer.writeAll("        /// (src/webidl/codegen/interface_object_removals.zig); \"*\" is every global.\n");
         if (removal.globals) |globals| {
             try writer.writeAll("        pub const no_interface_object_in = .{");
             for (globals, 0..) |global, i| try writer.print("{s}\"{s}\"", .{ if (i == 0) " " else ", ", global });
@@ -6259,6 +6260,9 @@ const ImplementedTable = struct {
     /// (stubs.zig): not implemented. Null when the model was built without
     /// the impls.
     stubs: ?*stubs_mod.Index = null,
+    /// The members that no browser shows, and the families of them that are
+    /// off the objects (GitHub #145). Null as `stubs`.
+    unshipped: ?*const unshipped_members.Choice = null,
     entries: std.ArrayList(Entry) = .empty,
 
     const Entry = struct { function: []const u8, expression: []const u8, comment: ?[]const u8 = null };
@@ -6299,6 +6303,27 @@ const ImplementedTable = struct {
         return index.isStub(self.impl_name, function);
     }
 
+    /// The member `<name>` that this module declares, when it is off the
+    /// objects (GitHub #145, unshipped_members.zig). It has its steps: Zig
+    /// code may call its delegate, which no gate closes.
+    fn hidden(self: *const ImplementedTable, name: []const u8) ?*const unshipped_members.Member {
+        const choice = self.unshipped orelse return null;
+        return choice.hidden(self.interfaceName(), name);
+    }
+
+    /// Whether the member is off the objects, with its function
+    /// `<prefix><name>` put into the table as not implemented.
+    fn addHidden(self: *ImplementedTable, prefix: []const u8, name: []const u8) !bool {
+        const entry = self.hidden(name) orelse return false;
+        const allocator = std.heap.page_allocator;
+        try self.entries.append(allocator, .{
+            .function = try std.fmt.allocPrint(allocator, "{s}{s}", .{ prefix, name }),
+            .expression = try allocator.dupe(u8, "false"),
+            .comment = try std.fmt.allocPrint(allocator, "off the objects (GitHub #145): {s}", .{@tagName(entry.family)}),
+        });
+        return true;
+    }
+
     /// The function `<prefix><name>`, not implemented: the impl's function
     /// is a whole-body NotImplemented stub - or, when `hidden_by` names the
     /// other half of a writable attribute, that half is (a writable
@@ -6315,6 +6340,7 @@ const ImplementedTable = struct {
 
     /// The function `<prefix><name>`, whose steps are `steps`.
     fn add(self: *ImplementedTable, prefix: []const u8, name: []const u8, steps: Steps) !void {
+        if (try self.addHidden(prefix, name)) return;
         const allocator = std.heap.page_allocator;
         const function = try std.fmt.allocPrint(allocator, "{s}{s}", .{ prefix, name });
         const expression = switch (steps) {
@@ -6330,6 +6356,7 @@ const ImplementedTable = struct {
     /// [PutForwards], [Replaceable] or [LegacyLenientSetter] setter is there
     /// with its getter): its answer is the getter's.
     fn addLike(self: *ImplementedTable, prefix: []const u8, name: []const u8, like_prefix: []const u8, like: Steps) !void {
+        if (try self.addHidden(prefix, name)) return;
         const allocator = std.heap.page_allocator;
         const function = try std.fmt.allocPrint(allocator, "{s}{s}", .{ prefix, name });
         const like_function = try std.fmt.allocPrint(allocator, "{s}{s}", .{ like_prefix, name });
@@ -6356,6 +6383,7 @@ const ImplementedTable = struct {
         const allocator = std.heap.page_allocator;
         const name = op.name orelse return;
         const prefix = if (op.static) "call_static_" else "call_";
+        if (try self.addHidden(prefix, name)) return;
         if (std.mem.eql(u8, name, "toJSON") and types.hasDefaultExtAttr(op)) return self.add(prefix, name, .written);
         const single = if (all) |set| !isResolvableOverloadSet(set) else true;
         if (single) {
@@ -6493,7 +6521,7 @@ pub fn writeDelegateFunctions(
 
     // GH #216: whether each member function written below has steps, for
     // the `implemented` table at the end (writeImplementedTable).
-    var implemented: ImplementedTable = .{ .impl_name = impl_name, .stubs = if (options.model) |m| m.stubs else null };
+    var implemented: ImplementedTable = .{ .impl_name = impl_name, .stubs = if (options.model) |m| m.stubs else null, .unshipped = if (options.model) |m| &m.unshipped else null };
     defer implemented.deinit();
 
     // Write attribute getters - ONLY for own attributes (not inherited)
@@ -6680,7 +6708,7 @@ pub fn writeDelegateFunctions(
         } else {
             try writer.print("    pub fn {s}{s}(instance: *runtime.Instance) anyerror!{s} {{\n", .{ get_prefix, sanitized_name, return_type });
         }
-        if (getter_steps == .impl) try writeImplementedGate(writer, impl_name, get_prefix, sanitized_name, attr.name);
+        if (getter_steps == .impl and implemented.hidden(sanitized_name) == null) try writeImplementedGate(writer, impl_name, get_prefix, sanitized_name, attr.name);
         if (getter_steps_over_stub) try writeStubGate(writer, impl_name, get_prefix, sanitized_name);
 
         // Use caching for [SameObject] attributes (all attributes here are own)
@@ -6943,7 +6971,7 @@ pub fn writeDelegateFunctions(
             } else {
                 try implemented.add(set_prefix, sanitized_name, setter_steps);
             }
-            if (setter_steps == .impl) try writeImplementedGate(writer, impl_name, set_prefix, sanitized_name, attr.name);
+            if (setter_steps == .impl and implemented.hidden(sanitized_name) == null) try writeImplementedGate(writer, impl_name, set_prefix, sanitized_name, attr.name);
             // HTML's own steps, with the impl's setter a stub beside them.
             const setter_steps_over_stub = setter_steps == .written and inherited == null and try implemented.isStub(set_prefix, sanitized_name);
             if (setter_steps_over_stub) try writeStubGate(writer, impl_name, set_prefix, sanitized_name);
@@ -7021,7 +7049,11 @@ pub fn writeDelegateFunctions(
             const op = set.operations[0];
             // Static methods use call_static_<name>, instance methods use call_<name>
             // No collision detection needed - convention handles it
-            try writeSingleOperation(writer, impl_name, op, type_registry, &ce_functions);
+            if (implemented.hidden(set.name) != null) {
+                try writeOperationDelegate(writer, impl_name, op, type_registry, "", true, &ce_functions);
+            } else {
+                try writeSingleOperation(writer, impl_name, op, type_registry, &ce_functions);
+            }
         }
     }
 
@@ -7091,6 +7123,28 @@ pub fn writeDelegateFunctions(
         }
     }
     try implemented.write(writer);
+    if (options.model) |model| try writeEmulatedProperties(writer, &model.unshipped, options.definer, own_attributes);
+}
+
+/// What a page has on the object beside `Meta`'s rows while its tab's client emulates touch, or a phone, and no other page has (GitHub #145,
+/// unshipped_members.zig `Member.back`). Rows as `Meta.properties`' - JS name, getter, setter or null - and what is emulated: the binding puts them on
+/// such a page's own objects.
+fn writeEmulatedProperties(writer: anytype, choice: *const unshipped_members.Choice, definer: []const u8, attributes: []const types.Attribute) !void {
+    var any = false;
+    for (attributes) |attr| {
+        const entry = choice.hidden(attr.mixin orelse definer, attr.name) orelse continue;
+        const back = entry.back orelse continue;
+        if (!any) {
+            try writer.writeAll("    /// GitHub #145: on the object of a page whose tab emulates it alone (codegen\n");
+            try writer.writeAll("    /// unshipped_members.zig). Rows as Meta.properties', and what is emulated.\n");
+            try writer.writeAll("    pub const emulated_properties = .{");
+        }
+        try writer.print("{s}.{{ \"{s}\", \"get_{s}\", ", .{ if (any) ", " else " ", attr.name, attr.name });
+        if (attr.readonly) try writer.writeAll("null") else try writer.print("\"set_{s}\"", .{attr.name});
+        try writer.print(", .{t} }}", .{back});
+        any = true;
+    }
+    if (any) try writer.writeAll(" };\n\n");
 }
 
 /// A pair iterable's value pairs, as its impl keeps them: one by its index,

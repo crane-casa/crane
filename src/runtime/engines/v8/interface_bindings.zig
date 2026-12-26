@@ -324,7 +324,7 @@ pub fn registerAllInterfaces(
             if (has_legacy_namespace) continue;
 
             // No interface object anywhere: [LegacyNoInterfaceObject], or
-            // golden rule 2's every-global entry (hasInterfaceObject).
+            // codegen's table takes it off every global (hasInterfaceObject).
             if (comptime noInterfaceObjectAnywhere(InterfaceType)) continue;
 
             // Register the interface as a global constructor using fast path
@@ -402,7 +402,7 @@ fn hasExtendedAttribute(comptime T: type, comptime attribute: []const u8) bool {
 /// object is its namespace's property), not [LegacyNoInterfaceObject]
 /// (WebIDL 3.4.5: every WebGL extension interface, SVGPathSegment - Chrome,
 /// Firefox and Safari have no global for any of them), not left off every
-/// global by golden rule 2 (`Meta.no_interface_object_in` "*",
+/// global by codegen's table (`Meta.no_interface_object_in` "*",
 /// src/webidl/codegen/interface_object_removals.zig), and - for a callback
 /// interface - one with constants (WebIDL 3.7: only a "legacy callback
 /// interface object").
@@ -457,7 +457,7 @@ fn exposureOf(comptime T: type) std.EnumSet(helpers.GlobalScope) {
 }
 
 /// The globals that get `T`'s interface object: those `T` is exposed in
-/// ([Exposed]) less those golden rule 2 leaves it off
+/// ([Exposed]) less those that codegen's table leaves it off
 /// (`Meta.no_interface_object_in`, written by codegen from
 /// src/webidl/codegen/interface_object_removals.zig; "*" is every global).
 /// The interface stays exposed in the others' sense: its members still work
@@ -479,7 +479,7 @@ fn interfaceObjectExposure(comptime T: type) std.EnumSet(helpers.GlobalScope) {
 }
 
 /// Whether no global has `T`'s interface object: it is
-/// [LegacyNoInterfaceObject], or golden rule 2 leaves it off every global
+/// [LegacyNoInterfaceObject], or codegen's table leaves it off every global
 /// (`Meta.no_interface_object_in` is "*").
 fn noInterfaceObjectAnywhere(comptime T: type) bool {
     comptime {

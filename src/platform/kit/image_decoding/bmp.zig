@@ -44,6 +44,11 @@
 //!   all of it;
 //! - no colour management: the V4/V5 colour space fields and an embedded
 //!   ICC profile are ignored (decision 19).
+//!
+//! A bitmap inside an icon file (`decodeInIcon`, for ico.zig; GitHub #1502) has
+//! no file header, a height that counts the rows of a mask after its colours, an
+//! alpha in the fourth byte of BI_RGB's 32 bits, and Windows' headers alone. The
+//! mask counts where there is no alpha: none can be, or it is 0 everywhere.
 
 const std = @import("std");
 const platform = @import("platform");
@@ -125,6 +130,17 @@ fn WalkResult(comptime walk: Walk) type {
     };
 }
 
+/// Decode the bitmap that `bytes` begin with, one of an icon file's pictures.
+/// The pixels are OWNED by `allocator`.
+pub fn decodeInIcon(allocator: std.mem.Allocator, bytes: []const u8, limits: platform.ImageLimits) ImageError!platform.DecodedImage {
+    return decodeBitmap(.pixels, allocator, bytes, .{ .header = 0, .data = 0, .in_icon = true }, limits);
+}
+
+/// `metadata` for `decodeInIcon`.
+pub fn metadataInIcon(bytes: []const u8, limits: platform.ImageLimits) ImageError!platform.ImageMetadata {
+    return decodeBitmap(.header, .failing, bytes, .{ .header = 0, .data = 0, .in_icon = true }, limits);
+}
+
 fn decodeFile(comptime walk: Walk, allocator: std.mem.Allocator, bytes: []const u8, limits: platform.ImageLimits) ImageError!WalkResult(walk) {
     // The file header: "BM", or "BA" - a bitmap array, whose first entry's
     // own file header follows.
@@ -138,9 +154,21 @@ fn decodeFile(comptime walk: Walk, allocator: std.mem.Allocator, bytes: []const 
     // The pixel data's offset from the file's start; 0 = right after the
     // colour table or masks.
     const data_offset: usize = readU32(bytes, start + 10);
-    const header_offset = start + file_header_len;
+    return decodeBitmap(walk, allocator, bytes, .{ .header = start + file_header_len, .data = data_offset }, limits);
+}
 
+/// Where a bitmap's info header and its pixel data stand (0: the data right
+/// after the masks or the colour table).
+const Place = struct { header: usize, data: usize, in_icon: bool = false };
+
+fn decodeBitmap(comptime walk: Walk, allocator: std.mem.Allocator, bytes: []const u8, place: Place, limits: platform.ImageLimits) ImageError!WalkResult(walk) {
+    const data_offset = place.data;
+    const header_offset = place.header;
     var info = try readInfoHeader(bytes, header_offset, data_offset);
+    if (place.in_icon) {
+        if (info.os2_1x or info.os2_2x) return error.Corrupt;
+        info.height /= 2;
+    }
     try validate(&info);
     if (info.width > limits.max_dimension or info.height > limits.max_dimension or
         @as(u64, info.width) * info.height > limits.max_pixels) return error.TooLarge;
@@ -177,7 +205,7 @@ fn decodeFile(comptime walk: Walk, allocator: std.mem.Allocator, bytes: []const 
     var palette: []const u8 = &.{};
     const palette_entry_len: usize = if (info.os2_1x) 3 else 4;
     if (info.bit_count >= 16) {
-        masks = try readMasks(bytes, &info, &cursor, data_offset);
+        masks = try readMasks(bytes, &info, &cursor, place);
     } else {
         // The colour table, cut short where the pixel data begins (some
         // BMPs do not have a whole one).
@@ -211,12 +239,15 @@ fn decodeFile(comptime walk: Walk, allocator: std.mem.Allocator, bytes: []const 
     };
     // From here the dimensions are known: the pixel data's failures leave a
     // partial image.
-    const result: PixelError!void = if (cursor > bytes.len)
+    const result: PixelError!usize = if (cursor > bytes.len)
         error.Truncated
     else switch (info.compression) {
         .rle8, .rle4, .rle24 => writer.decodeRle(bytes, cursor),
         else => writer.decodeRows(bytes, cursor),
     };
+    if (result) |end| {
+        if (place.in_icon and !(info.bit_count >= 16 and masks[3].mask != 0 and writer.seen_non_zero_alpha)) writer.applyIconMask(bytes, end);
+    } else |_| {}
     const status: platform.ImageDecodeStatus = if (result) |_| .complete else |err| switch (err) {
         error.Truncated => .truncated,
         error.Invalid => .corrupt,
@@ -353,7 +384,8 @@ const Masks = [4]Mask;
 
 /// The R, G, B, A masks of a 16-, 24- or 32-bit bitmap (Blink's
 /// ProcessBitmasks), reading BI_BITFIELDS masks that follow a 40-byte header.
-fn readMasks(bytes: []const u8, info: *Info, cursor: *usize, data_offset: usize) ImageError!Masks {
+fn readMasks(bytes: []const u8, info: *Info, cursor: *usize, place: Place) ImageError!Masks {
+    const data_offset = place.data;
     var raw = info.masks;
     if (info.compression != .bitfields and info.compression != .alphabitfields) {
         // BI_RGB: 16 bits are x1r5g5b5, 24 and 32 are (x8)r8g8b8; a V4+
@@ -376,8 +408,9 @@ fn readMasks(bytes: []const u8, info: *Info, cursor: *usize, data_offset: usize)
         if (with_alpha) raw[3] = readU32(bytes, cursor.* + 12);
         cursor.* = end;
     }
-    // Alpha only from a header's alpha mask or BI_ALPHABITFIELDS.
-    if (!info.hasAlphaMaskInHeader() and info.compression != .alphabitfields) raw[3] = 0;
+    // Alpha only from a header's alpha mask or BI_ALPHABITFIELDS, or in an icon.
+    if (!info.hasAlphaMaskInHeader() and info.compression != .alphabitfields)
+        raw[3] = if (place.in_icon and info.compression != .bitfields and info.bit_count == 32) 0xff00_0000 else 0;
 
     // Bits a pixel does not have (a 24-bit image's "alpha") are dropped.
     if (info.bit_count < 32) {
@@ -494,19 +527,40 @@ const PixelWriter = struct {
     }
 
     /// Uncompressed rows, each padded to 4 bytes - the last row's padding
-    /// not needed: every pixel is decoded without it.
-    fn decodeRows(self: *PixelWriter, bytes: []const u8, start: usize) PixelError!void {
+    /// not needed: every pixel is decoded without it. Where they end, padding
+    /// and all, which may be past the end of `bytes`.
+    fn decodeRows(self: *PixelWriter, bytes: []const u8, start: usize) PixelError!usize {
         var at = start;
         while (!self.pastEnd(0)) {
             const len = try self.writePixels(bytes, at, self.info.width);
             at += (len + 3) & ~@as(usize, 3);
             self.nextRow(1);
         }
+        return at;
+    }
+
+    /// The mask of an icon's bitmap, at `start`: a bit a pixel, in rows padded
+    /// to 4 bytes that go the way that the colours' go. Nothing of the picture
+    /// is shown where it is 1. (There Windows inverts what is behind it by the
+    /// colour. No picture can say that, and no browser does.) A row that the
+    /// data does not hold masks nothing.
+    fn applyIconMask(self: *PixelWriter, bytes: []const u8, start: usize) void {
+        const width = self.info.width;
+        self.y = if (self.info.top_down) 0 else @intCast(self.info.height - 1);
+        var at = start;
+        while (!self.pastEnd(0)) : (self.nextRow(1)) {
+            if (at > bytes.len or bytes.len - at < (width + 7) / 8) return;
+            const row = self.pixels[@as(usize, @intCast(self.y)) * width * 4 ..][0 .. width * 4];
+            for (0..width) |x| {
+                if (bytes[at + x / 8] & @as(u8, 0x80) >> @intCast(x % 8) != 0) row[x * 4 ..][0..4].* = @splat(0);
+            }
+            at += (width + 31) / 32 * 4;
+        }
     }
 
     /// RLE8, RLE4 and RLE24 (Blink's ProcessRLEData): a stream of entries
-    /// until the end of bitmap.
-    fn decodeRle(self: *PixelWriter, bytes: []const u8, start: usize) PixelError!void {
+    /// until the end of bitmap, which ends where it says.
+    fn decodeRle(self: *PixelWriter, bytes: []const u8, start: usize) PixelError!usize {
         var at = start;
         const width = self.info.width;
         while (true) {
@@ -523,7 +577,7 @@ const PixelWriter = struct {
                     at += 2;
                 },
                 // End of bitmap.
-                1 => return,
+                1 => return at + 2,
                 // Delta: skip dx pixels right and dy rows on.
                 2 => {
                     if (bytes.len - at < 4) return error.Truncated;

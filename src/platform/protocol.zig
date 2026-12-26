@@ -1851,6 +1851,22 @@ pub const UsedBox = extern struct {
     inline_box: bool,
 };
 
+/// The tracks of a grid container on one of its axes, as they are laid out (`gridTracks`;
+/// CSS Grid 2 7.2.6).
+pub const GridTracks = struct {
+    /// How large each is, in px and in the order of the grid's lines: implicit ones too,
+    /// and 0 for one that `auto-fit` collapsed. OWNED.
+    sizes: []f64,
+    /// How many of them are before the explicit grid.
+    before: u32,
+    /// How often that is there which `repeat(auto-fill, ...)` or `repeat(auto-fit, ...)`
+    /// repeats; 1 where the template has neither.
+    repeats: u32,
+};
+
+/// `GridTracks` of `grid-template-columns`, or of `grid-template-rows`.
+pub const GridAxis = enum(u8) { columns, rows };
+
 /// Which way a rectangle goes between a viewport and a box (`mapRect`).
 pub const BoxWay = enum(u8) { into, out_of, laid_out };
 
@@ -1949,6 +1965,19 @@ pub const TextMeasure = extern struct {
     x_height: f64,
     /// The advances of all the letters.
     width: f64,
+};
+
+/// What a text on one line comes to (`textInk`; GitHub #1442), in CSS px.
+pub const TextInk = extern struct {
+    /// The advances of all the letters.
+    width: f64,
+    /// Of the style's font, over and under the alphabetic baseline, whatever letters there are: as high as a line of them.
+    ascent: f64,
+    descent: f64,
+    /// How much of the font size is over the baseline, with the font's ascent and descent made to be the font size together (CSS Inline 3 A.1, "em-over").
+    em_ascent: f64,
+    /// The rectangle around the letters themselves, from where the text begins on the baseline to the right and down. Of no size where nobody sees any.
+    ink: Rect = .{},
 };
 
 /// A box's CSSOM View metrics (offset*, client*, scroll*).
@@ -2081,6 +2110,10 @@ pub const LayoutDisplay = extern struct {
 /// family is a named one (LayoutStyle.font_family).
 pub const LayoutGenericFamily = enum(u8) { none = 0, serif = 1, sans_serif = 2, monospace = 3, cursive = 4, fantasy = 5, system_ui = 6, math = 7, emoji = 8, ui_serif = 9, ui_sans_serif = 10, ui_monospace = 11, ui_rounded = 12, fangsong = 13 };
 
+/// What `font-size-adjust` measures a font by: how high its small letters are, or its capitals; how wide its "0" is, or its U+6C34 (水), or how
+/// high that is.
+pub const LayoutFontMeasure = enum(u8) { ex_height = 0, cap_height = 1, ch_width = 2, ic_width = 3, ic_height = 4 };
+
 /// `line-height` computed: normal, a number (times font-size), or a length.
 pub const LayoutLineHeight = extern struct {
     kind: Kind = .normal,
@@ -2188,21 +2221,33 @@ pub const LayoutStyle = extern struct {
     z_index: i32 = 0,
     font_size: f64 = 16,
     line_height: LayoutLineHeight = .{},
-    /// The first generic family in the `font-family` list (`none`: the list
-    /// names none - the user agent's default font then).
+    /// The generic family that ends the `font-family` list: `serif`, `sans_serif`,
+    /// `monospace` or `system_ui`, which there is a font for everywhere (`none`:
+    /// the list has none of these - the user agent's default font then).
     font_generic: LayoutGenericFamily = .none,
-    /// The list's named families before its first generic one, ASCII-
-    /// lowercased and comma-separated (truncated to the buffer): which of
-    /// them is available is the renderer's to decide.
-    font_family: [64]u8 = @splat(0),
+    /// The list's families before that one, ASCII-lowercased and comma-separated
+    /// (a name that has no room is left out: of the lists on 43 much visited sites
+    /// a third is longer than 64 bytes, and those of one of them are longer than
+    /// 128): which of them is available is the renderer's to decide. The other
+    /// generic families are among them by their names (`ui-sans-serif`,
+    /// `cursive`): one without a font "must be treated as not matching anything",
+    /// and the next family counts (CSS Fonts 4 2.1.3).
+    font_family: [128]u8 = @splat(0),
     font_family_len: u8 = 0,
     font_italic: bool = false,
+    font_size_adjust_by: LayoutFontMeasure = .ex_height,
     font_weight: f32 = 400,
+    /// `font-size-adjust` (CSS Fonts 5 3.4): what the measure `font_size_adjust_by` of a font is to be, as a part of `font_size`. Each font is set in the
+    /// size in which it is, and a `line_height` that is a number is of `font_size` still. Negative: `none`.
+    font_size_adjust: f64 = -1,
     /// Used: `normal` is 0.
     letter_spacing: f64 = 0,
     word_spacing: f64 = 0,
     text_indent: LayoutLength = LayoutLength.fixed(0),
     text_align: TextAlign = .start,
+    /// `text_align`, which is left, center or right then, is of the blocks in the box too (HTML 15.2 "align descendants": `<center>`, and `align` on
+    /// a `<div>`, a row or a cell; the browsers' `-webkit-center` and its like): one in the flow with no automatic margin stands so in the room beside it.
+    aligns_blocks: bool = false,
     text_transform: TextTransform = .none,
     white_space_collapse: WhiteSpaceCollapse = .collapse,
     text_wrap_mode: TextWrapMode = .wrap,
@@ -2246,8 +2291,9 @@ pub const LayoutStyle = extern struct {
     /// it had no contents, then by `contain-intrinsic-size`.
     size_containment: SizeContainment = .none,
     /// `contain-intrinsic-width` and `-height` (CSS Sizing 4 5.1) in px; a
-    /// negative value is `none`. `auto <length>` gives its length (no
-    /// last-remembered size is kept here).
+    /// negative value is `none`. `auto <length>` gives its length, or, of a
+    /// box that skips its contents, the size that the element remembers from
+    /// before it did (5.2.1).
     contain_intrinsic_width: f64 = -1,
     contain_intrinsic_height: f64 = -1,
     /// The box keeps one line when it has no in-flow content: an editing
@@ -2257,7 +2303,8 @@ pub const LayoutStyle = extern struct {
     line_if_empty: bool = false,
     /// A select with `appearance: base-select` (HTML's customizable select):
     /// not a replaced box but its own children's; `picker_open` while it
-    /// matches :open (its picker shows its options).
+    /// matches :open (its picker shows its options), and until its picker has
+    /// faded out.
     base_select: bool = false,
     picker_open: bool = false,
     /// `appearance: none` (CSS Basic UI 4 7.2), the initial value, which HTML's
@@ -2271,6 +2318,17 @@ pub const LayoutStyle = extern struct {
     /// `table-layout: fixed` (CSS Tables 3 3.5.1): a table with it and with a width
     /// is as wide as that says, however wide what is in it is.
     table_layout_fixed: bool = false,
+    /// `border-collapse: collapse` of a table: two cells beside one another have one
+    /// border between them (CSS Tables 3 3.6), and its cells no spacing. What a part of
+    /// the table says itself counts for nothing.
+    border_collapse: bool = false,
+    /// `caption-side: bottom` of a caption: it is below its table.
+    caption_bottom: bool = false,
+    /// The sides whose `border-style` is `hidden`, the top one's bit the lowest, then the
+    /// right, the bottom and the left one's: where borders collapse there is none on such
+    /// a side, whatever the box beside it has. (Its width in `border` is 0 as that of a
+    /// `none` one, which gives way to any other.)
+    border_hidden: u8 = 0,
     /// A flex container's main axis, and whether its items go on on another line
     /// where one is full (CSS Flexbox 1 5.1, 5.2). The initial values for any other
     /// box.
@@ -2296,6 +2354,8 @@ pub const LayoutStyle = extern struct {
     flex_shrink: f32 = 1,
     order: i32 = 0,
     flex_basis: LayoutLength = .{},
+    /// `border-spacing` of a table, in px: between two columns, and between two rows.
+    border_spacing: [2]f64 = @splat(0),
     /// An HTML details element: its first summary child is laid out first, and the rest in a block of their own (the two slots of
     /// its shadow tree, HTML 15.5.5). `details_open` while it has its `open` attribute: without it that block skips its contents,
     /// as `content-visibility: hidden` does.
@@ -2323,7 +2383,8 @@ pub const LayoutStyle = extern struct {
     /// (LayoutSource.containerSized) the size that the box has in this layout,
     /// or, for one that keeps its boxes, had in the last one: it lays the box out
     /// as if it were empty, which is as large on the axes that are asked for
-    /// (`size_containment`), and its contents after it was told.
+    /// (`size_containment`), and its contents after it was told. A `br` and a `wbr`
+    /// are none, whatever their style says: they are a part of the text around them.
     size_container: bool = false,
     /// Which of the positioned boxes in it the box is the containing block of for
     /// a transform, a perspective or a filter that it has, or that `will-change`
@@ -2352,6 +2413,12 @@ pub const LayoutStyle = extern struct {
     /// (CSS Overflow 4 5.2, 5.3.1): what comes after them is cut off. `maxInt` for
     /// one that names no number, 0 for a box that is none.
     line_clamp: u32 = 0,
+    /// A grid container's tracks, their lines and its areas (CSS Grid 2 7): null for
+    /// one that says nothing of them, and for any other box.
+    grid: ?*const LayoutGrid = null,
+    /// Where the box is to be in a grid (8.3), whatever it is in: null for one that says
+    /// nothing. This and `grid` are the source's, as `steps` are.
+    placement: ?*const LayoutPlacement = null,
     /// The steps of its lengths that are calculations (`LayoutLength`), the
     /// source's, until it is asked for the next style: a layout that keeps the
     /// style copies them.
@@ -2423,6 +2490,121 @@ pub const LayoutStyle = extern struct {
     }
 };
 
+/// What a grid container says of its tracks (CSS Grid 2 7).
+///
+/// A name of a line, or of an area, is a number here, which two that are the same have:
+/// a hash of it. 0 is no name.
+pub const LayoutGrid = extern struct {
+    columns: LayoutTracks = .{},
+    rows: LayoutTracks = .{},
+    /// `grid-template-areas`: how many columns and rows it has, and the named areas in
+    /// it.
+    area_columns: u32 = 0,
+    area_rows: u32 = 0,
+    area_count: u32 = 0,
+    /// `grid-auto-flow`: `column`, and `dense`.
+    by_columns: bool = false,
+    dense: bool = false,
+    areas: ?[*]const Area = null,
+
+    pub const Area = extern struct {
+        /// The names that its edges have (7.3.2): `<name>-start` and `<name>-end`.
+        start_name: u64,
+        end_name: u64,
+        /// The lines that it goes from and to, the first one 0.
+        first_column: u32,
+        last_column: u32,
+        first_row: u32,
+        last_row: u32,
+    };
+
+    pub fn areasOf(self: *const LayoutGrid) []const Area {
+        return if (self.areas) |areas| areas[0..self.area_count] else &.{};
+    }
+};
+
+/// `grid-template-columns` and `grid-auto-columns`, or the same of the rows.
+pub const LayoutTracks = extern struct {
+    /// The tracks of the explicit grid, in order: a `repeat()` with a number is written
+    /// out, and one that fills is in it once.
+    tracks: ?[*]const LayoutTrack = null,
+    names: ?[*]const LayoutLineName = null,
+    /// The implicit ones after them, the last one first before them; none is one that is
+    /// `auto`.
+    automatic: ?[*]const LayoutTrack = null,
+    track_count: u32 = 0,
+    name_count: u32 = 0,
+    automatic_count: u32 = 0,
+    /// Those of `tracks` that `repeat(auto-fill)` or `repeat(auto-fit)` has: none where
+    /// there is no such thing.
+    repeat_first: u32 = 0,
+    repeat_count: u32 = 0,
+    /// `auto-fit`: a repeated track with nothing in it collapses.
+    fits: bool = false,
+    /// `subgrid`: the tracks are those of the grid around (9). It has names, and no
+    /// tracks.
+    subgrid: bool = false,
+
+    pub fn explicit(self: *const LayoutTracks) []const LayoutTrack {
+        return if (self.tracks) |tracks| tracks[0..self.track_count] else &.{};
+    }
+
+    pub fn implicit(self: *const LayoutTracks) []const LayoutTrack {
+        return if (self.automatic) |tracks| tracks[0..self.automatic_count] else &.{};
+    }
+
+    pub fn lineNames(self: *const LayoutTracks) []const LayoutLineName {
+        return if (self.names) |names| names[0..self.name_count] else &.{};
+    }
+};
+
+/// The two sizing functions of a track (CSS Grid 2 7.2.1, 12.2).
+pub const LayoutTrack = extern struct {
+    /// `.auto`, `.min_content`, `.max_content` or a length.
+    min: LayoutLength = .{},
+    /// The same; the argument of `fit-content()`, which is one of those with a limit; or
+    /// `.none` for a flexible one.
+    max: LayoutLength = .{},
+    /// How many `fr` a flexible one has.
+    flex: f64 = 0,
+    kind: Kind = .plain,
+
+    pub const Kind = enum(u8) { plain = 0, fit_content = 1, flexible = 2 };
+};
+
+/// A name of a line of a grid.
+pub const LayoutLineName = extern struct {
+    name: u64,
+    /// The line before the track of `LayoutTracks.tracks` that has this index, or after
+    /// the last.
+    line: u32,
+    /// It is in the `repeat()` that fills, and every repetition has it there. (The line
+    /// before that has the names that are before it, and the one after it those after
+    /// it.)
+    repeated: bool = false,
+};
+
+/// `grid-row-start` and the other three (CSS Grid 2 8.3).
+pub const LayoutPlacement = extern struct {
+    row_start: Line = .{},
+    row_end: Line = .{},
+    column_start: Line = .{},
+    column_end: Line = .{},
+
+    pub const Line = extern struct {
+        kind: Kind = .automatic,
+        /// Which line, counted from the last one where it is negative, or how many of them
+        /// a span goes over; 0 where no number is said.
+        count: i32 = 0,
+        /// The name that it is to have; 0 for none.
+        name: u64 = 0,
+        /// `<name>-start` for the first two lines of a box, `<name>-end` for the others.
+        edge: u64 = 0,
+    };
+
+    pub const Kind = enum(u8) { automatic = 0, line = 1, span = 2 };
+};
+
 /// A replaced element's natural dimensions (CSS Images 3 5.1): a decoded
 /// image's, a video's; each may be missing. `ratio` 0: none. A drawing with a
 /// `viewBox` has a ratio and may have no size: it is as wide as its place, and
@@ -2435,8 +2617,15 @@ pub const NaturalSize = extern struct {
     ratio: f64 = 0,
     /// An object element that represents its nested content (its fallback):
     /// an ordinary element whose children are laid out, not a replaced box
-    /// (HTML 15.4.1).
+    /// (HTML 15.4.1). Or an img or an image button that shows its alternative
+    /// text in the place of a picture that is not there (15.4.2): that is what
+    /// `LayoutSource.text` answers for it, and its `style` is that of an
+    /// ordinary element too (GitHub #1505).
     nested_content: bool = false,
+    /// The size is that of a sign where a picture did not come (HTML 15.4.2):
+    /// its ratio counts only where the style gives none. So the box is as high
+    /// for its width as the picture's would have been (GitHub #1505).
+    stands_in: bool = false,
 };
 
 pub const QuirksMode = enum(u8) { no_quirks = 0, quirks = 1, limited_quirks = 2 };
@@ -2919,6 +3108,18 @@ pub inline fn usedBox(browser: *BrowserPlatform, document: LayoutNode, node: Lay
     return impl.usedBox(browser, document, node);
 }
 
+/// The tracks of the grid container that the node's box is (CSS Grid 2 7.2.6; GitHub
+/// #512), whose sizes are the caller's: getComputedStyle() answers for the two templates
+/// with them, and a page counts the columns that `repeat(auto-fill, ...)` made so. Null: no
+/// layout box, or none of a grid container, and the computed value stands. (Blink's
+/// ComputedStyleUtils::ValueForGridTrackList asks LayoutGrid::TrackSizesForComputedStyle,
+/// Gecko's nsComputedDOMStyle::GetGridTemplateColumnsRows the frame's ComputedGridTrackInfo,
+/// WebKit's Style::Extractor RenderGrid::trackSizesForComputedStyle.)
+pub inline fn gridTracks(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, axis: GridAxis, allocator: std.mem.Allocator) Error!?GridTracks {
+    comptime gate(.layout, "gridTracks");
+    return impl.gridTracks(browser, document, node, axis, allocator);
+}
+
 /// getClientRects (CSSOM View 6): the border box of each of the node's box
 /// fragments, in content order, in viewport coordinates (CSS px), OWNED;
 /// empty with no box.
@@ -3019,6 +3220,16 @@ pub inline fn measureText(browser: *BrowserPlatform, style: *const LayoutStyle, 
     return impl.measureText(browser, style, text, advances);
 }
 
+/// How far `text` (UTF-8) goes in `style`, on one line with nothing beside it, how high the font of it is, and what its letters cover: what a canvas's
+/// measureText() answers (HTML 4.12.5.1.12; GitHub #1442). Of `style` the font and the two spacings count, and the text is as it is to be shown, its white
+/// space too: it is as wide as in a box of that style. Of no document, and from the thread of any agent, a worker's as well. Null: the renderer measures no
+/// text. Blink's and WebKit's TextMetrics and Gecko's CanvasRenderingContext2D ask their font code for the same (Font::Width and the glyphs' bounds,
+/// gfxTextRun::MeasureText).
+pub inline fn textInk(browser: *BrowserPlatform, style: *const LayoutStyle, text: []const u8) ?TextInk {
+    comptime gate(.layout, "textInk");
+    return impl.textInk(browser, style, text);
+}
+
 /// scrollTop/Left; the viewport's when `node` is the document.
 pub inline fn scrollPosition(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) Point {
     comptime gate(.layout, "scrollPosition");
@@ -3110,6 +3321,22 @@ pub inline fn setLayoutSource(browser: *BrowserPlatform, source: LayoutSource) v
 pub inline fn discardLayout(browser: *BrowserPlatform, document: LayoutNode) void {
     comptime gate(.layout, "discardLayout");
     return impl.discardLayout(browser, document);
+}
+
+/// Gives back what the implementation keeps of `browser`'s documents and can make
+/// again, their boxes and lines: of each that nobody has asked about for `rest_ns`,
+/// and of all for a rest of 0, when memory is short. It keeps what it cannot make
+/// again, how far each of them is scrolled. The next read about such a document
+/// lays it out again and answers as the kept layout would have.
+///
+/// `now` is the event loop's time, for the implementation reads no clock: the rest
+/// of a document begins at the first call behind the last question about it. The
+/// answer is how long it is until the next one's is over, and null where no layout
+/// is kept, so that the loop wakes for nothing. From the event loop, between two
+/// tasks: never while a layout reads the source.
+pub inline fn releaseLayouts(browser: *BrowserPlatform, now: Instant, rest_ns: u64) ?u64 {
+    comptime gate(.layout, "releaseLayouts");
+    return impl.releaseLayouts(browser, now, rest_ns);
 }
 
 // ============================================================================
@@ -3468,6 +3695,10 @@ pub const MediaMetadata = extern struct {
     duration: f64 = 0,
     width: u32 = 0,
     height: u32 = 0,
+    /// How many tracks of each kind it has found in the resource, and never fewer than it said before (GitHub #223). A decoder that says a frame's size has a
+    /// video track by that.
+    audio_tracks: u32 = 0,
+    video_tracks: u32 = 0,
 };
 
 pub const MediaResult = enum(u8) { need_more, unsupported, decode_error, metadata, current_data };

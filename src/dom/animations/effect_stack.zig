@@ -957,10 +957,20 @@ fn customIndex(customs: *const Customs, name: []const u8) ?usize {
 /// web-animations/interfaces/Animation/style-change-events.html, whose
 /// covering animation keeps every probe transition from starting).
 pub fn animatesProperty(element: *runtime.Instance, pseudo: ?[]const u8, style: *const ComputedStyle, longhand: ?Longhand, custom: ?[]const u8) bool {
+    return drives(element, pseudo, style, longhand, custom, .animations);
+}
+
+/// Whether an effect in place on (element, pseudo), a transition or an animation, is on its `display`.
+pub fn movesDisplay(element: *runtime.Instance, pseudo: ?[]const u8, style: *const ComputedStyle) bool {
+    return drives(element, pseudo, style, .display, null, null);
+}
+
+/// `level`: of effects of that one alone.
+fn drives(element: *runtime.Instance, pseudo: ?[]const u8, style: *const ComputedStyle, longhand: ?Longhand, custom: ?[]const u8, level: ?Level) bool {
     const effects = effectsOf(element) orelse return false;
     for (effects) |link| {
         const effect = liveEffect(link) orelse continue;
-        if (!samePseudo(effect, pseudo) or levelOf(effect) != .animations) continue;
+        if (!samePseudo(effect, pseudo) or level != null and levelOf(effect) != level.?) continue;
         for (effect.keyframes.frames.items) |frame| for (frame.properties.items) |property| {
             if (custom) |name| {
                 if (std.mem.eql(u8, property.name, name)) return true;
@@ -1017,9 +1027,9 @@ const CustomOps = struct {
     typed: ?*TypedCustoms = null,
 
     pub fn interpolate(self: CustomOps, a: CustomValue, b: CustomValue, p: f64) Allocator.Error!CustomValue {
-        // "p = 0 produces V_A and p = 1 produces V_B" (Values 4 3).
-        if (p == 0) return self.retain(a);
-        if (p == 1) return self.retain(b);
+        // "p = 0 produces V_A and p = 1 produces V_B" (Values 4 3). (With the taint of the other, `combine`.)
+        if (p == 0 and !isTainted(b)) return self.retain(a);
+        if (p == 1 and !isTainted(a)) return self.retain(b);
         if (try self.combine(a, b, p, .interpolate)) |v| return v;
         return self.retain(if (p < 0.5) a else b);
     }
@@ -1057,7 +1067,10 @@ const CustomOps = struct {
         var text: std.ArrayList(u8) = .empty;
         defer text.deinit(self.allocator);
         try result.serialize(&text, self.allocator);
-        const combined = try css.custom_properties.Text.create(self.allocator, text.items);
+        // What is made of two values is tainted where one of them is (CSS Values 5 8.7.2: a url() that it is in would tell
+        // the value of the attribute), and all of it, at each end too, as in Chrome and Firefox.
+        const Text = css.custom_properties.Text;
+        const combined = if (isTainted(a) or isTainted(b)) try Text.ofTainted(self.allocator, if (op == .interpolate and p == 0) ta.bytes else if (op == .interpolate and p == 1) tb.bytes else text.items) else try Text.create(self.allocator, text.items);
         if (self.typed) |typed| {
             typed.put(combined, result) catch |err| {
                 combined.release();
@@ -1066,6 +1079,10 @@ const CustomOps = struct {
             kept = true;
         }
         return combined;
+    }
+
+    fn isTainted(v: CustomValue) bool {
+        return if (v) |text| text.taint.len != 0 else false;
     }
 
     /// `text`'s typed value: the one an earlier combination kept, else

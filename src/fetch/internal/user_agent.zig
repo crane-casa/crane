@@ -26,9 +26,9 @@ const crane_version = std.SemanticVersion.parse(build_options.crane_version) cat
 pub const product_token = std.fmt.comptimePrint("Crane/{d}.{d}", .{ crane_version.major, crane_version.minor });
 
 /// The Chrome major version Crane's user agent names: V8's Chrome branch
-/// (the V8 Crane builds is Chrome 157's). Chrome's reduced user agent and
+/// (the V8 Crane links is Chrome 160's). Chrome's reduced user agent and
 /// its Sec-CH-UA brand list are both built from it.
-pub const chrome_major = "157";
+pub const chrome_major = "160";
 
 /// What the user agent says of the OS it runs on, in one place (the one OS
 /// switch outside src/platform this file keeps - lint-platform's baseline):
@@ -56,7 +56,7 @@ const unified_platform = os.unified;
 const chrome_product = "Chrome/" ++ chrome_major ++ ".0.0.0" ++ (if (os.mobile) " Mobile" else "");
 
 /// The default `User-Agent` value: implementation-defined (Fetch). Chrome
-/// 157's reduced user agent (user_agent_utils.cc
+/// 160's reduced user agent (user_agent_utils.cc
 /// BuildUserAgentFromOSAndProduct: "Mozilla/5.0 (%s) AppleWebKit/537.36
 /// (KHTML, like Gecko) %s Safari/537.36") with Crane's product token
 /// appended, as Edge appends "Edg/" (the user, 2026-12-05 5:56 PM ET; queue
@@ -330,32 +330,32 @@ test "Crane's product token and client-hint versions are build.zig.zon's version
     try std.testing.expectEqualStrings(expected_full, full_version);
 }
 
-test "the default User-Agent: Chrome 157's reduced user agent with Crane's product token appended" {
+test "the default User-Agent: Chrome 160's reduced user agent with Crane's product token appended" {
     const expected = switch (builtin.os.tag) {
-        .macos => "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 " ++ expected_token,
+        .macos => "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36 " ++ expected_token,
         .linux => if (builtin.abi.isAndroid())
-            "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Mobile Safari/537.36 " ++ expected_token
+            "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Mobile Safari/537.36 " ++ expected_token
         else
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 " ++ expected_token,
-        .windows => "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 " ++ expected_token,
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36 " ++ expected_token,
+        .windows => "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36 " ++ expected_token,
         else => return error.SkipZigTest,
     };
     try std.testing.expectEqualStrings(expected, default_user_agent);
     try std.testing.expectEqualStrings(expected["Mozilla/".len..], app_version);
 }
 
-test "Sec-CH-UA: Chromium's GREASE brand list for major 157, with Crane in Google Chrome's place" {
+test "Sec-CH-UA: Chromium's GREASE brand list for major 160, with Crane in Google Chrome's place" {
     try std.testing.expectEqual(@as(usize, 3), brands.len);
-    try std.testing.expectEqualStrings("Not-A.Brand", brands[0].brand);
-    try std.testing.expectEqualStrings("99", brands[0].version);
+    try std.testing.expectEqualStrings("Chromium", brands[0].brand);
+    try std.testing.expectEqualStrings("160", brands[0].version);
     try std.testing.expectEqualStrings("Crane", brands[1].brand);
     try std.testing.expectEqualStrings(expected_major, brands[1].version);
-    try std.testing.expectEqualStrings("Chromium", brands[2].brand);
-    try std.testing.expectEqualStrings("157", brands[2].version);
-    try std.testing.expectEqualStrings("\"Not-A.Brand\";v=\"99\", \"Crane\";v=\"" ++ expected_major ++ "\", \"Chromium\";v=\"157\"", sec_ch_ua);
-    try std.testing.expectEqualStrings("99.0.0.0", full_version_list[0].version);
+    try std.testing.expectEqualStrings("Not)A;Brand", brands[2].brand);
+    try std.testing.expectEqualStrings("99", brands[2].version);
+    try std.testing.expectEqualStrings("\"Chromium\";v=\"160\", \"Crane\";v=\"" ++ expected_major ++ "\", \"Not)A;Brand\";v=\"99\"", sec_ch_ua);
+    try std.testing.expectEqualStrings("160.0.0.0", full_version_list[0].version);
     try std.testing.expectEqualStrings(expected_full, full_version_list[1].version);
-    try std.testing.expectEqualStrings("157.0.0.0", full_version_list[2].version);
+    try std.testing.expectEqualStrings("99.0.0.0", full_version_list[2].version);
 }
 
 test "Sec-CH-UA-Platform and Sec-CH-UA-Mobile" {

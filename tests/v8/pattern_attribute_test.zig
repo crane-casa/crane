@@ -154,7 +154,7 @@ test "the pattern is compiled with the v flag (UnicodeSets)" {
     try std.testing.expect(try page.matches("[\\q{abc|d}]", "abc"));
     try std.testing.expect(!try page.matches("[\\q{abc|d}]", "ab"));
     // A Unicode property escape: Crane's V8 is built with ICU since lane
-    // icu1 (scripts/build-v8-15.7.sh, "ICU"), as Chrome's is. Chrome 157:
+    // icu1 (scripts/build-v8.sh, "ICU"), as Chrome's is. Chrome 157:
     // <input pattern="\p{L}"> with "A" matches, with "1" it does not
     // (tmp/probes/icu1/chrome-157-3.json). Without ICU it was a SyntaxError
     // and the attribute imposed no constraint, which this test pinned.

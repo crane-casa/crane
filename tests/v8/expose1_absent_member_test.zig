@@ -248,9 +248,9 @@ fn check() !void {
     try expect(page,
         \\(() => {
         \\  try { new Expose1Probe(); return 'constructed'; }
-        \\  catch (e) { return [e instanceof TypeError, e.message.startsWith('Illegal constructor')].join(); }
+        \\  catch (e) { return String(e); }
         \\})()
-    , "true,true");
+    , "TypeError: Failed to construct 'Expose1Probe': Illegal constructor");
 }
 
 test "expose1 a member with no impl function is absent from its prototype and interface object" {

@@ -414,8 +414,14 @@ pub const PageSession = struct {
     }
 
     /// Send a message V8's inspector made, with this session's id added.
+    ///
+    /// An answer is dropped while the tab closes: the script it was for was
+    /// ended for the close, and "Execution was terminated" is a navigation to a
+    /// client, not a closed page. In Chrome the session ends with the page's
+    /// frame host, and the command that ran has no answer, as those behind it
+    /// (`closing`; GitHub #1346).
     pub fn sendRaw(self: *PageSession, message: []const u8) void {
-        if (self.isGone()) return;
+        if (self.isGone() or self.closing.load(.acquire) and outbound.SessionLink.responseId(message) != null) return;
         const with_id = json_rpc.appendSessionId(self.allocator, message, self.link.sessionId()) catch return;
         self.link.send(with_id);
     }

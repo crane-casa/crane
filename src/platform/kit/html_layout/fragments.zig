@@ -6,6 +6,7 @@ const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
 const flex = @import("flex.zig");
+const grid = @import("grid.zig");
 const style_mod = @import("style.zig");
 const scroll_mod = @import("scroll.zig");
 const control_text = @import("control_text.zig");
@@ -141,7 +142,7 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
             // border edge, as Chrome and Safari have it and WPT css/cssom-view/
             // offsetTopLeft-inline-offsetParent.html asks; Firefox has the
             // padding edge (docs/deviations.md).
-            const p_border: [4]f64 = if (pb.kind == .inline_box) @splat(0) else pb.border();
+            const p_border: [4]f64 = if (pb.kind == .inline_box) @splat(0) else pb.edges();
             offset.x = x - (px + p_border[left]);
             offset.y = y - (py + p_border[top]);
         }
@@ -193,7 +194,7 @@ pub fn contentOf(tree: *const Tree, index: Index) platform.ContentBox {
     const box = tree.get(index);
     const inline_box = isInline(box);
     return .{
-        .content = if (inline_box) .{} else contentBox(box),
+        .content = if (inline_box) .{} else contentBox(tree, index),
         .offset = .{ .width = box.width, .height = box.height },
         .inline_box = inline_box,
     };
@@ -207,7 +208,7 @@ pub fn usedBox(tree: *const Tree, frame: Frame, index: Index) platform.UsedBox {
     const style = box.style;
     const inline_box = isInline(box);
     const around = basisOf(tree, frame.viewport, index);
-    const content = contentBox(box);
+    const content = contentBox(tree, index);
     // A margin has no effect on the boxes in a table (CSS 2 8.3).
     const in_table = style.display.box == .internal and style.display.internal != .table_caption;
     var used: platform.UsedBox = .{
@@ -238,7 +239,7 @@ fn basisOf(tree: *const Tree, viewport: platform.Size, index: Index) Basis {
     const around = tree.frameOf(index);
     if (around == box_tree.none) return .{ .width = viewport.width, .height = viewport.height };
     const container = tree.get(around);
-    const content = contentBox(container);
+    const content = contentBox(tree, around);
     const definite: ?f64 = if (container.kind == .anonymous_block)
         given(container.cache.height)
     else if (!style_mod.isAuto(container.style, container.style.height, given(container.cache.height)) or (container.out_of_flow.isPositioned() and fillsDown(tree, viewport, around)))
@@ -269,7 +270,7 @@ fn usedInsets(tree: *const Tree, viewport: platform.Size, index: Index, around: 
         basis = .{ .width = viewport.width, .height = viewport.height };
         var at = tree.containingBlock(index);
         while (at != box_tree.none) : (at = tree.containingBlock(at)) if (isScrollContainer(tree, at)) {
-            const content = contentBox(tree.get(at));
+            const content = contentBox(tree, at);
             basis = .{ .width = content.width, .height = content.height };
             break;
         };
@@ -306,14 +307,18 @@ fn isInline(box: *const Box) bool {
     };
 }
 
-fn contentBox(box: *const Box) Rect {
+/// The content box of box `index`: of a table that of the table itself, whose captions are outside of it (CSS 2 17.4: what its `height` is of. In
+/// Chrome that has the captions in it, in Firefox it does not).
+fn contentBox(tree: *const Tree, index: Index) Rect {
+    const box = tree.get(index);
     const border = box.border();
     const padding = box.padding;
+    const above, const below = tree.captionsOf(index);
     return .{
         .x = padding[left],
-        .y = padding[top],
+        .y = padding[top] + above,
         .width = @max(0, box.width - border[left] - border[right] - padding[left] - padding[right]),
-        .height = @max(0, box.height - border[top] - border[bottom] - padding[top] - padding[bottom]),
+        .height = @max(0, box.height - border[top] - border[bottom] - padding[top] - padding[bottom] - above - below),
     };
 }
 
@@ -330,7 +335,7 @@ fn clientBox(tree: *const Tree, frame: Frame, index: Index) Rect {
     const viewport_client = (index == tree.root and frame.quirks != .quirks) or (box.html_role == .body and frame.quirks == .quirks);
     if (viewport_client) return .{ .width = frame.viewport.width, .height = frame.viewport.height };
     if (isInline(box)) return .{};
-    const border = box.border();
+    const border = box.edges();
     const in_left, const in_right = if (box.replaced == .text_input) .{ box.padding[left], box.padding[right] } else .{ 0, 0 };
     return .{
         .x = border[left] + in_left,
@@ -358,7 +363,7 @@ noinline fn controlScrollSize(tree: *const Tree, index: Index, client: Rect) str
     const box = tree.get(index);
     const text = tree.control orelse return .{ client.width, client.height };
     if (text.index != index) return .{ client.width, client.height };
-    const content = contentBox(box);
+    const content = contentBox(tree, index);
     const across = if (isRightToLeft(box.style)) content.width - text.left else text.right;
     if (box.replaced == .text_input) return .{ @max(client.width, across), client.height };
     const before = box.padding[if (isRightToLeft(box.style)) right else left];
@@ -494,11 +499,11 @@ pub fn overflow(tree: *Tree, index: Index) struct { f64, f64 } {
     const border = box.border();
     return .{
         if (tree.keeps_lefts and scrollsTo(.left, tree, index))
-            @max(0, box.width - border[right] - @min(border[left], tree.lefts.items[index]))
+            @max(0, box.width - border[right] - @min(border[left], Near.left.contentsOf(tree, index)))
         else
             @max(0, @max(box.width - border[right], contents_right, flat_right) - border[left]),
         if (tree.keeps_tops and scrollsTo(.up, tree, index))
-            @max(0, box.height - border[bottom] - @min(border[top], tree.tops.items[index]))
+            @max(0, box.height - border[bottom] - @min(border[top], Near.up.contentsOf(tree, index)))
         else
             @max(0, @max(box.height - border[bottom], contents_bottom, flat_bottom) - border[top]),
     };
@@ -524,7 +529,7 @@ noinline fn pageSize(tree: *Tree, client: Rect) struct { f64, f64 } {
     const asked = style_mod.margins(root.style, client.width);
     const bottom_end = @max(root.y + moved.y + @max(own_bottom, flat_bottom), if (in_flow) root.y + root.height + (asked[bottom] orelse 0) else nothing);
     if (tree.keeps_lefts and scrollsTo(.left, tree, index)) {
-        const own_left = if (root.isTransformed()) seenFrom(tree, .{ 0, 0 }, index, .left).x else ownNear(.left, tree, index, tree.lefts.items[index]);
+        const own_left = if (root.isTransformed()) seenFrom(tree, .{ 0, 0 }, index, .left).x else ownNear(.left, tree, index, Near.left.contentsOf(tree, index));
         const left_end = @min(root.x + moved.x + own_left, if (in_flow) root.x - (asked[left] orelse 0) else no_near);
         return .{ @max(client.width, client.width - left_end), @max(client.height, bottom_end) };
     }
@@ -537,7 +542,8 @@ noinline fn pageSize(tree: *Tree, client: Rect) struct { f64, f64 } {
 ///
 /// A flex container is, where its main axis or its cross axis begins there: its
 /// scroll origin is "the main-start cross-start corner" (CSS Overflow 3 2.3; Chrome
-/// and Firefox). The root element's axes say nothing of the viewport.
+/// and Firefox), and that of a grid container is where its first column and its first
+/// row are. The root element's axes say nothing of the viewport.
 ///
 /// Any other box is scrolled to the left where its own direction is right-to-left,
 /// or - for the root element, whose scrolling is the viewport's (CSS Overflow 3
@@ -549,7 +555,7 @@ noinline fn pageSize(tree: *Tree, client: Rect) struct { f64, f64 } {
 /// nowhere, and the tree is not told of one's direction (`Tree.keepNear`).
 ///
 /// A direction is along the lines, so it says left and right of horizontal ones
-/// alone. (A vertical box that is no flex container is scrolled to the right:
+/// alone. (A vertical box that is neither is scrolled to the right:
 /// `vertical-rl` goes to the left, but vertical writing modes are not laid out yet.)
 pub fn scrollsTo(side: Near, tree: *const Tree, index: Index) bool {
     const box = tree.get(index);
@@ -563,6 +569,9 @@ pub fn scrollsTo(side: Near, tree: *const Tree, index: Index) bool {
         }
     } else if (box.isFlexContainer()) {
         const from = flex.scrollsFrom(box.style);
+        return if (side == .left) from.right else from.bottom;
+    } else if (box.isGridContainer()) {
+        const from = grid.scrollsFrom(box.style);
         return if (side == .left) from.right else from.bottom;
     }
     return side == .left and isRightToLeft(box.style) and takesOverflow(box);
@@ -587,7 +596,7 @@ fn flatReach(tree: *const Tree, index: Index) Reach {
         const c = tree.get(child);
         if (!isFlat(c)) continue;
         max_right = @max(max_right, child_x + c.x + c.width);
-        max_bottom = @max(max_bottom, child_y + c.y + c.height);
+        max_bottom = @max(max_bottom, flatEnd(c, child_y + c.y));
     }
     const box = tree.get(index);
     return .{ max_right + box.padding[right], max_bottom + box.padding[bottom] };
@@ -598,6 +607,14 @@ fn flatReach(tree: *const Tree, index: Index) Reach {
 inline fn isFlat(box: *const Box) bool {
     if (hasArea(box) or !box.isBlockLevel()) return false;
     return !box.out_of_flow.isPositioned();
+}
+
+/// Where such a one at `y` ends. One that margins go through takes no room there: at the
+/// end of a box, where an empty paragraph is that an editor has left, its margins go
+/// through that too, and the box ends above them (Chrome 160, Firefox 162 and Safari
+/// 27.3; GitHub #1676).
+inline fn flatEnd(box: *const Box, y: f64) f64 {
+    return if (box.flags.collapses_through) nothing else y + box.height;
 }
 
 /// Where the positions of box `index`'s children are from, from its border
@@ -639,9 +656,10 @@ const nowhere: Reach = .{ nothing, nothing };
 pub fn extent(tree: *Tree, index: Index) Reach {
     const box = tree.get(index);
     if (box.flags.overflow_valid) return .{ box.extent_right, box.extent_bottom };
-    if (box.style.content_visibility_hidden or box.isDrawing()) {
-        // Paint containment: what is skipped is drawn nowhere (CSS Contain 2 3.4, 4). And
-        // a drawing scrolls nothing, whatever it holds (Chrome, Firefox).
+    if (box.isDrawing() or box.style.content_visibility_hidden and !(tree.lays_out_skipped and isScrollContainer(tree, index))) {
+        // Paint containment: what is skipped is drawn nowhere (CSS Contain 2 3.4, 4).
+        // (A scroll container has it to scroll all the same: root.zig `scrollerOf`.) And a
+        // drawing scrolls nothing, whatever it holds (Chrome, Firefox).
         box.extent_right, box.extent_bottom = nowhere;
         if (tree.keeps_lefts) tree.lefts.items[index] = no_near;
         if (tree.keeps_tops) tree.tops.items[index] = no_near;
@@ -697,7 +715,7 @@ pub fn extent(tree: *Tree, index: Index) Reach {
         }
         if (isFlat(c)) {
             flat_right = @max(flat_right, x + c.width);
-            flat_bottom = @max(flat_bottom, y + c.height);
+            flat_bottom = @max(flat_bottom, flatEnd(c, y));
         }
         child = c.next_sibling;
     }
@@ -709,6 +727,8 @@ pub fn extent(tree: *Tree, index: Index) Reach {
         end_bottom = @max(end_bottom, child_y + below.all);
     };
     if (scrolls) {
+        if (tracksOf(tree, index, .left)) |ends| end_right = @max(end_right, child_x + ends[1]);
+        if (tracksOf(tree, index, .up)) |ends| end_bottom = @max(end_bottom, child_y + ends[1]);
         max_right = @max(max_right, end_right + box.padding[right]);
         max_bottom = @max(max_bottom, end_bottom + box.padding[bottom]);
     }
@@ -810,8 +830,13 @@ pub const Near = enum {
         return if (self == .left) box.width else box.height;
     }
 
+    /// How far the contents of `index`'s box reach to this side, for every reader. A tree keeps it once a
+    /// box that is scrolled there was laid out (`Tree.keepNear`), so where it keeps none, or none of this
+    /// box, nobody laid the box out: nothing of it reaches anywhere, and asking for it ends nothing (GitHub
+    /// #1642).
     fn contentsOf(comptime self: Near, tree: *const Tree, index: Index) f64 {
-        return if (self == .left) tree.lefts.items[index] else tree.tops.items[index];
+        const kept = if (self == .left) tree.lefts.items else tree.tops.items;
+        return if (index < kept.len) kept[index] else no_near;
     }
 };
 
@@ -843,7 +868,19 @@ noinline fn nearReach(comptime side: Near, tree: *const Tree, index: Index, scro
         }
         if (held.absolute and c.flags.escapes) nearest = @min(nearest, moved + escapedNear(side, tree, child, held, if (begins) |from| from.within(child_x + c.x + offset.x, child_y + c.y + offset.y) else null));
     }
+    if (ends_there) if (tracksOf(tree, index, side)) |ends| {
+        end = @min(end, side.of(child_x, child_y) + ends[0]);
+    };
     return @min(nearest, end - box.padding[side.edge()]);
+}
+
+/// Where the tracks of `index`'s box end across or down, which is a grid container that
+/// scrolls, from its content box: "the grid container's scrollable overflow area includes"
+/// them (CSS Grid 2 5.3).
+fn tracksOf(tree: *const Tree, index: Index, side: Near) ?[2]f64 {
+    if (tree.grid_lines.count() == 0 or !style_mod.isScrollContainer(tree.get(index).style)) return null;
+    const kept = tree.grid_lines.getPtr(index) orelse return null;
+    return kept.sides[if (side == .left) 0 else 1].ends();
 }
 
 /// How far child `child` of `parent`'s box reaches, whose extent is known.
@@ -1077,8 +1114,8 @@ noinline fn seenFrom(tree: *const Tree, origin: Reach, index: Index, comptime ne
     const c = tree.get(index);
     const own_right, const own_bottom = reach(tree, index, .{ c.extent_right, c.extent_bottom });
     if (own_right == nothing) return unseen;
-    const own_left = if (near == .left) @min(0, ownNear(.left, tree, index, tree.lefts.items[index])) else 0;
-    const own_top = if (near == .up) @min(0, ownNear(.up, tree, index, tree.tops.items[index])) else 0;
+    const own_left = if (near == .left) @min(0, ownNear(.left, tree, index, Near.left.contentsOf(tree, index))) else 0;
+    const own_top = if (near == .up) @min(0, ownNear(.up, tree, index, Near.up.contentsOf(tree, index))) else 0;
     const moved = tree.relativeOffsetOf(index);
     const rect = moved_mod.reachOf(tree, index, origin[0] + c.x + moved.x, origin[1] + c.y + moved.y, .{ .x = own_left, .y = own_top, .width = own_right - own_left, .height = own_bottom - own_top });
     return if (rect.width > 0 and rect.height > 0) rect else unseen;
@@ -1092,9 +1129,10 @@ fn endOf(rect: Rect) Reach {
 }
 
 /// Whether `overflow` applies to `box`: to "block containers, flex containers,
-/// and grid containers" (CSS Overflow 3 3.1), so to no text and no inline box.
+/// and grid containers" (CSS Overflow 3 3.1), so to no text, no inline box, and no
+/// row of a table, group of them or column.
 pub inline fn takesOverflow(box: *const Box) bool {
-    return box.isFrame();
+    return box.isFrame() and !box.part().isBare();
 }
 
 /// Whether a box of `style` lets out all that overflows it: `overflow` is

@@ -2,7 +2,7 @@
 //! its CHECKs fails: it is compiled as Chrome's is (GitHub #51), and the
 //! process ends in a trap. The build of its archives lists every such place -
 //! the function, the offset in it, the line, what stands there and what it was
-//! inlined into (scripts/build-v8-15.7.sh, "THE CHECKS") - and this file finds
+//! inlined into (scripts/build-v8.sh, "THE CHECKS") - and this file finds
 //! the one that an address stands at, by the program's own symbols.
 //!
 //! Three ask: `zig build crash-symbols` for an entry of a crash log

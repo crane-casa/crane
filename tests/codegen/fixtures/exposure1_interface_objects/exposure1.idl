@@ -1,6 +1,7 @@
-// Lane exposure1: interfaces src/webidl/codegen/interface_object_removals.zig
-// names - CSSRGB in every global, USB in SharedWorker and ServiceWorker - and
-// one it does not.
+// Interfaces that src/webidl/codegen/interface_object_removals.zig named from
+// 2026-12-03 to 2026-12-09 - CSSRGB in every global, USB in SharedWorker and
+// ServiceWorker -, one that it never named, and one that it names (GroupEffect;
+// the member is the fixture's own).
 
 [Exposed=(Window, Worker, PaintWorklet, LayoutWorklet)]
 interface CSSRGB {
@@ -15,4 +16,9 @@ interface USB {
 [Exposed=Window]
 interface Exposure1Kept {
   attribute long value;
+};
+
+[Exposed=Window]
+interface GroupEffect {
+  attribute double weight;
 };

@@ -19,6 +19,17 @@ test "permission default denies insecure contexts and prompts secure contexts" {
     try std.testing.expectEqual(permissions.PermissionState.granted, permissions.query.defaultState(.clipboard_write, true));
 }
 
+test "a frame of another origin is denied notifications, and push with them, before anybody has said anything" {
+    const own = permissions.query.defaultStateOf;
+    for ([_]permissions.PermissionName{ .notifications, .push }) |name| {
+        try std.testing.expectEqual(permissions.PermissionState.prompt, own(name, true, true));
+        try std.testing.expectEqual(permissions.PermissionState.denied, own(name, true, false));
+        try std.testing.expectEqual(permissions.PermissionState.denied, own(name, false, true));
+    }
+    try std.testing.expectEqual(permissions.PermissionState.prompt, own(.geolocation, true, false));
+    try std.testing.expectEqual(permissions.PermissionState.denied, own(.geolocation, false, false));
+}
+
 test "storage access query hides a denied permission state" {
     try std.testing.expectEqual(permissions.PermissionState.prompt, permissions.query.resultState(.simple(.storage_access), .denied));
     try std.testing.expectEqual(permissions.PermissionState.granted, permissions.query.resultState(.simple(.storage_access), .granted));

@@ -38,6 +38,8 @@
 //! - no microtask checkpoint and no engine task runs (protocol_agents);
 //! - no abort's end withdraws the termination (protocol_agents
 //!   endInterruptedAbort*, resumeScripts);
+//! - and where native code meets the termination, in a call of V8's of its
+//!   own, V8 is asked for another (protocol_agents askWhileItRuns);
 //! - the agent's end asks the termination again before its final
 //!   checkpoints, so V8 deletes the queues unrun (MicrotaskQueue::
 //!   RunMicrotasks with execution terminating) - the runaway chain is
@@ -373,6 +375,8 @@ fn takeRoomBack(state: *State, isolate: *ffi.Isolate, full: bool, restore: *cons
 fn kill(agent: Agent, current_heap_limit: usize, initial_heap_limit: usize) void {
     ffi.v8_Isolate_TerminateExecution(agent.isolate);
     if (!agent.state.exceeded.swap(true, .monotonic)) {
+        // Native code may meet that one in a call of its own (GitHub #1587).
+        protocol_agents.askWhileItRuns(agent.isolate);
         log.info("an agent's script reached its memory limit ({d} MiB of heap; {d} MiB at the start; the process's budget {d} of {d} MiB granted): the agent is killed (HTML 8.1.4.5), not the process", .{ current_heap_limit >> 20, initial_heap_limit >> 20, cage_budget.process().grantedBytes() >> 20, cage_budget.process().capacityBytes() >> 20 });
         // Record and post only (HostHooks.scriptExceededMemoryLimit).
         if (agent.hooks.scriptExceededMemoryLimit) |hook| hook(agent.host, @ptrCast(agent.isolate));

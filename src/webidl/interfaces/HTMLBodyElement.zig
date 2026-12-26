@@ -221,6 +221,7 @@ pub const HTMLBodyElement = struct {
             "releasePointerCapture",
             "hasPointerCapture",
             "requestPointerLock",
+            "scrollIntoViewIfNeeded",
             "getRegionFlowRanges",
             "getBoxQuads",
             "convertQuadFromNode",
@@ -256,6 +257,7 @@ pub const HTMLBodyElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };
@@ -733,8 +735,8 @@ pub const HTMLBodyElement = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_onorientationchange = true,
-        .set_onorientationchange = true,
+        .get_onorientationchange = false, // off the objects (GitHub #145): phone
+        .set_onorientationchange = false, // off the objects (GitHub #145): phone
         .get_text = true,
         .set_text = true,
         .get_link = true,
@@ -791,4 +793,8 @@ pub const HTMLBodyElement = struct {
         .set_onportalactivate = mixins.WindowEventHandlers.implemented.set_onportalactivate,
         .call_constructor = @hasDecl(HTMLBodyElementImpl, "call_constructor"),
     };
+
+    /// GitHub #145: on the object of a page whose tab emulates it alone (codegen
+    /// unshipped_members.zig). Rows as Meta.properties', and what is emulated.
+    pub const emulated_properties = .{.{ "onorientationchange", "get_onorientationchange", "set_onorientationchange", .phone }};
 };
