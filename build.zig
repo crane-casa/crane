@@ -4341,10 +4341,11 @@ pub fn build(b: *std.Build) void {
         // tests/infra/: never compiled until lane flakes2 (2026-11-02) - no
         // suite named the directory (checkEveryTestDirectoryIsASuite).
         // invariant_sites_test.zig (queue 273) runs its fixture built
-        // ReleaseSafe, where LLVM merges std.debug.assert's panic calls, and
-        // ReleaseFast, where invariant.assert must be std.debug.assert's code.
+        // ReleaseSafe, where LLVM merges std.debug.assert's panic calls,
+        // ReleaseFast, where invariant.assert must be std.debug.assert's code,
+        // and Debug, where invariant.assert is one function for every site.
         const invariant_fixtures = b.addOptions();
-        for ([_]std.builtin.OptimizeMode{ .safe, .fast }) |mode| {
+        for ([_]std.builtin.OptimizeMode{ .debug, .safe, .fast }) |mode| {
             const fixture = b.addExecutable(.{
                 .name = b.fmt("invariant_sites_fixture_{s}", .{@tagName(mode)}),
                 .root_module = b.createModule(.{
@@ -4359,7 +4360,11 @@ pub fn build(b: *std.Build) void {
                     }) }},
                 }),
             });
-            invariant_fixtures.addOptionPath(if (mode == .safe) "release_safe" else "release_fast", fixture.getEmittedBin());
+            invariant_fixtures.addOptionPath(switch (mode) {
+                .debug => "debug",
+                .safe => "release_safe",
+                else => "release_fast",
+            }, fixture.getEmittedBin());
         }
         const infra_imports = [_]std.Build.Module.Import{
             .{ .name = "infra", .module = testing_graph.infra },
