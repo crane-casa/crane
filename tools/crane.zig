@@ -47,6 +47,9 @@ const infra = @import("infra");
 pub const std_options: std.Options = .{
     .log_level = .warn,
     .signal_stack_size = null,
+    // A trace in a build without debug information too (-Dstrip-programs), where
+    // std's default is none: its addresses are read with a build that has it.
+    .allow_stack_tracing = true,
 };
 
 const cli_log = std.log.scoped(.crane);
