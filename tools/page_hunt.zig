@@ -257,8 +257,6 @@ const acts = [_][]const u8{
     "for (let i = 0; i < 30; i++) document.body.append(document.createElement('div').cloneNode(true))",
 };
 
-const ClientError = error{ Gone, NoAnswer };
-
 const Client = struct {
     gpa: Allocator,
     arena: Allocator,
@@ -321,10 +319,11 @@ const Client = struct {
 
     const Tab = struct { target: []const u8, session: []const u8 };
 
-    fn open(self: *Client, context: ?[]const u8) !Tab {
+    /// Null where the crane makes no tab more: the pages have taken what it gives to all of them.
+    fn open(self: *Client, context: ?[]const u8) !?Tab {
         const url = try self.address();
         const params = if (context) |c| try std.fmt.allocPrint(self.arena, "{{\"url\":\"{s}\",\"browserContextId\":\"{s}\"}}", .{ url, c }) else try std.fmt.allocPrint(self.arena, "{{\"url\":\"{s}\"}}", .{url});
-        const target = try cdp_ws.resultString(self.arena, try self.ask("Target.createTarget", params, null), "targetId");
+        const target = cdp_ws.resultString(self.arena, try self.ask("Target.createTarget", params, null), "targetId") catch return null;
         const attached = try self.ask("Target.attachToTarget", try std.fmt.allocPrint(self.arena, "{{\"targetId\":\"{s}\",\"flatten\":true}}", .{target}), null);
         // A page may have closed its window before.
         const session = cdp_ws.resultString(self.arena, attached, "sessionId") catch "";
@@ -341,23 +340,26 @@ const Client = struct {
     /// The crane goes on: it opens a page that does nothing and has its answer.
     fn stillAnswers(self: *Client) !void {
         _ = try self.ask("Browser.getVersion", "{}", null);
-        const made = try self.ask("Target.createTarget", "{\"url\":\"data:text/html,<body>6\"}", null);
-        const tab: Tab = .{ .target = try cdp_ws.resultString(self.arena, made, "targetId"), .session = "" };
-        try self.close(tab);
+        // The workers of the tabs that were closed may still be ending, and have what a tab needs.
+        for (0..40) |_| {
+            const made = try self.ask("Target.createTarget", "{\"url\":\"data:text/html,<body>6\"}", null);
+            if (cdp_ws.resultString(self.arena, made, "targetId")) |target| return self.close(.{ .target = target, .session = "" }) else |_| try self.rest(500);
+        }
+        return error.OpensNoTab;
     }
 
     fn leaveBy(self: *Client, way: Way) !void {
         const draw = self.draw;
         switch (way) {
             .close => for (0..3) |_| {
-                const tab = try self.open(null);
+                const tab = (try self.open(null)) orelse continue;
                 try self.rest(1500);
                 try self.close(tab);
                 try self.rest(100);
             },
             .tabs => {
                 var tabs: std.ArrayList(Tab) = .empty;
-                for (0..10) |_| try tabs.append(self.arena, try self.open(null));
+                for (0..10) |_| if (try self.open(null)) |tab| try tabs.append(self.arena, tab);
                 try self.rest(1500);
                 while (tabs.items.len > 0) {
                     try self.close(tabs.swapRemove(draw.uintLessThan(usize, tabs.items.len)));
@@ -365,7 +367,7 @@ const Client = struct {
                 }
             },
             .go => {
-                const tab = try self.open(null);
+                const tab = (try self.open(null)) orelse return error.OpensNoTab;
                 for (0..8) |_| {
                     try self.rest(500);
                     _ = try self.send("Page.navigate", try std.fmt.allocPrint(self.arena, "{{\"url\":\"{s}\"}}", .{try self.address()}), tab.session);
@@ -374,7 +376,7 @@ const Client = struct {
                 try self.close(tab);
             },
             .back => {
-                const tab = try self.open(null);
+                const tab = (try self.open(null)) orelse return error.OpensNoTab;
                 for (0..12) |i| {
                     try self.rest(500);
                     if (i < 4 or draw.uintLessThan(u8, 5) == 0) {
@@ -384,7 +386,7 @@ const Client = struct {
                 try self.close(tab);
             },
             .reload => {
-                const tab = try self.open(null);
+                const tab = (try self.open(null)) orelse return error.OpensNoTab;
                 for (0..8) |_| {
                     try self.rest(500);
                     _ = try self.send("Page.reload", if (draw.boolean()) "{}" else "{\"ignoreCache\":true}", tab.session);
@@ -398,7 +400,7 @@ const Client = struct {
                 _ = try self.ask("Target.disposeBrowserContext", try std.fmt.allocPrint(self.arena, "{{\"browserContextId\":\"{s}\"}}", .{context}), null);
             },
             .meddle => {
-                const tab = try self.open(null);
+                const tab = (try self.open(null)) orelse return error.OpensNoTab;
                 for (0..14) |_| {
                     try self.rest(400);
                     switch (draw.uintLessThan(u8, 8)) {
@@ -512,6 +514,7 @@ const Hunt = struct {
         whole(client, way) catch |err| return switch (err) {
             error.Gone => "its connection was gone in the middle",
             error.NoAnswer => "it did not answer",
+            error.OpensNoTab => "it opens no tab any more",
             else => std.fmt.allocPrint(client.arena, "its client had {t}", .{err}) catch "out of memory",
         };
         return null;
