@@ -26,6 +26,8 @@ globalThis.relevant = (() => {
     // The focus and the selection count at once. (Firefox was asked without a window that has the focus.)
     async 'focus in it'() { const d = at(5 * H, '<p class=p tabindex=0></p>'); await frames(3); d.heard.length = 0; d.firstChild.focus({ preventScroll: true }); const said = [d.offsetHeight]; await each(d, 2, said); await frames(); said.push(d.heard); d.firstChild.blur(); getSelection().removeAllRanges(); await frames(3); return [...said, d.offsetHeight, d.heard]; },
     async 'focus on it'() { const d = at(5 * H); d.tabIndex = 0; await frames(3); d.focus({ preventScroll: true }); await frames(3); return [d.offsetHeight, d.heard]; },
+    // So they do before anybody has looked where it is, and it skips its contents again when they go: a script that asks right then hears both. (Firefox as above.)
+    async 'the selection and the focus come and go, at once'() { const d = at(5 * H, '<p class=p tabindex=0>text</p>'), said = [d.offsetHeight]; getSelection().selectAllChildren(d.firstChild); said.push(d.offsetHeight); getSelection().removeAllRanges(); said.push(d.offsetHeight); d.firstChild.focus({ preventScroll: true }); said.push(d.offsetHeight); d.firstChild.blur(); getSelection().removeAllRanges(); said.push(d.offsetHeight); await frames(3); return [...said, d.offsetHeight]; },
     // The view goes to where the box is then, 710 from the top of the window: as low as it can be seen.
     async 'focus and the view'() { const d = at(5 * H, '<p style="height:300px;margin:0"></p><p class=p tabindex=0></p>'); at(9 * H, '', 'x'); await frames(3); d.lastChild.focus(); const seen = () => { const r = d.lastChild.getBoundingClientRect(); return r.top >= 0 && r.bottom <= H; }; const said = [seen(), d.offsetHeight]; await frames(3); return [...said, seen(), d.offsetHeight]; },
     async 'the selection in it'() { const d = at(5 * H, '<p class=p>text</p>'); await frames(3); getSelection().selectAllChildren(d.firstChild); const said = [d.offsetHeight]; await each(d, 2, said); getSelection().removeAllRanges(); await frames(4); return [...said, d.offsetHeight, d.heard]; },
@@ -34,6 +36,12 @@ globalThis.relevant = (() => {
     // (In Firefox a popover in it is no reason.)
     async 'a popover in it'() { const d = at(5 * H, '<p class=p></p><div popover style="width:10px;height:10px;border:0;padding:0"></div>'); await frames(3); d.lastChild.showPopover(); const said = [d.offsetHeight, d.lastChild.offsetHeight]; await each(d, 2, said); d.lastChild.hidePopover(); await frames(4); return [...said, d.offsetHeight, d.heard]; },
     async 'the size that it was seen with'() { const d = at(10); await frames(3); d.style.top = `${5 * H}px`; await frames(4); const said = [d.offsetHeight, d.heard]; d.style.containIntrinsicSize = 'none'; await frames(2); said.push(d.offsetHeight); d.style.containIntrinsicSize = '50px 70px'; await frames(2); return [...said, d.offsetHeight]; },
+    // Its `contain-intrinsic-size` computes to one that says `auto`, whatever its box is, and so does a child's that takes it from there (csswg-drafts #8407).
+    async 'what its intrinsic size computes to'() {
+      const say = (style, inner = '', of = (d) => d) => { const d = at(5 * H, inner, 'a', style); return getComputedStyle(of(d)).containIntrinsicSize; };
+      return ['', 'contain-intrinsic-size:none', 'contain-intrinsic-size:100px 50px', 'contain-intrinsic-size:auto none 50px', 'contain-intrinsic-size:unset; contain-intrinsic-width:100px', 'contain-intrinsic-size:100px; display:inline; position:static', 'contain-intrinsic-size:100px; display:none', 'contain-intrinsic-size:100px; content-visibility:hidden']
+        .map((s) => say(s)).concat(say('contain-intrinsic-size:100px', '<b style="contain-intrinsic-size:inherit"></b>', (d) => d.firstChild)).join(', ');
+    },
     async 'no intrinsic size'() { const d = at(5 * H, undefined, 'a', 'contain-intrinsic-size:none'); await frames(3); return [d.offsetHeight, d.heard]; },
     // The inner one is looked at when what is around it is there. (Safari says that it skips first, Chrome so of both.)
     async 'one in another'() { const d = at(10, '<div class=a><p class=p></p></div>'), e = heard(d.firstChild), said = [d.offsetHeight, e.offsetHeight]; await frames(5); return [...said, d.offsetHeight, e.offsetHeight, d.heard, e.heard]; },
