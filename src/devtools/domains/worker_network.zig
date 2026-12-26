@@ -116,7 +116,31 @@ pub fn sessionEnded(session: *WorkerSession) void {
     if (session.network.resources) |*r| r.deinit();
     session.network.resources = null;
     const overrides = session.relay.overrides orelse return;
+    const was_off_line = overrides.record.network_state_offline;
     overrides.record.clearOwnedBy(overrides.allocator, owner(session));
+    if (overrides.record.network_state_offline != was_off_line) networkChanged(session);
+}
+
+/// The worker's script hears of its network in a task of its own
+/// (html.worker_host `takeNetworkState`).
+fn networkChanged(session: *WorkerSession) void {
+    if (session.relay.link) |link| link.networkChanged();
+}
+
+/// Whether the worker is off line, as its own session says: its
+/// navigator.onLine, and no page's. A page's session says it for the page and
+/// for its workers (html.emulated_network); a service worker, which is of no
+/// page, has it from here.
+fn setOffLine(session: *WorkerSession, off_line: bool) !void {
+    const overrides = session.relay.overrides orelse return session.fail("Not supported");
+    if (overrides.record.setNetworkStateOffline(owner(session), off_line)) networkChanged(session);
+}
+
+/// Blink's InspectorNetworkAgent::overrideNetworkState, which every agent of a
+/// worker has.
+pub fn overrideNetworkState(session: *WorkerSession, params: N.overrideNetworkState.Params) !N.overrideNetworkState.Result {
+    try setOffLine(session, params.offline);
+    return .{};
 }
 
 /// As a page session's (domains/network.zig, Blink's
@@ -238,8 +262,8 @@ pub fn emulateNetworkConditionsByRule(session: *WorkerSession, params: N.emulate
     return .{ .ruleIds = try rules_mod.ruleIds(arena, params.matchedNetworkConditions.len) };
 }
 
-/// Chrome's deprecated Network.emulateNetworkConditions: its one rule for
-/// every request of the worker, the by-rule way.
+/// Chrome's deprecated Network.emulateNetworkConditions: overrideNetworkState,
+/// and its one rule for every request of the worker, the by-rule way.
 pub fn emulateNetworkConditions(session: *WorkerSession, params: N.emulateNetworkConditions.Params) !N.emulateNetworkConditions.Result {
     if (session.relay.overrides == null) return session.fail("Not supported");
     if (params.latency < 0) return session.failWithCode(.invalid_params, "Latency cannot be negative");
@@ -252,6 +276,7 @@ pub fn emulateNetworkConditions(session: *WorkerSession, params: N.emulateNetwor
         try state.rules.setNetworkConditions(session.allocator, 0, &one);
     }
     if (state.enabled) try applyRules(session) else dropRules(session);
+    try setOffLine(session, params.offline);
     return .{};
 }
 

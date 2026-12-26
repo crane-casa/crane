@@ -130,6 +130,8 @@ pub fn sessionEnded(session: *PageSession) void {
     const had_screen = bc.host_overrides.screen_owner == owner(session);
     const screen_info = @import("html").screen_info;
     const screen = if (had_screen) screen_info.current(bc.getTop()) else null;
+    // The page and its workers hear that they are on line again.
+    @import("network.zig").dropNetworkEmulation(session);
     bc.host_overrides.clearOwnedBy(bc.allocator, owner(session));
     if (bc.getTop().host_overrides.geolocation_owner == owner(session)) {
         @import("html").geolocation.setEmulatedPositionData(bc, 0, null);

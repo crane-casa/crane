@@ -318,6 +318,7 @@ pub const geolocation = @import("geolocation.zig");
 
 /// The time zone and the locale that a client gives a tab (GitHub #718, #1306).
 pub const emulated_region = @import("emulated_region.zig");
+pub const emulated_network = @import("emulated_network.zig");
 /// A client switches a tab's scripts off (GitHub #1001).
 pub const emulated_scripting = @import("emulated_scripting.zig");
 pub const user_agent_override = @import("user_agent_override.zig");

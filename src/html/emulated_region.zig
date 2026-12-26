@@ -89,14 +89,17 @@ pub fn clearLocale(scope: *runtime.BrowserScope, agent: *engine.Agent, traversab
     tellWorkers(scope, top);
 }
 
-/// The tab's workers: the Browser's own, and the shared ones that its Profile runs
-/// (SharedWorkerManager.Home) with those that they started.
 fn tellWorkers(scope: *runtime.BrowserScope, top: *BrowsingContext) void {
-    const region = top.host_overrides.region;
+    for (registriesOf(scope)) |registry| if (registry) |r| r.setRegionOfTab(top.id, top.host_overrides.region);
+}
+
+/// Where the workers of a tab of `scope`'s Browser are: among the Browser's own, and
+/// among the shared ones that its Profile runs (SharedWorkerManager.Home) with those that
+/// they started.
+pub fn registriesOf(scope: *runtime.BrowserScope) [2]?*WorkerRegistry {
     const own = scope.existing(WorkerRegistry);
-    if (own) |registry| registry.setRegionOfTab(top.id, region);
-    const manager = scope.existing(SharedWorkerManager) orelse return;
-    const home = manager.home orelse return;
-    const profiles = home.scope.existing(WorkerRegistry) orelse return;
-    if (profiles != own) profiles.setRegionOfTab(top.id, region);
+    const manager = scope.existing(SharedWorkerManager) orelse return .{ own, null };
+    const home = manager.home orelse return .{ own, null };
+    const profiles = home.scope.existing(WorkerRegistry);
+    return .{ own, if (profiles == own) null else profiles };
 }
