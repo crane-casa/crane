@@ -174,16 +174,21 @@ pub const Styling = packed struct(u8) {
     select: bool = false,
     textarea: bool = false,
     bdi: bool = false,
-    /// A change among the children of a slot, a select, an optgroup, an option
-    /// or a datalist is the whole document's.
-    document_wide_parent: bool = false,
-    /// What the element's coming or going reaches.
-    document_wide: DocumentWide = .nothing,
+    _: bool = false,
+    /// What the element's coming or going reaches beside what the selectors read of the tree.
+    reaches: Reaches = .nothing,
     /// The attribute that makes the element the source anchor of a hyperlink (element_data.isHyperlink).
     links: Links = .nothing,
 
-    /// invalidation.zig's `DocumentWide`, by the names it is for.
-    pub const DocumentWide = enum(u2) { nothing, form, document_metadata, root };
+    pub const Reaches = enum(u2) {
+        nothing,
+        /// The states of a form and of what else is around a control (dom.style form_invalidation.zig).
+        form,
+        /// Every style of the document, by a meta or a base element: the content language, the color schemes, the base URL.
+        document_metadata,
+        /// Every style of the document, by its document element, its head or its body.
+        root,
+    };
 
     pub const Links = enum(u2) { nothing, href, href_or_xlink, _ };
 
@@ -193,7 +198,6 @@ pub const Styling = packed struct(u8) {
         return @as(u8, @bitCast(self)) & mask != 0;
     }
 
-    const document_wide_parents = [_][]const u8{ "slot", "select", "optgroup", "option", "datalist" };
     const form_names = [_][]const u8{ "form", "button", "fieldset", "legend", "input", "object", "output", "select", "textarea", "option", "optgroup", "datalist" };
 
     fn of(namespace: Namespace, local_name: []const u8) Styling {
@@ -207,8 +211,7 @@ pub const Styling = packed struct(u8) {
             .select = isOneOf(local_name, &.{"select"}),
             .textarea = isOneOf(local_name, &.{"textarea"}),
             .bdi = isOneOf(local_name, &.{"bdi"}),
-            .document_wide_parent = isOneOf(local_name, &document_wide_parents),
-            .document_wide = if (isOneOf(local_name, &form_names))
+            .reaches = if (isOneOf(local_name, &form_names))
                 .form
             else if (isOneOf(local_name, &.{ "meta", "base" }))
                 .document_metadata

@@ -421,20 +421,22 @@ pub inline fn isScrollContainer(tree: *const Tree, index: Index) bool {
 /// visible, propagates to the viewport (`isScrollContainer` steps 1-3): its
 /// used overflow is then visible.
 pub fn propagatesToViewport(tree: *const Tree, index: Index) bool {
-    const box = tree.get(index);
     // 1 and 3: the root's own propagates, whatever its namespace.
     if (index == tree.root) return true;
-    // 2 and 3: the first body child of an HTML html root whose overflow is
-    // visible in both axes, no containment on either.
-    if (box.html_role != .body or box.parent == box_tree.none or box.parent != tree.root) return false;
-    const root = tree.get(box.parent);
-    if (root.html_role != .root or root.style.overflow_x != .visible or root.style.overflow_y != .visible) return false;
-    if (root.style.contained or box.style.contained) return false;
-    var sibling = root.first_child;
-    while (sibling != index and sibling != box_tree.none) : (sibling = tree.get(sibling).next_sibling) {
-        if (tree.get(sibling).html_role == .body) return false;
+    return tree.get(index).html_role == .body and index == bodyOfViewport(tree);
+}
+
+/// 2 and 3: the first body child of an HTML html root whose overflow is
+/// visible in both axes, no containment on either; none where there is no such.
+pub fn bodyOfViewport(tree: *const Tree) Index {
+    if (tree.root == box_tree.none) return box_tree.none;
+    const root = tree.get(tree.root);
+    if (root.html_role != .root or root.style.overflow_x != .visible or root.style.overflow_y != .visible or root.style.contained) return box_tree.none;
+    var child = root.first_child;
+    while (child != box_tree.none) : (child = tree.get(child).next_sibling) {
+        if (tree.get(child).html_role == .body) return if (tree.get(child).style.contained) box_tree.none else child;
     }
-    return true;
+    return box_tree.none;
 }
 
 /// CSSOM View 7's offsetParent over the box tree: null for the root, the
@@ -770,8 +772,11 @@ const Beginning = struct {
     /// Whether this is after all of child `child` of `parent`'s box, whose origin is at
     /// `x` and `y`, and which reaches as far as `ends` from there.
     fn isAfter(self: *const Beginning, tree: *const Tree, parent: Index, child: Index, x: f64, y: f64, ends: Reach) bool {
-        if (if (self.from_right) x + begins(.left, tree, parent, child) >= self.x else x + ends[0] <= self.x) return true;
-        return if (self.from_bottom) y + begins(.up, tree, parent, child) >= self.y else y + ends[1] <= self.y;
+        // Less than this is what the places around it leave when they are added in one
+        // order or another. (Blink counts them in 64ths of a px.)
+        const hair = 1.0 / 128.0;
+        if (if (self.from_right) x + begins(.left, tree, parent, child) >= self.x - hair else x + ends[0] <= self.x + hair) return true;
+        return if (self.from_bottom) y + begins(.up, tree, parent, child) >= self.y - hair else y + ends[1] <= self.y + hair;
     }
 
     fn begins(comptime side: Near, tree: *const Tree, parent: Index, child: Index) f64 {

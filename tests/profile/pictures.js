@@ -1,4 +1,4 @@
-// Pictures of the kinds that pages have, made here so that none has to be fetched: PNG of every colour type and depth, each row filtered in another of its five ways; GIF, still and moving; BMP; JPEG, in colour with each way to thin out the colours, and grey.
+// Pictures of the kinds that pages have, made here so that none has to be fetched: PNG of every colour type and depth, each row filtered in another of its five ways; GIF, still and moving; BMP; JPEG, in colour with each way to thin out the colours, and grey. WebP and AVIF, which take an encoder, lie beside the page: a photograph and a drawing with opacity of each.
 const bytesOf = (text) => Uint8Array.from(text, (c) => c.charCodeAt(0));
 const join = (parts) => {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
@@ -268,6 +268,15 @@ let jpegs;
 step('jpeg', async () => {
   jpegs ??= [[2, 2], [2, 1], [1, 1], [0, 0]].map(([across, down]) => jpeg(240, 135, across, down));
   for (const blob of jpegs) await show(blob, 240, 135);
+});
+step('webp and avif', async () => {
+  const files = [
+    ['photo.webp', 129, 70],
+    ['drawing.webp', 37, 23],
+    ['photo.avif', 200, 150],
+    ['drawing.avif', 37, 23],
+  ];
+  for (const [name, w, h] of files) await show(await (await fetch(name)).blob(), w, h);
 });
 step('what is no picture', async () => {
   for (let i = 0; i < 20; i++) {

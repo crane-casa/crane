@@ -428,7 +428,9 @@ pub const ElementStyle = struct {
         /// A read resolved the element since `subtree` was set: its
         /// descendants may hold the serial it had before that resolution,
         /// so the update walks its whole subtree even when its own
-        /// re-resolution keeps its serial (engine.updateInvalidated).
+        /// re-resolution keeps its serial (engine.updateInvalidated). Set as
+        /// well on what is slotted into a slot that the update gave another
+        /// style, for which the slot's is what its own is made of.
         resolved: bool = false,
         /// The element was not displayed at the last update, which noted that
         /// below it and goes there no more while it is not

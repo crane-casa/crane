@@ -176,7 +176,7 @@ test "env() in longhands: the host's value, the fallback, else unset" {
     const style = try tree.element(&.{.{ .text = "width: env(test-inset); height: env(unknown, 6px); min-width: env(unknown); padding: env(test-inset) 1px" }});
     try expectResolved(style, .width, "4px");
     try expectResolved(style, .height, "6px");
-    try expectResolved(style, .min_width, "auto");
+    try expectResolved(style, .min_width, "0px"); // auto, as it is told (Sizing 3 3.2)
     try expectResolved(style, .padding_top, "4px");
     try expectResolved(style, .padding_right, "1px");
 }

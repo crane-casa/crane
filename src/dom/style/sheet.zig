@@ -1363,6 +1363,10 @@ pub const Contents = struct {
         self.buckets.filters = .of(&self.buckets);
         self.buckets.generated.filters = .of(&self.buckets.generated);
         self.filed = which;
+        // What was said of the sheet is of the rules that were filed then: a component's ::before may be for a narrow window alone.
+        if (self.known_facts == null) return;
+        self.known_facts = null;
+        _ = self.facts();
     }
 
     /// Have `names` say what the selectors of the rules name, whether or not the @media rules around them hold: read once, for as long

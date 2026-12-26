@@ -20,3 +20,5 @@ Each group counts for as much as any other, and in a group each process for as m
 - **It ends by itself, in a second or two.** It needs no network but the files beside it, and no input from outside.
 
 A page declares its steps with `step(name, run)` ([_page.js](_page.js)). They run in order after the load event, all of them twelve times over (`run` is told which time it is, from 0; a page whose steps are long sets `rounds` to less), so that what the page is about weighs more than its start; then the page gets an element `#done`, with the class `fine`, or `failed` and what failed.
+
+`photo.webp`, `drawing.webp`, `photo.avif` and `drawing.avif` are four of the decoders' fixtures: `lossy-129x70` and `lossless-alpha` of [the WebP ones](../platform/fixtures/webp/README.md), `tiles` and `alpha-10` of [the AVIF ones](../platform/fixtures/avif/README.md), whose lists say how each was made.

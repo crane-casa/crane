@@ -92,6 +92,17 @@ export fn crane_codec_calloc(count: usize, size: usize) callconv(.c) ?*anyopaque
     return block;
 }
 
+/// The bytes that both have stay as they are; without memory the old block does.
+export fn crane_codec_realloc(old: ?*anyopaque, size: usize) callconv(.c) ?*anyopaque {
+    const block = allocate(size, block_alignment) orelse return null;
+    const at = @intFromPtr(old orelse return block);
+    const header = headerOf(at);
+    const kept = @min(size, header.len - header.offset);
+    @memcpy(@as([*]u8, @ptrCast(block))[0..kept], @as([*]const u8, @ptrFromInt(at))[0..kept]);
+    crane_codec_free(old);
+    return block;
+}
+
 export fn crane_codec_free(block: ?*anyopaque) callconv(.c) void {
     const at = @intFromPtr(block orelse return);
     const header = headerOf(at).*;
@@ -115,7 +126,16 @@ test "a library's block comes from the decode's allocator, any size and count of
         crane_codec_free(zeroed);
     }
     crane_codec_free(null);
-    try testing.expect(!memory.failed);
+    const short: [*]u8 = @ptrCast(crane_codec_realloc(null, 3).?);
+    short[0..3].* = "abc".*;
+    const long: [*]u8 = @ptrCast(crane_codec_realloc(short, 5000).?);
+    try testing.expectEqualStrings("abc", long[0..3]);
+    const cut: [*]u8 = @ptrCast(crane_codec_realloc(long, 2).?);
+    try testing.expectEqualStrings("ab", cut[0..2]);
+    try testing.expectEqual(null, crane_codec_realloc(cut, std.math.maxInt(usize)));
+    try testing.expect(memory.failed);
+    memory.failed = false;
+    crane_codec_free(cut);
     try testing.expectEqual(null, crane_codec_calloc(std.math.maxInt(usize), 2));
     try testing.expect(memory.failed);
 }

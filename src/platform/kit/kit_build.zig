@@ -8,7 +8,7 @@
 //!   curl/curl_build.zig                  libcurl, with the BoringSSL, zlib and nghttp2 it links; mbedTLS
 //!   curl/boringssl_build.zig             BoringSSL, Chrome's TLS library (the network's, queue 276)
 //!   brotli/brotli_build.zig              Brotli, the RFC 7932 codec
-//!   image_codecs/image_codecs_build.zig  the testing image codecs (libjpeg-turbo, libwebp, Expat, NanoSVG)
+//!   image_codecs/image_codecs_build.zig  the testing image codecs (libjpeg-turbo, libwebp, dav1d, Expat, NanoSVG)
 //!   sqlite/sqlite_build.zig              SQLite, kit/sqlite's storage engine
 //!
 //! The root build reaches this file through the platform protocol's build
@@ -416,7 +416,7 @@ pub fn libraries(b: *std.Build, target: std.Build.ResolvedTarget, mode: std.buil
     const brotli_libraries = brotli.buildBrotli(b, target, mode, sanitize_c, prepare);
     const codecs = image_codecs.buildImageCodecs(b, target, mode, sanitize_c, prepare);
     if (request.image_codecs_step) {
-        const image_codecs_step = b.step("platform-image-codecs", "Build the testing JPEG, WebP and SVG libraries (also for cross targets)");
+        const image_codecs_step = b.step("platform-image-codecs", "Build the testing JPEG, WebP, AV1 and SVG libraries (also for cross targets)");
         if (codecs) |library| image_codecs_step.dependOn(&b.addInstallArtifact(library, .{}).step);
     }
     const brotli_enabled = for (request.without) |name| {
@@ -618,7 +618,7 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, prepare: ?Prepar
     kit_modules[10].addImport("kit_inflate", kit_modules[9]);
     kit_modules[10].addImport("kit_brotli", if (request.libraries.brotli != null) kit_modules[7] else kit_modules[1]);
     // kit/image_decoding (D1, the user 2026-11-09): every built-in platform's
-    // image decoders - PNG through kit/inflate, JPEG, WebP and SVG through
+    // image decoders - PNG through kit/inflate, JPEG, WebP, AVIF and SVG through
     // kit/image_codecs. Found by name, so a part appended after it keeps it.
     const image_decoding_part = comptime for (kit_parts, 0..) |part, i| {
         if (std.mem.eql(u8, part, "image_decoding")) break i;
@@ -825,13 +825,13 @@ test {
 }
 
 test "the lint's library keys are the kit parts' words, in the parts' order" {
-    try testing.expectEqualStrings("curl,mbedtls,nghttp2,zlib,boringssl,brotli,jpeg,webp,expat,nanosvg,sqlite", lint_words);
+    try testing.expectEqualStrings("curl,mbedtls,nghttp2,zlib,boringssl,brotli,jpeg,webp,dav1d,nasm,expat,nanosvg,sqlite", lint_words);
 }
 
 test "libcurl keeps its own C sanitizer, off in every mode; zlib none as shipped; every other kit library takes its build's" {
     for ([_]bool{ false, true }) |as_shipped| {
         try testing.expectEqual(@as(?std.zig.SanitizeC, .off), expectedSanitizer("curl", as_shipped));
-        for ([_][]const u8{ "mbedtls", "nghttp2", boringssl.crypto_name, boringssl.ssl_name, boringssl.pki_name, boringssl.verifier_name, "brotlicommon", "brotlidec", "brotlienc", "jpeg", "webp", "webp_sse41", "webp_avx2", "expat", "crane_image_codecs", "sqlite3" }) |name| {
+        for ([_][]const u8{ "mbedtls", "nghttp2", boringssl.crypto_name, boringssl.ssl_name, boringssl.pki_name, boringssl.verifier_name, "brotlicommon", "brotlidec", "brotlienc", "jpeg", "webp", "webp_sse41", "webp_avx2", "dav1d", "dav1d_8", "dav1d_16", "expat", "crane_image_codecs", "sqlite3" }) |name| {
             try testing.expectEqual(@as(?std.zig.SanitizeC, null), expectedSanitizer(name, as_shipped));
         }
     }

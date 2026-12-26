@@ -419,6 +419,8 @@ pub const TestTree = struct {
         const self = of(context);
         const n = self.nodeOf(svg) orelse return 0;
         if (n.kind == .document) return 1;
+        // No drawing any more (`isInDrawing`), though its box may still be there: the report that says so is read by a later round.
+        if (n.style.display.box == .contents) return 0;
         var count: u32 = 0;
         self.foreignIn(n, size, out[0..capacity], &count);
         return count;
@@ -592,7 +594,21 @@ pub const TestTree = struct {
         // The pseudo-elements of a size container are in it.
         if (self.isContainer(n)) if (self.reports) |to| to.tell(to.context, node, .inherited);
         const answered = n.answered orelse return true;
-        return self.isEarly(n) or self.fingerprint(n) != answered;
+        return self.isEarly(n) or self.hasEarlyPseudo(n) or self.fingerprint(n) != answered;
+    }
+
+    /// Whether `n` has a pseudo-element that has no style yet (`isEarly`): nobody knows
+    /// whether that is another one, so Crane answers that something is.
+    fn hasEarlyPseudo(self: *TestTree, n: *const Node) bool {
+        if (n.kind != .element or self.isContainer(n)) return false;
+        for (n.children.items) |child| {
+            const c = self.nodeOf(.{ .id = child }) orelse continue;
+            switch (c.kind) {
+                .backdrop, .before, .after, .marker => if (self.isEarly(c)) return true,
+                else => {},
+            }
+        }
+        return false;
     }
 
     fn gives(self: *TestTree, n: *Node) void {
