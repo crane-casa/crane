@@ -29,10 +29,9 @@ pub fn defaultState(is_secure_context: bool) types.PermissionState {
 /// A deviation from Permissions 5.1, by which a frame's state is the page's:
 /// notifications, and push, which is the same permission, are the page's own to
 /// ask for. A frame of another origin has "denied" where nobody has said
-/// anything, as in Chrome 160 and Firefox (dom/notification's
-/// IsNotificationForbiddenFor), so that an advertisement cannot ask in the name of
-/// the page. What a client grants the page holds for its frames
-/// (docs/deviations.md).
+/// anything, so that an advertisement cannot ask in the name of the page. Chrome
+/// and Firefox say so too, and Safari denies its request. What a client grants the
+/// page holds for its frames (docs/deviations.md).
 pub fn defaultStateOf(name: types.PermissionName, is_secure_context: bool, is_top_level_origin: bool) types.PermissionState {
     if (!is_top_level_origin and (name == .notifications or name == .push)) return .denied;
     return defaultState(is_secure_context);

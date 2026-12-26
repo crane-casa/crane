@@ -214,7 +214,7 @@ Everything below is compiled into the `crane` program, into `libcrane.a`, or int
 
 ### Expat
 
-- Version 2.9.0, commit `a76b1174c1ea52abb639a4c69d52b630a8a106a2` (https://github.com/libexpat/libexpat), pinned in `build.zig.zon`; `expat/lib` compiled by `src/platform/kit/image_codecs/image_codecs_build.zig`.
+- Version 2.11.0 and later, commit `13360303a0044aa017ea16c2b2fe1db621f15dba` (https://github.com/libexpat/libexpat), pinned in `build.zig.zon`; `expat/lib` compiled by `src/platform/kit/image_codecs/image_codecs_build.zig`.
 - Copyright (c) 1998-2000 Thai Open Source Software Center Ltd and Clark Cooper. Copyright (c) 2001-2026 Expat maintainers.
 - License: MIT, Expat's COPYING (text T below).
 
@@ -2549,7 +2549,7 @@ THE SOFTWARE.
 
 ### T. Expat's COPYING
 
-Source: `COPYING` in libexpat at `a76b1174c1ea`.
+Source: `COPYING` in libexpat at `13360303a004`.
 
 ```
 Copyright (c) 1998-2000 Thai Open Source Software Center Ltd and Clark Cooper
