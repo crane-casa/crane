@@ -53,6 +53,8 @@ pub const notary_profile = "crane-notary";
 pub const keychain_in_home = "Library/Keychains/crane-release.keychain-db";
 /// Its password, under the same home (mode 600).
 pub const password_in_home = ".crane-release/keychain.pass";
+/// Locks it again, in a shell script of the signing host.
+pub const lock_command = "security lock-keychain \"$HOME/" ++ keychain_in_home ++ "\" > /dev/null 2>&1";
 /// The entitlements the program is signed with, in the checkout.
 pub const entitlements_in_repo = "tools/release/crane.entitlements";
 
@@ -344,6 +346,8 @@ pub fn hostProblems(a: Allocator, probe: HostProbe) Allocator.Error![]const []co
 ///   - `notary`, `notary_said`: `xcrun notarytool history` with the stored
 ///     profile (Apple answers; nothing is submitted), its exit status and,
 ///     when it failed, the first line it wrote, printable characters only.
+/// It leaves the keychain as it found it: locked, or unlocked for a release
+/// that signs just now.
 pub fn hostProbeScript(a: Allocator) Allocator.Error![]const u8 {
     return a.dupe(u8,
         \\echo "sign.answered=1"
@@ -358,6 +362,7 @@ pub fn hostProbeScript(a: Allocator) Allocator.Error![]const u8 {
         \\if [ -s "$pf" ]; then echo "sign.password=1"; else echo "sign.password=0"; fi
         \\if [ -s "$idf" ]; then echo "sign.named=$(head -n 1 "$idf" | tr -cd '[:print:]')"; fi
         \\unlocked=0
+        \\security show-keychain-info "$kc" > /dev/null 2>&1; locked=$?
         \\if [ -f "$kc" ] && [ -s "$pf" ]; then
         \\  if { printf 'unlock-keychain -p '; tr -d '\r\n' < "$pf"; printf ' %s\n' "$kc"; } | security -i > /dev/null 2>&1; then unlocked=1; fi
         \\  echo "sign.unlocked=$unlocked"
@@ -369,6 +374,9 @@ pub fn hostProbeScript(a: Allocator) Allocator.Error![]const u8 {
         \\ --keychain "$kc" --output-format json 2>&1 > /dev/null); rc=$?
         \\  echo "sign.notary=$rc"
         \\  [ "$rc" = 0 ] || echo "sign.notary_said=$(printf '%s\n' "$said" | head -n 1 | tr -cd '[:print:]' | cut -c 1-200)"
+        \\  [ "$locked" = 0 ] ||
+    ++ " " ++ lock_command ++
+        \\
         \\fi
         \\
     );

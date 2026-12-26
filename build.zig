@@ -2935,6 +2935,12 @@ fn importInEveryModule(b: *std.Build, roots: []const *std.Build.Module, name: []
     }
 }
 
+/// tools/release/steps.zig: a release's steps in their order, which take from tools/docs_paths.zig what a document is.
+fn releaseSteps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+    const docs_paths = b.createModule(.{ .root_source_file = b.path("tools/docs_paths.zig"), .target = target, .optimize = optimize });
+    return b.createModule(.{ .root_source_file = b.path("tools/release/steps.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "docs_paths", .module = docs_paths }} });
+}
+
 /// tools/merge_gate.zig, which runs on the host, as codegen does: for its tests on this one, and for the program on any of
 /// the same system, since it is copied from the machine that built it (one built for an M4 traps on an M1).
 fn mergeGateModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
@@ -3927,6 +3933,8 @@ pub fn build(b: *std.Build) void {
             .{ .name = "release_nightly_hold", .module = b.createModule(.{ .root_source_file = b.path("tools/release/nightly_hold.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_engine_age", .module = b.createModule(.{ .root_source_file = b.path("tools/release/engine_age.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_phases", .module = b.createModule(.{ .root_source_file = b.path("tools/release/phases.zig"), .target = target, .optimize = optimize }) },
+            .{ .name = "release_steps", .module = releaseSteps(b, target, optimize) },
+            .{ .name = "release_checks", .module = b.createModule(.{ .root_source_file = b.path("tools/release/release_checks.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_bundle_archive", .module = b.createModule(.{ .root_source_file = b.path("tools/release/bundle_archive.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_sentry", .module = b.createModule(.{ .root_source_file = b.path("tools/release/sentry.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_notes", .module = b.createModule(.{ .root_source_file = b.path("tools/release/notes.zig"), .target = target, .optimize = optimize }) },
@@ -3950,6 +3958,8 @@ pub fn build(b: *std.Build) void {
                     options.addOptionPath("notices", b.path("THIRD_PARTY_NOTICES.md"));
                     options.addOptionPath("zon", b.path("build.zig.zon"));
                     options.addOptionPath("changelog", b.path("CHANGELOG.md"));
+                    options.addOptionPath("releasing", b.path("docs/releasing.md"));
+                    options.addOptionPath("c_consumer", b.path("examples/c-consumer/main.c"));
                     options.addOptionPath("release_tool", b.path("tools/release/main.zig"));
                     options.addOptionPath("nightly_unit", b.path("tools/release/systemd/crane-nightly.service"));
                     options.addOptionPath("entitlements", b.path("tools/release/crane.entitlements"));
@@ -5990,6 +6000,8 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "release_nightly_hold", .module = b.createModule(.{ .root_source_file = b.path("tools/release/nightly_hold.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_engine_age", .module = b.createModule(.{ .root_source_file = b.path("tools/release/engine_age.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_phases", .module = b.createModule(.{ .root_source_file = b.path("tools/release/phases.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
+                .{ .name = "release_steps", .module = releaseSteps(b, b.graph.host, .ReleaseSafe) },
+                .{ .name = "release_checks", .module = b.createModule(.{ .root_source_file = b.path("tools/release/release_checks.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_sentry", .module = b.createModule(.{ .root_source_file = b.path("tools/release/sentry.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_notes", .module = b.createModule(.{ .root_source_file = b.path("tools/release/notes.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_changes", .module = b.createModule(.{ .root_source_file = b.path("tools/release/changes.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
