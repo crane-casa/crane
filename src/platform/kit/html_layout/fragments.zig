@@ -596,7 +596,7 @@ fn flatReach(tree: *const Tree, index: Index) Reach {
         const c = tree.get(child);
         if (!isFlat(c)) continue;
         max_right = @max(max_right, child_x + c.x + c.width);
-        max_bottom = @max(max_bottom, child_y + c.y + c.height);
+        max_bottom = @max(max_bottom, flatEnd(c, child_y + c.y));
     }
     const box = tree.get(index);
     return .{ max_right + box.padding[right], max_bottom + box.padding[bottom] };
@@ -607,6 +607,14 @@ fn flatReach(tree: *const Tree, index: Index) Reach {
 inline fn isFlat(box: *const Box) bool {
     if (hasArea(box) or !box.isBlockLevel()) return false;
     return !box.out_of_flow.isPositioned();
+}
+
+/// Where such a one at `y` ends. One that margins go through takes no room there: at the
+/// end of a box, where an empty paragraph is that an editor has left, its margins go
+/// through that too, and the box ends above them (Chrome 160, Firefox 162 and Safari
+/// 27.3; GitHub #1676).
+inline fn flatEnd(box: *const Box, y: f64) f64 {
+    return if (box.flags.collapses_through) nothing else y + box.height;
 }
 
 /// Where the positions of box `index`'s children are from, from its border
@@ -707,7 +715,7 @@ pub fn extent(tree: *Tree, index: Index) Reach {
         }
         if (isFlat(c)) {
             flat_right = @max(flat_right, x + c.width);
-            flat_bottom = @max(flat_bottom, y + c.height);
+            flat_bottom = @max(flat_bottom, flatEnd(c, y));
         }
         child = c.next_sibling;
     }
