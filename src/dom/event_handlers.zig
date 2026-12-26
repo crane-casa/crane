@@ -245,9 +245,10 @@ inline fn targetOf(this: *runtime.Instance, comptime name: []const u8) ?*runtime
     return determineTarget(this, name);
 }
 
-/// The handlers of `Interface` that codegen keeps for the pages of a tab that emulates touch or a phone (`emulated_properties`; GitHub #145), as
-/// rows of `Meta.properties`; none while every page has them. The content attribute is an event handler's on every page all the same, as in Chrome
-/// (HTMLElement::EventNameForAttributeName), so a list of those attributes takes these beside `Meta.properties`.
+/// What codegen keeps of `Interface` for the pages of a tab that emulates touch or a phone (`emulated_properties`; GitHub #145), as rows of
+/// `Meta.properties`; none while every page has them. A handler among them is one as a content attribute on every page all the same, so a list of
+/// those attributes takes these beside `Meta.properties`: Trusted Types and the Sanitizer read markup by the names, and what is safe on a computer may
+/// be shown on a phone. On a computer Chrome 160 and Safari 27.3 run `ontouchend="..."` for the event of a script, Firefox 162 does not.
 pub fn emulatedRows(comptime Interface: type) EmulatedRows(Interface) {
     return if (comptime hasEmulatedRows(Interface)) Interface.emulated_properties else .{};
 }

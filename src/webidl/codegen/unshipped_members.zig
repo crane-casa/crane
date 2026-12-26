@@ -1,33 +1,37 @@
-//! The members that Crane has and no browser on a desktop shows (GitHub #145), by family, and which families are off the objects.
+//! The members that Crane has and no browser on a computer shows (GitHub #145), by family, and which families are off the objects.
 //!
 //! A specification's IDL is where Crane's members come from, so Crane has what is only a proposal, what its authors gave up, and what is there on a
-//! phone alone. A member of a family in `off` is implemented and not exposed: its function in the module's `implemented` table is `false`, as a
-//! NotImplemented stub's is (stubs.zig, GitHub #216), so no Meta table has it and script cannot see it. Taking a family off is one word here and
-//! `zig build codegen -- --dest-root src/webidl/`.
+//! phone alone. That no browser has a name is no reason to take it away: what does its work stays (the user, 2026-12-26). A name goes when nothing
+//! is behind it in Crane, or when real pages go wrong by it; each family says which.
 //!
-//! `off` changes only with the user's own word for the family: the rule of 2026-12-09 ("restore": interface_object_removals.zig) holds for members too.
+//! A member of a family in `off` is implemented and not exposed: its function in the module's `implemented` table is `false`, as a NotImplemented
+//! stub's is (stubs.zig, GitHub #216), so no Meta table has it and script cannot see it. Its source stays. Taking a family off, or giving it back,
+//! is one word here and `zig build codegen -- --dest-root src/webidl/`; `off` changes only with the user's own word for the family.
 //!
 //! An entry names the interface, mixin or namespace that DECLARES the member (a mixin's is off wherever the mixin is included) and why it is in its
 //! family. Codegen stops on an entry whose member the IDL no longer declares (ir.zig `checkUnshippedMembers`), so the snapshot update that drops the
-//! member drops its entry. An entry goes, too, when a browser ships the member.
+//! member drops its entry. An entry goes, too, when a browser on a computer ships the member.
 //!
-//! Counted beside Chrome 160, Firefox 162 and Safari 27.3 on a desktop, and MDN's compatibility data (8.1.14, 2026-12-17) for the phones.
-//! Interfaces that no browser has are not here: they stay (2026-12-09). Nor are the CSS properties: css/properties.zig is their table.
+//! Counted beside Chrome 160, Firefox 162 and Safari 27.3 on a computer: none of the three has one of these names there. Who has a name on a phone,
+//! behind a flag or in a preview is MDN's compatibility data (8.1.14, 2026-12-17); where a reason names one browser, the other two have it nowhere.
+//! Interfaces that no browser has are another table's (interface_object_removals.zig), and the CSS properties are css/properties.zig's.
 
 const std = @import("std");
 
 pub const Family = enum {
-    /// The touch events' handlers, which a page takes for a phone.
+    /// The touch events' handlers. They work, and pages take them for a phone: with them no card of GitHub's opened over a name.
     touch,
-    /// What else a phone has and a computer has not.
+    /// What a phone does and a computer does not: nothing turns a computer, and nothing in Crane lists a page's offline content for its user.
     phone,
-    /// Its authors gave it up, or the last browser that had it took it out.
+    /// Its authors gave it up, or the last browser that had it took it out. Nothing is behind it in Crane: a null, or a handler that nothing calls.
     given_up,
-    /// Not the name that the specification's own text and the browsers have.
+    /// Not the name that the specification's own text goes by. Nothing is behind it in Crane: no event has that name.
     wrong_name,
-    /// A browser is building it: behind a flag, in a preview, or in the next version.
+    /// The browsers of phones alone have it, and it does its work in Crane. It stays.
+    phone_works,
+    /// A browser is building it: behind a flag, in a preview, or in the next version. It stays.
     building,
-    /// In a specification, and in no browser of a computer or a phone.
+    /// In a specification, and in no browser of a computer or a phone. It stays.
     paper,
 };
 
@@ -39,8 +43,7 @@ pub const Member = struct {
     member: []const u8,
     family: Family,
     why: []const u8,
-    /// Off, the member - an event handler - is on the objects of the pages of a tab whose client emulates this, as in Chrome: the
-    /// `emulated_properties` of the interfaces that have it.
+    /// Off, the member is on the objects of the pages of a tab whose client emulates this: the `emulated_properties` of the interfaces that have it.
     back: ?Emulated = null,
 };
 
@@ -56,15 +59,16 @@ pub const Choice = struct {
     }
 };
 
-/// The families that are off the objects.
+/// The families that are off the objects: the user's word of 2026-12-26 for the 51 names of four of them, less the four that turned out to do their
+/// work (`phone_works`).
 pub const off: std.EnumSet(Family) = .init(.{ .touch = true, .phone = true, .given_up = true, .wrong_name = true });
 
-const touch = "Touch Events, \"expose legacy touch event APIs\": pages take the name for a phone. Chrome has it with a touch screen alone, Firefox and Safari on a computer never";
-const orientation = "Compatibility: phones have it (Chrome, Firefox and Samsung Internet on Android, Safari on iOS), and no computer but one that emulates a phone (Chrome)";
-const pencil = "Touch Events: Safari on iOS alone, for its pencil";
+const touch = "Touch Events, \"expose legacy touch event APIs\": pages take the name for the sign of a phone, so the specification has other machines go without it. Chrome and Firefox have it in a tab whose touch is emulated, and all three have it on a phone";
+const orientation = "Compatibility 4.2: a browser \"must not expose them on non-Mobile platforms\"; a page that finds it waits for a turn that never comes. Chrome has it in a tab that emulates a phone, Firefox has not, and all three have it on a phone";
+const pencil = "Touch Events: Safari on iOS, for its pencil. A Touch has what its maker gave it";
 const portals = "Portals: \"not currently being actively pursued\" (the proposal's own README); no browser shipped it";
 const fenced = "Fenced Frames: Chrome 126 to 155 had it and took it out with the element (version 156, 2026-10-20)";
-const regions = "CSS Regions: Chrome took it out in 2014, Safari after it, and no browser has it";
+const regions = "CSS Regions: Chrome took it out in 2014, Safari after it, and Firefox never had it";
 const snap = "CSS Scroll Snap 2: the draft's IDL has the old name; its table of handlers and Chrome (129) have onscrollsnapchange and onscrollsnapchanging";
 const quads = "CSSOM View, GeometryUtils: Chrome 161 ships it, Firefox has it behind layout.css.getBoxQuads.enabled";
 const container = "Container Timing: behind a flag in Chrome (145) and Firefox (156)";
@@ -72,7 +76,7 @@ const tree = "Web Animations 2, the tree of group effects: no browser";
 const font5 = "CSS Fonts 5: no browser";
 const page = "CSS Paged Media 3's printers' marks: no browser";
 const spatial = "CSS Spatial Navigation: no browser";
-const loaf = "Long Animation Frames: no browser yet (Chrome has sourceCharPosition)";
+const loaf = "Long Animation Frames: no browser yet (Chrome has sourceCharPosition, another name)";
 const identity = "Identity for WebRTC: no browser has this part";
 const ice = "IceTransport Extensions for WebRTC: no browser has the constructor that it goes with";
 const webxr = "WebXR Device API: a headset's browser at most";
@@ -84,11 +88,7 @@ pub const table = [_]Member{
     .{ .interface = "GlobalEventHandlers", .member = "ontouchcancel", .family = .touch, .why = touch, .back = .touch },
     .{ .interface = "Window", .member = "onorientationchange", .family = .phone, .why = orientation, .back = .phone },
     .{ .interface = "HTMLBodyElement", .member = "onorientationchange", .family = .phone, .why = orientation, .back = .phone },
-    .{ .interface = "HTMLInputElement", .member = "capture", .family = .phone, .why = "HTML Media Capture: phones have it (Chrome and Firefox on Android, Safari on iOS), for their cameras" },
-    .{ .interface = "Touch", .member = "altitudeAngle", .family = .phone, .why = pencil },
-    .{ .interface = "Touch", .member = "azimuthAngle", .family = .phone, .why = pencil },
-    .{ .interface = "Touch", .member = "touchType", .family = .phone, .why = pencil },
-    .{ .interface = "ServiceWorkerGlobalScope", .member = "oncontentdelete", .family = .phone, .why = "Content Index: Chrome on Android alone" },
+    .{ .interface = "ServiceWorkerGlobalScope", .member = "oncontentdelete", .family = .phone, .why = "Content Index: Chrome on Android" },
 
     .{ .interface = "Window", .member = "portalHost", .family = .given_up, .why = portals },
     .{ .interface = "WindowEventHandlers", .member = "onportalactivate", .family = .given_up, .why = portals },
@@ -100,6 +100,11 @@ pub const table = [_]Member{
 
     .{ .interface = "GlobalEventHandlers", .member = "onsnapchanged", .family = .wrong_name, .why = snap },
     .{ .interface = "GlobalEventHandlers", .member = "onsnapchanging", .family = .wrong_name, .why = snap },
+
+    .{ .interface = "HTMLInputElement", .member = "capture", .family = .phone_works, .why = "HTML Media Capture: all three have it on a phone, for its camera. It reflects its content attribute" },
+    .{ .interface = "Touch", .member = "altitudeAngle", .family = .phone_works, .why = pencil },
+    .{ .interface = "Touch", .member = "azimuthAngle", .family = .phone_works, .why = pencil },
+    .{ .interface = "Touch", .member = "touchType", .family = .phone_works, .why = pencil },
 
     .{ .interface = "GeometryUtils", .member = "getBoxQuads", .family = .building, .why = quads },
     .{ .interface = "HTMLElement", .member = "scrollParent", .family = .building, .why = "CSSOM View: behind a flag in Chrome (139)" },
@@ -139,7 +144,7 @@ pub const table = [_]Member{
     .{ .interface = "HTMLImageElement", .member = "controls", .family = .paper, .why = "HTML: no browser yet" },
     .{ .interface = "HTMLInputElement", .member = "hspace", .family = .paper, .why = "HTML 16.3: no browser" },
     .{ .interface = "HTMLInputElement", .member = "vspace", .family = .paper, .why = "HTML 16.3: no browser" },
-    .{ .interface = "PerformanceEntry", .member = "id", .family = .paper, .why = "Performance Timeline: no browser (Chrome has navigationId)" },
+    .{ .interface = "PerformanceEntry", .member = "id", .family = .paper, .why = "Performance Timeline: no browser (Chrome has navigationId, another name)" },
     .{ .interface = "PerformanceScriptTiming", .member = "sourceLine", .family = .paper, .why = loaf },
     .{ .interface = "PerformanceScriptTiming", .member = "sourceColumn", .family = .paper, .why = loaf },
     .{ .interface = "TouchEvent", .member = "getModifierState", .family = .paper, .why = "Touch Events: no browser" },
@@ -190,8 +195,9 @@ test "a member is found by its own name and by its functions'" {
     try std.testing.expect(find(&table, "Element", "ontouchstart") == null);
 }
 
-test "nothing is off without the user's word" {
+test "what does its work stays, and so does what a browser is building or a specification alone has" {
     const live: Choice = .{};
     for (&table) |*entry| try std.testing.expectEqual(live.off.contains(entry.family), live.hidden(entry.interface, entry.member) != null);
-    try std.testing.expectEqual(@as(usize, 0), off.count());
+    for ([_]Family{ .phone_works, .building, .paper }) |family| try std.testing.expect(!off.contains(family));
+    try std.testing.expect(live.hidden("HTMLInputElement", "capture") == null);
 }
