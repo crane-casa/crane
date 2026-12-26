@@ -652,6 +652,16 @@ pub fn bothByRatio(style: *const LayoutStyle, widths: Intrinsic, basis: ?f64, ex
     return .{ .min = heldByRatio(style, widths.min, true, basis, extra_h, extra_v), .max = heldByRatio(style, widths.max, true, basis, extra_h, extra_v) };
 }
 
+/// The widths that the columns of a table take, `widths`, as its ratio makes them of its
+/// `height` where that is known, and of the ones that it is held to otherwise: never less
+/// than the columns need, and one whose own width is `given` hears nothing of its height.
+/// (So it is in Chrome 160 and Firefox 162. Safari 27.3 takes no width from a table's height.)
+fn tableByRatio(style: *const LayoutStyle, widths: Intrinsic, given: bool, height: ?f64, basis: ?f64, extra_h: f64, extra_v: f64) Intrinsic {
+    if (style.aspect_ratio <= 0 or given) return widths;
+    const by = if (height) |own| evenly(ratioWidth(style, own, extra_h, extra_v)) else bothByRatio(style, widths, basis, extra_h, extra_v);
+    return .{ .min = @max(by.min, widths.min), .max = @max(by.max, widths.min) };
+}
+
 /// A `length` on the other axis, as a size of the content box on this one.
 fn throughRatio(style: *const LayoutStyle, length: f64, across: bool, extra_h: f64, extra_v: f64) f64 {
     if (style.aspect_ratio_auto) {
@@ -1168,7 +1178,9 @@ pub const Midway = struct {
         const ignored = box.kind == .anonymous_block;
         const around: [2]?f64 = .{ available.width, available.height };
         const known: Known = if (ignored) .{ .box = index, .around = around, .height = available.height, .quirk_height = available.quirk_height } else .{ .box = index, .around = around, .height = known_height, .quirk_height = known_height orelse if (ctx.quirks == .quirks and passesQuirkHeight(box)) passedHeight(tree, index, available.quirk_height, margins, frame_v) else null };
-        const sizes: ?Intrinsic = if (box.replaced == .no and !is_cell and isHeldByContents(style) and (given_width == null or part == .table))
+        const sizes: ?Intrinsic = if (part == .table)
+            tableByRatio(style, try widthsAs(ctx, known), given_width != null or style_mod.contentSize(style, style.width, cb_width, extra_h) != null, known_height, height_basis, extra_h, extra_v)
+        else if (box.replaced == .no and !is_cell and isHeldByContents(style) and given_width == null)
             // (What its contents take where its height is known is what the ratio says.)
             (if (style.aspect_ratio > 0 and known_height != null) evenly(ratioWidth(style, known_height.?, extra_h, extra_v)) else bothByRatio(style, try widthsAs(ctx, known), height_basis, extra_h, extra_v))
         else
@@ -2766,7 +2778,9 @@ noinline fn outerOf(ctx: *const Context, index: Index, sizes: ?*const Intrinsic)
             }
             inner = bothByRatio(style, inner, basis, extra, extra_v);
         }
-        const held: ?Intrinsic = if (isHeldByContents(style)) (if (by_ratio) |w| evenly(w) else bothByRatio(style, sizes.?.*, basis, extra, extra_v)) else null;
+        const held: ?Intrinsic = if (isTable(style))
+            tableByRatio(style, sizes.?.*, style_mod.contentSize(style, style.width, null, extra) != null, if (by_ratio != null) definiteHeight(ctx, index) else null, basis, extra, extra_v)
+        else if (isHeldByContents(style)) (if (by_ratio) |w| evenly(w) else bothByRatio(style, sizes.?.*, basis, extra, extra_v)) else null;
         inner.min = within(style, inner.min, null, extra, held, 0);
         inner.max = within(style, inner.max, null, extra, held, std.math.inf(f64));
     }
