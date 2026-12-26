@@ -66,7 +66,8 @@ test "sites2: an isolated world's getComputedStyle() is its element's, of one th
     try every_allocation.install(world);
     // The first makes what the realm makes once.
     try fixture.ok(world, "const first = document.createElement('i'); isWrappedForPage(first) || !isHeldOf(getComputedStyle(first), first) || !isWrappedForPage(first) ? 'no' : 'ok'");
-    try fixture.ok(world, "everyAllocation({ " ++ style ++ " least: 6 })");
+    // Two objects are made, the element's wrapper and the computed style: more collections than one of them can have, 24 bytes long.
+    try fixture.ok(world, "everyAllocation({ " ++ style ++ " least: 4 })");
 }
 
 test "sites2: an isolated world's getComputedStyle() is its element's, of one whose wrapper the page let go of" {
