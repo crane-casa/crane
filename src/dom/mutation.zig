@@ -899,7 +899,7 @@ pub fn ensureReplaceChildrenValidity(node: anytype, parent: anytype) DOMExceptio
 }
 
 /// Why a node cannot stand where it is to stand.
-const Refusal = enum { childless_parent, ancestor, no_child_kind, not_of_a_document, doctype, many_for_a_document, second_element, second_doctype, documents_order, another_tree, unmovable };
+const Refusal = enum { childless_parent, ancestor, no_child_kind, not_of_a_document, doctype, many_for_a_document, second_element, second_doctype, documents_order, another_tree, unmovable, given_another_place };
 
 noinline fn refuse(why: Refusal) error{HierarchyRequestError} {
     return switch (why) {
@@ -915,6 +915,7 @@ noinline fn refuse(why: Refusal) error{HierarchyRequestError} {
             .documents_order => "A document's doctype comes before its element.",
             .another_tree => "A node is moved within its own tree, and the new parent is in another one.",
             .unmovable => "A node of this kind cannot be moved.",
+            .given_another_place => "A handler of a frame that is moved gave the node another place first.",
         }),
     };
 }
@@ -1626,7 +1627,7 @@ fn replaceChildWith(
     errdefer refcount.endRemovalHold(@ptrCast(node));
     if (heard) {
         // The handlers of a frame in it may have changed what was asked (askAgain).
-        if (node.parent_node != null) return error.HierarchyRequestError;
+        if (node.parent_node != null) return refuse(.given_another_place);
         if (@as(*NodeBase, @ptrCast(node)) != @as(*NodeBase, @ptrCast(child))) {
             try ensureReplaceValidity(child, node, parent);
             referenceChild = child.next_sibling;
@@ -1762,7 +1763,7 @@ fn isHeardLeaving(node: *NodeBase) bool {
 /// Gecko throws these two (nsINode::ReplaceOrInsertBefore), WebKit a NotFoundError for the first, and inserts nothing without a word where `child` has gone
 /// (ContainerNode::insertBefore). Chrome 160 runs none, as HTML has it (GitHub #1532).
 fn askAgain(node: *NodeBase, parent: *NodeBase, child: ?*NodeBase) DOMException!void {
-    if (node.parent_node != null) return error.HierarchyRequestError;
+    if (node.parent_node != null) return refuse(.given_another_place);
     try ensurePreInsertValidity(node, parent, child);
 }
 
