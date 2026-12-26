@@ -446,8 +446,11 @@ pub const Filling = struct {
     corners: []const Point = &.{},
     /// The positioned boxes that were met in its columns and that a box in these holds; and how many columns of the row that is filled now have something
     /// else in them.
-    placed: []const Placed = &.{},
+    placed: std.ArrayList(Placed) = .empty,
     used: u32 = 1,
+    /// The same of those that were met in the columns of a container in these (`takeInside`), by their boxes; and how many of the list's own were looked at.
+    inside: std.AutoArrayHashMapUnmanaged(Index, Placed) = .empty,
+    taken: usize = 0,
     /// The unit that each box begins with, and that where each positioned box was met, of the first `known` units.
     begun: std.AutoArrayHashMapUnmanaged(Index, u32) = .empty,
     met: std.AutoArrayHashMapUnmanaged(Index, u32) = .empty,
@@ -456,7 +459,7 @@ pub const Filling = struct {
     columns: []const Place = &.{},
 
     /// A positioned box: what holds it, and the unit that this one begins with, or the nearest box around it that has one; its flow, the unit where it was
-    /// met, and how far down it is in the one column.
+    /// met, or that of the container that it was met in, and how far down it is in the one column.
     const Placed = struct { box: Index, holder: Index, around: u32, flow: u32, met: u32, y: f64 };
 
     /// `counts_placed`: its columns may be as high as the positioned boxes in them ask for. These have their places before, by `ctx` if this is its layout.
@@ -468,6 +471,7 @@ pub const Filling = struct {
         self.runner.per_fold = self.shape.count;
         self.runner.work = &self.work;
         try self.takeIn();
+        if (how.counts_placed) try self.takeInside(ctx);
     }
 
     /// The containers that the list has since, too.
@@ -559,32 +563,57 @@ pub const Filling = struct {
     /// them is as high as may make these higher. (Blink lays them out with the contents once these are measured, and again
     /// for each height that is tried: ColumnLayoutAlgorithm::LayoutLine.)
     fn takePlaced(self: *Filling, ctx: ?*block.Context) Allocator.Error!void {
-        var all_placed: std.ArrayList(Placed) = .empty;
-        var n: usize = 0;
-        while (n < self.list.mets.items.len) : (n += 1) {
-            const met = self.list.mets.items[n];
-            const index = self.list.units.items[met].box;
-            const holder = self.holderIn(index) orelse continue;
-            const around = try self.unitAround(holder) orelse continue;
-            if (self.isInAcross(index, holder)) continue;
-            if (ctx) |one| try block.placePositioned(one, index);
-            const corner = self.cornerOfPlaced(index, holder);
-            const flow = try self.list.putPositioned(index, corner);
-            try all_placed.append(self.list.scratch, .{ .box = index, .holder = holder, .around = around, .flow = flow, .met = met, .y = corner.y });
+        while (self.taken < self.list.mets.items.len) : (self.taken += 1) {
+            const met = self.list.mets.items[self.taken];
+            const holder = self.holderIn(self.list.units.items[met].box) orelse continue;
+            if (try self.asPlaced(self.list.units.items[met].box, holder, met, ctx)) |one| try self.placed.append(self.list.scratch, one);
         }
-        self.placed = all_placed.items;
+    }
+
+    /// The positioned boxes that were met in the columns of the containers in these, and that one of these containers holds, or a box around it: they go on in
+    /// the columns of this one, which are as high as they ask for. (The others are taken by those.) What they have in them may be more of either kind.
+    fn takeInside(self: *Filling, ctx: ?*block.Context) Allocator.Error!void {
+        var n: usize = 0;
+        while (n < self.inner.len) : (n += 1) {
+            const had = self.inside.count();
+            try self.takeMetIn(&self.inner[n], self.list.inner_units.items[n], ctx);
+            if (self.inside.count() == had) continue;
+            try self.takePlaced(ctx);
+            try self.takeIn();
+        }
+        try self.runner.grow();
+    }
+
+    fn takeMetIn(self: *Filling, inner: *const Filling, unit: u32, ctx: ?*block.Context) Allocator.Error!void {
+        for (inner.list.mets.items) |met| {
+            const index = inner.list.units.items[met].box;
+            const holder = self.holderIn(index) orelse continue;
+            if (containerAround(self.tree, holder) != self.index) continue;
+            if (try self.asPlaced(index, holder, unit, ctx)) |one| try self.inside.put(self.list.scratch, index, one);
+        }
+        for (inner.inner) |*further| try self.takeMetIn(further, unit, ctx);
+    }
+
+    /// Positioned box `index`, which `holder` holds, with a flow of its own; null of one that no column parts.
+    fn asPlaced(self: *Filling, index: Index, holder: Index, met: u32, ctx: ?*block.Context) Allocator.Error!?Placed {
+        const around = try self.unitAround(holder) orelse return null;
+        if (self.isInAcross(index, holder)) return null;
+        if (ctx) |one| try block.placePositioned(one, index);
+        const corner = self.cornerOfPlaced(index, holder);
+        return .{ .box = index, .holder = holder, .around = around, .flow = try self.list.putPositioned(index, corner), .met = met, .y = corner.y };
     }
 
     /// The flow of positioned box `index`, if the columns were filled with it. (They are in the order in which they were met.)
     fn flowOfPlaced(self: *const Filling, index: Index) ?u32 {
-        const met = self.met.get(index) orelse return null;
+        const met = self.met.get(index) orelse return if (self.inside.getPtr(index)) |one| one.flow else null;
+        const placed = self.placed.items;
         var low: usize = 0;
-        var high: usize = self.placed.len;
+        var high: usize = placed.len;
         while (low < high) {
             const middle = low + (high - low) / 2;
-            if (self.placed[middle].met < met) low = middle + 1 else high = middle;
+            if (placed[middle].met < met) low = middle + 1 else high = middle;
         }
-        return if (low < self.placed.len and self.placed[low].met == met) self.placed[low].flow else null;
+        return if (low < placed.len and placed[low].met == met) placed[low].flow else null;
     }
 
     /// Where positioned box `index`, which is at `y` in the one column, was met in the columns of a container that is in one of these; and how far to the
@@ -658,19 +687,27 @@ pub const Filling = struct {
         const runner = &self.runner;
         const out = try runner.fillRow(row, first, last, height, from, count);
         self.used = runner.used;
-        const units = self.list.units.items;
-        for (self.placed) |*one| if (runner.places[one.met].row == row) {
-            const has_unit = one.around != column_units.no_unit;
-            const ends_here = !has_unit or runner.ends[units[one.around].link].row == row;
-            if (!runner.measuring and !ends_here) continue;
-            const inset = &self.tree.get(one.box).style.inset;
-            const here = if (ends_here or inset[top].kind != .auto) self.placeOf(one.box, one.holder, one.around, one.y) else if (inset[bottom].kind == .auto) runner.places[one.met] else continue;
-            // (Where a box across the columns has parted the holder it is as far below the top of what is here of that, and the columns are so much higher, in
-            // Chrome 160 and Firefox 162. Safari 27.3 makes them no higher for it, and it goes on in the next one.)
-            const is_apart = runner.measuring and inset[top].kind != .auto and (!ends_here or has_unit and runner.places[one.around].row != row);
-            try runner.putPlaced(one.flow, one.around, if (is_apart) .{ .row = row, .y = one.y - units[one.around].top } else self.fromRow(here, row));
-        };
+        for (self.placed.items) |*one| try self.putPlaced(one, row);
+        for (self.inside.values()) |*one| try self.putPlaced(one, row);
         return out;
+    }
+
+    fn putPlaced(self: *Filling, one: *const Placed, row: u32) Allocator.Error!void {
+        const runner = &self.runner;
+        if (runner.places[one.met].row != row) return;
+        const units = self.list.units.items;
+        const has_unit = one.around != column_units.no_unit;
+        const ends_here = !has_unit or runner.ends[units[one.around].link].row == row;
+        if (!runner.measuring and !ends_here) return;
+        const inset = &self.tree.get(one.box).style.inset;
+        const met = if (inset[top].kind == .auto and inset[bottom].kind == .auto and units[one.met].kind == .columns) try self.metIn(one.box, one.y) else null;
+        const here = if (met) |place|
+            place[0]
+        else if (ends_here or inset[top].kind != .auto) self.placeOf(one.box, one.holder, one.around, one.y) else if (inset[bottom].kind == .auto) runner.places[one.met] else return;
+        // (Where a box across the columns has parted the holder it is as far below the top of what is here of that, and the columns are so much higher, in
+        // Chrome 160 and Firefox 162. Safari 27.3 makes them no higher for it, and it goes on in the next one.)
+        const is_apart = runner.measuring and inset[top].kind != .auto and (!ends_here or has_unit and runner.places[one.around].row != row);
+        try runner.putPlaced(one.flow, one.around, if (is_apart) .{ .row = row, .y = one.y - units[one.around].top } else self.fromRow(here, row));
     }
 
     /// `place`, from the top of the first column of row `row`, which it may be above.
@@ -1451,9 +1488,17 @@ const Moving = struct {
         for (ours.items) |one| {
             const index = one.box;
             const holder = filling.holderIn(index);
-            // (One that a box in a container in this one holds is where it is in that.)
-            if (holder) |own| if (containerAround(tree, own) != self.container) continue;
+            // (One that a box in a container in this one holds is where it is in that. But for one in a positioned box that was met there and goes on in these
+            // columns.)
+            if (holder) |own| if (containerAround(tree, own) != self.container) {
+                const outer = self.positionedAround(own) orelse continue;
+                if (!self.taken.contains(outer) or containerAround(tree, outer) != containerAround(tree, own)) continue;
+            };
             try self.placed.append(self.scratch, .{ .box = index, .rect = rectOf(tree.get(index)) });
+            if (self.isTaken(index)) {
+                try self.boxes.put(self.scratch, index, .{ .by = .{} });
+                continue;
+            }
             if (holder) |own| {
                 try self.taken.put(self.scratch, index, 0);
                 if (filling.partedAround(own)) |across| if (try self.goesOnAcross(index, own, across)) continue;
@@ -1463,10 +1508,6 @@ const Moving = struct {
                 };
                 // (What it is in went there as a whole.)
                 try self.boxes.put(self.scratch, index, .{ .by = if (self.boxes.getPtr(own)) |move| move.by else self.around(own) });
-                continue;
-            }
-            if (self.isTaken(index)) {
-                try self.boxes.put(self.scratch, index, .{ .by = .{} });
                 continue;
             }
             const style = tree.get(index).style;

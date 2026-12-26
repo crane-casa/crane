@@ -117,7 +117,7 @@ pub const Runner = struct {
     }
 
     /// The list has more units than it had.
-    fn grow(self: *Runner) Allocator.Error!void {
+    pub fn grow(self: *Runner) Allocator.Error!void {
         const count = self.list.units.items.len;
         const had = self.places.len;
         const more = count > self.capacity;
@@ -853,8 +853,11 @@ const Walk = struct {
     fn breakAsked(self: *Walk, unit: *const Unit) Allocator.Error!void {
         const runner = self.runner;
         const from = unit.top - unit.margin;
+        const above = self.at.down(@max(0, from - self.y));
+        const height = runner.heightAt(self.at);
         try runner.fill(self.at);
-        try runner.endColumn(self.id, self.i, self.at.down(@max(0, from - self.y)), @max(runner.heightAt(self.at), self.at.y), from);
+        // (One without a height ends nowhere, and is as high as what is in it: columns.zig `stitch`.)
+        try runner.endColumn(self.id, self.i, above, if (height == inf) above.y else @max(height, self.at.y), from);
         self.out.breaks(self.at, self.start, .perfect, inf);
         self.at = self.at.nextColumn();
         self.y = from;
