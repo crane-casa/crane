@@ -51,6 +51,9 @@ const Lists = struct {
 
 const many = 20_000;
 
+/// Whether the list of young wrappers is in use: with -Dv8-young-objects=false it stays empty, and has no room to keep.
+const young = v8.young_objects.enabled;
+
 test "node650: a collection writes what it finds dead where the one before did" {
     var page = try Page.make();
     defer page.end();
@@ -58,7 +61,7 @@ test "node650: a collection writes what it finds dead where the one before did" 
     const lists = try Lists.of(&page);
     // Two thirds at the least: some of each round's go in a young collection of V8's own.
     try testing.expect(lists.released_room >= many / 3);
-    try testing.expect(lists.young_room >= many / 3);
+    if (young) try testing.expect(lists.young_room >= many / 3);
     for (0..5) |_| {
         try makesAndCollects(&page, many);
         try testing.expectEqual(lists, try Lists.of(&page));
@@ -91,7 +94,7 @@ test "node650: a long list of the dead goes with them, and the next one is made 
         try testing.expect(registry.released.capacity <= 256);
         try testing.expect(registry.released_need >= more / 3);
         // The young wrappers' list is in use whenever the page works, so it stays.
-        try testing.expect(registry.young.room >= more / 3);
+        if (young) try testing.expect(registry.young.room >= more / 3);
     }
 }
 
