@@ -381,8 +381,8 @@ pub const StorageKey = struct {
     /// storage goes on under that name and is never moved, so that the version
     /// before finds it there again. Null when the store has nothing of this
     /// origin, which one look says, since all names of an origin start with it
-    /// and a space: a page that has nothing stored costs the one read that it
-    /// always did.
+    /// and a space. No other browser writes to the profile meanwhile, so a store
+    /// asks once for a page, and not at each operation.
     ///
     /// Where two older names hold something - the version before went on under
     /// its own name after a rollback, twice - no store says which was used last.

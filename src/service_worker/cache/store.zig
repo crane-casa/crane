@@ -228,22 +228,23 @@ pub const Storage = struct {
 
     /// With the lock: the name under which the store has the map of
     /// `storage_key`: its own, or an older one (StorageKey.keptName; GitHub
-    /// #1628). Null: the store has nothing of the key's origin. BORROWED, until
-    /// another key is asked for.
+    /// #1628). Null: a look has just found nothing of the key's origin. BORROWED,
+    /// until another key is asked for.
     fn keptName(self: *Storage, txn: *Txn, storage_key: []const u8) Error!?[]const u8 {
         // With no profile directory there is nothing of an earlier Browser.
         if (self.sequence == null) return storage_key;
         if (std.mem.eql(u8, self.asked_key, storage_key)) return self.kept_name;
         const allocator = self.allocator;
         const key = storage_mod.StorageKey.parse(storage_key) orelse return storage_key;
-        const kept = (key.keptName(allocator, txn.txn, &.{0x01}) catch |err| return storeError(err)) orelse return null;
+        const found = key.keptName(allocator, txn.txn, &.{0x01}) catch |err| return storeError(err);
+        const kept = found orelse try allocator.dupe(u8, storage_key);
         errdefer allocator.free(kept);
         const asked = try allocator.dupe(u8, storage_key);
         allocator.free(self.asked_key);
         allocator.free(self.kept_name);
         self.asked_key = asked;
         self.kept_name = kept;
-        return kept;
+        return if (found == null) null else kept;
     }
 
     /// has(cacheName) step 2.1: whether `storage_key`'s map has `name`.

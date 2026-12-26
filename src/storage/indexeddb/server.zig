@@ -393,6 +393,11 @@ pub const IDBServer = struct {
     /// under it stays there for this Browser: were its last database deleted
     /// while one is being made, a third would go under another name. OWNED.
     older_names: std.StringHashMapUnmanaged([]u8) = .empty,
+    /// The storage key that was asked for last and has no older name there,
+    /// serialized: nobody else writes to the profile as long as this Browser has
+    /// it, so a page's next database does not look again. One key, so that all
+    /// the sites that a crawler comes to leave nothing here. OWNED.
+    asked_key: []u8 = &.{},
     next_id: Id = 1,
     /// Where every database's records are (backing_store.zig; lane prof1,
     /// D6 step 4): the Browser's store "indexeddb", given at Browser.init
@@ -432,6 +437,7 @@ pub const IDBServer = struct {
             self.allocator.free(entry.value_ptr.*);
         }
         self.older_names.deinit(self.allocator);
+        self.allocator.free(self.asked_key);
         if (self.private_platform) |browser| platform.destroyBrowserPlatform(browser);
     }
 
@@ -633,18 +639,21 @@ pub const IDBServer = struct {
 
     /// With the lock: the name under which the backing store's directory has
     /// the databases of `key`, whose own is `serialized`: that one, or an older
-    /// one (StorageKey.keptName; GitHub #1628). Null: the directory has nothing
-    /// of the key's origin. BORROWED: `serialized`, or the server's.
+    /// one (StorageKey.keptName; GitHub #1628). Null: a look has just found
+    /// nothing of the key's origin. BORROWED: `serialized`, or the server's.
     fn keptNameLocked(self: *IDBServer, txn: *backing_store.Transaction, key: StorageKey, serialized: []const u8) backing_store.Error!?[]const u8 {
         // With no profile directory there is nothing of an earlier Browser.
         if (txn.backing.sequence == null) return serialized;
+        if (std.mem.eql(u8, self.asked_key, serialized)) return serialized;
         if (self.older_names.get(serialized)) |name| return name;
         const allocator = self.allocator;
-        const kept = (try key.keptName(allocator, txn.snapshot, &.{backing_store.tag_directory})) orelse return null;
+        const found = try key.keptName(allocator, txn.snapshot, &.{backing_store.tag_directory});
+        const kept = found orelse try allocator.dupe(u8, serialized);
         errdefer allocator.free(kept);
         if (std.mem.eql(u8, kept, serialized)) {
-            allocator.free(kept);
-            return serialized;
+            allocator.free(self.asked_key);
+            self.asked_key = kept;
+            return if (found == null) null else serialized;
         }
         const asked = try allocator.dupe(u8, serialized);
         errdefer allocator.free(asked);
