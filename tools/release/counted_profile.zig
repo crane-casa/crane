@@ -1382,6 +1382,19 @@ test "a link that wrote Mach-O objects ends with one error of its own, and any o
     try testing.expect(!beside.isAll(1));
 }
 
+test "a build says that its profile is too old when less than nine of ten counts fit (GitHub #1703)" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    for ([_]struct { u64, Age }{ .{ 805, .too_old }, .{ 899, .too_old }, .{ 900, .fits }, .{ 1000, .fits } }) |c| {
+        const kept: Fit = .{ .functions = 4, .functions_kept = 3, .counts = 1000, .counts_kept = c[0], .gone = &.{} };
+        const text = try reportText(state.allocator(), small, kept, @import("counted_bar").least_percent);
+        try testing.expectEqual(c[1], ageOf(text));
+        // And who else reads the report reads the same share.
+        try testing.expectEqual(@as(f64, @floatFromInt(c[0])) / 10, @import("counted_bar").percentOf(text).?);
+    }
+    try testing.expectEqual(null, @import("counted_bar").percentOf("no counted profile: -Dcounted-profile=none\n"));
+}
+
 test "a report says its share, and another text says none" {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();

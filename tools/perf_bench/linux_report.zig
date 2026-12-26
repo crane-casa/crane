@@ -3066,6 +3066,33 @@ test "the release got a counted profile between two days of the chart: the page 
     try testing.expect(!has((try render(a, .{ .linux = &before }, .{})).index_html, "each part of its code"));
 }
 
+test "how much of its counted profile each round's Crane could use: of an aged one the history says it, and of today's the method (GitHub #1703)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var recs = try seriesOf(a, &december);
+    try recs.appendSlice(a, (try seriesOf(a, &.{ .{ 27, "2026-12-24T10:00:00Z", 1500 }, .{ 28, "2026-12-25T10:00:00Z", 1400 }, .{ 29, "2026-12-26T10:00:00Z", 1450 }, .{ 30, "2026-12-27T10:00:00Z", 1390 } })).items);
+    for (recs.items) |*r| if (r.engine.name == .crane) {
+        if (r.round >= 28) r.engine.optimize = "root ReleaseSafe, Crane modules ReleaseSafe, C libraries ReleaseSafe, sanitize_c trap, libc malloc, counted profile";
+        // Round 28L's journal is from before the rows said it.
+        r.engine.counted = switch (r.round) {
+            29 => 89.7,
+            30 => 99.6,
+            else => null,
+        };
+    };
+    const m = try report.build(a, recs.items);
+    const page = (try render(a, .{ .linux = &m }, .{})).index_html;
+    const progress = try textOf(a, try sectionOf(page, "progress"));
+    // Never more than there is: 89.7 is 89.
+    try expectSays(progress, "Round 29L: 89 of each 100 counts that its Crane was built with fitted its code. The compiler could not use the others.");
+    for ([_][]const u8{ "Round 28L: ", "Round 30L: ", "%" }) |not| try testing.expect(!has(progress, not));
+    try expectSays(try textOf(a, try sectionOf(page, "method")), "Crane is built with a count of how often each part of its code runs: 99 of each 100 counts fitted this round’s.");
+    // A series that says nothing of it.
+    const before = try report.build(a, (try seriesOf(a, &december)).items);
+    try testing.expect(!has((try render(a, .{ .linux = &before }, .{})).index_html, "of each 100 counts"));
+}
+
 test "the sections in their order, and how it is measured: the runs in words, the machine by its processor and never by its name or a path on it" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();

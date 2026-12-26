@@ -267,6 +267,36 @@ test "a restart leaves the host as it was: its memory moves by a few MB; a new k
     }
 }
 
+test "slow rows of a build that could use less than nine tenths of its counted profile: the check says so before anybody looks for a change (GitHub #1703)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const store: fences.Store = .{};
+    // The share, whether a row is slow, what the check says of the profile, and its last line.
+    for ([_]struct { ?f64, bool, []const u8, []const u8 }{
+        .{ 80.5, true, "  counted profile: this build could use 80.5 percent of it, less than 90: a slow row may be the profile's and no change's. Record it again and time the two builds before a change is looked for\n", "DAILY CHECK: ALERT - 1 rows over the quiet bars; the counted profile fits 80.5 percent, less than 90\n" },
+        .{ 80.5, false, "  counted profile: this build could use 80.5 percent of it, less than 90", "DAILY CHECK: within; the counted profile fits 80.5 percent, less than 90\n" },
+        .{ 97, true, "  counted profile: this build could use 97.0 percent of it\n", "DAILY CHECK: ALERT - 1 rows over the quiet bars\n" },
+        .{ null, false, "", "DAILY CHECK: within\n" },
+    }) |c| {
+        // So many rows that the one slow one is none of the suite's trimmed means.
+        var rows: [60]Row = undefined;
+        for (&rows, 0..) |*row, i| row.* = .{ .workload = try std.fmt.allocPrint(a, "dom.r{d}", .{i}), .cycles = if (c[1] and i == 0) 1.2 else 1 };
+        const records = try a.dupe(journal.Record, try round(a, &rows));
+        // The last round's console had another share: today's is the one that counts.
+        for (records) |*r| r.engine.counted = if (r.engine.name == .crane) c[0] else 99;
+        const pass = try cost.passOfEngines(a, records, .crane, .crane_control);
+        var out: Io.Writer.Allocating = .init(a);
+        const r = try check(a, &out.writer, &pass, &store, null, null, null, &.{});
+        try testing.expectEqual(c[1], r.alert());
+        if (std.mem.indexOf(u8, out.written(), c[2]) == null or !std.mem.endsWith(u8, out.written(), c[3])) {
+            std.debug.print("not as it should be:\n{s}", .{out.written()});
+            return error.SaysAnother;
+        }
+        if (c[0] == null) try testing.expect(std.mem.indexOf(u8, out.written(), "counted profile") == null);
+    }
+}
+
 test "#692 daily: a 2% shift over the whole suite alerts on the trimmed means; a row over the quiet bar trips; a changed host is a bridge; the anchor is read for the long view only" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();

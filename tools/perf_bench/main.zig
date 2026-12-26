@@ -1481,6 +1481,35 @@ test "what the rounds say of themselves is read from their directories, with a j
     }
 }
 
+/// How much of its counted profile the build of `binary` could use, by the
+/// report that the build puts beside it, in percent; null where there is none.
+fn countedBeside(arena: Allocator, io: Io, binary: []const u8) !?f64 {
+    _ = .{ arena, io, binary };
+    return null;
+}
+
+test "how much of its counted profile a build could use is read from the report beside its binary, and from nothing else (GitHub #1703)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_]struct { []const u8, ?[]const u8, ?f64 }{
+        .{ "aged", "80.5 percent of the counts are of functions that this program has as they were counted: 18119 of 19934 functions, counted on x86_64-linux at 88c769fb5\nthe most of the others, in percent of all counts:\n  1.91  style.engine.readStyle\n", 80.5 },
+        .{ "whole", "100.0 percent of the counts are of functions that this program has as they were counted: 20403 of 20404 functions, counted on x86_64-linux at 5789253c5\n", 100 },
+        .{ "plain", "no counted profile: -Dcounted-profile=none\n", null },
+        // A console frozen before its build's report was kept beside it.
+        .{ "before", null, null },
+    }) |c| {
+        try tmp.dir.createDirPath(io, c[0]);
+        try tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/crane", .{c[0]}), .data = "" });
+        if (c[1]) |report_text| try tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/crane.counted", .{c[0]}), .data = report_text });
+        const binary = try std.fmt.allocPrint(a, "{s}/{s}/crane", .{ try tmp.dir.realPathFileAlloc(io, ".", a), c[0] });
+        try std.testing.expectEqual(c[2], try countedBeside(a, io, binary));
+    }
+}
+
 fn writeLinuxReport(arena: Allocator, io: Io, args: *const Args) !void {
     const linux = try report.build(arena, try readJournals(arena, io, args.need("journals")));
     const archive = try report.build(arena, try readJournals(arena, io, args.need("archive")));

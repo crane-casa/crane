@@ -67,6 +67,10 @@ pub const Pin = struct {
     /// record names its pin by its binary's path (runner.pinOf), so two
     /// pins of one binary are one engine twice (`checkPinSet`).
     args: ?[]const u8 = null,
+    /// How much of its counted profile the build could use, in percent
+    /// (journal.zig `Engine.counted`). Read from the report beside the binary
+    /// by `perf_bench run`'s input checks, never from a pin file.
+    counted: ?f64 = null,
     /// A Crane build's console takes `--enable-test-utils` (GitHub #601):
     /// its usage lists the switch (`usageListsTestUtilsSwitch`, asked once
     /// per pin by `perf_bench run`'s input checks), so a collecting launch
@@ -75,6 +79,22 @@ pub const Pin = struct {
     /// refuses a switch it does not know: it is launched as it was timed.
     /// Never read from a pin file.
     test_utils_switch: bool = false,
+
+    /// What a row says of the engine, but the flags of its own launch.
+    pub fn engine(pin: *const Pin) journal.Engine {
+        return .{
+            .name = pin.name,
+            .version = pin.version,
+            .build = pin.build,
+            .commit = pin.commit,
+            .optimize = pin.optimize,
+            .target_cpu = pin.target_cpu,
+            .v8 = pin.v8,
+            .binary = pin.binary,
+            .binary_sha256 = pin.sha256,
+            .flags = &.{},
+        };
+    }
 
     /// Whether the pin is a counting console's (journal.zig
     /// `counting_console`): `perf_bench run` launches one, for a lane's own
@@ -1235,6 +1255,20 @@ test "a pin set's Crane builds share one CPU target; the drift control keeps its
     try checkPinSet(&.{ tip, fast, base, native_control }, .{});
     // Still one pin per engine.
     try testing.expectError(error.PinDuplicateEngine, checkPinSet(&.{ tip, control, control }, .{}));
+}
+
+test "each row of a build says how much of its counted profile it could use (GitHub #1703)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var pin = try parsePin(arena.allocator(), crane_pin_text);
+    // A pin file says nothing of it: what the build wrote beside its binary does.
+    try testing.expectEqual(null, pin.engine().counted);
+    pin.counted = 80.5;
+    const says = pin.engine();
+    try testing.expectEqual(@as(?f64, 80.5), says.counted);
+    try testing.expectEqualStrings(pin.version, says.version);
+    try testing.expectEqualStrings(pin.sha256, says.binary_sha256);
+    try testing.expectEqualStrings(pin.target_cpu.?, says.target_cpu.?);
 }
 
 test "Chrome on Linux runs without its namespace sandbox, which an unprofiled copy cannot start there; on macOS as before" {

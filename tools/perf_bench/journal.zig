@@ -150,6 +150,13 @@ pub const Engine = struct {
     /// Crane: the optimize modes (root, Crane modules, C libraries, C
     /// sanitizer).
     optimize: ?[]const u8 = null,
+    /// Crane: how much of the counted profile that it was built with fitted
+    /// its code, in percent, as the build's own report says it
+    /// (`<binary>.counted`; tools/counted_bar.zig). A function that has
+    /// changed since the counting has no counts, and is compiled as if it
+    /// never ran much. Absent for a build without a profile, and from rows
+    /// written before it was recorded (GitHub #1703).
+    counted: ?f64 = null,
     /// Crane: the CPU its code was generated for, as `-Dcpu` spells it
     /// ("apple_m1"; "apple_m4 (native)" for a build that took its build
     /// host's CPU) - tests/wpt_runner/build_mode.zig `writeCpu`, read from
@@ -597,6 +604,19 @@ test "a timed record is written as exactly the pinned line" {
     defer out.deinit();
     try writeLine(&out.writer, sampleTimed());
     try testing.expectEqualStrings(golden_timed, out.written());
+}
+
+test "a row says how much of its counted profile Crane could use, and a build that says nothing of it is what it was (GitHub #1703)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try testing.expectEqual(null, (try parseLine(a, std.mem.trimEnd(u8, golden_timed, "\n"))).engine.counted);
+    try testing.expect(std.mem.indexOf(u8, golden_timed, "counted\"") == null);
+    var r = sampleTimed();
+    r.engine.counted = 80.5;
+    var out: Io.Writer.Allocating = .init(a);
+    try writeLine(&out.writer, r);
+    try testing.expectEqual(@as(?f64, 80.5), (try parseLine(a, std.mem.trimEnd(u8, out.written(), "\n"))).engine.counted);
 }
 
 test "a row says what it rests on, after all its figures; every other line is what it was (GitHub #1162)" {

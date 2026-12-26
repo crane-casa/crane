@@ -3403,17 +3403,18 @@ pub fn build(b: *std.Build) void {
     };
     // The counted profile of the release programs (GitHub #790): the tool
     // that hands one to the optimizer and makes one, and which it is.
+    const counted_bar_module = b.createModule(.{ .root_source_file = b.path("tools/counted_bar.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     const counted_profile_module = b.createModule(.{
         .root_source_file = b.path("tools/release/counted_profile.zig"),
         .target = b.graph.host,
         .optimize = .ReleaseSafe,
         .link_libc = true,
         // What the training pages are served by.
-        .imports = &.{.{ .name = "static_server", .module = b.createModule(.{
+        .imports = &.{ .{ .name = "static_server", .module = b.createModule(.{
             .root_source_file = b.path("tools/fw_matrix/server.zig"),
             .target = b.graph.host,
             .optimize = .ReleaseSafe,
-        }) }},
+        }) }, .{ .name = "counted_bar", .module = counted_bar_module } },
     });
     const counted_profile_tool = b.addExecutable(.{ .name = "counted_profile", .root_module = counted_profile_module });
     const release_counts, const why_uncounted = releaseCounts(b, target.result, production_build.modes, b.option(
@@ -6753,6 +6754,8 @@ pub fn build(b: *std.Build) void {
             // with merge_gate.
             .{ .name = "cost_rows", .module = b.createModule(.{ .root_source_file = b.path("tools/cost_rows.zig"), .target = target, .optimize = .ReleaseSafe }) },
             .{ .name = "crane_link", .module = crane_link_options.createModule() },
+            // How much of its counted profile a build could use.
+            .{ .name = "counted_bar", .module = b.createModule(.{ .root_source_file = b.path("tools/counted_bar.zig"), .target = target, .optimize = .ReleaseSafe }) },
         },
     });
     const perf_bench_exe = b.addExecutable(.{ .name = "perf_bench", .root_module = perf_bench_module });
