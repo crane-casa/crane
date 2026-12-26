@@ -227,6 +227,10 @@ pub const Server = struct {
     navigate_watches: std.ArrayList(NavigateWatch) = .empty,
     /// Aborts asked for a tab, renewed while undecided (`watchAbort`).
     abort_watches: std.ArrayList(AbortWatch) = .empty,
+    /// The permissions of features that Crane does not have which a client has
+    /// granted, and which a line of the log has named (domains/permissions.zig
+    /// `sayUnused`).
+    unused_permissions_told: std.EnumSet(protocol.Browser.PermissionType) = .empty,
     /// Security.setIgnoreCertificateErrors' last value on the browser
     /// target, which every renderer started later takes too.
     insecure_certs: ?bool = null,

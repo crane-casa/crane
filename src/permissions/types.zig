@@ -81,6 +81,10 @@ pub const PermissionName = enum {
     // around this machine, and to the machine itself
     local_network,
     loopback_network,
+    /// The one permission that the two were before (Local Network Access 2.6,
+    /// the note): a name of theirs, with no state of its own
+    /// (OverrideStore.get).
+    local_network_access,
 
     /// Convert from string to PermissionName
     pub fn fromString(name: []const u8) ?PermissionName {
@@ -114,6 +118,7 @@ pub const PermissionName = enum {
             .{ "local-fonts", .local_fonts },
             .{ "local-network", .local_network },
             .{ "loopback-network", .loopback_network },
+            .{ "local-network-access", .local_network_access },
         });
         return map.get(name);
     }
@@ -150,6 +155,7 @@ pub const PermissionName = enum {
             .local_fonts => "local-fonts",
             .local_network => "local-network",
             .loopback_network => "loopback-network",
+            .local_network_access => "local-network-access",
         };
     }
 };
@@ -257,6 +263,23 @@ pub const PermissionDescriptor = struct {
         return .{
             .name = .camera,
             .extra = .{ .camera = .{ .pan_tilt_zoom = pan_tilt_zoom } },
+        };
+    }
+
+    /// A descriptor of one of the clipboard's two permissions, with allowWithoutGesture
+    pub fn clipboard(name: PermissionName, allow_without_gesture: bool) PermissionDescriptor {
+        return .{
+            .name = name,
+            .extra = if (name == .clipboard_read) .{ .clipboard_read = .{ .allow_without_gesture = allow_without_gesture } } else .{ .clipboard_write = .{ .allow_without_gesture = allow_without_gesture } },
+        };
+    }
+
+    /// Whether it asks to use the clipboard with no act of the user before
+    pub fn withoutGesture(self: PermissionDescriptor) bool {
+        return switch (self.extra) {
+            .clipboard_read => |clipboard_read| clipboard_read.allow_without_gesture,
+            .clipboard_write => |clipboard_write| clipboard_write.allow_without_gesture,
+            else => false,
         };
     }
 };

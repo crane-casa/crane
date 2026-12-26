@@ -13,12 +13,21 @@ test "permission query support is an allowlist with unsupported default" {
 }
 
 test "permission default denies insecure contexts and prompts secure contexts" {
-    try std.testing.expectEqual(permissions.PermissionState.denied, permissions.query.defaultState(false));
-    try std.testing.expectEqual(permissions.PermissionState.prompt, permissions.query.defaultState(true));
+    for ([_]permissions.PermissionName{ .geolocation, .clipboard_read, .clipboard_write }) |name| try std.testing.expectEqual(permissions.PermissionState.denied, permissions.query.defaultState(name, false));
+    for ([_]permissions.PermissionName{ .geolocation, .clipboard_read, .local_network_access }) |name| try std.testing.expectEqual(permissions.PermissionState.prompt, permissions.query.defaultState(name, true));
+    // Nobody is asked before a write that the user's activation allows.
+    try std.testing.expectEqual(permissions.PermissionState.granted, permissions.query.defaultState(.clipboard_write, true));
 }
 
 test "storage access query hides a denied permission state" {
-    try std.testing.expectEqual(permissions.PermissionState.prompt, permissions.query.resultState(.storage_access, .denied));
-    try std.testing.expectEqual(permissions.PermissionState.granted, permissions.query.resultState(.storage_access, .granted));
-    try std.testing.expectEqual(permissions.PermissionState.denied, permissions.query.resultState(.geolocation, .denied));
+    try std.testing.expectEqual(permissions.PermissionState.prompt, permissions.query.resultState(.simple(.storage_access), .denied));
+    try std.testing.expectEqual(permissions.PermissionState.granted, permissions.query.resultState(.simple(.storage_access), .granted));
+    try std.testing.expectEqual(permissions.PermissionState.denied, permissions.query.resultState(.simple(.geolocation), .denied));
+}
+
+test "a permission of the clipboard is denied to whoever asks for it without a gesture" {
+    for ([_]permissions.PermissionName{ .clipboard_read, .clipboard_write }) |name| {
+        try std.testing.expectEqual(permissions.PermissionState.granted, permissions.query.resultState(.clipboard(name, false), .granted));
+        try std.testing.expectEqual(permissions.PermissionState.denied, permissions.query.resultState(.clipboard(name, true), .granted));
+    }
 }

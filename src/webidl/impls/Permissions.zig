@@ -114,6 +114,13 @@ const Conversion = struct {
             _ = try self.readName();
             descriptor = permissions.PermissionDescriptor.midi((try engine.getPropertyBoolean(self.realm, self.input, "sysex")) orelse false);
         }
+        // Clipboard API 9's ClipboardPermissionDescriptor, by step 5: the
+        // name is read again. Blink, which alone supports the two names, does
+        // so too.
+        if (name == .clipboard_read or name == .clipboard_write) {
+            _ = try self.readName();
+            descriptor = .clipboard(name, (try engine.getPropertyBoolean(self.realm, self.input, "allowWithoutGesture")) orelse false);
+        }
         self.result = descriptor;
     }
 
@@ -144,8 +151,8 @@ fn queryState(secure: bool, descriptor: permissions.PermissionDescriptor) permis
     // use platform.platformPermissionState(browser,
     // &html.platform_state.requester(realm, id), &descriptor) inside
     // if (platform.capabilities.os_permissions != .unsupported).
-    const state = permissions.query.defaultState(secure);
-    return permissions.query.resultState(descriptor.name, state);
+    const state = permissions.query.defaultState(descriptor.name, secure);
+    return permissions.query.resultState(descriptor, state);
 }
 
 /// Permissions 5.1 step 5 and each feature's key generator. A missing or

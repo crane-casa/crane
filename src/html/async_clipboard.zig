@@ -648,10 +648,25 @@ fn readAllowed(permission: PermissionState, data_origin: []const u8, reader_orig
 // writeText (7.3.4) and write (7.3.3)
 // ============================================================================
 
-/// 7.3.4 writeText(data) on `clipboard` (this).
-pub fn writeText(clipboard: *Instance, data: []const u8) !JSValue {
+/// 9.2.1 "check clipboard write permission", step 4.3, once the user's
+/// activation is there: "Return the result of request permission to use the
+/// { name: "clipboard-write", allowWithoutGesture: false } permission". It is
+/// granted unless a client has said otherwise (permissions.query.defaultState),
+/// and where it is "prompt" there is nobody to ask. Chrome 160 refuses both too;
+/// Firefox 162 and Safari 27 have no such permission, and WPT's
+/// clipboard-apis/permissions/writeText-denied.https.html asks for it
+/// ([ruling cmds1-41]; before it a denied permission kept nobody from writing).
+fn refusedWrite(clipboard: *Instance, permission: PermissionState) !?JSValue {
+    if (permission == .granted) return null;
+    return try rejectedInTask(clipboard, .permissions, "NotAllowedError", "Write permission denied.");
+}
+
+/// 7.3.4 writeText(data) on `clipboard` (this), with the state of the
+/// clipboard-write permission.
+pub fn writeText(clipboard: *Instance, data: []const u8, permission: PermissionState) !JSValue {
     // 1-2 (the promise), 3.1-3.2: the write permission.
     if (try failedPrecondition(clipboard, "write")) |rejected| return rejected;
+    if (try refusedWrite(clipboard, permission)) |rejected| return rejected;
     // 3.3. A global task on the clipboard task source: write the text and
     // resolve p.
     const allocator = clipboard.ctx.allocator;
@@ -678,9 +693,10 @@ const WriteEntry = struct {
     bytes: ?[]u8 = null,
 };
 
-/// 7.3.3 write(data) on `clipboard` (this); `data` is the sequence the
-/// argument converted to, each element still to be checked a ClipboardItem.
-pub fn write(clipboard: *Instance, data: []const *Instance) !JSValue {
+/// 7.3.3 write(data) on `clipboard` (this), with the state of the
+/// clipboard-write permission; `data` is the sequence the argument converted to,
+/// each element still to be checked a ClipboardItem.
+pub fn write(clipboard: *Instance, data: []const *Instance, permission: PermissionState) !JSValue {
     const realm = clipboard.ctx;
     const allocator = realm.allocator;
     // WebIDL 3.2.15, the elements of sequence<ClipboardItem>: a value that
@@ -692,6 +708,7 @@ pub fn write(clipboard: *Instance, data: []const *Instance) !JSValue {
     }
     // 3.1-3.2: the write permission.
     if (try failedPrecondition(clipboard, "write")) |rejected| return rejected;
+    if (try refusedWrite(clipboard, permission)) |rejected| return rejected;
     // 3.3.3. More than one item where "the current operating system does not
     // support multiple native clipboard items": the spec writes data[0];
     // [ruling clip1-1] R5, Chrome and Firefox reject (clipboard_promise.cc

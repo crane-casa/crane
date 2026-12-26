@@ -78,7 +78,7 @@ pub const BrowserStore = struct {
         errdefer if (sink) |s| s.release();
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
-        const state = query.resultState(descriptor.name, self.overrides.get(key, descriptor) orelse fallback);
+        const state = query.resultState(descriptor, self.overrides.get(key, descriptor) orelse fallback);
         try self.entries.append(self.allocator, .{
             .listener = listener,
             .generation = runtime.SlabAllocator.generationOf(listener),
@@ -189,7 +189,9 @@ pub const BrowserStore = struct {
         {
             std.Io.Threaded.mutexLockUncancelable(&self.mutex);
             defer std.Io.Threaded.mutexUnlock(&self.mutex);
-            _ = try self.overrides.set(key, descriptor, state);
+            for (OverrideStore.partsOf(descriptor.name)) |name| {
+                _ = try self.overrides.set(key, .{ .name = name, .extra = descriptor.extra }, state);
+            }
             self.tell(.{ .origin = key, .sites = key }, descriptor.name, batch, &local);
         }
         for (local.items) |delivery| Delivery.run(delivery);
@@ -217,16 +219,23 @@ pub const BrowserStore = struct {
     /// state that the overrides give `name` (null: each permission) now. Under the lock.
     fn tell(self: *BrowserStore, keys: OverrideStore.Keys, name: ?types.PermissionName, batch: *ChangeBatch, local: *std.ArrayListUnmanaged(*Delivery)) void {
         for (self.entries.items) |*entry| {
-            if (name) |one| if (entry.descriptor.name != one) continue;
+            if (name) |one| if (!share(entry.descriptor.name, one)) continue;
             const key = keys.of(entry.descriptor.name);
             if (key.len != 0 and !std.mem.eql(u8, entry.key, key)) continue;
             const overridden = self.overrides.get(entry.key, entry.descriptor) orelse continue;
-            const next = query.resultState(entry.descriptor.name, overridden);
+            const next = query.resultState(entry.descriptor, overridden);
             // A queued update can be skipped by an inactive document.
             // Only the target knows its actual state; it compares that
             // state when this task runs, including repeated overrides.
             self.post(entry.*, next, batch, local);
         }
+    }
+
+    /// Whether a change of `changed` can be one of `name`: they stand for a
+    /// permission that is the same.
+    fn share(name: types.PermissionName, changed: types.PermissionName) bool {
+        for (OverrideStore.partsOf(name)) |one| if (std.mem.indexOfScalar(types.PermissionName, OverrideStore.partsOf(changed), one) != null) return true;
+        return false;
     }
 
     /// Drop every automation override, and tell each listener whose state
@@ -248,8 +257,8 @@ pub const BrowserStore = struct {
             defer std.Io.Threaded.mutexUnlock(&self.mutex);
             for (self.entries.items) |entry| {
                 const overridden = self.overrides.get(entry.key, entry.descriptor) orelse continue;
-                const before = query.resultState(entry.descriptor.name, overridden);
-                const after = query.resultState(entry.descriptor.name, entry.fallback);
+                const before = query.resultState(entry.descriptor, overridden);
+                const after = query.resultState(entry.descriptor, entry.fallback);
                 if (before == after) continue;
                 self.post(entry, after, batch, &local);
             }
