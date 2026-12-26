@@ -1243,16 +1243,14 @@ fn refuseToStripWhatShips(b: *std.Build, step: *std.Build.Step, what: []const u8
 /// every program with the engine's Zig in it that it makes with the thread checker
 /// and that is no test's: one that the build runs for the file it writes. The
 /// checker is for the tests; the engine's snapshot generator had it too, and took
-/// 19 GB of memory and 17 to 23 minutes in each such build, in place of 2 to 9 GB
-/// and a minute, to run for a fifth of a second and write the same file
-/// (GitHub #1751). `compared`: the step that makes it so once, to compare the two
-/// files.
-fn checkThreadChecked(b: *std.Build, launch: *const TestLaunch, step: *std.Build.Step, compared: *std.Build.Step) void {
+/// 19 GB of memory and 17 to 23 minutes in each such build, to run for a fifth of
+/// a second and write the same file (GitHub #1751).
+fn checkThreadChecked(b: *std.Build, launch: *const TestLaunch, step: *std.Build.Step) void {
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var stack: std.ArrayList(*std.Build.Step) = .empty;
     stack.append(b.allocator, step) catch @panic("OOM");
     while (stack.pop()) |reached| {
-        if (reached == compared or (seen.getOrPut(b.allocator, reached) catch @panic("OOM")).found_existing) continue;
+        if ((seen.getOrPut(b.allocator, reached) catch @panic("OOM")).found_existing) continue;
         stack.appendSlice(b.allocator, reached.dependencies.items) catch @panic("OOM");
         const compile = reached.cast(std.Build.Step.Compile) orelse continue;
         const root = compile.root_module;
@@ -2375,8 +2373,7 @@ fn finishTestVerify(b: *std.Build, launch: *const TestLaunch) void {
 /// dropping the interceptors' accesses (`ignore_interceptors_accesses`):
 /// that also drops a Zig free or memcpy racing a Zig read, the class verify
 /// mode exists for. The launcher names the file in every
-/// test child's TSAN_OPTIONS; the snapshot generator, which links the same
-/// instrumented modules, gets it from `useTsanSuppressions`.
+/// test child's TSAN_OPTIONS.
 const tsan_suppressions_path = "tools/test_launcher/tsan_suppressions.txt";
 
 /// What a run of the launcher with --sanitize-thread reads besides.
@@ -2384,23 +2381,6 @@ fn addThreadSanitizerFiles(b: *std.Build, launch: *const TestLaunch, run: *std.B
     run.addPrefixedFileArg("--tsan-suppressions=", b.path(tsan_suppressions_path));
     if (launch.symbolizer) |symbolizer| run.addPrefixedFileArg("--tsan-symbolizer=", symbolizer.getEmittedBin());
 }
-
-/// A run of an instrumented program outside the launcher (the snapshot
-/// generator) reads the suppressions too: TSAN_OPTIONS
-/// (`tsan_suppressions_environment`, which the engine adapter's startupRun
-/// sets through `env`) names the file relative to the build root, which
-/// becomes the run's working directory (the runtime opens a relative path
-/// from there), and the file is an input of the run, so a changed file runs
-/// it again.
-fn useTsanSuppressions(b: *std.Build, run: *std.Build.Step.Run) void {
-    run.setCwd(b.path("."));
-    run.addFileInput(b.path(tsan_suppressions_path));
-}
-
-/// The variable `useTsanSuppressions`' runs get, through the adapter's
-/// `startupRun` (`env`), never Run.setEnvironmentVariable
-/// (checkNoEnvironmentCopies).
-const tsan_suppressions_environment = [_][2][]const u8{.{ "TSAN_OPTIONS", "suppressions=" ++ tsan_suppressions_path }};
 
 fn instrumentForThreadSanitizer(b: *std.Build, launch: *const TestLaunch) void {
     var seen: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
@@ -6009,28 +5989,18 @@ pub fn build(b: *std.Build) void {
     // (`withoutLibraries`), so no C library is built for them. Nor have the copies
     // the thread checker that the tests' modules are given under
     // -Dsanitize-thread: the build runs these programs for a file, and it would
-    // only make them cost ten times as much.
-    // `check-startup-data` holds the file to what the thread-checked program
-    // writes (GitHub #1751). `engine_startup_inputs`
+    // only make them cost ten times as much. `engine_startup_inputs`
     // collects every file of it a program reads when it starts, which each
     // Run step of such a program declares as an input (`declareStartupInputs`,
     // at the end of this function; GitHub #105).
     var engine_startup_inputs: std.ArrayList(std.Build.LazyPath) = .empty;
-    const startup_compared_step = b.step("check-startup-data", "With -Dsanitize-thread: compile the engine's startup programs with the thread checker, as the tests are, and fail unless they write the same bytes as the plain ones that every build runs (part of the whole test run)");
-    const startup_modules = struct {
-        fn of(owner: *std.Build, module_name: []const u8, graph: CraneModules) []std.Build.Module.Import {
-            return owner.allocator.dupe(std.Build.Module.Import, &.{
-                .{ .name = "runtime", .module = graph.runtime },
-                .{ .name = module_name, .module = graph.engine_impl },
-                .{ .name = "interfaces", .module = graph.interfaces },
-            }) catch @panic("OOM");
-        }
-    }.of;
-    const startup_imports = startup_modules(b, engine.facts.module_name, crane_graph);
     var startup_copies: std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module) = .empty;
-    for (startup_imports) |*import| import.module = withoutLibraries(b, &startup_copies, import.module);
     _ = if (engine_startup_tests) |startup_tests| engine.addStartupData(b, .{
-        .modules = startup_imports,
+        .modules = b.allocator.dupe(std.Build.Module.Import, &.{
+            .{ .name = "runtime", .module = withoutLibraries(b, &startup_copies, crane_graph.runtime) },
+            .{ .name = engine.facts.module_name, .module = withoutLibraries(b, &startup_copies, crane_graph.engine_impl) },
+            .{ .name = "interfaces", .module = withoutLibraries(b, &startup_copies, crane_graph.interfaces) },
+        }) catch @panic("OOM"),
         .link = if (sanitize_thread_option) plain: {
             var link = tests_engine_link;
             link.request.thread_sanitized = false;
@@ -6039,20 +6009,7 @@ pub fn build(b: *std.Build) void {
         .test_options = startup_tests,
         .products = engine_startup_products,
         .inputs = &engine_startup_inputs,
-        .thread_checked = if (sanitize_thread_option) .{
-            .modules = startup_modules(b, engine.facts.module_name, crane_graph),
-            .link = tests_engine_link,
-            .prepare_run = &useTsanSuppressions,
-            .run_environment = &tsan_suppressions_environment,
-            .check = startup_compared_step,
-            .probe = build_probe,
-        } else null,
     }) else null;
-    if (!sanitize_thread_option) {
-        startup_compared_step.dependOn(&b.addFail("check-startup-data: compares the thread-checked startup programs' file with the plain one: it needs -Dsanitize-thread").step);
-    } else if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) {
-        test_step.dependOn(startup_compared_step);
-    }
 
     // ========================================================================
     // SHIPPED CRANE CLI (tools/crane.zig)
@@ -7718,10 +7675,6 @@ pub fn build(b: *std.Build) void {
         suite_facts_step.dependOn(&addConfigurationsAgree(b, configurations_agree_exe, "test executables told they link the engine", suite_engine_line, &.{ plain, sanitized }).step);
         suite_facts_step.dependOn(&addConfigurationsAgree(b, configurations_agree_exe, "test executables told they link the engine, in the many-Browsers variant", suite_engine_line, &.{ many, many_sanitized }).step);
         suite_facts_step.dependOn(&addConfigurationsAgree(b, configurations_agree_exe, "test executables that can run the many-Browsers variant's busy Browser", suite_browser_line, &.{ many, many_sanitized }).step);
-        // And under the sanitizer the engine's startup programs run with the
-        // tests' suppressions: the variable is an argument of their runs
-        // (`env`, the adapter's startupRun), never missing.
-        suite_facts_step.dependOn(&addConfigurationsAgree(b, configurations_agree_exe, "the engine's startup programs run with the tests' TSAN suppressions", tsan_suppressions_environment[0][0] ++ "=" ++ tsan_suppressions_environment[0][1], &.{ sanitized, many_sanitized }).step);
     }
     if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) {
         test_step.dependOn(suite_facts_step);
@@ -9319,7 +9272,7 @@ pub fn build(b: *std.Build) void {
     // The thread checker is for the tests: known here, once each module of theirs
     // has it (instrumentForThreadSanitizer).
     if (launch.sanitize_thread) {
-        for ([_]*std.Build.Step{ test_step, launch.step, launch.check_tests, test_browser_step, launch.verify.step }) |step| checkThreadChecked(b, launch, step, startup_compared_step);
+        for ([_]*std.Build.Step{ test_step, launch.step, launch.check_tests, test_browser_step, launch.verify.step }) |step| checkThreadChecked(b, launch, step);
     }
 
     // The kit's system library: whatever is built, its WebSocket check

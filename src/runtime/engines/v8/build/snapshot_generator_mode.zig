@@ -55,10 +55,9 @@
 //!
 //! A -Dsanitize-thread build runs this same generator, compiled without the
 //! thread checker: what the checker would find in it, one thread that writes
-//! one file, the tests find in their own programs. Its checked form took 19 GB
-//! and 20 minutes there (GitHub #1751); it is compiled for
-//! `check-startup-data` alone, which holds the two files to the same bytes, and
-//! keeps its debug information, because a race report names lines.
+//! one file, the tests find in their own programs. Theirs restore the file, so
+//! the thread-checked one makes the snapshot once more and compares
+//! (tests/v8/snapshot_made_here_test.zig).
 //!
 //! std-only, so the test step pins it (v8-build-snapshot_generator_mode:
 //! the adapter's `facts.build_tests`).
@@ -88,10 +87,9 @@ pub fn sanitizeC(mode: Mode) ?std.zig.SanitizeC {
 }
 
 /// Whether the generator is built without debug information. `option`:
-/// -Dsnapshot-generator-strip, if given. `thread_checked`: it is the one that
-/// `check-startup-data` compiles with the thread checker.
-pub fn strips(option: ?bool, thread_checked: bool) bool {
-    return option orelse !thread_checked;
+/// -Dsnapshot-generator-strip, if given.
+pub fn strips(option: ?bool) bool {
+    return option orelse true;
 }
 
 const testing = std.testing;
@@ -120,16 +118,10 @@ test "a ReleaseSafe generator links the full UBSan runtime its Debug-built C lib
 test "the snapshot generator is built without debug information unless asked otherwise" {
     // Pins the DEFAULT: every build that needs a snapshot compiles this
     // program first and runs it once, and nobody debugs it.
-    try testing.expect(strips(null, false));
+    try testing.expect(strips(null));
 }
 
-test "a thread-checked generator keeps its debug information: a race report names lines" {
-    try testing.expect(!strips(null, true));
-}
-
-test "-Dsnapshot-generator-strip brings the debug information back, or leaves it out of a thread-checked generator too" {
-    try testing.expect(!strips(false, false));
-    try testing.expect(!strips(false, true));
-    try testing.expect(strips(true, false));
-    try testing.expect(strips(true, true));
+test "-Dsnapshot-generator-strip=false brings the debug information back" {
+    try testing.expect(!strips(false));
+    try testing.expect(strips(true));
 }
