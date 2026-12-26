@@ -649,6 +649,12 @@ pub const BrowsingContext = struct {
     /// EmulationHandler and Blink's InspectorEmulationAgent keep one per
     /// page), which wins over the platform's while set.
     viewport_override: ?ViewportSize = null,
+    /// What the viewport was before the platform, a host or resizeTo() changed
+    /// it (`viewportMovedFrom`), where the active document's resize steps have
+    /// not run since: a page whose first rendering comes after the change hears
+    /// of it all the same (Window's resizeStep; GitHub #1689). Null: they have,
+    /// or nothing changed while that document was the active one.
+    resized_from: ?ViewportSize = null,
     /// The phone that the host has the traversable emulate, or none: `viewport_override` is what its browser lays the active document out
     /// at then (viewport_tag.zig).
     phone: ?viewport_tag.Phone = null,
@@ -1335,6 +1341,15 @@ pub const BrowsingContext = struct {
         return top.viewport_override orelse top.viewport;
     }
 
+    /// The top-level traversable `self` had a viewport of `before`, until now
+    /// (null: neither a host nor the platform had said one, and it was the
+    /// Window's own size). For every one that is the viewport's own: what a
+    /// phone's page asks for with its tag is no change of it.
+    pub fn viewportMovedFrom(self: *BrowsingContext, before: ?ViewportSize) void {
+        if (self.resized_from != null) return;
+        self.resized_from = before orelse .{ .width = self.requested_window.width orelse 1024, .height = self.requested_window.height orelse 768 };
+    }
+
     /// The rect of the window this navigable's top-level traversable is
     /// shown in, once one is known (`window_rect`). On a phone the window is
     /// as large as the device.
@@ -1357,6 +1372,7 @@ pub const BrowsingContext = struct {
     pub fn requestWindowRect(self: *BrowsingContext, rect: WindowRect) bool {
         const top = self.getTop();
         if (top.window_rect == null) return false;
+        top.viewportMovedFrom(top.traversableViewport());
         top.window_rect = rect;
         top.viewport = .{ .width = @max(rect.width, 0), .height = @max(rect.height, 0) };
         top.layoutInputsMoved();
@@ -1395,6 +1411,7 @@ pub const BrowsingContext = struct {
             self.parser_frames = 0;
             self.parser_embeds = 0;
             self.waiting_start = null;
+            self.resized_from = null;
             // Before its Window is the active one, which has the layout, the style and the media queries read the viewport anew.
             if (self.phone != null) viewport_tag.shows(self, doc);
         }
