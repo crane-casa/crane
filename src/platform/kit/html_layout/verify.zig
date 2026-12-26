@@ -43,6 +43,7 @@ pub fn differsAt(incremental: *Tree, whole: *Tree, buffer: []u8, at: *At) ?[]con
     if (incremental.offsets.count() != whole.offsets.count()) return check.say("{d} boxes moved by relative positioning, the whole layout {d}", .{ incremental.offsets.count(), whole.offsets.count() });
     if (incremental.line_tops.count() != whole.line_tops.count()) return check.say("{d} blocks whose lines were put in order, the whole layout {d}", .{ incremental.line_tops.count(), whole.line_tops.count() });
     if (incremental.suppressed.count() != whole.suppressed.count()) return check.say("{d} boxes that a line-clamp container cuts off, the whole layout {d}", .{ incremental.suppressed.count(), whole.suppressed.count() });
+    if (incremental.markers.count() != whole.markers.count()) return check.say("{d} list items with a picture beside them, the whole layout {d}", .{ incremental.markers.count(), whole.markers.count() });
     if (incremental.positioned.count() != whole.positioned.count()) return check.say("{d} positioned boxes, the whole layout {d}", .{ incremental.positioned.count(), whole.positioned.count() });
     return null;
 }

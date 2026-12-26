@@ -92,12 +92,32 @@ pub const Asked = struct {
         return out.toOwnedSlice(allocator);
     }
 
-    /// The pieces of the text of box `index` (protocol 6.9 textBoxes).
+    /// The pieces of the text of box `index`, a Text node's or a pseudo-element's (protocol 6.9 textBoxes): of all that is written in the latter, where
+    /// pictures stand between several boxes of it.
     pub fn boxesOf(self: Asked, index: Index, allocator: Allocator) Allocator.Error![]platform.TextBox {
-        const style = self.tree.get(index).style;
-        const lines = try self.linesOf(index);
         var out: std.ArrayList(platform.TextBox) = .empty;
         errdefer out.deinit(allocator);
+        if (self.tree.get(index).style.picture_count == 0) {
+            if (self.tree.textOn(index)) |text| try self.addBoxesOf(text, allocator, &out);
+            return out.toOwnedSlice(allocator);
+        }
+        var at = self.tree.get(index).first_child;
+        while (at != box_tree.none) : (at = self.tree.following(at, index)) {
+            if (self.tree.get(at).kind != .text) continue;
+            const begun = out.items.len;
+            try self.addBoxesOf(at, allocator, &out);
+            const before, _ = box_tree.betweenPictures(self.tree, index, at);
+            for (out.items[begun..]) |*box| {
+                box.first += before;
+                box.last += before;
+            }
+        }
+        return out.toOwnedSlice(allocator);
+    }
+
+    fn addBoxesOf(self: Asked, index: Index, allocator: Allocator, out: *std.ArrayList(platform.TextBox)) Allocator.Error!void {
+        const style = self.tree.get(index).style;
+        const lines = try self.linesOf(index);
         const text = box_tree.textOf(self.tree, self.reader, index);
         for (lines) |*line| {
             var letters = lettersOf(line, style, text);
@@ -130,7 +150,6 @@ pub const Asked = struct {
             if (end == text.len or !isLineBreak(text[end])) continue;
             try out.append(allocator, .{ .rect = .{ .x = letters.x, .y = line.top, .height = line.height }, .first = end, .last = end + 1 });
         }
-        return out.toOwnedSlice(allocator);
     }
 
     /// The place that is nearest to `point` in what is in box `index`: in a Text node, or

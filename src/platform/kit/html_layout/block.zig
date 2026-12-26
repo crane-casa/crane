@@ -1289,19 +1289,17 @@ pub const Midway = struct {
         } else if (level.cutOff(index)) |cut| {
             cut.whole = lines.height;
             level.content_height = cut.end;
-        } else if (!lines.has_lines and (style.line_if_empty or box.html_role == .input_button or hasMarker(style))) {
+        } else if (!lines.has_lines and (style.line_if_empty or box.html_role == .input_button or hasMarker(style) or ctx.tree.markerOn(index) != null)) {
             // An empty editing host keeps one line, the strut's (its
             // out-of-flow children are no content): Blink's
             // LayoutBlock::HasLineIfEmpty; Gecko and WebKit give an empty
             // editable block a line too, for the caret. So does a button made
             // with <input> that says nothing, and a list item, whose marker is on
             // that line.
-            const font = text_metrics.Font.of(style);
-            const line_height = style_mod.lineHeight(style, font);
-            level.content_height = line_height;
+            const line = loneLine(ctx.tree, index);
+            level.content_height = line.above + line.below;
             if (level.child_available.clamp) |clamp| clamp.left -|= 1;
-            const over = style_mod.leadingAbove(line_height - (font.ascent() + font.descent()));
-            box.baseline = border[top] + box.padding[top] + over + font.ascent();
+            box.baseline = border[top] + box.padding[top] + line.above;
         } else if (lines.height <= 0 and !lines.has_lines and level.may_collapse_through) {
             // Line boxes separate the top margin from the bottom one; with
             // none (or only zero-height ones: CSS 2 9.4.2) the box may
@@ -1353,8 +1351,10 @@ pub const Midway = struct {
             // AddToBoxWithoutLineBoxes); in Firefox and Safari the box has no
             // height for it, and the text of the next item is on the line of this
             // one's marker. (GitHub #1156.)
-            if (flow.baseline == null and hasMarker(style) and style.list_style_position == .outside)
-                content_height = @max(content_height, style_mod.lineHeight(style, text_metrics.Font.of(style)) - frame_v);
+            if (flow.baseline == null and style.list_style_position == .outside and (hasMarker(style) or tree.markerOn(index) != null)) {
+                const line = loneLine(tree, index);
+                content_height = @max(content_height, line.above + line.below - frame_v);
+            }
         }
         // Where the content ends in the flow, whatever height the box gets. What a
         // line-clamp container cuts off is in it: by CSS Overflow 4 5.3 it would not
@@ -1616,6 +1616,16 @@ pub fn numberOrNull(value: f64) ?f64 {
 /// Whether a box of `style` has a ::marker, inside it or beside it (CSS Lists 3 3).
 pub fn hasMarker(style: *const LayoutStyle) bool {
     return style.display.list_item and !style.list_style_none;
+}
+
+/// How far a line of box `index` goes above and below its baseline that nothing is on: its strut, and the pictures of the marker beside it.
+fn loneLine(tree: *const Tree, index: Index) box_tree.Marker {
+    const style = tree.get(index).style;
+    const font: text_metrics.Font = .of(style);
+    const height = style_mod.lineHeight(style, font);
+    const above = font.ascent() + style_mod.leadingAbove(height - (font.ascent() + font.descent()));
+    const marker = tree.markerOn(index) orelse return .{ .above = above, .below = height - above };
+    return .{ .above = @max(above, marker.above), .below = @max(height - above, marker.below) };
 }
 
 /// The baseline that what is in `box` is asked for, where `box` is asked for
