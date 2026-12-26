@@ -2183,6 +2183,10 @@ pub fn resumeScripts(agent: *Agent) void {
     protocol_agents.resumeScripts(agent);
 }
 
+pub fn scriptsCutShort(agent: *Agent) u32 {
+    return protocol_agents.scriptsCutShort(agent);
+}
+
 pub fn killAgent(agent: *Agent) void {
     protocol_agents.killAgent(agent);
 }
