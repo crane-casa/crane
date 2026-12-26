@@ -13,6 +13,7 @@ const std = @import("std");
 const invariant = @import("invariant");
 const engine = @import("engine");
 const runtime = @import("runtime");
+const exception_text = runtime.exception_text;
 const interfaces = @import("interfaces");
 const typedefs = @import("typedefs");
 const enums = @import("enums");
@@ -2500,7 +2501,21 @@ fn insertAdjacent(element: *runtime.Instance, where: []const u8, node: *runtime.
         return try interfaces.Node.call_insertBefore(parent, node, try interfaces.Node.get_nextSibling(element));
     }
     // Step 5: any other position is invalid.
-    return error.SyntaxError;
+    return notAPosition(where);
+}
+
+fn notItsAttribute() error{NotFoundError} {
+    return exception_text.fail(error.NotFoundError, "This attribute is not one of the element's.");
+}
+
+/// The markup that goes beside an element, or in its place, needs a parent that takes it.
+fn notBeside() error{NoModificationAllowedError} {
+    return exception_text.fail(error.NoModificationAllowedError, "This element has no parent that is an element.");
+}
+
+/// "Insert adjacent" step 5, and HTML's of insertAdjacentHTML.
+fn notAPosition(where: []const u8) error{SyntaxError} {
+    return exception_text.failWith(error.SyntaxError, "The position must be 'beforebegin', 'afterbegin', 'beforeend' or 'afterend', and {f} is not.", .{exception_text.quoted(where)});
 }
 
 // =============================================================================
@@ -2619,9 +2634,7 @@ pub fn set_outerHTML(instance: *runtime.Instance, value: typedefs.TrustedHTMLOrD
     // specifically NoModificationAllowedError, not HierarchyRequestError.
     const parent = (try interfaces.Node.get_parentNode(instance)) orelse return;
     const parent_type = try interfaces.Node.get_nodeType(parent);
-    if (parent_type == interfaces.Node.get_DOCUMENT_NODE()) {
-        return error.NoModificationAllowedError;
-    }
+    if (parent_type == interfaces.Node.get_DOCUMENT_NODE()) return notBeside();
 
     // Step 5: a fragment is not a parsing context element. Create the
     // specified HTML body in this's node document, then reclaim it when the
@@ -2742,7 +2755,7 @@ pub fn call_releasePointerCapture(instance: *runtime.Instance, pointerId: i32) a
     const pointers = activePointersOf(document) orelse {
         // Step 1, with no traversable: only the mouse is active, and
         // nothing can have captured it (step 2).
-        if (pointerId != pointer_capture.mouse_id) return error.NotFoundError;
+        if (pointerId != pointer_capture.mouse_id) return pointer_capture.noPointer(pointerId);
         return;
     };
     return pointer_capture.releasePointerCapture(pointers, pointerId, instance);
@@ -3157,16 +3170,19 @@ pub fn call_getElementsByTagNameNS(instance: *runtime.Instance, namespace: ?runt
     return dom.live_collections.collectionFor(instance, .{ .namespace_local_name = .{ .namespace = if (namespace) |ns| ns.asSlice() else null, .local_name = localName.asSlice() } });
 }
 
-/// Operation: focusableAreas
-/// CSS Spatial Navigation §5 - Returns focusable areas in specified direction
+/// Operation: focusableAreas (CSS Spatial Navigation 1, 5.2)
 /// Spec: https://drafts.csswg.org/css-nav-1/#dom-element-focusableareas
-///
-/// Note: Returns undefined (empty array) - spatial navigation not implemented
 pub fn call_focusableAreas(instance: *runtime.Instance, option: webidl.Opt(dictionaries.FocusableAreasOption)) anyerror!runtime.JSValue {
-    _ = instance;
-    _ = option;
-    // Spatial navigation not implemented - return undefined (empty array)
-    return runtime.JSValue.jsUndefined;
+    dom.style.engine.updateStyleForRead(instance);
+    // 1. "Let visibleOnly be false if option's mode member is present and equal to "all", or true otherwise."
+    const visible_only = !(option.wasPassed() and option.getValue().mode == ._all_);
+    // 2-3.
+    const allocator = instance.ctx.allocator;
+    const areas = try @import("html").spatial_navigation.areasIn(allocator, instance, visible_only);
+    defer allocator.free(areas);
+    // OWNED, handed to the binding.
+    const sequence = try engine.createSequenceOfPlatformObjects(engine.currentRealm() orelse instance.ctx, areas);
+    return sequence.take();
 }
 
 /// Operation: getElementsByClassName
@@ -3210,17 +3226,19 @@ pub fn call_webkitMatchesSelector(instance: *runtime.Instance, selectors: runtim
     return call_matches(instance, selectors);
 }
 
-/// Operation: spatialNavigationSearch
-/// CSS Spatial Navigation §5 - Searches for next focusable element in direction
+/// Operation: spatialNavigationSearch (CSS Spatial Navigation 1, 5.2)
 /// Spec: https://drafts.csswg.org/css-nav-1/#dom-element-spatialnavigationsearch
-///
-/// Note: Returns null - spatial navigation not implemented without layout engine
 pub fn call_spatialNavigationSearch(instance: *runtime.Instance, dir: enums.SpatialNavigationDirection, options: webidl.Opt(dictionaries.SpatialNavigationSearchOptions)) anyerror!?*runtime.Instance {
-    _ = instance;
-    _ = dir;
-    _ = options;
-    // Spatial navigation not implemented without layout engine - return null
-    return null;
+    dom.style.engine.updateStyleForRead(instance);
+    const given: dictionaries.SpatialNavigationSearchOptions = if (options.wasPassed()) options.getValue() else .{};
+    const container = if (given.container.wasPassed()) given.container.getValue() else null;
+    const candidates = if (given.candidates.wasPassed()) given.candidates.getValue() else null;
+    return @import("html").spatial_navigation.search(instance.ctx.allocator, instance, switch (dir) {
+        ._up_ => .up,
+        ._down_ => .down,
+        ._left_ => .left,
+        ._right_ => .right,
+    }, container, candidates);
 }
 
 /// Operation: getElementsByTagName
@@ -3257,15 +3275,11 @@ pub fn call_closest(instance: *runtime.Instance, selectors: runtime.DOMString) a
     return dom.selector_matching.closest(instance, selectors.asSlice());
 }
 
-/// Operation: getSpatialNavigationContainer
-/// CSS Spatial Navigation §5 - Returns spatial navigation container
+/// Operation: getSpatialNavigationContainer (CSS Spatial Navigation 1, 5.2)
 /// Spec: https://drafts.csswg.org/css-nav-1/#dom-element-getspatialnavigationcontainer
-///
-/// Note: Returns null - spatial navigation not implemented
 pub fn call_getSpatialNavigationContainer(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    _ = instance;
-    // Spatial navigation not implemented - return null
-    return error.NotImplemented;
+    dom.style.engine.updateStyleForRead(instance);
+    return @import("html").spatial_navigation.containerAround(instance) orelse error.InvalidStateError;
 }
 
 /// Operation: removeAttribute
@@ -3291,13 +3305,13 @@ pub fn call_removeAttributeNode(instance: *runtime.Instance, attr: *runtime.Inst
     // "NotFoundError" DOMException." The list contains attr when attr is the
     // node made for one of its attributes.
     var index: usize = 0;
-    const list = attrNodesOf(internal) orelse return error.NotFoundError;
+    const list = attrNodesOf(internal) orelse return notItsAttribute();
     const attributes = attrsOf(instance, internal);
     const found = while (attributes.nameAt(index)) |name| : (index += 1) {
         const link = list.get(name) orelse continue;
         if (link.isLive() and link.instance == attr) break true;
     } else false;
-    if (!found) return error.NotFoundError;
+    if (!found) return notItsAttribute();
 
     // Step 2: "Remove attr." - which sets attr's element to null.
     try removeAttributeAt(instance, internal, index);
@@ -3568,7 +3582,7 @@ pub fn call_toggleAttribute(instance: *runtime.Instance, qualifiedName: runtime.
 
     // Step 1: "If qualifiedName is not a valid attribute local name, then
     // throw an "InvalidCharacterError" DOMException."
-    if (!dom.names.isValidAttributeLocalName(qualifiedName.asSlice())) return error.InvalidCharacterError;
+    try dom.names.checkAttributeLocalName(qualifiedName.asSlice());
 
     // Step 2: lowercase for an HTML element in an HTML document.
     var buffer: [64]u8 = undefined;
@@ -3623,7 +3637,7 @@ pub fn call_setAttribute(instance: *runtime.Instance, qualifiedName: runtime.DOM
     // throw an "InvalidCharacterError" DOMException." It is only used as a
     // qualified name to find an attribute that already has it; a new one
     // takes it as its local name.
-    if (!dom.names.isValidAttributeLocalName(qualifiedName.asSlice())) return error.InvalidCharacterError;
+    try dom.names.checkAttributeLocalName(qualifiedName.asSlice());
 
     // Step 2: lowercase for an HTML element in an HTML document.
     var buffer: [64]u8 = undefined;
@@ -3885,15 +3899,15 @@ pub fn call_insertAdjacentHTML(instance: *runtime.Instance, position: runtime.DO
         "afterbegin".len => .afterbegin,
         "beforeend".len => .beforeend,
         "afterend".len => .afterend,
-        else => return error.SyntaxError,
+        else => return notAPosition(position.asSlice()),
     };
-    if (!std.mem.eql(u8, position.asSlice(), @tagName(where)) and !std.ascii.eqlIgnoreCase(position.asSlice(), @tagName(where))) return error.SyntaxError;
+    if (!std.mem.eql(u8, position.asSlice(), @tagName(where)) and !std.ascii.eqlIgnoreCase(position.asSlice(), @tagName(where))) return notAPosition(position.asSlice());
     var context = switch (where) {
-        .beforebegin, .afterend => (try interfaces.Node.get_parentNode(instance)) orelse return error.NoModificationAllowedError,
+        .beforebegin, .afterend => (try interfaces.Node.get_parentNode(instance)) orelse return notBeside(),
         .afterbegin, .beforeend => instance,
     };
     const context_type = try interfaces.Node.get_nodeType(context);
-    if (context_type == interfaces.Node.get_DOCUMENT_NODE()) return error.NoModificationAllowedError;
+    if (context_type == interfaces.Node.get_DOCUMENT_NODE()) return notBeside();
 
     // Step 4: a fragment/shadow parent, or an HTML document's html element,
     // uses a fresh HTML body only as the parsing context, never as the target.
@@ -4046,8 +4060,8 @@ pub fn call_attachShadow(instance: *runtime.Instance, init_data: dictionaries.Sh
         // else TypeError. The binding hands interface-typed dictionary
         // members over as any platform object, so the check is here; read
         // as a registry, another object's state was a garbage cast (CE2-M1).
-        if (value.stateAs(interfaces.CustomElementRegistry.State) == null) return error.TypeError;
-        if (!dom.custom_elements.isScoped(value) and value != document_registry) return error.NotSupportedError;
+        if (value.stateAs(interfaces.CustomElementRegistry.State) == null) return exception_text.fail(error.TypeError, "The member 'customElementRegistry' of ShadowRootInit is not of type 'CustomElementRegistry'.");
+        if (!dom.custom_elements.isScoped(value) and value != document_registry) return exception_text.fail(error.NotSupportedError, "The registry is another document's.");
     }
     return attachShadow(instance, init_data, registry);
 }
@@ -4069,7 +4083,7 @@ fn attachShadow(instance: *runtime.Instance, init_data: dictionaries.ShadowRootI
 
     // Step 1: "If element's namespace is not the HTML namespace, then throw a
     // NotSupportedError DOMException."
-    if (!internal.data.name.isHtml()) return error.NotSupportedError;
+    if (!internal.data.name.isHtml()) return exception_text.fail(error.NotSupportedError, "Only an HTML element can have a shadow root.");
     const namespace = internal.data.name.namespace_uri.?;
 
     // Step 2: "If element's local name is not a valid shadow host name, then
@@ -4079,7 +4093,8 @@ fn attachShadow(instance: *runtime.Instance, init_data: dictionaries.ShadowRootI
     const local_name = internal.data.name.local_name;
     // A custom element's name has a hyphen, and none of the others does.
     const may_be_custom = std.mem.indexOfScalar(u8, local_name, '-') != null;
-    if (!(if (may_be_custom) dom.names.isValidCustomElementName(local_name) else isPlainShadowHostName(local_name))) return error.NotSupportedError;
+    if (!(if (may_be_custom) dom.names.isValidCustomElementName(local_name) else isPlainShadowHostName(local_name)))
+        return exception_text.failWith(error.NotSupportedError, "An element with the name {f} cannot have a shadow root.", .{exception_text.quoted(local_name)});
 
     // Step 3: "If element's local name is a valid custom element name, or
     // element's is value is non-null": if its definition's disable shadow is
@@ -4087,7 +4102,7 @@ fn attachShadow(instance: *runtime.Instance, init_data: dictionaries.ShadowRootI
     const is_value = isValueOf(internal);
     if (may_be_custom or is_value != null) {
         if (dom.custom_elements.lookup(customElementRegistryOf(instance, internal), namespace, local_name, is_value)) |definition| {
-            if (definition.disable_shadow) return error.NotSupportedError;
+            if (definition.disable_shadow) return exception_text.fail(error.NotSupportedError, "The definition of this element has 'shadow' in its disabledFeatures.");
         }
     }
 
@@ -4102,8 +4117,8 @@ fn attachShadowRootSteps(instance: *runtime.Instance, internal: *InternalState, 
     if (rare_data.keptGet(internal.rareHolder().*, .shadow_root)) |current| {
         // 4.1-4.2: "If currentShadowRoot's declarative is false, or its mode
         // is not mode, then throw a NotSupportedError DOMException."
-        if (!dom.declarative_shadow.isDeclarative(current)) return error.NotSupportedError;
-        if (try interfaces.ShadowRoot.get_mode(current) != init_data.mode) return error.NotSupportedError;
+        if (!dom.declarative_shadow.isDeclarative(current)) return exception_text.fail(error.NotSupportedError, "This element has a shadow root already.");
+        if (try interfaces.ShadowRoot.get_mode(current) != init_data.mode) return exception_text.fail(error.NotSupportedError, "This element has a declarative shadow root of the other mode.");
         // 4.3: "Remove all of currentShadowRoot's children, in tree order."
         while (try interfaces.Node.get_firstChild(current)) |child| _ = try interfaces.Node.call_removeChild(current, child);
         // 4.4: "Set currentShadowRoot's declarative to false."
@@ -4134,6 +4149,8 @@ fn attachShadowRootSteps(instance: *runtime.Instance, internal: *InternalState, 
     // Here, in the step itself, so every attach - scripted and declarative -
     // runs it.
     dom.shadow_hosts.attached(host_base, dom.node_base.ofState(shadow_root.state));
+    // (One that is in no document has no style in it to lose, nor has one with nothing in it: most, when they are made.)
+    if (host_base.is_connected and host_base.firstChild() != null) dom.style.engine.shadowRootAttached(host_base);
     // The two keep each other from here on: script routinely holds only the
     // shadow root (`document.createElement("div").attachShadow(...)`), whose
     // `host` answers for its whole life. They are one host-including tree,
@@ -4261,8 +4278,8 @@ pub fn call_setPointerCapture(instance: *runtime.Instance, pointerId: i32) anyer
         // No traversable: the mouse is still an active pointer (steps 1-2)
         // that is in no active buttons state (step 5); any other pointerId
         // matches none.
-        if (pointerId != pointer_capture.mouse_id) return error.NotFoundError;
-        if (!connected) return error.InvalidStateError;
+        if (pointerId != pointer_capture.mouse_id) return pointer_capture.noPointer(pointerId);
+        if (!connected) return pointer_capture.notConnected();
         return;
     };
     // Step 4: "the element's node document has a locked element".

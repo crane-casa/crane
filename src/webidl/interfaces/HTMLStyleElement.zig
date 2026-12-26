@@ -245,6 +245,7 @@ pub const HTMLStyleElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };

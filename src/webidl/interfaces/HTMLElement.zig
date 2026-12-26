@@ -127,7 +127,6 @@ pub const HTMLElement = struct {
             .{ "headingReset", "get_headingReset", "set_headingReset" },
             .{ "containerTiming", "get_containerTiming", "set_containerTiming" },
             .{ "containerTimingIgnore", "get_containerTimingIgnore", "set_containerTimingIgnore" },
-            .{ "scrollParent", "get_scrollParent", null },
             .{ "offsetParent", "get_offsetParent", null },
             .{ "offsetTop", "get_offsetTop", null },
             .{ "offsetLeft", "get_offsetLeft", null },
@@ -282,6 +281,7 @@ pub const HTMLElement = struct {
             .{ "showPopover", "call_showPopover", 0 },
             .{ "hidePopover", "call_hidePopover", 0 },
             .{ "togglePopover", "call_togglePopover", 0 },
+            .{ "scrollParent", "call_scrollParent", 0 },
             .{ "focus", "call_focus", 0 },
             .{ "blur", "call_blur", 0 },
         });
@@ -293,6 +293,7 @@ pub const HTMLElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };
@@ -432,7 +433,6 @@ pub const HTMLElement = struct {
             .{ "headingReset", "get_headingReset", "set_headingReset" },
             .{ "containerTiming", "get_containerTiming", "set_containerTiming" },
             .{ "containerTimingIgnore", "get_containerTimingIgnore", "set_containerTimingIgnore" },
-            .{ "scrollParent", "get_scrollParent", null },
             .{ "offsetParent", "get_offsetParent", null },
             .{ "offsetTop", "get_offsetTop", null },
             .{ "offsetLeft", "get_offsetLeft", null },
@@ -721,7 +721,6 @@ pub const HTMLElement = struct {
         .get_onwheel = if (implemented.get_onwheel) &get_onwheel else null,
         .get_outerText = if (implemented.get_outerText) &get_outerText else null,
         .get_popover = if (implemented.get_popover) &get_popover else null,
-        .get_scrollParent = if (implemented.get_scrollParent) &get_scrollParent else null,
         .get_spellcheck = if (implemented.get_spellcheck) &get_spellcheck else null,
         .get_style = if (implemented.get_style) &get_style else null,
         .get_tabIndex = if (implemented.get_tabIndex) &get_tabIndex else null,
@@ -870,6 +869,7 @@ pub const HTMLElement = struct {
         .call_click = if (implemented.call_click) &call_click else null,
         .call_focus = if (implemented.call_focus) &call_focus else null,
         .call_hidePopover = if (implemented.call_hidePopover) &call_hidePopover else null,
+        .call_scrollParent = if (implemented.call_scrollParent) &call_scrollParent else null,
         .call_showPopover = if (implemented.call_showPopover) &call_showPopover else null,
         .call_togglePopover = if (implemented.call_togglePopover) &call_togglePopover else null,
 
@@ -1310,11 +1310,6 @@ pub const HTMLElement = struct {
 
         if (comptime @hasDecl(HTMLElementImpl, "set_containerTimingIgnore")) return try HTMLElementImpl.set_containerTimingIgnore(instance, value);
         try reflection.set(bool, instance, .{ .name = "containertimingignore" }, value);
-    }
-
-    pub fn get_scrollParent(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_scrollParent) @compileError("HTMLElementImpl declares no get_scrollParent: HTMLElement.scrollParent is not implemented");
-        return try HTMLElementImpl.get_scrollParent(instance);
     }
 
     pub fn get_offsetParent(instance: *runtime.Instance) anyerror!?*runtime.Instance {
@@ -1765,6 +1760,11 @@ pub const HTMLElement = struct {
 
     pub const call_focus = mixins.HTMLOrSVGOrMathMLElement.call_focus;
 
+    pub fn call_scrollParent(instance: *runtime.Instance) anyerror!?*runtime.Instance {
+        if (comptime !implemented.call_scrollParent) @compileError("HTMLElementImpl declares no call_scrollParent: HTMLElement.scrollParent is not implemented");
+        return try HTMLElementImpl.call_scrollParent(instance);
+    }
+
     /// Direct members (codegen direct_members.zig): each is a function of its
     /// object alone, which the binding answers a call with.
     pub const direct_set_title = HTMLElementImpl.direct_set_title;
@@ -1996,7 +1996,6 @@ pub const HTMLElement = struct {
         .set_containerTiming = true,
         .get_containerTimingIgnore = true,
         .set_containerTimingIgnore = true,
-        .get_scrollParent = @hasDecl(HTMLElementImpl, "get_scrollParent"),
         .get_offsetParent = true,
         .get_offsetTop = true,
         .get_offsetLeft = true,
@@ -2242,6 +2241,7 @@ pub const HTMLElement = struct {
         .call_togglePopover = @hasDecl(HTMLElementImpl, "call_togglePopover"),
         .call_hidePopover = @hasDecl(HTMLElementImpl, "call_hidePopover"),
         .call_focus = mixins.HTMLOrSVGOrMathMLElement.implemented.call_focus,
+        .call_scrollParent = @hasDecl(HTMLElementImpl, "call_scrollParent"),
         .call_constructor = @hasDecl(HTMLElementImpl, "call_constructor"),
     };
 

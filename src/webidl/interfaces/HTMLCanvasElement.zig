@@ -242,6 +242,7 @@ pub const HTMLCanvasElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };

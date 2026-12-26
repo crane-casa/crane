@@ -307,13 +307,13 @@ fn initializeResponse(instance: *runtime.Instance, init_dict: dictionaries.Respo
     // 1. If init["status"] is not in the range 200 to 599, inclusive, then
     //    throw a RangeError.
     if (init_dict.status) |status| {
-        if (status < 200 or status > 599) return error.RangeError;
+        if (status < 200 or status > 599) return runtime.exception_text.failWith(error.RangeError, "The status must be from 200 to 599, and {d} is not.", .{status});
     }
 
     // 2. If init["statusText"] is not the empty string and does not match
     //    the reason-phrase token production, then throw a TypeError.
     if (init_dict.statusText) |status_text| {
-        if (!isReasonPhrase(status_text)) return error.TypeError;
+        if (!isReasonPhrase(status_text)) return runtime.exception_text.failWith(error.TypeError, "{f} is not a valid status text.", .{runtime.exception_text.quoted(status_text)});
     }
 
     // 3. Set response's response's status to init["status"].
@@ -328,26 +328,13 @@ fn initializeResponse(instance: *runtime.Instance, init_dict: dictionaries.Respo
     // 5. If init["headers"] exists, then fill response's headers with it:
     //    Headers' "append" for each pair under its guard, "response" - an
     //    invalid pair throws, a forbidden response-header name is left out.
-    if (init_dict.headers) |headers_init| {
-        const headers_class = fetch.webidl.headers;
-        const list = &internal.response.header_list;
-        switch (headers_init) {
-            .sequence_byte_string_sequence => |outer_seq| {
-                try headers_class.fillFromSequence(internal.response.allocator, list, .response, outer_seq);
-            },
-            .byte_string_byte_string_record => |entries| {
-                for (entries) |entry| {
-                    try headers_class.append(internal.response.allocator, list, .response, entry.key, entry.value);
-                }
-            },
-        }
-    }
+    if (init_dict.headers) |headers_init| try @import("dom").script_headers.fill(internal.response.allocator, &internal.response.header_list, .response, headers_init);
 
     // 6. If body is non-null, then:
     const b = body orelse return;
     // 6.1. If response's status is a null body status, then throw a
     //      TypeError.
-    if (fetch.internal.isNullBodyStatus(internal.response.status)) return error.TypeError;
+    if (fetch.internal.isNullBodyStatus(internal.response.status)) return runtime.exception_text.failWith(error.TypeError, "A response with the status {d} has no body.", .{internal.response.status});
     // 6.2. Set response's body to body's body.
     internal.response.body = b.takeBody();
     if (b.stream) |stream| {
@@ -563,7 +550,7 @@ pub fn call_clone(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const internal = internalOf(instance);
 
     // Step 1: If this is unusable, throw TypeError
-    if (isUnusable(instance)) return error.TypeError;
+    if (isUnusable(instance)) return fetch_body.unusable();
 
     // Step 2: Clone the internal response. A body still arriving is teed at
     // its pipe - "clone a body" tees its stream - so the clone reads its own

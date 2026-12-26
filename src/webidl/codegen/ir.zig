@@ -374,7 +374,8 @@ pub const IR = struct {
     /// attribute, or a named operation, `merged` already has:
     /// - listed in member_overrides.zig: the declaration from the file the
     ///   entry names takes the member's place, whichever came first - an
-    ///   operation is replaced, not given an overload;
+    ///   operation is replaced, not given an overload - and may be of another
+    ///   kind: an operation for an attribute;
     /// - otherwise, when either declaration comes from a supplementary file:
     ///   error.DuplicateMember - Crane's own IDL may not restate a member
     ///   silently;
@@ -394,19 +395,20 @@ pub const IR = struct {
                 try rest.append(self.allocator, member);
                 continue;
             };
-            _ = memberIndex(merged.members.items, member) orelse {
+            const overridden = member_overrides.find(self.overrides, name, member_name);
+            if (memberIndex(merged.members.items, member) == null and (overridden == null or otherKindIndex(merged.members.items, member) == null)) {
                 if (incoming_supplementary) try from_supplementary.put(member_name, {});
                 try rest.append(self.allocator, member);
                 continue;
-            };
-            if (member_overrides.find(self.overrides, name, member_name)) |override| {
+            }
+            if (overridden) |override| {
                 if (!std.mem.eql(u8, override.file, file)) {
                     // The replaced declaration, after the replacing one: the
                     // replacing one moves to its place (the next of its
                     // overloads still in `merged`: each earlier one moved
                     // already), and it is dropped - the members keep the
                     // order they have without the override.
-                    if (nthMemberIndex(merged.members.items, member, 0)) |at| {
+                    if (nthMemberIndex(merged.members.items, member, 0) orelse otherKindIndex(merged.members.items, member)) |at| {
                         try rest.append(self.allocator, merged.members.orderedRemove(at));
                     }
                     continue;
@@ -417,7 +419,7 @@ pub const IR = struct {
                 // no k-th counterpart after the merged ones.
                 const ordinal = ordinals.get(member_name) orelse 0;
                 try ordinals.put(member_name, ordinal + 1);
-                if (nthMemberIndex(merged.members.items, member, ordinal)) |at| {
+                if (nthMemberIndex(merged.members.items, member, ordinal) orelse (if (ordinal == 0) otherKindIndex(merged.members.items, member) else null)) |at| {
                     merged.members.items[at] = member;
                 } else {
                     try rest.append(self.allocator, member);
@@ -504,6 +506,18 @@ pub const IR = struct {
             if (member.type == .operation and candidate.operation.?.static != member.operation.?.static) continue;
             if (seen == ordinal) return i;
             seen += 1;
+        }
+        return null;
+    }
+
+    /// The index of the member of `members` that has the name of `member` and is
+    /// of another kind: the attribute, where `member` is an operation. Only a
+    /// member that member_overrides.zig lists may stand for one.
+    fn otherKindIndex(members: []const types.Member, member: types.Member) ?usize {
+        const wanted = replaceableName(member) orelse return null;
+        for (members, 0..) |candidate, i| {
+            if (candidate.type == member.type) continue;
+            if (std.mem.eql(u8, replaceableName(candidate) orelse continue, wanted)) return i;
         }
         return null;
     }

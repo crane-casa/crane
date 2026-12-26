@@ -25,6 +25,8 @@ const invariant = @import("invariant");
 const runtime = @import("runtime");
 const NodeBase = @import("node_base.zig").NodeBase;
 const canvas_path = @import("canvas_path.zig");
+const document_animations = @import("smil/document_animations.zig");
+const motion = @import("smil/motion.zig");
 const character_data = @import("character_data.zig");
 const clip_shapes = @import("clip_shapes.zig");
 const document_internals = @import("document_internals.zig");
@@ -33,6 +35,7 @@ const image_sources = @import("image_sources.zig");
 const instance_bridge = @import("instance_bridge.zig");
 const layout_source = @import("layout_source.zig");
 const path_length = @import("path_length.zig");
+const path_overlap = @import("path_overlap.zig");
 const platform = @import("platform");
 const style_engine = @import("style/engine.zig");
 const svg_fragments = @import("svg_fragments.zig");
@@ -40,6 +43,7 @@ const svg_lengths = @import("svg_lengths.zig");
 const svg_reflection = @import("svg_reflection.zig");
 const svg_resources = @import("style/svg_resources.zig");
 const svg_text = @import("svg_text.zig");
+const svg_conditions = @import("svg_conditions.zig");
 const svg_use_shadow = @import("svg_use_shadow.zig");
 const svg_values = @import("svg_values.zig");
 const tree_ordered_map = @import("tree_ordered_map.zig");
@@ -93,11 +97,7 @@ pub fn outlineLeaves(allocator: Allocator, commands: []const canvas_path.Command
 }
 
 /// Of a clip path alone: nobody measures its letters, and a text in it clips all away. APPROXIMATION.
-const no_page: Host = .{ .prefersLanguage = &prefersNone, .measureText = &measuresNothing };
-
-fn prefersNone(_: *runtime.Instance, _: []const u8) bool {
-    return false;
-}
+const no_page: Host = .{ .measureText = &measuresNothing };
 
 fn measuresNothing(_: *runtime.Instance, _: *const platform.LayoutStyle, _: []const u8, _: []f64) ?platform.TextMeasure {
     return null;
@@ -105,8 +105,6 @@ fn measuresNothing(_: *runtime.Instance, _: *const platform.LayoutStyle, _: []co
 
 /// What a drawing asks of the page that it is on.
 pub const Host = struct {
-    /// Whether one of the languages of `svg`'s user is the language tag `tag`, or begins it with a hyphen after.
-    prefersLanguage: *const fn (svg: *runtime.Instance, tag: []const u8) bool,
     /// platform.measureText for the Browser of `svg`.
     measureText: *const fn (svg: *runtime.Instance, style: *const platform.LayoutStyle, text: []const u8, advances: []f64) ?platform.TextMeasure,
 };
@@ -118,8 +116,20 @@ pub const Box = struct {
     right: f64,
     bottom: f64,
 
+    const everywhere: Box = .{ .left = -std.math.inf(f64), .top = -std.math.inf(f64), .right = std.math.inf(f64), .bottom = std.math.inf(f64) };
+
     fn ofRect(r: Rect) Box {
         return .{ .left = r.x, .top = r.y, .right = r.x + r.width, .bottom = r.y + r.height };
+    }
+
+    /// The box of a rectangle that a page made: one of a negative size has its corner at the other end, and one of no size is a point, as small as
+    /// can be.
+    fn between(r: Rect) Box {
+        const least = 1e-4;
+        var out: Box = .{ .left = @min(r.x, r.x + r.width), .top = @min(r.y, r.y + r.height), .right = @max(r.x, r.x + r.width), .bottom = @max(r.y, r.y + r.height) };
+        if (out.right - out.left < least) out.right = out.left + least;
+        if (out.bottom - out.top < least) out.bottom = out.top + least;
+        return out;
     }
 
     fn rect(self: Box) Rect {
@@ -312,7 +322,111 @@ const Kind = enum {
     fn isText(self: Kind) bool {
         return self == .text or self == .span;
     }
+
+    /// SVG 2 10.1, "shape element".
+    fn isShape(self: Kind) bool {
+        return switch (self) {
+            .circle, .ellipse, .line, .path, .polygon, .polyline, .rect => true,
+            else => false,
+        };
+    }
 };
+
+/// What `node` is to the drawing that it is in.
+fn kindIn(reader: NodeReader, node: *const NodeBase) Kind {
+    if (node.node_type != NodeBase.ELEMENT_NODE) return .none;
+    const name = reader.viewOf(node).name;
+    if (name.namespace != .svg) return .none;
+    const kind = Kind.names.get(name.local_name) orelse return .none;
+    return if (kind == .container and std.mem.eql(u8, name.local_name, "a") and textAround(reader, node) != null) .span else kind;
+}
+
+/// The `text` element that `node` is in, with nothing but parts of a text between them.
+fn textAround(reader: NodeReader, node: *const NodeBase) ?*NodeBase {
+    var at = node.parent_node;
+    while (at) |parent| : (at = parent.parent_node) {
+        if (parent.node_type != NodeBase.ELEMENT_NODE) return null;
+        const name = reader.viewOf(parent).name;
+        if (name.namespace != .svg) return null;
+        switch (Kind.names.get(name.local_name) orelse return null) {
+            .text => return parent,
+            .span => {},
+            else => if (!std.mem.eql(u8, name.local_name, "a")) return null,
+        }
+    }
+    return null;
+}
+
+/// Whether `node` is a part of the text that `holder`, a `text` element or a part of one, holds. A `textPath` in a `tspan` is none (11.8.1:
+/// it is no text content child element of that; so in all three browsers).
+fn isPartOf(reader: NodeReader, node: *const NodeBase, holder: *const NodeBase) bool {
+    if (kindIn(reader, node) != .span) return false;
+    if (!std.mem.eql(u8, reader.viewOf(node).name.local_name, "textPath")) return true;
+    const around = reader.viewOf(holder).name.local_name;
+    return std.mem.eql(u8, around, "text") or std.mem.eql(u8, around, "a");
+}
+
+/// Whether SVG draws such an element at all: of the symbols, one "that is instanced by a use element", and not the one that it is an
+/// instance of (5.5).
+fn mayBeDrawn(node: *const NodeBase, kind: Kind) bool {
+    return kind != .none and (kind != .symbol or useOf(node) != null);
+}
+
+/// Whether `node`, which is `kind`, is among what `holder`, the element around it, draws. `asks_languages` as in `svg_conditions.hold`.
+fn holds(reader: NodeReader, holder: *NodeBase, node: *const NodeBase, kind: Kind, asks_languages: *bool) bool {
+    return switch (kindIn(reader, holder)) {
+        .container, .svg, .symbol => kind != .span,
+        // Its instances, and none of its own children.
+        .use => node.parent_node != holder,
+        .@"switch" => kind != .span and svg_conditions.chosenOf(holder, asks_languages) == node,
+        .text, .span => isPartOf(reader, node, holder),
+        else => false,
+    };
+}
+
+/// Whether the drawings that `element` is in draw it, whatever its style and those around it say (style.engine `isRenderedForFocus` has those): what is in a
+/// `defs`, a `clipPath` or a gradient, a `symbol` itself, a `title` and what a condition or a `switch` leaves out are drawn nowhere, however they are styled
+/// (SVG 2 3.2, "never-rendered element"; 5.6), nor is HTML in a `foreignObject` there. An element in no drawing is held by none.
+///
+/// Blink and Gecko ask the box: one below a LayoutSVGHiddenContainer takes no focus, nor a frame that has NS_FRAME_IS_NONDISPLAY. Here it is the tree that says
+/// so, and says it only of an element that is asked about.
+///
+/// HTML that a script put into a drawing with no `foreignObject` around it, which no browser draws, is not looked for in a document that never had one: that
+/// would be a walk for each element of a page.
+pub fn isDrawable(element: *NodeBase) bool {
+    const reader = NodeReader.of(runtime.BrowserScope.ofInstance(element.instance())) orelse return true;
+    var asks_languages = false;
+    var at = element;
+    while (true) {
+        const view = reader.viewOf(at);
+        const is_svg = view.name.namespace == .svg;
+        if (!is_svg) if (at.getNodeDocument()) |document| if (!document.documentBits().foreign_objects_seen) return true;
+        const kind = if (is_svg) kindIn(reader, at) else .none;
+        if (is_svg and !(mayBeDrawn(at, kind) and svg_conditions.hold(view, at.instance(), &asks_languages))) return false;
+        var holder = style_engine.whatItIsIn(at) orelse return !is_svg or kind == .svg;
+        while (holder.node_type != NodeBase.ELEMENT_NODE) holder = style_engine.whatItIsIn(holder) orelse return !is_svg or kind == .svg;
+        const held = switch (kindIn(reader, holder)) {
+            // What begins there is none of the drawing around it (8.8).
+            .foreign_object => !is_svg or kind == .svg,
+            else => if (reader.viewOf(holder).name.namespace != .svg) !is_svg or kind == .svg else is_svg and holds(reader, holder, at, kind, &asks_languages),
+        };
+        if (!held) return false;
+        at = holder;
+    }
+}
+
+/// What `node` is for "find the non-container graphics elements" (SVG 2 5.13.2): one that holds others, one that is drawn by itself - a `use`
+/// element too, which is in the lists of what a rectangle has - or neither.
+pub fn roleOf(node: *const NodeBase) enum { container, graphics, other } {
+    if (node.node_type != NodeBase.ELEMENT_NODE) return .other;
+    const name = element_data.ofElement(node).name;
+    if (name.namespace != .svg) return .other;
+    return switch (Kind.names.get(name.local_name) orelse return .other) {
+        .container, .@"switch", .svg => .container,
+        .use, .circle, .ellipse, .line, .path, .polygon, .polyline, .rect, .foreign_object, .image, .text => .graphics,
+        .none, .symbol, .span => .other,
+    };
+}
 
 /// The outermost svg element of the drawing that `element` is in: itself for one. Null for an element that is in none.
 pub fn outermostOf(element: *NodeBase) ?*NodeBase {
@@ -459,6 +573,8 @@ pub const Drawing = struct {
     unsettled: bool = false,
     /// The texts that no memo has: this read's own.
     texts: ?*OwnTexts = null,
+    /// An `animateMotion` moves an element of the document (`motionOf`).
+    moves: bool = false,
 
     const OwnTexts = struct { arena: std.heap.ArenaAllocator, known: Memo.Texts = .empty };
 
@@ -597,7 +713,15 @@ pub const Drawing = struct {
 
     fn of(allocator: Allocator, svg: *NodeBase, place: Rect, host: *const Host) ?Drawing {
         const reader = NodeReader.of(runtime.BrowserScope.ofInstance(svg.instance())) orelse return null;
-        return .{ .allocator = allocator, .reader = reader, .svg = svg, .place = place, .host = host };
+        const document = if (svg.documentIsLive()) svg.documentInstance() else null;
+        return .{
+            .allocator = allocator,
+            .reader = reader,
+            .svg = svg,
+            .place = place,
+            .host = host,
+            .moves = if (document) |its| document_animations.hasMotions(its) else false,
+        };
     }
 
     // ------------------------------------------------------------------------------------------------------------------------------------
@@ -731,15 +855,7 @@ pub const Drawing = struct {
         if (!mayBeDrawn(node, kind)) return null;
         if (node != self.svg) {
             const holder = svg_fragments.elementAbove(node) orelse return null;
-            const holds = switch (self.kindOf(holder)) {
-                .container, .svg, .symbol => true,
-                // Its instances, and none of its own children.
-                .use => node.parent_node != holder,
-                .@"switch" => (try self.chosenOf(holder)) == node,
-                .text, .span => self.isPartOf(node, holder),
-                else => false,
-            };
-            if (!holds) return null;
+            if (!holds(self.reader, holder, node, kind, &self.unsettled)) return null;
         }
         const held = (try self.styleOf(node)) orelse return null;
         defer held.release();
@@ -969,9 +1085,142 @@ pub const Drawing = struct {
         return out;
     }
 
-    fn found(allocator: Allocator, element: *NodeBase, first: usize, out: *std.ArrayList(*NodeBase)) Error!void {
+    /// The elements of `svg`, the drawing's outermost one or one in it, of which some or all is within `rect`: the shapes, pictures and texts, in
+    /// the order of the tree, and for what a `use` element shows that element (SVG 2 5.13.2, "find the intersecting or enclosed descendants").
+    /// Appended to `out`, a list of `allocator`'s.
+    ///
+    /// The rectangle is one of the coordinates that `svg` itself is in, before its viewBox: pixels of the outermost one's content box. SVG 1.1 says so
+    /// ("the values are in the initial coordinate system for the current svg element", 5.11.2), and Chrome and Safari have it so; SVG 2 says
+    /// "the current svg element's coordinate system". Firefox has none of the four methods.
+    ///
+    /// "Let region be the shape in child's coordinate system that is sensitive to hit detection, taking into account the rules for
+    /// interpreting child's pointer-events value." It is the shape itself, not the box around it: an outline that has no fill has nothing within a
+    /// rectangle inside of it (as in Chrome 159; Safari takes the boxes). A side that both have is nothing that both have (Chrome counts it). Of
+    /// what a clip path leaves it is the box, and a dashed line has no gaps here.
+    pub fn elementsIn(self: *Drawing, allocator: Allocator, svg: *NodeBase, rect: Rect, part: Part, out: *std.ArrayList(*NodeBase)) Error!void {
+        if (svg != self.svg and try self.placedOf(svg) == null) return;
+        const first = out.items.len;
+        const within = Box.between(rect);
+        const from = try self.own(svg, .svg);
+        var levels: std.ArrayList(Level) = .empty;
+        defer levels.deinit(self.allocator);
+        try levels.append(self.allocator, .{ .node = svg, .kind = .svg, .matrix = from, .seen = (try self.clippedBox(svg, .svg, from, .everywhere)) orelse return });
+        while (levels.items.len > 0) {
+            const top = &levels.items[levels.items.len - 1];
+            const child = (try self.nextDrawn(top, .first_last)) orelse {
+                _ = levels.pop();
+                continue;
+            };
+            const kind = self.kindOf(child);
+            const matrix = top.matrix.multiply(try self.own(child, kind));
+            const seen = (try self.clippedBox(child, kind, matrix, top.seen)) orelse continue;
+            if (kind.hasChildren()) {
+                try levels.append(self.allocator, .{ .node = child, .kind = kind, .matrix = matrix, .seen = seen });
+                continue;
+            }
+            if (!try self.isWithin(child, kind, matrix, within, seen, part)) continue;
+            const element = shownAs(child) orelse continue;
+            // (What a use element shows comes in one go.)
+            if (out.items.len == first or out.items[out.items.len - 1] != element) try out.append(allocator, element);
+        }
+    }
+
+    pub const Part = enum { some, all };
+
+    /// Whether some or all of where `node` takes a pointer is in `rect`; both are in the coordinates that `matrix` takes its own to, and `seen` is the
+    /// box of what is to be seen of it.
+    fn isWithin(self: *Drawing, node: *NodeBase, kind: Kind, matrix: Matrix, rect: Box, seen: Box, part: Part) Error!bool {
+        // What is left of the rectangle for it to be in. (Of what is left out nothing is outside of the rectangle either.)
+        const left = rect.within(seen) orelse return false;
+        const back = matrix.invert() orelse return false;
+        var corners: path_overlap.Quad = .{ .{ .x = left.left, .y = left.top }, .{ .x = left.right, .y = left.top }, .{ .x = left.right, .y = left.bottom }, .{ .x = left.left, .y = left.bottom } };
+        for (&corners) |*corner| corner.* = back.apply(corner.*);
+        if (kind == .text) return self.isTextWithin(node, matrix, rect, seen, corners, part);
+
+        const held = (try self.styleOf(node)) orelse return false;
+        defer held.release();
+        const style = held.style;
+        var asked: Asked = .{ .fill = .any, .stroke = .no };
+        const is_box = style.keyword(.pointer_events) == .bounding_box;
+        if (!is_box) asked = Asked.of(style, .pointer) orelse return false;
+        const is_filled = is_box or kind == .image or kind == .foreign_object or
+            kind != .line and (asked.fill == .any or asked.fill == .painted and paints(node, style.get(.fill)));
+        const stroke = if (is_box or kind == .image or kind == .foreign_object or asked.stroke == .no or asked.stroke == .painted and !paints(node, style.get(.stroke)))
+            null
+        else
+            try self.lineOf(node, style);
+
+        var room: Path = .{};
+        defer room.deinit(self.allocator);
+        const commands = (try self.commandsOf(node, kind, style, &room)) orelse return false;
+        switch (part) {
+            .all => {
+                var box: Bounds = .{};
+                if (stroke) |line| try self.strokeBounds(&box, node, style, commands, line, matrix);
+                if (is_filled) {
+                    var drawn: Path = .{};
+                    defer drawn.deinit(self.allocator);
+                    try drawn.appendTransformed(self.allocator, commands, matrix);
+                    box.path(drawn.commands.items);
+                }
+                return isBoxWithin((box.box orelse return false).within(seen) orelse return false, rect);
+            },
+            .some => {
+                const flattening = canvas_path.flatteningUnder(matrix);
+                const rule: canvas_path.FillRule = if (style.keyword(.fill_rule) == .evenodd) .evenodd else .nonzero;
+                if (is_filled and try path_overlap.fillIsIn(self.allocator, commands, rule, corners, flattening)) return true;
+                const line = stroke orelse return false;
+                if (style.keyword(.vector_effect) != .non_scaling_stroke) return path_overlap.strokeIsIn(self.allocator, commands, line.width, corners, flattening);
+                // As wide on the page as it says: it is looked at there.
+                const on_page = try self.matrixOf(node, .page);
+                for (&corners) |*corner| corner.* = on_page.apply(corner.*);
+                var drawn: Path = .{};
+                defer drawn.deinit(self.allocator);
+                try drawn.appendTransformed(self.allocator, commands, on_page);
+                return path_overlap.strokeIsIn(self.allocator, drawn.commands.items, line.width, corners, .{});
+            },
+        }
+    }
+
+    /// `isWithin` of a text: of its letters' cells, those that take a pointer.
+    fn isTextWithin(self: *Drawing, node: *NodeBase, matrix: Matrix, rect: Box, seen: Box, corners: path_overlap.Quad, part: Part) Error!bool {
+        const text = try self.textOf(node);
+        var run: ?*const svg_text.Text.Run = null;
+        var takes_it = false;
+        var box: Bounds = .{};
+        for (text.letters, 0..) |letter, i| {
+            if (letter.hidden) continue;
+            if (run != text.runOf(i)) {
+                run = text.runOf(i);
+                takes_it = try self.letterTakes(run.?.element, .pointer);
+            }
+            if (!takes_it) continue;
+            const its = text.cornersOf(i, 0);
+            var cell: [4]canvas_path.Command = undefined;
+            // (Its corners are the upper two and the lower two, each from the left.)
+            for ([_]usize{ 0, 1, 3, 2 }, &cell, 0..) |corner, *command, at| {
+                const point: Point = .{ .x = its[corner][0], .y = its[corner][1] };
+                command.* = if (at == 0) .{ .move = point } else .{ .line = point };
+                box.point(matrix.apply(point));
+            }
+            if (part == .some and try path_overlap.fillIsIn(self.allocator, &cell, .nonzero, corners, .{})) return true;
+        }
+        return part == .all and isBoxWithin((box.box orelse return false).within(seen) orelse return false, rect);
+    }
+
+    fn isBoxWithin(box: Box, around: Box) bool {
+        return box.left >= around.left and box.top >= around.top and box.right <= around.right and box.bottom <= around.bottom;
+    }
+
+    /// The element of the document that shows `element`: itself, or for one that a `use` element shows that element.
+    fn shownAs(element: *NodeBase) ?*NodeBase {
         var node = element;
-        while (svg_use_shadow.useHostOfRoot(node.getRoot())) |use| node = instance_bridge.getNodeBase(use) orelse return;
+        while (svg_use_shadow.useHostOfRoot(node.getRoot())) |use| node = instance_bridge.getNodeBase(use) orelse return null;
+        return node;
+    }
+
+    fn found(allocator: Allocator, element: *NodeBase, first: usize, out: *std.ArrayList(*NodeBase)) Error!void {
+        const node = shownAs(element) orelse return;
         if (std.mem.indexOfScalar(*NodeBase, out.items[first..], node) == null) try out.append(allocator, node);
     }
 
@@ -990,14 +1239,12 @@ pub const Drawing = struct {
         /// It, or an element around it, does not show all of itself (`itemsOf`).
         clipped: bool = false,
         box: Bounds = .{},
+        /// What it and the elements around it leave to be seen, by its box (`elementsIn`).
+        seen: Box = .everywhere,
     };
 
     fn kindOf(self: *const Drawing, node: *const NodeBase) Kind {
-        if (node.node_type != NodeBase.ELEMENT_NODE) return .none;
-        const name = self.reader.viewOf(node).name;
-        if (name.namespace != .svg) return .none;
-        const kind = Kind.names.get(name.local_name) orelse return .none;
-        return if (kind == .container and std.mem.eql(u8, name.local_name, "a") and self.textAbove(node) != null) .span else kind;
+        return kindIn(self.reader, node);
     }
 
     /// The next child of `level` that is drawn, in the order that it is drawn or from the last one back.
@@ -1005,7 +1252,7 @@ pub const Drawing = struct {
         while (true) {
             const child = switch (level.kind) {
                 .use => if (level.child == null) try self.shownBy(level.node) else null,
-                .@"switch" => if (level.child == null) try self.chosenOf(level.node) else null,
+                .@"switch" => if (level.child == null) svg_conditions.chosenOf(level.node, &self.unsettled) else null,
                 else => switch (order) {
                     .first_last => if (level.child) |seen| seen.next_sibling else level.node.firstChild(),
                     .last_first => if (level.child) |seen| seen.previousSibling() else level.node.lastChild(),
@@ -1048,35 +1295,9 @@ pub const Drawing = struct {
         return try self.standing(node, kind) != .away;
     }
 
-    /// Whether SVG draws such an element at all: of the symbols, one "that is instanced by a use element", and not the one that it is an
-    /// instance of (5.5).
-    fn mayBeDrawn(node: *const NodeBase, kind: Kind) bool {
-        return kind != .none and (kind != .symbol or useOf(node) != null);
-    }
-
-    /// The child of a `switch` that is drawn: "the first child for which these attributes evaluate to true" (5.6.3).
-    fn chosenOf(self: *Drawing, node: *NodeBase) Error!?*NodeBase {
-        var child = node.firstChild();
-        while (child) |one| : (child = one.next_sibling) {
-            if (self.kindOf(one) != .none and self.conditionsHold(one)) return one;
-        }
-        return null;
-    }
-
-    /// The conditional processing attributes. Crane has none of the extensions that `requiredExtensions` could name, and an empty list of
-    /// them is false (5.6.4); one of the tags of `systemLanguage` is to be a language that the user prefers, or to begin with one (5.6.5).
+    /// Whether what the conditional processing attributes of `node` ask holds.
     fn conditionsHold(self: *Drawing, node: *const NodeBase) bool {
-        const view = self.reader.viewOf(node);
-        if (view.findValue(null, "requiredExtensions") != null) return false;
-        const languages = view.findValue(null, "systemLanguage") orelse return true;
-        // The user's languages may be others with nothing changed.
-        self.unsettled = true;
-        var tags = std.mem.splitScalar(u8, languages, ',');
-        while (tags.next()) |one| {
-            const tag = std.mem.trim(u8, one, " \t\n\r\x0c");
-            if (tag.len > 0 and self.host.prefersLanguage(self.svg.instance(), tag)) return true;
-        }
-        return false;
+        return svg_conditions.hold(self.reader.viewOf(node), node.instance(), &self.unsettled);
     }
 
     /// The computed style of `node`, HELD.
@@ -1135,6 +1356,9 @@ pub const Drawing = struct {
         } else if (kind == .symbol) return matrix;
         // What is in a text is where the text has it: no `transform` is for it.
         if (kind == .none or kind == .span) return matrix;
+        if (self.moves) if (try self.motionOf(node)) |moved| {
+            matrix = matrix.multiply(moved);
+        };
         if (style) |computed| {
             if (displayed(computed, kind) == .stripped) return matrix;
             if (css.used_transform.transforms(computed)) {
@@ -1148,6 +1372,59 @@ pub const Drawing = struct {
         const at = try self.placeIn(node);
         const size = try self.sizeOf(node);
         return matrix.translate(at.x, at.y).multiply(self.viewBoxOf(node, size[0], size[1]));
+    }
+
+    /// What the `animateMotion` elements that move `node` make of its place now: "a supplemental transformation matrix [...] applied on top of
+    /// any transformations due to the target element's transform property" (SVG Animations 2 2.15). Null where none does.
+    fn motionOf(self: *Drawing, node: *NodeBase) Error!?Matrix {
+        const element = node.registeredInstance() orelse return null;
+        const document = if (node.documentIsLive()) node.documentInstance() else null;
+        const borrowed = document_animations.motionsOf(document orelse return null, element);
+        if (borrowed.len == 0) return null;
+        // A path may be found by a read of a style, which may look at the animations again.
+        const layers = try self.allocator.dupe(document_animations.MotionLayer, borrowed);
+        defer self.allocator.free(layers);
+        const lengths: Lengths = .{ .element = element };
+        var moved: ?Matrix = null;
+        for (layers) |layer| {
+            var attributes = document_animations.motionAttributes(layer) orelse continue;
+            var room: Path = .{};
+            defer room.deinit(self.allocator);
+            attributes.path = try self.motionPath(layer.animation.instance, &room);
+            if (try motion.matrixAt(self.allocator, attributes, lengths, layer.moment, moved orelse .identity)) |m| moved = m;
+        }
+        return moved;
+    }
+
+    /// A length of a motion's `values`, `from`, `to` or `by`, in the coordinates of the element that it moves.
+    const Lengths = struct {
+        element: *runtime.Instance,
+
+        pub fn x(self: Lengths, length: svg_values.Length) f64 {
+            return svg_lengths.toUserUnits64(length, .{ .element = self.element, .direction = .horizontal });
+        }
+        pub fn y(self: Lengths, length: svg_values.Length) f64 {
+            return svg_lengths.toUserUnits64(length, .{ .element = self.element, .direction = .vertical });
+        }
+    };
+
+    /// The path that `animation`, an `animateMotion`, goes along, if it is not one of points: the outline of the shape that an `mpath` in it
+    /// names, displayed or not, or that of its `path`. BORROWED: the memo's, or what is in `room` now. An `mpath` that names no shape says
+    /// nothing, as in Chrome.
+    fn motionPath(self: *Drawing, animation: *runtime.Instance, room: *Path) Error!?[]const canvas_path.Command {
+        const base = instance_bridge.getNodeBase(animation) orelse return null;
+        var at = base.firstChild();
+        while (at) |child| : (at = child.next_sibling) {
+            if (child.node_type != NodeBase.ELEMENT_NODE) continue;
+            const name = element_data.ofElement(child).name;
+            if (name.namespace != .svg or !std.mem.eql(u8, name.local_name, "mpath")) continue;
+            const target = (try svg_use_shadow.targetInDocument(self.allocator, child.instance())) orelse continue;
+            if (!self.kindOf(target).isShape()) continue;
+            return try self.outlineFor(target, room) orelse &.{};
+        }
+        const data = svg_reflection.baseText(animation, "path") orelse return null;
+        try canvas_path.buildFromPathData(self.allocator, room, data);
+        return room.commands.items;
     }
 
     /// The box that `transform-box` names (CSS Transforms 1 7), the nearest viewport's where nothing is written.
@@ -1671,29 +1948,8 @@ pub const Drawing = struct {
     // Text (11)
     // ------------------------------------------------------------------------------------------------------------------------------------
 
-    /// The `text` element that `node` is in, with nothing but parts of a text between them.
     fn textAbove(self: *const Drawing, node: *const NodeBase) ?*NodeBase {
-        var at = node.parent_node;
-        while (at) |parent| : (at = parent.parent_node) {
-            if (parent.node_type != NodeBase.ELEMENT_NODE) return null;
-            const name = self.reader.viewOf(parent).name;
-            if (name.namespace != .svg) return null;
-            switch (Kind.names.get(name.local_name) orelse return null) {
-                .text => return parent,
-                .span => {},
-                else => if (!std.mem.eql(u8, name.local_name, "a")) return null,
-            }
-        }
-        return null;
-    }
-
-    /// Whether `node` is a part of the text that `holder`, a `text` element or a part of one, holds. A `textPath` in a `tspan` is none (11.8.1:
-    /// it is no text content child element of that; so in all three browsers).
-    fn isPartOf(self: *const Drawing, node: *const NodeBase, holder: *const NodeBase) bool {
-        if (self.kindOf(node) != .span) return false;
-        if (!std.mem.eql(u8, self.reader.viewOf(node).name.local_name, "textPath")) return true;
-        const around = self.reader.viewOf(holder).name.local_name;
-        return std.mem.eql(u8, around, "text") or std.mem.eql(u8, around, "a");
+        return textAround(self.reader, node);
     }
 
     /// The shape whose outline the `textPath` element `node` names (11.8.2 `href`: "a path or a basic shape"); null for none.
@@ -2380,7 +2636,7 @@ const TextCollector = struct {
             switch (child.node_type) {
                 NodeBase.TEXT_NODE, NodeBase.CDATA_SECTION_NODE => try self.addText(level.*, child),
                 // What is no part of a text is not rendered in it: a `title`, an element of a name that SVG has not (11.2, 5.10).
-                NodeBase.ELEMENT_NODE => if (self.drawing.isPartOf(child, level.node)) try self.enter(child, .span),
+                NodeBase.ELEMENT_NODE => if (isPartOf(self.drawing.reader, child, level.node)) try self.enter(child, .span),
                 else => {},
             }
         }

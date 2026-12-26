@@ -156,7 +156,8 @@ test "the [HTMLConstructor] table is the 77 interfaces HTML and its applicable s
 /// HTMLImageElement x and y with GH #307 (28 -> 30), HTMLMarqueeElement
 /// start() and stop() with lane blk10 (HTML 16.3.1; 13 -> 15), HTMLInputElement
 /// webkitdirectory (63 -> 64) and HTMLVideoElement disablePictureInPicture and
-/// requestPictureInPicture() (11 -> 13) with GH #227. HTMLPortalElement, back on the Window since the
+/// requestPictureInPicture() (11 -> 13) with GH #227, and HTMLElement's scrollParent
+/// is an operation, as CSSOM View has it now, with GH #223 (153). HTMLPortalElement, back on the Window since the
 /// user's ruling of 2026-12-09 (#30's table emptied), is pinned 8 -> 4: its
 /// old pin (413578b8/8) less its stub members src, referrerPolicy,
 /// activate() and postMessage() (#216); onmessage, onmessageerror,
@@ -178,7 +179,7 @@ const prototype_shapes = "{" ++
     "'HTMLDialogElement':'85c45e20/9'," ++
     "'HTMLDirectoryElement':'1f1b9d0d/3'," ++
     "'HTMLDivElement':'8c4c7915/3'," ++
-    "'HTMLElement':'1c88c0a5/153'," ++
+    "'HTMLElement':'4b38f632/153'," ++
     "'HTMLEmbedElement':'770c2ddc/9'," ++
     "'HTMLFencedFrameElement':'79735475/2'," ++
     "'HTMLFieldSetElement':'8e103add/13'," ++

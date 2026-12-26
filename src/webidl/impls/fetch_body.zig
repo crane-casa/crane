@@ -34,6 +34,13 @@ const BodyPipe = fetch.internal.BodyPipe;
 
 pub const Error = error{ TypeError, OutOfMemory };
 
+const unusable_text = "Body is unusable: it has been read or is locked";
+
+/// "If this is unusable, then throw a TypeError."
+pub fn unusable() error{TypeError} {
+    return runtime.exception_text.fail(error.TypeError, unusable_text);
+}
+
 /// An abort's reason, held for a body that fails with it - what
 /// body_pipe.Failure's opaque `reason` is when fetch() is aborted: the value
 /// and its realm, released with the body's source (`release`).
@@ -879,7 +886,7 @@ pub fn consume(o: Owner, method: Method) anyerror!runtime.JSValue {
     // Step 1: If object is unusable, return a promise rejected with a
     // TypeError.
     if (isUnusable(o)) {
-        const e = try realm.typeError("Body is unusable: it has been read or is locked");
+        const e = try realm.typeError(unusable_text);
         defer js.dispose(e);
         deferred.reject(realm, e);
         deferred_taken = true;

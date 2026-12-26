@@ -1025,6 +1025,18 @@ pub fn borrowBufferSourceBytes(realm: Context, value: JSValue) ?[]const u8 {
     return @as([*]const u8, @ptrCast(data.?))[0..length];
 }
 
+/// engine.writeIntoBufferSource: the store is the one `getCopyOfAllowSharedBufferSourceBytes` reads.
+pub fn writeIntoBufferSource(realm: Context, value: JSValue, bytes: []const u8) bool {
+    const target = handleOf(value) orelse return false;
+    const entered = enter(realm) catch return false;
+    defer entered.leave();
+    var data: ?*anyopaque = null;
+    var length: usize = 0;
+    if (!ffi.v8_AllowSharedBufferSource_Bytes(target, &data, &length) or length < bytes.len) return false;
+    if (bytes.len > 0) @memcpy(@as([*]u8, @ptrCast(data.?))[0..bytes.len], bytes);
+    return true;
+}
+
 const protocol_conversions = @import("protocol_conversions.zig");
 pub const convertToSequence = protocol_conversions.convertToSequence;
 pub const convertToBigInt = protocol_conversions.convertToBigInt;

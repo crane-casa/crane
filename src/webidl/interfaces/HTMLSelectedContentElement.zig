@@ -223,6 +223,7 @@ pub const HTMLSelectedContentElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };

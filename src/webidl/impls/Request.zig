@@ -8,6 +8,7 @@
 const std = @import("std");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
+const exception_text = runtime.exception_text;
 const interfaces = @import("interfaces");
 const typedefs = @import("typedefs");
 const enums = @import("enums");
@@ -372,13 +373,13 @@ pub fn call_constructor(instance: *runtime.Instance, input: typedefs.RequestInfo
                 url_string,
                 if (base_record) |*b| b else null,
             ) catch {
-                return error.TypeError;
+                return exception_text.invalidURL(error.TypeError, url_string);
             };
             defer parsed_url.deinit();
 
             // Step 5.3: If parsedURL includes credentials, throw TypeError
             if (parsed_url.username().len > 0 or parsed_url.password().len > 0) {
-                return error.TypeError;
+                return exception_text.failWith(error.TypeError, "A URL with a user name or a password in it cannot be requested: {f}.", .{exception_text.quoted(url_string)});
             }
 
             // Step 5.4: "Set request to a new request whose URL is parsedURL."
@@ -437,7 +438,7 @@ pub fn call_constructor(instance: *runtime.Instance, input: typedefs.RequestInfo
     // TypeError. (`window` can only be set to null.)
     if (init_opts.window) |window| switch (window) {
         .null, .undefined => {},
-        else => return error.TypeError,
+        else => return exception_text.fail(error.TypeError, "The member 'window' of RequestInit can be null only."),
     };
 
     // Step 13 reads "If init is not empty", and WebIDL 3.2.18 makes
@@ -541,7 +542,7 @@ pub fn call_constructor(instance: *runtime.Instance, input: typedefs.RequestInfo
                 if (base_record) |*b| b else null,
             ) catch {
                 // Step 14.3.2: If parsedReferrer is failure, throw a TypeError.
-                return error.TypeError;
+                return exception_text.invalidURL(error.TypeError, referrer);
             };
             defer parsed_referrer.deinit();
 
@@ -572,7 +573,7 @@ pub fn call_constructor(instance: *runtime.Instance, input: typedefs.RequestInfo
         // Step 25.1: Let method = init["method"]
         // Step 25.2: If method is not a method or method is a forbidden
         // method, then throw a TypeError.
-        if (!isMethod(method) or isForbiddenMethod(method)) return error.TypeError;
+        if (!isMethod(method) or isForbiddenMethod(method)) return exception_text.failWith(error.TypeError, "{f} is not a method that a request can have.", .{exception_text.quoted(method)});
 
         // Step 25.3: Normalize method (uppercase standard methods)
         // Step 25.4: Set request's method to method
@@ -602,7 +603,7 @@ pub fn call_constructor(instance: *runtime.Instance, input: typedefs.RequestInfo
     if (mode) |m| {
         // Step 17: If mode is "navigate", throw TypeError
         if (m == enums.RequestMode._navigate_) {
-            return error.TypeError;
+            return exception_text.fail(error.TypeError, "Only the browser makes a request with the mode 'navigate'.");
         }
         // Step 18: Set request's mode (convert to internal enum)
         base_request.mode = toInternalMode(m);
@@ -613,7 +614,7 @@ pub fn call_constructor(instance: *runtime.Instance, input: typedefs.RequestInfo
     // the headers - both are TypeErrors, and nothing between step 25 and here
     // can throw anything else.
     if (base_request.mode == .no_cors and !isCorsSafelistedMethod(base_request.method)) {
-        return error.TypeError;
+        return exception_text.failWith(error.TypeError, "A request with the mode 'no-cors' cannot have the method {f}.", .{exception_text.quoted(base_request.method)});
     }
 
     // Step 19: If init["credentials"] exists
@@ -628,7 +629,7 @@ pub fn call_constructor(instance: *runtime.Instance, input: typedefs.RequestInfo
 
     // Step 21: Validate cache mode
     if (base_request.cache_mode == .only_if_cached and base_request.mode != .same_origin) {
-        return error.TypeError;
+        return exception_text.fail(error.TypeError, "The cache mode 'only-if-cached' is for requests with the mode 'same-origin' only.");
     }
 
     // Step 22: If init["redirect"] exists
@@ -666,23 +667,14 @@ pub fn call_constructor(instance: *runtime.Instance, input: typedefs.RequestInfo
 
         // Step 32.2: request-no-cors when the mode is no-cors, otherwise request.
         const guard: fetch.internal.HeaderGuard = if (base_request.mode == .no_cors) .request_no_cors else .request;
-        const headers_class = fetch.webidl.headers;
+        const script_headers = @import("dom").script_headers;
         if (init_opts.headers) |headers_init| {
             // Steps 33.2-3,33.5: the supplied headers fill an empty list.
-            switch (headers_init) {
-                .sequence_byte_string_sequence => |outer_seq| {
-                    try headers_class.fillFromSequence(ctx.allocator, &base_request.header_list, guard, outer_seq);
-                },
-                .byte_string_byte_string_record => |entries| {
-                    for (entries) |entry| {
-                        try headers_class.append(ctx.allocator, &base_request.header_list, guard, entry.key, entry.value);
-                    }
-                },
-            }
+            try script_headers.fill(ctx.allocator, &base_request.header_list, guard, headers_init);
         } else {
             // Steps 33.3-4: append each inherited pair under the new guard.
             for (input_headers.iterator()) |header| {
-                try headers_class.append(ctx.allocator, &base_request.header_list, guard, header.name, header.value);
+                try script_headers.append(ctx.allocator, &base_request.header_list, guard, header.name, header.value);
             }
         }
     }
@@ -704,13 +696,13 @@ pub fn call_constructor(instance: *runtime.Instance, input: typedefs.RequestInfo
         std.mem.eql(u8, base_request.method, "HEAD");
 
     if ((has_init_body or input_has_body) and method_is_get_or_head) {
-        return error.TypeError;
+        return exception_text.failWith(error.TypeError, "A request with the method {f} has no body.", .{exception_text.quoted(base_request.method)});
     }
 
     // Step 41.1, checked before anything is made: if initBody is null and
     // inputBody is non-null, and inputBody is unusable, throw a TypeError.
     if (!has_init_body and input_has_body) {
-        if (fetch_body.isUnusable(bodyOwner(input_request.?).?)) return error.TypeError;
+        if (fetch_body.isUnusable(bodyOwner(input_request.?).?)) return fetch_body.unusable();
     }
 
     // Step 27: "If init["priority"] exists, then: 1. If request's internal
@@ -767,8 +759,8 @@ pub fn call_constructor(instance: *runtime.Instance, input: typedefs.RequestInfo
             // Step 39: a body with a null source - a stream - needs
             // init["duplex"], and a same-origin or CORS request, and sets
             // the use-CORS-preflight flag.
-            if (init_opts.duplex == null) return error.TypeError;
-            if (internal.request.mode != .same_origin and internal.request.mode != .cors) return error.TypeError;
+            if (init_opts.duplex == null) return exception_text.fail(error.TypeError, "A body that is a stream needs the member 'duplex' of RequestInit, with the value 'half'.");
+            if (internal.request.mode != .same_origin and internal.request.mode != .cors) return exception_text.fail(error.TypeError, "A body that is a stream needs the mode 'same-origin' or 'cors'.");
             internal.request.use_cors_preflight = true;
             // The body's stream is the object itself.
             // The edge before the pointer (lane traceerr1).
@@ -1061,7 +1053,7 @@ pub fn call_clone(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const internal = state.own._internal.?;
 
     // Step 1: If this is unusable, throw a TypeError.
-    if (fetch_body.isUnusable(bodyOwner(instance).?)) return error.TypeError;
+    if (fetch_body.isUnusable(bodyOwner(instance).?)) return fetch_body.unusable();
 
     // Step 2: Clone the internal request
     // (its body is copied below its stream: fetch_body.takeBackStream).

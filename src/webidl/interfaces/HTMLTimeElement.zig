@@ -225,6 +225,7 @@ pub const HTMLTimeElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };

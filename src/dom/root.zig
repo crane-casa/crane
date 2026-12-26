@@ -163,6 +163,9 @@ pub const Hook = hook.Hook;
 pub const event_construction = @import("event_construction.zig");
 /// An event whose attributes are the members of its init dictionary.
 pub const dictionary_event = @import("dictionary_event.zig");
+pub const encoded_chunks = @import("encoded_chunks.zig");
+pub const scroll_timelines = @import("scroll_timelines.zig");
+pub const ice_candidates = @import("ice_candidates.zig");
 pub const navigables = @import("navigables.zig");
 pub const navigation_api = @import("navigation_api.zig");
 pub const navigation_objects = @import("navigation_objects.zig");
@@ -244,6 +247,7 @@ pub const text_stream = @import("text_stream.zig");
 pub const character_data = @import("character_data.zig");
 pub const geometry_storage = @import("geometry_storage.zig");
 pub const names = @import("names.zig");
+pub const script_headers = @import("script_headers.zig");
 pub const pi_attributes = @import("pi_attributes.zig");
 /// HTML's document-relative URL parsing with its character encoding.
 pub const encoding_parse = @import("encoding_parse.zig");
@@ -260,6 +264,7 @@ pub const svg_values = @import("svg_values.zig");
 pub const svg_lengths = @import("svg_lengths.zig");
 pub const svg_fragments = @import("svg_fragments.zig");
 pub const svg_geometry = @import("svg_geometry.zig");
+pub const svg_conditions = @import("svg_conditions.zig");
 pub const svg_text = @import("svg_text.zig");
 /// SVG 2 4.5.4: the native list behind the SVG list interfaces.
 pub const svg_lists = @import("svg_lists.zig");
@@ -539,10 +544,12 @@ pub const image_decodes = @import("image_decodes.zig");
 pub const image_bitmaps = @import("image_bitmaps.zig");
 /// HTML 4.12.5.1 / 4.12.5.3.1: a 2D rendering context's state, shared by its mixins.
 pub const canvas_2d = @import("canvas_2d.zig");
+pub const css_parser_records = @import("css_parser_records.zig");
 /// HTML 4.12.5.1.6-4.12.5.1.8: a canvas path (a context's current default
 /// path, a Path2D's) and the 2D transformation matrix.
 pub const canvas_path = @import("canvas_path.zig");
 pub const path_length = @import("path_length.zig");
+pub const path_overlap = @import("path_overlap.zig");
 /// HTML 4.12.5.5: a bitmap serialized as a file, and its data: URL.
 pub const bitmap_serialization = @import("bitmap_serialization.zig");
 

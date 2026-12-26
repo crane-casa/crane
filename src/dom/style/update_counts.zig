@@ -71,6 +71,8 @@ pub const GenerationCause = enum(u4) {
     /// A slot assignment change with no room for the slot version
     /// (moveSlotVersion's fallback).
     slot_fallback,
+    /// The frame that the document is in was hidden or shown (observeFrame).
+    frame_shown,
 };
 
 pub const generation_cause_count = @typeInfo(GenerationCause).@"enum".field_names.len;
@@ -110,6 +112,7 @@ pub const Cause = enum(u8) {
     language,
     view_transition,
     slot_fallback,
+    frame_shown,
     /// The generation moved with no cause recorded (a move before the
     /// document's rare state existed); a test pins it at 0 for every site.
     generation_other,

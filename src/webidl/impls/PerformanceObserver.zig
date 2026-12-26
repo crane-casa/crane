@@ -130,7 +130,7 @@ pub fn call_observe(instance: *runtime.Instance, options: webidl.Opt(dictionarie
     const init_options: dictionaries.PerformanceObserverInit = if (options.was_passed) options.value else .{};
     // 1. relevantGlobal: this's relevant global object.
     // 2. Neither entryTypes nor type: TypeError.
-    if (init_options.entryTypes == null and init_options.type == null) return error.TypeError;
+    if (init_options.entryTypes == null and init_options.type == null) return runtime.exception_text.fail(error.TypeError, "The options must have 'entryTypes' or 'type'.");
     // 3. "If options's entryTypes is present and any other member is also present, then throw a TypeError."
     //
     // STATED DEVIATION ([ruling evt657-67], GitHub #1185): for `type` alone. The others say nothing beside `entryTypes`, and are not
@@ -138,7 +138,7 @@ pub fn call_observe(instance: *runtime.Instance, options: webidl.Opt(dictionarie
     // PerformanceObserver::observe), Gecko names the standard's issue (dom/performance/PerformanceObserver.cpp
     // PerformanceObserver::Observe; w3c/performance-timeline#215), WebKit does not look (page/PerformanceObserver.cpp
     // PerformanceObserver::observe). Pages write it, and a TypeError is the end of their script.
-    if (init_options.entryTypes != null and init_options.type != null) return error.TypeError;
+    if (init_options.entryTypes != null and init_options.type != null) return runtime.exception_text.fail(error.TypeError, "The options must have 'entryTypes' or 'type', and not both.");
     // 4. Update or check the observer type.
     if (observer.observer_type == .undefined) {
         if (init_options.entryTypes != null) observer.observer_type = .multiple;

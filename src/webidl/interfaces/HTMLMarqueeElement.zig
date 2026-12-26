@@ -241,6 +241,7 @@ pub const HTMLMarqueeElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };

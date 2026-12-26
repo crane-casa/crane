@@ -229,6 +229,7 @@ pub const HTMLHRElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };

@@ -626,6 +626,9 @@ pub fn getCopyOfAllowSharedBufferSourceBytes(_: Context, _: JSValue, _: Allocato
 pub fn borrowBufferSourceBytes(_: Context, _: JSValue) ?[]const u8 {
     return null;
 }
+pub fn writeIntoBufferSource(_: Context, _: JSValue, _: []const u8) bool {
+    return false;
+}
 pub fn convertToSequence(_: Context, _: JSValue, _: Allocator) Error![]Owned {
     return error.NotSupported;
 }

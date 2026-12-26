@@ -124,6 +124,14 @@ pub fn shapeOf(element: *runtime.Instance, allocator: std.mem.Allocator) std.mem
     return .{ .drawing = (try dom.svg_geometry.Drawing.beginAlone(allocator, svg, &drawing_host)) orelse return null, .node = node };
 }
 
+/// The elements of `svg`, an svg element, of which some or all is within `rect` (SVG 2 5.13.2; dom.svg_geometry `elementsIn`), into `out`, a list of
+/// `allocator`'s. None of a drawing that is not rendered.
+pub fn elementsWithin(svg: *runtime.Instance, rect: dom.svg_geometry.Rect, part: dom.svg_geometry.Drawing.Part, allocator: std.mem.Allocator, out: *std.ArrayList(*dom.NodeBase)) std.mem.Allocator.Error!void {
+    const inside = (try drawingOf(svg, allocator)) orelse return;
+    defer inside.deinit();
+    try inside.drawing.elementsIn(allocator, inside.node, rect, part, out);
+}
+
 /// The letters of an element of a drawing's text, for as long as the read of the drawing goes on.
 pub const InText = struct {
     inside: Inside,
@@ -171,7 +179,7 @@ fn placeOf(svg: *runtime.Instance, allocator: std.mem.Allocator) std.mem.Allocat
     return .{ place, null };
 }
 
-const drawing_host: dom.svg_geometry.Host = .{ .prefersLanguage = &prefersLanguage, .measureText = &measureText };
+const drawing_host: dom.svg_geometry.Host = .{ .measureText = &measureText };
 
 /// How far the letters of a style go (protocol 6.9 measureText), in the Browser of `svg`. Null with no renderer.
 fn measureText(svg: *runtime.Instance, style: *const platform.LayoutStyle, text: []const u8, advances: []f64) ?platform.TextMeasure {
@@ -182,14 +190,19 @@ fn measureText(svg: *runtime.Instance, style: *const platform.LayoutStyle, text:
     }
 }
 
+/// Hands SVG's conditions the languages of the user, once, at process start.
+pub fn installHooks() void {
+    dom.svg_conditions.install(&prefersLanguage);
+}
+
 /// SVG 2 5.6.5, "to evaluate the systemLanguage attribute", steps 4 to 6 for
-/// one of its tags: "if tag is an ASCII case-insensitive match for user-lang",
+/// one of its tags (dom.svg_conditions): "if tag is an ASCII case-insensitive match for user-lang",
 /// or "if user-lang is an ASCII case-insensitive prefix of tag and the code
 /// point in tag immediately following the prefix is U+002D HYPHEN-MINUS".
-fn prefersLanguage(svg: *runtime.Instance, tag: []const u8) bool {
-    const allocator = svg.ctx.allocator;
+fn prefersLanguage(element: *runtime.Instance, tag: []const u8) bool {
+    const allocator = element.ctx.allocator;
     var list = languages: {
-        if (navigator_reports.tabOverrides(svg.ctx)) |overrides| {
+        if (navigator_reports.tabOverrides(element.ctx)) |overrides| {
             if (overrides.languages(allocator) catch null) |list| break :languages list;
         }
         break :languages host_overrides.platformLanguages(allocator) catch return false;

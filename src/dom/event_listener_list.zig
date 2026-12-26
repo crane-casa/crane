@@ -426,8 +426,27 @@ pub const Kind = enum(u1) { listener, handler };
 /// handler": a value and a listener): null, a callback the binding converted
 /// (`compiled`), or an internal raw uncompiled handler (`raw`). A
 /// compilation that fails leaves the value null and the listener in place
-/// ("This does not deactivate the event handler").
-pub const HandlerValue = enum(u2) { none, compiled, raw };
+/// ("This does not deactivate the event handler"). Or the listener is no event
+/// handler's but the platform's own (`native`, `Native`).
+pub const HandlerValue = enum(u2) { none, compiled, raw, native };
+
+/// A listener that is the platform's own: what an SVG animation that begins
+/// with a click hears the click by. It is called where a page's listener in its
+/// place would be, and what stops that one - stopPropagation() on the way,
+/// stopImmediatePropagation() of a listener before it - stops it: Blink's
+/// NativeEventListener (core/dom/events/native_event_listener.h; WebKit has
+/// EventListener::NativeEventListenerType, Gecko a listener of its system
+/// group, which nothing stops).
+///
+/// It stands in the place of an event handler because the walk asks what an
+/// event handler's value is before it calls one: a page's own listeners are
+/// called without a question more. No page finds it, and no debugger.
+///
+/// `Listener.object` is its address. It is its maker's, who takes it out of the
+/// list before it goes, unless the target has gone (dom.event_handlers.listen).
+pub const Native = struct {
+    heard: *const fn (self: *const Native, event: *runtime.Instance) void,
+};
 
 /// A listener's id: from EventTarget's process-wide counter, from 1.
 pub const Id = u48;
@@ -531,7 +550,8 @@ pub const Listener = struct {
     /// owned hold - a traced one when `bits.traced` (engine.TracedHold), a
     /// strong one otherwise - null when the binding's value had no object.
     /// An event handler's value: the compiled function's handle (`compiled`,
-    /// held the same way), the `RawHandler` (`raw`), or null.
+    /// held the same way), the `RawHandler` (`raw`), or null. The `Native` of
+    /// the platform's own.
     object: ?*anyopaque,
     /// The callback context (WebIDL 3.2.16, 3.2.19) of `object`'s value.
     context: ?runtime.Context,
@@ -551,7 +571,12 @@ pub const Listener = struct {
 
     /// Whether it is the listener of the event handler for `key`'s type.
     pub inline fn isHandler(self: *const Listener, key: Key) bool {
-        return self.bits.kind == .handler and self.isOfType(key);
+        return self.bits.kind == .handler and !self.isNative() and self.isOfType(key);
+    }
+
+    /// Whether it is the platform's own (`Native`).
+    pub inline fn isNative(self: *const Listener) bool {
+        return self.bits.value == .native;
     }
 
     /// Whether this is what is left of a listener that is gone from a long list (`List.removeAt`): only its id, by which a walk

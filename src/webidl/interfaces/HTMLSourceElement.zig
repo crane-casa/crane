@@ -231,6 +231,7 @@ pub const HTMLSourceElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };

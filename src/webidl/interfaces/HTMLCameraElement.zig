@@ -236,6 +236,7 @@ pub const HTMLCameraElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };

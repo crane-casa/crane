@@ -273,8 +273,8 @@ pub const Sensor = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_activated = false, // SensorImpl.get_activated is a NotImplemented stub
-        .get_hasReading = false, // SensorImpl.get_hasReading is a NotImplemented stub
+        .get_activated = @hasDecl(SensorImpl, "get_activated"),
+        .get_hasReading = @hasDecl(SensorImpl, "get_hasReading"),
         .get_timestamp = @hasDecl(SensorImpl, "get_timestamp"),
         .get_onreading = true,
         .set_onreading = true,
@@ -282,7 +282,7 @@ pub const Sensor = struct {
         .set_onactivate = true,
         .get_onerror = true,
         .set_onerror = true,
-        .call_start = false, // SensorImpl.call_start is a NotImplemented stub
-        .call_stop = false, // SensorImpl.call_stop is a NotImplemented stub
+        .call_start = @hasDecl(SensorImpl, "call_start"),
+        .call_stop = @hasDecl(SensorImpl, "call_stop"),
     };
 };

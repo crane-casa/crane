@@ -226,6 +226,7 @@ pub const HTMLModElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };

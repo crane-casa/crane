@@ -312,7 +312,7 @@ test "a write to a sheet moves the stamp: rules, their declarations, selectors a
 test "a write to a shadow tree moves the stamp: its sheet, its adopted sheets, a rule for its host or its slotted children, a slot's assignment" {
     var p = try Page.open(
         "div, span, i { color: rgb(1, 1, 1) }",
-        "<div id=h1></div><div id=h2></div><div id=h3><i id=r3></i></div><div id=h4><b id=r4 slot=a></b></div><div id=h5><b id=r5></b></div><div id=h6><b id=r6></b></div>",
+        "<div id=h1></div><div id=h2></div><div id=h3><i id=r3></i></div><div id=h4><b id=r4 slot=a></b></div><div id=h5><b id=r5></b></div><div id=h6><b id=r6></b></div><div id=h7><b id=r7></b></div>",
     );
     defer p.close();
     try p.run(
@@ -338,7 +338,9 @@ test "a write to a shadow tree moves the stamp: its sheet, its adopted sheets, a
         .{ .id = "r5", .before = red, .write = "s5.querySelectorAll('slot')[1].assign($('r5'))", .after = blue, .moves = "state_changes" },
         // A shadow root attached: the child is in no slot, so it leaves the
         // flat tree and has no style.
-        .{ .id = "r6", .before = red, .write = "$('h6').attachShadow({ mode: 'open' }).innerHTML = '<slot name=none></slot>'", .after = "", .moves = "dom_version" },
+        .{ .id = "r6", .before = red, .write = "$('h6').attachShadow({ mode: 'open' }).innerHTML = '<slot name=none></slot>'", .after = "", .moves = "dom_version state_changes" },
+        // The shadow root alone takes it out of the flat tree (GitHub #1425).
+        .{ .id = "r7", .before = red, .write = "$('h7').attachShadow({ mode: 'open' })", .after = "", .moves = "state_changes" },
     });
 }
 
