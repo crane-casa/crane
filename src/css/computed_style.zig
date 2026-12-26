@@ -991,6 +991,14 @@ pub const ComputedStyle = struct {
         return self.get(.display).display;
     }
 
+    /// Whether the generic family `monospace` is the only one: its keywords for a font size are other lengths (`SizeKeyword.size`).
+    pub fn isMonospace(self: *const ComputedStyle) bool {
+        return switch (self.get(.font_family)) {
+            .font_family => |families| families.items.len == 1 and families.items[0] == .generic and families.items[0].generic == .monospace,
+            else => false,
+        };
+    }
+
     pub fn textTransform(self: *const ComputedStyle) values.TextTransform {
         const v = self.get(.text_transform);
         return if (v == .text_transform) v.text_transform else .{};

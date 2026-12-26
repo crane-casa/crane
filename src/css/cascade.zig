@@ -3401,7 +3401,7 @@ const Builder = struct {
         };
         if (keyword != .none) {
             origin.* = .{ .keyword = keyword };
-            return keyword.size(isMonospace(self.style));
+            return keyword.size(self.style.isMonospace());
         }
         const parent = self.parentValue(.font_size).length.value;
         const size = switch (v) {
@@ -3439,27 +3439,19 @@ const Builder = struct {
         const origin = parent.font_size_origin;
         self.style.font_size_origin = origin;
         const size = parent.get(.font_size).length.value;
-        const own = isMonospace(self.style);
-        if (own == isMonospace(parent)) return size;
+        const own = self.style.isMonospace();
+        if (own == parent.isMonospace()) return size;
         return if (origin.keyword != .none) origin.keyword.size(own) else self.scaled(size);
     }
 
     /// `size`, which comes from the parent's, in the element's own family.
     fn scaled(self: *const Builder, size: f64) f64 {
         if (self.ctx.highlight or self.style.font_size_origin.absolute) return size;
-        const own = isMonospace(self.style);
-        const around = if (self.ctx.parent) |p| isMonospace(p) else false;
+        const own = self.style.isMonospace();
+        const around = if (self.ctx.parent) |p| p.isMonospace() else false;
         if (own == around) return size;
         const ratio = comptime computed_mod.SizeKeyword.size(.medium, true) / computed_mod.SizeKeyword.size(.medium, false);
         return if (own) size * ratio else size / ratio;
-    }
-
-    /// Whether the generic family `monospace` is the only family of `style`.
-    fn isMonospace(style: *const ComputedStyle) bool {
-        return switch (style.get(.font_family)) {
-            .font_family => |families| families.items.len == 1 and families.items[0] == .generic and families.items[0].generic == .monospace,
-            else => false,
-        };
     }
 
     /// CSS Fonts 4 2.4: normal and bold are 400 and 700; bolder and

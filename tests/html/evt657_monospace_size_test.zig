@@ -81,6 +81,8 @@ const editing_script =
     \\  select('<font face=monospace>abc</font>'); out.push('untouched: ' + document.queryCommandValue('fontSize'));
     \\  select('<font face=monospace><span style="font-size: 26px">abc</span></font>'); out.push('26px: ' + document.queryCommandValue('fontSize'));
     \\  select('<span style="font-size: 13px">abc</span>'); document.execCommand('fontSize', false, '3'); out.push('13px in another font: ' + e.innerHTML.replace(/ data-[^>]*/g, ''));
+    \\  for (const face of ['monospace', 'serif']) { e.innerHTML = `<font face=${face}>a<font size=5>b</font>c</font>`; const t = e.querySelector('font[size]').firstChild; getSelection().setBaseAndExtent(t, 0, t, 1); document.execCommand('insertText', false, 'x'); out.push(`typed over in ${face}: ${e.innerHTML}`);
+    \\    e.innerHTML = `<p><font face=${face}>abc</font></p>`; const u = e.querySelector('font').firstChild; getSelection().collapse(u, 1); document.execCommand('fontSize', false, '5'); out.push(`at a caret in ${face}: ${document.queryCommandValue('fontSize')}`); document.execCommand('insertText', false, 'x'); out.push(`and typed: ${e.innerHTML} ${document.queryCommandValue('fontSize')}`); }
     \\  e.remove(); return out.join('\n');
     \\} catch (x) { return 'threw ' + x + ' ' + x.stack; } })()
 ;
@@ -103,6 +105,12 @@ const edited =
     \\untouched: 3
     \\26px: 6
     \\13px in another font: a<span style="font-size: 13px;">bc</span>
+    \\typed over in monospace: <font face="monospace">a<font size="5">x</font>c</font>
+    \\at a caret in monospace: 5
+    \\and typed: <p><font face="monospace">a<font size="5">x</font>bc</font></p> 5
+    \\typed over in serif: <font face="serif">a<font size="5">x</font>c</font>
+    \\at a caret in serif: 5
+    \\and typed: <p><font face="serif">a<font size="5">x</font>bc</font></p> 5
 ;
 
 fn edits() !void {
