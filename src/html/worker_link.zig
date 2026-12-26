@@ -27,6 +27,7 @@ const runtime = @import("runtime");
 const engine = @import("engine");
 const TaskSink = runtime.TaskSink;
 const TimeZoneName = @import("html_core").window.host_overrides.TimeZoneName;
+const BlockingWait = @import("fetch").internal.BlockingWait;
 
 const log = std.log.scoped(.worker_link);
 
@@ -123,6 +124,10 @@ pub const WorkerLink = struct {
     /// web_worker_fetch_context.h SetTerminateSyncLoadEvent; Chromium,
     /// BSD-3: the design, not the code; lane cdpworker1 F3c2a).
     terminate_listener: ?TerminateListener = null,
+    /// What the thread waits in while it fetches and nothing else of it runs
+    /// (importScripts(), a synchronous XMLHttpRequest, a module worker's
+    /// imports; the script of a service worker's job): `terminate` ends it.
+    blocking: BlockingWait = .{},
 
     /// Protects `thread`.
     thread_lock: std.Io.Mutex = .init,
@@ -283,6 +288,7 @@ pub const WorkerLink = struct {
         // so the listener refuses to hold anything more - a worker closing
         // by its own close() may still be waiting in one.
         self.callTerminateListener();
+        self.blocking.end();
         // The agent ends for good, as a tab's does (BrowserHost.endPages): a
         // worker that called close() runs its script on to its end, which
         // may never come, and one abort may end no more than a callback that

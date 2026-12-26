@@ -185,6 +185,7 @@ test "bst598 waiting request: the browser ends while a service worker waits in i
     try expectEnds("serviceImports", "/held");
 }
 
+// This wait had an end of its own, after ten seconds (service_worker_fetch.blocking_wait_limit_ms).
 test "bst598 waiting request: the browser ends while a page waits for a service worker's answer" {
     try expectEnds("silent", "/asked");
 }

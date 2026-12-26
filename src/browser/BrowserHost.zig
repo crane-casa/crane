@@ -33,6 +33,7 @@ const engine = @import("engine");
 const platform = @import("platform");
 const browser_mod = @import("Browser.zig");
 const Browser = browser_mod.Browser;
+const BlockingWait = @import("fetch").internal.BlockingWait;
 const BrowserConfig = browser_mod.BrowserConfig;
 const Signal = runtime.task_sink.Signal;
 
@@ -1349,6 +1350,10 @@ pub const BrowserHost = struct {
         if (b.agent) |agent| {
             self.script_abort.publish(agent, loop.browser_clock, &loop.tasks_ended);
             self.script_abort.publishKill(&b.agent_host.killed);
+            // What the thread waits in with a script of its own on the stack
+            // ends with the script.
+            self.script_abort.blocking.aborted = .{ .context = &self.script_abort, .ask = ScriptAbort.abortsWaiting };
+            b.agent_host.fetches.blocking = &self.script_abort.blocking;
         }
         self.scope = b.scope;
         self.pause = b.scope.of(runtime.BrowserPause) catch null;
@@ -1709,7 +1714,7 @@ pub const BrowserHost = struct {
 ///
 /// Lock order: `lock` is a leaf. Under it, nothing is taken but the
 /// engine's own lock inside engine.requestInterrupt (V8's interrupt queue,
-/// for a push). The Browser's thread takes it inside the interrupt, where
+/// for a push) and `blocking`'s own in the kill, a leaf too. The Browser's thread takes it inside the interrupt, where
 /// the engine holds none of its own (Isolate::InvokeApiInterruptCallbacks
 /// pops a request, then calls it unlocked), after reading the entry realm.
 /// No one waits for another thread while holding it.
@@ -1742,6 +1747,10 @@ pub const ScriptAbort = struct {
     /// every task boundary. Published with the agent by a host that may kill
     /// it (BrowserHost); retired with it. Under `lock`.
     killed: ?*std.atomic.Value(bool) = null,
+    /// What a script of the agent waits in while nothing else of it runs: a
+    /// synchronous XMLHttpRequest's answer. No interrupt reaches the thread
+    /// there, so each request and the kill wake it (GitHub #1820).
+    blocking: BlockingWait = .{},
 
     /// Whichever tab's script runs.
     pub const any_tab: u64 = 0;
@@ -1822,6 +1831,7 @@ pub const ScriptAbort = struct {
         } else if (comptime engine.capabilities.script_abort != .unsupported) {
             engine.abortRunningScript(agent);
         }
+        self.blocking.end();
         return true;
     }
 
@@ -1934,6 +1944,7 @@ pub const ScriptAbort = struct {
     /// tasks, with no script running. Nothing once the agent is retired.
     pub fn requestTab(self: *ScriptAbort, tab: u64, sink: *runtime.TaskSink) void {
         if (!self.request(tab, interrupted, self)) return;
+        self.blocking.wake();
         _ = sink.post(.{ .run = settleTask, .drop = ignoreSettle, .data = self, .source = .internal });
     }
 
@@ -1941,7 +1952,38 @@ pub const ScriptAbort = struct {
     /// while it is pending (`renew` with this abort's own interrupt). False,
     /// asking nothing, once it was settled.
     pub fn renewTab(self: *ScriptAbort, tab: u64) bool {
-        return self.renew(tab, interrupted, self);
+        const pending = self.renew(tab, interrupted, self);
+        if (pending) self.blocking.wake();
+        return pending;
+    }
+
+    /// The Browser's thread, whose script waits in `blocking`: whether the
+    /// interrupt that waits for that script will abort it (`interrupted`,
+    /// which reads the same), so that the wait is to end. It leaves the
+    /// requests as they are: the interrupt decides.
+    fn abortsWaiting(context: *anyopaque) bool {
+        const self: *ScriptAbort = @ptrCast(@alignCast(context));
+        const agent = asked: {
+            self.acquire();
+            defer self.release();
+            if (self.count == 0) return false;
+            break :asked self.agent orelse return false;
+        };
+        if (!engine.hasRunningScript(agent)) return false;
+        const entry = engine.entryRealm();
+        const tab: ?Browser.TabId = if (entry) |realm| Browser.tabOfRealm(realm) else null;
+        const in_microtask = engine.interruptedInMicrotask(agent);
+        self.acquire();
+        defer self.release();
+        if (self.agent != agent) return false;
+        const task = if (self.tasks) |ended| ended.* else 0;
+        const now_ns = self.nowNs();
+        for (0..self.count) |i| {
+            if (!self.isFor(i, tab)) continue;
+            if (self.served[i]) |met| if (met != task or !in_microtask) continue;
+            if (!in_microtask or now_ns - self.since[i] >= microtask_bound_ns) return true;
+        }
+        return false;
     }
 
     /// The Browser's thread, inside the script running there (engine

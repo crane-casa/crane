@@ -109,6 +109,10 @@ pub const FetchOptions = struct {
     /// fetch's agent's (a worker's importScripts). Null: none - the check's
     /// fallback.
     script_parser: ?orb.ScriptParser = null,
+    /// A blocking fetch's: what ends its waits when its agent ends, or the
+    /// script that waits is aborted (AgentFetches.blocking). Null: nothing
+    /// does.
+    blocking: ?*@import("../internal/blocking_wait.zig").BlockingWait = null,
 };
 
 pub const FetchJob = struct {
