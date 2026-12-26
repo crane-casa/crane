@@ -69,14 +69,15 @@ else (GitHub #1574); of a `switch` each child is. There is no `use` and no patte
 a `symbol` and a `pattern` that something in the file names are drawn where they
 stand, which is often where browsers show them, and one that nobody names is not. An
 `svg` in a `foreignObject` is drawn. Text, `use`, embedded images, masks,
-clips, filters and animation are not drawn, nor is what a selector of more than a
-class says: this is no complete SVG renderer. Scripts never execute and external resources never load. Intrinsic/default sizing follows SVG2 8.12 and CSS Images 3 4.3.
+clips, filters and animation are not drawn, nor is what a selector without a class
+says: this is no complete SVG renderer. Scripts never execute and external resources never load. Intrinsic/default sizing follows SVG2 8.12 and CSS Images 3 4.3.
 The interface currently supplies no host viewport, so the fallback is 300x150.
 Style sheets are Crane's own (`svg_styles.zig`; GitHub #1566), and NanoSVG sees
 none: it takes any declaration for an attribute, `class` among them, and would read
-a class that names itself for ever. A rule holds for one class, and one that asks
-for more is left out. An element is given one value for each property,
-the one that CSS chooses, and a color in six digits, whatever way it was written in
+a class that names itself for ever. Which rules an element has, and which of two
+values, is still the library's choice and not CSS's: a rule goes to every class that
+its selector names, and the first of a class counts. An element is given one value
+for each property, and a color in six digits, whatever way it was written in
 (`svg_colors.zig`; GitHub #1575): the library takes `currentColor`, `transparent` or
 `hsl()` for gray. The color behind a `url()` that names nothing is not used.
 NanoSVG uses signed fixed-point raster edges. Coordinates outside that
