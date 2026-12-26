@@ -3310,6 +3310,16 @@ pub const LocalLink = struct {
         }
     }
 
+    /// `outbound.Outbound.listen` of what the server sends.
+    pub fn listen(self: *LocalLink, listener: ?outbound.Outbound.Listener) void {
+        self.connection.outbound.listen(listener);
+    }
+
+    /// How many messages the server has sent that nobody took. From any thread.
+    pub fn queued(self: *LocalLink) usize {
+        return self.connection.outbound.queued();
+    }
+
     /// End the connection (its sessions detach, as a closed socket's) and
     /// free the link.
     pub fn close(self: *LocalLink) void {
