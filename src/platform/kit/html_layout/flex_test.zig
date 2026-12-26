@@ -3100,6 +3100,20 @@ test "a size of `stretch` across a line is the line's (CSS Sizing 4 `stretch`; C
             .browser = "c=0,0,400,10 | a=5,0,390,10",
         },
         .{
+            .what = "a least height of it is more than a largest one, as any other is (Chrome 160 and Safari 27.3)",
+            .page =
+            \\<div t=c style="display:flex;height:42px"><div t=a style="min-height:stretch;max-height:10px">A</div><div t=b style="height:stretch;min-height:stretch;max-height:fit-content;margin:2px;padding:3px;border:1px solid">B</div><canvas t=d width=20 height=10 style="height:stretch;min-height:stretch;max-height:10px"></canvas></div>
+            ,
+            .browser = "c=0,0,400,42 | a=0,0,10,42 | b=12,2,18,38 | d=32,0,84,42",
+        },
+        .{
+            .what = "... and a least width in a column",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;width:100px"><div t=a style="min-width:stretch;max-width:10px">A</div><div t=b style="width:stretch;min-width:stretch;max-width:fit-content">B</div></div>
+            ,
+            .browser = "c=0,0,100,20 | a=0,0,100,10 | b=0,10,100,10",
+        },
+        .{
             .what = "along the line it is the container's, and the item shrinks",
             .page =
             \\<div t=c style="display:flex;flex-direction:column;height:50px"><div t=a style="height:stretch">A</div><div t=b>B</div></div>

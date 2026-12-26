@@ -3057,6 +3057,13 @@ test "an item whose size is `stretch` fills its area, and one in an area whose s
             .browser = "g=0,0,400,28 | a=10,5,180,18 | b=200,0,200,28",
         },
         .{
+            .what = "as a least size it is more than a largest one, as any other is",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:100px 100px 100px;grid-template-rows:42px"><div t=a style="min-height:stretch;max-height:10px">AA BB</div><div t=b style="min-width:stretch;max-width:10px;height:stretch;min-height:stretch;max-height:fit-content">AA BB</div><div t=c style="width:stretch;min-width:stretch;max-width:10px;margin:2px;padding:3px;border:1px solid">AA BB</div></div>
+            ,
+            .browser = "g=0,0,400,42 | a=0,0,100,42 | b=100,0,100,42 | c=202,2,96,38",
+        },
+        .{
             .what = "where nothing says how high the area is there is no largest height",
             .page =
             \\<div t=g style="display:grid;grid-template-columns:auto;justify-content:start"><div t=a style="height:200px;max-height:stretch">AA BB</div><div t=b>B</div></div>
