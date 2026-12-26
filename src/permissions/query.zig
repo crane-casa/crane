@@ -23,6 +23,21 @@ pub fn defaultState(is_secure_context: bool) types.PermissionState {
     return if (is_secure_context) .prompt else .denied;
 }
 
+/// `defaultState` of the permission `name`, for a settings object whose origin is,
+/// or is not, its top-level origin.
+///
+/// A deviation from Permissions 5.1, by which a frame's state is the page's:
+/// notifications, and push, which is the same permission, are the page's own to
+/// ask for. A frame of another origin has "denied" where nobody has said
+/// anything, as in Chrome 160 and Firefox (dom/notification's
+/// IsNotificationForbiddenFor), so that an advertisement cannot ask in the name of
+/// the page. What a client grants the page holds for its frames
+/// (docs/deviations.md).
+pub fn defaultStateOf(name: types.PermissionName, is_secure_context: bool, is_top_level_origin: bool) types.PermissionState {
+    if (!is_top_level_origin and (name == .notifications or name == .push)) return .denied;
+    return defaultState(is_secure_context);
+}
+
 /// The default permission query algorithm, with Storage Access 4's query
 /// algorithm step 2: do not reveal a denied storage-access permission.
 pub fn resultState(name: types.PermissionName, state: types.PermissionState) types.PermissionState {
