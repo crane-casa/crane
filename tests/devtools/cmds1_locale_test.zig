@@ -3,7 +3,8 @@
 //! (packages/playwright-core/src/server/chromium/crPage.ts `emulateLocale`), for what
 //! script does in no locale of its own: `Intl` without one, `toLocaleString()` and its
 //! kin, `localeCompare()`, `toLocaleLowerCase()`. `navigator.language` and the
-//! Accept-Language header are another command's (setUserAgentOverride).
+//! Accept-Language header are another command's, setUserAgentOverride, which a client
+//! sends to a worker's session too (crPage.ts `_onAttachedToTarget`): the last test.
 //!
 //! What the page says is what Chrome for Testing 160.0.8195.19 said when it was asked
 //! the same, and so do Firefox 162.0.1 and WebKit 27.2 as Playwright drives them
@@ -13,6 +14,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const cdp = @import("cdp_client.zig");
 const events = @import("page_events.zig");
 const of_a_tab = @import("cmds1_of_a_tab.zig");
 const Tab = @import("cmds1_tabs.zig").Tab;
@@ -168,4 +170,36 @@ test "a tab has the time zone and the locale that a client gives it, each withou
     try page.expect("-540 Asia/Tokyo", zone);
     try page.expect(machine, "said()");
     try page.expect(machine, worker);
+}
+
+test "the languages that a client gives a worker's own session are its navigator's and its requests' from its first line on, and go with the session" {
+    // As Chrome 160 has it (wpt-results/lanes/cmds1/evidence/locale/worker-languages-chrome160.txt), but
+    // for `navigator.languages` once the session has gone, which stays there as it was.
+    var fx: events.Fixture = .{};
+    try fx.start(.{}, &.{
+        .{ "/page", "<!doctype html><title>page</title><script>const ask = (worker, what) => new Promise(said => { worker.onmessage = e => said(e.data); worker.postMessage(what) })</script>", "" },
+        .{ "/speaks.js", "const seen = async () => [navigator.language, navigator.languages, (await (await fetch('/echo')).text()).match(/\\naccept-language: (.*)/i)[1].trim()].join(' | '), first = seen(); onmessage = async e => postMessage(await (e.data == 'first' ? first : seen()))", "" },
+        .{ "/echo", events.echo, "Cache-Control: no-store\r\n" },
+    });
+    defer fx.stop();
+    const page: Tab = .first(&fx);
+    try page.go("/page");
+    const machine = try page.says("ask(new Worker('/speaks.js'), 'first')");
+    _ = try page.ok("Target.setAutoAttach", .{ .autoAttach = true, .waitForDebuggerOnStart = true, .flatten = true });
+    const from = fx.rec.log.items.len;
+    try page.run("speaks = new Worker('/speaks.js'); 0");
+    const worker: Tab = .{ .fx = &fx, .session = cdp.stringAt(fx.rec.at(try page.hears("Target.attachedToTarget", from, &.{})), "params.sessionId").? };
+    _ = try worker.ok("Emulation.setUserAgentOverride", .{ .userAgent = "", .acceptLanguage = "ru-RU" });
+    _ = try worker.ok("Runtime.runIfWaitingForDebugger", .{});
+    try page.expect("ru-RU | ru-RU | ru-RU", "ask(speaks, 'first')");
+    _ = try worker.ok("Network.setUserAgentOverride", .{ .userAgent = "", .acceptLanguage = "de-DE,de" });
+    try page.expect("de-DE | de-DE,de | de-DE,de;q=0.9", "ask(speaks)");
+    // The page has its own, and a user agent alone leaves the languages.
+    try testing.expect(std.mem.startsWith(u8, machine, try page.says("[navigator.language, navigator.languages].join(' | ')")));
+    _ = try worker.ok("Emulation.setUserAgentOverride", .{ .userAgent = "Mine/1", .acceptLanguage = "" });
+    try page.expect(machine, "ask(speaks)");
+    _ = try worker.ok("Emulation.setUserAgentOverride", .{ .userAgent = "", .acceptLanguage = "ru-RU" });
+    try page.expect("ru-RU | ru-RU | ru-RU", "ask(speaks)");
+    try worker.detach();
+    try page.expect(machine, "ask(speaks)");
 }
