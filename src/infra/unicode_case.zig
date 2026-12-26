@@ -42,6 +42,7 @@
 //! dealings in these Data Files or Software without prior written
 //! authorization of the copyright holder.
 const std = @import("std");
+const wtf8 = @import("wtf8.zig");
 pub const CaseMode = enum { lower, upper, title };
 pub const Mapping = struct {
     points: [3]u21 = .{ 0, 0, 0 },
@@ -5612,12 +5613,12 @@ pub fn fold(cp: u21) Mapping {
 }
 
 const FoldIterator = struct {
-    input: std.unicode.Utf8Iterator,
+    input: wtf8.CodePoints,
     mapping: Mapping = .{},
     position: u8 = 0,
     fn next(self: *FoldIterator) ?u21 {
         if (self.position == self.mapping.len) {
-            self.mapping = fold(self.input.nextCodepoint() orelse return null);
+            self.mapping = fold(self.input.next() orelse return null);
             self.position = 0;
         }
         const cp = self.mapping.points[self.position];
@@ -5627,13 +5628,10 @@ const FoldIterator = struct {
 };
 
 /// CSS Fonts 4 §5.1: compare the full folded strings, including
-/// expansions. This performs no allocations. Inputs must be UTF-8;
-/// malformed strings do not compare equal, even to themselves.
+/// expansions. This performs no allocations.
 pub fn eqlFold(lhs: []const u8, rhs: []const u8) bool {
-    const left = std.unicode.Utf8View.init(lhs) catch return false;
-    const right = std.unicode.Utf8View.init(rhs) catch return false;
-    var a = FoldIterator{ .input = left.iterator() };
-    var b = FoldIterator{ .input = right.iterator() };
+    var a = FoldIterator{ .input = wtf8.codePoints(lhs) };
+    var b = FoldIterator{ .input = wtf8.codePoints(rhs) };
     while (a.next()) |cp| {
         if (cp != (b.next() orelse return false)) return false;
     }
