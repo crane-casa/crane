@@ -150,7 +150,7 @@ pub const DeadObjects = struct {
 
         /// Where a dead object of `realm`, of the interface whose vtable is `vtable`, leaves its storage at the safe point that
         /// ends what `collection` found dead, `waiting` objects at most; null for the heap. It takes some until `close`.
-        /// `realm` is attached and in its agent's map.
+        /// `realm` is attached and in its agent's map: its end, which gives all of this back (`destroy`), is still to come.
         pub fn storageFor(self: *Agent, allocator: std.mem.Allocator, realm: Context, vtable: *const VTable, collection: u32, waiting: usize) ?*DeadObjectStorage {
             if (vtable.keeps_storage == 0) return null;
             if (collection != self.collection) {
