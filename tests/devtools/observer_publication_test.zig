@@ -25,11 +25,12 @@ const BrowserHost = browser_mod.BrowserHost;
 const LeakChecked = @import("root").poisoning.DebugAllocator(.{ .thread_safe = true });
 
 /// Four workers, each fetching /data.json one request after another; each
-/// says `fetching` after its first answer, and its count when asked. A blob
-/// worker's base URL is its blob URL, so the fetch names the page's origin.
+/// says `fetching` after its first answer, and `fetched on` with the next one
+/// after it was asked. A blob worker's base URL is its blob URL, so the fetch
+/// names the page's origin.
 const start_workers =
     \\window.log = [];
-    \\const source = "let n = 0; const go = () => fetch('" + location.origin + "/data.json').then((r) => r.text()).then(() => { n += 1; if (n === 1) postMessage('fetching'); setTimeout(go, 1); }, () => setTimeout(go, 1)); onmessage = () => postMessage('count ' + n); go();";
+    \\const source = "let word = 'fetching'; const go = () => fetch('" + location.origin + "/data.json').then((r) => r.text()).then(() => { if (word) postMessage(word); word = ''; setTimeout(go, 1); }, () => setTimeout(go, 1)); onmessage = () => { word = 'fetched on' }; go();";
     \\const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
     \\window.ws = [0, 1, 2, 3].map(() => { const w = new Worker(url); w.onmessage = (e) => log.push(e.data); return w; });
     \\0
@@ -67,11 +68,11 @@ test "#114: DevTools servers start and stop while a page's workers fetch - no ra
         server.stop();
     }
 
-    // The workers fetched on throughout: each answers with a count past its
-    // first fetch.
-    const counted = try evaluate(host, allocator, tab, "new Promise((r) => { log.length = 0; ws.forEach((w) => w.postMessage('count')); const t = setInterval(() => { if (log.length === 4) { clearInterval(t); r(log.every((m) => m.startsWith('count ') && Number(m.slice(6)) > 1)); } }, 5); })");
-    defer allocator.free(counted);
-    try testing.expectEqualStrings("{\"type\":\"boolean\",\"value\":true}", counted);
+    // The workers fetch on: each has another answer, however few it had while
+    // the servers came and went (GitHub #1829).
+    const fetched_on = try evaluate(host, allocator, tab, "new Promise((r) => { log.length = 0; ws.forEach((w) => w.postMessage(0)); const t = setInterval(() => { if (log.length === 4) { clearInterval(t); r(log.every((m) => m === 'fetched on')); } }, 5); })");
+    defer allocator.free(fetched_on);
+    try testing.expectEqualStrings("{\"type\":\"boolean\",\"value\":true}", fetched_on);
     allocator.free(try evaluate(host, allocator, tab, "ws.forEach((w) => w.terminate()); 0"));
 }
 
