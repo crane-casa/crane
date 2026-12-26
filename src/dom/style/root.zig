@@ -21,6 +21,7 @@ pub const ancestor_filter = @import("ancestor_filter.zig");
 pub const inline_style = @import("inline_style.zig");
 pub const typed_om = @import("typed_om.zig");
 pub const content_visibility = @import("content_visibility.zig");
+pub const rendered_legend = @import("rendered_legend.zig");
 pub const font_hints = @import("font_hints.zig");
 pub const matched_properties_cache = @import("matched_properties_cache.zig");
 pub const media_texts = @import("media_texts.zig");

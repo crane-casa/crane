@@ -6623,14 +6623,6 @@ fn inHiddenPicker(parent: *runtime.Instance, child: *NodeBase) bool {
 /// What base appearance the element or pseudo-element can have
 /// (css.cascade.AppearanceSupport): a select, and a drop-down select's
 /// ::picker(select).
-/// An HTML legend element: its computed display is blockified (css.cascade
-/// adjust, golden rule 2).
-fn isHtmlLegend(element: *runtime.Instance) bool {
-    const data = element_data.of(element) orelse return false;
-    const ns = data.namespaceSlice() orelse return false;
-    return std.mem.eql(u8, ns, html_namespace) and std.mem.eql(u8, data.localName(), "legend");
-}
-
 fn appearanceSupport(element: *runtime.Instance, pseudo: ?[]const u8) css.cascade.AppearanceSupport {
     const kind = selectKind(element);
     if (kind == .none) return .none;
@@ -6833,8 +6825,6 @@ inline fn contextOf(res: *Resolution, providers: *Providers, element: *runtime.I
         .families_keep_trees = false,
         // HTML 15.5.16: a select and its picker support base appearance.
         .appearance_support = appearanceSupport(element, pseudo),
-        // A legend's computed display is blockified (css.cascade adjust).
-        .blockify_display = pseudo == null and isHtmlLegend(element),
         // Position 4 §3.1: an element in the top layer, or its ::backdrop.
         .top_layer = res.inTopLayer(element, pseudo),
         // CSS Pseudo 4 §3.5 highlight inheritance (pseudoStyle).
@@ -7128,13 +7118,11 @@ fn cascadeOrHit(res: *Resolution, ctx: css.cascade.Context, pseudo: ?[]const u8,
     // matched a block of the element's own is looked up by that block's
     // content (design 3.6; Blink MatchResult::AddMatchedProperties).
     const pseudo_slot = matched_properties_cache.Pseudo.of(pseudo);
-    // A legend neither (its blockified display is an input no entry keys on;
-    // Blink IsCacheCompatible keys a legend's entry by its element type).
     // An element in the top layer neither (Position 4 §3.1's adjustments
     // are an input no entry keys on; a top-layer change recomputes every
     // style anyway, observeTopLayer).
     const cacheable = ctx.parent != null and !ctx.is_root and ctx.appearance_support == .none and
-        !ctx.blockify_display and !ctx.top_layer and pseudo_slot != null;
+        !ctx.top_layer and pseudo_slot != null;
     // The key of the rules alone, where a style attribute may be computed over
     // their style.
     var rules_key: ?u64 = null;

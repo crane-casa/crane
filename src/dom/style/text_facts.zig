@@ -135,6 +135,12 @@ pub const TextFacts = packed struct(u32) {
         };
     }
 
+    /// These, of an element whose box is a block whatever its style says (Display 4 2.7;
+    /// rendered_legend.zig).
+    pub fn blockified(self: TextFacts) TextFacts {
+        return make(self.display().blockified(), self.visible, self.contents_hidden, self.whitespace, self.out_of_flow, self.floating, self.transform());
+    }
+
     /// `display`, but for the parts no text asks (`list-item`, the legacy
     /// box).
     pub fn display(self: TextFacts) Display {

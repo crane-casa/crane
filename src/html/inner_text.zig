@@ -498,6 +498,7 @@ const Kind = enum {
     option,
     optgroup,
     select,
+    legend,
     svg,
     svg_text,
 
@@ -526,6 +527,7 @@ const html_kinds = std.StaticStringMap(Kind).initComptime(.{
     .{ "progress", .progress }, .{ "meter", .meter },       .{ "p", .p },
     .{ "br", .br },             .{ "details", .details },   .{ "option", .option },
     .{ "optgroup", .optgroup }, .{ "select", .select },     .{ "wbr", .wbr },
+    .{ "legend", .legend },
 });
 
 /// The kind of the element `node`, whose name is `name`. An object that has
@@ -575,6 +577,7 @@ inline fn htmlKind(local_name: []const u8) Kind {
             'i' => .{ .name = "iframe", .kind = .iframe },
             'o' => if (local_name[1] == 'b') .{ .name = "object", .kind = .object } else .{ .name = "option", .kind = .option },
             's' => .{ .name = "select", .kind = .select },
+            'l' => .{ .name = "legend", .kind = .legend },
             else => return .other,
         },
         7 => if (local_name[0] == 'd') .{ .name = "details", .kind = .details } else return .other,
@@ -1267,7 +1270,7 @@ const Collector = struct {
     /// takes the whole chain (`enterChain`, out of line).
     inline fn enter(self: *Collector, node: *NodeBase, parent_index: ?usize, comptime reads: Reads) !void {
         const bounded = reads == .bounded;
-        const style: Style = switch (reads) {
+        var style: Style = switch (reads) {
             // GitHub #598: from its node, its instance not asked.
             .unprepared => style: {
                 const facts = self.styles.?.textFacts(node) orelse return error.NotProven;
@@ -1283,11 +1286,17 @@ const Collector = struct {
                     Style.readWith(self.reader, element, bounded)) orelse return;
             },
         };
-        const facts = style.facts;
         // Steps 1-3: a display:none subtree has no rendered descendants.
-        if (facts.box == .none) return;
+        if (style.facts.box == .none) return;
         const data = self.elements.?.viewOf(node);
-        const kind = kindAt(node, data.name);
+        const kind = kind: {
+            const named = kindAt(node, data.name);
+            if (named != .legend) break :kind named;
+            // The rendered legend of a fieldset is a block, whatever its style says.
+            if (!style.facts.block and style.facts.box != .contents and dom.style.rendered_legend.isRendered(node)) style.facts = style.facts.blockified();
+            break :kind .other;
+        };
+        const facts = style.facts;
         if (kind == .audio and !dom.element_data.hasAttribute(data, "controls")) return;
         if (bounded) self.current_span = self.range.?.boundarySpan(node, false);
         const childless = kind.ignoresChildren();
