@@ -190,7 +190,7 @@ pub inline fn takeReceiver(isolate: *ffi.Isolate, info: *const ffi.FunctionCallb
     const record = try cache.takeCell(instance, it.held.code);
     // Made by this call, for script: fresh inside a callback (finalizer_safe_point.zig).
     const made = dom_algorithm.freshStamp(isolate);
-    if (!young_objects.takeReceiver(cache, known.realm, info, record, made, it.bits, it.held.bytes)) try holdReceiver(cache, info, facts, record, made, it.bits, it.held.bytes);
+    if (!young_objects.takeReceiver(cache, info, record, made, it.bits, it.held.bytes)) try holdReceiver(cache, info, facts, record, made, it.bits, it.held.bytes);
     cache.tracedByWrapper(instance);
 }
 
@@ -282,7 +282,7 @@ fn wrapNew(comptime beside: Beside, cache: *WrapperCache, isolate: *ffi.Isolate,
     const record = cache.takeCell(instance, it.held.code) catch return null;
     if (comptime beside == .settled) {
         holdCopy(cache, isolate, known, record, it.bits, it.held.bytes) catch return null;
-    } else if (!young_objects.takeCopy(cache, instance.ctx, known.prepared, record, it.bits, it.held.bytes)) holdCopy(cache, isolate, known, record, it.bits, it.held.bytes) catch return null;
+    } else if (!young_objects.takeCopy(cache, known.prepared, record, it.bits, it.held.bytes)) holdCopy(cache, isolate, known, record, it.bits, it.held.bytes) catch return null;
     cache.tracedByWrapper(instance);
     return record.handle();
 }
