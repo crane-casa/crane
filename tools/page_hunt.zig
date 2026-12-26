@@ -20,7 +20,8 @@
 //! and the same client again. Threads still take their turns as they like, so one that ended the crane may have to be asked twice.
 //!
 //! `<out>/report.txt` has each cause with the first functions of its stack, how many runs it ended and how to have one of them again;
-//! `<out>/<n>.log` is what the crane of a bad run wrote. It exits with 1 when a run was bad. It measures no time.
+//! `<out>/<n>.log` is what the crane of a bad run wrote, and the pages that were asked for. It exits with 1 when a run was bad. It
+//! measures no time.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -283,11 +284,15 @@ const Client = struct {
     /// The end of the run's time.
     deadline: Io.Timestamp,
     next_id: u32 = 1,
+    /// The addresses that it asked for, in their order: a page's own draws come from its number.
+    opened: std.ArrayList([]const u8) = .empty,
 
     /// A page of the run, by one of the two names that the host has: they are two origins.
     fn address(self: *Client) ![]const u8 {
         const page = self.pages[self.draw.uintLessThan(usize, self.pages.len)];
-        return std.fmt.allocPrint(self.arena, "http://{s}:{d}{s}?{d}", .{ if (self.draw.boolean()) "127.0.0.1" else "localhost", self.site, page, self.draw.int(u16) });
+        const url = try std.fmt.allocPrint(self.arena, "http://{s}:{d}{s}?{d}", .{ if (self.draw.boolean()) "127.0.0.1" else "localhost", self.site, page, self.draw.int(u16) });
+        try self.opened.append(self.arena, url);
+        return url;
     }
 
     fn send(self: *Client, method: []const u8, params: []const u8, session: ?[]const u8) !u32 {
@@ -506,12 +511,14 @@ const Hunt = struct {
         defer crane.end();
 
         const deadline = Io.Timestamp.now(io, .awake).addDuration(.fromSeconds(options.limit));
+        var opened: []const []const u8 = &.{};
         const said = talk: {
             const endpoint = (try crane.endpoint(arena, deadline)) orelse break :talk "it did not start";
             const ws = try arena.create(cdp_ws.WebSocket);
             ws.connect(io, endpoint.port, endpoint.path) catch break :talk "it took no connection";
             defer ws.close();
             var client: Client = .{ .gpa = self.gpa, .arena = arena, .io = io, .ws = ws, .draw = draw, .site = site.port(), .pages = options.pages, .deadline = deadline };
+            defer opened = client.opened.items;
             break :talk converse(&client, way);
         };
         if (way == .leave) crane.signal(.TERM);
@@ -520,7 +527,10 @@ const Hunt = struct {
         const log = try crane.log(arena);
         const cause: ?[]const u8 = causeOf(arena, log) catch null;
         const bad: ?[]const u8 = cause orelse said orelse if (code) |c| (if (c == 0) null else try std.fmt.allocPrint(arena, "it ended with {d}", .{c})) else "it did not end";
-        if (bad == null) try Io.Dir.cwd().deleteFile(io, log_path);
+        if (bad == null) try Io.Dir.cwd().deleteFile(io, log_path) else try Io.Dir.cwd().writeFile(io, .{
+            .sub_path = log_path,
+            .data = try std.fmt.allocPrint(arena, "{s}\npage_hunt: run {d} ({t}) asked for\n    {s}\n", .{ log, run, way, try std.mem.join(arena, "\n    ", opened) }),
+        });
         return .{ .run = run, .way = way, .cause = bad };
     }
 
