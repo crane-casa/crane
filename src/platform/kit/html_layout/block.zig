@@ -763,8 +763,9 @@ fn cacheHit(ctx: *const Context, index: Index, available: Available, mode: Width
     if (ctx.tree.itemOf(index)) |item| if (!item.given.eql(&item.offered)) return false;
     if (ctx.quirks == .quirks) {
         if (!sameOptional(cache.quirk_height, available.quirk_height)) return false;
-        // Quirks Mode 3.7: the body's fill reads its parent's frame.
-        if (box.html_role == .body) return false;
+        // Quirks Mode 3.7: the body's fill reads its parent's frame. What is stretched down in the body or
+        // the html element reads both (`quirkRoom`).
+        if (box.html_role == .body or style_mod.stretchesDown(box.style)) return false;
     }
     // A box in its parent's formatting context, beside floats or placing
     // some: where they are moves it.
@@ -1601,16 +1602,17 @@ fn elementAround(tree: *const Tree, index: Index) ?Index {
     return null;
 }
 
-/// Quirks Mode 3.6 and 3.7 for what is stretched in the root or in the body: they are as high as
-/// the window then, though what their height says is `auto` (Chrome; WPT css-sizing/stretch/
-/// stretch-quirk-001.html and -002.html).
+/// Quirks Mode 3.6 and 3.7 for what is stretched in the root or in the body: they fill the window, or
+/// the body the html element that says how high it is, though what their own height says is `auto`; and
+/// no less and no more of it than their least and largest heights say (Chrome 160, Safari 27.3; Firefox
+/// 162 has no such size of a height; WPT css-sizing/stretch/stretch-quirk-001.html and -002.html).
 fn quirkRoom(ctx: *const Context, index: Index) ?f64 {
     if (ctx.quirks != .quirks) return null;
     const around = elementAround(ctx.tree, index) orelse return null;
     const box = ctx.tree.get(around);
-    const high = quirkFill(ctx, around, .{ .width = 0, .height = null }, null) orelse return null;
-    const border = box.border();
-    return @max(0, high - border[top] - border[bottom] - box.padding[top] - box.padding[bottom]);
+    const outside = if (box.html_role == .body and box.parent != box_tree.none) definiteHeight(ctx, box.parent) else null;
+    const high = quirkFill(ctx, around, .{ .width = 0, .height = outside }, null) orelse return null;
+    return heldInside(box, high - frameDown(box), null);
 }
 
 /// The baseline of scroll container `box`, whose first or last line is at `baseline`: it
@@ -1716,9 +1718,7 @@ fn quirkFill(ctx: *const Context, index: Index, available: Available, laid_out: 
             // them - the root's, which is its own quirk's fill, else its
             // definite height; 3. the caller's max.
             const parent = tree.get(box.parent);
-            const parent_border = parent.border();
-            const parent_frame = parent.padding[top] + parent.padding[bottom] + parent_border[top] + parent_border[bottom];
-            const parent_content = if (rootFill(ctx, parent)) |fill| fill - parent_frame else available.height orelse return null;
+            const parent_content = available.height orelse (rootFill(ctx, parent) orelse return null) - frameDown(parent);
             // DEPARTURE from step 1, whose margins are "the used values of the margin-top and
             // margin-bottom properties of body": those of its contents that came through it are
             // taken off too (Chrome 160, Safari 27.3; Firefox 162 does not have the quirk). With
@@ -1733,12 +1733,27 @@ fn quirkFill(ctx: *const Context, index: Index, available: Available, laid_out: 
     }
 }
 
-/// Quirks Mode 3.6's size for the root `box`, when it applies.
+/// How much of `box`'s height its paddings and borders are.
+fn frameDown(box: *const Box) f64 {
+    const border = box.border();
+    return border[top] + border[bottom] + box.padding[top] + box.padding[bottom];
+}
+
+/// `height`, that of `box`'s content box, no less and no more than its style says; a percentage in that
+/// is of `basis`.
+fn heldInside(box: *const Box, height: f64, basis: ?f64) f64 {
+    const style = box.style;
+    return style_mod.clamp(style, @max(0, height), style.min_height, style.max_height, basis, style_mod.sizingExtra(style, box.padding, box.border(), false));
+}
+
+/// Quirks Mode 3.6's size for the root `box`, when it applies, no less and no more than its own style
+/// says: what is in it has the room of its content box (3.7 step 2; Chrome 160).
 fn rootFill(ctx: *const Context, box: *const Box) ?f64 {
     if (ctx.quirks != .quirks or box.html_role != .root) return null;
     // Nor one that is absolutely positioned (Chrome 160).
     if (box.style.height.kind != .auto or box.style.writing_mode != .horizontal_tb or box.out_of_flow.isPositioned()) return null;
-    return ctx.viewport.height - box.margin[top] - box.margin[bottom];
+    const frame = frameDown(box);
+    return frame + heldInside(box, ctx.viewport.height - box.margin[top] - box.margin[bottom] - frame, ctx.viewport.height);
 }
 
 /// What the end of the blocks in a box gives it: how high its content is, and
