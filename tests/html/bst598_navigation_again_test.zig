@@ -10,15 +10,15 @@ const Browser = @import("browser").Browser;
 const testing = std.testing;
 const page_url = "https://again.test/page.html";
 
-/// `ways`: how a page navigates. `one`: the first navigation, and two more of them from an event of it. `wander`: `steps` navigations, and more from every
-/// handler, with what an event lets a page do.
+/// `ways`: how a page navigates. `one`: a navigation, and in an event of it two more, or stop(), which ends it with no other in its place: then the record's
+/// memory is nobody's as the step goes on. `wander`: `steps` navigations, and more from every handler, with what an event lets a page do.
 const library =
     \\const quiet = r => { r.committed.catch(() => {}); r.finished.catch(() => {}); };
-    \\const ways = { replace: u => location.replace(u), push: u => { location.href = u; }, navigate: u => quiet(navigation.navigate(u)), over: u => quiet(navigation.navigate(u, { history: 'replace' })), state: u => history.pushState(1, '', u) };
+    \\const ways = { replace: u => location.replace(u), push: u => { location.href = u; }, navigate: u => quiet(navigation.navigate(u)), over: u => quiet(navigation.navigate(u, { history: 'replace' })), state: u => history.pushState(1, '', u) }, others = { ...ways, stop: () => stop() };
     \\const turn = () => new Promise(done => setTimeout(done));
     \\const says = () => location.hash + ' ' + navigation.entries().length + ' ' + navigation.currentEntry.index + (navigation.currentEntry.url === location.href ? '' : ' another entry') + (navigation.transition ? ' in transition' : '');
     \\const clear = () => { for (const e of ['navigate', 'currententrychange', 'navigatesuccess', 'navigateerror']) navigation['on' + e] = null; };
-    \\globalThis.one = async (event, way, intercepts) => { let n = 0; const again = () => { if (n < 2) { n++; ways[way]('#b' + n); } };
+    \\globalThis.one = async (event, way, intercepts, then = way) => { let n = 0; const again = () => { if (n < 2) { n++; others[then]('#b' + n); } };
     \\  navigation.onnavigate = e => { if (intercepts) e.intercept({ handler: async () => {} }); if (event === 'navigate') again(); };
     \\  if (event !== 'navigate') navigation['on' + event] = again; const before = navigation.entries().length, at = navigation.currentEntry.index;
     \\  ways[way]('#a'); await turn(); await turn(); clear(); return says().replace(/ (\d+) (\d+)/, (_, l, i) => ' +' + (l - before) + ' +' + (i - at)); };
@@ -62,12 +62,20 @@ fn answerOf(browser: *Browser, source: []const u8) ![]u8 {
     return error.TimedOut;
 }
 
-test "a page that intercepts its navigations navigates again from currententrychange" {
+test "a page that intercepts a navigation ends it from its own currententrychange, by another one or by stop()" {
     const browser = try start();
     defer browser.deinit();
-    const answer = try answerOf(browser, "one('currententrychange', 'replace', true)");
-    defer testing.allocator.free(answer);
-    try testing.expectEqualStrings("#b2 +0 +0", answer);
+    for ([_][2][]const u8{
+        .{ "one('currententrychange', 'replace', true)", "#b2 +0 +0" },
+        .{ "one('currententrychange', 'navigate', true)", "#b2 +3 +3" },
+        .{ "one('currententrychange', 'replace', true, 'stop')", "#a +0 +0" },
+        .{ "one('currententrychange', 'push', true, 'stop')", "#a +1 +1" },
+    }) |case| {
+        const answer = try answerOf(browser, case[0]);
+        defer testing.allocator.free(answer);
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        try testing.expectEqualStrings(case[1], answer);
+    }
 }
 
 test "navigations at random from the handlers of navigations" {
