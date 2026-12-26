@@ -43,6 +43,8 @@
 //!   and sync'd"); the jar would drop them at its first garbage collection,
 //!   and no page could see them in between, so the sweep is that deletion
 //!   made at once.
+//! - A cookie for a whole domain that is a public suffix now is loaded and kept,
+//!   and sent to nobody (`Cookie.of_a_suffix`; GitHub #1627).
 //! - A failed commit is logged; its operations are dropped (DoCommit
 //!   records the error and carries on) and the jar keeps its cookies.
 //!
@@ -70,6 +72,7 @@ const PartitionKey = cookie_mod.PartitionKey;
 const Priority = cookie_mod.Priority;
 const SourceScheme = cookie_mod.SourceScheme;
 const CookieJar = @import("jar.zig").CookieJar;
+const domain_matching = @import("domain_matching.zig");
 
 const log = std.log.scoped(.cookie_persistence);
 
@@ -189,6 +192,12 @@ pub const CookiePersistence = struct {
                     continue;
                 }
                 cookie.persisted_access_time = cookie.last_access_time;
+                if (!cookie.host_only) if (cookie.domain) |domain| {
+                    cookie.of_a_suffix = domain_matching.isPublicSuffix(self.allocator, domain) catch |err| {
+                        cookie.deinit();
+                        return err;
+                    };
+                };
                 self.jar.cookies.append(self.jar.allocator, cookie) catch |err| {
                     cookie.deinit();
                     return err;
