@@ -1787,6 +1787,18 @@ install_headers() {
   for f in v8-gn.h inspector/Debugger.h inspector/Runtime.h inspector/Schema.h; do [ -s "$1/$f" ] || die "the install lacks include/$f"; done
 }
 
+# An archive says the same whichever machine made it, and nothing of that machine: a published one is for everybody. A path
+# in it begins at its own root or, in d8-link-inputs.txt, at V8's checkout.
+installed_flags() {
+  sed -e "s#^$V8/third_party/libc++/src/include\$#libcxx/include#" \
+      -e "s#^$V8/third_party/libc++abi/src/include\$#libcxx/abi-include#" \
+      -e "s#^$V8/buildtools/third_party/libc++\$#libcxx/config#" "$OUT/libcxx-flags.txt"
+}
+names_no_machine() {
+  local named; named=$(grep -rlF -e "$V8_ROOT/" -e "$HOME/" "$1" || true)
+  [ -z "$named" ] || die "install: these files name a path of this machine: $(echo "$named" | tr '\n' ' ')"
+}
+
 step_install() {
   check_stop install
   if [ "$V8_LINK" = dynamic ]; then
@@ -1810,18 +1822,15 @@ step_install() {
     cp -R third_party/libc++abi/src/include "$DYN_NEW/libcxx/abi-include"
     mkdir -p "$DYN_NEW/libcxx/config"
     cp buildtools/third_party/libc++/__config_site buildtools/third_party/libc++/__assertion_handler "$DYN_NEW/libcxx/config/"
-    sed -e "s#^$V8/third_party/libc++/src/include\$#$DYN_FINAL/libcxx/include#" \
-        -e "s#^$V8/third_party/libc++abi/src/include\$#$DYN_FINAL/libcxx/abi-include#" \
-        -e "s#^$V8/buildtools/third_party/libc++\$#$DYN_FINAL/libcxx/config#" \
-        "$OUT/libcxx-flags.txt" > "$DYN_NEW/libcxx/flags.txt"
-    ! grep -q "$V8_ROOT" "$DYN_NEW/libcxx/flags.txt" || die "out/dynamic/libcxx/flags.txt still names the checkout"
+    installed_flags > "$DYN_NEW/libcxx/flags.txt"
     install_icu_headers "$DYN_NEW/icu/include"
     cp "$OUT/icu-flags.txt" "$DYN_NEW/icu/flags.txt"
     cp "$OUT/args.gn" "$DYN_NEW/args.gn"
     tail -40 "$OUT/ninja.log.txt" > "$DYN_NEW/ninja-tail.txt"
-    cp "$OUT/rust.txt" "$OUT/smoke.txt" "$OUT/system-libs.txt" "$OUT/d8-link-inputs.txt" "$OUT/d8-smoke.txt" "$DYN_NEW/"
+    cp "$OUT/rust.txt" "$OUT/smoke.txt" "$OUT/system-libs.txt" "$OUT/d8-smoke.txt" "$DYN_NEW/"
+    sed "s# $V8/# #" "$OUT/d8-link-inputs.txt" > "$DYN_NEW/d8-link-inputs.txt"
     {
-      echo "V8 $V8_TAG ($(git rev-parse HEAD)) dynamic component build for $HOST_OS $TARGET_CPU, built $(date -u +%FT%TZ) on $(hostname) by scripts/build-v8.sh --dynamic"
+      echo "V8 $V8_TAG ($(git rev-parse HEAD)) dynamic component build for $HOST_OS $TARGET_CPU, built $(date -u +%FT%TZ) on $(uname -s) $(uname -m) by scripts/build-v8.sh --dynamic"
       echo "ICU: $(icu_major) (third_party/icu at this tag's DEPS, $(git -C third_party/icu rev-parse --short=12 HEAD 2> /dev/null || echo '?')); data linked in (icu_use_data_file = false)"
       echo "clang: $("$LLVM/bin/clang" --version | head -1)"
       echo "rustc: $("$V8/third_party/rust-toolchain/bin/rustc" --version)"
@@ -1830,6 +1839,7 @@ step_install() {
       [ "$HOST_OS" != mac ] || echo "SDK: macOS $(xcrun --sdk macosx --show-sdk-version)"
       [ -z "${PROVENANCE_NOTE:-}" ] || echo "$PROVENANCE_NOTE"
     } > "$DYN_NEW/PROVENANCE"
+    names_no_machine "$DYN_NEW"
     ( cd "$DYN_NEW" && find . -type f ! -name SHA256SUMS | LC_ALL=C sort | xargs $SHA256 > SHA256SUMS && $SHA256 -c SHA256SUMS > /dev/null ) \
       || die "the new dynamic install's SHA256SUMS does not check"
     if [ -e "$DYN_FINAL" ]; then
@@ -1851,27 +1861,24 @@ step_install() {
   cp $(for a in $(archives); do echo "$OUT/obj/$a"; done) "$DEST/out/static/obj/"
   [ ! -s "$OUT/checks.tsv" ] || cp "$OUT/checks.tsv" "$DEST/checks.tsv"
   install_headers "$DEST/include"
-  # Chromium's libc++ for consumers: its headers and the flags, rewritten to the installed copies.
+  # Chromium's libc++ for consumers: its headers and the flags, their paths from the archive's own root.
   cp -R third_party/libc++/src/include "$DEST/libcxx/include"
   cp -R third_party/libc++abi/src/include "$DEST/libcxx/abi-include"
   mkdir -p "$DEST/libcxx/config"
   cp buildtools/third_party/libc++/__config_site buildtools/third_party/libc++/__assertion_handler "$DEST/libcxx/config/"
-  sed -e "s#^$V8/third_party/libc++/src/include\$#$DEST/libcxx/include#" \
-      -e "s#^$V8/third_party/libc++abi/src/include\$#$DEST/libcxx/abi-include#" \
-      -e "s#^$V8/buildtools/third_party/libc++\$#$DEST/libcxx/config#" \
-      "$OUT/libcxx-flags.txt" > "$DEST/libcxx/flags.txt"
-  ! grep -q "$V8_ROOT" "$DEST/libcxx/flags.txt" || die "libcxx/flags.txt still names the checkout"
+  installed_flags > "$DEST/libcxx/flags.txt"
   # ICU for consumers: its public headers and the defines GN compiles them with (the header, "ICU").
   install_icu_headers "$DEST/icu/include"
   cp "$OUT/icu-flags.txt" "$DEST/icu/flags.txt"
   cp "$OUT/args.gn" "$DEST/args.gn"
   tail -40 "$OUT/ninja.log.txt" > "$DEST/ninja-tail.txt"
-  cp "$OUT/rust.txt" "$OUT/smoke.txt" "$OUT/system-libs.txt" "$OUT/d8-link-inputs.txt" "$OUT/d8-smoke.txt" "$DEST/"
+  cp "$OUT/rust.txt" "$OUT/smoke.txt" "$OUT/system-libs.txt" "$OUT/d8-smoke.txt" "$DEST/"
+  sed "s# $V8/# #" "$OUT/d8-link-inputs.txt" > "$DEST/d8-link-inputs.txt"
   [ -s "$OUT/LICENSES.txt" ] || die "install: no $OUT/LICENSES.txt: run step licenses first (THIRD_PARTY_NOTICES.md is held to it)"
   cp "$OUT/LICENSES.txt" "$DEST/"
   mkdir "$DEST/patches"; patches | while IFS= read -r f; do cp "$f" "$DEST/patches/"; done
   {
-    echo "V8 $V8_TAG ($(git rev-parse HEAD)) for $HOST_OS $TARGET_CPU, built $(date -u +%FT%TZ) on $(hostname) by scripts/build-v8.sh"
+    echo "V8 $V8_TAG ($(git rev-parse HEAD)) for $HOST_OS $TARGET_CPU, built $(date -u +%FT%TZ) on $(uname -s) $(uname -m) by scripts/build-v8.sh"
     echo "ICU: $(icu_major) (third_party/icu at this tag's DEPS, $(git -C third_party/icu rev-parse --short=12 HEAD 2> /dev/null || echo '?')); data linked in (icu_use_data_file = false, $(wc -c < third_party/icu/common/icudtl.dat | tr -d ' ') bytes of common/icudtl.dat)"
     echo "clang: $("$LLVM/bin/clang" --version | head -1)"
     echo "rustc: $("$V8/third_party/rust-toolchain/bin/rustc" --version)"
@@ -1891,6 +1898,7 @@ step_install() {
     [ -z "${PROVENANCE_NOTE:-}" ] || echo "$PROVENANCE_NOTE"
     [ ! -e "$FINAL/PROVENANCE" ] || echo "replaces: $(head -1 "$FINAL/PROVENANCE") (its SHA256SUMS kept beside: $(basename "$FINAL").SHA256SUMS.replaced-<UTC>)"
   } > "$DEST/PROVENANCE"
+  names_no_machine "$DEST"
   ( cd "$DEST" && find . -type f ! -name SHA256SUMS | LC_ALL=C sort | xargs $SHA256 > SHA256SUMS && $SHA256 -c SHA256SUMS > /dev/null ) \
     || die "the new install's SHA256SUMS does not check"
   if [ -e "$FINAL" ]; then
