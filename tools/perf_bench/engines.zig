@@ -73,7 +73,8 @@ pub const Pin = struct {
     counted: ?f64 = null,
     /// `stand_in=<tests> <time> <instructions> <cycles>`: the browser's engine
     /// in a web view of the system, and how that did in the control (journal.zig
-    /// `StandIn`).
+    /// `StandIn`). `webdriver=` is then the perf_bench that has the view
+    /// (safari_view.zig).
     stand_in: ?journal.StandIn = null,
     /// A Crane build's console takes `--enable-test-utils` (GitHub #601):
     /// its usage lists the switch (`usageListsTestUtilsSwitch`, asked once
@@ -691,9 +692,14 @@ pub fn launchWith(arena: Allocator, pin: Pin, url: []const u8, profile: []const 
             };
         },
         .safari => {
-            const port_text = try std.fmt.allocPrint(arena, "{d}", .{port});
-            try argv.appendSlice(arena, &.{ pin.webdriver.?, "-p", port_text });
-            try flags.appendSlice(arena, &.{ "safaridriver", "-p", "<port>" });
+            if (pin.stand_in != null) {
+                // The web view that stands in for it (safari_view.zig): `webdriver=` is a perf_bench.
+                try argv.appendSlice(arena, &.{ pin.webdriver.?, "safari-view", try std.fmt.allocPrint(arena, "--port={d}", .{port}) });
+                try flags.appendSlice(arena, &.{ "safari-view", "--port=<port>" });
+            } else {
+                try argv.appendSlice(arena, &.{ pin.webdriver.?, "-p", try std.fmt.allocPrint(arena, "{d}", .{port}) });
+                try flags.appendSlice(arena, &.{ "safaridriver", "-p", "<port>" });
+            }
             return .{ .argv = argv.items, .flags = flags.items, .drive = .webdriver, .names = setNames(.safari), .app_names = appNames(.safari) };
         },
         .ladybird => {

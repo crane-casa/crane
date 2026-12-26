@@ -64,11 +64,26 @@ fn answer(gpa: Allocator, request: *std.http.Server.Request, view: View) !void {
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    _ = view;
+    const method = request.head.method;
+    // Reading the body invalidates it.
+    const path = try arena.dupe(u8, request.head.target);
+    const body = if (method == .POST) try readBody(arena, request) else "";
+    if (method == .POST and std.mem.eql(u8, path, session)) {
+        view.vtable.open(view.ctx) catch |err| return respond(arena, request, .internal_server_error, "session not created", err);
+        return send(request, .ok, "{\"value\":{\"sessionId\":\"" ++ session_id ++ "\",\"capabilities\":{\"browserName\":\"safari\"}}}");
+    }
+    if (method == .POST and std.mem.eql(u8, path, session ++ "/" ++ session_id ++ "/url")) {
+        const url = urlIn(arena, body) catch |err| return respond(arena, request, .bad_request, "invalid argument", err);
+        view.vtable.load(view.ctx, url) catch |err| return respond(arena, request, .internal_server_error, "unknown error", err);
+        return send(request, .ok, "{\"value\":null}");
+    }
+    if (method == .DELETE and std.mem.eql(u8, path, session ++ "/" ++ session_id)) {
+        view.vtable.close(view.ctx);
+        return send(request, .ok, "{\"value\":null}");
+    }
     return respond(arena, request, .not_found, "unknown command", error.UnknownCommand);
 }
 
-// (The commands: not yet.)
 fn readBody(arena: Allocator, request: *std.http.Server.Request) ![]const u8 {
     var buf: [4096]u8 = undefined;
     return request.readerExpectNone(&buf).allocRemaining(arena, .limited(1 << 20));
@@ -120,7 +135,8 @@ const WebKit = struct {
     const Runtime = struct {
         getClass: *const fn ([*:0]const u8) callconv(.c) ?Id,
         selector: *const fn ([*:0]const u8) callconv(.c) Sel,
-        msgSend: *const anyopaque,
+        /// `objc_msgSend`, which is called as the type of the method that it finds.
+        msgSend: *const fn () callconv(.c) void,
         allocateClass: *const fn (Id, [*:0]const u8, usize) callconv(.c) ?Id,
         registerClass: *const fn (Id) callconv(.c) void,
         addMethod: *const fn (Id, Sel, *const anyopaque, [*:0]const u8) callconv(.c) u8,
@@ -141,7 +157,7 @@ const WebKit = struct {
             return .{
                 .getClass = try symbol(objc, "objc_getClass", @FieldType(Runtime, "getClass")),
                 .selector = try symbol(objc, "sel_registerName", @FieldType(Runtime, "selector")),
-                .msgSend = try symbol(objc, "objc_msgSend", *const anyopaque),
+                .msgSend = try symbol(objc, "objc_msgSend", @FieldType(Runtime, "msgSend")),
                 .allocateClass = try symbol(objc, "objc_allocateClassPair", @FieldType(Runtime, "allocateClass")),
                 .registerClass = try symbol(objc, "objc_registerClassPair", @FieldType(Runtime, "registerClass")),
                 .addMethod = try symbol(objc, "class_addMethod", @FieldType(Runtime, "addMethod")),

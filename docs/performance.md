@@ -91,6 +91,9 @@ These are the user's (2026-11-02 and 2026-11-04) and the runner enforces what it
   `build=` line names the value.
 - **Browsers launch headless, in the background, never taking focus.** Safari has no headless
   mode: it runs through `safaridriver` in macos-1.local's console session, one session at a time.
+  On a Mac whose screen is locked its page is a hidden one, which macOS runs on the slow cores. So
+  its engine is timed in a web view of the system that is told that it is seen
+  (`tools/perf_bench/safari_view.zig`, a pin with `stand_in=`), and Safari itself for its memory.
   Lightpanda runs through its CDP server. Ladybird runs through the official Alpha release's
   bundled `WebDriver --headless` (performance matrix only: no Ladybird WPT column, and Ladybird
   is never part of golden rule 2's majority).

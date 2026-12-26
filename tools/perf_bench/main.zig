@@ -223,7 +223,7 @@ const crash_handler = @import("crash_handler");
 const fatal_deadline_s = 15;
 
 const usage =
-    \\usage: perf_bench run|count|check|check-suite|gc-bench|validate|report|relabel|cost|fences|daily-check|window|shadow|toolchain|serve|load [options]
+    \\usage: perf_bench run|count|check|check-suite|gc-bench|validate|report|relabel|cost|fences|daily-check|window|shadow|toolchain|serve|safari-view|load [options]
     \\       (docs/performance.md; tools/perf_bench/main.zig lists every option)
     \\
 ;
@@ -302,6 +302,9 @@ pub fn main(init: std.process.Init) !void {
             };
             std.debug.print("perf_bench: {s} OK: {d} path patterns, {d} calls\n", .{ path, list.patterns.len, list.calls.len });
         }
+    } else if (std.mem.eql(u8, cmd, "safari-view")) {
+        // Safari's engine in a web view of the system, driven as safaridriver is.
+        safari_view.run(init.gpa, io, std.fmt.parseInt(u16, args.need("port"), 10) catch fail("--port=: a port", .{})) catch |err| fail("safari-view: {t}", .{err});
     } else if (std.mem.eql(u8, cmd, "check")) {
         const inputs = try checkInputs(arena, io, &args);
         try checkLaunches(init.gpa, arena, io, &args, inputs, init.environ_map);
