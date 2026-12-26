@@ -561,6 +561,9 @@ pub const Pass = struct {
     rows: []Row,
     tip_version: []const u8 = "",
     base_version: []const u8 = "",
+    /// How much of its counted profile the tip's build could use, in percent
+    /// (journal.zig `Engine.counted`).
+    tip_counted: ?f64 = null,
     /// The most launches a row has, per side.
     tip_launches: u32 = 0,
     base_launches: u32 = 0,
@@ -608,6 +611,7 @@ pub fn passOfEngines(arena: Allocator, records: []const journal.Record, tip_engi
         const is_tip = if (r.engine.name == tip_engine) true else if (r.engine.name == base_engine) false else continue;
         if (r.kind == .gc_bench or r.kind == .retained) continue;
         const version: *[]const u8 = if (is_tip) &pass.tip_version else &pass.base_version;
+        if (is_tip) pass.tip_counted = r.engine.counted orelse pass.tip_counted;
         if (version.len == 0) {
             version.* = r.engine.version;
         } else if (!std.mem.eql(u8, version.*, r.engine.version)) {

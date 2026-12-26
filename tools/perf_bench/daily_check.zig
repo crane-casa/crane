@@ -25,6 +25,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const journal = @import("journal.zig");
+const counted_bar = @import("counted_bar");
 const cost = @import("cost.zig");
 const fences = @import("fences.zig");
 const tripwire = @import("tripwire.zig");
@@ -141,7 +142,19 @@ pub fn check(arena: Allocator, w: *Io.Writer, pass: *const cost.Pass, store: *co
             } else try w.print("  host: as the last round ({s})\n", .{now});
         } else try w.print("  host: {s} (no fingerprint of the last round to compare)\n", .{now});
     }
-    // 5. The anchor, for the long view.
+    // 5. How much of its counted profile today's build could use. A function that has changed since the counting is
+    // compiled as if it never ran much, so slow rows are the profile's until a build with a fresh one has them too
+    // (GitHub #1703). It is no alert by itself: the build that is timed is the one that ships.
+    var aged: []const u8 = "";
+    if (pass.tip_counted) |share| {
+        try w.print("  counted profile: this build could use {d:.1} percent of it", .{share});
+        if (share < counted_bar.least_percent) {
+            try w.print(", less than {d}: a slow row may be the profile's and no change's. Record it again and time the two builds before a change is looked for", .{counted_bar.least_percent});
+            aged = try std.fmt.allocPrint(arena, "; the counted profile fits {d:.1} percent, less than {d}", .{ share, counted_bar.least_percent });
+        }
+        try w.writeByte('\n');
+    }
+    // 6. The anchor, for the long view.
     if (anchor) |ap| {
         const arows = try cost.tripwireStats(arena, ap, .{ .tripwire = trip });
         var ac: std.ArrayList(f64) = .empty;
@@ -156,7 +169,7 @@ pub fn check(arena: Allocator, w: *Io.Writer, pass: *const cost.Pass, store: *co
         if (try tripwire.trimmedGeomean(arena, aw.items, tripwire.suite_trim)) |g| try w.print("{d:.4}", .{g}) else try w.writeAll("not measured");
         try w.writeByte('\n');
     }
-    // 6. The browsers beside themselves.
+    // 7. The browsers beside themselves.
     for (drifts) |d| {
         try w.print("  {s} beside its own figures since round {d}, where nothing they rest on has moved (judged by nothing):", .{ d.browser.label(), d.since });
         for ([_]struct { []const u8, ?f64 }{ .{ "instructions", d.instructions }, .{ "cycles", d.cycles }, .{ "wall", d.time } }) |part| {
@@ -165,8 +178,8 @@ pub fn check(arena: Allocator, w: *Io.Writer, pass: *const cost.Pass, store: *co
         try w.print(" over {d} tests\n", .{d.tests});
     }
     if (alerts.items.len == 0) {
-        try w.writeAll("DAILY CHECK: within\n");
-    } else try w.print("DAILY CHECK: ALERT - {s}\n", .{try std.mem.join(arena, "; ", alerts.items)});
+        try w.print("DAILY CHECK: within{s}\n", .{aged});
+    } else try w.print("DAILY CHECK: ALERT - {s}{s}\n", .{ try std.mem.join(arena, "; ", alerts.items), aged });
     return .{ .tripped_rows = res.trippedRows(), .trimmed_cycles = tc, .trimmed_wall = tw, .groups = groups.items, .host_changed = changed, .alerts = alerts.items };
 }
 

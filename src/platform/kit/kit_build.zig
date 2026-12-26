@@ -205,6 +205,9 @@ pub const LinkedCode = struct {
     archives: []const std.Build.LazyPath,
     /// What the optimizer is told of how often its blocks run.
     counts: Counts = .none,
+    /// How much of a counted profile must fit, in percent: with less the report
+    /// says that the profile is too old (tools/counted_bar.zig).
+    least_counted_percent: u8,
 };
 
 /// How often the blocks of a program run, for the optimizer that makes it one
@@ -219,11 +222,6 @@ pub const Counts = union(enum) {
     /// themselves.
     record,
 };
-
-/// A counted profile is recorded again once a program has less of its counts
-/// than this, in percent. A day's changes take about ten, and with them an
-/// eighth of what the profile gives (GitHub #790).
-const least_counted_percent = 75;
 
 /// Has the link of a program that a counted profile is recorded in
 /// (`Counts.record`) keep the records that say which counters are whose. The
@@ -298,7 +296,7 @@ pub fn optimizeAtLink(b: *std.Build, linked: LinkedCode) Optimized {
             run.addPrefixedFileArg("--profile=", file);
             _ = run.addPrefixedOutputFileArg("--indexed=", b.fmt("{s}.profdata", .{linked.name}));
             made.report = run.addPrefixedOutputFileArg("--report=", b.fmt("{s}.counted", .{linked.name}));
-            run.addArg(b.fmt("--least={d}", .{least_counted_percent}));
+            run.addArg(b.fmt("--least={d}", .{linked.least_counted_percent}));
         },
         .record => made.functions = run.addPrefixedOutputFileArg("--record=", b.fmt("{s}.functions", .{linked.name})),
     }

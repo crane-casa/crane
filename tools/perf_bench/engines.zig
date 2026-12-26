@@ -88,6 +88,7 @@ pub const Pin = struct {
             .build = pin.build,
             .commit = pin.commit,
             .optimize = pin.optimize,
+            .counted = pin.counted,
             .target_cpu = pin.target_cpu,
             .v8 = pin.v8,
             .binary = pin.binary,

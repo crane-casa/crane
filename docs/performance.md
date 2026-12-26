@@ -2745,7 +2745,8 @@ or a text of the head that names Chrome without Firefox. In order:
    charts says that Safari is not in them and links to it.
 5. **How it is measured**: how often each test ran, from which rounds the other browsers' figures are, the machine (its
    CPU, cores, OS, never its name), what each figure is; behind summaries, what each browser did not finish, and the
-   engines with version, build and flags. Crane's runs and the others' are two numbers where they differ (`runsText`): a
+   engines with version, build and flags. How much of its counted profile the round's Crane could use stands there too, and
+   under "Every round in numbers" for each round under the bar (`countedOf`, GitHub #1703). Crane's runs and the others' are two numbers where they differ (`runsText`): a
    round makes five runs, three on a day of many launches, and the others' figures stand from their own rounds.
 
 **What stands** (`tools/perf_bench/standing.zig`, GitHub #1162). A daily round runs Crane on every page, and another

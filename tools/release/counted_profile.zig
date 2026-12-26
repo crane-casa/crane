@@ -54,6 +54,7 @@
 //! that the pinned toolchain makes.
 
 const std = @import("std");
+const counted_bar = @import("counted_bar");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const testing = std.testing;
@@ -1017,18 +1018,12 @@ fn reportText(arena: Allocator, profile: Profile, kept: Fit, least: f64) Allocat
     return text.items;
 }
 
-/// The share that a report names, or null when it names none.
-fn reportedPercent(report: []const u8) ?f64 {
-    const end = std.mem.indexOf(u8, report, " percent ") orelse return null;
-    return std.fmt.parseFloat(f64, report[0..end]) catch null;
-}
-
 /// What a report says of the profile's age. Without a profile the build writes
 /// why there is none (build.zig).
 const Age = enum { fits, too_old, no_profile };
 
 fn ageOf(report: []const u8) Age {
-    if (reportedPercent(report) == null) return .no_profile;
+    if (counted_bar.percentOf(report) == null) return .no_profile;
     return if (std.mem.indexOf(u8, report, too_old) == null) .fits else .too_old;
 }
 
@@ -1387,12 +1382,12 @@ test "a build says that its profile is too old when less than nine of ten counts
     defer state.deinit();
     for ([_]struct { u64, Age }{ .{ 805, .too_old }, .{ 899, .too_old }, .{ 900, .fits }, .{ 1000, .fits } }) |c| {
         const kept: Fit = .{ .functions = 4, .functions_kept = 3, .counts = 1000, .counts_kept = c[0], .gone = &.{} };
-        const text = try reportText(state.allocator(), small, kept, @import("counted_bar").least_percent);
+        const text = try reportText(state.allocator(), small, kept, counted_bar.least_percent);
         try testing.expectEqual(c[1], ageOf(text));
         // And who else reads the report reads the same share.
-        try testing.expectEqual(@as(f64, @floatFromInt(c[0])) / 10, @import("counted_bar").percentOf(text).?);
+        try testing.expectEqual(@as(f64, @floatFromInt(c[0])) / 10, counted_bar.percentOf(text).?);
     }
-    try testing.expectEqual(null, @import("counted_bar").percentOf("no counted profile: -Dcounted-profile=none\n"));
+    try testing.expectEqual(null, counted_bar.percentOf("no counted profile: -Dcounted-profile=none\n"));
 }
 
 test "a report says its share, and another text says none" {
@@ -1400,13 +1395,13 @@ test "a report says its share, and another text says none" {
     defer state.deinit();
     const kept: Fit = .{ .functions = 4, .functions_kept = 3, .counts = 1000, .counts_kept = 987, .gone = &.{.{ .bare = "gone", .shape = 7, .counts = &.{ 9, 4 } }} };
     const text = try reportText(state.allocator(), small, kept, 98.7);
-    try testing.expectEqual(98.7, reportedPercent(text).?);
+    try testing.expectEqual(98.7, counted_bar.percentOf(text).?);
     try testing.expect(std.mem.endsWith(u8, text, "\nthe most of the others, in percent of all counts:\n  1.30  gone\n"));
-    try testing.expectEqual(null, reportedPercent("no such report\n"));
+    try testing.expectEqual(null, counted_bar.percentOf("no such report\n"));
     // What is asked for is enough; less than that is said, and nothing else changes.
     try testing.expectEqual(.fits, ageOf(text));
     const old = try reportText(state.allocator(), small, kept, 99);
     try testing.expectEqual(.too_old, ageOf(old));
-    try testing.expectEqual(98.7, reportedPercent(old).?);
+    try testing.expectEqual(98.7, counted_bar.percentOf(old).?);
     try testing.expectEqual(.no_profile, ageOf("no counted profile: -Dcounted-profile=none\n"));
 }

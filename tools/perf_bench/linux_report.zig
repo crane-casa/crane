@@ -47,6 +47,7 @@ const card = @import("card.zig");
 const suite = @import("suite.zig");
 const words = @import("words.zig");
 const standing = @import("standing.zig");
+const counted_bar = @import("counted_bar");
 
 const W = *Io.Writer;
 const EngineName = journal.EngineName;
@@ -1085,6 +1086,8 @@ fn writeRounds(w: W, p: *const Page, s: *const Series, remarks: []const Remark, 
     }
     if (dayFrom(s, report.ownTasksFrom(p.rows.m)) != null) try w.print("\n<p class=\"cap\">From round {d}L on, each repeat of a test is counted with its own clean-up, and no longer with a part of the warm-up&rsquo;s: a change in the way of measuring, not in Crane.</p>", .{report.ownTasksFrom(p.rows.m).?});
     if (dayFrom(s, report.countedFrom(p.rows.m)) != null) try w.print("\n<p class=\"cap\">From round {d}L on, Crane is built with a counted profile: its compiler is told how often each part of its code runs while pages do what pages do. None of the pages that were counted is a test here.</p>", .{report.countedFrom(p.rows.m).?});
+    for (s.rounds) |r| if (countedOf(p, r.round)) |share| if (share < counted_bar.least_percent)
+        try w.print("\n<p class=\"cap\">Round {d}L: {d} of each 100 counts that its Crane was built with fitted its code. The compiler could not use the others.</p>", .{ r.round, whole100(share) });
     for (remarks) |r| {
         const is_shown = for (s.rounds) |x| {
             if (x.round == r.round) break true;
@@ -1601,6 +1604,17 @@ fn writeFrom(w: W, p: *const Page) !void {
     try w.writeAll("</li>\n");
 }
 
+/// How much of its counted profile a round's Crane could use, in percent; null
+/// where its rows do not say.
+fn countedOf(p: *const Page, round: u32) ?f64 {
+    return (buildOf(p.rows.m, round, .crane) orelse return null).engine_info.counted;
+}
+
+/// A share as whole ones of a hundred, never more than there is.
+fn whole100(share: f64) u8 {
+    return @intFromFloat(@floor(std.math.clamp(share, 0, 100)));
+}
+
 /// 5. How it is measured.
 fn writeMethod(w: W, p: *const Page) !void {
     const arena = p.arena;
@@ -1615,6 +1629,7 @@ fn writeMethod(w: W, p: *const Page) !void {
     const all = if (p.engines.len > 2) try std.fmt.allocPrint(arena, "all {s} browsers", .{try countWord(arena, p.engines.len)}) else "both browsers";
     try w.print("<li><strong>Wall time</strong>, <strong>instructions</strong> and <strong>CPU cycles</strong> add up the tests that {s} finished. Every process of a browser counts.</li>\n<li><strong>Memory</strong> is what all processes of the browser hold when the test ends, shared program files left out.</li>\n", .{all});
     try writeFrom(w, p);
+    if (countedOf(p, p.round)) |share| try w.print("<li>Crane is built with a count of how often each part of its code runs: {d} of each 100 counts fitted this round&rsquo;s.</li>\n", .{whole100(share)});
     if (p.shows(.lightpanda)) try w.writeAll("<li>Lightpanda decodes no images and lays nothing out. Its short bars there are work that it leaves out.</li>\n");
     if (p.anyCell(.chrome)) |c| if (hasFlag(c, "--no-sandbox")) try w.writeAll("<li>Chrome runs with <code>--no-sandbox</code>, because the machine lets no other program make the namespaces that its sandbox needs. Firefox needs no such flag.</li>\n");
     try w.writeAll("</ul>\n");

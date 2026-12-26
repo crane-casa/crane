@@ -7,12 +7,15 @@
 const std = @import("std");
 
 /// A profile is recorded again once less than this of its counts fits, in
-/// percent.
-pub const least_percent = 75;
+/// percent. A day's changes take ten to twenty. Measured on December 26, 2026
+/// on one commit: a build that could use 80.5 percent took 3.3 percent more
+/// CPU cycles over the suite than one with a fresh profile, and 54 rows of it
+/// looked like a change's regression that 11 were not even then.
+pub const least_percent = 90;
 
 /// What `report`, a build's (`<binary>.counted`), says fits, in percent; null
 /// where it names no share: a build without a profile, or another text.
 pub fn percentOf(report: []const u8) ?f64 {
-    _ = report;
-    return null;
+    const end = std.mem.indexOf(u8, report, " percent of the counts ") orelse return null;
+    return std.fmt.parseFloat(f64, report[0..end]) catch null;
 }

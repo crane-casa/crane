@@ -572,6 +572,7 @@ fn checkInputs(arena: Allocator, io: Io, args: *const Args) !Inputs {
         // GitHub #601: whether the console's collecting launches turn
         // TestUtils on with its switch, or it predates the switch.
         if (pin.name.isCrane() and engines.craneBinaryOf(pin.binary) == .crane) pin.test_utils_switch = craneTakesTestUtilsSwitch(arena, io, path, pin.binary);
+        if (pin.name.isCrane()) pin.counted = try countedBeside(arena, io, pin.binary);
         if (pin.webdriver) |wd| Io.Dir.cwd().access(io, wd, .{}) catch fail("{s}: webdriver {s} missing", .{ path, wd });
         // A shared window's tips are several `crane` pins (checkPinSet).
         if (args.get("shared") == null) for (pins.items) |p| if (p.name == pin.name) fail("two pins for {s}", .{@tagName(pin.name)});
@@ -1484,8 +1485,12 @@ test "what the rounds say of themselves is read from their directories, with a j
 /// How much of its counted profile the build of `binary` could use, by the
 /// report that the build puts beside it, in percent; null where there is none.
 fn countedBeside(arena: Allocator, io: Io, binary: []const u8) !?f64 {
-    _ = .{ arena, io, binary };
-    return null;
+    const path = try std.fmt.allocPrint(arena, "{s}.counted", .{binary});
+    const text = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 20)) catch |err| switch (err) {
+        error.FileNotFound => return null,
+        else => fail("{s}: {t}", .{ path, err }),
+    };
+    return @import("counted_bar").percentOf(text);
 }
 
 test "how much of its counted profile a build could use is read from the report beside its binary, and from nothing else (GitHub #1703)" {

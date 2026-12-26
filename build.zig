@@ -23,6 +23,7 @@ const kit_build = platform_build.kit;
 const zig_toolchain = @import("tools/zig_toolchain.zig");
 const lint_steps = @import("tools/lint_steps.zig");
 const configure_absence = @import("tools/configure_absence.zig");
+const counted_bar = @import("tools/counted_bar.zig");
 const thread_local_size_scope = @import("tools/thread_local_size_scope.zig");
 const crane_channel = @import("tools/crane_channel.zig");
 
@@ -9447,7 +9448,7 @@ fn countedFixture(b: *std.Build, tool: *std.Build.Step.Compile, target: std.Buil
             // C code that calls a function of the program by its name.
             const library = owner.addLibrary(.{ .name = "counted_library", .linkage = .static, .root_module = owner.createModule(.{ .target = module.resolved_target, .optimize = module.optimize, .link_libc = true }) });
             library.root_module.addCSourceFile(.{ .file = owner.path("tests/release/counted_library.c") });
-            const optimized = kit_build.optimizeAtLink(owner, .{ .name = name, .target = module.resolved_target.?.result, .tool = optimizer, .code = &.{compiled.getEmittedLlvmBc()}, .archives = &.{library.getEmittedBin()}, .counts = counts });
+            const optimized = kit_build.optimizeAtLink(owner, .{ .name = name, .target = module.resolved_target.?.result, .tool = optimizer, .code = &.{compiled.getEmittedLlvmBc()}, .archives = &.{library.getEmittedBin()}, .counts = counts, .least_counted_percent = counted_bar.least_percent });
             const exe = owner.addExecutable(.{ .name = name, .root_module = owner.createModule(.{ .target = module.resolved_target, .optimize = module.optimize, .link_libc = true }) });
             for (optimized.objects) |object| exe.root_module.addObjectFile(object);
             exe.root_module.linkLibrary(library);
@@ -9515,6 +9516,7 @@ fn linkWhole(b: *std.Build, engine: *const engine_build.Engine, request: Program
         .code = code.items,
         .archives = archives.items,
         .counts = counts,
+        .least_counted_percent = counted_bar.least_percent,
     });
     for (optimized.objects) |object| exe.root_module.addObjectFile(object);
     platform_build.layOut(exe);
