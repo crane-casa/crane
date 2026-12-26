@@ -8489,6 +8489,55 @@ test "a block with nothing in it, in an inline box, keeps to the line above it w
     });
 }
 
+test "blocks one behind the other in an inline box keep their places where the line behind them goes to the next column (CSS 2 9.2.1.1, CSS Fragmentation 3 4.1)" {
+    // (That line is in an anonymous block of its own, and behind a block a column may end. The three browsers, but for the last two pages: with two lines
+    // or more above the blocks Chrome 160 takes all of these along with the line. Firefox 162 and Safari 27.3 do not.)
+    try test_page.expectPieces(&.{
+        .{
+            .what = "two, and a line above them",
+            .page =
+            \\<div t=m style="columns:3;column-gap:0;width:300px;height:34px;column-fill:auto"><b>kkkkkk<div t=k style="height:10px"></div><div t=l style="height:10px"></div>kkkkkk</b></div>
+            ,
+            .browser = "m=0,0,300,34 | k=0,10,100,10 | l=0,20,100,10",
+        },
+        .{
+            .what = "three, with nothing above them",
+            .page =
+            \\<div t=m style="columns:3;column-gap:0;width:300px;height:34px;column-fill:auto"><b><div t=k style="height:10px"></div><div t=l style="height:10px"></div><div t=h style="height:10px"></div>kkkkkk</b></div>
+            ,
+            .browser = "m=0,0,300,34 | k=0,0,100,10 | l=0,10,100,10 | h=0,20,100,10",
+        },
+        .{
+            .what = "an empty one between them",
+            .page =
+            \\<div t=m style="columns:3;column-gap:0;width:300px;height:34px;column-fill:auto"><b>kkkkkk<div t=k style="height:10px"></div><div></div><div t=l style="height:10px"></div>kkkkkk</b></div>
+            ,
+            .browser = "m=0,0,300,34 | k=0,10,100,10 | l=0,20,100,10",
+        },
+        .{
+            .what = "one with margins alone below them",
+            .page =
+            \\<div t=m style="columns:3;column-gap:0;width:300px;height:39px;column-fill:auto"><b>kkkkkk<div t=k style="height:10px"></div><div t=l style="height:10px"></div><div t=e style="margin:5px 0"></div>kkkkkk</b></div>
+            ,
+            .browser = "m=0,0,300,39 | k=0,10,100,10 | l=0,20,100,10 | e=0,35,100,0",
+        },
+        .{
+            .what = "two lines above them",
+            .page =
+            \\<div t=m style="columns:3;column-gap:0;width:300px;height:44px;column-fill:auto"><b>kkkkkk kkkkkk<div t=k style="height:10px"></div><div t=l style="height:10px"></div>kkkkkk</b></div>
+            ,
+            .browser = "m=0,0,300,44 | k=0,20,100,10 | l=0,30,100,10",
+        },
+        .{
+            .what = "three lines, and three of them",
+            .page =
+            \\<div t=m style="columns:3;column-gap:0;width:300px;height:64px;column-fill:auto"><b>kkkkkk kkkkkk kkkkkk<div t=k style="height:10px"></div><div t=l style="height:10px"></div><div t=h style="height:10px"></div>kkkkkk</b></div>
+            ,
+            .browser = "m=0,0,300,64 | k=0,30,100,10 | l=0,40,100,10 | h=0,50,100,10",
+        },
+    });
+}
+
 test "lines that are no pixel high have a baseline, and their container has it (CSS 2 10.8.1, CSS Multicol 1 5; CSS Align 3 9.1)" {
     // (Chrome 160 and Firefox 162. In Safari 27.3 the first and the last stand at the top of the line.)
     try test_page.expectPieces(&.{
