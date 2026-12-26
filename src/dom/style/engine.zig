@@ -1261,6 +1261,11 @@ pub const StyleEngine = struct {
         return self.active != null;
     }
 
+    /// Whether the document was in quirks mode at its last read of a style.
+    pub inline fn inQuirksMode(self: *const StyleEngine) bool {
+        return if (self.active) |*active| active.quirks else false;
+    }
+
     /// A change the style invalidation handled (invalidation.zig): its tree
     /// version move leaves the style tree version, and the next step-16
     /// update walks the marked paths. Unrecorded when the record cannot be

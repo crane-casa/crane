@@ -91,7 +91,7 @@ pub fn buildWith(a: std.mem.Allocator) std.mem.Allocator.Error!Sheets {
     errdefer destroyContents(rules);
     const hints = try Contents.parse(a, hints_css, .{ .user_agent = true });
     errdefer destroyContents(hints);
-    const quirks = try Contents.parse(a, quirks_css, .{});
+    const quirks = try Contents.parse(a, quirks_css, .{ .user_agent = true });
     errdefer destroyContents(quirks);
     const fullscreen = try Contents.parse(a, fullscreen_css, .{ .user_agent = true });
     errdefer destroyContents(fullscreen);

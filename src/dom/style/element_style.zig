@@ -515,7 +515,12 @@ pub const ElementStyle = struct {
         /// style() counts them. Another place is another answer for all that is in it,
         /// though its own style is the same.
         contents_count: bool = false,
-        _: u4 = 0,
+        /// Whether a child is the first in it, or the last, of those that the margins of
+        /// quirks mode go by (margin_quirks.zig: elements, and texts that are no white space).
+        edge_nodes: bool = false,
+        /// Whether the element itself has any of these in it.
+        blank: bool = false,
+        _: u2 = 0,
 
         pub fn any(self: Structure) bool {
             return @as(u16, @bitCast(self)) != 0;
