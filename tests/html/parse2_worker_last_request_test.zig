@@ -1,0 +1,210 @@
+//! GitHub #1636: what a worker sends as it ends arrives. A request with `keepalive` outlives who asked for it (Fetch 2.4, "terminated": "keepalive is
+//! false"), and a worker that says how it went and closes itself counts on that. The end of the worker's agent ended the request too, unless the network
+//! thread had sent it by then: on a busy machine up to four of fifty beacons were lost.
+//!
+//! Here it is never sent by then. Six requests to its host are held, which is as many connections as a host has, so the seventh waits for one; or it
+//! waits behind its preflight, whose answer is held. The worker ends, its agent with it, and only then the server answers.
+//!
+//! And a Browser whose process ends right behind it (Browser.leave) lets leave what its workers want sent, as what its pages do
+//! (tests/browser/node650_leave_test.zig).
+//!
+//! Firefox 162 and Safari 27.3 deliver every such request, behind a preflight too; Chrome 160 loses some, and nearly all that wait for a preflight.
+const std = @import("std");
+const testing = std.testing;
+const browser_mod = @import("browser");
+const engine = @import("engine");
+const WorkerRegistry = @import("html").WorkerRegistry;
+const give_up = @import("give_up");
+const http = @import("hc1_http_server.zig");
+const helpers = @import("edges_node_holders_helpers.zig");
+const loop_settle = @import("loop_settle.zig");
+
+const cors = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: content-type\r\nAccess-Control-Max-Age: 0\r\n";
+const routes = [_]http.Route{
+    .{ .path = "/held", .hold = true, .cache_control = "no-store" },
+    .{ .path = "/last", .cache_control = "no-store" },
+    .{ .path = "/json", .hold = true, .cache_control = "no-store", .headers = cors },
+};
+
+/// What the request waits for when its worker ends.
+const Waits = enum { for_a_connection, for_its_preflight };
+/// How the worker ends.
+const End = enum { closes_itself, is_terminated, is_shared_and_closes_itself };
+
+const library =
+    \\<!doctype html><link rel=icon href="data:,"><script>
+    \\globalThis.heard = [];
+    \\globalThis.start = (url, init, end) => {
+    \\  const asks = `fetch(${JSON.stringify(url)}, ${JSON.stringify(init)}).catch(() => {});`;
+    \\  const from = (source) => URL.createObjectURL(new Blob([source]));
+    \\  if (end === 'is_shared_and_closes_itself') {
+    \\    const { port } = new SharedWorker(from(`onconnect = (e) => { ${asks} e.ports[0].postMessage('asked'); close(); }`));
+    \\    port.onmessage = (e) => heard.push(e.data);
+    \\    return;
+    \\  }
+    \\  const worker = new Worker(from(`${asks} postMessage('asked'); ${end === 'closes_itself' ? 'close();' : ''}`));
+    \\  worker.onmessage = (e) => { heard.push(e.data); if (end === 'is_terminated') worker.terminate(); };
+    \\};
+    \\</script>
+;
+
+fn liveAgents() !i64 {
+    const counters = try engine.diagnosticCounters(testing.allocator);
+    defer testing.allocator.free(counters);
+    for (counters) |one| if (std.mem.eql(u8, one.name, "live_agents")) return @intCast(one.value);
+    return error.NoSuchCounter;
+}
+
+/// A page whose requests go to the test's server, and what the server has heard.
+const Web = struct {
+    server: *http.Server,
+    browser: *browser_mod.Browser,
+
+    fn open() !Web {
+        const server = try http.Server.start(testing.allocator, &routes);
+        errdefer server.stop();
+        var buffer: [64]u8 = undefined;
+        const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "", .proxy = .{ .manual = .{ .http = try server.proxyUrl(&buffer), .no_proxy = "" } } });
+        errdefer browser.deinit();
+        try browser.navigateWithOptions("http://last.test/page", .window, .{ .skip_load = true });
+        const page = browser.current_context orelse return error.NoPage;
+        try page.loadHTML(library, .{ .base_url = "http://last.test/page" });
+        try loop_settle.settle(browser);
+        return .{ .server = server, .browser = browser };
+    }
+
+    fn close(self: Web) void {
+        self.browser.deinit();
+        self.server.stop();
+    }
+
+    fn run(self: Web, source: []const u8) !void {
+        try (self.browser.current_context orelse return error.NoPage).runScript(source);
+    }
+
+    /// Turns of the page's loop until the server has heard `path` so often.
+    fn untilHeard(self: Web, path: []const u8, times: u32) !void {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(path)) {
+            if (self.server.count(path) >= times) return;
+            _ = try self.browser.runEventLoopBlocking(5);
+        }
+        std.debug.print("{s}: {d} of {d}\n", .{ path, self.server.count(path), times });
+        return error.TheRequestNeverCame;
+    }
+
+    /// Turns until `workers` have asked and none is there any more, to the last step of its thread.
+    fn untilEnded(self: Web, workers: usize) !void {
+        var buffer: [48]u8 = undefined;
+        const asked = try std.fmt.bufPrint(&buffer, "heard.length >= {d}", .{workers});
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("the workers to ask and to end")) {
+            _ = try self.browser.runEventLoopBlocking(5);
+            const said = try (self.browser.current_context orelse return error.NoPage).evaluateScriptToString(asked, testing.allocator);
+            defer testing.allocator.free(said);
+            const there = if (self.browser.scope.existing(WorkerRegistry)) |registry| registry.count() else 0;
+            if (std.mem.eql(u8, said, "true") and there == 0) return;
+        }
+        return error.AWorkerNeverEnded;
+    }
+};
+
+/// The worker of `end` asks, ends, and its agent is gone; then the server answers what it held, and the request comes.
+fn arrives(comptime waits: Waits, comptime end: End) !void {
+    const web = try Web.open();
+    defer web.close();
+    switch (waits) {
+        .for_a_connection => {
+            try web.run("for (let i = 0; i < 6; i++) fetch('/held').catch(() => {});");
+            try web.untilHeard("/held", 6);
+            try web.run("start('http://last.test/last', { method: 'POST', body: 'x', keepalive: true }, '" ++ @tagName(end) ++ "')");
+            try web.untilEnded(1);
+            // It waits for a connection still.
+            try testing.expectEqual(0, web.server.count("/last"));
+            web.server.release();
+            try web.untilHeard("/last", 1);
+        },
+        .for_its_preflight => {
+            try web.run("start('http://other.test/json', { method: 'POST', body: '1', keepalive: true, headers: { 'content-type': 'application/json' } }, '" ++ @tagName(end) ++ "')");
+            try web.untilEnded(1);
+            // Its preflight has come, and has no answer yet.
+            try web.untilHeard("/json", 1);
+            try testing.expectEqual(1, web.server.count("/json"));
+            web.server.release();
+            try web.untilHeard("/json", 2);
+        },
+    }
+}
+
+fn Arrives(comptime waits: Waits, comptime end: End) type {
+    return struct {
+        fn run() !void {
+            try arrives(waits, end);
+        }
+    };
+}
+
+test "parse2_worker_last_request: a worker closes itself while its last request waits for a connection" {
+    try helpers.onFreshThread(Arrives(.for_a_connection, .closes_itself).run);
+}
+
+test "parse2_worker_last_request: a worker closes itself while its last request waits for its preflight" {
+    try helpers.onFreshThread(Arrives(.for_its_preflight, .closes_itself).run);
+}
+
+test "parse2_worker_last_request: a page terminates a worker whose last request waits for a connection" {
+    try helpers.onFreshThread(Arrives(.for_a_connection, .is_terminated).run);
+}
+
+test "parse2_worker_last_request: a page terminates a worker whose last request waits for its preflight" {
+    try helpers.onFreshThread(Arrives(.for_its_preflight, .is_terminated).run);
+}
+
+test "parse2_worker_last_request: a shared worker closes itself while its last request waits for its preflight" {
+    try helpers.onFreshThread(Arrives(.for_its_preflight, .is_shared_and_closes_itself).run);
+}
+
+/// Lets the server answer once there are as many agents as there were: the worker turns no loop any more.
+const Releasing = struct {
+    server: *http.Server,
+    agents: i64,
+    failure: ?anyerror = null,
+
+    fn run(self: *@This()) void {
+        defer self.server.release();
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("the worker's agent to end")) {
+            const now = liveAgents() catch |err| {
+                self.failure = err;
+                return;
+            };
+            if (now == self.agents) return;
+            std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
+        }
+        self.failure = error.AWorkerNeverEnded;
+    }
+};
+
+/// The worker goes on living, and ends with its Browser: its request waits for its preflight then.
+fn aBrowserLeaves() !void {
+    const web = try Web.open();
+    defer web.close();
+    const agents = try liveAgents();
+    try web.run("start('http://other.test/json', { method: 'POST', body: '1', keepalive: true, headers: { 'content-type': 'application/json' } }, 'is_left_alone')");
+    try web.untilHeard("/json", 1);
+    var releasing: Releasing = .{ .server = web.server, .agents = agents };
+    const thread = try std.Thread.spawn(.{}, Releasing.run, .{&releasing});
+    web.browser.leave();
+    thread.join();
+    if (releasing.failure) |err| return err;
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("/json")) {
+        if (web.server.count("/json") == 2) return;
+        std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
+    }
+    return error.TheRequestNeverCame;
+}
+
+test "parse2_worker_last_request: what a worker wants sent whatever becomes of it has left when its Browser has" {
+    try helpers.onFreshThread(aBrowserLeaves);
+}
