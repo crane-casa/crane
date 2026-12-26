@@ -1195,6 +1195,47 @@ fn checkStripped(b: *std.Build, step: *std.Build.Step, imported: *const std.Auto
     }
 }
 
+/// Under -Dsanitize-thread, fails `step`, one that runs or makes test suites, for
+/// every program with the engine's Zig in it that it makes with the thread checker
+/// and that is no test's: one that the build runs for the file it writes. The
+/// checker is for the tests; the engine's snapshot generator had it too, and took
+/// 19 GB of memory and 17 to 23 minutes in each such build, in place of 2 to 9 GB
+/// and a minute, to run for a fifth of a second and write the same file
+/// (GitHub #1751). `compared`: the step that makes it so once, to compare the two
+/// files.
+fn checkThreadChecked(b: *std.Build, launch: *const TestLaunch, step: *std.Build.Step, compared: *std.Build.Step) void {
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var stack: std.ArrayList(*std.Build.Step) = .empty;
+    stack.append(b.allocator, step) catch @panic("OOM");
+    while (stack.pop()) |reached| {
+        if (reached == compared or (seen.getOrPut(b.allocator, reached) catch @panic("OOM")).found_existing) continue;
+        stack.appendSlice(b.allocator, reached.dependencies.items) catch @panic("OOM");
+        const compile = reached.cast(std.Build.Step.Compile) orelse continue;
+        const root = compile.root_module;
+        appendLinked(b, root, &stack);
+        if (compile.kind != .exe or std.mem.indexOfScalar(*std.Build.Step.Compile, launch.test_exes.items, compile) != null) continue;
+        if (findModuleByRoot(b.allocator, root, "src/dom/root.zig") == null) continue;
+        const checked = threadCheckedModule(b.allocator, root) orelse continue;
+        step.dependOn(&b.addFail(b.fmt("-Dsanitize-thread: `{s}` makes {s} ({s}) with the thread checker, which its module {s} has, and it is no test's program: make it from modules that the tests do not share", .{ step.name, compile.name, moduleRootName(b, root), moduleRootName(b, checked) })).step);
+    }
+}
+
+/// A module of the program of root module `root` that is compiled with the thread
+/// checker - one is enough to link its runtime - or null.
+fn threadCheckedModule(gpa: std.mem.Allocator, root: *std.Build.Module) ?*std.Build.Module {
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
+    defer seen.deinit(gpa);
+    var stack: std.ArrayList(*std.Build.Module) = .empty;
+    defer stack.deinit(gpa);
+    stack.append(gpa, root) catch @panic("OOM");
+    while (stack.pop()) |module| {
+        if ((seen.getOrPut(gpa, module) catch @panic("OOM")).found_existing) continue;
+        if (module.sanitize_thread == true) return module;
+        stack.appendSlice(gpa, module.import_table.values()) catch @panic("OOM");
+    }
+    return null;
+}
+
 /// The steps that make what a program of root module `root` links and what its
 /// modules are written by, onto `steps`: the build system adds them to a compile's
 /// dependencies only after `build` has returned.
@@ -5859,6 +5900,7 @@ pub fn build(b: *std.Build) void {
     // Run step of such a program declares as an input (`declareStartupInputs`,
     // at the end of this function; GitHub #105).
     var engine_startup_inputs: std.ArrayList(std.Build.LazyPath) = .empty;
+    const startup_compared_step = b.step("check-startup-data", "With -Dsanitize-thread: compile the engine's startup programs with the thread checker, as the tests are, and fail unless they write the same bytes as the plain ones that every build runs (part of the whole test run)");
     _ = if (engine_startup_tests) |startup_tests| engine.addStartupData(b, .{
         .modules = &.{
             .{ .name = "runtime", .module = runtime_mod },
@@ -9118,6 +9160,12 @@ pub fn build(b: *std.Build) void {
     // What -Dtest-file or -Dspec asks `test-launch` for, and no more: known
     // here, once every step exists.
     checkLaunched(b, launch, test_selection, spec_filter);
+
+    // The thread checker is for the tests: known here, once each module of theirs
+    // has it (instrumentForThreadSanitizer).
+    if (launch.sanitize_thread) {
+        for ([_]*std.Build.Step{ test_step, launch.step, launch.check_tests, test_browser_step, launch.verify.step }) |step| checkThreadChecked(b, launch, step, startup_compared_step);
+    }
 
     // The kit's system library: whatever is built, its WebSocket check
     // runs with it, as the configure-time warning it replaces did - but for
