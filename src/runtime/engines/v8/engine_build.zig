@@ -54,7 +54,7 @@ pub const Options = struct {
     build: archives.Build,
     /// `-Dv8`: which V8 to link (archives.Version).
     version: archives.Version,
-    /// `-Dv8-dir`: override the default V8 archive root directory (`jsengines/v8/16.0.141.32-1`),
+    /// `-Dv8-dir`: override the default V8 archive root directory (`jsengines/v8/16.0.141.32-2`),
     /// accepting either an absolute path or a path relative to the caller's working directory.
     dir: ?[]const u8,
     /// `-Dv8-link`: whether to link V8 statically (`static`, default) or dynamically (`dynamic`).
@@ -137,19 +137,19 @@ pub fn declareOptions(b: *std.Build, target: std.Build.ResolvedTarget) Options {
         ) orelse archives.Build.default,
         // -Dv8: the V8 version (build/archives.zig Version). One value: 16.0
         // is 16.0.141.32, Chrome 160's (GitHub #1354), built with ICU (the
-        // user, 2026-11-22), from jsengines/v8/16.0.141.32-1/. 15.7,
+        // user, 2026-11-22), from jsengines/v8/16.0.141.32-2/. 15.7,
         // which the adapter no longer compiles against, is not a value any more
         // (the integrator's ruling Q5 on the build migration: dead pieces are
         // deleted): `zig build` itself refuses -Dv8=15.7 as it refuses any
         // value an option does not list.
-        .version = b.option(archives.Version, "v8", "The V8 to link: 16.0 (16.0.141.32, Chrome 160's, with ICU - jsengines/v8/16.0.141.32-1, scripts/build-v8.sh)") orelse archives.Version.default,
-        // -Dv8-dir: override the default jsengines/v8/16.0.141.32-1 root so CI,
+        .version = b.option(archives.Version, "v8", "The V8 to link: 16.0 (16.0.141.32, Chrome 160's, with ICU - jsengines/v8/16.0.141.32-2, scripts/build-v8.sh)") orelse archives.Version.default,
+        // -Dv8-dir: override the default jsengines/v8/16.0.141.32-2 root so CI,
         // release builds, and downstream Zig packages can point directly at an
         // extracted V8 archive tarball anywhere on disk (absolute or CWD-relative).
         .dir = b.option(
             []const u8,
             "v8-dir",
-            "Path to extracted V8 archive directory (default: jsengines/v8/16.0.141.32-1)",
+            "Path to extracted V8 archive directory (default: jsengines/v8/16.0.141.32-2)",
         ),
         // -Dv8-link: static monolith (default) or dynamic component shared libraries
         // (scripts/build-v8.sh --dynamic, under <v8-dir>/out/dynamic/).
@@ -413,7 +413,7 @@ fn dependOnAbsence(b: *std.Build, path: []const u8, cwd_relative: bool) void {
 /// Why a host that lacks `path`, a file the archive keeps beside itself, can
 /// link no V8, and how to get the archive.
 fn noArchive(b: *std.Build, path: []const u8, err: anyerror) []const u8 {
-    return b.fmt("-Dv8=16.0 needs {s} ({s}) on this host: pass -Dv8-dir=<path> to an extracted V8 archive, build with scripts/build-v8.sh (or --dynamic for -Dv8-link=dynamic), or copy jsengines/v8/16.0.141.32-1 from a host of the same OS and check it with its SHA256SUMS", .{ path, @errorName(err) });
+    return b.fmt("-Dv8=16.0 needs {s} ({s}) on this host: pass -Dv8-dir=<path> to an extracted V8 archive, build with scripts/build-v8.sh (or --dynamic for -Dv8-link=dynamic), or copy jsengines/v8/16.0.141.32-2 from a host of the same OS and check it with its SHA256SUMS", .{ path, @errorName(err) });
 }
 
 /// The adapter's V8-facing C++, relative to the build root.
