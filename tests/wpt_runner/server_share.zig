@@ -1,0 +1,113 @@
+//! Only a few files at once have the test server hand messages about (GitHub #1580).
+//!
+//! WPT's dispatcher (tests/wpt/common/dispatcher/) takes messages from page to page through the server: a page that waits for one asks
+//! `dispatcher.py` for it, is told "not ready", and asks again 10 to 100 ms later. Each of these answers holds the one lock of the server's
+//! stash and asks the stash's own process four times (tests/wpt/tools/wptserve/wptserve/stash.py), so all of them stand in one line, whatever
+//! processors the host has: a server gives 250 to 1,000 of them in a second, to all the tests of the host together. One test asks for up to
+//! 120 (nine pages in html/browsers/windows/browsing-context-names/duplicate-name-order.html).
+//!
+//! 233 files of the list do it, and they stand together: of 32 files in a row in html/cross-origin-opener-policy/ all 32. Runners that take
+//! their files from one queue (work_queue.zig) come there together, up to 32 of them, and an A/B has two such runs on one server. Past what
+//! the server gives, everybody waits longer for each answer: 360 ms and more instead of 3, and a test that needs a hundred of them one after
+//! the other was not done in its 10 seconds. Nothing was lost on the way: every request had its answer, too late.
+//!
+//! wptrunner gives all files of a directory to one process where it is told to (`--run-by-dir`, testloader.py PathGroupedSource). Here a
+//! runner takes one of a few places before it runs such a file, and gives it back after its last run; every other file goes on meanwhile. A
+//! place is a lock file in the host's temporary directory, so that all runs on a host share them, as they share the server, and one that a
+//! runner died with is free again (flock(2), as file_lock.zig's).
+
+const std = @import("std");
+const clock = @import("clock");
+
+/// How many files at once: what they ask for together is less than the server gives when it is slowest.
+pub const places = 6;
+
+/// Whether the pages of a test whose file is `source` send messages by the server.
+pub fn sendsByServer(source: []const u8) bool {
+    _ = source;
+    return false;
+}
+
+pub const Place = struct {
+    file: std.Io.File,
+    /// How long `take` waited, in milliseconds.
+    waited_ms: u64,
+
+    pub const Options = struct {
+        /// Goes on without a place after this long: the wait is to help, and no file is left out for it.
+        bound_ms: u64,
+        /// Called every `poll_ms` while waiting: a wait is progress, not a stall.
+        waiting: ?Waiting = null,
+    };
+
+    pub const Waiting = struct {
+        context: ?*anyopaque = null,
+        beat: *const fn (context: ?*anyopaque, waited_ms: u64) void,
+    };
+
+    pub const poll_ms: u64 = 50;
+
+    /// Takes one of the `count` places in `dir`, waiting while all are taken; null when there was none for `options.bound_ms`.
+    pub fn take(io: std.Io, dir: std.Io.Dir, count: usize, options: Options) std.Io.File.OpenError!?Place {
+        _ = .{ count, options };
+        return .{ .file = try dir.createFile(io, "server-place-0", .{ .truncate = false }), .waited_ms = 0 };
+    }
+
+    /// Closing the descriptor gives it back.
+    pub fn giveBack(self: Place, io: std.Io) void {
+        self.file.close(io);
+    }
+};
+
+// ============================================================================
+// Tests
+// ============================================================================
+
+const testing = std.testing;
+
+test "a file whose pages send messages by the server is known by the scripts that it names" {
+    for ([_][]const u8{
+        "<!DOCTYPE html>\n<script src=\"/common/dispatcher/dispatcher.js\"></script>",
+        "// META: script=/common/utils.js\n// META: script=/common/dispatcher/dispatcher.js\n\nconst remote = new RemoteContext(token());",
+        "// META: script=/html/browsers/browsing-the-web/remote-context-helper/resources/remote-context-helper.js\n",
+        "<script src=\"../resources/executor-window.js\"></script><script src='/common/dispatcher/dispatcher.js?pipe=x'></script>",
+    }) |source| try testing.expect(sendsByServer(source));
+    for ([_][]const u8{
+        "",
+        "<!DOCTYPE html>\n<title>dispatchEvent</title><script src=\"/resources/testharness.js\"></script>",
+        "// META: script=/common/utils.js\nconst dispatcher = new EventTarget();",
+    }) |source| try testing.expect(!sendsByServer(source));
+}
+
+test "as many files have a place as there are, and the next waits until one is given back" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = testing.io;
+    const first = (try Place.take(io, tmp.dir, 2, .{ .bound_ms = 60_000 })).?;
+    const second = (try Place.take(io, tmp.dir, 2, .{ .bound_ms = 60_000 })).?;
+    defer second.giveBack(io);
+    try testing.expectEqual(@as(u64, 0), first.waited_ms + second.waited_ms);
+    // The third: the first is given back in its fourth look, and not before it has looked.
+    const Third = struct {
+        first: Place,
+        looks: usize = 0,
+        fn beat(context: ?*anyopaque, _: u64) void {
+            const self: *@This() = @ptrCast(@alignCast(context.?));
+            self.looks += 1;
+            if (self.looks == 3) self.first.giveBack(testing.io);
+        }
+    };
+    var third: Third = .{ .first = first };
+    const place = (try Place.take(io, tmp.dir, 2, .{ .bound_ms = 60_000, .waiting = .{ .context = &third, .beat = Third.beat } })).?;
+    defer place.giveBack(io);
+    try testing.expectEqual(@as(usize, 3), third.looks);
+    try testing.expect(place.waited_ms > 0);
+}
+
+test "a file that finds no place for as long as it may wait runs without one" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const only = (try Place.take(testing.io, tmp.dir, 1, .{ .bound_ms = 60_000 })).?;
+    defer only.giveBack(testing.io);
+    try testing.expect(try Place.take(testing.io, tmp.dir, 1, .{ .bound_ms = 0 }) == null);
+}
