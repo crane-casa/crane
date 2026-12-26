@@ -1,0 +1,4 @@
+@font-face { font-family: Own; src: url(/font.ttf) }
+p { font-family: Own, serif; background: url(/a.png); transition: color .3s; animation: x 1s infinite }
+@keyframes x { to { opacity: .3 } }
+p:hover { color: red }

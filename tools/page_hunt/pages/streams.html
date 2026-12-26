@@ -1,0 +1,15 @@
+<!doctype html><meta charset=utf-8><title>streams</title>
+<!-- Streams, ports and what they carry, handed to frames and workers that go. -->
+<link rel=stylesheet href=/style.css><body><script>/*prelude*/
+const source = (n = any(50)) => new ReadableStream({ pull(c) { if (n-- > 0) c.enqueue(new Uint8Array(any(20000))); else c.close(); }, cancel() {} }, { highWaterMark: any(4) });
+const rest = (ms) => new Promise((done) => later(done, any(ms))), fresh = (address) => address + '?' + any(1e6);
+[
+  async () => { const w = new Worker(fresh('/stream.js')), s = source(); w.postMessage(s, [s]); await rest(200); if (any(3)) w.terminate(); },
+  async () => { const f = document.createElement('iframe'); document.body.append(f); const w = f.contentWindow, s = new w.ReadableStream({ start(c) { c.enqueue('x'); w.setTimeout(() => c.enqueue('y'), 5); } }), r = s.getReader(); r.read(); r.read().catch(() => {}); f.remove(); r.read().catch(() => {}); },
+  async () => { const f = document.createElement('iframe'); f.src = '/leaf.html'; document.body.append(f); await new Promise((done) => { f.onload = done; }); const p = f.contentWindow.fetch(fresh('/big.png')).then((r) => r.blob()); later(() => f.remove(), any(30)); await Promise.race([p, rest(300)]); },
+  async () => { const a = new AbortController(); later(() => a.abort(), any(40)); await source().pipeThrough(new TransformStream({ transform(c, x) { x.enqueue(c); } })).pipeThrough(new CompressionStream(pick(['gzip', 'deflate']))).pipeTo(new WritableStream({ write() { return rest(3); } }), { signal: a.signal }); },
+  async () => { const b = new Blob([new Uint8Array(500000)]), u = URL.createObjectURL(b); fetch(u).then((r) => r.arrayBuffer()).catch(() => {}); if (any(2)) URL.revokeObjectURL(u); b.stream().getReader().read(); b.slice(any(9)).text(); createImageBitmap(b).catch(() => {}); },
+  async () => { const c = new MessageChannel(), w = new Worker(fresh('/stream.js')); w.postMessage(c.port2, [c.port2]); c.port1.onmessage = () => { if (any(3) === 0) c.port1.close(); c.port1.postMessage(new Uint8Array(9).buffer); }; c.port1.postMessage(1); later(() => w.terminate(), any(200)); await rest(100); },
+  async () => { const r = await fetch(fresh('/lib.js')), c = r.clone(); r.text(); await c.body.cancel(); new Response(new FormData()).formData(); await new Request('/x', { method: 'POST', body: source(), duplex: 'half' }).arrayBuffer(); },
+].forEach(forever);
+</script></body>
