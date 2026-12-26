@@ -41,7 +41,8 @@ const lists = [_][2][]const u8{
     .{ "Nobody, sans-serif", "sans-serif" },
     .{ "Nobody, 'Courier New', Arial", "'Courier New'" },
     .{ "Nobody", "serif" },
-    .{ "Nobody, monospace", "monospace" },
+    // (As wide as the font by its name, and not as `monospace` alone, whose text is 13 px large: GitHub #1490. Chrome 160: 115.59, and 93.92.)
+    .{ "Nobody, monospace", "'DejaVu Sans Mono'" },
     .{ "aRiAl, serif", "Arial" },
     .{ "serif, Arial", "serif" },
     // A name of one letter, and one that is a number of the table's.
