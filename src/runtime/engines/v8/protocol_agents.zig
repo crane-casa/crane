@@ -587,6 +587,8 @@ pub const AgentRecord = struct {
     /// what ends it: the outermost clean up after running script, or the
     /// end of the checkpoint it was made in. The agent's thread only.
     interrupted_abort: InterruptedAbort = .none,
+    /// engine.scriptsCutShort (`noteCutShort`). The agent's thread only.
+    scripts_cut_short: u32 = 0,
     /// The agent's inspector handles a protocol message (`beginDispatch`). The
     /// agent's thread only.
     dispatching: bool = false,
@@ -2274,7 +2276,7 @@ fn hostCheckpointAllowed(isolate: *ffi.Isolate) bool {
 fn checkpointEveryQueue(isolate: *ffi.Isolate) void {
     const record = callbackRecordOf(isolate) orelse return ffi.v8_Isolate_PerformMicrotaskCheckpoint(isolate);
     // [memory_limit] A killed agent runs no microtask (memory_limit.zig).
-    if (record.memory_limit.isExceeded()) return;
+    if (record.memory_limit.isExceeded()) return noteCutShort(record);
     // No window agent: the default queue alone, as before.
     if (record.window_agent_queues == null) return ffi.v8_Isolate_PerformMicrotaskCheckpoint(isolate);
     if (!hostCheckpointAllowed(isolate)) return;
@@ -2310,7 +2312,7 @@ fn checkpointEveryQueue(isolate: *ffi.Isolate) void {
 pub fn cleanUpCheckpoint(isolate: *ffi.Isolate, context: ?*ffi.Context) void {
     const record = callbackRecordOf(isolate) orelse return ffi.v8_Isolate_PerformMicrotaskCheckpoint(isolate);
     // [memory_limit] A killed agent runs no microtask (memory_limit.zig).
-    if (record.memory_limit.isExceeded()) return;
+    if (record.memory_limit.isExceeded()) return noteCutShort(record);
     if (record.window_agent_queues == null) return ffi.v8_Isolate_PerformMicrotaskCheckpoint(isolate);
     if (!hostCheckpointAllowed(isolate)) return;
     // A detached context's queue is cleared (Context::DetachGlobal): its
@@ -3098,11 +3100,17 @@ fn onWasmCodeGeneration(isolate: *ffi.Isolate, context: *ffi.Context) callconv(.
 /// Every queue of the agent has it - the default's and each window agent's
 /// ([window_agent_microtask_queues]) - with that queue's state: a
 /// terminated checkpoint discards only its own queue's microtasks.
+///
+/// And here alone V8 tells of a checkpoint that a termination ended, whoever
+/// asked for it, an inspector's timeout among them: the caller of the callback
+/// before it hears of nothing (engine.scriptsCutShort).
 fn onMicrotasksCompleted(isolate: *ffi.Isolate, data: ?*anyopaque) callconv(.c) void {
     const queue: *MicrotaskQueueState = @ptrCast(@alignCast(data orelse return));
     queue.run = .{ .drained = true };
-    if (queue.waiting.first != null and ffi.v8_Isolate_IsExecutionTerminating(isolate)) queue.discardWaiting();
+    const ended = ffi.v8_Isolate_IsExecutionTerminating(isolate);
+    if (ended and queue.waiting.first != null) queue.discardWaiting();
     const record = queue.record orelse return;
+    if (ended) noteCutShort(record);
     // Inside the event loop's checkpoint of every queue: once, after the
     // last (`checkpointEveryQueue`).
     if (record.deferring_checkpoint_hook) {
@@ -3167,6 +3175,20 @@ pub fn resumeScripts(agent: *Agent) void {
 /// allocated per request.
 pub fn requestInterrupt(agent: *Agent, callback: engine.InterruptCallback, data: ?*anyopaque) void {
     ffi.v8_Isolate_RequestInterrupt(@ptrCast(@alignCast(agent)), @ptrCast(callback), data);
+}
+
+/// engine.scriptsCutShort: 0 for an isolate that createAgent did not make.
+pub fn scriptsCutShort(agent: *Agent) u32 {
+    return if (callbackRecordOf(@ptrCast(@alignCast(agent)))) |record| record.scripts_cut_short else 0;
+}
+
+/// A callback or a checkpoint of the agent did not run to its end, or was not
+/// begun, for its host's sake: where a callback's operation says so
+/// (protocol_callbacks.zig, `terminated`), at the end of a checkpoint that a
+/// termination ended (`onMicrotasksCompleted`), and for each that a killed
+/// agent does not begin.
+pub fn noteCutShort(record: *AgentRecord) void {
+    record.scripts_cut_short +%= 1;
 }
 
 /// What ends an interrupt's abort (`AgentRecord.interrupted_abort`).
