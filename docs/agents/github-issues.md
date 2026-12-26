@@ -30,7 +30,7 @@ Ask it of each issue before filing, and name the reason in the table that puts i
 
 | Reason | What it means |
 |---|---|
-| `promise` | A page has a layout: things stand where Chrome puts them and can be clicked, typed into and selected. Real sites come up with their pictures. The commands that Playwright and Puppeteer send do what they do in Chrome. A logout forgets, and a public page does not reach the local network. A page, an agent or a client meets the fault. |
+| `promise` | A page has a layout: things stand where the browsers put them (Chrome, Firefox and Safari where they agree) and can be clicked, typed into and selected. Real sites come up with their pictures. The commands that Playwright and Puppeteer send do what those clients expect of them. A logout forgets, and a public page does not reach the local network. A page, an agent or a client meets the fault. |
 | `holds` | It holds up a merge or a release: a crash, a leak, a use-after-free, a flaky test, a gate, the installer, the nightly. |
 | `worse` | It worked, was faster or was smaller in an earlier build. |
 | `site` | It is what makes one of the five real sites of 0.2 slow or wrong (#447, #500, #1121, #263, #416), or it is a picture's speed, or one of the eight widest gaps to Chrome. |
@@ -51,6 +51,8 @@ In doubt between two, the later one: an issue moves forward when somebody meets 
 
 ## The body forms
 
+**A body that names one browser names all three** (the user, 2026-12-26): Chrome, Firefox and Safari with their versions and what each does, or "not asked". The reason to repair is what a page, an agent or a client meets, never "Chrome does it".
+
 **Bug**
 
 ```markdown
@@ -58,7 +60,7 @@ In doubt between two, the later one: an issue moves forward when somebody meets 
 
 <The smallest page, command or client message that shows it.>
 
-| | Crane | Chrome <version> | Firefox <version> | Safari <version> |     (where the browsers were asked)
+| | Crane | Chrome <version> | Firefox <version> | Safari <version> |     (a browser that was not asked says so)
 
 **Why** (reproduced | read in the code, not yet reproduced): <the cause, if known, and where.>
 **The specification:** <section, and what it asks>
@@ -73,7 +75,7 @@ In doubt between two, the later one: an issue moves forward when somebody meets 
 ```markdown
 <What a page does that costs too much.>
 
-| Operation | Crane, instructions | Chrome <version> | |     (release builds, the same host, the same page)
+| Operation | Crane, instructions | Chrome <version> | Firefox <version> | Safari <version> |     (release builds, the same host, the same page; Safari on a Mac)
 
 <Where the instructions go, if a profile says it.>
 
@@ -82,7 +84,7 @@ In doubt between two, the later one: an issue moves forward when somebody meets 
 - the suite has a row for it, or the body says why not
 ```
 
-**Feature:** what a page or an agent cannot do today; the specification and which browsers ship it; Done when.
+**Feature:** what a page or an agent cannot do today; the specification; whether each of Chrome, Firefox and Safari ships it; Done when.
 
 ## Parents and blockers
 

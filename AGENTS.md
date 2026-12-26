@@ -33,7 +33,14 @@ teardown order are engine concerns — read the code, not `specs/`.
    evidence, not the decision. Every departure from the spec is recorded:
    a comment at the code citing the spec step, what each browser does and
    why Crane's choice is better, and a line in docs/deviations.md with the
-   WPT subtests it changes. The integrator rules on each one. (Rule 2 until
+   WPT subtests it changes. The integrator rules on each one.
+   **Crane is a browser of its own, not a Chrome-like one** (the user,
+   2026-12-26: "do fair comparisons and contrasts between ALL the ... major
+   browsers"): whatever names one of the three - a table, an issue, a
+   question, a ruling, a report, a release note - names Chrome, Firefox and
+   Safari, each with what it does or "not asked", and the reason stands
+   without "as in Chrome". What works in Crane is never taken away because
+   other browsers lack it. (Rule 2 until
    2026-12-16, browsers-decide with the majority as tie-break, is kept as
    history in docs/agents/working-on-crane.md.)
 3. **Performance matters**, but correctness comes first. Never sacrifice

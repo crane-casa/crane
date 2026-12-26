@@ -1386,8 +1386,14 @@ test "the 12-17 window renders in categories, in this order, each note as writte
     try testing.expect(std.mem.indexOf(u8, rendered.text, "Tooling and tests") == null);
     try testing.expect(std.mem.indexOf(u8, rendered.text, "Other") == null);
     try expectNoForbidden(rendered.text);
-    // The public-text guard passes every note of the window.
-    for (window_1217) |commit| try testing.expect((try changes.checkMessage(a, commit.body)) == null);
+    // The public-text guard passes every note of the window; the check before a merge would refuse one of them today, which
+    // measures Crane beside Chrome and Firefox and says nothing of Safari. It is a merge that is made: it prints as it stands.
+    var one_browser: usize = 0;
+    for (window_1217) |commit| if (try changes.checkMessage(a, commit.body)) |bad| {
+        try testing.expect(std.mem.indexOf(u8, bad.reason, "names a browser and says nothing of Safari") != null);
+        one_browser += 1;
+    };
+    try testing.expectEqual(@as(usize, 1), one_browser);
     // section() is render()'s text.
     try testing.expectEqualStrings(expected_1217, try changes.section(a, "crane-casa/crane", facts1217()));
 }
