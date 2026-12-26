@@ -1619,6 +1619,7 @@ const Pass = struct {
             tree.invalidateOverflow(index);
         }
         const moves_only = isLaidOutAs(old, new);
+        const aligns_anew = old.aligns_blocks != new.aligns_blocks or (new.aligns_blocks and old.text_align != new.text_align);
         tree.styles.release(self.allocator, old);
         if (moves_only) return;
         try self.markLayout(index);
@@ -1647,9 +1648,13 @@ const Pass = struct {
         // So a table does of its parts' how wide and how high they are to be.
         if (tree.get(index).part().isInTable()) if (tree.tableOf(index)) |around| try self.markLayout(around);
         if (tree.get(index).isFrame()) return self.layOutBlocksOf(index);
-        // An inline box places no block, but a table of nobody's in it does, whose style is made from this one (`restyleLevel`).
+        // An inline box places no block, but it says where in the room beside them those in it stand (`block.alignedBeside`); and a table of nobody's in
+        // it places some, whose style is made from this one (`restyleLevel`).
         var it = tree.children(index);
-        while (it.next()) |child| if (tree.get(child).isWrapper()) self.layOutBlocksOf(child);
+        while (it.next()) |child| {
+            const c = tree.get(child);
+            if (c.isWrapper()) self.layOutBlocksOf(child) else if (aligns_anew and c.isFrame()) tree.mark(child);
+        }
     }
 
     /// What box `index` is told of its table where it is one or a part of one: `restyle`.
