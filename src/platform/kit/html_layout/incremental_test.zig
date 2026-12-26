@@ -5349,6 +5349,42 @@ test "what stands in the columns of a container is known until something in it i
     try testing.expectEqual(Rect{ .x = 50, .y = 0, .width = 50, .height = 20 }, try f.rect(items[1]));
 }
 
+test "a positioned box is where the columns around have it, though the container in these that it was met in is as it was (GitHub #1372)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var columns = sized(test_tree.block(), 200, 100);
+    columns.column_count = 2;
+    columns.column_fill_auto = true;
+    columns.column_gap = LayoutLength.fixed(0);
+    const container = try f.tree.element(body, "div", columns);
+    const above = try f.tree.element(container, "p", sized(test_tree.block(), null, 30));
+    var holds = test_tree.block();
+    holds.position = .relative;
+    const holder = try f.tree.element(container, "div", holds);
+    // No column parts an inline-block, and what is in it is in columns of its own.
+    var whole = sized(test_tree.block(), 100, null);
+    whole.display = .{ .outer = .inline_, .inner = .flow_root };
+    const around = try f.tree.element(holder, "div", whole);
+    columns.width, columns.height = .{ .{}, .{} };
+    columns.column_fill_auto = false;
+    const inner = try f.tree.element(around, "div", columns);
+    _ = try f.tree.element(inner, "p", sized(test_tree.block(), null, 10));
+    const met = try f.tree.element(inner, "p", sized(test_tree.block(), null, 10));
+    // It has no room below where it was met, and goes on in the second column of the outer ones.
+    var absolute = sized(test_tree.block(), 5, 90);
+    absolute.position = .absolute;
+    const placed = try f.tree.element(met, "i", absolute);
+    try f.start();
+    try f.expectWhole();
+    for ([_]f64{ 40, 20, 60 }) |height| {
+        f.tree.at(above).style.height = LayoutLength.fixed(height);
+        f.restyled(above);
+        try f.expectWhole();
+        try testing.expectEqual(@as(f64, 0), (try f.rect(placed)).y);
+    }
+}
+
 test "balanced columns are as high as a positioned box in them asks for, when that one has changed alone (GitHub #1372)" {
     var f = try Fixture.init();
     defer f.deinit();
