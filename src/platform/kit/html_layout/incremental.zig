@@ -249,49 +249,64 @@ const Pass = struct {
         self.reads_drawings = true;
         const tree = self.tree;
         if (tree.drawings.count() == 0 or !self.reader.hasForeignObjects(self.document)) return;
-        for (try self.scratch.dupe(Index, tree.drawings.keys())) |index| {
-            // (One that is in another's may be gone by now.)
-            if (!tree.drawings.contains(index) or tree.get(index).more.waits or tree.skips(tree.get(index).style)) continue;
-            // (Nor one that is elsewhere by now, in another drawing it may be, whose
-            // leaving a later round reads: what is in it would have two boxes. What this
-            // round found to be another box in it, that one makes again: the source says
-            // that of a style once.)
-            if (!try self.stands(index)) {
-                var it = tree.children(index);
-                while (it.next()) |child| if (self.remade.nodes.contains(tree.get(child).node.id)) {
-                    tree.drawings.getPtr(index).?.* = true;
-                };
-                continue;
+        // What is in an element that has a box still where it came from is in no drawing yet
+        // (foreign.isReached). It may have been in another drawing, whose boxes are made again
+        // here: each is asked once more then, until none gives one up.
+        for (0..tree.drawings.count() + 1) |_| {
+            self.builder.unreached = false;
+            var made = false;
+            for (try self.scratch.dupe(Index, tree.drawings.keys())) |index| {
+                if (try self.readDrawing(index)) made = true;
             }
-            if (tree.drawings.get(index).?) {
-                tree.drawings.getPtr(index).?.* = false;
-                try self.regenerateLevel(index, false);
-                continue;
-            }
-            // They inherit from elements that have no box either: a report that says so
-            // of one of those reaches none of them (`inheritedChanged`).
-            var it = tree.children(index);
-            while (it.next()) |child| {
-                const node = tree.get(child).node;
-                // (Not of one that is elsewhere by now, whose style is that of its box there.)
-                if (self.stale(child) or !self.lists(index, child)) continue;
-                const seen = try self.checked.getOrPut(self.scratch, node.id);
-                if (!seen.found_existing and try self.check(child)) try self.remade.put(self.scratch, node);
-            }
-            var state = try foreign.stateOf(tree, self.reader, index, self.lists_moved);
-            it = tree.children(index);
-            // (Nor is a box one for its node that had another meanwhile, in a place that is gone.)
-            while (it.next()) |child| if (self.remade.nodes.contains(tree.get(child).node.id) or self.stale(child)) {
-                state = .others;
-            };
-            switch (state) {
-                .same => {},
-                .resized => try self.markLayout(index),
-                .others => try self.regenerateLevel(index, true),
-            }
-            it = tree.children(index);
-            while (it.next()) |child| self.doc.moves.forget(child);
+            if (!made or !self.builder.unreached) return;
         }
+    }
+
+    /// Whether the boxes in drawing `index` were made again.
+    fn readDrawing(self: *Pass, index: Index) Error!bool {
+        const tree = self.tree;
+        // (One that is in another's may be gone by now.)
+        if (!tree.drawings.contains(index) or tree.get(index).more.waits or tree.skips(tree.get(index).style)) return false;
+        // (Nor one that is elsewhere by now, in another drawing it may be, whose
+        // leaving a later round reads: what is in it would have two boxes. What this
+        // round found to be another box in it, that one makes again: the source says
+        // that of a style once.)
+        if (!try self.stands(index)) {
+            var it = tree.children(index);
+            while (it.next()) |child| if (self.remade.nodes.contains(tree.get(child).node.id)) {
+                tree.drawings.getPtr(index).?.* = true;
+            };
+            return false;
+        }
+        if (tree.drawings.get(index).?) {
+            tree.drawings.getPtr(index).?.* = false;
+            try self.regenerateLevel(index, false);
+            return true;
+        }
+        // They inherit from elements that have no box either: a report that says so
+        // of one of those reaches none of them (`inheritedChanged`).
+        var it = tree.children(index);
+        while (it.next()) |child| {
+            const node = tree.get(child).node;
+            // (Not of one that is elsewhere by now, whose style is that of its box there.)
+            if (self.stale(child) or !self.lists(index, child)) continue;
+            const seen = try self.checked.getOrPut(self.scratch, node.id);
+            if (!seen.found_existing and try self.check(child)) try self.remade.put(self.scratch, node);
+        }
+        var state = try foreign.stateOf(tree, self.reader, index, if (self.lists_moved) &self.builder.unreached else null);
+        it = tree.children(index);
+        // (Nor is a box one for its node that had another meanwhile, in a place that is gone.)
+        while (it.next()) |child| if (self.remade.nodes.contains(tree.get(child).node.id) or self.stale(child)) {
+            state = .others;
+        };
+        switch (state) {
+            .same => {},
+            .resized => try self.markLayout(index),
+            .others => try self.regenerateLevel(index, true),
+        }
+        it = tree.children(index);
+        while (it.next()) |child| self.doc.moves.forget(child);
+        return state == .others;
     }
 
     /// `error.Whole` once a report was not kept: the source resolved a style

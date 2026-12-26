@@ -1948,6 +1948,9 @@ pub const Builder = struct {
     seen: ?*std.AutoHashMapUnmanaged(u64, void) = null,
     /// Something went elsewhere in the batch that the pass reads (`foreignIn`).
     moved: bool = false,
+    /// A foreignObject was left out of its drawing, since an element around it has a box
+    /// still where it came from (foreign.isReached).
+    unreached: bool = false,
     /// How many boxes of nodes the boxes made now are in (`max_depth`), and
     /// how many those of the level that is generated again are.
     depth: u32 = 0,
@@ -2203,7 +2206,10 @@ pub const Builder = struct {
     /// box is `parent`, each with what is in it (SVG 2 12.1).
     pub fn foreignIn(self: *Builder, parent: Index, node: LayoutNode, style: *const LayoutStyle) Allocator.Error!void {
         for (try self.reader.foreignObjects(node, .{})) |*found| {
-            if (self.moved and !foreign.isReached(self.tree, self.reader, node, found.node)) continue;
+            if (self.moved and !foreign.isReached(self.tree, self.reader, node, found.node)) {
+                self.unreached = true;
+                continue;
+            }
             try self.childOf(parent, found.node, style);
         }
     }
