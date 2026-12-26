@@ -54,6 +54,7 @@ const std = @import("std");
 const platform = @import("platform");
 const source_mod = @import("source.zig");
 const replaced_mod = @import("replaced.zig");
+const grid_mod = @import("grid.zig");
 const date_fields = replaced_mod.date_fields;
 const style_mod = @import("style.zig");
 const moved_mod = @import("moved.zig");
@@ -113,6 +114,16 @@ pub const Replaced = enum(u8) {
     select,
     meter,
     progress,
+
+    /// Whether it is a field or another control: laid out as a replaced element is, by a size
+    /// of its own, but none (HTML 15.5). So what is `normal` of the alignment of its box is as
+    /// of any other element, in every browser.
+    pub fn isControl(self: Replaced) bool {
+        return switch (self) {
+            .text_input, .date_input, .checkbox, .radio, .range, .color, .file, .textarea, .select, .meter, .progress => true,
+            .no, .image, .video, .canvas, .iframe, .frame, .embed, .object, .svg, .audio, .image_input => false,
+        };
+    }
 };
 
 /// `fixed_held`: `position: fixed` in a box that holds it (`Box.
@@ -434,7 +445,21 @@ pub const Box = struct {
     /// Whether its children are flex items (CSS Flexbox 1 3), and not blocks or
     /// lines.
     pub fn isFlexContainer(self: *const Box) bool {
-        return self.style.display.inner == .flex and self.isFrame() and self.html_role != .input_button and self.replaced == .no;
+        return self.style.display.inner == .flex and self.holdsItems();
+    }
+
+    /// Whether it lays out its children as a grid.
+    pub fn isGridContainer(self: *const Box) bool {
+        return self.style.display.inner == .grid and self.holdsItems();
+    }
+
+    /// Whether its children are items: it is one of the two.
+    pub fn isItemContainer(self: *const Box) bool {
+        return (self.style.display.inner == .flex or self.style.display.inner == .grid) and self.holdsItems();
+    }
+
+    fn holdsItems(self: *const Box) bool {
+        return self.isFrame() and self.html_role != .input_button and self.replaced == .no;
     }
 
     /// Whether its children are laid out in its own content box (a block
@@ -710,6 +735,8 @@ pub const Tree = struct {
     /// context begins, by its block container: what is on one line is not in the
     /// order of the page there (page_text.zig).
     line_tops: std.AutoArrayHashMapUnmanaged(Index, []f64) = .empty,
+    /// Where the lines of each grid container are that was laid out (grid.zig `Kept`).
+    grid_lines: std.AutoArrayHashMapUnmanaged(Index, grid_mod.Kept) = .empty,
     /// How many layouts there were of it, or of a part of it.
     passes: u32 = 0,
     /// What the items said that were asked more than once (`Answers`).
@@ -879,6 +906,8 @@ pub const Tree = struct {
         self.runs.deinit(allocator);
         for (self.line_tops.values()) |tops| allocator.free(tops);
         self.line_tops.deinit(allocator);
+        for (self.grid_lines.values()) |*lines| lines.deinit(allocator);
+        self.grid_lines.deinit(allocator);
         for (self.answers.values()) |*kept| kept.deinit(allocator);
         self.answers.deinit(allocator);
         self.by_node.deinit(allocator);
@@ -932,6 +961,8 @@ pub const Tree = struct {
         self.has_runs = false;
         for (self.line_tops.values()) |tops| allocator.free(tops);
         self.line_tops.clearRetainingCapacity();
+        for (self.grid_lines.values()) |*lines| lines.deinit(allocator);
+        self.grid_lines.clearRetainingCapacity();
         for (self.answers.values()) |*kept| kept.deinit(allocator);
         self.answers.clearRetainingCapacity();
         self.fragment_garbage = 0;
@@ -1278,6 +1309,7 @@ pub const Tree = struct {
         self.dropContentEnd(index);
         self.showAll(index);
         self.dropLineTops(allocator, index);
+        self.dropGridLines(allocator, index);
         if (box.isSizeContainer()) {
             self.noteSized(index);
             self.containers -= 1;
@@ -1379,6 +1411,17 @@ pub const Tree = struct {
 
     pub inline fn dropLineTops(self: *Tree, allocator: Allocator, index: Index) void {
         if (self.line_tops.count() != 0) if (self.line_tops.fetchSwapRemove(index)) |entry| allocator.free(entry.value);
+    }
+
+    /// `grid_lines` of `index`, which the tree has from here on.
+    pub fn keepGridLines(self: *Tree, allocator: Allocator, index: Index, lines: grid_mod.Kept) Allocator.Error!void {
+        const entry = try self.grid_lines.getOrPut(allocator, index);
+        if (entry.found_existing) entry.value_ptr.deinit(allocator);
+        entry.value_ptr.* = lines;
+    }
+
+    pub fn dropGridLines(self: *Tree, allocator: Allocator, index: Index) void {
+        if (self.grid_lines.count() != 0) if (self.grid_lines.fetchSwapRemove(index)) |entry| entry.value.deinit(allocator);
     }
 
     /// Drop the fragment slots no box uses once they are more than half
@@ -1725,6 +1768,8 @@ pub const StyleStore = struct {
 
     fn destroy(allocator: Allocator, shared: *Shared) void {
         if (shared.style.step_count != 0) allocator.free(style_mod.stepsOf(&shared.style));
+        if (shared.style.grid) |grid| style_mod.freeGrid(allocator, grid);
+        if (shared.style.placement) |placement| allocator.destroy(placement);
         allocator.destroy(shared);
     }
 
@@ -1737,10 +1782,22 @@ pub const StyleStore = struct {
         }
         errdefer self.set.swapRemoveAt(entry.index);
         const shared = try allocator.create(Shared);
-        errdefer allocator.destroy(shared);
         shared.* = .{ .style = value.*, .refs = 1 };
-        // Its own: the source's are the next style's (LayoutStyle.steps).
-        if (value.step_count != 0) shared.style.steps = (try allocator.dupe(platform.LayoutStep, style_mod.stepsOf(value))).ptr;
+        // Its own: the source's are the next style's (LayoutStyle.steps, `grid`).
+        shared.style.step_count = 0;
+        shared.style.grid = null;
+        shared.style.placement = null;
+        errdefer destroy(allocator, shared);
+        if (value.step_count != 0) {
+            shared.style.steps = (try allocator.dupe(platform.LayoutStep, style_mod.stepsOf(value))).ptr;
+            shared.style.step_count = value.step_count;
+        }
+        if (value.grid) |grid| shared.style.grid = try style_mod.copyGrid(allocator, grid);
+        if (value.placement) |placement| {
+            const copy = try allocator.create(platform.LayoutPlacement);
+            copy.* = placement.*;
+            shared.style.placement = copy;
+        }
         entry.key_ptr.* = shared;
         return &shared.style;
     }
@@ -2137,7 +2194,7 @@ pub const Builder = struct {
             role = .foreign_object;
             self.tree.has_foreign = true;
         }
-        const floats = parent == none or !self.tree.get(parent).isFlexContainer();
+        const floats = parent == none or !self.tree.get(parent).isItemContainer();
         const kind, var out_of_flow = kindOf(style, replaced, if (is_br) .line_break else if (role.isButton() or role == .alternative) .button else .other, floats);
         if (style.top_layer) self.tree.has_top_layer = true;
         if (style.clip_path) self.tree.has_clip_paths = true;
@@ -2509,7 +2566,7 @@ pub const Builder = struct {
         // One that floats is none in a flex container, and was none where that was.
         const kept = self.tree.get(offered.entries.items[at].box);
         const around = self.tree.get(parent);
-        if (kept.style.float != .none and !kept.out_of_flow.isPositioned() and kept.out_of_flow.isFloat() == around.isFlexContainer()) return null;
+        if (kept.style.float != .none and !kept.out_of_flow.isPositioned() and kept.out_of_flow.isFloat() == around.isItemContainer()) return null;
         // So a foreignObject is one in a drawing alone, and a frame in a frameset.
         if ((kept.html_role == .foreign_object) != around.isDrawing()) return null;
         if ((kept.replaced == .frame) != (around.html_role == .frameset and kept.html_role != .frameset)) return null;
@@ -2675,7 +2732,7 @@ pub const Builder = struct {
             if (c.isBlockLevel()) has_block = true else has_inline = true;
         }
         if (box.kind == .atomic_inline or box.kind == .block or box.kind == .anonymous_block) {
-            if (has_inline and (has_block or box.isFlexContainer())) try self.wrapInlineRuns(index);
+            if (has_inline and (has_block or box.isItemContainer())) try self.wrapInlineRuns(index);
         }
         setLevelShape(tree, index);
     }
@@ -2711,7 +2768,7 @@ pub const Builder = struct {
     /// alone has no box whatever `white-space` says (CSS Flexbox 1 4).
     fn wrapInlineRuns(self: *Builder, index: Index) Allocator.Error!void {
         const tree = self.tree;
-        const items = tree.get(index).isFlexContainer();
+        const items = tree.get(index).isItemContainer();
         var kids: std.ArrayList(Index) = .empty;
         var it = tree.children(index);
         while (it.next()) |child| try kids.append(self.reader.scratch, child);
