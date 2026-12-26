@@ -269,6 +269,12 @@ pub const Navigables = struct {
     /// report to the layout names then. The layout source asks for them where
     /// this moved, as it reads `layout_inputs`.
     animated: u64 = 0,
+    /// How many child navigables are being destroyed now, one in a handler of another (dom.navigables destroyChildNavigable). While there is one, script
+    /// runs in the middle of a removal, and the other frames of the tree that is removed have their navigables until their turn comes, though that tree is in
+    /// no document any more or, a handler having had it adopted, in another one than theirs (dom.mutation frameBelow; GitHub #1604).
+    leaving: u32 = 0,
+    /// Debug builds: a removal runs that `frameBelow` found no frame in, so no handler is to run in it (dom.mutation Unheard).
+    unheard: if (builtin.mode == .debug) u32 else void = if (builtin.mode == .debug) 0 else {},
 
     pub fn init(allocator: Allocator) Navigables {
         return .{ .allocator = allocator };
