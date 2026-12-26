@@ -1007,6 +1007,9 @@ const Breaker = struct {
         spaces: f64 = 0,
         /// A space came that is kept there, and hangs: the line may end behind the last of them, and not between two (UAX #14 LB7).
         hanging: bool = false,
+        /// How far the line needs room for the last edge, without the spaces before that which collapse. One behind a space that hangs needs none: it goes over
+        /// the end of the line with that (Chrome; in Firefox the line ends before the word all the same).
+        needs: f64 = 0,
         /// Where the line could end before that word.
         last_break: ?usize = null,
         /// That word or image.
@@ -1172,8 +1175,8 @@ const Breaker = struct {
                     p.skipped = false;
                     switch (p.kind) {
                         .forced_break, .block => {
-                            // (The spaces before them collapse, whatever edges are behind those, and kept ones behind the last edge hang.)
-                            if (opened.wide and x - @max(spaces, opened.spaces) > band_right + grain) if (opened.beforeBreak(self.ctx.tree, pieces, last_break) orelse last_split orelse last_hyphen) |at| {
+                            // (The spaces before them collapse or hang, whatever edges are behind those.)
+                            if (opened.wide and opened.needs > band_right + grain) if (opened.beforeBreak(self.ctx.tree, pieces, last_break) orelse last_split orelse last_hyphen) |at| {
                                 end = at + 1;
                                 break;
                             };
@@ -1207,7 +1210,10 @@ const Breaker = struct {
                             x += p.width;
                             if (p.width != 0) {
                                 spaces = 0;
-                                if (p.kind == .open) opened.wide = true;
+                                if (!opened.hanging) {
+                                    if (p.kind == .open) opened.wide = true;
+                                    opened.needs = x - opened.spaces;
+                                }
                             }
                         },
                         .out_of_flow => {
