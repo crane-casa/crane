@@ -426,6 +426,13 @@ pub const HTMLSlotElement = struct {
     /// writeReflectingSetters).
     pub const direct_set_name = reflection.directSetter(runtime.DOMString, .{ .name = "name" }, @hasDecl(HTMLSlotElementImpl, "set_name"));
 
+    /// Operations whose result is an array or an object that the browser makes
+    /// (by itself or in a promise): an isolated world gets one of its own.
+    pub const made_results = .{
+        .{ "call_assignedElements", .sequence },
+        .{ "call_assignedNodes", .sequence },
+    };
+
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where
     /// engine.withPendingExceptionSetAside sets aside what the member leaves

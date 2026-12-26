@@ -6210,6 +6210,71 @@ pub fn writeNewObjectOperations(writer: anytype, overload_ops: []const types.Ope
     try writer.writeAll("    };\n\n");
 }
 
+/// `made_results`: the operations whose result is an array or an object that the
+/// browser itself makes (`madeResult`), each with what it is, keyed like
+/// `new_object_operations`:
+///
+///     pub const made_results = .{ .{ "call_tee", .sequence }, .{ "call_read", .dictionary } };
+///
+/// Their impls hand it over as a runtime.JSValue, as the value of an `any` is, so
+/// the binding reads the type here (engines/v8 interface.zig `madeResult`,
+/// protocol_worlds.Made): an isolated world gets an array or an object of its
+/// own, with each part as that world sees it (GitHub #1647).
+pub fn writeMadeResults(writer: anytype, overload_ops: []const types.Operation, type_registry: ?*const @import("ir.zig").TypeRegistry) !void {
+    const allocator = std.heap.page_allocator;
+    for (overload_ops) |op| {
+        if (op.name != null and madeResult(op.idlType, type_registry) != null) break;
+    } else return;
+    try writer.writeAll("    /// Operations whose result is an array or an object that the browser makes\n");
+    try writer.writeAll("    /// (by itself or in a promise): an isolated world gets one of its own.\n");
+    try writer.writeAll("    pub const made_results = .{\n");
+    const overload_sets = try overload.groupOperationsByName(allocator, overload_ops);
+    defer overload.freeOverloadSets(allocator, overload_sets);
+    for (overload_sets) |set| {
+        for (set.operations, 0..) |op, k| {
+            const name = op.name orelse continue;
+            const made = madeResult(op.idlType, type_registry) orelse continue;
+            const prefix = operationPrefix(op);
+            if (k == 0) {
+                try writer.print("        .{{ \"{s}{s}\", .{s} }},\n", .{ prefix, name, made });
+            } else {
+                try writer.print("        .{{ \"{s}{s}__{d}\", .{s} }},\n", .{ prefix, name, k, made });
+            }
+        }
+    }
+    try writer.writeAll("    };\n\n");
+}
+
+/// What the browser makes as a result of the type `idl_type`: a sequence<T>, a
+/// FrozenArray<T>, or in a promise a dictionary, named directly or through
+/// typedefs; null for every other type. A dictionary by itself is a Zig struct,
+/// which the binding makes an object of in the realm that asked.
+fn madeResult(idl_type: types.IDLType, type_registry: ?*const @import("ir.zig").TypeRegistry) ?[]const u8 {
+    if (isPromiseType(idl_type)) return madeResultNamed(idl_type.generic orelse return null, true, type_registry, 0);
+    if (idl_type.sequence != null) return "sequence";
+    return madeResultNamed(idl_type.type, false, type_registry, 0);
+}
+
+/// `madeResult` for a type as it is written; `depth` bounds typedefs of typedefs,
+/// as `isFrozenArrayType` does.
+fn madeResultNamed(text: []const u8, in_promise: bool, type_registry: ?*const @import("ir.zig").TypeRegistry, depth: u8) ?[]const u8 {
+    const name = std.mem.trimEnd(u8, text, "? ");
+    const outer = std.mem.trimEnd(u8, name[0 .. std.mem.indexOfScalar(u8, name, '<') orelse name.len], " ");
+    if (std.mem.eql(u8, outer, "sequence")) return "sequence";
+    if (std.mem.eql(u8, outer, "FrozenArray")) return "frozen_array";
+    if (depth >= 8) return null;
+    const info = (type_registry orelse return null).resolve(name) orelse return null;
+    switch (info.kind) {
+        .dictionary => return if (in_promise) "dictionary" else null,
+        .typedef => {
+            const underlying = info.underlying_type orelse return null;
+            if (underlying.sequence != null) return "sequence";
+            return madeResultNamed(underlying.type, in_promise, type_registry, depth + 1);
+        },
+        else => return null,
+    }
+}
+
 /// How `writeDelegateFunctions` writes one file's delegates.
 pub const DelegateOptions = struct {
     /// The interface or mixin whose file it is: the definer of the members no
@@ -7059,6 +7124,9 @@ pub fn writeDelegateFunctions(
     // Which operations are [NewObject]: the binding frees a result it
     // cannot wrap.
     try writeNewObjectOperations(writer, overload_ops);
+    // Which operations answer with an array or an object that the browser
+    // makes: an isolated world gets one of its own.
+    try writeMadeResults(writer, overload_ops, type_registry orelse if (options.model) |m| &m.type_registry else null);
     // Which functions run a [CEReactions] bracket: the binding dispatches
     // them in a catch scope.
     try writeCEReactionsTable(writer, &ce_functions);
@@ -7697,6 +7765,52 @@ test "writeNewObjectOperations lists the [NewObject] operations that return no p
     var none: std.Io.Writer.Allocating = .init(testing.allocator);
     defer none.deinit();
     try writeNewObjectOperations(&none.writer, ops[3..4]);
+    try testing.expectEqualStrings("", none.written());
+}
+
+test "writeMadeResults lists the operations that answer with an array or an object that the browser makes, in a promise too, and which" {
+    var reg = ir.TypeRegistry.init(testing.allocator);
+    defer reg.deinit();
+    try reg.registerTypedef("EntryList", "test.idl", .{ .type = "sequence", .generic = "PerformanceEntry" });
+    try reg.register("ReadResult", .dictionary);
+    try reg.registerTypedef("Result", "test.idl", .{ .type = "ReadResult" });
+    try reg.register("Response", .interface);
+    const ops = [_]types.Operation{
+        .{ .name = "tee", .idlType = .{ .type = "sequence", .generic = "ReadableStream" } },
+        .{ .name = "getEntries", .idlType = .{ .type = "EntryList" } },
+        .{ .name = "matchAll", .idlType = .{ .type = "Promise", .generic = "FrozenArray<Response>" } },
+        .{ .name = "read", .idlType = .{ .type = "Promise", .generic = "ReadResult" } },
+        .{ .name = "take", .idlType = .{ .type = "Promise", .generic = "Result?" }, .static = true },
+        // The binding makes the object of a dictionary that no promise holds.
+        .{ .name = "getTiming", .idlType = .{ .type = "ReadResult" } },
+        .{ .name = "match", .idlType = .{ .type = "Promise", .generic = "Response" } },
+        .{ .name = "postTask", .idlType = .{ .type = "Promise", .generic = "any" } },
+        .{ .name = "of", .idlType = .{ .type = "Promise", .generic = "Response" } },
+        .{ .name = "of", .idlType = .{ .type = "Promise", .generic = "sequence<Response>" } },
+    };
+    var buffer: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer buffer.deinit();
+    try writeMadeResults(&buffer.writer, &ops, &reg);
+    const output = buffer.written();
+    const rows = [_][]const u8{
+        ".{ \"call_tee\", .sequence },",
+        ".{ \"call_getEntries\", .sequence },",
+        ".{ \"call_matchAll\", .frozen_array },",
+        ".{ \"call_read\", .dictionary },",
+        ".{ \"call_static_take\", .dictionary },",
+        ".{ \"call_of__1\", .sequence },",
+    };
+    try testing.expect(std.mem.indexOf(u8, output, "pub const made_results = .{") != null);
+    for (rows) |row| {
+        errdefer std.debug.print("{s} is not in {s}\n", .{ row, output });
+        try testing.expect(std.mem.indexOf(u8, output, row) != null);
+    }
+    try testing.expectEqual(rows.len, std.mem.count(u8, output, ".{ \"call_"));
+
+    // An interface with none writes nothing.
+    var none: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer none.deinit();
+    try writeMadeResults(&none.writer, ops[5..8], &reg);
     try testing.expectEqualStrings("", none.written());
 }
 
