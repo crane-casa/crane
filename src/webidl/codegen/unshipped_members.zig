@@ -2,7 +2,9 @@
 //!
 //! A specification's IDL is where Crane's members come from, so Crane has what is only a proposal, what its authors gave up, and what is there on a
 //! phone alone. That no browser has a name is no reason to take it away: what does its work stays (the user, 2026-12-26). A name goes when nothing
-//! is behind it in Crane, or when real pages go wrong by it; each family says which.
+//! is behind it in Crane, or when real pages go wrong by it; each family says which. HTML 2.1.10 has the first: where a feature is not supported "the
+//! attribute itself would be omitted from the objects [...] leaving the attribute on the object but making it return null or throw an exception is
+//! insufficient".
 //!
 //! A member of a family in `off` is implemented and not exposed: its function in the module's `implemented` table is `false`, as a NotImplemented
 //! stub's is (stubs.zig, GitHub #216), so no Meta table has it and script cannot see it. Its source stays. Taking a family off, or giving it back,
