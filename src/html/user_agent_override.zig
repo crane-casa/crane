@@ -59,12 +59,16 @@ fn read(client: *anyopaque) http_fetch.UserAgentOverride {
     // navigator keeps the copy of the user agent (Chrome for Testing 157 raw-CDP probes,
     // tmp/probes/cdpworker1/result-chrome-1.txt and result-chrome-3.txt;
     // lane mcp4's tmp/probes/mcp4-workers/result-3.txt).
+    //
+    // Its WebSockets open with the tab's all the same (GitHub #1706).
     const overrides = worker_host.requestOverridesOfRealm(global.ctx) orelse return .{};
     return .{
         .user_agent = overrides.devtools.user_agent orelse overrides.creation.user_agent,
         .accept_language = overrides.devtools.accept_language,
         .extra_headers = overrides.devtools.extra_headers.items,
         .network_rules = overrides.devtools.network_rules.items,
+        .handshake_accept_language = overrides.creation.handshake_accept_language,
+        .handshake_extra_headers = overrides.creation.handshake_extra_headers,
     };
 }
 

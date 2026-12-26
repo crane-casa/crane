@@ -864,6 +864,12 @@ pub const InternalRequest = struct {
     accept_by_fetch: bool = false,
     accept_language_by_fetch: bool = false,
 
+    /// A DevTools client gave this a header that no page may set, a Cookie for
+    /// one (CDP Network.setExtraHTTPHeaders; fetch_job.zig): it is sent in the
+    /// place of the one that fetch makes of that name, and no server is asked
+    /// whether it allows it (`corsUnsafeHeaderNames`; GitHub #1752).
+    has_client_headers: bool = false,
+
     /// HTML 13.2.8 "speculative fetch": the request is the speculative HTML
     /// parser's, made "as if the element was processed normally" before the
     /// parser reaches the element. Its response goes into the document's
@@ -1393,6 +1399,33 @@ pub const InternalRequest = struct {
         return self.destination.isScriptLike();
     }
 
+    /// The CORS-unsafe request-header names of the request's header list
+    /// (validation.getCORSUnsafeRequestHeaderNames), but for one that no page
+    /// may set: a client of the browser's gave it, and no server lists it.
+    /// Chrome leaves them out as well (Chromium's cors.cc,
+    /// CorsUnsafeNotForbiddenRequestHeaderNames), and Firefox 162 and WebKit
+    /// 27.2 ask for none (GitHub #1752). OWNED, the list and each name.
+    pub fn corsUnsafeHeaderNames(self: *const Self, allocator: Allocator) ![]const []const u8 {
+        const names = try validation.getCORSUnsafeRequestHeaderNames(allocator, &self.header_list);
+        if (!self.has_client_headers) return names;
+        defer {
+            for (names) |name| allocator.free(name);
+            allocator.free(names);
+        }
+        var kept: std.ArrayListUnmanaged([]const u8) = .empty;
+        errdefer {
+            for (kept.items) |name| allocator.free(name);
+            kept.deinit(allocator);
+        }
+        for (names) |name| {
+            if (validation.isForbiddenRequestHeader(name, "")) continue;
+            const copy = try allocator.dupe(u8, name);
+            errdefer allocator.free(copy);
+            try kept.append(allocator, copy);
+        }
+        return kept.toOwnedSlice(allocator);
+    }
+
     // === Clone ===
 
     /// Make an initialized copy whose remaining owned fields start empty.
@@ -1428,6 +1461,7 @@ pub const InternalRequest = struct {
             .user_agent_client = self.user_agent_client,
             .accept_by_fetch = self.accept_by_fetch,
             .accept_language_by_fetch = self.accept_language_by_fetch,
+            .has_client_headers = self.has_client_headers,
             .keepalive = self.keepalive,
             .initiator_type = self.initiator_type,
             .service_workers_mode = self.service_workers_mode,

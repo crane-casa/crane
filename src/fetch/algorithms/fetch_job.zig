@@ -38,6 +38,8 @@ const Body = @import("../internal/body.zig").Body;
 const main_fetch = @import("main_fetch.zig");
 const http_fetch = @import("http_fetch.zig");
 const told_headers = @import("told_headers.zig");
+const fetch_metadata = @import("fetch_metadata.zig");
+const validation = @import("../internal/validation.zig");
 const cookies = @import("cookies.zig");
 const orb = @import("orb.zig");
 const scheme_fetch = @import("scheme_fetch.zig");
@@ -624,7 +626,9 @@ pub const FetchJob = struct {
         // NetworkHandler::ApplyOverrides (content/browser/devtools/protocol/
         // network_handler.cc); Chrome 157's record is
         // tests/devtools/mcp1_extra_headers_test.zig. Each replaces a
-        // same-name header (SetHeader); a "Referer" one is the request's
+        // same-name header (SetHeader), and is sent in the place of the one
+        // that fetch makes later (http_fetch.zig `clientHeaders`; GitHub
+        // #1752); a "Referer" one is the request's
         // referrer instead, with policy unsafe-url (Blink: kAlways). A
         // worker's own requests get none: the reader has none for a worker
         // client (Chrome's page session does not reach them).
@@ -634,7 +638,12 @@ pub const FetchJob = struct {
                 self.request.referrer_policy = .unsafe_url;
                 continue;
             }
+            // Who made a request, and for what, is another thing for each one
+            // of a page's: the browser says it, not one value for all
+            // ([ruling cmds1-50]; Firefox 162 the same).
+            if (fetch_metadata.isHeader(header.name)) continue;
             self.request.header_list.set(header.name, header.value) catch return FetchError.OutOfMemory;
+            if (validation.isForbiddenRequestHeader(header.name, header.value)) self.request.has_client_headers = true;
         }
         // One that may go on without its page keeps what the page's requests
         // are held to: a redirect that comes when the page has gone goes
@@ -2083,7 +2092,7 @@ pub const FetchJob = struct {
             const request = self.request;
             const with_preflight = request.use_cors_preflight or (request.unsafe_request and blk: {
                 if (!main_fetch.isCorsSafelistedMethod(request.method)) break :blk true;
-                const names = @import("../internal/validation.zig").getCORSUnsafeRequestHeaderNames(self.allocator, &request.header_list) catch {
+                const names = request.corsUnsafeHeaderNames(self.allocator) catch {
                     response.deinit();
                     return FetchError.OutOfMemory;
                 };

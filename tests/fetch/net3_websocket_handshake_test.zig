@@ -41,7 +41,29 @@ test "the request goes out in Chrome 157's order, then the URL's credentials" {
 
     out.clearRetainingCapacity();
     try handshake.writeRequest(testing.allocator, &out, .{ .host = "[::1]", .port = null, .resource = "/" }, "k", null, "Basic eA==", &.{.{ .name = "authorization", .value = "Bearer t" }});
-    try testing.expectEqualStrings("GET / HTTP/1.1\r\nHost: [::1]\r\nConnection: Upgrade\r\nAccept: */*\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: k\r\nauthorization: Bearer t\r\n\r\n", out.items);
+    try testing.expectEqualStrings("GET / HTTP/1.1\r\nHost: [::1]\r\nConnection: Upgrade\r\nAccept: */*\r\nauthorization: Bearer t\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: k\r\n\r\n", out.items);
+}
+
+test "what a DevTools client adds is after User-Agent, as in Chrome 160, and its Accept the only one" {
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(testing.allocator);
+    try handshake.writeRequest(testing.allocator, &out, .{ .host = "a.test", .port = null, .resource = "/" }, "k", "UA", null, &.{
+        .{ .name = "Origin", .value = "https://a.test" },
+        .{ .name = "X-A", .value = "1" },
+        .{ .name = "accept", .value = "text/x" },
+        .{ .name = "X-B", .value = "" },
+    });
+    try testing.expectEqualStrings("GET / HTTP/1.1\r\nHost: a.test\r\nConnection: Upgrade\r\nUser-Agent: UA\r\nX-A: 1\r\naccept: text/x\r\nX-B: \r\nUpgrade: websocket\r\nOrigin: https://a.test\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: k\r\n\r\n", out.items);
+}
+
+test "the server's address is the caller's own Host where it gives one" {
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(testing.allocator);
+    try handshake.writeRequest(testing.allocator, &out, .{ .host = "a.test", .port = 8666, .resource = "/" }, "k", "UA", null, &.{
+        .{ .name = "Origin", .value = "https://a.test" },
+        .{ .name = "host", .value = "other.test" },
+    });
+    try testing.expectEqualStrings("GET / HTTP/1.1\r\nHost: other.test\r\nConnection: Upgrade\r\nUser-Agent: UA\r\nAccept: */*\r\nUpgrade: websocket\r\nOrigin: https://a.test\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: k\r\n\r\n", out.items);
 }
 
 test "every field the caller gives takes Chrome's place, whatever order it came in" {
