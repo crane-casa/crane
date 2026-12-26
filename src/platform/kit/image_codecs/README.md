@@ -109,6 +109,9 @@ the library would halve two thousand times, is taken out first. NanoSVG goes on 
 a failed allocation with a null pointer; its malloc does not return then, and it is
 left by a jump. Whoever gives the library something new to do asks first what it costs
 for the longest file that can be written, and counts it.
+Two passes over everything are not made (GitHub #1778): NanoSVG's last one over all
+pixels, which divides for each and gives the empty ones a color, and Expat's, which
+counts the lines of a file that it reads where it lies.
 
 The native context of libjpeg-turbo uses its own malloc/free and is destroyed on
 every return; the returned RGBA8 storage uses the platform caller's allocator.

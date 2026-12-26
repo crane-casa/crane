@@ -379,7 +379,13 @@ static int read_xml(struct crane_svg *self, const unsigned char *data, size_t le
     do {
         int n = length > INT_MAX ? INT_MAX : (int)length;
         int final = length == (size_t)n;
-        if (XML_Parse(self->xml, (const char *)data, n, final) == XML_STATUS_ERROR)
+        /* Expat reads a file where it lies as well, and goes over it once more then to count
+         * its lines, for a question that nobody asks here. Of a buffer of its own it does
+         * not count the last part: that was a tenth of all work of a real drawing. */
+        void *const part = XML_GetBuffer(self->xml, n);
+        if (!part) return CRANE_OOM;
+        memcpy(part, data, (size_t)n);
+        if (XML_ParseBuffer(self->xml, n, final) == XML_STATUS_ERROR)
             return self->failure ? self->failure :
                 XML_GetErrorCode(self->xml) == XML_ERROR_NO_MEMORY ? CRANE_OOM : CRANE_CORRUPT;
         data += n;
