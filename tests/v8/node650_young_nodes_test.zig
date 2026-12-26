@@ -24,6 +24,7 @@ const testing = std.testing;
 const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
+const dom = @import("dom");
 const v8 = @import("v8");
 const ffi = v8.ffi;
 const layout = v8.v8_layout;
@@ -43,6 +44,17 @@ fn counter(name: []const u8) !i64 {
     for (counters) |c| if (std.mem.eql(u8, c.name, name)) return c.value;
     std.debug.print("the adapter reports no counter named {s}\n", .{name});
     return error.CounterMissing;
+}
+
+/// The object that `source` gives, which script holds.
+fn instanceOf(page: *const Page, source: []const u8) !*runtime.Instance {
+    const held = try engine.evaluateClassicScript(page.realm, .{ .utf8 = source }, "", null, .{ .report = unreported, .host = null });
+    defer held.release();
+    return engine.convertToPlatformObject(page.realm, held.value) orelse error.NotAPlatformObject;
+}
+
+fn unreported(_: ?*anyopaque, info: *const engine.ErrorInfo) void {
+    std.debug.print("reported: {s}\n", .{info.message});
 }
 
 /// One young collection, and no safe point after it.
@@ -187,6 +199,35 @@ test "node650: the wrappers of nodes that a page keeps are made in one step each
         }
     }
     if (marked == 0) return error.Inconclusive;
+}
+
+test "node650: the anchors of nodes that are made one after another lie one after another as well, for a collection reads both in one order" {
+    if (!v8.young_objects.enabled) return error.SkipZigTest;
+    var queue = DeferredTeardown.init(testing.allocator);
+    defer queue.deinit();
+    var page = try Page.makeWithQueue(.{}, &queue);
+    defer page.end();
+    for (0..3) |round| {
+        errdefer std.debug.print("round {d}\n", .{round});
+        // No dropped wrapper has left an anchor: they are made ahead.
+        full(&page);
+        safePoint(&page);
+        try ok(page.realm, "globalThis.root = document.createElement('div'); globalThis.kept = Array.from({ length: 1000 }, () => root.appendChild(document.createElement('p'))); 'ok'");
+        const root = dom.instance_bridge.getNodeBase(try instanceOf(&page, "root")) orelse return error.NotANode;
+        var before: usize = 0;
+        var in_order: usize = 0;
+        var node = root.firstChild();
+        while (node) |at| : (node = at.next_sibling) {
+            var seen: ffi.NodeWrapperProbe = undefined;
+            ffi.v8_test_NodeWrapper_Probe(isolateOf(&page), @ptrCast(runtime.lifetime.slotOf(at)), &seen);
+            const anchor = @intFromPtr(seen.anchor orelse return error.NoAnchor);
+            // The next one of the C++ heap, or the one behind it.
+            if (anchor > before and anchor - before <= 2 * 32) in_order += 1;
+            before = anchor;
+        }
+        errdefer std.debug.print("{d} of 1000 have their anchor behind that of the node before\n", .{in_order});
+        try testing.expect(in_order >= 900);
+    }
 }
 
 test "node650: while V8 marks it links the object of a construct call with its node itself, for a thread that marks may come to that object as soon as something leads to it" {
