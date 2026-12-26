@@ -3,13 +3,14 @@
 //!
 //!     zig build random-pages
 //!     ./zig-out/bin/random_pages --chrome=<binary> --crane=<binary> --font=<Ahem.ttf> --out=<dir> [--firefox=<binary>]
-//!                                [--safari=<program>] [--seed=<n>] [--cases=<n>] [--parts=<n>] [--shrink=<n>] [--batch=<n>]
+//!                                [--safari=<program>] [--seed=<n>] [--cases=<n>] [--parts=<n>] [--agree=<n>] [--shrink=<n>] [--batch=<n>]
 //!
 //! With `--firefox` and `--safari` a case differs only where all that were asked agree and Crane does not (GitHub #1540). Where they
 //! have boxes of their own a text leaves it open, or one of them is wrong; a page on which they agree has a right answer, whether a
 //! text says it or not. So it is one of the checks before a release (docs/releasing.md), and ends with 1 where a case differs. The
 //! report also says of how many cases two of the three agree against the third, and with whom Crane is there: which of them is
-//! right is for the text to say, and no reason to change anything by itself.
+//! right is for the text to say, and no reason to change anything by itself. With `--agree=2` a case differs where two of the three agree
+//! and Crane is not with them. There the text has to be read: one of the answers may be its, or none.
 //!
 //! No program starts a Safari and prints a page, as Chrome does by an option. `--safari` names one that is given the path of a page,
 //! shows it in the WebKit of the system (a WKWebView of 800 by 600 px), and prints the text of the page's `#said` once it is there.
@@ -556,6 +557,18 @@ fn isDefect(chrome: []const u8, others: []const []const u8, crane: []const u8) b
     return !same(chrome, crane);
 }
 
+/// Whether two of three browsers agree on a case, and Crane has another answer: that of the third, or one of its own.
+fn isAgainstTwo(chrome: []const u8, others: []const []const u8, crane: []const u8) bool {
+    if (others.len != 2) return false;
+    var two_agree = false;
+    for ([_][2][]const u8{ .{ chrome, others[0] }, .{ chrome, others[1] }, .{ others[0], others[1] } }) |two| {
+        if (!within(two[0], two[1], 4)) continue;
+        if (within(two[0], crane, 4) or within(two[1], crane, 4)) return false;
+        two_agree = true;
+    }
+    return two_agree;
+}
+
 /// Of the cases on which two of three browsers agree and the third does not: how many each one is alone in, and where Crane is with the two, with that one, or with
 /// nobody.
 const Alone = struct {
@@ -619,6 +632,8 @@ const Options = struct {
     cases: usize = 4000,
     /// What the cases are made of: 1, blocks, floats, lines and lists; 2, tables, flex containers and the rest too; 3, grids, ratios and more; 4, fieldsets.
     parts: u8 = 1,
+    /// How many browsers have to agree for a case to differ: all that are asked, or with 2 two of three. Those are for somebody to look at.
+    agree: u8 = 3,
     /// How many of those that differ are made smaller.
     shrink: usize = 150,
     /// How many cases a page has.
@@ -627,7 +642,7 @@ const Options = struct {
 
 const usage =
     \\usage: random_pages --chrome=<binary> --crane=<binary> --font=<Ahem.ttf> --out=<dir> [--firefox=<binary>]
-    \\                    [--safari=<program>] [--seed=<n>] [--cases=<n>] [--parts=<n>] [--shrink=<n>] [--batch=<n>]
+    \\                    [--safari=<program>] [--seed=<n>] [--cases=<n>] [--parts=<n>] [--agree=<n>] [--shrink=<n>] [--batch=<n>]
     \\
 ;
 
@@ -693,7 +708,7 @@ const Browsers = struct {
                 others[count] = said_there[i];
                 count += 1;
             };
-            differs.* = isDefect(a, others[0..count], b);
+            differs.* = if (self.options.agree == 2) isAgainstTwo(a, others[0..count], b) else isDefect(a, others[0..count], b);
         }
         self.chrome_said = chrome_said;
         self.crane_said = crane_said;
@@ -926,6 +941,21 @@ test "with a second and a third browser a case differs only where they agree and
     try testing.expect(!isDefect(chrome, &.{"1280;0,3,640,1280;"}, "1280;0,2,640,1280;"));
 }
 
+test "with `--agree=2` a case differs where two of three browsers agree and Crane is not with them" {
+    const a = "1280;0,1,640,1280;";
+    const b = "1280;0,64,640,1280;";
+    const c = "1280;0,128,640,1280;";
+    const crane = "1280;0,32,640,1280;";
+    try testing.expect(isAgainstTwo(a, &.{ a, b }, crane) and isAgainstTwo(a, &.{ b, a }, crane) and isAgainstTwo(b, &.{ a, a }, crane) and isAgainstTwo(a, &.{ a, a }, crane));
+    // It is with the third.
+    try testing.expect(isAgainstTwo(a, &.{ a, b }, b) and isAgainstTwo(b, &.{ a, a }, b));
+    // Each has its own, or Crane is with the two.
+    try testing.expect(!isAgainstTwo(a, &.{ b, c }, crane) and !isAgainstTwo(a, &.{ b, c }, a));
+    try testing.expect(!isAgainstTwo(a, &.{ a, b }, a) and !isAgainstTwo(b, &.{ a, a }, a) and !isAgainstTwo(a, &.{ a, a }, a));
+    // (Two alone say nothing of a third.)
+    try testing.expect(!isAgainstTwo(a, &.{a}, crane) and !isAgainstTwo(a, &.{}, crane));
+}
+
 test "a case on which one of three browsers is alone counts for that one, and for who Crane is with" {
     const a = "1280;0,0,640,1280;";
     const b = "1280;0,64,640,1280;";
@@ -1005,9 +1035,10 @@ test "a case that differs is made as small as it can be, and stays one that does
 }
 
 test "options" {
-    const options = try parseOptions(&.{ "--chrome=c", "--crane=d", "--font=f", "--out=o", "--seed=0x10", "--cases=5" });
+    const options = try parseOptions(&.{ "--chrome=c", "--crane=d", "--font=f", "--out=o", "--seed=0x10", "--cases=5", "--agree=2" });
     try testing.expectEqual(@as(u64, 16), options.seed);
     try testing.expectEqual(@as(usize, 5), options.cases);
+    try testing.expectEqual(@as(u8, 2), options.agree);
     try testing.expectError(error.UnknownOption, parseOptions(&.{"--sede=1"}));
     try testing.expectError(error.MissingOption, parseOptions(&.{"--chrome=c"}));
 }
