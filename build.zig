@@ -6924,6 +6924,26 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_random_pages_tests.step);
     b.step("random-pages-test", "Run tools/random_pages.zig's tests alone").dependOn(&run_random_pages_tests.step);
 
+    // Pages that do again, in a handler, what the handler has just heard of, and a client that takes them away meanwhile
+    // (tools/page_hunt.zig): a release gives it a crane that checks itself (docs/releasing.md). A tool: std only, with perf_bench's
+    // WebSocket client, and it starts the crane it is given.
+    const page_hunt_ws_module = b.createModule(.{ .root_source_file = b.path("tools/perf_bench/cdp.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    const page_hunt_module = b.createModule(.{
+        .root_source_file = b.path("tools/page_hunt.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "cdp_ws", .module = page_hunt_ws_module },
+            .{ .name = "crane_cdp", .module = b.createModule(.{ .root_source_file = b.path("tools/crane_cdp.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .imports = &.{.{ .name = "cdp_ws", .module = page_hunt_ws_module }} }) },
+        },
+    });
+    const page_hunt_exe = b.addExecutable(.{ .name = "page_hunt", .root_module = page_hunt_module });
+    b.step("page-hunt", "Build the tool that opens busy pages in a crane and leaves them in every way alone (zig-out/bin/page_hunt)").dependOn(&b.addInstallArtifact(page_hunt_exe, .{}).step);
+    const run_page_hunt_tests = addSuiteRun(b, launch, b.addTest(.{ .root_module = page_hunt_module }), "tools-page_hunt", null);
+    test_step.dependOn(&run_page_hunt_tests.step);
+    b.step("page-hunt-test", "Run tools/page_hunt.zig's tests alone").dependOn(&run_page_hunt_tests.step);
+
     // tools/build_probe.zig: what the configure would ask the machine, asked
     // at make time.
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = build_probe_module }), "tools-build_probe", null).step);
