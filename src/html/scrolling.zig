@@ -65,8 +65,8 @@ pub const Reveal = struct {
     /// This part of it, from its border box's place, and not `scroll-margin`'s.
     part: ?platform.Rect = null,
     /// How much of it in view across is all, where it is brought there only if
-    /// needed (Blink's kMinIntersectForReveal).
-    enough_across: f64 = enough_of_one,
+    /// needed (Blink's kMinIntersectForReveal); null: no less than all of it.
+    enough_across: ?f64 = enough_of_one,
     /// Who wants to see it.
     by: dom.window_globals.Scroller = .nobody,
 };
