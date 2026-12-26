@@ -687,7 +687,7 @@ pub fn parseTextAsScript(_: *Agent, _: []const u8) error{ NotSupported, OutOfMem
 
 /// engine.scriptStream*: no streaming parse here - Fetch parses the whole
 /// text with parseTextAsScript ([ruling orb1-18]). TODO(GH #569): JavaScriptCore has no public streaming parse; JSCheckScriptSyntax over the whole text is its parse.
-pub fn scriptStreamBegin(_: *Agent) error{ NotSupported, Busy, OutOfMemory }!*engine.ScriptStream {
+pub fn scriptStreamBegin(_: *Agent, _: ?engine.ScriptStreamEnded) error{ NotSupported, Busy, OutOfMemory }!*engine.ScriptStream {
     return error.NotSupported;
 }
 // No stream is ever begun here: the rest answer as a parse that found
@@ -741,6 +741,9 @@ pub fn getCopyOfAllowSharedBufferSourceBytes(_: Context, _: JSValue, _: Allocato
 }
 pub fn borrowBufferSourceBytes(_: Context, _: JSValue) ?[]const u8 {
     return null;
+}
+pub fn writeIntoBufferSource(_: Context, _: JSValue, _: []const u8) bool {
+    return false;
 }
 pub fn convertToSequence(_: Context, _: JSValue, _: Allocator) Error![]Owned {
     return error.NotSupported;
@@ -1109,6 +1112,10 @@ pub fn writeHeapSnapshot(_: *Agent, _: [:0]const u8) bool {
 /// [script_abort] is unsupported: never reached (the protocol gates it).
 pub fn abortRunningScript(_: *Agent) void {}
 pub fn resumeScripts(_: *Agent) void {}
+/// Nothing of this engine's is ever ended by its host.
+pub fn scriptsCutShort(_: *Agent) u32 {
+    return 0;
+}
 /// [script_interrupt] is unsupported: never reached (the protocol gates it).
 pub fn requestInterrupt(_: *Agent, _: engine.InterruptCallback, _: ?*anyopaque) void {}
 pub fn interruptedInMicrotask(_: *Agent) bool {

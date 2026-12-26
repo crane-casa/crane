@@ -1,60 +1,50 @@
 //! Implementation for FederatedCredential interface
+//!
+//! Credential Management Level 1 4.1: the account that a page's user has with an identity provider (credentials.stored).
 
-const std = @import("std");
-const runtime = @import("runtime");
-const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
-const enums = @import("enums");
+const credentials = @import("credentials");
 const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
-const FederatedCredential = interfaces.FederatedCredential;
+const interfaces = @import("interfaces");
+const runtime = @import("runtime");
+const std = @import("std");
 
-pub const State = FederatedCredential.State;
+pub const State = interfaces.FederatedCredential.State;
 
-pub const ImplError = error{
-    NotImplemented,
+pub const InternalState = struct {
+    pub const embedded_in_state = true;
+
+    /// OWNED, both.
+    provider: []const u8 = "",
+    protocol: ?[]const u8 = null,
 };
+const Own = runtime.OwnState(State, InternalState);
 
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
-
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
+pub fn initOwn(instance: *runtime.Instance, _: std.mem.Allocator, comptime Made: type, _: anytype) !void {
+    Own.createFor(Made, instance).* = .{};
 }
 
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
+pub fn deinitOwn(instance: *runtime.Instance) void {
+    const own = Own.get(instance) orelse return;
+    runtime.allocatorOf(instance).free(own.provider);
+    if (own.protocol) |protocol| runtime.allocatorOf(instance).free(protocol);
+    Own.remove(instance);
 }
 
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
+/// 4.2, "Create a FederatedCredential from FederatedCredentialInit".
 pub fn call_constructor(instance: *runtime.Instance, data: dictionaries.FederatedCredentialInit) !void {
-    _ = instance;
-    _ = data;
-    // TODO: Implement constructor logic with parameters
+    try credentials.stored.checkFederated(data);
+    try credentials.user_data.begin(instance, .{ .id = data.base.id, .type = "federated", .name = data.name orelse "", .icon_url = data.iconURL orelse "" });
+    const own = Own.get(instance) orelse return error.InvalidStateError;
+    own.provider = try runtime.allocatorOf(instance).dupe(u8, data.provider);
+    own.protocol = if (data.protocol) |protocol| try runtime.allocatorOf(instance).dupe(u8, protocol.asSlice()) else null;
 }
 
-/// Getter for provider
 pub fn get_provider(instance: *runtime.Instance) anyerror!runtime.USVString {
-    _ = instance;
-    return error.NotImplemented;
+    return instance.ctx.allocator.dupe(u8, (Own.get(instance) orelse return error.InvalidStateError).provider);
 }
 
-/// Getter for protocol
+/// "If the value is null, then the protocol can be inferred from the provider."
 pub fn get_protocol(instance: *runtime.Instance) anyerror!?runtime.DOMString {
-    _ = instance;
-    return null;
+    const own = Own.get(instance) orelse return error.InvalidStateError;
+    return .initOwned(try instance.ctx.allocator.dupe(u8, own.protocol orelse return null));
 }

@@ -11,7 +11,7 @@
 //!
 //! The agent pointer is Blink's WorkerThread::lock_ ("protects shared states
 //! between the parent thread and the worker thread", worker_thread.cc): the
-//! owner calls `engine.abortRunningScript` only while holding `agent_lock`,
+//! owner calls `engine.killAgent` only while holding `agent_lock`,
 //! and the worker clears `agent` under the same lock before it destroys the
 //! agent, so the owner never touches an agent that is gone. The lock is held
 //! for a few instructions, never across a task.
@@ -283,15 +283,20 @@ pub const WorkerLink = struct {
         // so the listener refuses to hold anything more - a worker closing
         // by its own close() may still be waiting in one.
         self.callTerminateListener();
-        // Only the call that moved the worker to closing aborts its script:
-        // a worker already closing - close() in its own script, or an earlier
-        // terminate - is past its last task, and an abort requested now would
-        // land in its teardown.
-        if (moved) {
+        // The agent ends for good, as a tab's does (BrowserHost.endPages): a
+        // worker that called close() runs its script on to its end, which
+        // may never come, and one abort may end no more than a callback that
+        // native code called (GitHub #1587).
+        {
             std.Io.Threaded.mutexLockUncancelable(&self.agent_lock);
             defer std.Io.Threaded.mutexUnlock(&self.agent_lock);
             if (self.agent) |agent| {
-                if (comptime engine.capabilities.script_abort != .unsupported) engine.abortRunningScript(agent);
+                if (comptime engine.capabilities.agent_kill != .unsupported) {
+                    engine.killAgent(agent);
+                } else if (comptime engine.capabilities.script_abort != .unsupported) {
+                    // It may be past its last task, and in its teardown.
+                    if (moved) engine.abortRunningScript(agent);
+                }
             }
         }
         self.wake();

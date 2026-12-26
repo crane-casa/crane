@@ -40,6 +40,17 @@ pub const Harness = struct {
         testing.expect(self.gpa.deinit() == .ok) catch @panic("leak");
     }
 
+    /// The server's session, for this thread alone until `letGo`: the server
+    /// reads what the browser says on a thread of its own.
+    pub fn hold(self: *Harness) *mcp.session.Session {
+        self.mcp_server.watcher.acquire();
+        return self.mcp_server.session;
+    }
+
+    pub fn letGo(self: *Harness) void {
+        self.mcp_server.watcher.release();
+    }
+
     /// A request's parsed answer.
     pub fn send(self: *Harness, method: []const u8, params: []const u8) !std.json.Value {
         const a = self.arena.allocator();
@@ -74,7 +85,10 @@ pub const Harness = struct {
     /// between two calls).
     pub fn settle(self: *Harness, ms: u32) !void {
         var waited: u32 = 0;
-        while (waited < ms) : (waited += 10) _ = try self.mcp_server.session.client.pump(10 * std.time.ns_per_ms);
+        while (waited < ms) : (waited += 10) {
+            defer self.letGo();
+            _ = try self.hold().client.pump(10 * std.time.ns_per_ms);
+        }
     }
 
     /// Evaluate `expression` in the first page's main world over the MCP
@@ -83,7 +97,8 @@ pub const Harness = struct {
     /// opens stays open), at a point the test orders after the last call
     /// rather than at a wall-clock delay that bets the call's waits are over.
     pub fn evaluateBetweenCalls(self: *Harness, expression: []const u8) !void {
-        const session = self.mcp_server.session;
+        const session = self.hold();
+        defer self.letGo();
         const page = session.pages.items[0];
         const params = try std.fmt.allocPrint(self.arena.allocator(), "{{\"expression\":{f}}}", .{std.json.fmt(expression, .{})});
         var response = try session.client.call("Runtime.evaluate", params, page.session_id, 5000);

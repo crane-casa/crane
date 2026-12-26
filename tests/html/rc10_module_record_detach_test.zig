@@ -26,13 +26,10 @@ fn run(browser: *browser_mod.Browser, source: []const u8) !void {
     result.release();
 }
 
-fn expectTrue(browser: *browser_mod.Browser, source: []const u8) !void {
-    const result = try browser.evaluateScript(source);
-    defer result.release();
-    if (!engine.toBoolean(browser.getRealm().?, result.borrow())) {
-        std.debug.print("false: {s}\n", .{source});
-        return error.TestUnexpectedResult;
-    }
+/// Turn the loop until the module script of the document that `window` names
+/// has run.
+fn waitForModule(browser: *browser_mod.Browser, comptime window: []const u8) !void {
+    try loop_settle.waitForAnswer(browser, browser.getRealm() orelse return error.NoRealm, "String(" ++ window ++ ".moduleRan === true)", "true");
 }
 
 fn collect(browser: *browser_mod.Browser) !void {
@@ -63,8 +60,7 @@ fn moduleFrameCycle(browser: *browser_mod.Browser, keep: []const u8) !void {
         \\})();
         \\0;
     );
-    try loop_settle.settle(browser);
-    try expectTrue(browser, "pendingFrame.contentWindow.moduleRan === true");
+    try waitForModule(browser, "pendingFrame.contentWindow");
     const source = try std.mem.concat(std.testing.allocator, u8, &.{ keep, "; pendingFrame.remove(); pendingFrame = null; 0" });
     defer std.testing.allocator.free(source);
     try run(browser, source);
@@ -135,8 +131,7 @@ fn navigationCycle(browser: *browser_mod.Browser) !void {
     try browser.navigateWithOptions("about:blank", .window, .{ .skip_load = true });
     const page = browser.current_context orelse return error.NoPage;
     try page.loadHTML("<!doctype html><body><script type=module>const d = document; window.moduleRan = d !== null; export {};</script></body>", .{ .base_url = "about:blank" });
-    try loop_settle.settle(browser);
-    try expectTrue(browser, "window.moduleRan === true");
+    try waitForModule(browser, "window");
     try collect(browser);
 }
 

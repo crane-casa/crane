@@ -90,9 +90,16 @@ const CallbackRealm = struct {
     /// - OperationFailed: its realm's Document is not fully active
     ///   (`runnable`).
     fn refusal(self: CallbackRealm) ?Error {
-        if (protocol_agents.memoryLimitExceeded(self.scope.isolate)) return error.ScriptAborted;
-        if (!self.runnable()) return whyNot(self.realm.?);
+        const isolate = self.scope.isolate;
+        if (protocol_agents.memoryLimitExceeded(isolate)) return terminated(isolate);
+        if (!self.runnable()) return refused(isolate, whyNot(self.realm.?));
         return null;
+    }
+
+    /// `why`, for the callback that is not run for it: the agent counts one that
+    /// the host keeps from running, not one of a document that is gone.
+    fn refused(isolate: *ffi.Isolate, why: Error) Error {
+        return if (why == error.ScriptAborted) terminated(isolate) else why;
     }
 
     /// Why `realm`, which is not `runnable`, is not.
@@ -877,7 +884,12 @@ fn finish(raw: Raw, context: *ffi.Context, realm: ?Context, behavior: engine.Exc
 /// chromium 28518395e752), where no protocol caller is. Never
 /// OperationFailed, which callers log as the engine failing: IntersectionObserver
 /// and MutationObserver warned for every abort that ended their callbacks.
-fn terminated() Error {
+///
+/// The agent counts it, and one that the host did not let begin
+/// (`CallbackRealm.refusal`): engine.scriptsCutShort.
+noinline fn terminated(isolate: *ffi.Isolate) Error {
+    @branchHint(.cold);
+    if (protocol_agents.callbackRecordOf(isolate)) |record| protocol_agents.noteCutShort(record);
     return error.ScriptAborted;
 }
 
@@ -892,7 +904,7 @@ fn callRaw(isolate: *ffi.Isolate, context: *ffi.Context, function: *ffi.Value, r
     // No value: the host's abort ended the call (`terminated`).
     const value = result orelse {
         ffi.v8_FreeErrorInfo(site);
-        return terminated();
+        return terminated(isolate);
     };
     return if (threw) .{ .thrown = .{ .value = value, .site = site } } else .{ .normal = value };
 }
@@ -1195,7 +1207,7 @@ fn constructRaw(isolate: *ffi.Isolate, context: *ffi.Context, function: *ffi.Val
     // No value: the host's abort ended the construction (`terminated`).
     const value = result orelse {
         ffi.v8_FreeErrorInfo(site);
-        return terminated();
+        return terminated(isolate);
     };
     return if (threw) .{ .thrown = .{ .value = value, .site = site } } else .{ .normal = value };
 }
@@ -1263,7 +1275,7 @@ pub fn callUserObjectOperation(realm: Context, identifier: []const u8, callback:
                     // No value: the host's abort ended the Get (`terminated`).
                     const value = get_result orelse {
                         ffi.v8_FreeErrorInfo(site);
-                        return terminated();
+                        return terminated(self.isolate);
                     };
                     return .{ .thrown = .{ .value = value, .site = site } };
                 }
@@ -1457,7 +1469,7 @@ fn convertRawAs(
         if (caught_exc) |exc| ffi.v8_Global_Dispose(exc);
         ffi.v8_Global_Dispose(raw_value);
         // The host's abort ended the conversion's script (`terminated`).
-        return terminated();
+        return terminated(isolate);
     }
 
     // Check `caught` FIRST: a V8 helper can leave an exception pending even if
@@ -1489,7 +1501,7 @@ fn convertRawAs(
 
 /// Create a new `%Promise%` in `context` resolved (if `fulfilled`) or rejected
 /// (if `!fulfilled`) with `value` (BORROWED). WebIDL 3.2.24 / 3.12 step 14.7.
-fn settledPromiseInContext(context: *ffi.Context, value: *ffi.Value, fulfilled: bool) Error!engine.Owned {
+fn settledPromiseInContext(isolate: *ffi.Isolate, context: *ffi.Context, value: *ffi.Value, fulfilled: bool) Error!engine.Owned {
     const resolver = ffi.v8_PromiseResolver_New(context) orelse return error.OperationFailed;
     defer ffi.v8_PromiseResolver_Dispose(resolver);
     const promise = ffi.v8_PromiseResolver_GetPromise(resolver) orelse return error.OperationFailed;
@@ -1500,7 +1512,7 @@ fn settledPromiseInContext(context: *ffi.Context, value: *ffi.Value, fulfilled: 
         ffi.v8_PromiseResolver_Reject(resolver, context, value);
     // V8 settles a new resolver or it is terminating: the host's abort ended
     // the script that reading `value`'s `then` ran.
-    if (!ok) return terminated();
+    if (!ok) return terminated(isolate);
     return support.owned(@ptrCast(promise));
 }
 
@@ -1742,7 +1754,7 @@ fn invokeToPromise(
         if (resolution == .webidl_or_null) return null;
         const undef = ffi.v8_Undefined(entered.isolate) orelse return error.OperationFailed;
         defer ffi.v8_Global_Dispose(undef);
-        return try settledPromiseInContext(entered.context(), undef, true);
+        return try settledPromiseInContext(entered.isolate, entered.context(), undef, true);
     }
 
     // 5-8. Prepare to run script with F's associated realm's settings object.
@@ -1806,7 +1818,7 @@ fn invokeToPromise(
                                 self.result = .{ .resolved = null };
                                 return;
                             }
-                            const promise = settledPromiseInContext(self.context, v, true) catch |err| {
+                            const promise = settledPromiseInContext(self.isolate, self.context, v, true) catch |err| {
                                 self.result = err;
                                 return;
                             };
@@ -1861,7 +1873,7 @@ fn invokeToPromise(
             // in F's associated realm.
             ffi.v8_Context_Enter(callback_realm.context);
             defer ffi.v8_Context_Exit(callback_realm.context);
-            break :blk try settledPromiseInContext(callback_realm.context, thrown.value, false);
+            break :blk try settledPromiseInContext(entered.isolate, callback_realm.context, thrown.value, false);
         },
     };
 }
@@ -2027,7 +2039,7 @@ pub fn constructElement(comptime return_options: engine.ReturnOptions, realm: Co
             ffi.v8_FreeErrorInfo(call.site);
             return .{ .returned = .{ .throw = support.owned(call.value.?) } };
         },
-        2 => return terminated(),
+        2 => return terminated(isolate),
         else => return error.OperationFailed,
     }
 }
@@ -2155,7 +2167,7 @@ noinline fn callUserObjectOperationTheLongWay(
                     // No value: the host's abort ended the Get (`terminated`).
                     const value = get_result orelse {
                         ffi.v8_FreeErrorInfo(site);
-                        return terminated();
+                        return terminated(self.isolate);
                     };
                     return .{ .thrown = .{ .value = value, .site = site } };
                 }
@@ -2583,7 +2595,7 @@ fn invokeDirectly(
     if (callback_realm.world != engine.main_world) return null;
     if (!rooted and callback_realm != realm and protocol_worlds.realmMayHaveWorlds(callback_realm)) return null;
     // Nothing is called, thrown or reported for a refused callback.
-    if (refusalOf(record, callback_realm)) |refused| return refused;
+    if (refusalOf(record, callback_realm)) |why| return CallbackRealm.refused(isolate, why);
     // Instantiated for what the one call covers only (checked above, at
     // comptime): the generic path's types never reach invokeDirectIn.
     if (comptime directResult(R) and directArgs(@TypeOf(args))) {
@@ -2795,7 +2807,7 @@ fn invokeDirectIn(
             if (R == PromiseResult) return error.OperationFailed;
             return try finishTyped(if (R == BooleanResult) JSValue else R, .{ .thrown = .{ .value = call.value.?, .site = call.site } }, caller_context, callback_realm, behavior, deferred);
         },
-        2 => return terminated(),
+        2 => return terminated(isolate),
         else => return error.OperationFailed,
     }
 }
@@ -3074,7 +3086,7 @@ inline fn callKnownFunction(
     }
     return switch (status) {
         1 => finishTyped(if (R == BooleanResult) JSValue else R, .{ .thrown = .{ .value = call.thrown.?, .site = call.site } }, caller_context, callback_realm, behavior, deferred),
-        2 => terminated(),
+        2 => terminated(isolate),
         else => error.OperationFailed,
     };
 }

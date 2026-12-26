@@ -345,13 +345,17 @@ pub const TargetDomain = struct {
                     _ = server.attach(session, t, false) catch continue;
                 }
             },
-            // The page child is reported NOT waiting: the wait is the tab
-            // session's, whose runIfWaitingForDebugger releases the tab
-            // (Chrome, vue-e2e protocol log: the tab attachedToTarget
-            // waitingForDebugger true, its page child false - lane cdpr's G1).
+            // Its page waits with it, where the client asked for that, until
+            // the page's own session lets it go. Puppeteer has only tabs from
+            // the browser, sends the tab `setAutoAttach` and at once
+            // `runIfWaitingForDebugger`, and the page its rules, its scripts
+            // and its headers after that. Chrome 160 tells the page as not
+            // waiting, and the tab's answer lets both go: what Puppeteer sends
+            // a popup is a race with the popup's first request, which one with
+            // `noopener` wins (GitHub #1534).
             .tab => if (session.target) |tab| if (tab.partner) |page| {
                 if (session.auto_attach.filter.matches(.page) and !alreadyAttachedBy(server, session, page)) {
-                    _ = try server.attach(session, page, false);
+                    _ = try server.attach(session, page, session.auto_attach.wait_for_debugger);
                 }
             },
             // The workers that run already (not waiting: they have
@@ -522,13 +526,19 @@ pub const TargetDomain = struct {
     }
 
     /// TargetHandler::AttachToTarget, flat (`flatten` false is the
-    /// deprecated sendMessageToTarget mode: refused).
-    pub fn attachToTarget(session: *Session, params: T.attachToTarget.Params) !T.attachToTarget.Result {
+    /// deprecated sendMessageToTarget mode: refused). The answer goes before
+    /// anything that the session says by itself, as in Chrome, whose browser
+    /// process answers and whose renderer speaks later: a client makes its own
+    /// object for the session when it has the id. A worker that has started
+    /// says Inspector.workerScriptLoaded at once, on its thread, and Puppeteer
+    /// waits for that before its first call (GitHub #1569).
+    pub fn attachToTarget(session: *Session, params: T.attachToTarget.Params, reply: Reply(T.attachToTarget)) !void {
         const server = serverOf(session);
         if (!(params.flatten orelse false)) return session.fail("Only flatten mode is supported");
         const target = server.findTarget(params.targetId) orelse return session.failWithCode(.invalid_params, "No target with given id found");
-        const attached = try server.attach(session, target, false);
-        return .{ .sessionId = attached.id.slice() };
+        const attached = try server.announce(session, target, false);
+        reply.ok(.{ .sessionId = attached.id.slice() });
+        server.begin(attached, target);
     }
 
     /// A second browser session on this connection (Vitest's `cdp()`).

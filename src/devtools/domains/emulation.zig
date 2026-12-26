@@ -125,12 +125,14 @@ pub fn sessionEnded(session: *PageSession) void {
     }
     const had_media = bc.host_overrides.media_owner == owner(session) or bc.host_overrides.touch_owner == owner(session);
     const had_screen = bc.host_overrides.screen_owner == owner(session);
+    const screen_info = @import("html").screen_info;
+    const screen = if (had_screen) screen_info.current(bc.getTop()) else null;
     bc.host_overrides.clearOwnedBy(bc.allocator, owner(session));
     if (bc.getTop().host_overrides.geolocation_owner == owner(session)) {
         @import("html").geolocation.setEmulatedPositionData(bc, 0, null);
     }
     if (had_media) mediaChanged(bc);
-    if (had_screen) @import("html").screen_info.changed(bc.getTop());
+    if (had_screen) screen_info.changed(bc.getTop(), screen);
 }
 
 /// The viewport and the screen as the client's device: width and height 0
@@ -211,12 +213,14 @@ pub fn clearDeviceMetricsOverride(session: *PageSession, params: E.clearDeviceMe
 /// change reaches the media queries and screen.orientation
 /// (html.screen_info.changed).
 fn setScreen(session: *PageSession, bc: *frames.BrowsingContext, screen: ?host_overrides.Screen) void {
+    const screen_info = @import("html").screen_info;
     const top = bc.getTop();
     const before = top.host_overrides.screen;
+    const shown = screen_info.current(top);
     top.host_overrides.setScreen(owner(session), screen);
     if (before == null and screen == null) return;
     if (before) |b| if (screen) |a| if (std.meta.eql(a, b)) return;
-    @import("html").screen_info.changed(top);
+    screen_info.changed(top, shown);
 }
 
 /// The media type and the media features the tab's media queries see

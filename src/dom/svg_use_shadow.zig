@@ -97,6 +97,7 @@ const attribute_values = @import("attribute_values.zig");
 const work_counts = @import("work_counts.zig");
 const ValueId = attribute_values.ValueId;
 const svg_resources = @import("style/svg_resources.zig");
+const document_animations = @import("smil/document_animations.zig");
 const tree_ordered_map = @import("tree_ordered_map.zig");
 
 const Instance = runtime.Instance;
@@ -159,7 +160,7 @@ pub inline fn bitOf(id: ValueId) u32 {
     return @as(u32, 1) << @truncate(@backingInt(id));
 }
 
-/// One ID that use elements name.
+/// One ID that use elements name, or animations.
 const Named = struct {
     /// How many do.
     names: u32 = 0,
@@ -332,7 +333,8 @@ pub noinline fn idMoved(document: *NodeBase, root: *NodeBase, id: ValueId) void 
     document.documentBits().use_ids_moved = true;
 }
 
-/// The use elements that name an ID that moved look whether they show another element now.
+/// The use elements that name an ID that moved look whether they show another element now, and the animations whether their target or their base
+/// is another (`watchId`).
 fn askMoved(document: *NodeBase, state: *DocumentState) void {
     document.documentBits().use_ids_moved = false;
     for (state.entries.values()) |*entry| {
@@ -344,7 +346,31 @@ fn askMoved(document: *NodeBase, state: *DocumentState) void {
         const left = if (entry.target) |target| !target.isLive() or !isConnected(target.instance) else false;
         tell(entry, if (left) .full else .check);
     }
-    for (state.ids.values()) |*named| named.moved = false;
+    // (Nothing that is told of an ID here names one more, or one less.)
+    for (state.ids.keys(), state.ids.values()) |id, *named| if (named.moved) {
+        named.moved = false;
+        document_animations.idMoved(document.instance(), id);
+    };
+}
+
+/// An animation of `document` names the ID `id`: it is told (dom.smil.document_animations `idMoved`) when an element with that ID comes to one of the
+/// document's trees or leaves it, by the steps of the change itself. The ID's number, for `unwatchId`; null where there is no memory for it.
+pub fn watchId(document: *Instance, id: []const u8) ?ValueId {
+    const state = stateOf(document, true) orelse return null;
+    const base = instance_bridge.getNodeBase(document) orelse return null;
+    const scope = runtime.BrowserScope.ofInstance(document);
+    const named = attribute_values.intern(scope, id) catch return null;
+    defer attribute_values.release(scope, named);
+    state.name(document.ctx.allocator, base, scope, named) catch return null;
+    // From now on the document's mutations are checked.
+    base.documentBits().use_trees_seen = true;
+    return named;
+}
+
+/// One that names `id` does no more.
+pub fn unwatchId(document: *Instance, id: ValueId) void {
+    const state = stateOf(document, false) orelse return;
+    state.unname(instance_bridge.getNodeBase(document) orelse return, id);
 }
 
 fn isConnected(element: *Instance) bool {
@@ -739,6 +765,7 @@ fn cloneInstanceTree(allocator: Allocator, document: *Instance, target: *Instanc
         const node_type = try interfaces.Node.get_nodeType(source);
         if (node_type == interfaces.Node.get_ELEMENT_NODE() and isLeftOut(source)) continue;
         const copy = try shallowClone(document, source);
+        document_animations.instanceMade(copy, source);
         _ = try interfaces.Node.call_appendChild(parent_clone, copy);
         if (node_type == interfaces.Node.get_ELEMENT_NODE()) {
             if (try interfaces.Node.get_firstChild(source)) |first| try stack.append(allocator, .{ .source = first, .clone = copy });

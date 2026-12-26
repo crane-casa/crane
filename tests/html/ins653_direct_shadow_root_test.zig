@@ -48,11 +48,14 @@ fn expectWrites(fixture: *Fixture, comptime cases: []const Direct) !bool {
 }
 
 /// attachShadow() is a direct member too, once the shape of its options is known (ins653_direct_attach_test.zig): at the second call with
-/// them, and until a collection, which comes when it comes.
-const known =
-    \\for (let i = 0; i < 3; i++) for (const o of [{ mode: 'open' }, { mode: 'open', slotAssignment: 'manual' }]) doc.createElement('div').attachShadow(o);
-    \\'ok'
-;
+/// them, and until a collection, which comes when it comes - or until another shape takes its place. There are four (v8_wrapper.cpp
+/// `DictionaryType::kShapes`), and an address in the engine's heap says which one a shape has: so a case is taught the shape of its own
+/// options, and no other.
+fn known(comptime case: []const u8) []const u8 {
+    @setEvalBranchQuota(20_000);
+    const options = if (std.mem.indexOf(u8, case, "slotAssignment") != null) "{ mode: 'open', slotAssignment: 'manual' }" else "{ mode: 'open' }";
+    return "for (let i = 0; i < 3; i++) doc.createElement('div').attachShadow(" ++ options ++ "); 'ok'";
+}
 
 fn collections(fixture: *Fixture) !i64 {
     return try fixture.counter("minor_gc_count") + try fixture.counter("full_gc_count");
@@ -60,7 +63,7 @@ fn collections(fixture: *Fixture) !i64 {
 
 fn wrote(fixture: *Fixture, comptime case: Direct) !bool {
     const collected = try collections(fixture);
-    try fixture.expectOk(known);
+    try fixture.expectOk(comptime known(case[0]));
     const before = try fixture.counter("direct_writes");
     fixture.expectOk(comptime loopOf(case[0])) catch |err| {
         std.debug.print("  of ({s}): {s}\n", .{ @errorName(err), case[0] });

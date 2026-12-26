@@ -569,7 +569,7 @@ pub fn call_elementsFromPoint(instance: *runtime.Instance, x: f64, y: f64) anyer
     _ = getInternal(instance) orelse return error.InvalidStateError;
     const document = (try interfaces.Node.get_ownerDocument(instance)) orelse return (try engine.createSequenceOfValues(engine.currentRealm() orelse instance.ctx, &.{})).take();
     const allocator = instance.ctx.allocator;
-    const hits = try @import("html").layout_reads.hitTestOf(document, x, y, .pointer, .child_of, allocator);
+    const hits = try @import("html").layout_reads.hitTestOf(document, x, y, .pointer, .child_of_in_order, allocator);
     defer allocator.free(hits);
     var count: usize = 0;
     for (hits) |hit| {

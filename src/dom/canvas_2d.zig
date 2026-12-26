@@ -50,10 +50,13 @@ const css = @import("css");
 const enums = @import("enums");
 const engine = @import("engine");
 const invariant = @import("invariant");
+const platform = @import("platform");
 const image_sources = @import("image_sources.zig");
 const canvas_path = @import("canvas_path.zig");
 const same_object = @import("same_object.zig");
+const style_engine = @import("style/engine.zig");
 const fire_event = @import("fire_event.zig");
+const layout_source = @import("layout_source.zig");
 const node_holds = @import("node_holds.zig");
 const update_the_rendering = @import("update_the_rendering.zig");
 
@@ -387,6 +390,8 @@ pub const Context2D = struct {
     /// (`runContextLostSteps`). Automatic GPU/driver loss detection is
     /// `needs-renderer` (Crane uses CPU bitmaps with no GPU).
     context_lost: bool = false,
+    /// The style that a text was last measured in (`textStyle`). OWNED.
+    text_style: ?*TextStyle = null,
 
     pub fn init(allocator: Allocator) Context2D {
         return .{ .allocator = allocator, .bitmap = .{ .allocator = allocator } };
@@ -487,6 +492,7 @@ pub const Context2D = struct {
 
     pub fn deinit(self: *Context2D) void {
         self.reset();
+        if (self.text_style) |known| known.destroy(self.allocator);
         self.stack.deinit(self.allocator);
         self.path.deinit(self.allocator);
         self.bitmap.deinit();
@@ -625,12 +631,15 @@ fn plainValues(block: *const Block, longhands: []const css.properties.Longhand) 
 /// 'line-height' component forced to 'normal', with the 'font-size'
 /// component converted to CSS pixels" - and serialized as the getter
 /// returns it, "with no 'line-height' component". OWNED; null when it does
-/// not parse (the setter then ignores it). Relative sizes and weights are
-/// computed against "the normal-weight 10px sans-serif default". TODO: a
-/// canvas element being rendered is the font style source object, its
-/// computed font the base instead; the element is not consulted yet (as
-/// parseColor's currentcolor is not).
-pub fn parseFont(allocator: Allocator, text: []const u8) Allocator.Error!?[]u8 {
+/// not parse (the setter then ignores it).
+///
+/// A relative size or weight is of the computed font of `source`, the font
+/// style source object where that is an element, and of "the normal-weight
+/// 10px sans-serif default" where its values are undefined: in no document.
+/// (One with `display: none` has them, and Chrome and Firefox take them; the
+/// specification's "e.g." counts it among those that have none.) No other
+/// font asks for the element's style.
+pub fn parseFont(allocator: Allocator, text: []const u8, source: ?*runtime.Instance) Allocator.Error!?[]u8 {
     const options: css.properties.ParseOptions = .{ .allocator = allocator };
     var block = Block.init(allocator);
     defer block.deinit();
@@ -643,7 +652,9 @@ pub fn parseFont(allocator: Allocator, text: []const u8) Allocator.Error!?[]u8 {
     _ = try default_block.setProperty(options, "font", DrawingState.initial_font, "");
     const default_style = try css.cascade.cascade(.{ .allocator = allocator, .parent = null }, &.{.{ .block = &default_block, .source = .{ .origin = .author } }});
     defer default_style.destroy();
-    const style = try css.cascade.cascade(.{ .allocator = allocator, .parent = default_style }, &.{.{ .block = &block, .source = .{ .origin = .author } }});
+    const held = if (source) |element| if (isRelative(&block)) style_engine.computedStyle(element, null) catch null else null else null;
+    defer if (held) |of_source| of_source.release();
+    const style = try css.cascade.cascade(.{ .allocator = allocator, .parent = if (held) |of_source| of_source.style else default_style }, &.{.{ .block = &block, .source = .{ .origin = .author } }});
     defer style.destroy();
 
     var assigned: [longhands.len]css.properties.Assigned = undefined;
@@ -655,6 +666,71 @@ pub fn parseFont(allocator: Allocator, text: []const u8) Allocator.Error!?[]u8 {
         return null;
     }
     return try out.toOwnedSlice(allocator);
+}
+
+/// Whether the size or the weight of the font that `block` declares may be of another font's.
+fn isRelative(block: *const Block) bool {
+    const size = block.get(.font_size) orelse return false;
+    const stands = switch (size.value.value) {
+        .length => |length| length.toPixels() != null,
+        .keyword => |keyword| keyword != .larger and keyword != .smaller,
+        else => false,
+    };
+    const weight = block.get(.font_weight) orelse return !stands;
+    return !stands or weight.value.value.isKeyword(.bolder) or weight.value.value.isKeyword(.lighter);
+}
+
+/// A style that a text is measured in, and what it was made of. OWNED, all.
+const TextStyle = struct {
+    style: platform.LayoutStyle,
+    said: Said,
+
+    const properties = [_][]const u8{ "font", "letter-spacing", "word-spacing" };
+    /// The value of each of `properties`.
+    const Said = [properties.len][]const u8;
+
+    fn isOf(self: *const TextStyle, said: Said) bool {
+        for (self.said, said) |own, other| if (!std.mem.eql(u8, own, other)) return false;
+        return true;
+    }
+
+    fn create(allocator: Allocator, said: Said) Allocator.Error!*TextStyle {
+        var block = Block.init(allocator);
+        defer block.deinit();
+        for (properties, said) |property, value| _ = try block.setProperty(.{ .allocator = allocator }, property, value, "");
+        const style = try css.cascade.cascade(.{ .allocator = allocator, .parent = null }, &.{.{ .block = &block, .source = .{ .origin = .author } }});
+        defer style.destroy();
+        const made = try allocator.create(TextStyle);
+        made.* = .{ .style = layout_source.textStyle(style), .said = @splat("") };
+        errdefer made.destroy(allocator);
+        for (&made.said, said) |*own, value| own.* = try allocator.dupe(u8, value);
+        return made;
+    }
+
+    fn destroy(self: *TextStyle, allocator: Allocator) void {
+        for (self.said) |value| allocator.free(value);
+        allocator.destroy(self);
+    }
+};
+
+/// The text preparation algorithm's step 8 (4.12.5.1.5): the style of "a single inline box containing the text", which the renderer measures the text by
+/// (platform.textInk): the current font with the letter spacing and the word spacing, "and with all other properties set to their initial values". BORROWED,
+/// until one of the three is another.
+///
+/// It is made once for a font: a page measures many texts in one. Of the other six text styles the layout has nothing yet, so `fontKerning`, `fontStretch`,
+/// `fontVariantCaps` and `textRendering` change no width.
+pub fn textStyle(context: *Context2D) Allocator.Error!*const platform.LayoutStyle {
+    const drawing = &context.drawing;
+    const said: TextStyle.Said = .{
+        drawing.font orelse DrawingState.initial_font,
+        drawing.letter_spacing orelse DrawingState.initial_spacing,
+        drawing.word_spacing orelse DrawingState.initial_spacing,
+    };
+    if (context.text_style) |known| if (known.isOf(said)) return &known.style;
+    const made = try TextStyle.create(context.allocator, said);
+    if (context.text_style) |known| known.destroy(context.allocator);
+    context.text_style = made;
+    return &made.style;
 }
 
 /// The letterSpacing and wordSpacing setters' parsing: `text` as a CSS
@@ -1130,6 +1206,13 @@ pub fn runContextLostSteps(document: *runtime.Instance, frame: update_the_render
         // 13.8. Fire an event named contextrestored at canvas.
         _ = dispatchCanvasEvent(canvas_link.instance, "contextrestored", false);
     }
+}
+
+/// The font style source object of `context` (4.12.5.1.5) where that is an
+/// element: its canvas.
+pub fn elementOf(context: *runtime.Instance) ?*runtime.Instance {
+    if (context.stateAs(interfaces.CanvasRenderingContext2D.State) == null) return null;
+    return interfaces.CanvasRenderingContext2D.get_canvas(context) catch null;
 }
 
 fn canvasOf(context: *runtime.Instance) ?*runtime.Instance {

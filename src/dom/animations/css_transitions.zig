@@ -140,10 +140,20 @@ pub const TransitionValue = union(enum) {
     }
 };
 
+/// Whether two values of a custom property are the same: with what of them is tainted (CSS Values 5 8.7.2), as in Chrome. A
+/// transition to the same number, which attr() gives now, would go on to the one without taint, and a style() query would
+/// tell a url() which it is. (Firefox compares the text alone.)
 fn textEql(a: ?*Text, b: ?*Text) bool {
     const x = a orelse return b == null;
     const y = b orelse return false;
-    return std.mem.eql(u8, std.mem.trim(u8, x.bytes, " \t\n"), std.mem.trim(u8, y.bytes, " \t\n"));
+    if (x == y) return true;
+    const white = " \t\n";
+    const p = std.mem.trimStart(u8, x.bytes, white);
+    const q = std.mem.trimStart(u8, y.bytes, white);
+    if (!std.mem.eql(u8, std.mem.trimEnd(u8, p, white), std.mem.trimEnd(u8, q, white)) or x.taint.len != y.taint.len) return false;
+    const before = .{ x.bytes.len - p.len, y.bytes.len - q.len };
+    for (x.taint, y.taint) |r, s| if (r.kind != s.kind or r.start + before[1] != s.start + before[0] or r.end + before[1] != s.end + before[0]) return false;
+    return true;
 }
 
 /// `property`'s computed value in `style`. Borrowed.
@@ -535,7 +545,7 @@ pub const Event = struct {
     before: ?*const ComputedStyle,
     /// The after-change style: the new base style.
     after: *const ComputedStyle,
-    /// The element is being rendered now.
+    /// The element is being rendered now, if by a transition of its `display` alone.
     rendered: bool,
     /// CSS Transitions 2 3.2: the current transition generation for the
     /// style change event this is part of, taken at its first transition.
@@ -546,10 +556,28 @@ pub const Event = struct {
 /// change events. Returns whether a transition started or was canceled (the
 /// element's effects changed).
 pub fn styleChangeEvent(element: *runtime.Instance, pseudo: ?[]const u8, event: Event) bool {
-    const realm = element.ctx;
-    if (!realm.hasEngine()) return false;
-    const allocator = realm.allocator;
     var changed = false;
+    var run = begin(element, pseudo, event, &changed) orelse return changed;
+    run.each() catch {};
+    return changed or run.changed;
+}
+
+/// The `display` of (element, pseudo) alone at a style change event that hides
+/// it: its transition begins, is turned round or ends. Whether it is still
+/// rendered, which the event's other transitions go by, is known after that
+/// (CSS Display 4 2.9); they are `styleChangeEvent`'s.
+pub fn displayChangeEvent(element: *runtime.Instance, pseudo: ?[]const u8, event: Event) bool {
+    var changed = false;
+    var run = begin(element, pseudo, event, &changed) orelse return changed;
+    run.property(.{ .longhand = .display }) catch {};
+    return changed or run.changed;
+}
+
+/// What a style change event has to look at; null when no property can move.
+fn begin(element: *runtime.Instance, pseudo: ?[]const u8, event: Event, changed: *bool) ?Run {
+    const realm = element.ctx;
+    if (!realm.hasEngine()) return null;
+    const allocator = realm.allocator;
     const existing = setOf(element);
     if (existing) |set| {
         // The element left the document since (its removing steps): "If an
@@ -557,31 +585,28 @@ pub fn styleChangeEvent(element: *runtime.Instance, pseudo: ?[]const u8, event: 
         // any running transitions on it and remove transitions on it from
         // the completed transitions."
         if (set.removed) {
-            changed = cancelAll(element, set, null, true) or changed;
+            changed.* = cancelAll(element, set, null, true) or changed.*;
             set.removed = false;
         }
         // CSS Transitions 2 section 3: the same for an element no longer
         // being rendered.
         if (!event.rendered) {
-            changed = cancelAll(element, set, pseudo, false) or changed;
+            changed.* = cancelAll(element, set, pseudo, false) or changed.*;
             set.clearCompleted(allocator, pseudo, false);
-            return changed;
+            return null;
         }
     }
     // "If an element is not in the document during that style change event
     // or was not in the document during the previous style change event,
     // then transitions are not started for that element in that style change
     // event."
-    const before = event.before orelse return changed;
-    if (!event.rendered) return changed;
+    const before = event.before orelse return null;
+    if (!event.rendered) return null;
     const lists = Lists.of(event.after);
     // Nothing to start, nothing running or completed: no property can move.
-    if (existing == null and !lists.mayStart()) return changed;
-    if (existing) |set| if (set.running.items.len == 0 and set.completed.items.len == 0 and !lists.mayStart()) return changed;
-
-    var run: Run = .{ .allocator = allocator, .element = element, .pseudo = pseudo, .event = event, .before = before, .lists = lists };
-    run.each() catch {};
-    return changed or run.changed;
+    if (existing == null and !lists.mayStart()) return null;
+    if (existing) |set| if (set.running.items.len == 0 and set.completed.items.len == 0 and !lists.mayStart()) return null;
+    return .{ .allocator = allocator, .element = element, .pseudo = pseudo, .event = event, .before = before, .lists = lists };
 }
 
 /// One style change event's walk over the properties.
@@ -827,7 +852,9 @@ fn cancelAll(element: *runtime.Instance, set: *ElementTransitions, pseudo: ?[]co
         const animation = hooks.animationOf(instance) orelse continue;
         const transition = transitionOf(animation) orelse continue;
         if (!every and !samePseudo(transition.pseudo, pseudo)) continue;
-        cancelFromStyle(animation);
+        // One that has finished runs no more, though step 11 has not come to it
+        // yet: it completes.
+        if (animation.playState() == .finished) complete(animation) else cancelFromStyle(animation);
         any = true;
     }
     if (every) {
@@ -914,7 +941,8 @@ fn make(
     defer from_text.deinit(allocator);
     var to_text: std.ArrayList(u8) = .empty;
     defer to_text.deinit(allocator);
-    if (!try serialize(allocator, property, from, &from_text) or !try serialize(allocator, property, to, &to_text)) return false;
+    try serialize(allocator, property, from, &from_text);
+    try serialize(allocator, property, to, &to_text);
     var name_buffer: std.ArrayList(u8) = .empty;
     defer name_buffer.deinit(allocator);
     const property_name = switch (property) {
@@ -997,19 +1025,12 @@ fn appendFrame(allocator: Allocator, list: *keyframes_mod.List, offset: f64, nam
     try list.frames.append(allocator, frame);
 }
 
-/// A transition value as CSS text; false when it has none (a custom
-/// property's guaranteed-invalid value).
-fn serialize(allocator: Allocator, property: PropertyRef, value: TransitionValue, out: *std.ArrayList(u8)) Allocator.Error!bool {
+/// A transition value as CSS text. A custom property's guaranteed-invalid value is what declares it, `initial`, as in
+/// Firefox: Chrome's keyframe has the empty text, which declares an empty value.
+fn serialize(allocator: Allocator, property: PropertyRef, value: TransitionValue, out: *std.ArrayList(u8)) Allocator.Error!void {
     switch (property) {
-        .longhand => |l| {
-            try css.properties.serializeValue(l, value.value, out, allocator);
-            return true;
-        },
-        .custom => {
-            const text = value.custom orelse return false;
-            try out.appendSlice(allocator, text.bytes);
-            return true;
-        },
+        .longhand => |l| try css.properties.serializeValue(l, value.value, out, allocator),
+        .custom => try out.appendSlice(allocator, if (value.custom) |text| text.bytes else "initial"),
     }
 }
 

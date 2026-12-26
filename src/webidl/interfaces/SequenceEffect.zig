@@ -31,6 +31,10 @@ pub const SequenceEffect = struct {
         /// Global contexts where this interface is exposed
         pub const exposed_in = .{ .Window = true };
 
+        /// Globals with no interface object for this interface, until GitHub #1638 brings it back
+        /// (src/webidl/codegen/interface_object_removals.zig); "*" is every global.
+        pub const no_interface_object_in = .{"*"};
+
         /// Property binding hints for V8Interface (JS name, getter fn name, setter fn name or null) - ONLY own properties,
         /// and only those implemented (GH #216: webidl.exposure)
         pub const properties = webidl.exposure.attributes("SequenceEffect", implemented, .{});
@@ -206,7 +210,7 @@ pub const SequenceEffect = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .call_clone = false, // SequenceEffectImpl.call_clone is a NotImplemented stub
+        .call_clone = @hasDecl(SequenceEffectImpl, "call_clone"),
         .call_constructor = @hasDecl(SequenceEffectImpl, "call_constructor"),
     };
 };

@@ -45,6 +45,7 @@ const v8 = @import("ffi.zig");
 const conv = @import("conversions.zig");
 const protocol_worlds = @import("protocol_worlds.zig");
 const runtime = @import("runtime");
+const exception_text = runtime.exception_text;
 const webidl = @import("webidl");
 const CatchScope = @import("catch_scope.zig").CatchScope;
 const found_iterator = @import("found_iterator.zig");
@@ -69,8 +70,6 @@ const ElementConstruction = @import("protocol_callbacks.zig").ElementConstructio
 /// What an interface's constructor callback needs that is its own.
 pub const Constructor = struct {
     interface_name: []const u8,
-    /// "<interface> constructor: 'new' is required".
-    new_required_message: []const u8,
     /// Whether converting a constructor argument may make the engine keep
     /// the current context (`interface.typeRetainsContext` over the
     /// constructor's parameters - an allowlist whose default is "retains"):
@@ -99,7 +98,36 @@ pub const Constructor = struct {
     /// Its conditional [LegacyUnforgeable] members, installed on a new
     /// instance (`V8Interface.installConditionalUnforgeables`), or null.
     install_conditional_unforgeables: ?*const fn (isolate: *v8.Isolate, context: *v8.Context, object: *v8.Object) void,
+
+    /// What an exception of the constructor names.
+    fn member(self: *const Constructor) exception_text.Member {
+        return .{ .kind = .constructor, .interface_name = self.interface_name, .member_name = "" };
+    }
+
+    fn throwIllegal(self: *const Constructor, isolate: *v8.Isolate, context: *v8.Context) void {
+        refuseConstruction(isolate, context, self.interface_name, illegal_constructor);
+    }
 };
+
+const illegal_constructor = "Illegal constructor";
+/// What the interface object of a constructor says when it is called as a function (Web IDL 3.7.1: "If NewTarget is undefined, then throw a
+/// TypeError").
+pub const without_new = "It must be called with 'new'.";
+
+/// "Failed to construct 'interface_name': `text`", a TypeError in the realm of `context`; with none, a plain one.
+pub noinline fn refuseConstruction(isolate: *v8.Isolate, context: ?*v8.Context, interface_name: []const u8, text: []const u8) void {
+    var buffer: [256]u8 = undefined;
+    const says = exception_text.message(&buffer, .{ .kind = .constructor, .interface_name = interface_name, .member_name = "" }, text);
+    if (context) |realm| conv.throwTypeErrorFromContext(isolate, realm, says) else conv.throwTypeError(isolate, says);
+}
+
+/// The [[Call]] and the [[Construct]] of an interface object without a constructor: a TypeError in its own realm.
+pub fn notConstructible(info: *const v8.FunctionCallbackInfo, interface_name: []const u8) void {
+    // Owned handle; the null branch has none to release.
+    const function_ctx = info.getFunctionCreationContext();
+    defer if (function_ctx) |context| v8.v8_Context_Dispose(context);
+    refuseConstruction(info.getIsolate(), function_ctx, interface_name, illegal_constructor);
+}
 
 /// An interface object's [[Construct]] (and [[Call]], which throws): the
 /// generic constructorCallback's steps, for the interface `self` describes.
@@ -125,13 +153,9 @@ pub fn construct(info: *const v8.FunctionCallbackInfo, self: *const Constructor)
     // which has 0 internal fields, causing "Internal field out of bounds" crash.
     if (!info.isConstructCall()) {
         // Owned handle; the null branch has none to release.
-        const function_ctx = info.getFunctionCreationContext() orelse {
-            conv.throwTypeError(isolate, self.new_required_message);
-            return;
-        };
-        defer v8.v8_Context_Dispose(function_ctx);
-        conv.throwTypeErrorFromContext(isolate, function_ctx, self.new_required_message);
-        return;
+        const function_ctx = info.getFunctionCreationContext();
+        defer if (function_ctx) |context| v8.v8_Context_Dispose(context);
+        return refuseConstruction(isolate, function_ctx, self.interface_name, without_new);
     }
 
     // Get V8 contexts:
@@ -213,7 +237,7 @@ pub fn construct(info: *const v8.FunctionCallbackInfo, self: *const Constructor)
         // bindings/core/v8/v8_html_constructor.cc; customElements is null in
         // a Chrome extension's content script).
         if (in_world) {
-            conv.throwTypeErrorFromContext(isolate, constructor_context, "Illegal constructor");
+            self.throwIllegal(isolate, constructor_context);
             return;
         }
         if (protocol_agents.htmlConstructorHookOf(isolate)) |hook| {
@@ -265,13 +289,13 @@ pub fn construct(info: *const v8.FunctionCallbackInfo, self: *const Constructor)
         if (err == conv.ConversionError.ExceptionPending) {
             return;
         }
-        return throwFailure(info, isolate, current_context, err);
+        return throwFailure(info, self, isolate, current_context, err);
     };
     construction.end(instance, current_context);
 }
 
 /// The constructor failed with `err`: the exception WebIDL has for it, in the constructor's realm.
-fn throwFailure(info: *const v8.FunctionCallbackInfo, isolate: *v8.Isolate, current_context: *v8.Context, err: anyerror) void {
+fn throwFailure(info: *const v8.FunctionCallbackInfo, self: *const Constructor, isolate: *v8.Isolate, current_context: *v8.Context, err: anyerror) void {
     // Use throwWebIDLError which properly creates DOMException for WebIDL errors
     // Owned: this returns a fresh Global<Context> per call, which nothing was
     // disposing - 2 leaked handles per DOM object created. Dispose the OWNED
@@ -279,7 +303,7 @@ fn throwFailure(info: *const v8.FunctionCallbackInfo, isolate: *v8.Isolate, curr
     // double free.
     const function_ctx_owned = info.getFunctionCreationContext();
     defer if (function_ctx_owned) |c| v8.v8_Context_Dispose(c);
-    conv.throwWebIDLErrorFromContext(isolate, function_ctx_owned orelse current_context, @errorName(err));
+    conv.throwWebIDLErrorFromContextFor(isolate, function_ctx_owned orelse current_context, @errorName(err), self.member());
 }
 
 /// `construct` where the object V8 made is one the interface's constructor makes in a realm of the page's
@@ -326,7 +350,7 @@ fn constructPlainly(info: *const v8.FunctionCallbackInfo, self: *const Construct
     storage.construction = outer;
     const instance = made catch |err| {
         // ExceptionPending: the conversion rethrew one (a toString() that threw).
-        if (err != conv.ConversionError.ExceptionPending) throwFailure(info, isolate, own, err);
+        if (err != conv.ConversionError.ExceptionPending) throwFailure(info, self, isolate, own, err);
         return true;
     };
     construction.end(instance, own);
@@ -407,7 +431,7 @@ pub const Construction = struct {
     /// Q22).
     fn failed(self: *Construction, instance: *runtime.Instance, current_context: *v8.Context, err: anyerror) void {
         instance.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(instance));
-        throwFailure(self.info, self.isolate, current_context, err);
+        throwFailure(self.info, self.constructor, self.isolate, current_context, err);
     }
 
     /// A handle of the receiver, the caller's as `receiver` says.
@@ -521,7 +545,7 @@ fn constructHTMLElement(
 
     // A construct call always has NewTarget.
     const new_target = info.getNewTarget() orelse {
-        conv.throwTypeErrorFromContext(isolate, function_context, "Illegal constructor");
+        self.throwIllegal(isolate, function_context);
         return;
     };
     defer v8.v8_Value_Dispose(new_target);
@@ -530,7 +554,7 @@ fn constructHTMLElement(
     //    throw a TypeError.
     if (active) |function| {
         if (v8.v8_Value_StrictEquals(new_target, @ptrCast(function))) {
-            conv.throwTypeErrorFromContext(isolate, function_context, "Illegal constructor");
+            self.throwIllegal(isolate, function_context);
             return;
         }
     }
@@ -549,13 +573,13 @@ fn constructHTMLElement(
         if (err == error.ExceptionPending) return;
         // TypeError (steps 5, 7.1 and 8.2): of the active function's
         // realm.
-        conv.throwWebIDLErrorFromContext(isolate, function_context, @errorName(err));
+        conv.throwWebIDLErrorFromContextFor(isolate, function_context, @errorName(err), self.member());
         return;
     };
     const constructed = hook.hooks.finish(hook.host, realm, resolution, self.interface_name) catch |err| {
         if (err == error.ExceptionPending) return;
         // TypeError (step 13): of the active function's realm.
-        conv.throwWebIDLErrorFromContext(isolate, function_context, @errorName(err));
+        conv.throwWebIDLErrorFromContextFor(isolate, function_context, @errorName(err), self.member());
         return;
     };
     switch (constructed) {
@@ -575,7 +599,7 @@ fn constructHTMLElement(
                 // to free (nothing else ever wrapped it), and the
                 // construction throws (Codex row 15 Q22).
                 element.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(element));
-                conv.throwWebIDLErrorFromContext(isolate, function_context, @errorName(err));
+                conv.throwWebIDLErrorFromContextFor(isolate, function_context, @errorName(err), self.member());
                 return;
             };
         },
@@ -594,7 +618,7 @@ fn constructHTMLElement(
             receiver_taken = bindConstructedElement(self, this_obj, element, isolate) catch |err| {
                 // Not cached: the upgrading element stays the
                 // construction stack's; the construction throws.
-                conv.throwWebIDLErrorFromContext(isolate, function_context, @errorName(err));
+                conv.throwWebIDLErrorFromContextFor(isolate, function_context, @errorName(err), self.member());
                 return;
             };
         },
@@ -775,6 +799,11 @@ pub const Operation = struct {
     /// realm's report_window_access is told before the member's steps
     /// (protocol_realms.reportWindowAccess), or null for every other member.
     window_access: ?[]const u8 = null,
+
+    /// What an exception of the operation names.
+    fn member(self: *const Operation) exception_text.Member {
+        return .{ .kind = .operation, .interface_name = self.interface_name, .member_name = self.operation_name };
+    }
 };
 
 /// An operation function's steps (the generic MethodCallback's callback,
@@ -844,7 +873,7 @@ fn operationBody(info: *const v8.FunctionCallbackInfo, self: *const Operation, i
             if (v8.v8_Isolate_GetCurrentContext(isolate)) |current| {
                 // Owned: a fresh Global<Context>, used only to pick the realm.
                 defer v8.v8_Context_Dispose(current);
-                conv.throwWebIDLErrorFromContext(isolate, current, "SecurityError");
+                conv.throwWebIDLErrorFromContextFor(isolate, current, "SecurityError", self.member());
             }
             return;
         }
@@ -948,7 +977,7 @@ fn operationSteps(
         // Throw proper DOMException for WebIDL errors, its message the
         // impl's text for this operation (runtime.exception_text)
         if (frame.functionContext()) |realm| {
-            interface.throwMemberErrorFor(isolate, realm, err, .{ .kind = .operation, .interface_name = self.interface_name, .member_name = self.operation_name });
+            interface.throwMemberErrorFor(isolate, realm, err, self.member());
         } else {
             conv.throwError(isolate, @errorName(err));
         }
@@ -1066,6 +1095,8 @@ fn isWindowInstance(instance: *const runtime.Instance) bool {
 pub const ErrorRealm = struct {
     info: *const v8.FunctionCallbackInfo,
     isolate: *v8.Isolate,
+    /// The attribute that is read, for an exception to name.
+    getter: *const Getter,
     owned: ?*v8.Context = null,
 
     pub fn get(self: *ErrorRealm) ?*v8.Context {
@@ -1130,6 +1161,11 @@ pub const Getter = struct {
         constant,
         instance,
     };
+
+    /// What an exception of the getter names.
+    fn member(self: *const Getter) exception_text.Member {
+        return .{ .kind = .getter, .interface_name = self.interface_name, .member_name = self.getter_name["get_".len..] };
+    }
 };
 
 /// The getter function of an attribute whose type is a promise (WebIDL 3.7.6,
@@ -1182,14 +1218,14 @@ pub fn attributeGetter(info: *const v8.FunctionCallbackInfo, self: *const Getter
     const algorithm = dom_algorithm.enter(isolate_inner);
     defer dom_algorithm.leaveToScript(algorithm);
 
-    var error_realm: ErrorRealm = .{ .info = info, .isolate = isolate_inner };
+    var error_realm: ErrorRealm = .{ .info = info, .isolate = isolate_inner, .getter = self };
     defer error_realm.release();
 
     // WebIDL attribute getter 1.1.2.2 / HTML 7.2.1.1: a
     // Proxy's borrowed getter must check its platform target.
     if (self.checks_receiver) {
         if (!@import("cross_origin.zig").receiverIsAccessible(info)) {
-            if (error_realm.get()) |realm| conv.throwWebIDLErrorFromContext(isolate_inner, realm, "SecurityError");
+            if (error_realm.get()) |realm| conv.throwWebIDLErrorFromContextFor(isolate_inner, realm, "SecurityError", self.member());
             return;
         }
     }
@@ -1385,7 +1421,7 @@ pub fn getterFailed(info: *const v8.FunctionCallbackInfo, err: anyerror, error_r
     else
         getter_context;
     if (error_context) |ctx| {
-        conv.throwWebIDLErrorFromContext(isolate_inner, ctx, @errorName(err));
+        conv.throwWebIDLErrorFromContextFor(isolate_inner, ctx, @errorName(err), error_realm.getter.member());
     } else {
         conv.throwError(isolate_inner, @errorName(err));
     }
@@ -2108,6 +2144,9 @@ pub fn isOptionalCallbackType(comptime T: type) bool {
 /// What an attribute's setter callback needs that is its own.
 pub const Setter = struct {
     interface_name: []const u8,
+    /// The attribute's name, for what an exception says; "" for the attributes
+    /// of the CSS properties, which one function sets.
+    name: [:0]const u8,
     /// [CEReactions]: dispatched in a binding catch scope.
     ce_reactions: bool,
     /// Whether converting the value may make the engine keep the current
@@ -2134,7 +2173,8 @@ pub const Setter = struct {
     /// Whether `instance` implements the interface (`conv.implements`).
     implements: *const fn (instance: *const runtime.Instance) bool,
     /// The attribute's own steps for an instance: convert the value, call the
-    /// impl's setter, throw what either failed with. The value is read from
+    /// impl's setter. What either failed with is thrown by the caller, once for
+    /// all attributes (`setterFailed`). The value is read from
     /// `info` when its type converts without a handle, else taken from
     /// `value` (its Global, made then); the contexts come from `frame`. It
     /// sets `value_handed_over` when the conversion took the value's handle.
@@ -2144,13 +2184,26 @@ pub const Setter = struct {
         frame: *CallFrame,
         value: *SetterValue,
         value_handed_over: *bool,
-    ) void,
+    ) anyerror!void,
     /// HTML's access report check for a CrossOriginProperties(Window)
     /// member (Chromium's make_report_coop_access): the property name the
     /// realm's report_window_access is told before the member's steps
     /// (protocol_realms.reportWindowAccess), or null for every other member.
     window_access: ?[]const u8 = null,
+
+    /// What an exception of the setter names.
+    fn member(self: *const Setter) ?exception_text.Member {
+        return if (self.name.len == 0) null else .{ .kind = .setter, .interface_name = self.interface_name, .member_name = self.name };
+    }
 };
+
+/// Throw what an attribute's setter failed with, `err`, in the setter's realm.
+/// One that script threw is pending already, and stays as it is.
+noinline fn setterFailed(frame: *CallFrame, self: *const Setter, err: anyerror) void {
+    if (err == error.ExceptionPending) return;
+    const realm = frame.functionContext() orelse return conv.throwError(frame.isolate, @errorName(err));
+    interface.throwMemberErrorFor(frame.isolate, realm, err, self.member());
+}
 
 /// A setter's value, info[0], as a Global made only when its conversion
 /// needs one (perf3 phase 1b): undefined when the argument is missing (WebIDL:
@@ -2378,7 +2431,8 @@ fn setterBody(info: *const v8.FunctionCallbackInfo, self: *const Setter) void {
     // HTML 7.1.3.3: the access is checked for a report before the steps.
     if (self.window_access) |property| @import("protocol_realms.zig").reportWindowAccess(instance, property);
 
-    self.write(info, instance, &frame, &value, &value_handed_over);
+    self.write(info, instance, &frame, &value, &value_handed_over) catch |err| return setterFailed(&frame, self, err);
+    conv.setReturnUndefined(info);
 }
 
 // ============================================================================
@@ -3014,7 +3068,7 @@ pub fn heldGetter(info: *const v8.FunctionCallbackInfo, self: *const Getter, of:
     const isolate = info.getIsolate();
     const algorithm = dom_algorithm.enter(isolate);
     defer dom_algorithm.leaveToScript(algorithm);
-    var error_realm: ErrorRealm = .{ .info = info, .isolate = isolate };
+    var error_realm: ErrorRealm = .{ .info = info, .isolate = isolate, .getter = self };
     defer error_realm.release();
     self.read.?(info, of, null, &error_realm);
 }
@@ -3082,7 +3136,8 @@ fn heldSetterBody(info: *const v8.FunctionCallbackInfo, self: *const Setter, iso
     defer if (value.handle) |made| {
         if (self.value_is_copied or !value_handed_over) v8.v8_Value_Dispose(made);
     };
-    self.write(info, of, &frame, &value, &value_handed_over);
+    self.write(info, of, &frame, &value, &value_handed_over) catch |err| return setterFailed(&frame, self, err);
+    conv.setReturnUndefined(info);
 }
 
 /// The call's return value is `instance`, an object a direct member answered with that has no wrapper yet
@@ -3136,7 +3191,7 @@ pub fn leanAttributeGetter(comptime PayloadType: type, info: *const v8.FunctionC
     // collection the conversion triggers may free the instance's context.
     const cleanup_allocator = instance.ctx.allocator;
     const result = self.get(instance) catch |err| {
-        var error_realm: ErrorRealm = .{ .info = info, .isolate = isolate };
+        var error_realm: ErrorRealm = .{ .info = info, .isolate = isolate, .getter = self.generic };
         defer error_realm.release();
         getterFailed(info, err, &error_realm);
         return;

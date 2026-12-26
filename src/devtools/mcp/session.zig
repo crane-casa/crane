@@ -5,8 +5,15 @@
 //! seen. It attaches as Puppeteer does on connecting - target discovery and
 //! flat auto-attach on the browser session - and keeps its records from the
 //! events that come (client.EventSink).
+//!
+//! It is attached while the server has a client, and no longer (`attach`,
+//! `detach`; GitHub #1509): a browser that a person starts has the server with
+//! it, and its pages owe nothing to one that nobody uses. Of a page that it is
+//! not attached to it knows what a client may know it by: its number, its
+//! address and its title.
 
 const std = @import("std");
+const invariant = @import("invariant");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const client_mod = @import("client.zig");
@@ -22,6 +29,9 @@ const logpoints_mod = @import("logpoints.zig");
 const heap_snapshot_mod = @import("heap_snapshot.zig");
 const tools_mod = @import("tools.zig");
 const downloads_mod = @import("downloads.zig");
+const happenings_mod = @import("happenings.zig");
+const Watcher = @import("watcher.zig").Watcher;
+const Request = @import("protocol.zig").Request;
 const url_policy_mod = @import("url_policy.zig");
 const TickClock = @import("tick_clock.zig").TickClock;
 
@@ -212,13 +222,14 @@ pub const Page = struct {
     /// The MCP page id (McpPage.id).
     id: u32,
     target_id: []u8,
+    /// Empty while the server is not attached (`Session.detach`).
     session_id: []u8,
     url: []u8,
     title: []u8,
     browser_context_id: []u8,
     /// The isolated context's name it was opened in (new_page isolatedContext).
     isolated_context: ?[]u8 = null,
-    /// Page, Runtime, Network and Log enabled on its session (`initPage`).
+    /// Page, Runtime, Network and Log enabled on its session (`initPages`).
     initialized: bool = false,
     closed: bool = false,
     /// Its renderer crashed, its script out of memory: the browser holds what
@@ -294,6 +305,23 @@ pub const Page = struct {
     console: collectors.Collector(console.Message) = .{ .max_per_navigation = console.max_per_navigation },
     /// NetworkCollector: the requests.
     network: network.Collector = .{},
+    /// What has happened on it since a client came, for a wait (tools/events.zig).
+    happenings: happenings_mod.Log = .{},
+    /// Its open WebSockets' addresses, by request id. OWNED, both.
+    sockets: std.StringArrayHashMapUnmanaged([]u8) = .empty,
+    /// Moved by each change of its documents that the page tells of (domains/document_watch.zig) while somebody watches, and by each new document.
+    document_changes: u64 = 1,
+    /// How many calls look for something in its documents.
+    watching_changes: u32 = 0,
+    /// How many clients hear of its document (resources.zig).
+    watching_content: u32 = 0,
+    /// Each another number when a read of its console, its requests or its document may give something else.
+    console_state: u64 = 1,
+    network_state: u64 = 1,
+    content_state: u64 = 1,
+    /// How many calls work on it: it is there until the last of them is done, closed or not. A call that rests lets others in, and one of them
+    /// may close it.
+    held: u32 = 0,
     /// NetworkOverrideManager (`mock_network` / `remove_network_mock`).
     network_mocks: NetworkMocks = .{},
     /// Puppeteer's page.keyboard: the keys held.
@@ -322,6 +350,24 @@ pub const Page = struct {
         self.network.requests.max_navigations = n;
     }
 
+    /// Network.webSocketCreated and webSocketClosed.
+    fn socketOpened(self: *Page, allocator: Allocator, id: []const u8, url: []const u8) !void {
+        if (self.sockets.count() == most_sockets or self.sockets.contains(id)) return;
+        try self.sockets.ensureUnusedCapacity(allocator, 1);
+        const key = try allocator.dupe(u8, id);
+        errdefer allocator.free(key);
+        self.sockets.putAssumeCapacity(key, try allocator.dupe(u8, url));
+    }
+
+    fn socketClosed(self: *Page, allocator: Allocator, id: []const u8) void {
+        const gone = self.sockets.fetchSwapRemove(id) orelse return;
+        allocator.free(gone.key);
+        allocator.free(gone.value);
+    }
+
+    /// Whose addresses are kept: a page can open them without end.
+    const most_sockets = 1000;
+
     pub fn clearCssSheets(self: *Page, allocator: Allocator) void {
         for (self.css_sheets.keys()) |k| allocator.free(k);
         for (self.css_sheets.values()) |*v| v.deinit(allocator);
@@ -339,6 +385,12 @@ pub const Page = struct {
         try self.css_sheets.put(allocator, owned_key, hdr);
     }
 
+    fn dropCssSheet(self: *Page, allocator: Allocator, id: []const u8) void {
+        var gone = self.css_sheets.fetchOrderedRemove(id) orelse return;
+        allocator.free(gone.key);
+        gone.value.deinit(allocator);
+    }
+
     fn deinit(self: *Page, allocator: Allocator) void {
         allocator.free(self.target_id);
         allocator.free(self.session_id);
@@ -351,6 +403,12 @@ pub const Page = struct {
         self.clearDialog(allocator);
         self.console.deinit(allocator);
         self.network.deinit(allocator);
+        self.happenings.deinit(allocator);
+        for (self.sockets.keys(), self.sockets.values()) |id, url| {
+            allocator.free(id);
+            allocator.free(url);
+        }
+        self.sockets.deinit(allocator);
         self.network_mocks.deinit(allocator);
         self.keyboard.deinit(allocator);
         self.clearCssSheets(allocator);
@@ -363,6 +421,29 @@ pub const Page = struct {
         if (self.debugger_session_id) |id| allocator.free(id);
         self.logpoints.deinit(allocator);
         self.webauthn.deinit(allocator);
+    }
+
+    /// The server lets go of it: everything that its session told goes, and what
+    /// a tool set on it (the browser takes that back with the session).
+    fn forget(self: *Page, allocator: Allocator) void {
+        var old = self.*;
+        self.* = .{
+            .id = old.id,
+            .target_id = old.target_id,
+            .session_id = &.{},
+            .url = old.url,
+            .title = old.title,
+            .browser_context_id = old.browser_context_id,
+            .isolated_context = old.isolated_context,
+            .held = old.held,
+        };
+        self.keepNavigations(@intCast(old.console.max_navigations));
+        old.target_id = &.{};
+        old.url = &.{};
+        old.title = &.{};
+        old.browser_context_id = &.{};
+        old.isolated_context = null;
+        old.deinit(allocator);
     }
 
     /// Replace the page's snapshot (null: none).
@@ -397,6 +478,13 @@ pub const Page = struct {
             _ = self.contexts.orderedRemove(at);
             return;
         };
+    }
+
+    /// Whether a frame of this id is one of the page's.
+    fn hasFrame(self: *const Page, id: []const u8) bool {
+        if (std.mem.eql(u8, id, self.mainFrameId())) return true;
+        for (self.contexts.items) |c| if (std.mem.eql(u8, c.frame_id, id)) return true;
+        return false;
     }
 
     /// Puppeteer's mainFrame()._id: the main frame's id, which is the
@@ -515,35 +603,87 @@ pub const Session = struct {
     /// #initialAttachDone false): a target whose URL the policy refuses is
     /// detached, not made a page.
     initial_attach: bool = false,
+    /// A client has said something (`clientCame`), and one is still there.
+    client_came: bool = false,
+    /// The pages have a session of the server's each (`attach`).
+    attached: bool = false,
+    /// Who brings the session up to date while nobody uses it. Null: nobody does, and a call that waits has the session to itself.
+    watcher: ?*Watcher = null,
+    /// Another number with each page that comes or goes, and `pages_state` with each address and title as well.
+    list_state: u64 = 1,
+    pages_state: u64 = 1,
+    /// One of the states has moved since the watcher looked (feed.zig).
+    moved: bool = false,
 
-    /// Attach to the browser behind `link` as Puppeteer's connect does.
-    pub fn create(allocator: Allocator, link: *LocalLink) !*Session {
-        return createWithPolicy(allocator, link, .{});
-    }
-
-    /// `create`, with the URL policy in place before the first target is
-    /// attached (Puppeteer gives its TargetManager the lists at launch).
-    /// Takes `policy`.
+    /// A session over `link` that is attached to nothing yet. Takes `policy`.
     pub fn createWithPolicy(allocator: Allocator, link: *LocalLink, policy: url_policy_mod.Policy) !*Session {
-        var owned_policy = policy;
         const self = allocator.create(Session) catch |err| {
-            owned_policy.deinit();
+            var refused = policy;
+            refused.deinit();
             return err;
         };
-        errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .client = .{ .allocator = allocator, .link = link }, .paths = .{ .allocator = allocator }, .url_policy = owned_policy };
-        errdefer self.url_policy.deinit();
+        self.* = .{ .allocator = allocator, .client = .{ .allocator = allocator, .link = link }, .paths = .{ .allocator = allocator }, .url_policy = policy };
         self.client.sink = .{ .context = self, .on_event = onEvent, .fate = fateOf };
-        var discover = try self.client.call("Target.setDiscoverTargets", "{\"discover\":true}", "", command_timeout_ms);
-        discover.deinit();
-        self.initial_attach = true;
-        var attach = try self.client.call("Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":false,\"flatten\":true}", "", command_timeout_ms);
-        attach.deinit();
-        _ = try self.client.pump(50 * std.time.ns_per_ms);
-        self.initial_attach = false;
-        try self.initPages();
-        self.snapshot();
         return self;
+    }
+
+    /// Attach to the browser's pages as Puppeteer's connect does, each new one
+    /// as it comes. A page from before keeps its number.
+    ///
+    /// Puppeteer attaches to their workers as well, and has each new page and
+    /// worker wait until it has been told its rules. Nothing else here uses a
+    /// worker's session, so without rules there is none, and nothing waits.
+    pub fn attach(self: *Session) !void {
+        if (self.attached) return;
+        self.attached = true;
+        errdefer self.attached = false;
+        var discovers = try self.client.call("Target.setDiscoverTargets", "{\"discover\":true}", "", command_timeout_ms);
+        discovers.deinit();
+        self.initial_attach = true;
+        defer self.initial_attach = false;
+        var attaches = try self.client.call("Target.setAutoAttach", if (self.url_policy.active())
+            "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true}"
+        else
+            "{\"autoAttach\":true,\"waitForDebuggerOnStart\":false,\"flatten\":true,\"filter\":[{\"type\":\"page\"}]}", "", command_timeout_ms);
+        attaches.deinit();
+        // Those that were closed while nobody was attached.
+        for (self.pages.items) |page| if (page.session_id.len == 0) self.pageClosed(page);
+        self.snapshot();
+        self.selection_fallback = null;
+        if (self.watcher) |watcher| watcher.attend();
+    }
+
+    /// Let go of the pages: nothing of them is told, kept or held for the server
+    /// any more. No call works on one.
+    pub fn detach(self: *Session) void {
+        if (!self.attached) return;
+        self.attached = false;
+        if (self.watcher) |watcher| watcher.leave();
+        self.tell("Target.setAutoAttach", "{\"autoAttach\":false,\"waitForDebuggerOnStart\":false,\"flatten\":true}");
+        self.tell("Target.setDiscoverTargets", "{\"discover\":false}");
+        for (self.pages.items) |page| {
+            if (page.closed) continue;
+            if (page.debugger_session_id) |id| self.letGoOf(id);
+            self.letGoOf(page.session_id);
+            page.forget(self.allocator);
+        }
+        self.dropClosed();
+        // What its tools had read, and what the client allowed them to.
+        self.heap_snapshots.deinit(self.allocator);
+        self.heap_snapshots = .{};
+        self.paths.forgetClient();
+    }
+
+    fn letGoOf(self: *Session, session_id: []const u8) void {
+        var buffer: [128]u8 = undefined;
+        const params = std.fmt.bufPrint(&buffer, "{{\"sessionId\":{f}}}", .{std.json.fmt(session_id, .{})}) catch return;
+        self.tell("Target.detachFromTarget", params);
+    }
+
+    /// A command to the browser whose answer says nothing: that it has been done.
+    fn tell(self: *Session, method: []const u8, params: []const u8) void {
+        var answer = self.client.call(method, params, "", command_timeout_ms) catch |err| return log.warn("mcp: {s}: {t}", .{ method, err });
+        answer.deinit();
     }
 
     pub fn destroy(self: *Session) void {
@@ -639,12 +779,12 @@ pub const Session = struct {
         if (answer.errorMessage()) |message| log.warn("mcp: downloads are not saved: {s}", .{message});
     }
 
-    /// Free the closed pages (at a call's start).
+    /// Free the closed pages (at a call's start) that no call works on.
     pub fn dropClosed(self: *Session) void {
         var i: usize = 0;
         while (i < self.pages.items.len) {
             const p = self.pages.items[i];
-            if (p.closed and p != self.selected) {
+            if (p.closed and p != self.selected and p.held == 0) {
                 _ = self.pages.orderedRemove(i);
                 p.deinit(self.allocator);
                 self.allocator.destroy(p);
@@ -677,51 +817,76 @@ pub const Session = struct {
         self.selection_fallback = null;
     }
 
-    /// Enable on every new page's session what the collectors read (as
-    /// Puppeteer's page initialisation does: Page, Runtime, Network, Log).
+    /// Every page is set up that is not yet (`initPage`).
     pub fn initPages(self: *Session) !void {
-        var index: usize = 0;
-        while (index < self.pages.items.len) : (index += 1) {
-            const p = self.pages.items[index];
-            if (p.initialized or p.closed) continue;
-            p.initialized = true;
-            const session_id = p.session_id;
-            // TargetManager #onAttachedToTarget: every attached target's
-            // session auto-attaches its children - a page's workers -
-            // waiting for the debugger, which #attachWorker lets go once
-            // their rules are sent (CDP worker targets, GH #87).
-            var auto = self.client.call("Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true}", session_id, command_timeout_ms) catch |err| blk: {
-                if (err != error.PageClosed) log.warn("mcp: Target.setAutoAttach on page {d}: {t}", .{ p.id, err });
-                break :blk null;
-            };
-            if (auto) |*answer| answer.deinit();
-            // TargetManager #maybeSetupNetworkConditions: the URL rules,
-            // sent as the target is attached, before its initialisation.
-            if (try self.url_policy.ruleParams(self.allocator)) |params| {
-                defer self.allocator.free(params);
-                var r = self.client.call("Network.emulateNetworkConditionsByRule", params, session_id, command_timeout_ms) catch |err| blk: {
-                    if (err != error.PageClosed) log.warn("mcp: Network.emulateNetworkConditionsByRule on page {d}: {t}", .{ p.id, err });
-                    break :blk null;
-                };
-                if (r) |*answer| answer.deinit();
-            }
-            // FrameManager.initialize's order: Page.enable, the frame tree
-            // (the main frame's id), then Runtime (whose replayed contexts
-            // name their frames), Network and Log.
-            for ([_][]const u8{ "Page.enable", "Page.getFrameTree", "Runtime.enable", "Network.enable", "Log.enable" }) |method| {
-                var r = self.client.call(method, "{}", session_id, command_timeout_ms) catch |err| {
-                    if (err != error.PageClosed) log.warn("mcp: {s} on page {d}: {t}", .{ method, p.id, err });
-                    continue;
-                };
-                defer r.deinit();
-                if (std.mem.eql(u8, method, "Page.getFrameTree")) if (r.result()) |result| {
-                    const tree = result.object.get("frameTree") orelse continue;
-                    const frame = (tree.object.get("frame") orelse continue).object;
-                    const id = try self.allocator.dupe(u8, str(frame.get("id")));
-                    if (p.main_frame_id) |old| self.allocator.free(old);
-                    p.main_frame_id = id;
-                };
-            }
+        for (self.pages.items) |page| if (!page.closed) try self.initPage(page);
+    }
+
+    /// Enable on a new page's session what the collectors read (as Puppeteer's
+    /// page initialisation does: Page, Runtime, Network, Log).
+    ///
+    /// Nobody waits for it: what a tool asks the page comes after it and is
+    /// answered after it, and a page whose script runs without end holds up no
+    /// other's tool. (FrameManager.initialize asks for the frame tree too, for
+    /// the main frame's id, which is the target's: `Page.mainFrameId`.)
+    ///
+    /// One that the server has let go of (`detach`) has no session, and is set up
+    /// when it has one again: this is reached between the two as well, by a look
+    /// that the server's thread was about to take as the last client went
+    /// (watcher.zig `main`; GitHub #1809).
+    fn initPage(self: *Session, page: *Page) !void {
+        if (page.initialized or page.session_id.len == 0) return;
+        page.initialized = true;
+        // TargetManager #onAttachedToTarget and #maybeSetupNetworkConditions,
+        // before the page's initialisation: the rules, and the page's workers,
+        // which wait until they have them (`attachWorker`; CDP worker targets,
+        // GH #87).
+        const rules = try self.url_policy.ruleParams(self.allocator);
+        defer if (rules) |params| self.allocator.free(params);
+        if (rules) |params| {
+            try self.client.post("Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true}", page.session_id);
+            try self.client.post("Network.emulateNetworkConditionsByRule", params, page.session_id);
+        }
+        const network_params = if (self.client_came) "{}" else keep_no_bodies;
+        for ([_][2][]const u8{ .{ "Page.enable", "{}" }, .{ "Runtime.enable", "{}" }, .{ "Network.enable", network_params }, .{ "Log.enable", "{}" } }) |command| {
+            try self.client.post(command[0], command[1], page.session_id);
+        }
+        // It waited for its rules.
+        if (rules != null) try self.client.post("Runtime.runIfWaitingForDebugger", "{}", page.session_id);
+    }
+
+    /// Network.enable for a session whose requests are told and whose bodies are
+    /// not kept.
+    const keep_no_bodies = "{\"maxTotalBufferSize\":0,\"maxResourceBufferSize\":0}";
+
+    /// A client has said something (protocol.Handler.heard): the server is
+    /// attached to the pages from the first time on, until the last client has
+    /// gone (`clientsGone`).
+    ///
+    /// With URL rules it is attached before: they hold for whoever uses the
+    /// browser. Its sessions keep no body of a request until there is a client,
+    /// for a page may read hundreds of megabytes while the browser is open, and
+    /// they would be there for one that never comes (GitHub #1473).
+    pub fn clientCame(context: *anyopaque) void {
+        const self: *Session = @ptrCast(@alignCast(context));
+        const first = !self.client_came;
+        self.client_came = true;
+        if (!self.attached) return self.attach() catch |err| log.warn("mcp: the pages are not attached to: {t}", .{err});
+        if (first) self.keepBodies("{}");
+    }
+
+    /// Nobody uses the server any more.
+    pub fn clientsGone(self: *Session) void {
+        if (!self.client_came) return;
+        self.client_came = false;
+        if (self.url_policy.active()) self.keepBodies(keep_no_bodies) else self.detach();
+    }
+
+    fn keepBodies(self: *Session, limits: []const u8) void {
+        // One that has crashed as well: its session goes on with its next page.
+        for (self.pages.items) |page| {
+            if (page.closed or !page.initialized) continue;
+            self.client.post("Network.enable", limits, page.session_id) catch |err| log.warn("mcp: Network.enable on page {d}: {t}", .{ page.id, err });
         }
     }
 
@@ -730,35 +895,131 @@ pub const Session = struct {
     // ------------------------------------------------------------------
 
     /// A worker target attached (on a page's session, a worker's, or the
-    /// browser's): Puppeteer's TargetManager #onAttachedToTarget for it
-    /// (chrome-devtools-mcp 1.13.0's bundle, out/Default/gen/src/
-    /// third_party/index.js). A dedicated or shared worker: its own
-    /// auto-attach (its nested workers), the URL rules
-    /// (#maybeSetupNetworkConditions: Network.enable, then
+    /// browser's), as one is while there are URL rules: Puppeteer's TargetManager
+    /// #onAttachedToTarget for it (chrome-devtools-mcp 1.13.0's bundle,
+    /// out/Default/gen/src/third_party/index.js). Its own auto-attach (its nested
+    /// workers), the URL rules (#maybeSetupNetworkConditions: Network.enable, then
     /// Network.emulateNetworkConditionsByRule), then
     /// Runtime.runIfWaitingForDebugger - sent in that order, not awaited one
-    /// by one. A service worker keeps its session only while there are
-    /// rules to apply; otherwise it is let go (#silentDetach:
-    /// runIfWaitingForDebugger, then Target.detachFromTarget on its parent).
-    /// Workers are no pages: list_pages never shows them.
-    fn attachWorker(self: *Session, target_type: []const u8, worker_session: []const u8, parent_session: []const u8) !void {
-        var arena_state = std.heap.ArenaAllocator.init(self.allocator);
-        defer arena_state.deinit();
-        const arena = arena_state.allocator();
-        const rules = try self.url_policy.ruleParams(arena);
-        if (std.mem.eql(u8, target_type, "service_worker") and rules == null) {
-            try self.client.post("Runtime.runIfWaitingForDebugger", "{}", worker_session);
-            const detach_params = try std.fmt.allocPrint(arena, "{{\"sessionId\":{f}}}", .{std.json.fmt(worker_session, .{})});
-            return self.client.post("Target.detachFromTarget", detach_params, parent_session);
-        }
+    /// by one. Workers are no pages: list_pages never shows them.
+    fn attachWorker(self: *Session, target_type: []const u8, worker_session: []const u8) !void {
+        const rules = try self.url_policy.ruleParams(self.allocator) orelse return;
+        defer self.allocator.free(rules);
         if (!std.mem.eql(u8, target_type, "service_worker")) {
             try self.client.post("Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true}", worker_session);
         }
-        if (rules) |params| {
-            try self.client.post("Network.enable", "{}", worker_session);
-            try self.client.post("Network.emulateNetworkConditionsByRule", params, worker_session);
-        }
+        // For the rules alone: no tool asks a worker's session for a body.
+        try self.client.post("Network.enable", keep_no_bodies, worker_session);
+        try self.client.post("Network.emulateNetworkConditionsByRule", rules, worker_session);
         try self.client.post("Runtime.runIfWaitingForDebugger", "{}", worker_session);
+    }
+
+    /// Everything that the pages have said so far is recorded, each new one is
+    /// set up, and those that went are let go: a browser may open and close
+    /// thousands while its MCP client says nothing.
+    pub fn catchUp(self: *Session) !void {
+        _ = try self.client.pump(0);
+        try self.initPages();
+        self.dropClosed();
+        for (self.pages.items) |page| page.logpoints.trim(self.allocator);
+    }
+
+    /// The page of a TargetInfo, listed with the next number.
+    fn addPage(self: *Session, info: std.json.ObjectMap, session_id: []const u8) !*Page {
+        const page = try self.allocator.create(Page);
+        page.* = .{ .id = self.next_page_id, .target_id = &.{}, .session_id = &.{}, .url = &.{}, .title = &.{}, .browser_context_id = &.{} };
+        errdefer {
+            page.deinit(self.allocator);
+            self.allocator.destroy(page);
+        }
+        page.target_id = try self.allocator.dupe(u8, str(info.get("targetId")));
+        page.session_id = try self.allocator.dupe(u8, session_id);
+        page.url = try self.allocator.dupe(u8, str(info.get("url")));
+        page.title = try self.allocator.dupe(u8, str(info.get("title")));
+        page.browser_context_id = try self.allocator.dupe(u8, str(info.get("browserContextId")));
+        page.keepNavigations(self.max_navigation_saved);
+        try self.pages.append(self.allocator, page);
+        self.next_page_id += 1;
+        self.move(&self.list_state);
+        self.move(&self.pages_state);
+        return page;
+    }
+
+    /// The call that serves `request` sleeps until something may have changed, or for `most_ms` at most, and lets others use the session
+    /// meanwhile. What it knew of a page is old afterwards, and the page is there only if the call holds it. It is between the watcher's
+    /// `attend` and `leave`. error.Cancelled: its client is gone.
+    pub fn rest(self: *Session, most_ms: i64, request: *const Request) !void {
+        // What is there already - an earlier call may have taken it out of the queue and not come to it - may be what it waits for. Beside a page
+        // that speaks all the time others have their turn even so.
+        const came = try self.client.pump(0);
+        if (came) try self.initPages();
+        if (self.watcher) |watcher| return watcher.rest(if (came) @min(most_ms, 1) else most_ms, request.idle);
+        if (came) return;
+        const ms: u64 = @intCast(@min(@max(most_ms, 1), 10));
+        _ = try self.client.pump(ms * std.time.ns_per_ms);
+        try self.initPages();
+    }
+
+    /// A call begins to look for something in `page`'s documents, or ends: the page tells of their changes (`document_changes`) as long as one does.
+    pub fn lookInto(self: *Session, page: *Page, begins: bool) !void {
+        if (begins) page.watching_changes += 1 else page.watching_changes -= 1;
+        if (page.watching_changes == @intFromBool(begins)) try self.watchDocument(page);
+    }
+
+    /// `count` clients hear of `page`'s document now. One that has no session
+    /// (`initPage`) is asked for it once it has one.
+    pub fn readContent(self: *Session, page: *Page, count: u32) !void {
+        if (page.session_id.len == 0) return;
+        const before = page.watching_content;
+        page.watching_content = count;
+        if ((before == 0) != (count == 0)) try self.watchDocument(page);
+    }
+
+    /// Say to `page` what of its documents it is to tell. Posted: what is asked after it is answered after it.
+    fn watchDocument(self: *Session, page: *Page) !void {
+        if (page.closed or page.crashed) return;
+        var buffer: [64]u8 = undefined;
+        const params = std.fmt.bufPrint(&buffer, "{{\"changes\":{},\"content\":{}}}", .{ page.watching_changes != 0, page.watching_content != 0 }) catch |err| invariant.unexpected(err, @src());
+        try self.client.post("Crane._craneWatchDocument", params, page.session_id);
+    }
+
+    /// `page` is there no more: a tool has closed it, or the browser says so.
+    pub fn pageClosed(self: *Session, page: *Page) void {
+        if (page.closed) return;
+        page.closed = true;
+        self.move(&self.list_state);
+        self.move(&self.pages_state);
+    }
+
+    /// A read of one of the resources may give something else.
+    fn move(self: *Session, state: *u64) void {
+        state.* += 1;
+        self.moved = true;
+    }
+
+    /// Something has happened on `page` that a client may wait for.
+    fn happened(self: *Session, page: *Page, kind: happenings_mod.Kind, ref: u32, url: ?[]const u8, text: ?[]const u8) !void {
+        if (self.client_came) try page.happenings.add(self.allocator, kind, ref, url, text);
+    }
+
+    /// Page.javascriptDialogOpening, and what has become of it.
+    fn dialogOpened(self: *Session, page: *Page, params: std.json.ObjectMap, end: []const u8) !void {
+        const words = try std.fmt.allocPrint(self.allocator, "{s}: {s}{s}", .{ str(params.get("type")), str(params.get("message")), end });
+        defer self.allocator.free(words);
+        return self.happened(page, .dialog, 0, null, words);
+    }
+
+    /// Of a message that a collector has just taken.
+    fn heard(self: *Session, page: *Page, message: *console.Message) !void {
+        try page.console.add(self.allocator, message);
+        self.move(&page.console_state);
+        try self.happened(page, .console, message.id, null, null);
+    }
+
+    /// A request has its answer whole, or has failed.
+    fn requestDone(self: *Session, page: *Page, params: std.json.ObjectMap) !void {
+        const request = page.network.byRequestId(str(params.get("requestId"))) orelse return;
+        try self.happened(page, .request, request.id, null, null);
     }
 
     fn onEvent(context: *anyopaque, method: []const u8, params: std.json.Value, session_id: []const u8) void {
@@ -780,16 +1041,35 @@ pub const Session = struct {
     fn event(self: *Session, method: []const u8, params: std.json.Value, session_id: []const u8) !void {
         if (params != .object) return;
         const p = params.object;
+        // The browser session's: every context's downloads (`saveDownloads`).
+        if (std.mem.eql(u8, method, "Browser.downloadWillBegin")) return self.downloads.began(self.allocator, p);
+        if (std.mem.eql(u8, method, "Browser.downloadProgress")) {
+            const ended = try self.downloads.progress(self.allocator, p) orelse return;
+            var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
+            defer arena_state.deinit();
+            const words = try self.downloads.line(arena_state.allocator(), ended, false);
+            for (self.pages.items) |page| if (!page.closed and page.hasFrame(ended.frame_id)) return self.happened(page, .download, 0, ended.url, words);
+            return;
+        }
+        // (What was on its way as the server let go of the pages.)
+        if (!self.attached) return;
         if (std.mem.eql(u8, method, "Target.attachedToTarget")) {
             const info = (p.get("targetInfo") orelse return).object;
             const target_type = str(info.get("type"));
             if (std.mem.eql(u8, target_type, "worker") or std.mem.eql(u8, target_type, "shared_worker") or std.mem.eql(u8, target_type, "service_worker")) {
-                return self.attachWorker(target_type, str(p.get("sessionId")), session_id);
+                return self.attachWorker(target_type, str(p.get("sessionId")));
             }
             if (!std.mem.eql(u8, target_type, "page")) return;
-            // A second session on a page's target is its DevTools universe
-            // (logpoints.initUniverse), not a page.
-            if (self.pageByTarget(str(info.get("targetId"))) != null) return;
+            if (self.pageByTarget(str(info.get("targetId")))) |known| {
+                // A second session on a page's target is its DevTools universe
+                // (logpoints.initUniverse), not a page.
+                if (known.session_id.len != 0) return;
+                // One from before the server let go of it.
+                try replace(self.allocator, &known.session_id, str(p.get("sessionId")));
+                try replace(self.allocator, &known.url, str(info.get("url")));
+                try replace(self.allocator, &known.title, str(info.get("title")));
+                return self.initPage(known);
+            }
             // TargetManager #onAttachedToTarget: during the initial attach,
             // a target on a URL the policy refuses is detached silently.
             if (self.initial_attach and self.url_policy.active()) {
@@ -801,27 +1081,20 @@ pub const Session = struct {
                     return;
                 }
             }
-            const page = try self.allocator.create(Page);
-            errdefer self.allocator.destroy(page);
-            page.* = .{
-                .id = self.next_page_id,
-                .target_id = try self.allocator.dupe(u8, str(info.get("targetId"))),
-                .session_id = try self.allocator.dupe(u8, str(p.get("sessionId"))),
-                .url = try self.allocator.dupe(u8, str(info.get("url"))),
-                .title = try self.allocator.dupe(u8, str(info.get("title"))),
-                .browser_context_id = try self.allocator.dupe(u8, str(info.get("browserContextId"))),
-            };
-            page.keepNavigations(self.max_navigation_saved);
-            self.next_page_id += 1;
-            try self.pages.append(self.allocator, page);
-            if (self.watch) |w| if (std.mem.eql(u8, str(info.get("openerId")), w.page.target_id)) try w.opened.append(self.allocator, page);
-            return;
+            const page = try self.addPage(info, str(p.get("sessionId")));
+            const opener = str(info.get("openerId"));
+            if (self.watch) |w| if (std.mem.eql(u8, opener, w.page.target_id)) try w.opened.append(self.allocator, page);
+            if (self.pageByTarget(opener)) |by| try self.happened(by, .page, page.id, null, null);
+            // At once: it may wait for its rules, and a tool for it.
+            return self.initPage(page);
         }
         if (std.mem.eql(u8, method, "Target.targetInfoChanged")) {
             const info = (p.get("targetInfo") orelse return).object;
             const page = self.pageByTarget(str(info.get("targetId"))) orelse return;
+            const same = std.mem.eql(u8, page.url, str(info.get("url"))) and std.mem.eql(u8, page.title, str(info.get("title")));
             try replace(self.allocator, &page.url, str(info.get("url")));
             try replace(self.allocator, &page.title, str(info.get("title")));
+            if (!same) self.move(&self.pages_state);
             return;
         }
         if (std.mem.eql(u8, method, "Target.detachedFromTarget") or std.mem.eql(u8, method, "Target.targetDestroyed")) {
@@ -836,13 +1109,10 @@ pub const Session = struct {
                 return;
             };
             for (self.pages.items) |page| {
-                if ((target.len != 0 and std.mem.eql(u8, page.target_id, target)) or (by_session.len != 0 and std.mem.eql(u8, page.session_id, by_session))) page.closed = true;
+                if ((target.len != 0 and std.mem.eql(u8, page.target_id, target)) or (by_session.len != 0 and std.mem.eql(u8, page.session_id, by_session))) self.pageClosed(page);
             }
             return;
         }
-        // The browser session's: every context's downloads (`saveDownloads`).
-        if (std.mem.eql(u8, method, "Browser.downloadWillBegin")) return self.downloads.began(self.allocator, p);
-        if (std.mem.eql(u8, method, "Browser.downloadProgress")) return self.downloads.progress(self.allocator, p);
         // The universe's events: set_logpoints' scripts and resolutions.
         if (session_id.len != 0) for (self.pages.items) |universe_page| {
             const universe = universe_page.debugger_session_id orelse continue;
@@ -860,6 +1130,13 @@ pub const Session = struct {
         }
         if (std.mem.eql(u8, method, "Inspector.targetReloadedAfterCrash")) {
             page.crashed = false;
+            page.document_changes += 1;
+            self.move(&page.content_state);
+            if (page.watching_changes != 0 or page.watching_content != 0) try self.watchDocument(page);
+            return;
+        }
+        if (std.mem.eql(u8, method, "Crane._craneDocumentChanged")) {
+            if (std.mem.eql(u8, str(p.get("what")), "content")) self.move(&page.content_state) else page.document_changes += 1;
             return;
         }
         if (std.mem.eql(u8, method, "HeapProfiler.addHeapSnapshotChunk")) {
@@ -887,7 +1164,7 @@ pub const Session = struct {
                         try std.fmt.allocPrint(self.allocator, "{{\"accept\":true,\"promptText\":{f}}}", .{std.json.fmt(action, .{})});
                     defer if (!std.mem.eql(u8, action, "dismiss") and !std.mem.eql(u8, action, "accept")) self.allocator.free(answer);
                     try self.client.post("Page.handleJavaScriptDialog", answer, page.session_id);
-                    return;
+                    return self.dialogOpened(page, p, if (std.mem.eql(u8, action, "dismiss")) " (dismissed by the tool that was running)" else " (accepted by the tool that was running)");
                 }
                 w.aborted = true;
             };
@@ -897,10 +1174,13 @@ pub const Session = struct {
                 .message = try self.allocator.dupe(u8, str(p.get("message"))),
                 .default_prompt = try self.allocator.dupe(u8, str(p.get("defaultPrompt"))),
             };
+            try self.dialogOpened(page, p, "");
             return;
         }
         if (std.mem.eql(u8, method, "Page.javascriptDialogClosed")) {
             page.clearDialog(self.allocator);
+            // It can be looked into again.
+            page.document_changes += 1;
             return;
         }
         if (std.mem.eql(u8, method, "Page.fileChooserOpened")) {
@@ -948,6 +1228,8 @@ pub const Session = struct {
             if (!std.mem.eql(u8, str(p.get("frameId")), page.mainFrameId())) return;
             try replace(self.allocator, &page.url, str(p.get("url")));
             page.same_document_navigated = true;
+            self.move(&self.pages_state);
+            try self.happened(page, .navigation, 0, page.url, null);
             return;
         }
         if (std.mem.eql(u8, method, "Page.frameNavigated")) {
@@ -968,6 +1250,7 @@ pub const Session = struct {
             page.next_document_from = null;
             try page.console.split(self.allocator, if (from) |id| page.console.indexFrom(id) else null);
             try page.network.split(self.allocator, page.mainFrameId());
+            for ([_]*u64{ &page.console_state, &page.network_state, &page.content_state, &self.pages_state }) |state| self.move(state);
             if (from == null) page.clearCssSheets(self.allocator);
             // A new document: its "load" is still to come (`new_document`).
             const shown_again = std.mem.eql(u8, str(p.get("type")), "BackForwardCacheRestore");
@@ -980,6 +1263,7 @@ pub const Session = struct {
                 w.navigation_started = true;
                 if (shown_again) w.navigation_finished = true;
             };
+            try self.happened(page, .navigation, 0, page.url, null);
             return;
         }
         if (std.mem.eql(u8, method, "Runtime.executionContextCreated")) {
@@ -991,6 +1275,8 @@ pub const Session = struct {
             // FrameManager #onExecutionContextCreated: the main world by
             // isDefault, the utility world by its name; no other.
             const is_default = if (aux.object.get("isDefault")) |d| d == .bool and d.bool else false;
+            // A new document, in one of its frames.
+            if (is_default) page.document_changes += 1;
             const world: World = if (is_default) .main else if (std.mem.eql(u8, str(context.get("name")), utility_world_name)) .utility else return;
             try self.addContext(page, id.integer, str(aux.object.get("frameId")), world);
             return;
@@ -1015,9 +1301,10 @@ pub const Session = struct {
         if (std.mem.eql(u8, method, "Runtime.consoleAPICalled")) {
             const id = p.get("executionContextId") orelse return;
             if (id != .integer or !page.isMainWorld(id.integer)) return;
-            if (try console.fromConsoleApi(self.allocator, p)) |message| try page.console.add(self.allocator, message);
+            if (try console.fromConsoleApi(self.allocator, p)) |message| try self.heard(page, message);
             return;
         }
+        if (std.mem.eql(u8, method, "CSS.styleSheetRemoved")) return page.dropCssSheet(self.allocator, str(p.get("styleSheetId")));
         if (std.mem.eql(u8, method, "CSS.styleSheetAdded")) {
             const header_val = p.get("header") orelse return;
             if (header_val != .object) return;
@@ -1051,7 +1338,7 @@ pub const Session = struct {
             return;
         }
         if (std.mem.eql(u8, method, "Log.entryAdded")) {
-            if (try console.fromLogEntry(self.allocator, p)) |message| try page.console.add(self.allocator, message);
+            if (try console.fromLogEntry(self.allocator, p)) |message| try self.heard(page, message);
             return;
         }
         if (std.mem.eql(u8, method, "Fetch.requestPaused")) {
@@ -1059,16 +1346,37 @@ pub const Session = struct {
         }
         if (std.mem.startsWith(u8, method, "Network.")) {
             const name = method["Network.".len..];
+            const known = [_][]const u8{ "requestWillBeSent", "responseReceived", "responseReceivedExtraInfo", "loadingFailed" };
+            for (known) |listed| if (std.mem.eql(u8, name, listed)) self.move(&page.network_state);
             if (std.mem.eql(u8, name, "requestWillBeSent")) return page.network.requestWillBeSent(self.allocator, p);
             if (std.mem.eql(u8, name, "requestWillBeSentExtraInfo")) return page.network.requestWillBeSentExtraInfo(self.allocator, p);
             if (std.mem.eql(u8, name, "responseReceived")) return page.network.responseReceived(self.allocator, p);
             if (std.mem.eql(u8, name, "responseReceivedExtraInfo")) return page.network.responseReceivedExtraInfo(self.allocator, p);
-            if (std.mem.eql(u8, name, "loadingFinished")) return page.network.loadingFinished(p);
-            if (std.mem.eql(u8, name, "loadingFailed")) return page.network.loadingFailed(self.allocator, p);
+            if (std.mem.eql(u8, name, "loadingFinished")) {
+                page.network.loadingFinished(p);
+                return self.requestDone(page, p);
+            }
+            if (std.mem.eql(u8, name, "loadingFailed")) {
+                try page.network.loadingFailed(self.allocator, p);
+                return self.requestDone(page, p);
+            }
+            if (std.mem.eql(u8, name, "webSocketCreated")) return page.socketOpened(self.allocator, str(p.get("requestId")), str(p.get("url")));
+            if (std.mem.eql(u8, name, "webSocketClosed")) return page.socketClosed(self.allocator, str(p.get("requestId")));
+            if (std.mem.eql(u8, name, "webSocketFrameReceived")) {
+                const frame = p.get("response") orelse return;
+                if (frame != .object) return;
+                return self.happened(page, .websocket, 0, page.sockets.get(str(p.get("requestId"))) orelse "", str(frame.object.get("payloadData")));
+            }
+            if (std.mem.eql(u8, name, "eventSourceMessageReceived")) {
+                const request = page.network.byRequestId(str(p.get("requestId")));
+                const words = try std.fmt.allocPrint(self.allocator, "{s}: {s}", .{ str(p.get("eventName")), str(p.get("data")) });
+                defer self.allocator.free(words);
+                return self.happened(page, .eventsource, 0, if (request) |r| r.url else "", words);
+            }
             return;
         }
         if (std.mem.eql(u8, method, "Runtime.exceptionThrown")) {
-            if (try console.fromException(self.allocator, p)) |message| try page.console.add(self.allocator, message);
+            if (try console.fromException(self.allocator, p)) |message| try self.heard(page, message);
             return;
         }
     }

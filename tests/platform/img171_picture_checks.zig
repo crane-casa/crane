@@ -84,11 +84,12 @@ pub fn expectSamePixels(want: platform.DecodedImage, image: platform.DecodedImag
 
 /// The header and the decode of `bytes` say the same: one error, or one size
 /// ([ruling imgdecode1-1]). Whatever they say, the pixels are as many as the
-/// size asks for, and nothing of what was in their memory before: two decodes,
-/// each into memory that is full of something else, are the same. Returns what
-/// the decode said of its picture, null for no picture.
+/// size asks for, and nothing of what was in memory before: two decodes, each
+/// into memory that is full of something else, and on a stack that is, are the
+/// same. Returns what the decode said of its picture, null for no picture.
 pub fn expectSound(format: Format, bytes: []const u8, with: platform.ImageLimits) !?platform.ImageDecodeStatus {
     const header = format.metadata(bytes, with);
+    fillStack(0);
     const image = format.decode(testing.allocator, bytes, with) catch |err| {
         try testing.expectError(err, header);
         return null;
@@ -100,11 +101,21 @@ pub fn expectSound(format: Format, bytes: []const u8, with: platform.ImageLimits
     try testing.expectEqual(@as(usize, image.width) * image.height * 4, image.pixels.slice().len);
     if (image.status == .complete) try testing.expect(!image.empty);
     var used: Used = .{ .child = testing.allocator };
+    // (As a float it is 12, and so is each half of a double of any size that is seen.)
+    fillStack(0x41);
     const again = try format.decode(used.allocator(), bytes, with);
     defer testing.allocator.free(again.pixels.slice());
     try testing.expectEqual(image.status, again.status);
     try testing.expectEqualSlices(u8, image.pixels.slice(), again.pixels.slice());
     return image.status;
+}
+
+/// Leaves `byte` all over the stack that a decoder's frames will lie on: what it
+/// does not write itself it finds there (GitHub #1573).
+noinline fn fillStack(byte: u8) void {
+    var below: [256 << 10]u8 = undefined;
+    @memset(&below, byte);
+    std.mem.doNotOptimizeAway(&below);
 }
 
 /// The answers of Chrome for the fixtures' cuts and damaged bytes: a line a

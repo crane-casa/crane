@@ -453,6 +453,7 @@ pub fn createWindowRealm(options: *const engine.WindowRealmOptions) Error!Contex
     // object is made, since a realm that is not a secure context exposes no
     // [SecureContext] construct (WebIDL 3.3.13).
     realm.secure_context = options.secure_context;
+    realm.emulates = options.emulates;
 
     // WebIDL 3.7: the global's exposed constructs. Those every Window
     // realm has are lazy data properties of Window's instance template, which
@@ -838,6 +839,8 @@ pub fn bindWindowToGlobal(
     // Its [SecureContext] ones, in a realm that is not a secure context
     // (WebIDL 3.3.13): cookieStore, caches, showOpenFilePicker...
     interface_bindings.Window.hideSecureContextMembers(isolate, context, global);
+    // What a page has while its tab emulates a phone or touch.
+    if (realm.emulates.any()) interface_bindings.Window.installEmulatedProperties(context, global);
 
     // HTML 7.3.3, named access on the Window: WindowProperties, on the chain
     // since its template, wrapped with the realm's anchor (Blink
