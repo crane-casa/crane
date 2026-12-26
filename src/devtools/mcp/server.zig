@@ -191,7 +191,7 @@ pub const McpServer = struct {
             .session = session,
             .tools_json = tools_json,
             .protocol = .{
-                .handler = .{ .context = session, .tools_json = tools_json, .call = tools.call, .disabled = tools.disabled },
+                .handler = .{ .context = session, .tools_json = tools_json, .call = tools.call, .disabled = tools.disabled, .heard = Session.clientCame },
                 .info = .{ .name = server_name, .version = server_version },
                 .roots = .{ .context = session, .set = setClientRoots },
             },

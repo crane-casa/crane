@@ -76,6 +76,8 @@ pub const Handler = struct {
     /// a call to it is "Tool <name> disabled", not "not found". Given
     /// `context`, which holds the server's flags.
     disabled: ?*const fn (context: *anyopaque, name: []const u8) bool = null,
+    /// Told of each message of a client's before anything is done about it.
+    heard: ?*const fn (context: *anyopaque) void = null,
 };
 
 pub const ServerInfo = struct {
@@ -130,6 +132,7 @@ pub const Protocol = struct {
     /// Null: nothing to send (a notification, or a response a client sent).
     /// The answer is allocated in `arena`.
     pub fn handle(self: *Protocol, arena: Allocator, text: []const u8) Allocator.Error!?[]u8 {
+        if (self.handler.heard) |heard| heard(self.handler.context);
         const parsed = json.parseFromSliceLeaky(json.Value, arena, text, .{}) catch {
             return try errorMessage(arena, .null, .parse_error, "Parse error", null);
         };
