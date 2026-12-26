@@ -102,8 +102,13 @@ pub fn installDebugInfo(b: *std.Build, exe: *std.Build.Step.Compile, install: *s
 /// from its place. ext4 has a file in memory in pieces of up to 2 MB since
 /// Linux 6.16, and a processor remembers such a piece as one address, or 16 KB
 /// of it: over the performance suite the first instruction TLB missed 39 % less
-/// (GitHub #790). It costs nothing: not a byte of the file, which has no
-/// padding for it, and none of memory.
+/// (GitHub #790). It costs not a byte of the file, which has no padding for it.
+/// On the books it can cost memory: the kernel maps the whole piece at the first
+/// touch of it. An idle crane whose file was read from the disk by its own start
+/// held 27 MB of its code, and 88 when the file had just been written 8 MB at a
+/// time; 9 and 33 since what runs until it rests stands together (GitHub
+/// #1704). The pages are the file's, which the system has once for every process
+/// and takes back when it wants the room.
 pub fn layOut(exe: *std.Build.Step.Compile) void {
     exe.link_z_max_page_size = 2 << 20;
 }

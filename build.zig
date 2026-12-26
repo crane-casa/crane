@@ -6938,13 +6938,13 @@ pub fn build(b: *std.Build) void {
         .target = b.graph.host,
         .optimize = .Debug,
     }) }), "tools-taken_symbols", null).step);
-    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("tools/release/training.zig"),
+    for ([_][]const u8{ "training", "by_use", "first_calls" }) |name| test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path(b.fmt("tools/release/{s}.zig", .{name})),
         .target = b.graph.host,
         .optimize = .Debug,
         .link_libc = true,
         .imports = &.{.{ .name = "static_server", .module = counted_profile_module.import_table.get("static_server").? }},
-    }) }), "tools-training", null).step);
+    }) }), b.fmt("tools-{s}", .{name}), null).step);
 
     // ========================================================================
     // The thread-local block check
@@ -9808,8 +9808,9 @@ fn countedFixture(b: *std.Build, tool: *std.Build.Step.Compile, target: std.Buil
             library.root_module.addCSourceFile(.{ .file = owner.path("tests/release/counted_library.c") });
             const optimized = kit_build.optimizeAtLink(owner, .{ .name = name, .target = module.resolved_target.?.result, .tool = optimizer, .code = &.{compiled.getEmittedLlvmBc()}, .archives = &.{library.getEmittedBin()}, .counts = counts, .least_counted_percent = counted_bar.least_percent });
             const exe = owner.addExecutable(.{ .name = name, .root_module = owner.createModule(.{ .target = module.resolved_target, .optimize = module.optimize, .link_libc = true }) });
-            for (optimized.objects) |object| exe.root_module.addObjectFile(object);
             exe.root_module.linkLibrary(library);
+            linkArranged(exe, optimized);
+            for (optimized.objects) |object| exe.root_module.addObjectFile(object);
             return .{ .exe = exe, .optimized = optimized };
         }
     };
@@ -9827,6 +9828,19 @@ fn countedFixture(b: *std.Build, tool: *std.Build.Step.Compile, target: std.Buil
     merge.addPrefixedFileArg("--functions=", recording.optimized.functions.?);
     merge.addArgs(&.{ "--target=test", "--commit=none" });
     const profile = merge.addPrefixedOutputFileArg("--out=", "counted.profile");
+    // What runs until it rests, and what with a page: it sums, and its library
+    // does.
+    if (kit_build.arrangesByUse(target.result)) for ([_][]const u8{ "--at-rest=", "--run=" }, [_][]const []const u8{ &.{}, &.{"library"} }) |of, with| {
+        const calls = b.addRunArtifact(tool);
+        calls.addArg("calls");
+        calls.addPrefixedArtifactArg("--program=", recording.exe);
+        merge.addPrefixedFileArg(of, calls.addPrefixedOutputFileArg("--out=", "calls"));
+        // As long as an agent may take in a session (training.zig).
+        calls.addArgs(&.{ "--quiet-ms=60000", "--" });
+        calls.addArgs(with);
+        // What the program prints.
+        _ = calls.captureStdOut(.{});
+    };
     merge.addDirectoryArg(counters);
     // What it says of its work.
     _ = merge.captureStdErr(.{});
@@ -9876,9 +9890,29 @@ fn linkWhole(b: *std.Build, engine: *const engine_build.Engine, request: Program
         .counts = counts,
         .least_counted_percent = counted_bar.least_percent,
     });
+    linkArranged(exe, optimized);
     for (optimized.objects) |object| exe.root_module.addObjectFile(object);
     platform_build.layOut(exe);
     return .{ exe, optimized };
+}
+
+/// Has `exe` link the archives that `optimized` has marked in the places of its
+/// own, and put what is marked in front (kit_build.zig `Optimized.archives`).
+fn linkArranged(exe: *std.Build.Step.Compile, optimized: kit_build.Optimized) void {
+    const arranged = optimized.archives orelse return;
+    var next: usize = 0;
+    for (exe.root_module.link_objects.items) |*object| {
+        const archive = switch (object.*) {
+            .static_path => true,
+            .other_step => |made| !made.isDynamicLibrary(),
+            .system_lib, .assembly_file, .c_source_file, .c_source_files, .win32_resource_file => false,
+        };
+        if (!archive) continue;
+        object.* = .{ .static_path = arranged[next] };
+        next += 1;
+    }
+    std.debug.assert(next == arranged.len);
+    exe.setLinkerScript(optimized.script.?);
 }
 
 /// Everything `compiled` would link, on `into`, in the order in which Zig puts it
