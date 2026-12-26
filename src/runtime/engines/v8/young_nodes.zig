@@ -116,6 +116,8 @@ pub const Young = struct {
     room: usize = 0,
     /// How many of them, from the first, lived through the young collection under way.
     lived: usize = 0,
+    /// How many places the list needs: as many as were on it when it was last emptied, or an eighth less than before (`isTooLong`).
+    needed: usize = 0,
     /// How many of them the last one dropped, and whether that was less than half: the page keeps what it makes.
     last_gone: usize = 0,
     most_lived: bool = false,
@@ -338,8 +340,7 @@ pub const Young = struct {
         self.shared.dropped.* += gone;
         if (comptime layout.compared) self.shared.spare_count.* += gone;
         registry.dropped_in_place += gone -| (registry.released.items.len - waiting);
-        // A page's burst leaves no block behind.
-        if (self.room > least_room and all.len < self.room / 8) self.giveBack(registry.allocator);
+        if (self.isTooLong(all.len)) self.giveBack(registry.allocator);
     }
 
     /// Those of `all` that are dead go, and their number is the answer; the others are the first of the list, where they are now. The nodes
@@ -376,6 +377,31 @@ pub const Young = struct {
         return gone;
     }
 
+    /// A collection empties the list, which had `made` wrappers: whether its block is eight times as long as it needs. A page that makes
+    /// many again and again writes where it wrote before (GitHub #1417), and a page's burst is forgotten after a dozen collections.
+    fn isTooLong(self: *Young, made: usize) bool {
+        self.needed = @max(made, self.needed - self.needed / 8);
+        return self.room > least_room and self.needed < self.room / 8;
+    }
+
+    /// How many bytes its block has more than an agent that rests needs.
+    pub fn roomToGive(self: *const Young) usize {
+        return (self.room - @min(self.room, @max(self.list().len, least_room))) * @sizeOf(*Anchor);
+    }
+
+    /// The agent rests, or memory is short (`Registry.giveRoomBack`).
+    pub fn giveRoomBack(self: *Young, allocator: std.mem.Allocator) void {
+        if (comptime !enabled) return;
+        self.apart();
+        self.needed = 0;
+        if (self.roomToGive() == 0) return;
+        // (The next one goes the slow way, and has its place there.)
+        const count = self.list().len;
+        self.lived = count;
+        self.giveBack(allocator);
+        self.lived = 0;
+    }
+
     /// The list's block is as long as what lived needs, or `least_room`; the next one is made as long as it is needed again.
     fn giveBack(self: *Young, allocator: std.mem.Allocator) void {
         const room = @max(least_room, self.lived);
@@ -400,9 +426,10 @@ pub const Young = struct {
     fn settleAll(self: *Young, registry: *Registry) void {
         const all = self.list();
         if (all.len != 0) ffi.v8_NodeWrappers_Settle(registry.isolate, all.ptr, all.len);
+        const too_long = self.isTooLong(all.len);
         self.close();
-        // The list's block with them: a page that has made what it keeps makes no more, and the next that makes many has one as soon.
-        if (self.room != 0) node_wrappers.freeRaw(*Anchor, registry.allocator, self.first[0..self.room]);
+        if (!too_long) return;
+        node_wrappers.freeRaw(*Anchor, registry.allocator, self.first[0..self.room]);
         self.first = nowhere;
         self.next = nowhere;
         self.end = nowhere;

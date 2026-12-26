@@ -74,7 +74,7 @@ test "node650: the room that a page's collections need no more goes though the p
     try makesAndCollects(&page, 20);
     try testing.expect((try Lists.of(&page)).released_room >= many / 3);
     // counted wait: a round is one more collection that finds twenty dead.
-    for (0..40) |_| try makesAndCollects(&page, 20);
+    for (0..60) |_| try makesAndCollects(&page, 20);
     const lists = try Lists.of(&page);
     try testing.expect(lists.released_room < many / 100);
     try testing.expect(lists.young_room < many / 10);

@@ -225,10 +225,11 @@ pub const DroppedSlots = extern struct {
     }
 };
 
-/// The capacity `Registry.released` keeps after a drain empties it: P2 kept
-/// its high-water mark (24 B times the most wrappers one collection found)
-/// for the agent's life (design 7 P4, "From P2's measurements").
+/// The least capacity that `Registry.released` has behind a drain.
 const released_floor = 64;
+
+/// How many bytes of room the lists of an agent have when it is worth a turn of a resting loop to give them back (`hasRoomToGive`).
+const room_to_give = 64 * 1024;
 
 /// A node's pending-activity keeps (engine.keepPlatformObjectAlive), counted.
 const Keep = struct {
@@ -261,6 +262,10 @@ pub const Registry = struct {
     /// counted in Debug builds alone).
     left_in_place: u64 = 0,
     released: std.ArrayListUnmanaged(Released) = .empty,
+    /// The most that waited in it since it was last empty, and the room that it keeps for the next collections: as much as the last needed,
+    /// or an eighth less than before (`shrinkReleased`).
+    most_released: usize = 0,
+    released_room: usize = 0,
     /// The wrappers that no collection has seen, which have no handle of V8's.
     young: @import("young_nodes.zig").Young = .{},
     /// The young collection's under way (v8_Isolate_SetDroppedSlots).
@@ -456,6 +461,7 @@ pub const Registry = struct {
     fn drain(self: *Registry, at: At) bool {
         if (self.ended or self.isHeldBack()) return false;
         self.held_back = false;
+        self.most_released = @max(self.most_released, self.released.items.len);
         const queue = if (at == .walks_end) null else if (@import("isolate_templates.zig").getTemplateStorage(self.isolate)) |storage| storage.deferred_teardown else null;
         if (at == .in_script and self.left_by_step != 0 and self.left_by_step < self.released.items.len) {
             while (self.left_by_step != 0) _ = self.letGoOf(0, self.left_by_step, queue, .safe_point);
@@ -652,12 +658,38 @@ pub const Registry = struct {
         self.judged = .{ .fresh = fresh, .waiting = waiting, .callback = innermost };
     }
 
-    /// The list a drain emptied keeps a small capacity, not its high water.
+    /// The list that a drain emptied keeps the room that the page's collections need, and not its high water: that was 24 bytes for each of
+    /// the most wrappers that one collection ever found, for the agent's life (design 7 P4). With no room at all, as it was until GitHub
+    /// #1417, a page that makes a hundred thousand nodes from one full collection to the next had two megabytes from the system at each, page
+    /// by page, and gave them back behind it. Collections that find little come between those, so what was needed is forgotten slowly. When
+    /// the agent rests, all of it goes (`giveRoomBack`).
     fn shrinkReleased(self: *Registry) void {
-        if (self.released.items.len != 0 or self.released.capacity <= released_floor) return;
+        if (self.released.items.len != 0) return;
+        self.released_room = @max(self.most_released, self.released_room - self.released_room / 8);
+        self.most_released = 0;
+        const room = @max(released_floor, self.released_room);
+        if (self.released.capacity <= room * 4) return;
+        self.setReleasedRoom(room);
+    }
+
+    /// `released`, which is empty, has room for `room`.
+    fn setReleasedRoom(self: *Registry, room: usize) void {
         freeRaw(Released, self.allocator, self.released.allocatedSlice());
         self.released = .empty;
-        self.released.ensureTotalCapacityPrecise(self.allocator, released_floor) catch {};
+        self.released.ensureTotalCapacityPrecise(self.allocator, room) catch {};
+    }
+
+    /// Whether the lists of an agent that rests have room that is worth it.
+    pub fn hasRoomToGive(self: *const Registry) bool {
+        const released = if (self.released.items.len == 0) self.released.capacity else 0;
+        return released * @sizeOf(Released) + self.young.roomToGive() >= room_to_give;
+    }
+
+    /// The agent rests, or memory is short: its lists have no more room than what is in them needs, until a collection has more to write.
+    pub fn giveRoomBack(self: *Registry) void {
+        self.released_room = 0;
+        if (self.released.items.len == 0 and self.released.capacity > released_floor) self.setReleasedRoom(released_floor);
+        self.young.giveRoomBack(self.allocator);
     }
 
     /// Every node wrapper's reference goes, its anchor's slot cleared and the

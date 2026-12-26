@@ -2786,6 +2786,8 @@ pub fn notifyMemoryPressure(agent: *Agent, level: engine.MemoryPressure) void {
             if (!teardownsHeld(entered.isolate)) {
                 if (deferredTeardownOf(entered.isolate)) |queue| queue.drainAll();
             }
+            // Its lists are written, and their room is the page's no more (node_wrappers.zig `giveRoomBack`).
+            if (@import("node_wrappers.zig").registryOf(entered.isolate)) |registry| registry.giveRoomBack();
         },
         .moderate => ffi.v8_Isolate_MemoryPressureNotification(entered.isolate, .moderate),
     }

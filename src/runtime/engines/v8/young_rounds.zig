@@ -34,6 +34,10 @@
 //! size. A page whose young collections have dropped much (`much_dropped`) since the last full one has one when it has rested for longer
 //! (`long_rest_ns`): V8 marks beside the page for it and reduces what it holds, as for a moderate memory pressure.
 //!
+//! AND THE LISTS that its collections write (node_wrappers.zig, young_nodes.zig). They keep their room while the page works, a megabyte or two
+//! in one that makes a hundred thousand nodes from one collection to the next. An agent that has rested and has nothing to collect gives it
+//! back.
+//!
 //! JavaScriptCore has a timer for each kind of collection, the sooner the more was made (Source/JavaScriptCore/heap/GCActivityCallback.cpp
 //! didAllocate, EdenGCActivityCallback.cpp, FullGCActivityCallback.cpp), and Gecko collects a nursery that a page has not filled for a while
 //! (js/src/gc/Nursery.cpp, Nursery::isUnderused). To use the time when a page rests is U. Degenbaev, J. Eisinger, M. Ernst, R. McIlroy and H. Payer, "Idle Time Garbage
@@ -47,6 +51,7 @@ const std = @import("std");
 const platform = @import("platform");
 const ffi = @import("ffi.zig");
 const isolate_templates = @import("isolate_templates.zig");
+const node_wrappers = @import("node_wrappers.zig");
 
 /// What the objects of an agent hold more than after its last collection when it is time for the next. It is half of the least that V8 lets
 /// a page's memory grow by after a collection before it begins to mark for a full one (8 MB: 15.7.112.43 and 16.0.141.32
@@ -144,8 +149,10 @@ pub const Pace = struct {
         objects: Objects = .{},
         /// When the agent will have rested, by the monotonic clock; 0 when it does not rest, and `over` when it was looked at.
         due: u64 = 0,
-        /// What is looked at then: its young objects, or all.
-        what: enum(u8) { young, all } = .young,
+        /// What is looked at then: its young objects, all of them, or the lists of its collections.
+        what: What = .young,
+
+        pub const What = enum(u8) { young, all, lists };
 
         const over = std.math.maxInt(u64);
     };
@@ -217,17 +224,16 @@ pub const Pace = struct {
     }
 
     /// The event loop has nothing to do at `now`. The agent's objects are `objects`, and its young collections have dropped `dropped` of them
-    /// since the last full one: how long from here it may wait until that is looked at. Null: for as long as it likes. Not at the young ones
-    /// alone where those that the agent asked for found little dead. (What V8's own found while a page was loaded says nothing of what is
-    /// left of that, and it is looked at once.)
-    pub fn untilRest(self: *Pace, objects: Objects, dropped: u64, now: u64) ?u64 {
-        const young = objects.grown >= least_at_rest and (self.waits != .for_ours or self.isOver());
-        if (!young and dropped < much_dropped) {
+    /// since the last full one; `lists`: those of its collections have room to give. How long from here it may wait until that is looked at.
+    /// Null: for as long as it likes. Not at the young ones alone where those that the agent asked for found little dead. (What V8's own
+    /// found while a page was loaded says nothing of what is left of that, and it is looked at once.)
+    pub fn untilRest(self: *Pace, objects: Objects, dropped: u64, lists: bool, now: u64) ?u64 {
+        const what: Rest.What = if (objects.grown >= least_at_rest and (self.waits != .for_ours or self.isOver())) .young else if (dropped >= much_dropped) .all else if (lists) .lists else {
             self.rest = .{};
             return null;
-        }
-        if (self.rest.due == 0 or !std.meta.eql(self.rest.objects, objects) or (self.rest.what == .young) != young) {
-            self.rest = .{ .objects = objects, .due = now + if (young) rest_ns else long_rest_ns, .what = if (young) .young else .all };
+        };
+        if (self.rest.due == 0 or !std.meta.eql(self.rest.objects, objects) or self.rest.what != what) {
+            self.rest = .{ .objects = objects, .due = now + if (what == .all) long_rest_ns else rest_ns, .what = what };
         }
         return if (self.rest.due == Rest.over) null else self.rest.due -| now;
     }
@@ -326,6 +332,10 @@ noinline fn collectsAtRest(isolate: *ffi.Isolate, storage: *isolate_templates.Is
         },
         // V8 marks beside the page from here, and ends that in tasks of its own.
         .all => ffi.v8_Isolate_MemoryPressureNotification(isolate, .moderate),
+        .lists => {
+            if (node_wrappers.registryOf(isolate)) |registry| registry.giveRoomBack();
+            return false;
+        },
     }
     return true;
 }
@@ -336,8 +346,9 @@ pub fn untilRest(isolate: *ffi.Isolate) ?u64 {
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return null;
     const objects = objectsOf(storage, if (storage.external_memory) |memory| memory.grown() else 0);
     const dropped = ffi.v8_Isolate_DroppedSinceFull(isolate);
+    const lists = if (node_wrappers.registryOf(isolate)) |registry| registry.hasRoomToGive() else false;
     // (No clock is read for a page that makes nothing.)
-    return storage.young_pace.untilRest(objects, dropped, if (objects.grown < least_at_rest and dropped < much_dropped) 0 else platform.monotonicNow().ns);
+    return storage.young_pace.untilRest(objects, dropped, lists, if (objects.grown < least_at_rest and dropped < much_dropped and !lists) 0 else platform.monotonicNow().ns);
 }
 
 /// `nodes`: what of it the agent's nodes hold.
