@@ -414,7 +414,7 @@ Release-note: **Short bold lead** (#123): one plain sentence a user can read.
 - **The public-text guard** is the one that cleans commit subjects (`changes.leaks`): no lane name, ruling id, host, local path, queue number, warm slot or process word, and no note line that starts with `#`. A note that fails it is **refused at publish**: it is never printed, and its merge falls back as an untrailered one.
 - **A merge with no usable trailer** (every merge before 2026-12-17, and any the integrator forgets) falls back to its cleaned subject under "### Other changes", and the publish step prints `WARNING release notes: commit <sha> (<subject>): <why>` for each one in the nightly's log, so a gap is never silently flat. A direct commit that cleans to tooling (docs, tests, merge-gate and the like) is left out without a warning.
 - A window with no trailer at all still asks the written-summary seam (`prose.zig`, the model on OpenRouter) for the summary above the lines, as before; one trailered merge turns the seam off for that nightly. The seam stays only for those old windows.
-- **The check before a merge**: `merge_gate --check-message=<file>` on the drafted merge message (tools/merge_gate.zig). It uses `changes.checkMessage`, the code the publish step runs.
+- **The check before a merge**: `merge_gate --check-message=<file>` on the drafted merge message (tools/merge_gate.zig). It uses `changes.checkMessage`, the code the publish step runs, and it alone refuses a note that names one or two of Chrome, Firefox and Safari and not all three (the user, 2026-12-26): the publish step prints such a note, because a merge that is made keeps it.
 
 ### Release host prerequisites
 

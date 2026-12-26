@@ -920,15 +920,51 @@ fn noteProblem(a: Allocator, note: Note) !?Bad {
     return null;
 }
 
+/// The browsers that `text` leaves out when it names one of the three, as
+/// words for the refusal; null when it names none or all of them. A note about
+/// what has one maker - the DevTools Protocol, the clients that speak it, the
+/// engine - is no comparison and passes.
+///
+/// Crane is a browser of its own and is compared with all three (the user,
+/// 2026-12-26; golden rule 2). The notes of 2026-12-25 said "as in Chrome" ten
+/// times, and nobody could see whether the other two do the same.
+fn browsersLeftOut(text: []const u8) ?[]const u8 {
+    const one_maker = [_][]const u8{ "devtools", "playwright", "puppeteer", "v8" };
+    for (one_maker) |w| if (std.ascii.findIgnoreCase(text, w) != null) return null;
+    const names = [3][]const []const u8{ &.{ "chrom", "blink" }, &.{ "firefox", "gecko" }, &.{ "safari", "webkit" } };
+    var named: usize = 0;
+    for (names, 0..) |words, i| for (words) |w| {
+        if (std.ascii.findIgnoreCase(text, w) != null) named |= @as(usize, 1) << @intCast(i);
+    };
+    return switch (named) {
+        0b000, 0b111 => null,
+        0b001 => "Firefox and Safari",
+        0b010 => "Chrome and Safari",
+        0b100 => "Chrome and Firefox",
+        0b011 => "Safari",
+        0b101 => "Firefox",
+        0b110 => "Chrome",
+        else => unreachable,
+    };
+}
+
 /// What is wrong with a merge message's release note, null when it is fine:
-/// trailers present and valid, every note public text. The merge check
+/// trailers present and valid, every note public text that compares Crane with
+/// all three browsers or with none. The merge check
 /// (tools/merge_gate.zig --check-message) prints it.
 pub fn checkMessage(a: Allocator, message: []const u8) !?Bad {
     switch (try parseTrailers(a, message)) {
         .none => return .{ .reason = "the message has no Release-note-category trailer (the nightly's notes are grouped by it)", .add = add_both },
         .bad => |b| return b,
         .notes => |notes| {
-            for (notes) |n| if (try noteProblem(a, n)) |bad| return bad;
+            for (notes) |n| {
+                if (try noteProblem(a, n)) |bad| return bad;
+                // Asked here and not at publish: a merge that is made keeps its note.
+                if (browsersLeftOut(n.text)) |left| return .{
+                    .reason = try std.fmt.allocPrint(a, "the Release-note names a browser and says nothing of {s}", .{left}),
+                    .add = "say what each of Chrome, Firefox and Safari does (or that one was not asked), or say what Crane does and name none",
+                };
+            }
             return null;
         },
     }
