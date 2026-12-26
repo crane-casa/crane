@@ -70,6 +70,7 @@ const proxy_rules = @import("proxy_rules.zig");
 const address_space = @import("address_space.zig");
 const platform = @import("platform");
 const user_agent = @import("../internal/user_agent.zig");
+const MissingIcons = @import("missing_icons.zig").MissingIcons;
 const Share = @import("kit_curl_share").Share;
 const NetworkThread = @import("scheduler.zig").NetworkThread;
 const TrustStore = @import("kit_curl_share").trust.Store;
@@ -155,6 +156,8 @@ pub const NetworkContext = struct {
     proxy_retry: std.StringHashMapUnmanaged(i128) = .empty,
     /// Browser-owned Fetch permission entries, independently locked.
     preflight_cache: @import("../cors/preflight_cache.zig").PreflightCache,
+    /// The icons of its pages that were not there, independently locked.
+    missing_icons: MissingIcons,
     /// The Browser's HTTP cache: made by `configure` (BrowserConfig
     /// .http_cache), fixed after, so read on any thread without a lock; the
     /// cache locks itself. Null: none (a context a test makes, or a cap of
@@ -382,13 +385,14 @@ pub const NetworkContext = struct {
     };
 
     pub fn init(allocator: Allocator) NetworkContext {
-        return .{ .allocator = allocator, .preflight_cache = .init(allocator), .auth_entries = .init(allocator), .trust = .init(allocator) };
+        return .{ .allocator = allocator, .preflight_cache = .init(allocator), .missing_icons = .init(allocator), .auth_entries = .init(allocator), .trust = .init(allocator) };
     }
 
     /// Forget every answer of a server's that this context keeps: the HTTP
-    /// cache's responses, on the disk level too, with those on their way, and
-    /// the permissions that CORS preflights gave. Any thread. A Profile's
-    /// Browsers share one context, and so its caches.
+    /// cache's responses, on the disk level too, with those on their way, the
+    /// permissions that CORS preflights gave, and the icons that were not
+    /// there. Any thread. A Profile's Browsers share one context, and so its
+    /// caches.
     ///
     /// It is what CDP's Network.clearBrowserCache asks for: Chrome's
     /// NetworkHandler::ClearBrowserCache has the BrowsingDataRemover remove
@@ -398,6 +402,7 @@ pub const NetworkContext = struct {
     pub fn clearCaches(self: *NetworkContext) void {
         if (self.http_cache) |cache| cache.clear();
         self.preflight_cache.clearAll();
+        self.missing_icons.clear();
     }
 
     /// `clearCaches` for one origin, serialized: what a response's
@@ -408,6 +413,7 @@ pub const NetworkContext = struct {
     pub fn clearCachesOf(self: *NetworkContext, origin: []const u8, writer: usize) void {
         if (self.http_cache) |cache| cache.clearOrigin(origin, writer);
         self.preflight_cache.clearOrigin(origin);
+        self.missing_icons.clearOrigin(origin);
     }
 
     /// The end, with the Browser's scope - after every transfer of the
@@ -434,6 +440,7 @@ pub const NetworkContext = struct {
         if (self.http_cache) |cache| cache.close();
         self.http_cache = null;
         self.preflight_cache.deinit();
+        self.missing_icons.deinit();
         self.auth_entries.deinit();
         // Every transfer has ended, so no pool has a user: each share
         // closes the connections it kept.
