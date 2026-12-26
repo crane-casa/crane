@@ -8176,10 +8176,11 @@ fn generatedPseudosOf(element: *runtime.Instance, style: *const ComputedStyle, o
     // and resolving their styles to find that out costs two resolutions per
     // element on every full read (Blink's Element::CanGeneratePseudoElement
     // asks the same bits first). A list item's ::marker always may: the
-    // user agent's list-style makes it.
+    // user agent's list-style makes it. (A fieldset is never one: it acts as
+    // a flow-root, HTML 15.3.12.)
     if (cached.generated.before) out.before = pseudoGenerates(element, "before", true, reader, failed);
     if (cached.generated.after) out.after = pseudoGenerates(element, "after", true, reader, failed);
-    if (display.list_item and (outside_markers or generated_text.isInside(style))) out.marker = pseudoGenerates(element, "marker", false, reader, failed);
+    if (display.list_item and (outside_markers or generated_text.isInside(style)) and !@import("rendered_legend.zig").isFieldset(element)) out.marker = pseudoGenerates(element, "marker", false, reader, failed);
     if (inTopLayerOf(element) and style.keyword(.overlay) == .auto) out.backdrop = pseudoGenerates(element, "backdrop", false, reader, failed);
     return out;
 }

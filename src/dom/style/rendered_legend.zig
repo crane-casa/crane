@@ -12,6 +12,12 @@ const NodeBase = @import("../node_base.zig").NodeBase;
 const instance_bridge = @import("../instance_bridge.zig");
 const element_data = @import("../element_data.zig");
 
+/// Whether `element` is a fieldset, which acts as a flow-root whatever its `display` says of a list item: it has no marker.
+pub fn isFieldset(element: *runtime.Instance) bool {
+    const data = element_data.of(element) orelse return false;
+    return data.name.is(.html, "fieldset");
+}
+
 /// The used `display` of `element`, whose computed style is `style`.
 pub fn usedDisplay(element: *runtime.Instance, style: *const ComputedStyle) Display {
     const display = style.display();
