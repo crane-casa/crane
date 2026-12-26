@@ -36,9 +36,9 @@
 //!   that width); width and height of img, embed, iframe, object, video,
 //!   input type=image and marquee; the aspect ratio from width and height of
 //!   img, video and input type=image (dimension rules) and canvas (integers).
-//!   An img's "dimension attribute source" is taken to be the img itself
-//!   (APPROXIMATION: a picture's selected source with its own width and
-//!   height is not read).
+//!   An img's width and height are those of its "dimension attribute source":
+//!   the source of its picture that names its image, where that has one of the
+//!   two, and else the img itself (`takeSourceOf`).
 
 const std = @import("std");
 const invariant = @import("invariant");
@@ -49,6 +49,7 @@ const runtime = @import("runtime");
 const instance_bridge = @import("../instance_bridge.zig");
 const NodeBase = @import("../node_base.zig").NodeBase;
 const element_data = @import("../element_data.zig");
+const image_sources = @import("../image_sources.zig");
 const font_hints = @import("font_hints.zig");
 const reflection = @import("../reflection.zig");
 
@@ -143,6 +144,17 @@ pub const Attributes = struct {
         const border = data.findValue(null, "border") orelse return;
         self.set(.table_border, border);
         self.set(.table_rules, data.findValue(null, "rules"));
+    }
+
+    /// What the image `node`, `image`, has from the source of its picture that is its *dimension attribute source* (HTML 4.8.4.3.9
+    /// "update the source set", step 5.12): the width and the height of that alone, none of the image's own. (Chrome 160, Firefox 162
+    /// and Safari 27.3 keep what the image's own attribute maps to where the source's is there and maps to nothing, as a percentage
+    /// does to the aspect ratio. Its image is another one, with another shape: by the text the source's stand in their place.)
+    pub fn takeSourceOf(self: *Attributes, image: *runtime.Instance, node: *NodeBase) void {
+        if (!isHtmlNamed(node.parent_node orelse return, "picture")) return;
+        const data = element_data.of(image_sources.dimensionSource(image) orelse return) orelse return;
+        self.set(.width, data.findValue(null, "width"));
+        self.set(.height, data.findValue(null, "height"));
     }
 
     pub fn any(self: Attributes) bool {

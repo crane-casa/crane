@@ -86,6 +86,8 @@ INCLUDE = [
     ('html/rendering/non-replaced-elements/tables/table-rules-computed-style.html', 'computed styles of a table and its cells; no picture'),
     ('html/rendering/non-replaced-elements/tables/table-ua-stylesheet.html', 'computed styles of a table and its cells; no picture'),
     ('html/rendering/replaced-elements/attributes-for-embedded-content-and-images/img-empty-alt-replaced.html', 'the height of pictures that did not load: nothing with an empty alternative text, and else its text (#1505)'),
+    # And what an image has from the source of its picture (15.4.3; #1680).
+    ('html/rendering/replaced-elements/attributes-for-embedded-content-and-images/picture-aspect-ratio.html', 'computed styles of images whose picture has sources with a width and a height'),
     ('html/interaction/focus/', 'focus, autofocus and sequential navigation; the tentative files that depend on a grid or a visual order are out below'),
     ('html/semantics/interactive-elements/', 'dialog, details and summary'),
 
@@ -2151,6 +2153,8 @@ EXCLUSION_EXCEPTIONS = {
     'html/rendering/replaced-elements/attributes-for-embedded-content-and-images/img-empty-alt-replaced.html': 'html/rendering/',
     # The tracks of a grid beside those of grid lanes, which are out: every browser passes it.
     'css/css-grid/grid-lanes/grid-lanes-grid-template-columns-computed-withcontent.html': 'css/css-grid/grid-lanes/',
+    # What the source of a picture makes of its image's (#1680).
+    'html/rendering/replaced-elements/attributes-for-embedded-content-and-images/picture-aspect-ratio.html': 'html/rendering/',
 }
 
 
