@@ -710,9 +710,6 @@ the host has since it alone knows why a name stands for nothing - no import
 map has it, an entry of null, an address outside its folder; the engine makes
 the error and throws it. Null is neither: the host has no memory or no
 settings object, a TypeError in the engine's own words), `promiseRejectionTracker` (HostPromiseRejectionTracker, with
-the rejection reason), `reportPromiseJobException` (HTML HostEnqueuePromiseJob
-resolve a module specifier given the module's realm and base URL - null is
-the TypeError), `promiseRejectionTracker` (HostPromiseRejectionTracker, with
 the rejection reason, and a mark on one of a script whose errors are muted, of
 which the host tells the agent's inspector alone), `reportPromiseJobException` (HTML HostEnqueuePromiseJob
 step 2.4: a promise job that itself ended with an exception - a capability's
