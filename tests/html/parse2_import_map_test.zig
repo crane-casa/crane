@@ -28,12 +28,16 @@ const Page = struct {
     browser: *browser_mod.Browser,
 
     fn init() !Page {
+        return load(page_text);
+    }
+
+    fn load(html: []const u8) !Page {
         const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "" });
         errdefer browser.deinit();
         const url = site ++ "/app/page.html";
         try browser.navigateWithOptions(url, .window, .{ .skip_load = true });
         const page = browser.current_context orelse return error.NoPage;
-        try page.loadHTML(page_text, .{ .base_url = url });
+        try page.loadHTML(html, .{ .base_url = url });
         try loop_settle.settle(browser);
         return .{ .browser = browser };
     }
@@ -218,6 +222,22 @@ fn aMapThatCannotBeRead() !void {
     try page.addMap("{\"import\": {}}", "nothing");
     try page.addMap("{\"imports\": {\"a\": \"/a.js\"}}", "nothing");
     try page.expect(&.{.{ "a", "/a.js" }});
+}
+
+/// A page with two maps, as a server puts one beside each part of it: a module imports a name of each.
+fn twoMapsOfAPage() !void {
+    var page: Page = try .load(
+        \\<!doctype html><script>globalThis.answers = null; addEventListener('error', (e) => { answers = [e.message]; });</script>
+        \\<script type="importmap">{"imports": {"a": "data:text/javascript,export default 'of the first'"}}</script>
+        \\<script type="importmap">{"imports": {"b": "data:text/javascript,export default 'of the second'"}}</script>
+        \\<script type="module">import a from "a"; import b from "b"; answers = [a, b];</script>
+    );
+    defer page.deinit();
+    try page.expectAnswers(&.{ .{ "a", "of the first" }, .{ "b", "of the second" } });
+}
+
+test "parse2_import_map: a module imports the names of both maps of its page" {
+    try helpers.onFreshThread(twoMapsOfAPage);
 }
 
 test "parse2_import_map: an entry for a folder stands for what is in it, and the narrowest scope is asked first" {
