@@ -15,6 +15,11 @@
 //! it was inlined into (scripts/build-v8.sh, "THE CHECKS") - and the
 //! symbols package carries that list as `v8-checks.tsv`: a failed check is
 //! answered with its line.
+//!
+//! A program built with -Dstrip-programs has no names to ask for. The same commit
+//! built without that option has the same machine code, and answers for it:
+//! `-- <that build> --crashed=<the program that crashed> [<entry>]`. The two are
+//! compared first, byte for byte of their code (`sameCode`).
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -196,14 +201,17 @@ fn codeOf(arena: Allocator, program: *const Program) ![]const Code {
 }
 
 /// Whether two programs have the same machine code at the same addresses: then the
-/// names and the lines of one are the other's. Not compared yet.
+/// names and the lines of one are the other's.
 pub fn sameCode(arena: Allocator, a: *const Program, b: *const Program) !bool {
-    _ = .{ arena, a, b };
+    const of_a = try codeOf(arena, a);
+    const of_b = try codeOf(arena, b);
+    if (of_a.len == 0 or of_a.len != of_b.len) return false;
+    for (of_a, of_b) |x, y| if (x.address != y.address or !std.mem.eql(u8, x.bytes, y.bytes)) return false;
     return true;
 }
 
 fn usage() noreturn {
-    std.debug.print("usage: zig build crash-symbols -- <program> [--checks=<" ++ checks_name ++ ">] [<crash entry>]\n", .{});
+    std.debug.print("usage: zig build crash-symbols -- <program> [--checks=<" ++ checks_name ++ ">] [--crashed=<the program that crashed, built with -Dstrip-programs>] [<crash entry>]\n", .{});
     std.process.exit(2);
 }
 
@@ -216,11 +224,14 @@ pub fn main(init: std.process.Init) !void {
     var program_path: ?[]const u8 = null;
     var entry_path: ?[]const u8 = null;
     var checks_path: ?[]const u8 = null;
+    var crashed_path: ?[]const u8 = null;
     var args = try init.minimal.args.iterateAllocator(arena);
     _ = args.next();
     while (args.next()) |arg| {
         if (std.mem.startsWith(u8, arg, "--checks=")) {
             checks_path = arg["--checks=".len..];
+        } else if (std.mem.startsWith(u8, arg, "--crashed=")) {
+            crashed_path = arg["--crashed=".len..];
         } else if (std.mem.startsWith(u8, arg, "--")) {
             usage();
         } else if (program_path == null) {
@@ -242,10 +253,18 @@ pub fn main(init: std.process.Init) !void {
     }
     var program = try Program.load(arena, io, path, entry.arch orelse builtin.cpu.arch);
     try openLines(&program, arena);
-    if (entry.build_id.len > 0 and program.build_id.len > 0 and !std.mem.eql(u8, entry.build_id, program.build_id)) {
-        std.debug.print("crash-symbols: the entry is of build {s}, {s} is {s}: its names and lines would be another program's\n", .{ entry.build_id, path, program.build_id });
+    // The program that the entry is of: one without names has them from `program`,
+    // whose code is the same.
+    const crashed = if (crashed_path) |stripped| try Program.load(arena, io, stripped, entry.arch orelse builtin.cpu.arch) else program;
+    if (entry.build_id.len > 0 and crashed.build_id.len > 0 and !std.mem.eql(u8, entry.build_id, crashed.build_id)) {
+        std.debug.print("crash-symbols: the entry is of build {s}, {s} is {s}: its names and lines would be another program's\n", .{ entry.build_id, crashed_path orelse path, crashed.build_id });
+        if (crashed_path == null) std.debug.print("crash-symbols: for a program made with -Dstrip-programs, name it too: --crashed=<it>\n", .{});
         std.process.exit(1);
     }
+    if (crashed_path) |stripped| if (!try sameCode(arena, &program, &crashed)) {
+        std.debug.print("crash-symbols: the machine code of {s} is not that of {s}: build the commit that crashed, for the same target and with the same options, only without -Dstrip-programs\n", .{ path, stripped });
+        std.process.exit(1);
+    };
     const checks: ?[]const u8 = Io.Dir.cwd().readFileAlloc(io, checks_path orelse try std.fs.path.join(arena, &.{ std.fs.path.dirname(path) orelse ".", checks_name }), arena, .limited(1 << 28)) catch |err| switch (err) {
         error.FileNotFound => if (checks_path == null) null else return err,
         else => return err,
