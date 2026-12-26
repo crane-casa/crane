@@ -1,0 +1,5 @@
+<!doctype html><meta charset=utf-8><title>workerframe</title><body><script>/*prelude*/
+quietly(() => { const s = new SharedWorker('/shared.js'); s.port.onmessage = () => {}; s.port.start(); });
+const w = new Worker('/worker.js?' + any(1e6)); w.onmessage = () => {}; later(() => { if (any(2)) w.terminate(); }, any(1500));
+matchMedia('(min-width: 300px)').onchange = () => {}; later(() => { if (any(3) === 0) location.reload(); }, any(3000));
+</script></body>
