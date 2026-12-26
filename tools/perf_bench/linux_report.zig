@@ -1465,6 +1465,31 @@ const Week = struct {
         return n;
     }
 
+    const Heaviest = struct { workload: []const u8, ms: f64, of_ms: f64 };
+
+    /// The test that makes up more than a quarter of `e`'s total time over the
+    /// tests that all who ran there finished: such a total is one test's as much
+    /// as it is the browser's. Null where there is none, and where the tests are
+    /// so few that one of them is bound to be.
+    fn heaviest(week: *const Week, e: EngineName) ?Heaviest {
+        var most: Heaviest = .{ .workload = "", .ms = 0, .of_ms = 0 };
+        var n: usize = 0;
+        for (week.tests) |t| {
+            for (week.who) |other| {
+                if (figure(week.rows.getPtrConst(other).get(t) orelse break, .time) == null) break;
+            } else {
+                const ms = figure(week.rows.getPtrConst(e).get(t).?, .time).?;
+                n += 1;
+                most.of_ms += ms;
+                if (ms > most.ms) {
+                    most.workload = t;
+                    most.ms = ms;
+                }
+            }
+        }
+        return if (n >= 20 and most.ms * 4 > most.of_ms) most else null;
+    }
+
     /// "1 of Crane's 6 and 2 of Safari's 9": the runs that were left out, of
     /// those each browser made. Null where there were none.
     fn slowRuns(week: *const Week, arena: Allocator) !?[]const u8 {
@@ -1496,7 +1521,7 @@ fn writeNoSafari(w: W, p: *const Page, week: ?*const Week) !void {
 /// ran there finished, and beside it how often each is behind another. Its Crane
 /// is that day's, which the page says where it is not this round's. No times and
 /// no cycles of a week in which macOS slowed Safari's pages down (`slowTests`).
-fn writeMac(w: W, p: *const Page, week: *const Week) !void {
+fn writeMac(w: W, p: *const Page, week: *const Week, says: ?[]const u8) !void {
     const arena = p.arena;
     try w.print("<section id=\"safari\"><h2>On a Mac, with Safari</h2>\n<p class=\"cap\">Safari runs only on macOS, so a Mac runs the tests once a week: {s}, ", .{try dayText(arena, week.day(), true)});
     for (week.who, 0..) |e, i| {
@@ -1513,7 +1538,16 @@ fn writeMac(w: W, p: *const Page, week: *const Week) !void {
     if (now == null or !std.mem.eql(u8, now.?.version, buildOf(week.m, week.round, .crane).?.version)) {
         try w.print(" Crane has changed since {s}.", .{try dayText(arena, week.day(), Civil.of(week.day()).y != Civil.of(roundDay(p.rows.m, p.round, .crane)).y)});
     }
+    if (says) |text| {
+        try w.writeByte(' ');
+        try html.text(w, text);
+    }
     const slow = week.slowTests();
+    if (!slow.tooMany()) for (week.who) |e| if (week.heaviest(e)) |one| {
+        try w.writeAll(" One test, <code>");
+        try html.text(w, one.workload);
+        try w.print("</code>, is {d:.2} of {s}&rsquo;s {d:.2} seconds.", .{ one.ms / 1000, e.label(), one.of_ms / 1000 });
+    };
     if (slow.tooMany()) try w.print(" Safari&rsquo;s times and cycles are left out: macOS ran {d} of its {d} tests on the slow cores, because its window was not visible. They are being measured again.", .{ slow.tests, slow.of }) else if (try week.slowRuns(arena)) |runs| try w.print(" Left out of the times and cycles are runs that the Mac made at under 3 GHz: {s}.", .{runs});
     if (buildOf(week.m, week.round, .safari).?.engine_info.stand_in) |of| {
         try w.writeAll("</p>\n<p class=\"cap\">Safari&rsquo;s times, cycles and instructions are those of its engine in a web view of the system, with the slowing of hidden pages off; Chrome and Firefox run headless. Safari&rsquo;s memory is that of the whole browser.");
@@ -1820,7 +1854,7 @@ pub fn render(arena: Allocator, in: Inputs, o: report.Options) !report.Output {
     try writePanels(w, &p, writeTests);
     try w.writeAll("</section>\n</div>\n");
     try writeChanges(w, arena, m, p.round);
-    if (week) |*x| try writeMac(w, &p, x);
+    if (week) |*x| try writeMac(w, &p, x, in.week_words);
     try writeMethod(w, &p);
     try w.writeAll("<footer class=\"foot\"><p>Written by <code>tools/perf_bench</code> from the benchmark journals.</p></footer>\n</main>\n<div class=\"tip\" id=\"tip\" hidden></div>\n<script>\n" ++ script ++ "</script>\n");
     try w.print("<script src=\"{s}site.js\" defer></script>\n</body>\n</html>\n", .{o.assets});

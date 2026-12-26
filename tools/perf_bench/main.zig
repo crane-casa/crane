@@ -1489,8 +1489,23 @@ test "what the rounds say of themselves is read from their directories, with a j
 /// What the newest week below `dir_path` that has a journal says of itself: the
 /// file `remark.txt` beside the journal.
 fn readWeekWords(arena: Allocator, io: Io, dir_path: []const u8) !?[]const u8 {
-    _ = .{ arena, io, dir_path };
-    return null;
+    var dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch |err| fail("{s}: {t}", .{ dir_path, err });
+    defer dir.close(io);
+    var newest: []const u8 = "";
+    var entries = dir.iterate();
+    while (try entries.next(io)) |e| {
+        // "week-2026-12-26": the later day is the later text.
+        if (!std.mem.startsWith(u8, e.name, "week-") or std.mem.order(u8, e.name, newest) != .gt) continue;
+        dir.access(io, try std.fmt.allocPrint(arena, "{s}/journal.jsonl", .{e.name}), .{}) catch continue;
+        newest = try arena.dupe(u8, e.name);
+    }
+    const path = try std.fmt.allocPrint(arena, "{s}/{s}", .{ newest, linux_report.Remark.file });
+    const bytes = dir.readFileAlloc(io, path, arena, .limited(1 << 16)) catch |err| switch (err) {
+        error.FileNotFound, error.NotDir => return null,
+        else => fail("{s}/{s}: {t}", .{ dir_path, path, err }),
+    };
+    const text = std.mem.trim(u8, bytes, " \t\r\n");
+    return if (text.len == 0) null else text;
 }
 
 test "the words of the newest week on a Mac are read from beside its journal, and none of an older one (GitHub #1799)" {
@@ -1562,7 +1577,7 @@ fn writeLinuxReport(arena: Allocator, io: Io, args: *const Args) !void {
     }
     const site_url = args.get("site-url") orelse report.default_site_url;
     const remarks = try readRemarks(arena, io, args.need("journals"));
-    const page = try linux_report.render(arena, .{ .linux = &linux, .remarks = remarks, .safari = safari }, .{ .site_url = site_url });
+    const page = try linux_report.render(arena, .{ .linux = &linux, .remarks = remarks, .safari = safari, .week_words = if (args.get("safari")) |dir| try readWeekWords(arena, io, dir) else null }, .{ .site_url = site_url });
     const archive_page = try linux_report.renderArchive(arena, &archive, .{ .site_url = site_url });
     const out_dir = args.need("out");
     const written = try writePageFiles(io, arena, out_dir, page);
