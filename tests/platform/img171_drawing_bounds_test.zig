@@ -218,6 +218,87 @@ test "gradients that are looked for too often are not drawn, and are looked for 
     }
 }
 
+fn append(text: *Text, comptime what: []const u8, times: usize) !void {
+    for (0..times) |_| try text.appendSlice(testing.allocator, what);
+}
+
+/// `count` times `tag` in a mask, where nothing is drawn, and what is `seen`; with a document type, and a namespace for the prefix `n`.
+fn unseen(declared: []const u8, namespace: []const u8, tag: []const u8, count: usize) !Text {
+    var text: Text = .empty;
+    errdefer text.deinit(testing.allocator);
+    try text.print(testing.allocator, "<!DOCTYPE svg [{s}]><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\" xmlns:n=\"{s}\"><mask>", .{ declared, namespace });
+    for (0..count) |_| try text.appendSlice(testing.allocator, tag);
+    try append(&text, "</mask>" ++ seen, 1);
+    return text;
+}
+
+test "what the XML parser does for each tag is the drawing's work, whether the tag is shown or not" {
+    const long = try testing.allocator.alloc(u8, 40_000);
+    defer testing.allocator.free(long);
+    @memset(long, 'u');
+    // The parser goes along all attributes that the document type declares for an element, for each of its tags; and for each attribute that is a namespace, or in
+    // one, it writes the namespace's name anew. None of these files is larger than 300 KB, and each was a picture after some billions of instructions.
+    const Kind = struct { count: usize = 0, name: []const u8 = "", value: ?[]const u8 = null, namespace: []const u8 = "u", tag: []const u8 = "<x/>" };
+    for ([_]Kind{
+        .{ .count = 8_000, .name = "a" },
+        .{ .count = 8_000, .name = "a", .value = "" },
+        .{ .count = 400, .name = "n:a", .value = "" },
+        .{ .count = 400, .name = "xmlns:a", .value = "u" },
+        .{ .count = 1, .name = "xmlns:a", .value = long },
+        .{ .namespace = long, .tag = "<x n:x=\"\"/>" },
+    }) |kind| {
+        errdefer std.debug.print("{d} attributes {s}, {s}\n", .{ kind.count, kind.name, kind.tag });
+        var declared: Text = .empty;
+        defer declared.deinit(testing.allocator);
+        try append(&declared, "<!ATTLIST x", 1);
+        for (0..kind.count) |i| {
+            try declared.print(testing.allocator, " {s}{d} CDATA ", .{ kind.name, i });
+            if (kind.value) |value| try declared.print(testing.allocator, "\"{s}\"", .{value}) else try append(&declared, "#IMPLIED", 1);
+        }
+        try append(&declared, ">", 1);
+        // A few tags are nothing.
+        var few = try unseen(declared.items, kind.namespace, kind.tag, 20);
+        defer few.deinit(testing.allocator);
+        try expectWhole(few.items);
+        var many = try unseen(declared.items, kind.namespace, kind.tag, 10_000);
+        defer many.deinit(testing.allocator);
+        try testing.expectError(error.Corrupt, draw(many.items));
+        // A file with style sheets is read for them before.
+        many.shrinkRetainingCapacity(many.items.len - "</svg>".len);
+        try append(&many, "<style/></svg>", 1);
+        try testing.expectError(error.Corrupt, svg.metadata(many.items, checks.limits));
+    }
+}
+
+test "the text of an entity is no more than ten times the file, or eight megabytes" {
+    // Drawings are made of entities in entities: 10,000 squares of 700 bytes.
+    var honest: Text = .empty;
+    defer honest.deinit(testing.allocator);
+    try append(&honest, "<!DOCTYPE svg [<!ENTITY a \"<rect width='1' height='1'/>\">", 1);
+    inline for (.{ "b", "c", "d" }, .{ "&a;", "&b;", "&c;" }) |name, of| {
+        try append(&honest, "<!ENTITY " ++ name ++ " \"", 1);
+        try append(&honest, of, 10);
+        try append(&honest, "\">", 1);
+    }
+    try append(&honest, "]><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\">", 1);
+    try append(&honest, "&d;", 10);
+    try append(&honest, "</svg>", 1);
+    try expectWhole(honest.items);
+    // A file of 400 KB, most of it a comment, and 25 times as much of an entity.
+    var entity: Text = .empty;
+    defer entity.deinit(testing.allocator);
+    try append(&entity, "<!ENTITY a \"<!--", 1);
+    try append(&entity, "x", 290);
+    try append(&entity, "-->\">", 1);
+    var text = try unseen(entity.items, "u", "&a;", 35_000);
+    defer text.deinit(testing.allocator);
+    text.shrinkRetainingCapacity(text.items.len - "</svg>".len);
+    try append(&text, "<!--", 1);
+    try append(&text, "x", 300_000);
+    try append(&text, "--></svg>", 1);
+    try testing.expectError(error.Corrupt, draw(text.items));
+}
+
 /// So many lines in a row, each as far to the right as the text `step` says.
 fn steps(comptime step: []const u8) !Text {
     var text = try begin(10, 10);
