@@ -225,6 +225,7 @@ pub const HTMLDirectoryElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };

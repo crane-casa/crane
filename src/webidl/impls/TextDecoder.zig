@@ -142,7 +142,7 @@ pub fn call_constructor(instance: *runtime.Instance, label: webidl.Opt(runtime.D
     // Step 1: Get encoding from label (§4.2 get an encoding), "utf-8" when it was not given.
     const enc = if (!label.was_passed) encoding_mod.UTF_8 else encoding_mod.getEncoding(label.value.asSlice()) orelse {
         // Step 2: If encoding is failure, throw RangeError
-        return ImplError.InvalidEncoding;
+        return runtime.exception_text.failWith(error.InvalidEncoding, "{f} is not the label of an encoding.", .{runtime.exception_text.quoted(label.value.asSlice())});
     };
 
     // Step 2: If encoding is replacement, throw RangeError

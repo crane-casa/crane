@@ -60,6 +60,9 @@ fn indicate(document: *runtime.Instance, does: enum { scroll, stay }) void {
             // Step 3.7: "Move the sequential focus navigation starting point to
             // target."
             if (live.isLive()) @import("focused_area.zig").moveStartPoint(document, target);
+            // An animation element of SVG begins, or its timeline goes to where
+            // it does (SMIL Animation 3.6.5).
+            if (live.isLive()) @import("smil/document_animations.zig").followLink(target);
         },
     }
 }

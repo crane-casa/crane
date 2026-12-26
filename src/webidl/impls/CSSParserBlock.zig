@@ -1,69 +1,48 @@
 //! Implementation for CSSParserBlock interface
+//!
+//! https://wicg.github.io/css-parser-api/#cssparserblock
 
 const std = @import("std");
-const runtime = @import("runtime");
+const dom = @import("dom");
+const engine = @import("engine");
 const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
-const enums = @import("enums");
-const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
+const runtime = @import("runtime");
+const records = dom.css_parser_records;
 const CSSParserBlock = interfaces.CSSParserBlock;
 
 pub const State = CSSParserBlock.State;
 
-pub const ImplError = error{
-    NotImplemented,
-};
+const Attributes = struct { name: runtime.DOMString, body: []const *runtime.Instance };
+pub const InternalState = dom.dictionary_event.DictionaryObject(CSSParserBlock, Attributes);
+pub const initOwn = InternalState.initOwn;
+pub const deinitOwn = InternalState.deinitOwn;
 
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
-
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
-}
-
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
+/// The draft's comment says "[]", "{}" or "()" for the name, and no step refuses another: the page has the name that it gave.
 pub fn call_constructor(instance: *runtime.Instance, name: runtime.DOMString, body: []const *runtime.Instance) !void {
-    _ = instance;
-    _ = name;
-    _ = body;
-    // TODO: Implement constructor logic with parameters
+    return InternalState.keep(instance, Attributes{ .name = name, .body = body });
 }
 
-/// Getter for name
 pub fn get_name(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    _ = instance;
-    return error.NotImplemented;
+    return InternalState.get(instance, .name);
 }
 
-/// Getter for body
 pub fn get_body(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    _ = instance;
-    return error.NotImplemented;
+    return InternalState.get(instance, .body);
 }
 
-/// Stringifier - serialize method for toString
 pub fn serialize(instance: *runtime.Instance) anyerror!runtime.USVString {
-    // TODO: CSS Parser API stringification of CSSParserBlock (https://wicg.github.io/css-parser-api/). Until then, the placeholder - as a copy: the binding frees
-    // the string toString() returns, and freeing a literal faulted in
-    // Allocator.free's memset.
-    return instance.ctx.allocator.dupe(u8, "[object]");
+    return records.textOf(instance, &write);
+}
+
+fn write(instance: *runtime.Instance, text: *records.Text) !void {
+    const name = try InternalState.get(instance, .name);
+    const body: engine.Owned = .{ .value = try InternalState.get(instance, .body) };
+    defer body.release();
+    // The bracket that the name begins with, what is in the block, and the bracket that closes it.
+    const brackets: []const u8 = for ([_][]const u8{ "[]", "{}", "()" }) |pair| {
+        if (std.mem.startsWith(u8, name.asSlice(), pair[0..1])) break pair;
+    } else "";
+    if (brackets.len != 0) try text.add(brackets[0..1]);
+    try text.addTokens(body.value);
+    if (brackets.len != 0) try text.add(brackets[1..]);
 }

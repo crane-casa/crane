@@ -2011,7 +2011,7 @@ fn loadImport(realm: runtime.Context, base: ImportBase, specifier: []const u8, t
     // Steps 7.1.4-7.1.5 (for the one request an import() makes): an
     // unsupported type is a TypeError.
     const module_type = module_script.moduleTypeFromAttribute(type_attribute) orelse
-        return finishImportWithTypeError(realm, request, "Unsupported module type");
+        return refuseImport(realm, request, .{ .wrong_type = type_attribute orelse "" });
 
     // Steps 8-9: resolve a module specifier against the referrer's base URL,
     // or reject with its TypeError.
@@ -2025,7 +2025,7 @@ fn loadImport(realm: runtime.Context, base: ImportBase, specifier: []const u8, t
         .document => document_base orelse "",
     };
     const url = module_script.resolve(&env, specifier, base_url) orelse
-        return finishImportWithTypeError(realm, request, "Failed to resolve module specifier");
+        return refuseImport(realm, request, .{ .unresolved = specifier });
     defer window.ctx.allocator.free(url);
 
     // Step 14: fetch a single imported module script. A Window's starts
@@ -2082,6 +2082,13 @@ fn loadImport(realm: runtime.Context, base: ImportBase, specifier: []const u8, t
 fn finishImportWithTypeError(realm: runtime.Context, request: *engine.ImportRequest, message: []const u8) void {
     const exception = engine.createSimpleException(realm, .TypeError, message) catch
         return finishImport(request, .{ .failure = runtime.JSValue.jsUndefined });
+    defer exception.release();
+    finishImport(request, .{ .failure = exception.value });
+}
+
+/// `finishImportWithTypeError`, with the words for what was refused.
+fn refuseImport(realm: runtime.Context, request: *engine.ImportRequest, refusal: module_script.Refusal) void {
+    const exception = refusal.typeError(realm) orelse return finishImport(request, .{ .failure = runtime.JSValue.jsUndefined });
     defer exception.release();
     finishImport(request, .{ .failure = exception.value });
 }
@@ -2216,7 +2223,7 @@ fn dynamicImportSteps(data: ?*anyopaque) void {
 
     // A null graph is a failed fetch: TypeError.
     const graph = module_script.fetchImportedModuleScriptGraph(&env, task.url, task.module_type) orelse
-        return finishImportWithTypeError(realm, task.request, "Failed to fetch dynamically imported module");
+        return refuseImport(realm, task.request, .{ .not_fetched = task.url });
 
     finishImportWithGraph(realm, task.request, graph);
 }
@@ -2254,7 +2261,7 @@ fn finishImportWithGraph(realm: runtime.Context, request: *engine.ImportRequest,
 fn dynamicModuleGraphDone(data: *anyopaque, result: ?*module_script.ModuleScript) void {
     const task: *DynamicImportTask = @ptrCast(@alignCast(data));
     defer task.destroy();
-    const graph = result orelse return finishImportWithTypeError(task.realm, task.request, "Failed to fetch dynamically imported module");
+    const graph = result orelse return refuseImport(task.realm, task.request, .{ .not_fetched = task.url });
     finishImportWithGraph(task.realm, task.request, graph);
 }
 
@@ -2308,7 +2315,7 @@ fn dynamicModuleGraphGone(data: *anyopaque) void {
 fn dynamicModuleGraphAborted(data: *anyopaque) void {
     const task: *DynamicImportTask = @ptrCast(@alignCast(data));
     defer task.destroy();
-    finishImportWithTypeError(task.realm, task.request, "Failed to fetch dynamically imported module");
+    refuseImport(task.realm, task.request, .{ .not_fetched = task.url });
 }
 
 // =============================================================================

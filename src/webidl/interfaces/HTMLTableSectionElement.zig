@@ -242,6 +242,7 @@ pub const HTMLTableSectionElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };

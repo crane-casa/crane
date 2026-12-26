@@ -348,7 +348,7 @@ pub fn call_postMessage(instance: *runtime.Instance, message: runtime.JSValue) a
     if (!eligibleForMessaging(instance)) return;
     // "2. If this's closed flag is true, then throw an "InvalidStateError"
     // DOMException."
-    if (internal.closed) return error.InvalidStateError;
+    if (internal.closed) return runtime.exception_text.fail(error.InvalidStateError, "This channel is closed.");
     // "3. Let serialized be StructuredSerialize(message). Rethrow any
     // exceptions."
     const allocator = instance.ctx.allocator;

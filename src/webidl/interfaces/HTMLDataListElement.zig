@@ -231,6 +231,7 @@ pub const HTMLDataListElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };

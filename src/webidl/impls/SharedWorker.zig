@@ -393,7 +393,7 @@ fn encodingParseScriptURL(instance: *runtime.Instance, allocator: std.mem.Alloca
     if (relevantWindow(instance)) |window| {
         if (interfaces.Window.get_document(window) catch null) |document| {
             const serialized = (try @import("dom").encoding_parse.encodingParseAndSerialize(document, script_url)) orelse
-                return error.SyntaxError;
+                return runtime.exception_text.invalidURL(error.SyntaxError, script_url);
             defer document.ctx.allocator.free(serialized);
             return allocator.dupe(u8, serialized);
         }

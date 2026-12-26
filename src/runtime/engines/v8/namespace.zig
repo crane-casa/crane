@@ -192,9 +192,9 @@ fn webidlLength(comptime Namespace: type, comptime zig_name: []const u8) c_int {
 /// handed it - and that exception stays pending, script's own object, as the
 /// interface binding's throwMemberError leaves it
 /// (docs/lessons/architecture-a-pending-script-exception-is-not-a-new-host-error.md).
-fn throwOperationError(isolate: *v8.Isolate, context: *v8.Context, err: anyerror) void {
+fn throwOperationError(isolate: *v8.Isolate, context: *v8.Context, err: anyerror, member: runtime.exception_text.Member) void {
     if (err == error.ExceptionPending) return;
-    conv.throwWebIDLErrorFromContext(isolate, context, @errorName(err));
+    conv.throwWebIDLErrorFromContextFor(isolate, context, @errorName(err), member);
 }
 
 /// `call_<name>__<k>`: overload k of an overloaded operation (AGENTS.md,
@@ -465,7 +465,7 @@ pub fn V8Namespace(comptime Namespace: type) type {
                         return;
                     };
                     const result = getter_fn(realm) catch |err| {
-                        throwOperationError(isolate, context, err);
+                        throwOperationError(isolate, context, err, .{ .kind = .getter, .interface_name = namespace_name, .member_name = attribute.name });
                         return;
                     };
                     defer freeStringResult(return_type, realm.getAllocator(), result);
@@ -568,6 +568,7 @@ pub fn V8Namespace(comptime Namespace: type) type {
 
         fn generateCallback(comptime method: MethodInfo) v8.FunctionCallback {
             const namespace_fn = @field(Namespace, method.zig_name);
+            const operation_member: runtime.exception_text.Member = .{ .kind = .operation, .interface_name = namespace_name, .member_name = method.name };
             const fn_type_info = @typeInfo(@TypeOf(namespace_fn)).@"fn";
             const declared_return = fn_type_info.return_type orelse void;
             // What a successful call returns: the payload of an error union.
@@ -586,6 +587,7 @@ pub fn V8Namespace(comptime Namespace: type) type {
                     if (comptime overloadSetFor(method.zig_name)) |set| {
                         if (forwardToOverload(set, info)) return;
                     }
+                    runtime.exception_text.beginBindingCall();
                     const isolate = info.getIsolate();
                     // OWNED (every v8_* return is a Global the caller owns),
                     // and a Global<Context> keeps its realm - the whole page -
@@ -631,11 +633,7 @@ pub fn V8Namespace(comptime Namespace: type) type {
                     };
 
                     if (argc < required_params) {
-                        conv.throwTypeError(
-                            isolate,
-                            "Not enough arguments: expected " ++
-                                std.fmt.comptimePrint("{d}", .{required_params}),
-                        );
+                        throwOperationError(isolate, context, @import("conversion_texts.zig").tooFew(required_params, argc), operation_member);
                         return;
                     }
 
@@ -777,20 +775,21 @@ pub fn V8Namespace(comptime Namespace: type) type {
                         // NaN and the infinities - `CSS.px(Infinity)`
                         // converted before lane bindfix1.
                         const v8_value = info.get(js_arg_idx);
-                        args[i] = interface.convertArgChecked(
+                        args[i] = interface.convertCallArg(
                             ParamType,
                             comptime argModeOf(method.zig_name, i),
                             allocator,
                             isolate,
                             context,
                             v8_value,
+                            js_arg_idx,
                         ) catch |err| {
                             // A conversion that ran script that threw - a
                             // valueOf, a toString - has that exception
                             // pending, and it is the call's ("? ToNumber(V)",
                             // WebIDL 3.2.7 step 1): a TypeError thrown over it
                             // replaced script's own object.
-                            if (err != error.ExceptionPending) conv.throwTypeError(isolate, "Type error in argument");
+                            throwOperationError(isolate, context, err, operation_member);
                             return;
                         };
                         converted = i + 1;
@@ -804,7 +803,7 @@ pub fn V8Namespace(comptime Namespace: type) type {
                     // the getter path and the interface binding throw it.
                     const result: return_type = if (comptime return_type != declared_return)
                         completion catch |err| {
-                            throwOperationError(isolate, context, err);
+                            throwOperationError(isolate, context, err, operation_member);
                             return;
                         }
                     else

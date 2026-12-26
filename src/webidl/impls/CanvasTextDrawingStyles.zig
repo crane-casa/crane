@@ -132,7 +132,7 @@ pub fn set_lang(instance: *runtime.Instance, value: runtime.DOMString) anyerror!
 /// assigning a new font value" (dom.canvas_2d.parseFont).
 pub fn set_font(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
     const state = try stateOf(instance);
-    const font = (try dom.canvas_2d.parseFont(state.allocator, value.asSlice())) orelse return;
+    const font = (try dom.canvas_2d.parseFont(state.allocator, value.asSlice(), dom.canvas_2d.elementOf(instance))) orelse return;
     defer state.allocator.free(font);
     try state.drawing.setText(state.allocator, "font", font, dom.canvas_2d.DrawingState.initial_font);
 }

@@ -127,11 +127,15 @@ fn targetElement(instance: *runtime.Instance) !*runtime.Instance {
     return internal.target.hold.get() orelse error.InvalidStateError;
 }
 
+fn notFormAssociated() error{NotSupportedError} {
+    return runtime.exception_text.fail(error.NotSupportedError, "The element of these internals is not form-associated.");
+}
+
 fn formAssociatedTarget(instance: *runtime.Instance) !*runtime.Instance {
     const target = try targetElement(instance);
-    const data = ce.get(target) orelse return error.NotSupportedError;
-    const definition = data.definition orelse return error.NotSupportedError;
-    if (!definition.form_associated) return error.NotSupportedError;
+    const data = ce.get(target) orelse return notFormAssociated();
+    const definition = data.definition orelse return notFormAssociated();
+    if (!definition.form_associated) return notFormAssociated();
     return target;
 }
 

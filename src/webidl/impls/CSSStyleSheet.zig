@@ -132,9 +132,17 @@ pub fn get_rules(instance: *runtime.Instance) anyerror!*runtime.Instance {
     return ruleList(instance);
 }
 
+fn anotherOrigins() error{SecurityError} {
+    return runtime.exception_text.fail(error.SecurityError, "The rules of a style sheet of another origin cannot be read or changed.");
+}
+
+fn beingReplaced() error{NotAllowedError} {
+    return runtime.exception_text.fail(error.NotAllowedError, "The rules of this style sheet are being replaced.");
+}
+
 fn ruleList(instance: *runtime.Instance) !*runtime.Instance {
     const record = try recordOf(instance);
-    if (!record.origin_clean) return error.SecurityError;
+    if (!record.origin_clean) return anotherOrigins();
     return dom.style.objects.sheetRules(record, instance.ctx);
 }
 
@@ -160,8 +168,8 @@ pub fn direct_rules(object: *const runtime.Instance) error{AskGeneric}!?*const r
 /// Spec: https://drafts.csswg.org/cssom-1/#dom-cssstylesheet-insertrule
 pub fn call_insertRule(instance: *runtime.Instance, rule: typedefs.CSSOMString, index: webidl.Opt(u32)) anyerror!u32 {
     const record = try recordOf(instance);
-    if (!record.origin_clean) return error.SecurityError;
-    if (record.disallow_modification) return error.NotAllowedError;
+    if (!record.origin_clean) return anotherOrigins();
+    if (record.disallow_modification) return beingReplaced();
     return dom.style.cssom.insertRule(instance, .{ .sheet = record }, rule.asSlice(), index.getOrDefault(0), .{ .forbid_import = record.constructed });
 }
 
@@ -171,8 +179,8 @@ pub fn call_insertRule(instance: *runtime.Instance, rule: typedefs.CSSOMString, 
 /// rules at index."
 pub fn call_deleteRule(instance: *runtime.Instance, index: u32) anyerror!void {
     const record = try recordOf(instance);
-    if (!record.origin_clean) return error.SecurityError;
-    if (record.disallow_modification) return error.NotAllowedError;
+    if (!record.origin_clean) return anotherOrigins();
+    if (record.disallow_modification) return beingReplaced();
     try dom.style.cssom.removeRule(instance, .{ .sheet = record }, index);
 }
 
@@ -186,7 +194,9 @@ pub fn call_deleteRule(instance: *runtime.Instance, index: u32) anyerror!void {
 /// Spec: https://drafts.csswg.org/cssom-1/#synchronously-replace-the-rules-of-a-cssstylesheet
 pub fn call_replaceSync(instance: *runtime.Instance, text: runtime.USVString) anyerror!void {
     const record = try recordOf(instance);
-    if (!record.constructed or record.disallow_modification) return error.NotAllowedError;
+    if (!record.constructed) return runtime.exception_text.fail(error.NotAllowedError, "Only a style sheet that a constructor made has its rules replaced.");
+    if (record.disallow_modification) return beingReplaced();
+
     try dom.style.cssom.replaceRules(instance, record, text);
 }
 
@@ -228,7 +238,7 @@ pub fn call_addRule(instance: *runtime.Instance, selector: webidl.Opt(runtime.DO
     try rule.append(allocator, '}');
     const at: u32 = if (index.wasPassed()) index.getValue() else blk: {
         const record = try recordOf(instance);
-        if (!record.origin_clean) return error.SecurityError;
+        if (!record.origin_clean) return anotherOrigins();
         const list = try record.rulesOf(instance);
         break :blk @intCast(list.items.len);
     };

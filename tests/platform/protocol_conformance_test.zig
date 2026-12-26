@@ -129,8 +129,10 @@ test "conformance: the bound platform matches every operation" {
     // since webSocketHandshakeText (6.7: the two heads of a WebSocket's
     // handshake as they were on the wire; GitHub #1300); 288 since mapRect (6.9:
     // a part of the viewport in a box that is transformed, and back; GitHub #513);
-    // 289 since textBoxes (6.9: the pieces of a text on its lines; GitHub #1191).
-    try testing.expectEqual(@as(usize, 289), count);
+    // 289 since textBoxes (6.9: the pieces of a text on its lines; GitHub #1191);
+    // 290 since textInk (6.9: how far a text goes and what its letters cover;
+    // GitHub #1442).
+    try testing.expectEqual(@as(usize, 290), count);
 }
 
 test "address space (6.11): this platform reserves, commits, decommits and releases" {

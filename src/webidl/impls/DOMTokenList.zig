@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const runtime = @import("runtime");
+const exception_text = runtime.exception_text;
 const interfaces = @import("interfaces");
 const typedefs = @import("typedefs");
 const enums = @import("enums");
@@ -650,7 +651,7 @@ fn replaceIn(internal: *InternalState, owner: *runtime.Instance, token: runtime.
     const old = token.asSlice();
     const new = newToken.asSlice();
     // Steps 1-2.
-    if (old.len == 0 or new.len == 0) return error.SyntaxError;
+    if (old.len == 0 or new.len == 0) return emptyToken();
     try validateToken(old);
     try validateToken(new);
     var edit: Edit = undefined;
@@ -841,8 +842,12 @@ const ascii_whitespace = " \t\n\r\x0c";
 
 /// Steps 1-2 of add, remove, toggle and replace for one token.
 fn validateToken(token: []const u8) !void {
-    if (token.len == 0) return error.SyntaxError;
-    if (std.mem.indexOfAny(u8, token, ascii_whitespace) != null) return error.InvalidCharacterError;
+    if (token.len == 0) return emptyToken();
+    if (std.mem.indexOfAny(u8, token, ascii_whitespace) != null) return exception_text.failWith(error.InvalidCharacterError, "The token {f} has white space in it.", .{exception_text.quoted(token)});
+}
+
+fn emptyToken() error{SyntaxError} {
+    return exception_text.fail(error.SyntaxError, "A token must not be empty.");
 }
 
 /// The ordered set serializer: the tokens joined by single spaces.

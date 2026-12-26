@@ -232,6 +232,7 @@ pub const HTMLMapElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };

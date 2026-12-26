@@ -107,7 +107,7 @@ const every_event =
     \\  const [type, args] = name === 'CaptureActionEvent' ? ['captureaction', []] : ['x', ['x']];
     \\  let wants = null;
     \\  try { check(new Interface(...args), type, false, faults); } catch (error) {
-    \\    if (/^Illegal constructor/.test(error.message)) { none.push(name); continue; }
+    \\    if (/Illegal constructor$/.test(error.message)) { none.push(name); continue; }
     \\    wants = error;
     \\  }
     \\  if (wants && !(name in members)) { unknown.push(name); continue; }

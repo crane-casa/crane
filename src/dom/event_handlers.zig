@@ -29,7 +29,8 @@ const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
 const Hook = @import("hook.zig").Hook;
-const EventTypeKey = @import("event_listener_list.zig").Key;
+const event_listener_list = @import("event_listener_list.zig");
+const EventTypeKey = event_listener_list.Key;
 
 /// An event handler IDL attribute's value (EventHandler, OnErrorEventHandler,
 /// OnBeforeUnloadEventHandler: nullable callback function types), as the
@@ -57,6 +58,9 @@ pub const Implementation = struct {
     /// listener owns, then the list's block - while its NodeBase and its
     /// rare block still stand (`releaseNodeListeners`).
     release_node_listeners: ?*const fn (*runtime.Instance) void = null,
+    /// `listen` and `unlisten`.
+    listen: ?*const fn (*runtime.Instance, []const u8, *const event_listener_list.Native) anyerror!event_listener_list.Id = null,
+    unlisten: ?*const fn (*runtime.Instance, event_listener_list.Id) void = null,
 };
 
 // process-wide: hook table written once at process start by EventTarget.installHooks (B0); comptime in B9
@@ -319,6 +323,23 @@ pub inline fn set(comptime Handler: type, target: *runtime.Instance, event_type:
 pub fn hasListeners(target: *runtime.Instance) bool {
     const steps = implementation.get() orelse return false;
     return steps.has_listeners(target);
+}
+
+/// `native`, a listener of the platform's own, hears the events of the type
+/// `event_type` at `target` from now on, where a page's listener would that was
+/// added now and does not capture. BORROWED: it stays where it is until
+/// `unlisten`, which takes what this gives, or until `target` has ended.
+pub fn listen(target: *runtime.Instance, event_type: []const u8, native: *const event_listener_list.Native) !event_listener_list.Id {
+    const steps = implementation.get() orelse return error.NotSupported;
+    return (steps.listen orelse return error.NotSupported)(target, event_type, native);
+}
+
+/// `target`'s listener of the platform's own that `listen` gave `id` for hears
+/// nothing any more. Nothing to do where the target has let go of it already
+/// (`eraseAll`).
+pub fn unlisten(target: *runtime.Instance, id: event_listener_list.Id) void {
+    const steps = implementation.get() orelse return;
+    (steps.unlisten orelse return)(target, id);
 }
 
 /// HTML "erase all event listeners and handlers", including activated IDL

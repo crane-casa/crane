@@ -1703,7 +1703,7 @@ const Selectors = struct {
     inline fn entryOf(kept_by: *tree_ordered_map.QueryCaches, text: []const u8) Error!*SelectorQueryCache.Entry {
         return kept_by.selectors.getOrParseEntry(text) catch |err| switch (err) {
             error.OutOfMemory => error.OutOfMemory,
-            else => error.SyntaxError,
+            else => notASelector(text),
         };
     }
 
@@ -3640,8 +3640,13 @@ pub fn selectKindOf(data: ElementData) SelectKind {
 pub fn parse(allocator: std.mem.Allocator, selectors: []const u8) Error!SelectorList {
     return selector.parse(allocator, selectors) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
-        else => error.SyntaxError,
+        else => notASelector(selectors),
     };
+}
+
+fn notASelector(text: []const u8) error{SyntaxError} {
+    const exception_text = @import("runtime").exception_text;
+    return exception_text.failWith(error.SyntaxError, "{f} is not a valid selector.", .{exception_text.quoted(text)});
 }
 
 // ============================================================================
