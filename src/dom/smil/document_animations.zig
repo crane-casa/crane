@@ -407,9 +407,9 @@ pub const DocumentState = struct {
     computed: std.ArrayListUnmanaged(ComputedLayer) = .empty,
     /// The <animateMotion> elements that move their targets, lowest priority first at each.
     motions: std.ArrayListUnmanaged(MotionLayer) = .empty,
-    /// A hash of what `styles` declared at the last computation: a change
-    /// re-keys the document's cached styles.
-    style_signature: u64 = 0,
+    /// Each element whose style has something of `styles` or `computed`, and
+    /// what that was when the style engine was last told of it (`tellStyles`).
+    told: std.ArrayListUnmanaged(Told) = .empty,
     values_dirty: bool = false,
     /// The elements whose class an animation gives, as `giveClasses` left
     /// them: in the order of their addresses.
@@ -445,6 +445,7 @@ pub const DocumentState = struct {
         for (self.styles.items) |*style| style.block.deinit();
         self.styles.deinit(allocator);
         self.computed.deinit(allocator);
+        self.told.deinit(allocator);
         self.motions.deinit(allocator);
         self.classes.deinit(allocator);
         self.excluded.deinit(allocator);
@@ -468,6 +469,26 @@ pub const ComputedLayer = struct {
     /// The animation's simple-time fraction and iteration at the sample.
     fraction: f64,
     repeat: u32,
+
+    /// Everything that its value is made of but the target's own style: each
+    /// frame of an interpolation moves the fraction.
+    fn hash(self: ComputedLayer, hasher: *std.hash.Wyhash) void {
+        const source: usize = @intFromPtr(self.animation.instance);
+        hasher.update(std.mem.asBytes(&source));
+        hasher.update(self.property);
+        hasher.update(&.{0});
+        if (self.fixed) |fixed| hasher.update(fixed) else if (element_data.of(self.animation.instance)) |view| {
+            // An <animate>'s value attributes: changing one while the sample
+            // stands still changes the value.
+            for (value_attribute_names) |name| {
+                hasher.update(view.findValue(null, name) orelse "\x01");
+                hasher.update(&.{0});
+            }
+        }
+        hasher.update(&.{0});
+        hasher.update(std.mem.asBytes(&self.fraction));
+        hasher.update(std.mem.asBytes(&self.repeat));
+    }
 };
 
 /// An <animateMotion> element that moves its target, at the sample (SVG
@@ -2046,8 +2067,7 @@ fn cssValueParses(allocator: Allocator, target: *runtime.Instance, target_name: 
     return css.svg_presentation.parse(context.options(), svg_namespace, target_name, property, value, &assignments) catch false;
 }
 
-/// Each target's override style block, from what its animations declare; a
-/// changed set re-keys the document's cached styles.
+/// Each target's override style block, from what its animations declare.
 ///
 /// An animated transform list is among them: "transform" is the name of a CSS
 /// property, so the animation of it is the property's (SVG Animations 2 2.6),
@@ -2063,20 +2083,11 @@ fn cssValueParses(allocator: Allocator, target: *runtime.Instance, target_name: 
 /// `candidates` are in the order of their targets' addresses.
 fn buildStyles(document: *runtime.Instance, state: *DocumentState, candidates: []const Declared) void {
     const allocator = document.ctx.allocator;
-    var hasher = std.hash.Wyhash.init(0x534d_494c);
     var assignments: std.ArrayList(css.properties.Assignment) = .empty;
     defer assignments.deinit(allocator);
-    var hashed = false;
     for (candidates) |candidate| {
         const target_name = svgName(candidate.target) orelse continue;
         const property = css.svg_presentation.lookup(svg_namespace, target_name, candidate.property) orelse continue;
-        hashed = true;
-        const address: usize = @intFromPtr(candidate.target);
-        hasher.update(std.mem.asBytes(&address));
-        hasher.update(candidate.property);
-        hasher.update(&.{0});
-        hasher.update(candidate.value);
-        hasher.update(&.{0});
         const count = state.styles.items.len;
         if (count == 0 or state.styles.items[count - 1].target.instance != candidate.target) {
             state.styles.append(allocator, .{ .target = Link.to(candidate.target), .block = css.declarations.DeclarationBlock.init(allocator) }) catch continue;
@@ -2093,34 +2104,74 @@ fn buildStyles(document: *runtime.Instance, state: *DocumentState, candidates: [
         if (!parsed) continue;
         _ = style.block.setValidatedProperty(property, assignments.items) catch {};
     }
-    // The computed layers' samples: each frame of an interpolation moves
-    // its value, so it re-keys the cached styles too.
-    for (state.computed.items) |layer| {
-        hashed = true;
-        const address: usize = @intFromPtr(layer.target.instance);
-        const source: usize = @intFromPtr(layer.animation.instance);
-        hasher.update(std.mem.asBytes(&address));
-        hasher.update(std.mem.asBytes(&source));
-        hasher.update(layer.property);
-        hasher.update(&.{0});
-        if (layer.fixed) |fixed| hasher.update(fixed) else if (element_data.of(layer.animation.instance)) |view| {
-            // An <animate>'s value attributes: changing one while the sample
-            // stands still changes the value.
-            for (value_attribute_names) |name| {
-                hasher.update(view.findValue(null, name) orelse "\x01");
-                hasher.update(&.{0});
-            }
-        }
-        hasher.update(&.{0});
-        hasher.update(std.mem.asBytes(&layer.fraction));
-        hasher.update(std.mem.asBytes(&layer.repeat));
+    tellStyles(document, state, candidates);
+}
+
+/// What the animations gave a target's style, as a number: another one, another
+/// style.
+const Told = struct {
+    target: Link,
+    signature: u64,
+
+    fn address(self: Told) usize {
+        return @intFromPtr(self.target.instance);
     }
-    // No override style is 0, the signature a document starts with: a
-    // timeline that sets no CSS property never re-keys the cached styles.
-    const signature: u64 = if (hashed) hasher.final() else 0;
-    if (signature == state.style_signature) return;
-    state.style_signature = signature;
-    if (style_hooks.engineOf(document)) |engine| engine.animatedOverrideStyleChanged();
+};
+
+/// The style engine is told of each target whose style has something else of the
+/// animations' than when it was last told, or has nothing of theirs any more: a
+/// sample changes the style of its target, and of what inherits from it, and of
+/// nothing else. Blink's SmilAnimateUpdate::Apply marks the target alone
+/// (SetNeedsStyleRecalc, kLocalStyleChange), and so do Gecko's
+/// SMILAnimationController::PreTraverseInSubtree (RESTYLE_SMIL) and WebKit's
+/// SVGAttributeAnimator::applyAnimatedStylePropertyChange (invalidateStyle).
+///
+/// `candidates` and `state.computed` are in the order of their targets'
+/// addresses.
+fn tellStyles(document: *runtime.Instance, state: *DocumentState, candidates: []const Declared) void {
+    const allocator = document.ctx.allocator;
+    var before = state.told;
+    defer before.deinit(allocator);
+    state.told = .empty;
+    const engine = style_hooks.engineOf(document) orelse return;
+    var declared: usize = 0;
+    var layered: usize = 0;
+    while (declared < candidates.len or layered < state.computed.items.len) {
+        const target = first: {
+            const own = if (declared < candidates.len) candidates[declared].target else break :first state.computed.items[layered].target.instance;
+            const other = if (layered < state.computed.items.len) state.computed.items[layered].target.instance else break :first own;
+            break :first if (@intFromPtr(own) <= @intFromPtr(other)) own else other;
+        };
+        var hasher = std.hash.Wyhash.init(0x534d_494c);
+        while (declared < candidates.len and candidates[declared].target == target) : (declared += 1) {
+            hasher.update(candidates[declared].property);
+            hasher.update(&.{0});
+            hasher.update(candidates[declared].value);
+            hasher.update(&.{0});
+        }
+        while (layered < state.computed.items.len and state.computed.items[layered].target.instance == target) : (layered += 1) state.computed.items[layered].hash(&hasher);
+        // Without room for one, every style is made again, now and at the next sample.
+        state.told.append(allocator, .{ .target = Link.to(target), .signature = hasher.final() }) catch {
+            state.told.clearRetainingCapacity();
+            return engine.animatedOverrideStyleChanged();
+        };
+    }
+    var was: usize = 0;
+    for (state.told.items) |told| {
+        while (was < before.items.len and before.items[was].address() < told.address()) : (was += 1) tell(engine, document, before.items[was]);
+        if (was < before.items.len and before.items[was].address() == told.address()) {
+            defer was += 1;
+            // Another element may have the place of one that is gone.
+            if (before.items[was].target.isLive() and before.items[was].signature == told.signature) continue;
+        }
+        tell(engine, document, told);
+    }
+    for (before.items[was..]) |gone| tell(engine, document, gone);
+}
+
+fn tell(engine: *@import("../style/engine.zig").StyleEngine, document: *runtime.Instance, told: Told) void {
+    if (!told.target.isLive()) return;
+    engine.animatedDeclarationsChanged(document, instance_bridge.getNodeBase(told.target.instance) orelse return);
 }
 
 /// The override style of `element` (an SVG element of `document`) from
