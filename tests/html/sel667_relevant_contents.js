@@ -42,6 +42,13 @@ globalThis.relevant = (() => {
       return ['', 'contain-intrinsic-size:none', 'contain-intrinsic-size:100px 50px', 'contain-intrinsic-size:auto none 50px', 'contain-intrinsic-size:unset; contain-intrinsic-width:100px', 'contain-intrinsic-size:100px; display:inline; position:static', 'contain-intrinsic-size:100px; display:none', 'contain-intrinsic-size:100px; content-visibility:hidden']
         .map((s) => say(s)).concat(say('contain-intrinsic-size:100px', '<b style="contain-intrinsic-size:inherit"></b>', (d) => d.firstChild)).join(', ');
     },
+    // That is the value of an element that skips by itself, and is gone with it, though its rules say so still: the size is the one that they give then, at once. (The style of the third
+    // one of a kind is made of what the rules make of all three.)
+    async 'hidden by its style attribute'() {
+      const d = [at(10), at(40), at(70)][2], say = () => `${d.offsetHeight} (${getComputedStyle(d).containIntrinsicHeight})`; await frames(3); const said = [say()];
+      for (const v of ['hidden', 'visible', 'hidden', 'auto', '']) { d.style.contentVisibility = v; said.push(say()); await frames(3); if (d.offsetHeight !== parseInt(said.at(-1))) said.push(d.offsetHeight); }
+      return said;
+    },
     async 'no intrinsic size'() { const d = at(5 * H, undefined, 'a', 'contain-intrinsic-size:none'); await frames(3); return [d.offsetHeight, d.heard]; },
     // The inner one is looked at when what is around it is there. (Safari says that it skips first, Chrome so of both.)
     async 'one in another'() { const d = at(10, '<div class=a><p class=p></p></div>'), e = heard(d.firstChild), said = [d.offsetHeight, e.offsetHeight]; await frames(5); return [...said, d.offsetHeight, e.offsetHeight, d.heard, e.heard]; },

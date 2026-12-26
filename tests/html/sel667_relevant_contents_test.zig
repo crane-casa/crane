@@ -24,6 +24,7 @@ const answers = [_][2][]const u8{
     .{ "a popover in it", "10 10 10 10 10 true false true" },
     .{ "the size that it was seen with", "10 false true 10 10" },
     .{ "what its intrinsic size computes to", "auto 50px auto 100px, auto none, auto 100px auto 50px, auto none auto 50px, auto 100px auto none, auto 100px, auto 100px, 100px, auto 100px" },
+    .{ "hidden by its style attribute", "10 (auto 100px) 100 (100px) 10 (100px) 100 (100px) 100 (auto 100px) 10 10 (auto 100px)" },
     .{ "no intrinsic size", "0 true" },
     .{ "one in another", "100 100 10 10 false false" },
     .{ "one in another, off screen", "100 true" },
