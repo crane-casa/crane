@@ -10,6 +10,7 @@
 //! later steps move them (step 1 the clock, step 3 the files).
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const builtin = @import("builtin");
 const platform = @import("platform");
 const clock = @import("clock");
@@ -537,7 +538,7 @@ pub fn detachThread(thread: platform.Thread) void {
 ///
 /// On Linux and other targets, `std.Thread.getCurrentId()` is already a single
 /// TLS read (`tls_thread_id`) and returns a non-zero thread id.
-pub inline fn currentThreadToken() usize {
+pub fn currentThreadToken() callconv(hot) usize {
     if (comptime builtin.os.tag.isDarwin() and builtin.cpu.arch == .aarch64) {
         return asm volatile ("mrs %[r], tpidrro_el0"
             : [r] "=r" (-> usize),

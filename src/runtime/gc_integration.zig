@@ -25,6 +25,7 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const Instance = @import("instance.zig").Instance;
 const BrowserScope = @import("browser_scope.zig").BrowserScope;
 const SlabAllocator = @import("slab_allocator.zig").SlabAllocator;
@@ -537,12 +538,12 @@ pub const DeferredTeardown = struct {
         pub const fresh_mask: u8 = @bitCast(Owed{ .fresh = true });
         pub const batch_mask: u8 = @bitCast(Owed{ .batch = true });
 
-        pub inline fn any(self: Owed) bool {
+        pub fn any(self: Owed) callconv(hot) bool {
             return @as(u8, @bitCast(self)) != 0;
         }
 
         /// Whether finalizers that may wait are all that a return to the script of a task would run.
-        pub inline fn finalizersAlone(self: Owed) bool {
+        pub fn finalizersAlone(self: Owed) callconv(hot) bool {
             const elsewhere: u8 = comptime @bitCast(Owed{ .fresh = true, .reaction = true });
             return @as(u8, @bitCast(self)) & ~elsewhere == finalizers_mask;
         }
@@ -994,7 +995,7 @@ pub const DeferredTeardown = struct {
     /// returns pass between two slices - this counts as one of them - or wait for another return than one here. What nearly always is, where a
     /// page makes objects and drops them: it asks here at each one, and by the way through all that could be owed it was 35 of the 2,000
     /// instructions of a walker in a timer's callback.
-    pub inline fn letsPass(self: *DeferredTeardown) bool {
+    pub fn letsPass(self: *DeferredTeardown) callconv(hot) bool {
         const owed = self.owed;
         if (!owed.finalizersAlone() or owed.reaction) return false;
         // What a callback's own return runs of them is `fresh`, and a return inside an algorithm none.

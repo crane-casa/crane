@@ -71,6 +71,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const runtime = @import("runtime");
 const engine = @import("engine");
 const NodeBase = @import("node_base.zig").NodeBase;
@@ -1355,7 +1356,7 @@ pub fn wrapperTargetOfSlot(slot: *engine.NodeWrapperSlot) *anyopaque {
 }
 
 /// `wrapperTargetOfSlot`, typed: for the binding's direct members (engines/v8 direct_members.zig, lane bind621).
-pub inline fn nodeOfWrapperSlot(slot: *engine.NodeWrapperSlot) *NodeBase {
+pub fn nodeOfWrapperSlot(slot: *engine.NodeWrapperSlot) callconv(hot) *NodeBase {
     return @fieldParentPtr("wrapper", slot);
 }
 

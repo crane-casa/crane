@@ -43,6 +43,7 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const ffi = @import("ffi.zig");
@@ -178,7 +179,7 @@ pub inline fn valueOf(number: layout.Tagged) f64 {
 }
 
 /// The field `name` of `state`, wherever in its chain the interface that has the attribute is.
-inline fn fieldIn(state: anytype, comptime name: []const u8) *FieldIn(@TypeOf(state.*), name) {
+fn fieldIn(state: anytype, comptime name: []const u8) callconv(hot) *FieldIn(@TypeOf(state.*), name) {
     return if (comptime @hasField(@TypeOf(state.own), name)) &@field(state.own, name) else fieldIn(&state.base, name);
 }
 

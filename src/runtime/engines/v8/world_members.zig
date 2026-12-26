@@ -25,6 +25,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const runtime = @import("runtime");
 const dom = @import("dom");
 const ffi = @import("ffi.zig");
@@ -208,7 +209,7 @@ inline fn instanceOf(object: anytype) *const runtime.Instance {
 }
 
 /// The world's record that `link` is, or null for a wrapper no cache holds.
-inline fn recordOf(link: layout.PlatformLink) ?*const wrapper_cache.Cell {
+fn recordOf(link: layout.PlatformLink) callconv(hot) ?*const wrapper_cache.Cell {
     return @ptrCast(@alignCast(link.worldRecord() orelse return null));
 }
 

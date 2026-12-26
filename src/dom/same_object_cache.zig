@@ -85,6 +85,7 @@ const std = @import("std");
 const engine = @import("engine");
 const runtime = @import("runtime");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const node_rare_data = @import("node_rare_data.zig");
 const instance_bridge = @import("instance_bridge.zig");
 const NodeBase = @import("node_base.zig").NodeBase;
@@ -187,7 +188,7 @@ fn giveBack(child: *runtime.Instance, comptime how: Made, err: engine.Error) eng
 /// pairs" and drops a dead list in ProcessCustomWeakness
 /// (core/dom/live_node_list_registry.h, chromium 0c007debb761, BSD) - a
 /// freed list is never read there either.
-pub inline fn liveChild(child: *runtime.Instance, generation: u64) bool {
+pub fn liveChild(child: *runtime.Instance, generation: u64) callconv(hot) bool {
     return runtime.SlabAllocator.generationOf(child) == generation and !runtime.instance_lifecycle.isCleanedUp(child);
 }
 

@@ -98,6 +98,7 @@
 //! nonce bytes).
 const std = @import("std");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const builtin = @import("builtin");
 const NodeBase = @import("node_base.zig").NodeBase;
 const ObserverRegistration = @import("node_base.zig").ObserverRegistration;
@@ -486,7 +487,7 @@ pub const Holder = extern struct {
         return self.word == null;
     }
 
-    pub inline fn address(self: Holder) usize {
+    pub fn address(self: Holder) callconv(hot) usize {
         return @intFromPtr(self.word);
     }
 
@@ -497,7 +498,7 @@ pub const Holder = extern struct {
     }
 
     /// The block, or null.
-    pub inline fn block(self: Holder) ?*Block {
+    pub fn block(self: Holder) callconv(hot) ?*Block {
         if (@as(isize, @bitCast(self.address())) <= 0) return null;
         // Read as what `setBlock` wrote: a cast would ask its alignment each time.
         const Word = extern union { word: ?*align(1) anyopaque, block: ?*Block };

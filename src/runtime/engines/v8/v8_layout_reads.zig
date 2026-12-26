@@ -27,6 +27,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const ffi = @import("ffi.zig");
 const young_objects = @import("young_objects.zig");
 
@@ -139,7 +140,7 @@ pub fn Reads(comptime moved: ?Moved) type {
         }
 
         /// Each comparison's verdict: a difference is a panic.
-        inline fn agree(same: bool, src: std.builtin.SourceLocation) void {
+        fn agree(same: bool, src: std.builtin.SourceLocation) callconv(hot) void {
             if (comptime moved) |one| {
                 if (!same) one.noticed.* = true;
             } else invariant.assert(same, src);
@@ -161,7 +162,7 @@ pub fn Reads(comptime moved: ?Moved) type {
 
         /// `info`'s frame: FunctionCallbackInfo's `values_`, the V8 stack frame it is a view of. Slots, not values: a collection
         /// rewrites them, so each use reads its slot again.
-        inline fn frameOf(info: *const FunctionCallbackInfo) [*]align(1) Tagged {
+        fn frameOf(info: *const FunctionCallbackInfo) callconv(hot) [*]align(1) Tagged {
             return @ptrCast(@constCast(info));
         }
 
@@ -173,32 +174,32 @@ pub fn Reads(comptime moved: ?Moved) type {
         /// Nothing decides less for it: what may be read is the tag's and the type's to say, a zero address faults at the read,
         /// and a build with Debug modules asks both questions. A pointer read as one - `load(*Isolate, ...)` - is typed, and
         /// used like any other.
-        inline fn load(comptime T: type, address: usize, offset: usize) T {
+        fn load(comptime T: type, address: usize, offset: usize) callconv(hot) T {
             const word = address +% offset;
             if (comptime compared and moved == null) invariant.assert(word != 0 and word % @alignOf(T) == 0, @src());
             return @as(*allowzero align(1) const T, @ptrFromInt(word)).*;
         }
 
         /// `Internals::HasHeapObjectTag`: the value is a heap object's address, not a Smi.
-        inline fn isHeapObject(value: Tagged) bool {
+        fn isHeapObject(value: Tagged) callconv(hot) bool {
             return value & placed("heap_object_tag_mask") == heap_object_tag;
         }
 
         /// `Internals::ReadTaggedPointerField`: the object a compressed field names, in the cage the object itself is in
         /// (`GetPtrComprCageBaseFromOnHeapAddress`: the upper half of its address).
-        inline fn taggedField(object: Tagged, offset: usize) Tagged {
+        fn taggedField(object: Tagged, offset: usize) callconv(hot) Tagged {
             const compressed = load(u32, object, offset -% heap_object_tag);
             return (object & ~@as(usize, placed("cage_base_alignment") - 1)) +% compressed;
         }
 
         /// `Internals::GetInstanceType`: what kind of object the heap object `object` is, from its map.
-        inline fn instanceType(object: Tagged) u16 {
+        fn instanceType(object: Tagged) callconv(hot) u16 {
             const map = taggedField(object, placed("object_map_offset"));
             return load(u16, map, placed("map_instance_type_offset") - heap_object_tag);
         }
 
         /// `Internals::GetRoot`: undefined, null, true and false, from the isolate's roots.
-        inline fn root(isolate: *Isolate, comptime name: []const u8) Tagged {
+        fn root(isolate: *Isolate, comptime name: []const u8) callconv(hot) Tagged {
             return load(Tagged, @intFromPtr(isolate), placed("isolate_roots_offset") + placed(name ++ "_root_index") * @sizeOf(Tagged));
         }
 
@@ -207,14 +208,14 @@ pub fn Reads(comptime moved: ?Moved) type {
         // ============================================================================
 
         /// `FunctionCallbackInfo::GetIsolate`.
-        pub inline fn isolateOf(info: *const FunctionCallbackInfo) *Isolate {
+        pub fn isolateOf(info: *const FunctionCallbackInfo) callconv(hot) *Isolate {
             const isolate = load(*Isolate, @intFromPtr(info), isolate_index * @sizeOf(Tagged));
             if (comptime compared) agree(FunctionCallbackInfo.v8_FunctionCallbackInfo_GetIsolate(info) == isolate, @src());
             return isolate;
         }
 
         /// `FunctionCallbackInfo::Length`: how many arguments the call passed.
-        pub inline fn argumentCount(info: *const FunctionCallbackInfo) c_int {
+        pub fn argumentCount(info: *const FunctionCallbackInfo) callconv(hot) c_int {
             const count: c_int = @truncate(@as(isize, @bitCast(frameOf(info)[argc_index])));
             if (comptime compared) agree(FunctionCallbackInfo.v8_FunctionCallbackInfo_Length(info) == count, @src());
             return count;
@@ -235,7 +236,7 @@ pub fn Reads(comptime moved: ?Moved) type {
         }
 
         /// `Isolate::GetData` (v8-isolate.h; `Internals::GetEmbedderData`): the embedder data in `slot`.
-        pub inline fn isolateData(isolate: *Isolate, comptime slot: u32) ?*anyopaque {
+        pub fn isolateData(isolate: *Isolate, comptime slot: u32) callconv(hot) ?*anyopaque {
             comptime std.debug.assert(slot < placed("isolate_embedder_data_slots"));
             const data = load(?*anyopaque, @intFromPtr(isolate), placed("isolate_embedder_data_offset") + slot * @sizeOf(usize));
             if (comptime compared) agree(ffi.v8_Isolate_GetData(isolate, slot) == data, @src());
@@ -312,7 +313,7 @@ pub fn Reads(comptime moved: ?Moved) type {
 
         /// The map of the heap object `object`, compressed (`Internals::kHeapObjectMapOffset`): the same number for two objects
         /// whose map is one, until a full collection moves it.
-        pub inline fn mapOf(object: Tagged) u32 {
+        pub fn mapOf(object: Tagged) callconv(hot) u32 {
             return load(u32, object, @as(usize, placed("object_map_offset")) -% heap_object_tag);
         }
 
@@ -327,7 +328,7 @@ pub fn Reads(comptime moved: ?Moved) type {
         /// The wrapper slot of the node `this` wraps, or null (`nodeSlotOf`). `FunctionCallbackInfo::This` is an object
         /// always: V8 converts an API function's receiver before it calls (v8_wrapper.cpp
         /// v8_FunctionCallbackInfo_LeanNodeReceiver says where).
-        pub inline fn receiverNodeSlot(isolate: *Isolate, info: *const FunctionCallbackInfo) ?*NodeSlot {
+        pub fn receiverNodeSlot(isolate: *Isolate, info: *const FunctionCallbackInfo) callconv(hot) ?*NodeSlot {
             const slot = nodeSlotOf(isolate, frameOf(info)[receiver_index]);
             if (comptime compared) {
                 var out: ffi.LeanReceiver = undefined;
@@ -340,12 +341,12 @@ pub fn Reads(comptime moved: ?Moved) type {
         /// interface's template (interface.zig `signs_receivers`), so `this` was made from that template or an heir's. That is
         /// what `wrapperEntry`'s look at the object's map would say, and Blink's callbacks ask no more: their members have the
         /// same signature, and `ToWrappableUnsafe(info.This())` tests the pointer's tag alone.
-        pub inline fn signedReceiverNodeSlot(isolate: *Isolate, info: *const FunctionCallbackInfo) ?*NodeSlot {
+        pub fn signedReceiverNodeSlot(isolate: *Isolate, info: *const FunctionCallbackInfo) callconv(hot) ?*NodeSlot {
             return signedNodeSlot(isolate, frameOf(info)[receiver_index]);
         }
 
         /// `signedReceiverNodeSlot` of the object itself.
-        pub inline fn signedNodeSlot(isolate: *Isolate, object: Tagged) ?*NodeSlot {
+        pub fn signedNodeSlot(isolate: *Isolate, object: Tagged) callconv(hot) ?*NodeSlot {
             const slot = nodeSlotOfEntry(ownEntry(isolate, object));
             if (comptime compared) agree(ffi.v8_Debug_NodeSlot(isolate, object) == @as(?*anyopaque, slot), @src());
             return slot;
@@ -356,7 +357,7 @@ pub fn Reads(comptime moved: ?Moved) type {
         // ============================================================================
 
         /// The isolate a fast call is in: `FastApiCallbackOptions::isolate`, of the options at `options`.
-        pub inline fn isolateOfFast(options: usize) *Isolate {
+        pub fn isolateOfFast(options: usize) callconv(hot) *Isolate {
             const isolate = load(*Isolate, options, placed("fast_options_isolate_offset"));
             if (comptime compared) agree(ffi.v8_Isolate_GetCurrent() == isolate, @src());
             return isolate;
@@ -364,12 +365,12 @@ pub fn Reads(comptime moved: ?Moved) type {
 
         /// The object the Local `local` is: its one word is the address of the slot the object is in, which V8's optimized code
         /// made on its stack for the call (turboshaft/assembler.h AdaptLocalArgument).
-        pub inline fn objectOfLocal(local: usize) Tagged {
+        pub fn objectOfLocal(local: usize) callconv(hot) Tagged {
             return load(Tagged, local, 0);
         }
 
         /// `FunctionCallbackInfo::operator[]`: argument `index`, or null when the call passed fewer.
-        inline fn argumentAt(info: *const FunctionCallbackInfo, index: c_int) ?Tagged {
+        fn argumentAt(info: *const FunctionCallbackInfo, index: c_int) callconv(hot) ?Tagged {
             if (index < 0 or argumentCount(info) <= index) return null;
             const value = frameOf(info)[first_argument_index + @as(usize, @intCast(index))];
             if (comptime compared) agree(ffi.v8_FunctionCallbackInfo_DebugArgument(info, index) == value, @src());
@@ -378,7 +379,7 @@ pub fn Reads(comptime moved: ?Moved) type {
 
         /// Argument `index` when it is a Smi (`Internals::SmiValue`); null for anything else - a missing argument, any other
         /// number, a value with a conversion to run - which the caller reads as before.
-        pub inline fn smiArgument(info: *const FunctionCallbackInfo, index: c_int) ?i32 {
+        pub fn smiArgument(info: *const FunctionCallbackInfo, index: c_int) callconv(hot) ?i32 {
             const integer = smiOf(argumentAt(info, index) orelse return null) orelse return null;
             if (comptime compared) {
                 var answer: i32 = undefined;
@@ -388,14 +389,14 @@ pub fn Reads(comptime moved: ?Moved) type {
         }
 
         /// The integer `value` is when it is a Smi (`Internals::HasHeapObjectTag`, `SmiValue`); null for a heap object's address.
-        pub inline fn smiOf(value: Tagged) ?i32 {
+        pub fn smiOf(value: Tagged) callconv(hot) ?i32 {
             if (value & ((1 << smi_shift) - 1) != 0) return null;
             return @as(i32, @bitCast(@as(u32, @truncate(value)))) >> smi_shift;
         }
 
         /// `Object::GetInternalField` of `this`: field `index`, the tagged half of its slot. For a call whose receiver V8 checked and
         /// whose objects' template has the field - an iterator's `next` - so that its type and its count are known.
-        pub inline fn receiverField(info: *const FunctionCallbackInfo, comptime index: u32) Tagged {
+        pub fn receiverField(info: *const FunctionCallbackInfo, comptime index: u32) callconv(hot) Tagged {
             const value = taggedField(frameOf(info)[receiver_index], placed("internal_fields_offset") + index * placed("internal_field_size"));
             if (comptime compared) agree(ffi.v8_FunctionCallbackInfo_DebugReceiverField(info, index) == value, @src());
             return value;
@@ -412,7 +413,7 @@ pub fn Reads(comptime moved: ?Moved) type {
         }
 
         /// `receiverField` of the object of a fast call (`objectOfLocal`), for whose map V8 compiled it.
-        pub inline fn objectField(object: Tagged, comptime index: u32) Tagged {
+        pub fn objectField(object: Tagged, comptime index: u32) callconv(hot) Tagged {
             return taggedField(object, placed("internal_fields_offset") + index * placed("internal_field_size"));
         }
 
@@ -485,7 +486,7 @@ pub fn Reads(comptime moved: ?Moved) type {
             if (comptime compared) agree(smiOf(objectField(object, index)) == value, @src());
         }
 
-        inline fn setField(object: Tagged, comptime index: u32, value: Smi) void {
+        fn setField(object: Tagged, comptime index: u32, value: Smi) callconv(hot) void {
             const word: *align(1) u32 = @ptrFromInt(object +% (placed("internal_fields_offset") + index * placed("internal_field_size") -% heap_object_tag));
             word.* = @bitCast(@as(i32, value) << smi_shift);
         }
@@ -563,7 +564,7 @@ pub fn Reads(comptime moved: ?Moved) type {
 
         /// Argument `index` when it is a heap object: its tagged address, compared by a caller and never kept past a collection
         /// (string_caches.zig). Null for a Smi and for a missing argument.
-        pub inline fn heapObjectArgument(info: *const FunctionCallbackInfo, index: c_int) ?Tagged {
+        pub fn heapObjectArgument(info: *const FunctionCallbackInfo, index: c_int) callconv(hot) ?Tagged {
             const value = argumentAt(info, index) orelse return null;
             return if (isHeapObject(value)) value else null;
         }
@@ -714,7 +715,7 @@ pub fn Reads(comptime moved: ?Moved) type {
 
         /// What argument `index` is to a nullable or an optional parameter: undefined and null by their roots
         /// (`Value::IsUndefined`, `IsNull`: QuickIsUndefined and QuickIsNull ask an oddball its kind; each kind has one root).
-        pub inline fn nullishArgument(isolate: *Isolate, info: *const FunctionCallbackInfo, index: c_int) Nullish {
+        pub fn nullishArgument(isolate: *Isolate, info: *const FunctionCallbackInfo, index: c_int) callconv(hot) Nullish {
             const value = argumentAt(info, index) orelse return .missing;
             const answer: Nullish = if (value == root(isolate, "undefined")) .undefined else if (value == root(isolate, "null")) .null else .other;
             if (comptime compared) agree(@min(ffi.v8_FunctionCallbackInfo_DebugArgumentKind(info, index), @backingInt(Nullish.other)) == @backingInt(answer), @src());
@@ -772,11 +773,11 @@ pub fn Reads(comptime moved: ?Moved) type {
         /// - `v8::Object::Unwrap<NodeAnchor>` under the node anchors' tag (`ReadCppHeapPointerField`, v8-sandbox.h): the
         ///   object's handle, the isolate's CppHeap pointer table, the entry, the entry's tag tested against the wanted range,
         ///   and the pointer only when it is in range.
-        inline fn nodeSlotOf(isolate: *Isolate, object: Tagged) ?*NodeSlot {
+        fn nodeSlotOf(isolate: *Isolate, object: Tagged) callconv(hot) ?*NodeSlot {
             return nodeSlotOfEntry(wrapperEntry(isolate, object));
         }
 
-        inline fn nodeSlotOfEntry(entry: usize) ?*NodeSlot {
+        fn nodeSlotOfEntry(entry: usize) callconv(hot) ?*NodeSlot {
             const tag = placed("node_anchor_tag");
             const anchor = entryPointer(entry, tag, tag) orelse return null;
             return load(?*NodeSlot, anchor, placed("node_anchor_slot_offset"));
@@ -894,12 +895,12 @@ pub fn Reads(comptime moved: ?Moved) type {
         }
 
         /// The CppHeap pointer table's entry for the API wrapper `object`; 0, which no tag's range has, for any other object.
-        inline fn wrapperEntry(isolate: *Isolate, object: Tagged) usize {
+        fn wrapperEntry(isolate: *Isolate, object: Tagged) callconv(hot) usize {
             return if (isApiObject(object)) ownEntry(isolate, object) else 0;
         }
 
         /// Whether the heap object `object` is an API object, by its type (`nodeSlotOf` says which).
-        inline fn isApiObject(object: Tagged) bool {
+        fn isApiObject(object: Tagged) callconv(hot) bool {
             const first_type: u32 = placed("first_js_api_object_type");
             const object_type: u32 = instanceType(object);
             if (object_type -% first_type > placed("last_js_api_object_type") - first_type) {
@@ -911,17 +912,17 @@ pub fn Reads(comptime moved: ?Moved) type {
 
         /// `wrapperEntry` of an object that is known to have been made from an interface's template, so that its type is one of
         /// those two: a receiver V8 checked, an interceptor's holder, a wrapper the adapter keeps.
-        inline fn ownEntry(isolate: *Isolate, object: Tagged) usize {
+        fn ownEntry(isolate: *Isolate, object: Tagged) callconv(hot) usize {
             return entryAt(isolate, anchorIndex(object));
         }
 
         /// Where the anchor of `object`, an API object, is in the isolate's table of pointers into the C++ heap: its handle there is
         /// this, shifted. 0 for one that has none.
-        inline fn anchorIndex(object: Tagged) u32 {
+        fn anchorIndex(object: Tagged) callconv(hot) u32 {
             return load(u32, object, placed("object_cpp_heap_pointer_offset") - heap_object_tag) >> placed("cpp_heap_pointer_index_shift");
         }
 
-        inline fn entryAt(isolate: *Isolate, index: u32) usize {
+        fn entryAt(isolate: *Isolate, index: u32) callconv(hot) usize {
             const table = load([*]const usize, @intFromPtr(isolate), placed("isolate_cpp_heap_pointer_table_offset"));
             return @atomicLoad(usize, &table[index], .monotonic);
         }
@@ -933,7 +934,7 @@ pub fn Reads(comptime moved: ?Moved) type {
         /// null or not, so a compiler may take the test to have passed. Here there is no pointer but by way of the test. The
         /// word was six instructions of each receiver and each argument, and a load that waited for the store before it - on
         /// the one path that everything a member reads hangs from (lane bind621, GitHub #621).
-        inline fn entryPointer(entry: usize, comptime first: u16, comptime last: u16) ?usize {
+        fn entryPointer(entry: usize, comptime first: u16, comptime last: u16) callconv(hot) ?usize {
             comptime std.debug.assert(first > 0);
             // The tag is shifted left by one; the low bit is the collector's mark.
             const actual_tag: u32 = @as(u16, @truncate(entry));
@@ -952,7 +953,7 @@ pub fn Reads(comptime moved: ?Moved) type {
             const world_bit = placed("platform_link_world_record_bit");
 
             /// The instance the wrapper reaches (`PlatformAnchor::instance`).
-            pub inline fn instance(self: PlatformLink) ?*align(@alignOf(usize)) anyopaque {
+            pub fn instance(self: PlatformLink) callconv(hot) ?*align(@alignOf(usize)) anyopaque {
                 if (self.isMainWorlds()) return load(*align(@alignOf(usize)) anyopaque, self.word, placed("wrapper_record_instance_offset") - main_bit);
                 return self.otherInstance();
             }
@@ -964,12 +965,12 @@ pub fn Reads(comptime moved: ?Moved) type {
 
             /// Whether the word names a main world's record, which is the one the object itself names
             /// (wrapper_cache.mainRecordOf): the wrapper is the object's main-world wrapper.
-            pub inline fn isMainWorlds(self: PlatformLink) bool {
+            pub fn isMainWorlds(self: PlatformLink) callconv(hot) bool {
                 return self.word & main_bit != 0;
             }
 
             /// The record the word names when it is an isolated world's cache's (`Cell`), else null.
-            pub inline fn worldRecord(self: PlatformLink) ?*align(@alignOf(usize)) anyopaque {
+            pub fn worldRecord(self: PlatformLink) callconv(hot) ?*align(@alignOf(usize)) anyopaque {
                 return if (self.word & world_bit != 0) @ptrFromInt(self.word - world_bit) else null;
             }
 
@@ -987,12 +988,12 @@ pub fn Reads(comptime moved: ?Moved) type {
 
         /// `receiverPlatformLink` of a call whose receiver V8 checked (`signedReceiverNodeSlot`), for an interface whose objects
         /// are not nodes.
-        pub inline fn signedReceiverPlatformLink(isolate: *Isolate, info: *const FunctionCallbackInfo) PlatformLink {
+        pub fn signedReceiverPlatformLink(isolate: *Isolate, info: *const FunctionCallbackInfo) callconv(hot) PlatformLink {
             return signedPlatformLink(isolate, frameOf(info)[receiver_index]);
         }
 
         /// `signedReceiverPlatformLink` of the object itself.
-        pub inline fn signedPlatformLink(isolate: *Isolate, object: Tagged) PlatformLink {
+        pub fn signedPlatformLink(isolate: *Isolate, object: Tagged) callconv(hot) PlatformLink {
             const index = anchorIndex(object);
             if (comptime young_objects.enabled) if (index == 0) return namedLink(isolate, object);
             return platformLinkOfEntry(isolate, object, entryAt(isolate, index));
@@ -1001,7 +1002,7 @@ pub fn Reads(comptime moved: ?Moved) type {
         /// What `object`, an API object with no anchor, names: a young object its record, by the name in its last field
         /// (young_objects.zig), and any other nothing. The object that was asked last - most reads are of a loop over one - is known
         /// by its address, in half the instructions of an anchor.
-        inline fn namedLink(isolate: *Isolate, object: Tagged) PlatformLink {
+        fn namedLink(isolate: *Isolate, object: Tagged) callconv(hot) PlatformLink {
             const link: PlatformLink = .{ .word = young_objects.askedLast(isolate, object) orelse askedByName(isolate, object) };
             if (comptime compared) agree(ffi.v8_Debug_PlatformLink(isolate, object) == link.word, @src());
             return link;
@@ -1015,7 +1016,7 @@ pub fn Reads(comptime moved: ?Moved) type {
         }
 
         /// What `object`, whose entry `entry` is, names.
-        inline fn platformLinkOfEntry(isolate: *Isolate, object: Tagged, entry: usize) PlatformLink {
+        fn platformLinkOfEntry(isolate: *Isolate, object: Tagged, entry: usize) callconv(hot) PlatformLink {
             const link: PlatformLink = .{ .word = if (platformAnchorOf(entry)) |anchor| load(usize, anchor, placed("platform_anchor_link_offset")) else 0 };
             if (comptime compared) agree(ffi.v8_Debug_PlatformLink(isolate, object) == link.word, @src());
             return link;
@@ -1023,7 +1024,7 @@ pub fn Reads(comptime moved: ?Moved) type {
 
         /// The anchor of the non-node platform object whose own wrapper's entry `entry` is, or null (`platformAnchorOf` in
         /// v8_wrapper.cpp, of an object that is no proxy).
-        inline fn platformAnchorOf(entry: usize) ?usize {
+        fn platformAnchorOf(entry: usize) callconv(hot) ?usize {
             return entryPointer(entry, placed("platform_anchor_first_tag"), placed("platform_anchor_last_tag"));
         }
 
@@ -1117,12 +1118,12 @@ pub fn Reads(comptime moved: ?Moved) type {
         // ============================================================================
 
         /// `ReturnValue::SetInternal`, with no static roots: the call's return slot holds `value`.
-        inline fn setReturn(info: *const FunctionCallbackInfo, value: Tagged) void {
+        fn setReturn(info: *const FunctionCallbackInfo, value: Tagged) callconv(hot) void {
             frameOf(info)[return_value_index] = value;
             if (comptime compared) agree(ffi.v8_FunctionCallbackInfo_DebugReturnValue(info) == value, @src());
         }
 
-        inline fn compareReturn(info: *const FunctionCallbackInfo, kind: ReturnKind, integer: i64) void {
+        fn compareReturn(info: *const FunctionCallbackInfo, kind: ReturnKind, integer: i64) callconv(hot) void {
             if (comptime compared) agree(ffi.v8_FunctionCallbackInfo_DebugReturnIs(info, kind, integer), @src());
         }
 
@@ -1160,7 +1161,7 @@ pub fn Reads(comptime moved: ?Moved) type {
         }
 
         /// `ReturnValue::Set(bool)`: the true or false root.
-        pub inline fn returnBool(isolate: *Isolate, info: *const FunctionCallbackInfo, value: bool) void {
+        pub fn returnBool(isolate: *Isolate, info: *const FunctionCallbackInfo, value: bool) callconv(hot) void {
             setReturn(info, if (value) root(isolate, "true") else root(isolate, "false"));
             compareReturn(info, if (value) .true else .false, 0);
         }
@@ -1185,7 +1186,7 @@ pub fn Reads(comptime moved: ?Moved) type {
 
         /// `ReturnValue::Set(const Global<S>&)` of the String `strings` keeps in `slot`, which it has (string_caches.zig
         /// Results; v8_wrapper.cpp CraneResultStrings, an array of Global<String>, each one word: its handle's address).
-        pub inline fn returnKeptString(info: *const FunctionCallbackInfo, strings: *const ffi.ResultStrings, slot: usize) void {
+        pub fn returnKeptString(info: *const FunctionCallbackInfo, strings: *const ffi.ResultStrings, slot: usize) callconv(hot) void {
             setReturn(info, load(Tagged, load(usize, @intFromPtr(strings), slot * @sizeOf(usize)), 0));
         }
 
@@ -1201,7 +1202,7 @@ pub fn Reads(comptime moved: ?Moved) type {
 
         /// `ReturnValue::Set` of an integer: a Smi where it fits (`Internals::IntegralToSmi`; every 8- and 16-bit value does,
         /// with no test), else the C++ API's, which makes a heap number.
-        pub inline fn returnInteger(info: *const FunctionCallbackInfo, value: anytype) void {
+        pub fn returnInteger(info: *const FunctionCallbackInfo, value: anytype) callconv(hot) void {
             const T = @TypeOf(value);
             const wide: i64 = value;
             if (comptime std.math.maxInt(T) > std.math.maxInt(Smi) or std.math.minInt(T) < std.math.minInt(Smi)) {
@@ -1228,7 +1229,7 @@ pub fn Reads(comptime moved: ?Moved) type {
         /// `ReturnValue::Set(const Global<S>&)`: the object the Global `value` holds - what every `v8_*` function that answers
         /// a `*Value` makes, and what a node's wrapper slot is read as (node_wrappers.wrapperOf). False, and nothing set, for
         /// a pointer that is no handle's address - null, or an allocator's poison - and for an empty handle.
-        pub inline fn returnHandle(info: *const FunctionCallbackInfo, value: *const ffi.Value) bool {
+        pub fn returnHandle(info: *const FunctionCallbackInfo, value: *const ffi.Value) callconv(hot) bool {
             if (@intFromPtr(value) -% 0x1000 > 0x0000_FFFF_FFFF_FFFF - 0x1000 or @intFromPtr(value) & 7 != 0) return false;
             return returnNodeWrapper(info, value);
         }
@@ -1236,7 +1237,7 @@ pub fn Reads(comptime moved: ?Moved) type {
         /// `ReturnValue::Set(BasicTracedReference)` of a node's wrapper slot (engine.NodeWrapperSlot: a TracedReference, whose
         /// one word is the address of the V8 handle that holds the wrapper). False, and nothing set, for an empty slot: a node
         /// with no wrapper yet, which the caller's conversion makes.
-        pub inline fn returnNodeWrapper(info: *const FunctionCallbackInfo, slot: *const anyopaque) bool {
+        pub fn returnNodeWrapper(info: *const FunctionCallbackInfo, slot: *const anyopaque) callconv(hot) bool {
             const location = load(usize, @intFromPtr(slot), 0);
             if (location == 0) return false;
             setReturn(info, load(Tagged, location, 0));

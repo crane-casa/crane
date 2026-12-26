@@ -43,6 +43,7 @@ const VTable = @import("instance.zig").VTable;
 const heap = @import("heap/root.zig");
 const browser_heap = @import("browser_heap.zig");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 
 /// The Browser's Instance slots. Only ever a field of a runtime.BrowserScope.
 pub const SlabAllocator = struct {
@@ -117,7 +118,7 @@ pub const SlabAllocator = struct {
     }
 
     /// Whether `vtable` is a node's, whose State is in its Instance's block.
-    inline fn isNode(vtable: *const VTable) bool {
+    fn isNode(vtable: *const VTable) callconv(hot) bool {
         return vtable.counted != null;
     }
 
@@ -338,7 +339,7 @@ pub const SlabAllocator = struct {
     /// address carried (`takeGenerations`), as `allocWithState` makes one. Its
     /// `ctx` is the caller's to set, and null until then. `reads_zero`: its heap
     /// `freesToZero`, which is asked once for all that rest there.
-    pub inline fn issueAgain(node: *align(16) Instance, vtable: *const VTable, comptime StateType: type, generation: u64, reads_zero: bool) void {
+    pub fn issueAgain(node: *align(16) Instance, vtable: *const VTable, comptime StateType: type, generation: u64, reads_zero: bool) callconv(hot) void {
         comptime std.debug.assert(@import("lifetime.zig").countedOf(StateType) != null);
         if (builtin.mode == .debug) invariant.assert(isResting(node) and isNode(vtable) and vtable.state_size == @sizeOf(StateType), @src());
         const state = heap.nodeStateAt(StateType, node);
@@ -359,7 +360,7 @@ pub const SlabAllocator = struct {
     }
 
     /// Whether `inst`'s storage rests (`rest`).
-    pub inline fn isResting(inst: *const Instance) bool {
+    pub fn isResting(inst: *const Instance) callconv(hot) bool {
         const slot: *const Slot = @ptrCast(inst);
         return slot.loadStamp() == (@as(u64, resting) << generation_bits) | dead_generation;
     }

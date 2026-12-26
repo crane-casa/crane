@@ -39,6 +39,7 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const log = std.log.scoped(.v8_interface);
 const debug = @import("debug.zig");
 const v8 = @import("ffi.zig");
@@ -1943,7 +1944,7 @@ pub fn setReturnWtf8(info: *const v8.FunctionCallbackInfo, bytes: []const u8) vo
 }
 
 /// `setReturnWtf8`, in the caller's own code as far as a text the agent keeps a String of (string_caches.zig).
-pub inline fn returnText(isolate: *v8.Isolate, info: *const v8.FunctionCallbackInfo, bytes: []const u8) void {
+pub fn returnText(isolate: *v8.Isolate, info: *const v8.FunctionCallbackInfo, bytes: []const u8) callconv(hot) void {
     if (!string_caches.returnKept(isolate, info, bytes)) returnOtherText(info, bytes);
 }
 

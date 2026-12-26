@@ -46,6 +46,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const ffi = @import("ffi.zig");
 const layout = @import("v8_layout.zig");
 const isolate_templates = @import("isolate_templates.zig");
@@ -139,7 +140,7 @@ pub const StringCaches = struct {
 };
 
 /// The isolate's caches, or null when it has none yet.
-inline fn existing(isolate: *Isolate) ?*StringCaches {
+fn existing(isolate: *Isolate) callconv(hot) ?*StringCaches {
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return null;
     return storage.strings;
 }
@@ -188,7 +189,7 @@ pub const Arguments = struct {
     /// It had this one alone, and two selectors that a page passes in turn, whose Strings the heap had put where they shared it, were read, hashed
     /// and looked for among the parsed ones at every call: 508 instructions a call for 366, in a page as in the next build of the same page, or not
     /// (GitHub #1166; lane sel667 found it by a row of the suite).
-    pub inline fn slotOf(key: u32) Index {
+    pub fn slotOf(key: u32) callconv(hot) Index {
         return @truncate((key >> 2) ^ (key >> 10));
     }
 
@@ -341,7 +342,7 @@ const LongTexts = struct {
 };
 
 /// Argument `index` of the call into `read` and `buffer`, as v8_FunctionCallbackInfo_ReadArgument reads it.
-pub inline fn readArgument(info: *const FunctionCallbackInfo, index: c_int, read: *ffi.ArgumentRead, buffer: []u8) void {
+pub fn readArgument(info: *const FunctionCallbackInfo, index: c_int, read: *ffi.ArgumentRead, buffer: []u8) callconv(hot) void {
     comptime std.debug.assert(@import("conversions.zig").argument_buffer_len >= longest);
     invariant.assert(buffer.len >= longest, @src());
     const isolate = layout.isolateOf(info);
@@ -447,7 +448,7 @@ pub inline fn copyAscii(noalias to: [*]u8, noalias from: []const u8) bool {
 /// Argument `index` as a direct member takes it (direct_members.zig): its text in the table, read into it first when it
 /// is not there. BORROWED for the call. Null for an argument that is no String of at most `longest_long` bytes: the
 /// generic callback's. One word, so that the member has it in a register (dom.CallText).
-pub inline fn textArgument(isolate: *Isolate, info: *const FunctionCallbackInfo, index: c_int) ?*CallText {
+pub fn textArgument(isolate: *Isolate, info: *const FunctionCallbackInfo, index: c_int) callconv(hot) ?*CallText {
     const object = layout.heapObjectArgument(info, index) orelse return null;
     if (existing(isolate)) |caches| {
         const arguments = &caches.arguments;
@@ -751,21 +752,21 @@ const Words = struct {
     text: Text,
     hash: u32,
 
-    inline fn of(bytes: []const u8) Words {
+    fn of(bytes: []const u8) callconv(hot) Words {
         const n = bytes.len;
         if (n <= 8) return made(.{ short(bytes), 0, 0, 0 }, n, 1);
         if (n <= 16) return made(.{ word(u64, bytes, 0), word(u64, bytes, n - 8), 0, 0 }, n, 2);
         return made(.{ word(u64, bytes, 0), word(u64, bytes, 8), word(u64, bytes, n - 16), word(u64, bytes, n - 8) }, n, 4);
     }
 
-    inline fn short(bytes: []const u8) u64 {
+    fn short(bytes: []const u8) callconv(hot) u64 {
         const n = bytes.len;
         if (n >= 4) return word(u32, bytes, 0) | @as(u64, word(u32, bytes, n - 4)) << 32;
         return bytes[0] | @as(u64, bytes[n / 2]) << 8 | @as(u64, bytes[n - 1]) << 16;
     }
 
     /// A multiplication a word: the product's high half has every bit of the word in it, and the slot is its top byte.
-    inline fn made(text: Text, length: usize, comptime used: usize) Words {
+    fn made(text: Text, length: usize, comptime used: usize) callconv(hot) Words {
         var mixed: u64 = length;
         inline for (0..used) |i| {
             mixed = (mixed ^ text[i]) *% 0x9E37_79B9_7F4A_7C15;
@@ -774,12 +775,12 @@ const Words = struct {
         return .{ .text = text, .hash = @truncate(mixed >> 32) };
     }
 
-    inline fn slot(self: Words) Index {
+    fn slot(self: Words) callconv(hot) Index {
         return @truncate(self.hash >> 24);
     }
 
     /// The words a text of `length` bytes uses are `other`'s.
-    inline fn same(self: *const Words, other: *const Text, length: usize) bool {
+    fn same(self: *const Words, other: *const Text, length: usize) callconv(hot) bool {
         if (self.text[0] != other[0]) return false;
         if (length <= 8) return true;
         if (self.text[1] != other[1]) return false;
@@ -787,13 +788,13 @@ const Words = struct {
     }
 };
 
-inline fn word(comptime T: type, bytes: []const u8, at: usize) T {
+fn word(comptime T: type, bytes: []const u8, at: usize) callconv(hot) T {
     return @bitCast(bytes[at..][0..@sizeOf(T)].*);
 }
 
 /// `bytes`, WTF-8, as the call's result, when the agent has a String for it. False, and nothing set, when it has none:
 /// the caller makes one (`keepResult`).
-pub inline fn returnKept(isolate: *Isolate, info: *const FunctionCallbackInfo, bytes: []const u8) bool {
+pub fn returnKept(isolate: *Isolate, info: *const FunctionCallbackInfo, bytes: []const u8) callconv(hot) bool {
     if (bytes.len -% 1 >= longest) return false;
     const results = &(existing(isolate) orelse return false).results;
     const words = Words.of(bytes);

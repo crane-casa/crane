@@ -26,6 +26,7 @@ const instance_bridge = dom_module.instance_bridge;
 const NodeBase = dom_module.NodeBase;
 const builtin = @import("builtin");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 
 pub const State = Node.State;
 
@@ -100,7 +101,7 @@ pub const InternalState = struct {
     /// own (runtime.OwnState): a byte of the NodeBase (`NodeBase.live`).
     pub const LiveBits = u8;
 
-    pub inline fn liveBits(self: *InternalState) *LiveBits {
+    pub fn liveBits(self: *InternalState) callconv(hot) *LiveBits {
         return &self.base.live;
     }
 

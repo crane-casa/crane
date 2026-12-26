@@ -26,6 +26,7 @@
 //! tests/v8/agent_templates_isolation_test.zig).
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const v8 = @import("ffi.zig");
 const builtin = @import("builtin");
 const runtime = @import("runtime");
@@ -530,7 +531,7 @@ pub fn storageFor(isolate: *v8.Isolate) ?*IsolateTemplates {
 }
 
 /// Get template storage for an isolate (returns null if not initialized)
-pub inline fn getTemplateStorage(isolate: *v8.Isolate) ?*IsolateTemplates {
+pub fn getTemplateStorage(isolate: *v8.Isolate) callconv(hot) ?*IsolateTemplates {
     // The word read as what it is (this file alone writes it): a cast of its
     // value would test its alignment at every call.
     const word: ?*anyopaque = v8.v8_layout.isolateData(isolate, TEMPLATE_SLOT);

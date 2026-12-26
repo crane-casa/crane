@@ -65,6 +65,7 @@
 //! (TombstoneGuard, `slotCounts`, `meanMissProbe`) works on them unchanged.
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 
 const max_load_percentage = std.hash_map.default_max_load_percentage;
 
@@ -102,13 +103,13 @@ const secret = [_]u64{
     0x589965cc75374cc3,
 };
 
-inline fn mum(a: *u64, b: *u64) void {
+fn mum(a: *u64, b: *u64) callconv(hot) void {
     const x = @as(u128, a.*) *% b.*;
     a.* = @truncate(x);
     b.* = @truncate(x >> 64);
 }
 
-inline fn mix(a_: u64, b_: u64) u64 {
+fn mix(a_: u64, b_: u64) callconv(hot) u64 {
     var a = a_;
     var b = b_;
     mum(&a, &b);
