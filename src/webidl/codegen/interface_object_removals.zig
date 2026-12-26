@@ -1,12 +1,14 @@
 //! Which interface objects codegen leaves off which globals.
 //!
-//! THE TABLE IS EMPTY by the user's ruling of 2026-12-09 ("restore"): the
-//! 150 interfaces lane exposure1 listed here on 2026-12-03 (285fdd40f, #30)
-//! have their interface objects back on every global their [Exposed] names.
-//! An entry may be added ONLY with the user's explicit approval for that
-//! interface.
+//! An entry is added ONLY with the user's explicit approval for that
+//! interface, and what does its work stays: an interface object goes when it
+//! promises a feature that Crane has not (2026-12-26), so that a page that
+//! asks takes its other way. That no browser has it is no reason: the 150
+//! interfaces that lane exposure1 listed here for that on 2026-12-03
+//! (285fdd40f, #30) came back on 2026-12-09 ("restore"). The entry names the
+//! issue that brings the feature; the entry goes with it, not before.
 //!
-//! The mechanism stays. An entry leaves the interface exposed in WebIDL's
+//! An entry leaves the interface exposed in WebIDL's
 //! sense - its members work on any instance another member hands out - but
 //! the global has no property for its interface object, which is the shape
 //! of [LegacyNoInterfaceObject] (WebIDL 3.4.5), given per global. Codegen
@@ -23,7 +25,8 @@
 //! this table is the codegen means to change an interface's exposure, the
 //! way include_removals.zig is for an `includes` line and alias_removals.zig
 //! for a [LegacyWindowAlias] name. An entry names the user's approval (its
-//! date) and the browsers' evidence in `reason`.
+//! date) and what the three browsers have in `reason`. The source of the
+//! interface stays, and so do its tests (tests/html/hidden_interface_objects.zig).
 
 const std = @import("std");
 
@@ -34,15 +37,32 @@ pub const Removal = struct {
     /// DedicatedWorker, SharedWorker, ServiceWorker ...); null for every
     /// global the interface is exposed in, worklets included.
     globals: ?[]const []const u8,
-    /// The user's approval (its date) and the browsers' evidence.
+    /// The user's approval (its date), what Crane has not, and what the browsers have.
     reason: []const u8,
     /// The issue that brings the interface object back. It is closed when the feature is implemented in full and the entry is gone, not before.
     issue: u32,
 };
 
-/// Empty: the user's ruling of 2026-12-09. Add an entry only with the
-/// user's explicit approval for that interface.
-pub const table = [_]Removal{};
+pub const table = [_]Removal{
+    .{
+        .interface = "GroupEffect",
+        .globals = null,
+        .reason = "The user, 2026-12-26. An animation of a group is refused, and youtube.com asks by the name before it makes one: each press of a button there ended in an exception (GitHub #1605). None of Chrome 160, Firefox 162 and Safari 27.3 has it",
+        .issue = 1637,
+    },
+    .{
+        .interface = "SequenceEffect",
+        .globals = null,
+        .reason = "The user, 2026-12-26. It is a GroupEffect, and an animation of it is refused as well (GitHub #1605). None of Chrome 160, Firefox 162 and Safari 27.3 has it",
+        .issue = 1638,
+    },
+    .{
+        .interface = "XSLTProcessor",
+        .globals = null,
+        .reason = "The user, 2026-12-26. Every transformation throws. Chrome 160 has it no more, Firefox 162 and Safari 27.3 have it and transform",
+        .issue = 1617,
+    },
+};
 
 /// The entry for `interface` in `entries`, if any.
 pub fn find(entries: []const Removal, interface: []const u8) ?Removal {
@@ -81,23 +101,15 @@ pub fn problem(entry: Removal, exposed: []const []const u8, no_interface_object:
     return null;
 }
 
-test "the table is empty: the user's ruling of 2026-12-09 restored every interface object it left off" {
-    try std.testing.expectEqual(@as(usize, 0), table.len);
-    try std.testing.expect(find(&table, "CSSRGB") == null);
-    try std.testing.expect(find(&table, "MathMLAnchorElement") == null);
-}
-
-test "a table's entries name each interface once, each with a reason" {
-    const entries = [_]Removal{
-        .{ .interface = "USB", .globals = &.{ "SharedWorker", "ServiceWorker" }, .reason = "test", .issue = 1 },
-        .{ .interface = "CSSRGB", .globals = null, .reason = "test", .issue = 1 },
-    };
-    for (entries, 0..) |entry, i| {
+test "each entry names its interface once, a reason, and the issue that brings the interface object back" {
+    for (&table, 0..) |*entry, i| {
         try std.testing.expect(entry.reason.len > 0);
-        for (entries[i + 1 ..]) |other| try std.testing.expect(!std.mem.eql(u8, entry.interface, other.interface));
+        try std.testing.expect(entry.issue > 0);
+        for (table[i + 1 ..]) |other| try std.testing.expect(!std.mem.eql(u8, entry.interface, other.interface));
     }
-    try std.testing.expect(find(&entries, "CSSRGB") != null);
-    try std.testing.expect(find(&entries, "Exposure1Kept") == null);
+    try std.testing.expect(find(&table, "GroupEffect") != null);
+    // What does its work, or was never asked about, stays (2026-12-09).
+    for ([_][]const u8{ "AnimationNodeList", "CSSRGB", "MathMLAnchorElement" }) |kept| try std.testing.expect(find(&table, kept) == null);
 }
 
 test "Worker covers each worker kind, Worklet each worklet, * every global" {
