@@ -68,7 +68,8 @@ Shapes are drawn where they stand in `svg`, `g`, `a` and `switch`, and in nothin
 else (GitHub #1574); of a `switch` each child is. There is no `use` and no pattern, so
 a `symbol` and a `pattern` that something in the file names are drawn where they
 stand, which is often where browsers show them, and one that nobody names is not. An
-`svg` in a `foreignObject` is drawn. Text, `use`, embedded images, masks,
+`svg` in a `foreignObject` is drawn. A path is drawn until the first error in its data
+(`svg_paths.zig`). Text, `use`, embedded images, masks,
 clips, filters and animation are not drawn, nor is what a selector says that asks for
 an attribute or for more than two of the pseudo-classes: this is no complete SVG
 renderer. Scripts never execute and external resources never load. Intrinsic/default sizing follows SVG2 8.12 and CSS Images 3 4.3.

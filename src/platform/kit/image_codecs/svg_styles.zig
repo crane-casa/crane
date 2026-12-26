@@ -27,6 +27,7 @@ const sorting = @import("sorting");
 const Allocator = std.mem.Allocator;
 const colors = @import("svg_colors.zig");
 const Color = colors.Color;
+const paths = @import("svg_paths.zig");
 const selectors = @import("svg_selectors.zig");
 const white = selectors.white;
 
@@ -194,9 +195,10 @@ pub const Styles = struct {
     selectors: selectors.Selectors,
     /// What the groups hand down that the next element stands in.
     groups: std.ArrayList(Inherited) = .empty,
-    /// The element's own style, the values that were written for it, and the list that
-    /// it was given last.
+    /// The element's own style, its path until an error, the values that were written for
+    /// it, and the list that it was given last.
     own: std.ArrayList(u8) = .empty,
+    path: std.ArrayList(u8) = .empty,
     written: std.Io.Writer = .fixed(&.{}),
     written_in: [256]u8 = undefined,
     list: std.ArrayList(?[*:0]const u8) = .empty,
@@ -308,6 +310,8 @@ pub const Styles = struct {
                 href = value;
             } else if (std.mem.eql(u8, key, "http://www.w3.org/1999/xlink\x1fhref")) {
                 if (href == null) href = value;
+            } else if (std.mem.eql(u8, key, "d")) {
+                try self.list.appendSlice(self.allocator, &.{ name, try self.untilError(value) });
             } else if (std.meta.stringToEnum(Property, key)) |property| {
                 if (property.takes(std.mem.trim(u8, std.mem.span(value), white), false)) values.set(property, .{ .text = value });
             } else if (!std.mem.eql(u8, key, "gradientTransform") or isTransform(std.mem.span(value), false)) {
@@ -340,6 +344,17 @@ pub const Styles = struct {
         const size = values.of.get(.@"font-size").text orelse return self.list.items[2 .. self.list.items.len - 1 :null].ptr;
         self.list.items[0..2].* = .{ @tagName(Property.@"font-size").ptr, size };
         return self.list.items[0 .. self.list.items.len - 1 :null].ptr;
+    }
+
+    /// The data of a path, as much of them as is drawn.
+    fn untilError(self: *Styles, value: [*:0]const u8) Allocator.Error![*:0]const u8 {
+        const text = std.mem.span(value);
+        const sound = paths.soundLength(text);
+        if (sound == text.len) return value;
+        self.path.clearRetainingCapacity();
+        try self.path.appendSlice(self.allocator, text[0..sound]);
+        try self.path.append(self.allocator, 0);
+        return self.path.items[0..sound :0].ptr;
     }
 
     fn endGroup(self: *Styles) bool {
