@@ -387,6 +387,20 @@ pub const Libraries = struct {
     pub fn mbedtlsLibrary(self: Libraries) ?*std.Build.Step.Compile {
         return if (self.static_libcurl) |static| static.mbedtls else null;
     }
+
+    /// These libraries for another graph, whose modules are compiled in
+    /// another way than the first's: without the thread checker beside a graph
+    /// that has it. The archives are the same artifacts; the C that each
+    /// program compiles for itself is in a module, and that one is the graph's
+    /// own.
+    pub fn forGraphApart(self: Libraries, b: *std.Build, prepare: ?PrepareC) Libraries {
+        var own = self;
+        if (own.boringssl) |*tls| {
+            tls.guards = boringssl.guardsModule(b, tls.guards.resolved_target.?, prepare);
+            if (own.static_libcurl) |*static| static.tls.guards = tls.guards;
+        }
+        return own;
+    }
 };
 
 /// What `libraries` is asked to build.

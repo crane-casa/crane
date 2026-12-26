@@ -5893,28 +5893,56 @@ pub fn build(b: *std.Build) void {
     // below waits for an install of it or reads a file beside itself - and
     // this build's copy for its tests. The install is the `snapshot` step's
     // (a file a host may pass explicitly); null when the engine has none.
-    // Its programs share the test executables' modules, so they
-    // link the engine as the tests do, and under -Dsanitize-thread run with
-    // the tests' suppressions (useTsanSuppressions). `engine_startup_inputs`
+    // Its programs link the engine as the tests do and share the products'
+    // modules. Under -Dsanitize-thread those are instrumented for the tests, so
+    // there the programs have a graph of their own that is not: the build runs
+    // them for a file, and the checker would only make them cost ten times as much.
+    // `check-startup-data` holds the file to what the thread-checked program
+    // writes (GitHub #1751). `engine_startup_inputs`
     // collects every file of it a program reads when it starts, which each
     // Run step of such a program declares as an input (`declareStartupInputs`,
     // at the end of this function; GitHub #105).
     var engine_startup_inputs: std.ArrayList(std.Build.LazyPath) = .empty;
     const startup_compared_step = b.step("check-startup-data", "With -Dsanitize-thread: compile the engine's startup programs with the thread checker, as the tests are, and fail unless they write the same bytes as the plain ones that every build runs (part of the whole test run)");
+    const startup_modules = struct {
+        fn of(owner: *std.Build, module_name: []const u8, graph: CraneModules) []const std.Build.Module.Import {
+            return owner.allocator.dupe(std.Build.Module.Import, &.{
+                .{ .name = "runtime", .module = graph.runtime },
+                .{ .name = module_name, .module = graph.engine_impl },
+                .{ .name = "interfaces", .module = graph.interfaces },
+                .{ .name = "namespaces", .module = graph.namespaces },
+            }) catch @panic("OOM");
+        }
+    }.of;
     _ = if (engine_startup_tests) |startup_tests| engine.addStartupData(b, .{
-        .modules = &.{
-            .{ .name = "runtime", .module = runtime_mod },
-            .{ .name = engine.facts.module_name, .module = engine_impl_mod },
-            .{ .name = "interfaces", .module = interfaces_mod },
-            .{ .name = "namespaces", .module = namespaces_mod },
-        },
-        .link = tests_engine_link,
+        .modules = startup_modules(b, engine.facts.module_name, if (sanitize_thread_option) plain: {
+            var config = module_config;
+            config.libraries = libraries.forGraphApart(b, platform_build.prepareC(target));
+            config.build_options_module = build_options.createModule();
+            break :plain addCraneModules(b, target, target_platform, config, false);
+        } else crane_graph),
+        .link = if (sanitize_thread_option) plain: {
+            var link = tests_engine_link;
+            link.request.thread_sanitized = false;
+            break :plain link;
+        } else tests_engine_link,
         .test_options = startup_tests,
         .products = engine_startup_products,
         .inputs = &engine_startup_inputs,
-        .prepare_run = if (sanitize_thread_option) &useTsanSuppressions else null,
-        .run_environment = if (sanitize_thread_option) &tsan_suppressions_environment else &.{},
+        .thread_checked = if (sanitize_thread_option) .{
+            .modules = startup_modules(b, engine.facts.module_name, crane_graph),
+            .link = tests_engine_link,
+            .prepare_run = &useTsanSuppressions,
+            .run_environment = &tsan_suppressions_environment,
+            .check = startup_compared_step,
+            .probe = build_probe,
+        } else null,
     }) else null;
+    if (!sanitize_thread_option) {
+        startup_compared_step.dependOn(&b.addFail("check-startup-data: compares the thread-checked startup programs' file with the plain one: it needs -Dsanitize-thread").step);
+    } else if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) {
+        test_step.dependOn(startup_compared_step);
+    }
 
     // ========================================================================
     // SHIPPED CRANE CLI (tools/crane.zig)
