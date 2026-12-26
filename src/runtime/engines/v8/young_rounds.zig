@@ -87,6 +87,9 @@ pub const least_told = most_grown / 4;
 ///   in the middle of a task, which has what it is building in hand and may drop all of it at its end. So what the task under way has made
 ///   says nothing: the dead have to be less than half of what the tasks before it had made. A full one can say that too, for it finds the
 ///   young dead with the old ones.
+///   One that has nothing to say ends the waiting as well, and is no reason to wait for the next that has: a page that kept what it came
+///   with, and drops what it makes from here on, would hold all of that until V8's next one. The third of a page of elements came 210,000
+///   elements after the second, 28 MB of them. One that is asked for and finds nothing costs the page a few milliseconds, once.
 /// - MORE THAN HALF DEAD: the young ones are worth it, whoever's it was, and all waiting is over. A page that kept its nodes and begins to
 ///   drop them has its young collections back after V8's next. (A full one does not say it: its dead may all be old.)
 ///
