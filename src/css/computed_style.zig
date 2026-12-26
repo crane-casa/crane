@@ -146,7 +146,13 @@ pub const Flags = packed struct(u16) {
     /// style pointer. display:contents forwards its nearest principal box;
     /// display:none suppresses all descendant boxes.
     box_context: enum(u2) { suppressed, grid, other } = .other,
-    _: u5 = 0,
+    /// Display 4 §2.7: the element's children are the items of a flex or a
+    /// grid container: its own, or, for one with display: contents, which
+    /// makes no box (§2.5), those of the container that it is in.
+    holds_items: bool = false,
+    /// The element's box is such an item: one in flow.
+    is_item: bool = false,
+    _: u3 = 0,
 };
 
 /// A counted group of values: this header, then `len` Values. One reference
@@ -1219,10 +1225,14 @@ pub const ComputedStyle = struct {
                 return out.appendSlice(allocator, "px");
             };
         }
-        // Sizing 3 §3.2 / Q41: automatic minimums resolve to zero without
-        // a generated box; their stored computed value remains auto.
-        if ((l == .min_width or l == .min_height) and v.isKeyword(.auto) and
-            (self.flags.box_context == .suppressed or self.display().box == .contents))
+        // Sizing 3 §3.2 / Q41: "For backwards-compatibility with CSS2", the
+        // automatic minimum resolves to zero for a box of CSS2's display
+        // types, whose aspect-ratio is auto, and without a generated box. A
+        // flex or a grid item's is told (GitHub #1377). The stored computed
+        // value remains auto.
+        if ((l == .min_width or l == .min_height or l == .min_inline_size or l == .min_block_size) and v.isKeyword(.auto) and
+            (self.flags.box_context == .suppressed or self.display().box == .contents or
+                (!self.flags.is_item and self.get(.aspect_ratio).isKeyword(.auto))))
             return out.appendSlice(allocator, "0px");
         // Transforms 1 §3.2 / Transforms 2 §2.1: only this property's list
         // becomes a matrix. Origins and individual transforms are independent.

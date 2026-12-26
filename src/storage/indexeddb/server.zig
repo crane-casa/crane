@@ -98,6 +98,11 @@ pub const SinkOps = struct {
     retain: *const fn (sink: *anyopaque) void,
     /// Give one reference back.
     release: *const fn (sink: *anyopaque) void,
+    /// What `environment` has begun is in the way of another: where nothing
+    /// of it runs, since the back/forward cache keeps its page, the page is
+    /// given up. Any thread, the server's lock held: it asks and posts, and
+    /// never calls back into the server. Null: nobody keeps anything.
+    contend: ?*const fn (sink: *anyopaque, environment: *const anyopaque) void = null,
 };
 
 /// The agent a record belongs to: its thread, and its loop's sink.
@@ -127,6 +132,13 @@ pub const Endpoint = struct {
     pub fn post(self: Endpoint, task: Task) void {
         const sink = self.sink orelse return task.drop(task.data);
         _ = self.ops.?.post(sink, task);
+    }
+
+    /// Another waits for what this endpoint's environment has begun
+    /// (`SinkOps.contend`).
+    fn contend(self: Endpoint) void {
+        const call = (self.ops orelse return).contend orelse return;
+        call(self.sink orelse return, self.environment orelse return);
     }
 
     /// The same agent, for a holder of its own.
@@ -160,6 +172,12 @@ pub const Note = union(enum) {
     forced_close,
     /// A transaction: it may be able to start now.
     wake,
+    /// A transaction: its page, worker or Browser goes away
+    /// (`IDBServer.endEnvironment`). On its thread.
+    page_ended,
+    /// A transaction: the back/forward cache keeps its page, whose tasks
+    /// wait from here on (`IDBServer.keepEnvironment`). On its thread.
+    page_kept,
 };
 
 /// The agent-side object a record tells. `context` stays valid while the
@@ -220,6 +238,12 @@ const TransactionRecord = struct {
     /// OWNED (server allocator).
     scope: [][]u8,
     started: bool = false,
+    /// It was made to wait, and those before it have been told
+    /// (`IDBServer.contendLocked`).
+    contended: bool = false,
+    /// Its page is kept, and it is over all the same
+    /// (`IDBTransaction.pageIsKept`).
+    ends_by_itself: bool = false,
     client: Client,
 
     fn overlaps(self: *const TransactionRecord, other: *const TransactionRecord) bool {
@@ -227,6 +251,20 @@ const TransactionRecord = struct {
             if (std.mem.eql(u8, name, other_name)) return true;
         };
         return false;
+    }
+
+    /// ED 2.7.2: whether it cannot start before `earlier`, which was created
+    /// before it and is unfinished, is over: an upgrade excludes every other,
+    /// and two with an overlapping scope each other, two readonly ones aside.
+    fn waitsFor(self: *const TransactionRecord, earlier: *const TransactionRecord) bool {
+        if (self.mode == .readonly and earlier.mode == .readonly) return false;
+        return self.mode == .versionchange or earlier.mode == .versionchange or self.overlaps(earlier);
+    }
+
+    /// Whether another page's or worker's is in its way, and will not be over
+    /// by itself.
+    fn isHeldUpBy(self: *const TransactionRecord, earlier: *const TransactionRecord) bool {
+        return !earlier.ends_by_itself and self.connection.endpoint.environment != earlier.connection.endpoint.environment and self.waitsFor(earlier);
     }
 };
 
@@ -281,15 +319,12 @@ pub const UniqueIDBDatabase = struct {
     }
 
     /// ED 2.7.2: a transaction can start when no transaction created before
-    /// it with an overlapping scope is unfinished - two readonly ones aside -
-    /// and an upgrade transaction excludes every other. Finished records are
-    /// gone, so every earlier record is unfinished.
+    /// it with an overlapping scope is unfinished (`waitsFor`). Finished
+    /// records are gone, so every earlier record is unfinished.
     fn canStart(self: *UniqueIDBDatabase, record: *const TransactionRecord) bool {
         for (self.transactions.items) |earlier| {
             if (earlier == record) return true;
-            if (record.mode == .readonly and earlier.mode == .readonly) continue;
-            if (record.mode == .versionchange or earlier.mode == .versionchange) return false;
-            if (record.overlaps(earlier)) return false;
+            if (record.waitsFor(earlier)) return false;
         }
         return true;
     }
@@ -697,7 +732,9 @@ pub const IDBServer = struct {
         errdefer self.allocator.destroy(entry);
         try database.queue.append(self.allocator, entry);
         entry.* = .{ .id = self.nextId(), .endpoint = owned, .client = client };
-        return .{ .id = entry.id, .head = database.queue.items.len == 1 };
+        const head = database.queue.items[0];
+        if (head.endpoint.environment != owned.environment) head.endpoint.contend();
+        return .{ .id = entry.id, .head = head == entry };
     }
 
     /// The request `id` is done (ED 5.1 / 5.3 last step): it leaves the
@@ -723,12 +760,16 @@ pub const IDBServer = struct {
             self.lock();
             defer self.unlock();
             const entry = database.findEntry(id) orelse return;
-            if (entry.upgrade != null) {
-                entry.abandoned = true;
-                self.releaseLocked(&deliveries, &entry.endpoint);
-            } else self.removeEntryLocked(database, id, &deliveries);
+            self.withdrawLocked(database, entry, &deliveries);
         }
         self.deliver(&deliveries);
+    }
+
+    fn withdrawLocked(self: *IDBServer, database: *UniqueIDBDatabase, entry: *QueueEntry, deliveries: *Deliveries) void {
+        if (entry.upgrade != null) {
+            entry.abandoned = true;
+            self.releaseLocked(deliveries, &entry.endpoint);
+        } else self.removeEntryLocked(database, entry.id, deliveries);
     }
 
     fn removeEntryLocked(self: *IDBServer, database: *UniqueIDBDatabase, id: Id, deliveries: *Deliveries) void {
@@ -855,7 +896,17 @@ pub const IDBServer = struct {
         if (database.connections.items.len == 0) return true;
         const entry = database.findEntry(id) orelse return true;
         entry.awaiting_closes = true;
+        contendCloses(database, entry);
         return false;
+    }
+
+    /// With the lock: `entry` waits for connections to close. One whose close
+    /// is pending was told no versionchange, which has a page that is kept
+    /// given up (IDBDatabase): what it still runs is in the way.
+    fn contendCloses(database: *UniqueIDBDatabase, entry: *const QueueEntry) void {
+        for (database.connections.items) |connection| {
+            if (connection.close_pending and connection.endpoint.environment != entry.endpoint.environment) connection.endpoint.contend();
+        }
     }
 
     /// What "delete a database" did: the version the database had (0 when
@@ -1144,7 +1195,7 @@ pub const IDBServer = struct {
     /// `environment` ended - a document unloaded or destroyed, a worker's
     /// global ended (dom.unloading_cleanup): every connection made in it is
     /// close-pending, closed once its transactions finish - and they finish:
-    /// a realm that runs no task again aborts each one at its next run.
+    /// the end of its global ends them (`endEnvironment`).
     pub fn closeEnvironment(self: *IDBServer, environment: *const anyopaque) void {
         var deliveries: Deliveries = .{};
         {
@@ -1168,6 +1219,94 @@ pub const IDBServer = struct {
             }
         }
         self.deliver(&deliveries);
+    }
+
+    /// The end of `environment`'s global, on its thread, or - null, a Browser
+    /// that leaves with its pages as they stand - of every environment on
+    /// this thread: each unfinished transaction is told, in the order they
+    /// were made, so that one that waited for another finds it over; then its
+    /// requests leave the connection queues, as `withdraw` has it. A request
+    /// that has no task to come - it waits for its upgrade, or for others to
+    /// close - would hold its database up for good otherwise.
+    pub fn endEnvironment(self: *IDBServer, environment: ?*const anyopaque) void {
+        self.tellTransactions(environment, .page_ended);
+        if (environment == null) return;
+        var deliveries: Deliveries = .{};
+        {
+            self.lock();
+            defer self.unlock();
+            var it = self.databases.valueIterator();
+            while (it.next()) |entry| {
+                const database = entry.*;
+                // From the last on: the head's successor is told once, and is not one that goes too.
+                var index = database.queue.items.len;
+                while (index > 0) {
+                    index -= 1;
+                    const queued = database.queue.items[index];
+                    if (queued.endpoint.environment == environment and !queued.abandoned) self.withdrawLocked(database, queued, &deliveries);
+                }
+            }
+        }
+        self.deliver(&deliveries);
+    }
+
+    /// The back/forward cache keeps the page of `environment`, whose tasks
+    /// wait from here on: each of its transactions is told, on its thread, in
+    /// the order they were made.
+    pub fn keepEnvironment(self: *IDBServer, environment: *const anyopaque) void {
+        self.tellTransactions(environment, .page_kept);
+    }
+
+    /// A page is in the back/forward cache now. Whoever waits for something
+    /// of it, or of a worker that it keeps suspended, asked before there was
+    /// a page to give up (`Endpoint.contend`), and asks again.
+    pub fn contendWaiting(self: *IDBServer) void {
+        self.lock();
+        defer self.unlock();
+        var it = self.databases.valueIterator();
+        while (it.next()) |entry| {
+            const database = entry.*;
+            if (database.head()) |head| {
+                if (head.awaiting_closes) contendCloses(database, head);
+                for (database.queue.items) |queued| {
+                    if (queued.endpoint.environment == head.endpoint.environment) continue;
+                    head.endpoint.contend();
+                    break;
+                }
+            }
+            for (database.transactions.items) |record| {
+                if (record.started) continue;
+                record.contended = false;
+                contendLocked(database, record);
+            }
+        }
+    }
+
+    /// Tell each unfinished transaction of `environment` - null: of every one
+    /// on this thread - `note`, in the order they were made.
+    fn tellTransactions(self: *IDBServer, environment: ?*const anyopaque, note: Note) void {
+        var last: Id = 0;
+        while (self.transactionAfter(environment, last)) |found| {
+            last = found.id;
+            found.client.call(found.client.context, note);
+        }
+    }
+
+    /// The first unfinished transaction of `environment` made after `last`
+    /// (ids rise).
+    fn transactionAfter(self: *IDBServer, environment: ?*const anyopaque, last: Id) ?struct { id: Id, client: Client } {
+        self.lock();
+        defer self.unlock();
+        var found: ?*TransactionRecord = null;
+        var it = self.databases.valueIterator();
+        while (it.next()) |entry| for (entry.*.transactions.items) |record| {
+            const endpoint = record.connection.endpoint;
+            if (if (environment) |wanted| endpoint.environment != wanted else !endpoint.isHere()) continue;
+            if (record.id <= last) continue;
+            if (found == null or record.id < found.?.id) found = record;
+            break;
+        };
+        return if (found) |record| .{ .id = record.id, .client = record.client } else null;
     }
 
     fn removeConnectionLocked(self: *IDBServer, database: *UniqueIDBDatabase, connection: *ConnectionRecord, deliveries: *Deliveries) void {
@@ -1224,9 +1363,37 @@ pub const IDBServer = struct {
         defer self.unlock();
         const record = database.findTransaction(id) orelse return true;
         if (record.started) return true;
-        if (!database.canStart(record)) return false;
+        if (!database.canStart(record)) {
+            contendLocked(database, record);
+            return false;
+        }
         record.started = true;
         return true;
+    }
+
+    /// Whether transaction `id`, whose page is kept, is over all the same.
+    /// Those that waited for it to be ask again should it not be.
+    pub fn setEndsByItself(self: *IDBServer, database: *UniqueIDBDatabase, id: Id, ends: bool) void {
+        {
+            self.lock();
+            defer self.unlock();
+            const record = database.findTransaction(id) orelse return;
+            if (record.ends_by_itself == ends) return;
+            record.ends_by_itself = ends;
+        }
+        if (!ends) self.contendWaiting();
+    }
+
+    /// With the lock: `record` waits. Those of others before it are asked,
+    /// once, to give their pages up where nothing of them runs: for a page
+    /// that is kept later it is asked again (`contendWaiting`).
+    fn contendLocked(database: *UniqueIDBDatabase, record: *TransactionRecord) void {
+        if (record.contended) return;
+        record.contended = true;
+        for (database.transactions.items) |earlier| {
+            if (earlier == record) return;
+            if (record.isHeldUpBy(earlier)) earlier.connection.endpoint.contend();
+        }
     }
 
     /// Transaction `id` committed or aborted - and its rollback, if any, is
