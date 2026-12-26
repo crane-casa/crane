@@ -4,11 +4,12 @@
 //!   extension interface, SVGPathSegment - has no interface object (WebIDL
 //!   3.4.5) while its members stay exposed on its instances; Chrome, Firefox
 //!   and Safari have none of them either.
-//! - Every other exposed interface has one. The 150 that
-//!   src/webidl/codegen/interface_object_removals.zig left off the globals
-//!   from 2026-12-03 are back by the user's ruling of 2026-12-09
-//!   ("restore"): the table is empty, and an entry is added only with the
-//!   user's explicit approval for that interface.
+//! - Every other exposed interface has one, but for those that the user has
+//!   named one by one, whose feature Crane has not
+//!   (src/webidl/codegen/interface_object_removals.zig;
+//!   parse2_hidden_interfaces_test.zig has them). The 150 that the table left
+//!   off the globals from 2026-12-03, since no browser has them, are back by
+//!   the user's ruling of 2026-12-09 ("restore").
 //! CSSFontFeatureValuesMap is one of them: the maps a rule hands out
 //! (CSSFontFeatureValuesRule.styleset) are instances of the global's
 //! interface object again.
@@ -60,7 +61,7 @@ const hidden = "['ANGLE_instanced_arrays', 'WEBGL_lose_context', 'OES_vertex_arr
 const kept = "['MathMLAnchorElement', 'HTMLInstallElement', 'CSSStyleValue', 'FontFace', 'CSSFontFeatureValuesRule', " ++
     "'WebGLRenderingContext', 'SVGPathElement', 'Animation', 'CSSRule', " ++
     "'CSSColorValue', 'CSSRGB', 'CSSColor', 'CSSOKLCH', 'CSSParserRule', 'CSSParserDeclaration', 'FontFacePalettes', " ++
-    "'FontFaceVariations', 'GroupEffect', 'AnimationNodeList', 'CSSMixinRule', 'NamedFlowMap', 'CSSFontFeatureValuesMap', " ++
+    "'FontFaceVariations', 'AnimationNodeList', 'CSSMixinRule', 'NamedFlowMap', 'CSSFontFeatureValuesMap', " ++
     "'StorageAccessHandle', 'ContactAddress', 'PortalHost', 'HTMLPortalElement', 'AutofillEvent', 'Font', 'FontMetrics', " ++
     "'ShadowAnimation', 'NavigationEvent', 'ContentIndex', 'CSSCustomMediaRule']";
 

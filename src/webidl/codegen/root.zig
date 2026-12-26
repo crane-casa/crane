@@ -29,6 +29,8 @@ pub const maplike = @import("maplike.zig");
 pub const duplicates = @import("duplicates.zig");
 pub const member_overrides = @import("member_overrides.zig");
 pub const member_removals = @import("member_removals.zig");
+/// GitHub #145: the members that no browser shows, by family.
+pub const unshipped_members = @import("unshipped_members.zig");
 pub const include_removals = @import("include_removals.zig");
 pub const alias_removals = @import("alias_removals.zig");
 pub const interface_object_removals = @import("interface_object_removals.zig");

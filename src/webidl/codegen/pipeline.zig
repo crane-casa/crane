@@ -274,6 +274,7 @@ pub fn processFilesWith(
     defer ir.deinit();
     ir.overrides = cfg.member_overrides;
     ir.removals = cfg.member_removals;
+    ir.unshipped = cfg.unshipped;
     // GH #216: the hand-written impls decide what is a NotImplemented stub,
     // so not implemented (stubs.zig).
     var stub_index = @import("stubs.zig").Index.init(allocator, host.io(), try cfg.getImplsSourcePath());
@@ -349,6 +350,9 @@ pub fn processFilesWith(
     // (interface_object_removals.zig; writer.zig writes them): a stale entry
     // stops codegen.
     try ir.checkInterfaceObjectRemovals(&@import("interface_object_removals.zig").table);
+    // GitHub #145: the members that no browser shows. A part of the sources
+    // has not every partial of an interface that it has.
+    if (cfg.every_source) try ir.checkUnshippedMembers();
 
     std.debug.print("  ✓ Parsed {d} IDL files\n", .{parsed_files.items.len});
 

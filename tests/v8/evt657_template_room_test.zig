@@ -92,7 +92,7 @@ const FullList = struct {
         "WritableStream", "TransformStream",   "Selection",           "XPathEvaluator", "XMLSerializer",        "DOMParser",
         "MessageChannel", "CompressionStream", "DecompressionStream", "FormData",       "DataTransfer",         "MutationObserver",
         "ResizeObserver", "MediaList",         "StyleSheetList",      "ValidityState",  "NamedNodeMap",         "DOMTokenList",
-        "CSSRuleList",    "IdleDeadline",      "XSLTProcessor",       "Response",       "IntersectionObserver", "CustomElementRegistry",
+        "CSSRuleList",    "IdleDeadline",      "XPathExpression",     "Response",       "IntersectionObserver", "CustomElementRegistry",
         "Request",        "URL",               "TrustedTypePolicy",
     };
 
