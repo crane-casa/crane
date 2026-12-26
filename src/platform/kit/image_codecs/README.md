@@ -71,6 +71,11 @@ The interface currently supplies no host viewport, so the fallback is 300x150.
 NanoSVG uses signed fixed-point raster edges. Coordinates or flattened edge
 slopes outside that representation return a corrupt, transparent partial
 image with its known dimensions; they never reach its float-to-int conversion.
+Its other conversions take what pow, roundf, fabsf, floorf and ceilf give, and
+`svg.c` has forms of its own of those five for it, whose results an int holds: a
+color is at most 255, an arc whose radii are too large is a straight line
+(GitHub #1535). A line in dashes too small to be seen, or too many, is drawn
+whole; the library would go along it for ever.
 
 The native contexts of libjpeg-turbo, Expat and NanoSVG use their own malloc/free
 and are destroyed on every return; the returned RGBA8 storage uses the platform
