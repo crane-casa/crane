@@ -1617,9 +1617,9 @@ pub const SVGElement = struct {
         .call_blur = mixins.HTMLOrSVGOrMathMLElement.implemented.call_blur,
     };
 
-    /// GitHub #145: on the object of a page whose tab has touch alone (codegen
-    /// unshipped_members.zig). Rows as Meta.properties'.
-    pub const touch_properties = .{ .{ "ontouchstart", "get_ontouchstart", "set_ontouchstart" }, .{ "ontouchend", "get_ontouchend", "set_ontouchend" }, .{ "ontouchmove", "get_ontouchmove", "set_ontouchmove" }, .{ "ontouchcancel", "get_ontouchcancel", "set_ontouchcancel" } };
+    /// GitHub #145: on the object of a page whose tab emulates it alone (codegen
+    /// unshipped_members.zig). Rows as Meta.properties', and what is emulated.
+    pub const emulated_properties = .{ .{ "ontouchstart", "get_ontouchstart", "set_ontouchstart", .touch }, .{ "ontouchend", "get_ontouchend", "set_ontouchend", .touch }, .{ "ontouchmove", "get_ontouchmove", "set_ontouchmove", .touch }, .{ "ontouchcancel", "get_ontouchcancel", "set_ontouchcancel", .touch } };
 
     /// [SameObject] attributes whose object has no native half and is kept
     /// by the engine for the node (codegen held_results.zig): the getter, the

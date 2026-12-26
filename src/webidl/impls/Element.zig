@@ -3741,12 +3741,12 @@ const global_event_handler_names = blk: {
     for (decls) |decl| {
         if (!std.mem.startsWith(u8, decl.name, "get_on")) continue;
         const name = decl.name["get_".len..];
-        // One that codegen keeps off the objects is no handler, but a touch
-        // event's (dom.event_handlers.touchRows).
-        const touch = for (dom.event_handlers.touchRows(mixins.GlobalEventHandlers)) |row| {
+        // One that codegen keeps off the objects is no handler, but one that
+        // some pages have (dom.event_handlers.emulatedRows).
+        const emulated = for (dom.event_handlers.emulatedRows(mixins.GlobalEventHandlers)) |row| {
             if (std.mem.eql(u8, row[0], name)) break true;
         } else false;
-        if (!touch and !@field(mixins.GlobalEventHandlers.implemented, decl.name)) continue;
+        if (!emulated and !@field(mixins.GlobalEventHandlers.implemented, decl.name)) continue;
         names[count] = .{name};
         count += 1;
     }

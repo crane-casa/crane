@@ -245,25 +245,25 @@ inline fn targetOf(this: *runtime.Instance, comptime name: []const u8) ?*runtime
     return determineTarget(this, name);
 }
 
-/// The touch events' handlers of `Interface` that codegen keeps off the objects of a page without touch (`touch_properties`; GitHub #145), as rows
-/// of `Meta.properties`; none while every page has them. The content attribute is an event handler's on every page all the same, as in Chrome
+/// The handlers of `Interface` that codegen keeps for the pages of a tab that emulates touch or a phone (`emulated_properties`; GitHub #145), as
+/// rows of `Meta.properties`; none while every page has them. The content attribute is an event handler's on every page all the same, as in Chrome
 /// (HTMLElement::EventNameForAttributeName), so a list of those attributes takes these beside `Meta.properties`.
-pub fn touchRows(comptime Interface: type) TouchRows(Interface) {
-    return if (comptime hasTouchRows(Interface)) Interface.touch_properties else .{};
+pub fn emulatedRows(comptime Interface: type) EmulatedRows(Interface) {
+    return if (comptime hasEmulatedRows(Interface)) Interface.emulated_properties else .{};
 }
 
 /// Whether a page of `realm` has the legacy touch event APIs (Touch Events, "expose legacy touch event APIs").
 pub fn touchIsExposed(realm: runtime.Context) bool {
-    return realm.touch or !comptime hasTouchRows(interfaces.Document);
+    return realm.emulates.touch or !comptime hasEmulatedRows(interfaces.Document);
 }
 
-fn TouchRows(comptime Interface: type) type {
-    return if (hasTouchRows(Interface)) @TypeOf(Interface.touch_properties) else @TypeOf(.{});
+fn EmulatedRows(comptime Interface: type) type {
+    return if (hasEmulatedRows(Interface)) @TypeOf(Interface.emulated_properties) else @TypeOf(.{});
 }
 
-fn hasTouchRows(comptime Interface: type) bool {
-    // hasdecl: codegen writes `touch_properties` pub into the interfaces and mixins that have the handlers, while their family is off the objects (unshipped_members.zig).
-    return @hasDecl(Interface, "touch_properties");
+fn hasEmulatedRows(comptime Interface: type) bool {
+    // hasdecl: codegen writes `emulated_properties` pub into the interfaces and mixins that have such a handler, while its family is off the objects (unshipped_members.zig).
+    return @hasDecl(Interface, "emulated_properties");
 }
 
 /// The "Window-reflecting body element event handler set", and the attribute
@@ -295,10 +295,11 @@ pub fn isWindowReflecting(name: []const u8) bool {
     return false;
 }
 
-/// Whether the handler `name` of `Interface` is on its objects; true for one that is an ancestor's.
+/// Whether the handler `name` of `Interface` is on its objects, on those of some page at least; true for one that is an ancestor's.
 fn isImplementedOf(comptime Interface: type, comptime name: []const u8) bool {
     const getter = "get_" ++ name;
     if (!@hasField(@TypeOf(Interface.implemented), getter)) return true;
+    for (emulatedRows(Interface)) |row| if (std.mem.eql(u8, row[0], name)) return true;
     return @field(Interface.implemented, getter);
 }
 

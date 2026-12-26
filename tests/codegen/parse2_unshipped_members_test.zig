@@ -16,7 +16,7 @@ const table = [_]Member{
     .{ .interface = "Gadget", .member = "twist", .family = .given_up, .why = why },
     .{ .interface = "Gadget", .member = "reset", .family = .given_up, .why = why },
     .{ .interface = "Gadget", .member = "count", .family = .given_up, .why = why },
-    .{ .interface = "Gadget", .member = "onping", .family = .touch, .why = why },
+    .{ .interface = "Gadget", .member = "onping", .family = .touch, .why = why, .back = .touch },
     .{ .interface = "Pocket", .member = "depth", .family = .given_up, .why = why },
     .{ .interface = "Pocket", .member = "empty", .family = .paper, .why = why },
     .{ .interface = "Toolbox", .member = "hammer", .family = .given_up, .why = why },
@@ -99,13 +99,13 @@ test "a mixin's member is off wherever the mixin is included" {
     try out.expect("interfaces/Gadget.zig", &.{".get_depth = mixins.Pocket.implemented.get_depth,"});
 }
 
-test "a touch handler that is off is in the table of what a page with touch has" {
+test "a handler that is off is in the table of what a page has while its tab emulates touch" {
     var out = try Generated.init(.{ .table = &table, .off = .initMany(&.{.touch}) });
     defer out.deinit();
     try out.expect("interfaces/Gadget.zig", &.{
         ".get_onping = false, // off the objects (GitHub #145): touch",
         ".set_onping = false, // off the objects (GitHub #145): touch",
-        "pub const touch_properties = .{.{ \"onping\", \"get_onping\", \"set_onping\" }};",
+        "pub const emulated_properties = .{.{ \"onping\", \"get_onping\", \"set_onping\", .touch }};",
         // Its steps are written all the same: the page with touch runs them.
         "pub fn get_onping(instance: *runtime.Instance)",
         ".get_label = @hasDecl(GadgetImpl, \"get_label\"),",

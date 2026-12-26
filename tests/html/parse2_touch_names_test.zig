@@ -1,6 +1,6 @@
 //! GitHub #145: `ontouchstart` and the three other handlers of the touch events are on the objects of a page whose tab has touch alone. Pages take
 //! the name for a phone: on GitHub no card opened over a name, on Wikipedia no preview over a link. A client that emulates a touch screen gives them
-//! to the pages that it opens from then on, as Chrome does.
+//! to the pages that it opens from then on, and one that emulates a phone gives them `onorientationchange`, as Chrome does.
 
 const std = @import("std");
 const testing = std.testing;
@@ -22,8 +22,8 @@ const page_text =
     \\</script>
 ;
 
-const Visit = struct { path: []const u8, touch: bool };
-const visits = [_]Visit{ .{ .path = "/computer", .touch = false }, .{ .path = "/phone", .touch = true }, .{ .path = "/computer-again", .touch = false } };
+const Visit = struct { path: []const u8, touch: bool = false, phone: bool = false };
+const visits = [_]Visit{ .{ .path = "/computer" }, .{ .path = "/touch-screen", .touch = true }, .{ .path = "/phone", .touch = true, .phone = true }, .{ .path = "/phone-without-touch", .phone = true }, .{ .path = "/computer-again" } };
 const routes = blk: {
     var made: [visits.len]http.Route = undefined;
     for (visits, &made) |visit, *route| route.* = .{ .path = visit.path, .content_type = "text/html", .body = page_text };
@@ -64,7 +64,7 @@ const Tab = struct {
 
 fn quiet(_: ?*anyopaque, _: *const engine.ErrorInfo) void {}
 
-test "parse2_touch_names: the touch events' handlers are on the pages of a tab with touch, and on no other" {
+test "parse2_touch_names: the handlers of touch and of a phone that is turned are on the pages of a tab that emulates it, and on no other" {
     const server = try http.Server.start(testing.allocator, &routes);
     defer server.stop();
     var proxy_buffer: [64]u8 = undefined;
@@ -77,8 +77,9 @@ test "parse2_touch_names: the touch events' handlers are on the pages of a tab w
     } else return error.NoTab };
     for (visits) |visit| {
         errdefer std.debug.print("{s}\n", .{visit.path});
-        // The tab's client says so before the page is made, as CDP's Emulation.setTouchEmulationEnabled does.
+        // The tab's client says so before the page is made, as CDP's Emulation.setTouchEmulationEnabled and setDeviceMetricsOverride do.
         tab.context.getTop().host_overrides.setMaxTouchPoints(1, if (visit.touch) 1 else null);
+        try testing.expect(browser_mod.viewport.setDevice(browser.scope, id, .{ .width = 390, .height = 844 }, visit.phone));
         try tab.goTo(visit.path);
         const everywhere = "window document element svg math";
         for ([_][]const u8{ "ontouchstart", "ontouchmove", "ontouchend", "ontouchcancel" }) |name| {
@@ -86,10 +87,11 @@ test "parse2_touch_names: the touch events' handlers are on the pages of a tab w
             defer testing.allocator.free(source);
             try tab.say(source, if (visit.touch) everywhere else "none");
         }
-        try tab.say("'onorientationchange' in window || 'onorientationchange' in document.body || 'capture' in document.createElement('input')", "false");
+        try tab.say("['onorientationchange' in window, 'onorientationchange' in document.body, 'onorientationchange' in p, 'capture' in document.createElement('input')].join()", if (visit.phone) "true,true,false,false" else "false,false,false,false");
+        if (visit.phone) try tab.say("log.length = 0; document.body.onorientationchange = () => log.push('turned'); window.dispatchEvent(new Event('orientationchange')); [log.join(), window.onorientationchange === document.body.onorientationchange].join()", "turned,true");
         try tab.say("made()", if (visit.touch) "TouchEvent" else "NotSupportedError");
         // What is not the handler's stays: a page may hear the event itself, and a script make one.
-        try tab.say("p.addEventListener('touchstart', () => log.push('listener')); p.dispatchEvent(new TouchEvent('touchstart')); log.join()", "listener");
+        try tab.say("log.length = 0; p.addEventListener('touchstart', () => log.push('listener')); p.dispatchEvent(new TouchEvent('touchstart')); log.join()", "listener");
         // The content attribute is a handler's on every page, as in Chrome: what reads a page for them - Trusted Types, the Sanitizer - has them.
         try tab.say("log.length = 0; document.body.dispatchEvent(new Event('touchend')); log.join()", "content attribute");
         try tab.say("p.setHTML('<b ontouchstart=\"x()\" onclick=\"x()\">b</b>'); p.innerHTML", "<b>b</b>");
@@ -100,6 +102,6 @@ test "parse2_touch_names: the touch events' handlers are on the pages of a tab w
         try tab.say("log.length = 0; window.ontouchmove = () => log.push('window'); p.dispatchEvent(new TouchEvent('touchmove', { bubbles: true })); log.join()", "window");
         try tab.say("(() => { const d = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'ontouchstart'); return [d.get.name, d.set.name, d.set.length, d.enumerable, d.configurable].join(); })()", "get ontouchstart,set ontouchstart,1,true,true");
         // A frame's page is the tab's too.
-        try tab.say("'ontouchstart' in document.body.appendChild(document.createElement('iframe')).contentWindow", "true");
+        try tab.say("(() => { const frame = document.body.appendChild(document.createElement('iframe')).contentWindow; return ['ontouchstart' in frame, 'onorientationchange' in frame].join(); })()", if (visit.phone) "true,true" else "true,false");
     }
 }

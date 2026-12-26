@@ -793,4 +793,8 @@ pub const HTMLBodyElement = struct {
         .set_onportalactivate = mixins.WindowEventHandlers.implemented.set_onportalactivate,
         .call_constructor = @hasDecl(HTMLBodyElementImpl, "call_constructor"),
     };
+
+    /// GitHub #145: on the object of a page whose tab emulates it alone (codegen
+    /// unshipped_members.zig). Rows as Meta.properties', and what is emulated.
+    pub const emulated_properties = .{.{ "onorientationchange", "get_onorientationchange", "set_onorientationchange", .phone }};
 };

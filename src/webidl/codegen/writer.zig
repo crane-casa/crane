@@ -7123,22 +7123,23 @@ pub fn writeDelegateFunctions(
         }
     }
     try implemented.write(writer);
-    if (options.model) |model| try writeTouchProperties(writer, &model.unshipped, options.definer, own_attributes);
+    if (options.model) |model| try writeEmulatedProperties(writer, &model.unshipped, options.definer, own_attributes);
 }
 
-/// What a page whose tab has touch has on the object beside `Meta`'s rows: the touch events' handlers, while they are off every other page's
-/// (GitHub #145, unshipped_members.zig). Rows as `Meta.properties`' - JS name, getter, setter - which the binding puts on such a page's own objects.
-fn writeTouchProperties(writer: anytype, choice: *const unshipped_members.Choice, definer: []const u8, attributes: []const types.Attribute) !void {
+/// What a page has on the object beside `Meta`'s rows while its tab's client emulates touch, or a phone, and no other page has (GitHub #145,
+/// unshipped_members.zig `Member.back`). Rows as `Meta.properties`' - JS name, getter, setter - and what is emulated: the binding puts them on such a
+/// page's own objects.
+fn writeEmulatedProperties(writer: anytype, choice: *const unshipped_members.Choice, definer: []const u8, attributes: []const types.Attribute) !void {
     var any = false;
     for (attributes) |attr| {
         const entry = choice.hidden(attr.mixin orelse definer, attr.name) orelse continue;
-        if (entry.family != .touch) continue;
+        const back = entry.back orelse continue;
         if (!any) {
-            try writer.writeAll("    /// GitHub #145: on the object of a page whose tab has touch alone (codegen\n");
-            try writer.writeAll("    /// unshipped_members.zig). Rows as Meta.properties'.\n");
-            try writer.writeAll("    pub const touch_properties = .{");
+            try writer.writeAll("    /// GitHub #145: on the object of a page whose tab emulates it alone (codegen\n");
+            try writer.writeAll("    /// unshipped_members.zig). Rows as Meta.properties', and what is emulated.\n");
+            try writer.writeAll("    pub const emulated_properties = .{");
         }
-        try writer.print("{s}.{{ \"{s}\", \"get_{s}\", \"set_{s}\" }}", .{ if (any) ", " else " ", attr.name, attr.name, attr.name });
+        try writer.print("{s}.{{ \"{s}\", \"get_{s}\", \"set_{s}\", .{t} }}", .{ if (any) ", " else " ", attr.name, attr.name, attr.name, back });
         any = true;
     }
     if (any) try writer.writeAll(" };\n\n");

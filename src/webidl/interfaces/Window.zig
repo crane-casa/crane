@@ -3402,9 +3402,9 @@ pub const Window = struct {
         .call_cancelAnimationFrame = mixins.AnimationFrameProvider.implemented.call_cancelAnimationFrame,
     };
 
-    /// GitHub #145: on the object of a page whose tab has touch alone (codegen
-    /// unshipped_members.zig). Rows as Meta.properties'.
-    pub const touch_properties = .{ .{ "ontouchstart", "get_ontouchstart", "set_ontouchstart" }, .{ "ontouchend", "get_ontouchend", "set_ontouchend" }, .{ "ontouchmove", "get_ontouchmove", "set_ontouchmove" }, .{ "ontouchcancel", "get_ontouchcancel", "set_ontouchcancel" } };
+    /// GitHub #145: on the object of a page whose tab emulates it alone (codegen
+    /// unshipped_members.zig). Rows as Meta.properties', and what is emulated.
+    pub const emulated_properties = .{ .{ "onorientationchange", "get_onorientationchange", "set_onorientationchange", .phone }, .{ "ontouchstart", "get_ontouchstart", "set_ontouchstart", .touch }, .{ "ontouchend", "get_ontouchend", "set_ontouchend", .touch }, .{ "ontouchmove", "get_ontouchmove", "set_ontouchmove", .touch }, .{ "ontouchcancel", "get_ontouchcancel", "set_ontouchcancel", .touch } };
 
     /// Get supported property names for named property enumeration (Reflect.ownKeys, etc.)
     /// Per WebIDL spec §3.9.3, returns names in list order for proper enumeration

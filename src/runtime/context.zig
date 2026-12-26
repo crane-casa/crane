@@ -208,6 +208,17 @@ pub const RelativeClock = struct {
     isolated: bool,
 };
 
+/// What the client of a tab emulates that a page can tell by the names on its
+/// objects (GitHub #145).
+pub const Emulates = struct {
+    touch: bool = false,
+    phone: bool = false,
+
+    pub fn any(self: Emulates) bool {
+        return self.touch or self.phone;
+    }
+};
+
 /// Runtime context data structure
 ///
 /// This struct contains all runtime services: logging, memory management,
@@ -356,10 +367,10 @@ pub const ContextData = struct {
     /// keeps this creation answer.
     secure_context: bool = true,
 
-    /// Whether the tab had touch when this realm was made for it
-    /// (WindowRealmOptions.touch): its objects have the touch events'
-    /// handlers, and `document.createEvent("TouchEvent")` makes one.
-    touch: bool = false,
+    /// What the tab's client emulated when this realm was made for it
+    /// (WindowRealmOptions.emulates): its objects have what a page on such a
+    /// device has.
+    emulates: Emulates = .{},
 
     /// The URL this realm's settings object records as its document's (a
     /// Window) or its script's (a worker): the API base URL that fetch, XHR,

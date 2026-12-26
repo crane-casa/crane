@@ -264,7 +264,7 @@ pub const HostOverrides = struct {
         self.media_owner = if (media != null) owner else 0;
     }
 
-    /// Whether the tab has a touch screen, by its client: a page made from now on has the touch events' handlers (GitHub #145).
+    /// Whether the tab has a touch screen, by its client (BrowsingContext.emulatesTouch).
     pub fn hasTouch(self: *const HostOverrides) bool {
         return (self.max_touch_points orelse 0) > 0;
     }

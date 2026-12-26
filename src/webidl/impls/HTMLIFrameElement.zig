@@ -9924,7 +9924,7 @@ fn attachRealm(
         // reused for a later same-origin document keeps it.
         .secure_context = secure_context,
         // As the tab's client emulates it now (host_overrides.zig).
-        .touch = browsing_context.getTop().host_overrides.hasTouch(),
+        .emulates = .{ .touch = browsing_context.emulatesTouch(), .phone = browsing_context.emulatesPhone() },
         // HTML "create a new realm" step 5: the agent cluster's cross-origin
         // isolation mode is the browsing context group's ("obtain a
         // similar-origin window agent" step 6.2) - a frame's its parent's

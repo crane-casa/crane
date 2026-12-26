@@ -17,8 +17,7 @@
 const std = @import("std");
 
 pub const Family = enum {
-    /// The touch events' handlers, which a page takes for a phone. Off, they are on the objects of a page whose tab has touch alone (its client
-    /// emulates a touch screen), as in Chrome: the includers' `touch_properties`.
+    /// The touch events' handlers, which a page takes for a phone.
     touch,
     /// What else a phone has and a computer has not.
     phone,
@@ -32,11 +31,17 @@ pub const Family = enum {
     paper,
 };
 
+/// What the client of a tab may emulate.
+pub const Emulated = enum { touch, phone };
+
 pub const Member = struct {
     interface: []const u8,
     member: []const u8,
     family: Family,
     why: []const u8,
+    /// Off, the member - an event handler - is on the objects of the pages of a tab whose client emulates this, as in Chrome: the
+    /// `emulated_properties` of the interfaces that have it.
+    back: ?Emulated = null,
 };
 
 /// The table and the families that are off: the live ones, unless a run's CodegenConfig gives others (a test's fixtures).
@@ -55,7 +60,7 @@ pub const Choice = struct {
 pub const off: std.EnumSet(Family) = .init(.{ .touch = true, .phone = true, .given_up = true, .wrong_name = true });
 
 const touch = "Touch Events, \"expose legacy touch event APIs\": pages take the name for a phone. Chrome has it with a touch screen alone, Firefox and Safari on a computer never";
-const orientation = "Compatibility: phones have it (Chrome, Firefox and Samsung Internet on Android, Safari on iOS), and no computer";
+const orientation = "Compatibility: phones have it (Chrome, Firefox and Samsung Internet on Android, Safari on iOS), and no computer but one that emulates a phone (Chrome)";
 const pencil = "Touch Events: Safari on iOS alone, for its pencil";
 const portals = "Portals: \"not currently being actively pursued\" (the proposal's own README); no browser shipped it";
 const fenced = "Fenced Frames: Chrome 126 to 155 had it and took it out with the element (version 156, 2026-10-20)";
@@ -73,12 +78,12 @@ const ice = "IceTransport Extensions for WebRTC: no browser has the constructor 
 const webxr = "WebXR Device API: a headset's browser at most";
 
 pub const table = [_]Member{
-    .{ .interface = "GlobalEventHandlers", .member = "ontouchstart", .family = .touch, .why = touch },
-    .{ .interface = "GlobalEventHandlers", .member = "ontouchend", .family = .touch, .why = touch },
-    .{ .interface = "GlobalEventHandlers", .member = "ontouchmove", .family = .touch, .why = touch },
-    .{ .interface = "GlobalEventHandlers", .member = "ontouchcancel", .family = .touch, .why = touch },
-    .{ .interface = "Window", .member = "onorientationchange", .family = .phone, .why = orientation },
-    .{ .interface = "HTMLBodyElement", .member = "onorientationchange", .family = .phone, .why = orientation },
+    .{ .interface = "GlobalEventHandlers", .member = "ontouchstart", .family = .touch, .why = touch, .back = .touch },
+    .{ .interface = "GlobalEventHandlers", .member = "ontouchend", .family = .touch, .why = touch, .back = .touch },
+    .{ .interface = "GlobalEventHandlers", .member = "ontouchmove", .family = .touch, .why = touch, .back = .touch },
+    .{ .interface = "GlobalEventHandlers", .member = "ontouchcancel", .family = .touch, .why = touch, .back = .touch },
+    .{ .interface = "Window", .member = "onorientationchange", .family = .phone, .why = orientation, .back = .phone },
+    .{ .interface = "HTMLBodyElement", .member = "onorientationchange", .family = .phone, .why = orientation, .back = .phone },
     .{ .interface = "HTMLInputElement", .member = "capture", .family = .phone, .why = "HTML Media Capture: phones have it (Chrome and Firefox on Android, Safari on iOS), for their cameras" },
     .{ .interface = "Touch", .member = "altitudeAngle", .family = .phone, .why = pencil },
     .{ .interface = "Touch", .member = "azimuthAngle", .family = .phone, .why = pencil },
