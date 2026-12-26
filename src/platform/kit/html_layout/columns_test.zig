@@ -4216,6 +4216,26 @@ test "a positioned box goes on in the next column with what holds it (CSS Fragme
     });
 }
 
+test "containers in one another in a positioned box in columns, in the headings across of these: each has its own columns (CSS Fragmentation 3 2.2, CSS Multicol 1 6)" {
+    // (Chrome 160 and Firefox 162; Safari 27.3 the same, with a grid that is wider.)
+    try test_page.expectPieces(&.{
+        .{
+            .what = "with nothing else in the columns around",
+            .page =
+            \\<div style="columns:2;column-gap:0"><div t=g style="position:absolute;display:grid"><div t=o style="columns:3;column-gap:0"><div t=q style="column-span:all"><div t=i style="columns:3;column-gap:0"><span t=x>XXXX</span><div t=s style="column-span:all;height:20px"></div></div></div></div></div></div>
+            ,
+            .browser = "g=0,0,120,30 | o=0,0,120,30 | q=0,0,120,30 | i=0,0,120,30 | x=0,0,40,10 | s=0,10,120,20",
+        },
+        .{
+            .what = "... with something that is parted",
+            .page =
+            \\<div style="columns:2;column-gap:0"><div t=g style="position:absolute;display:grid"><div t=o style="columns:3;column-gap:0"><div t=q style="column-span:all"><div t=i style="columns:3;column-gap:0"><span t=x>XXXX</span><div t=s style="column-span:all;height:20px"></div></div></div></div></div><div style="height:40px"></div></div>
+            ,
+            .browser = "g=0,0,120,30 | o=0,0,120,30 | q=0,0,120,30 | i=0,0,120,30 | x=0,0,40,10 | s=0,10,120,20",
+        },
+    });
+}
+
 test "a positioned box in a heading across goes on with that in the columns of the container around this one (CSS Fragmentation 3 2.2, 5.5; CSS Multicol 1 6)" {
     // Of 13 pages the three are alike on 11; Chrome and Firefox on 2 more.
     try test_page.expectPieces(&.{
