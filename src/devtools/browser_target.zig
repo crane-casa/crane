@@ -522,13 +522,19 @@ pub const TargetDomain = struct {
     }
 
     /// TargetHandler::AttachToTarget, flat (`flatten` false is the
-    /// deprecated sendMessageToTarget mode: refused).
-    pub fn attachToTarget(session: *Session, params: T.attachToTarget.Params) !T.attachToTarget.Result {
+    /// deprecated sendMessageToTarget mode: refused). The answer goes before
+    /// anything that the session says by itself, as in Chrome, whose browser
+    /// process answers and whose renderer speaks later: a client makes its own
+    /// object for the session when it has the id. A worker that has started
+    /// says Inspector.workerScriptLoaded at once, on its thread, and Puppeteer
+    /// waits for that before its first call (GitHub #1569).
+    pub fn attachToTarget(session: *Session, params: T.attachToTarget.Params, reply: Reply(T.attachToTarget)) !void {
         const server = serverOf(session);
         if (!(params.flatten orelse false)) return session.fail("Only flatten mode is supported");
         const target = server.findTarget(params.targetId) orelse return session.failWithCode(.invalid_params, "No target with given id found");
-        const attached = try server.attach(session, target, false);
-        return .{ .sessionId = attached.id.slice() };
+        const attached = try server.announce(session, target, false);
+        reply.ok(.{ .sessionId = attached.id.slice() });
+        server.begin(attached, target);
     }
 
     /// A second browser session on this connection (Vitest's `cdp()`).
