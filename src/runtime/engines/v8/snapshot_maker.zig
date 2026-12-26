@@ -38,6 +38,7 @@ const v8 = @import("ffi.zig");
 const context_manager = @import("context_manager.zig");
 const external_references = @import("external_references.zig");
 const interface_bindings = @import("interface_bindings.zig");
+const invariant = @import("invariant");
 const isolate_allocator = @import("isolate_allocator.zig");
 const snapshot_loader = @import("snapshot_loader.zig");
 const template_registry = @import("template_registry.zig");
@@ -76,7 +77,7 @@ pub fn make(allocator: std.mem.Allocator, log: *Log) Error![]u8 {
     };
     isolate_allocator.initIsolateAllocator(isolate, state.allocator(), false) catch |err| switch (err) {
         error.OutOfMemory => |e| return e,
-        error.AllocatorAlreadyInitialized => unreachable, // a new isolate
+        error.AllocatorAlreadyInitialized => |e| invariant.unexpected(e, @src()), // a new isolate
     };
 
     {
