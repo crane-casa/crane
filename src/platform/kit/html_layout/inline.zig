@@ -1220,6 +1220,8 @@ const Breaker = struct {
             var stays = false;
             // One left no room for the next word, and nothing is on the line.
             var emptied = false;
+            // The positioned box that the next line begins with.
+            var next: usize = pieces.len;
             // A float placed while the line is built shortens the line it
             // is on too: the line is built again in its new band.
             line: while (true) {
@@ -1297,6 +1299,7 @@ const Breaker = struct {
                             // this one in Chrome, as the break is).
                             if (x - spaces > band_right + grain and !self.ctx.tree.get(p.box).out_of_flow.isFloat() and self.mayPart(p) and !breaksNext(pieces, i)) if (opened.before(self.ctx.tree, pieces, last_break)) |at| {
                                 end = at + 1;
+                                next = i;
                                 break;
                             };
                             p.x = x;
@@ -1389,7 +1392,7 @@ const Breaker = struct {
             const hyphenated = end < pieces.len and last.kind == .word and last.break_after and last.hyphen != 0;
             const last_word: ?usize = if (hyphenated) end - 1 else null;
             if (hyphenated) last.width += last.hyphen;
-            end = self.endOfBoxes(pieces, start, end, band_right - band_left - from);
+            end = self.endOfBoxes(pieces, end, next);
             const on_line = pieces[start..end];
             // A space ending the line hangs: it is not measured (4.1.2),
             // whatever inline boxes end or are empty after it.
@@ -1475,12 +1478,12 @@ const Breaker = struct {
     /// begins there and has content begins on the next line. A float is no content,
     /// but a positioned box is; one that stands there alone is on the line before it
     /// as an empty box is, in Chrome, and in Firefox where no letter follows.
-    /// Where what is on the line since piece `start` has more than the `room` that it has, a positioned box is on the next one (`breakTo`).
-    fn endOfBoxes(self: *const Breaker, pieces: []const Piece, start: usize, at: usize, room: f64) usize {
+    /// Piece `next` is on the next line in any case: a positioned box that this one has no room for (`breakTo`).
+    fn endOfBoxes(self: *const Breaker, pieces: []const Piece, at: usize, next: usize) usize {
         const forced = pieces[at - 1].kind == .forced_break;
         var end = at;
         var begun: usize = 0;
-        for (pieces[at..], at..) |*p, i| switch (p.kind) {
+        for (pieces[at..@max(at, next)], at..) |*p, i| switch (p.kind) {
             .open => if (forced) break else {
                 begun += 1;
             },
@@ -1492,7 +1495,7 @@ const Breaker = struct {
                 // (A float behind a forced break is on the next line, which begins at it, and so is what ends behind it.)
                 if (forced) break;
                 if (!self.ctx.tree.get(p.box).out_of_flow.isFloat()) {
-                    if (begun != 0 or (self.mayPart(p) and widthOf(pieces[start..at]) > room + grain)) break;
+                    if (begun != 0) break;
                     end = i + 1;
                 }
             },
@@ -1538,18 +1541,6 @@ const Breaker = struct {
             else => {},
         };
         return null;
-    }
-
-    /// How wide the pieces of a line are without the spaces that they end with.
-    fn widthOf(on_line: []const Piece) f64 {
-        var width: f64 = 0;
-        var spaces: f64 = 0;
-        for (on_line) |*p| {
-            if (p.skipped or p.kind == .forced_break or p.width == 0) continue;
-            width += p.width;
-            spaces = if (p.kind == .space and (p.collapsible or p.hangs)) spaces + p.width else 0;
-        }
-        return width - spaces;
     }
 
     /// Puts the pieces of a line one after the other from `from`: where they
