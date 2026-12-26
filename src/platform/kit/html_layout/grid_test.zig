@@ -1,6 +1,8 @@
 //! Grid layout (grid.zig) against the browsers: the boxes that each page has in Chrome
-//! 160.0.8195.19, asked with getBoundingClientRect, and Firefox 162.0 has the same. Those on
-//! which the two differ are in the last test, and it is Chrome's way that is taken there.
+//! 160.0.8195.19, asked with getBoundingClientRect. Firefox 162.0 has the same, but for the
+//! two tests that say who differs; Safari 27.3 has them on five of six pages. (Where it does
+//! not: columns that it does not size again once the rows are, `fit-content()` tracks under an
+//! item over several, drawings without a size, and boxes to tick, which it does not stretch.)
 
 const std = @import("std");
 const platform = @import("platform");
