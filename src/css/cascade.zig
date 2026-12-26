@@ -215,6 +215,9 @@ pub const Context = struct {
     /// The user's preferred color scheme (the host's, as prefers-color-scheme
     /// reports it).
     preferred_color_scheme: color_scheme_mod.Scheme = .light,
+    /// HTML 15.3.2: the colors that the document's body names for LinkText,
+    /// VisitedText and ActiveText; null where it names none.
+    link_colors: ?*const @import("values/color.zig").LinkColors = null,
     /// CSS Environment Variables 1: the document's environment variables,
     /// from the host (Codex row 121 installs the provider). Null: every
     /// name is undefined, so env() takes its fallback.
@@ -1071,6 +1074,7 @@ fn storeCheck(ctx: Context, matched: []const Matched, style: *const ComputedStyl
     if (style.firstDifference(fresh)) |l| std.debug.panic("custom-property store hit differs from the cascade in {s}", .{@tagName(l)});
     if (style.firstObservableDifference(fresh, ctx.allocator) catch return) |l| std.debug.panic("custom-property store hit differs from the cascade in {s} (serialized)", .{@tagName(l)});
     if (style.flags.used_color_scheme != fresh.flags.used_color_scheme or style.flags.box_context != fresh.flags.box_context or
+        style.flags.holds_items != fresh.flags.holds_items or style.flags.is_item != fresh.flags.is_item or
         style.flags.subgrid_ineligible != fresh.flags.subgrid_ineligible or style.flags.in_base_appearance != fresh.flags.in_base_appearance or
         style.flags.forced_colors_active != fresh.flags.forced_colors_active or style.flags.in_forced_colors_mode != fresh.flags.in_forced_colors_mode or
         style.flags.forced_color != fresh.flags.forced_color or style.registered != fresh.registered)
@@ -1664,7 +1668,7 @@ const Builder = struct {
         defer value.deinit();
         var computed = try value.compute(allocator, .{
             .math = self.mathContext(math_longhand),
-            .color = .{ .scheme = self.used_scheme, .forced_colors = self.style.flags.forced_colors_active },
+            .color = .{ .scheme = self.used_scheme, .forced_colors = self.style.flags.forced_colors_active, .links = self.ctx.link_colors },
             .writing_mode = self.writing_mode,
             .direction = self.direction,
         });
@@ -2983,6 +2987,7 @@ const Builder = struct {
             .scheme = self.used_scheme,
             .math = self.computationContext(l, v, source),
             .forced_colors = self.style.flags.forced_colors_active,
+            .links = self.ctx.link_colors,
         }) };
         if (v == .color) {
             // CSS Pseudo 4 §3.5: a highlight's `color: currentcolor` keeps
@@ -3005,6 +3010,7 @@ const Builder = struct {
                 root_color = try l.info().initial.color.resolveComputed(self.ctx.allocator, .{
                     .scheme = self.used_scheme,
                     .forced_colors = self.style.flags.forced_colors_active,
+                    .links = self.ctx.link_colors,
                 });
                 break :blk root_color;
             };
@@ -3013,6 +3019,7 @@ const Builder = struct {
                 .current = current,
                 .math = self.computationContext(l, v, source),
                 .forced_colors = self.style.flags.forced_colors_active,
+                .links = self.ctx.link_colors,
             }) };
         }
 
@@ -3104,6 +3111,7 @@ const Builder = struct {
                 .scheme = self.used_scheme,
                 .math = self.computationContext(l, v, source),
                 .forced_colors = self.style.flags.forced_colors_active,
+                .links = self.ctx.link_colors,
             }),
             .stroke_width => if (v == .number) return Value.px(v.number),
             // SVG 2 §13.5.7: a <number> stroke-dashoffset is a px length.
@@ -3479,6 +3487,13 @@ const Builder = struct {
         // serialization. No layout state or allocation is needed here.
         const containment = s.get(.contain).containment.computed();
         try s.set(.contain, .{ .containment = containment });
+        s.flags.holds_items = switch (display.box) {
+            .normal => display.inner == .flex or display.inner == .grid,
+            // It makes no box, and its children stand in its place (2.5).
+            .contents => parent_blockifies,
+            else => false,
+        };
+        s.flags.is_item = parent_blockifies and !out_of_flow and display.box != .none and display.box != .contents;
         const parent_box = if (self.ctx.parent) |p| p.flags.box_context else .other;
         s.flags.box_context = if (parent_box == .suppressed or display.box == .none)
             .suppressed
@@ -3567,12 +3582,12 @@ const Builder = struct {
 };
 
 /// "A parent with a grid or flex display value blockifies the box's display
-/// type" (Display 4 2.7): what adjust() reads of the parent's display, and
-/// what a matched-properties cache hit compares (Blink
+/// type" (Display 4 2.7), the parent's or, past every display: contents, that
+/// of the box that it is in (GitHub #1376): what adjust() reads of the
+/// parent, and what a matched-properties cache hit compares (Blink
 /// StyleAdjuster::IsCacheCompatible: the layout parent's blockifying).
 pub fn blockifiesChildren(parent: *const ComputedStyle) bool {
-    const pd = parent.display();
-    return pd.box == .normal and (pd.inner == .flex or pd.inner == .grid);
+    return parent.flags.holds_items;
 }
 
 fn fixOverflow(k: Keyword) Keyword {
@@ -4371,6 +4386,7 @@ const ComponentContext = struct {
             .scheme = self.builder.used_scheme,
             .math = self.builder.computationContext(.filter, .{ .color = value }, self.source),
             .forced_colors = self.builder.style.flags.forced_colors_active,
+            .links = self.builder.ctx.link_colors,
         });
     }
     pub fn component(self: ComponentContext, longhand: Longhand, value: Value) Allocator.Error!Value {

@@ -18,6 +18,9 @@ pub const Implementation = struct {
     /// Whether `object` (an HTML object element) represents its nested
     /// content - not an image, a plugin or its content navigable.
     represents_nested_content: *const fn (object: *runtime.Instance) bool,
+    /// Whether that is what it has to show, and not what stands in for its
+    /// resource until that has come.
+    shows_nested_content: *const fn (object: *runtime.Instance) bool,
 };
 
 // process-wide: hook table written once at process start by HTMLObjectElement.installHooks; what each object represents is its own state
@@ -36,6 +39,14 @@ pub fn representsNestedContent(object: *runtime.Instance) bool {
     return impl.represents_nested_content(object);
 }
 
+/// Whether the nested content of `object` is text of the page's (innerText;
+/// GitHub #1411): not before its steps have run, nor while its resource is
+/// fetched, when a layout has a box for that content already.
+pub fn showsNestedContent(object: *runtime.Instance) bool {
+    const impl = implementation.get() orelse return false;
+    return impl.shows_nested_content(object);
+}
+
 test "with no HTMLObjectElement installed, an object is a replaced box" {
     const std = @import("std");
     const override = implementation.overrideForTest(null);
@@ -43,4 +54,5 @@ test "with no HTMLObjectElement installed, an object is a replaced box" {
     // Never dereferenced: with no implementation the call does not reach it.
     var object: runtime.Instance = undefined;
     try std.testing.expect(!representsNestedContent(&object));
+    try std.testing.expect(!showsNestedContent(&object));
 }
