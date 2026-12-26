@@ -16,10 +16,6 @@ pub const ImplError = error{
     NotImplemented,
 };
 
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
 pub const InternalState = struct {
     /// Nothing to end (dom.plain_teardown).
     pub const plain_teardown: @import("dom").plain_teardown.Level = .nothing;

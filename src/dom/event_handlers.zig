@@ -29,7 +29,8 @@ const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
 const Hook = @import("hook.zig").Hook;
-const EventTypeKey = @import("event_listener_list.zig").Key;
+const event_listener_list = @import("event_listener_list.zig");
+const EventTypeKey = event_listener_list.Key;
 
 /// An event handler IDL attribute's value (EventHandler, OnErrorEventHandler,
 /// OnBeforeUnloadEventHandler: nullable callback function types), as the
@@ -57,6 +58,9 @@ pub const Implementation = struct {
     /// listener owns, then the list's block - while its NodeBase and its
     /// rare block still stand (`releaseNodeListeners`).
     release_node_listeners: ?*const fn (*runtime.Instance) void = null,
+    /// `listen` and `unlisten`.
+    listen: ?*const fn (*runtime.Instance, []const u8, *const event_listener_list.Native) anyerror!event_listener_list.Id = null,
+    unlisten: ?*const fn (*runtime.Instance, event_listener_list.Id) void = null,
 };
 
 // process-wide: hook table written once at process start by EventTarget.installHooks (B0); comptime in B9
@@ -241,6 +245,28 @@ inline fn targetOf(this: *runtime.Instance, comptime name: []const u8) ?*runtime
     return determineTarget(this, name);
 }
 
+/// What codegen keeps of `Interface` for the pages of a tab that emulates touch or a phone (`emulated_properties`; GitHub #145), as rows of
+/// `Meta.properties`; none while every page has them. A handler among them is one as a content attribute on every page all the same, so a list of
+/// those attributes takes these beside `Meta.properties`: Trusted Types and the Sanitizer read markup by the names, and what is safe on a computer may
+/// be shown on a phone. On a computer Chrome 160 and Safari 27.3 run `ontouchend="..."` for the event of a script, Firefox 162 does not.
+pub fn emulatedRows(comptime Interface: type) EmulatedRows(Interface) {
+    return if (comptime hasEmulatedRows(Interface)) Interface.emulated_properties else .{};
+}
+
+/// Whether a page of `realm` has the legacy touch event APIs (Touch Events, "expose legacy touch event APIs").
+pub fn touchIsExposed(realm: runtime.Context) bool {
+    return realm.emulates.touch or !comptime hasEmulatedRows(interfaces.Document);
+}
+
+fn EmulatedRows(comptime Interface: type) type {
+    return if (hasEmulatedRows(Interface)) @TypeOf(Interface.emulated_properties) else @TypeOf(.{});
+}
+
+fn hasEmulatedRows(comptime Interface: type) bool {
+    // hasdecl: codegen writes `emulated_properties` pub into the interfaces and mixins that have such a handler, while its family is off the objects (unshipped_members.zig).
+    return @hasDecl(Interface, "emulated_properties");
+}
+
 /// The "Window-reflecting body element event handler set", and the attribute
 /// members of WindowEventHandlers: the handlers a body or frameset element
 /// exposes but whose target is its Window.
@@ -261,12 +287,21 @@ pub const window_reflecting = [_][]const u8{
     "onorientationchange",
 };
 
-/// Whether a body or frameset element's handler `name` is its Window's.
+/// Whether a body or frameset element's handler `name` is its Window's. One
+/// that codegen keeps off the body's object (GitHub #145) is no handler.
 pub fn isWindowReflecting(name: []const u8) bool {
-    for (window_reflecting) |reflecting| {
-        if (std.mem.eql(u8, reflecting, name)) return true;
+    inline for (window_reflecting) |reflecting| {
+        if (std.mem.eql(u8, reflecting, name)) return comptime isImplementedOf(interfaces.HTMLBodyElement, reflecting);
     }
     return false;
+}
+
+/// Whether the handler `name` of `Interface` is on its objects, on those of some page at least; true for one that is an ancestor's.
+fn isImplementedOf(comptime Interface: type, comptime name: []const u8) bool {
+    const getter = "get_" ++ name;
+    if (!@hasField(@TypeOf(Interface.implemented), getter)) return true;
+    for (emulatedRows(Interface)) |row| if (std.mem.eql(u8, row[0], name)) return true;
+    return @field(Interface.implemented, getter);
 }
 
 /// HTML "determining the target of an event handler": the target of the
@@ -321,6 +356,23 @@ pub fn hasListeners(target: *runtime.Instance) bool {
     return steps.has_listeners(target);
 }
 
+/// `native`, a listener of the platform's own, hears the events of the type
+/// `event_type` at `target` from now on, where a page's listener would that was
+/// added now and does not capture. BORROWED: it stays where it is until
+/// `unlisten`, which takes what this gives, or until `target` has ended.
+pub fn listen(target: *runtime.Instance, event_type: []const u8, native: *const event_listener_list.Native) !event_listener_list.Id {
+    const steps = implementation.get() orelse return error.NotSupported;
+    return (steps.listen orelse return error.NotSupported)(target, event_type, native);
+}
+
+/// `target`'s listener of the platform's own that `listen` gave `id` for hears
+/// nothing any more. Nothing to do where the target has let go of it already
+/// (`eraseAll`).
+pub fn unlisten(target: *runtime.Instance, id: event_listener_list.Id) void {
+    const steps = implementation.get() orelse return;
+    (steps.unlisten orelse return)(target, id);
+}
+
 /// HTML "erase all event listeners and handlers", including activated IDL
 /// event handlers. document.open applies this to its shadow-including tree.
 pub fn eraseAll(target: *runtime.Instance) void {
@@ -334,7 +386,7 @@ test "the window-reflecting set is WindowEventHandlers plus six, and orientation
     try std.testing.expect(isWindowReflecting("onbeforeunload"));
     // Blink html_body_element.h and Gecko EventNameList.h (WINDOW_EVENT)
     // forward body.onorientationchange to the Window.
-    try std.testing.expect(isWindowReflecting("onorientationchange"));
+    try std.testing.expectEqual(comptime isImplementedOf(interfaces.HTMLBodyElement, "onorientationchange"), isWindowReflecting("onorientationchange"));
     try std.testing.expect(!isWindowReflecting("onclick"));
     try std.testing.expect(!isWindowReflecting("load"));
     // Decided at compile time for a generated accessor's name.

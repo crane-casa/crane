@@ -85,6 +85,12 @@ pub const InternalState = struct {
     stall_timer: @import("html_core").media.Deadline(runtime.TimerInterface) = .{},
     /// The list `textTracks` answers (`textTracks`).
     tracks_keep: same_object.KeptChild = .{},
+    /// How many audio and video tracks the decoder has found in the resource,
+    /// and the lists of them, each from when script first asks for it
+    /// (html.resource_tracks).
+    found: struct { audio: u32 = 0, video: u32 = 0 } = .{},
+    audio_tracks: same_object.KeptChild = .{},
+    video_tracks: same_object.KeptChild = .{},
     tracks: @import("html_core").media.track_selection.State = .{},
     fetch_document: ?same_object.Link = null,
     document_abort_pending: ?u64 = null,
@@ -560,6 +566,7 @@ pub const InternalState = struct {
             },
             .need_more => {},
             .metadata, .current_data => |metadata| {
+                try self.foundTracks(metadata);
                 // The duration first, then the ready state (processing steps:
                 // durationchange is queued before loadedmetadata).
                 if (self.load.setDuration(metadata.duration)) try self.event("durationchange");
@@ -574,6 +581,27 @@ pub const InternalState = struct {
             },
         }
         return false;
+    }
+
+    /// Media data processing, "If the media resource is found to have an audio
+    /// track", or a video track.
+    fn foundTracks(self: *InternalState, metadata: backend.Metadata) !void {
+        inline for (.{ "audio", "video" }) |kind| {
+            const count = @field(metadata, kind ++ "_tracks");
+            if (count > @field(self.found, kind)) {
+                @field(self.found, kind) = count;
+                if (@field(self, kind ++ "_tracks").get()) |list| try @field(html.resource_tracks, kind).found(list, count);
+            }
+        }
+    }
+
+    /// "Forget the media element's media-resource-specific tracks" (4.8.11.5):
+    /// of the text tracks there are none, for no decoder tells of one.
+    fn forgetTracks(self: *InternalState) void {
+        self.found = .{};
+        inline for (.{ "audio", "video" }) |kind| {
+            if (@field(self, kind ++ "_tracks").get()) |list| @field(html.resource_tracks, kind).empty(list);
+        }
     }
 
     fn isVideo(self: *InternalState) bool {
@@ -1149,6 +1177,11 @@ pub fn deinit(instance: *runtime.Instance) void {
         self.error_edge.release(instance);
         self.tracks_keep.endHandOut(instance, text_tracks_slot);
         if (self.textTracks()) |list| self.tracks_keep.release(list, severList);
+        inline for (.{ "audio", "video" }) |kind| {
+            const keep = &@field(self, kind ++ "_tracks");
+            keep.endHandOut(instance, .{ .name = kind ++ "Tracks" });
+            if (keep.get()) |list| keep.release(list, severList);
+        }
         self.activity.detach();
         self.activity.maybeFree();
     }
@@ -1884,7 +1917,10 @@ fn loadAlgorithm(instance: *runtime.Instance) anyerror!void {
     const reset = self.load.beginLoad();
     // Step 7.5's readyState back to HAVE_NOTHING unsets every cue's active
     // flag (4.8.11.11.1), as Blink's CueTimeline::OnReadyStateReset does.
-    if (reset.forget_tracks) self.deactivateCues();
+    if (reset.forget_tracks) {
+        self.deactivateCues();
+        self.forgetTracks();
+    }
     self.syncDelay();
     self.error_link = null;
     self.error_edge.release(instance);
@@ -2128,18 +2164,33 @@ pub fn call_fastSeek(instance: *runtime.Instance, time: f64) anyerror!void {
 }
 
 pub fn get_audioTracks(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    _ = instance;
-    return error.NotImplemented;
+    return keptList(instance, &data(instance).audio_tracks, .{ .name = "audioTracks" }, struct {
+        fn make(element: *runtime.Instance) !*runtime.Instance {
+            return html.resource_tracks.audio.create(element, data(element).found.audio);
+        }
+    }.make);
 }
 
 pub fn get_videoTracks(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    _ = instance;
-    return error.NotImplemented;
+    return keptList(instance, &data(instance).video_tracks, .{ .name = "videoTracks" }, struct {
+        fn make(element: *runtime.Instance) !*runtime.Instance {
+            return html.resource_tracks.video.create(element, data(element).found.video);
+        }
+    }.make);
 }
 
 pub fn get_textTracks(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    const self = data(instance);
-    const kept = self.textTracks();
+    return keptList(instance, &data(instance).tracks_keep, text_tracks_slot, struct {
+        fn make(element: *runtime.Instance) !*runtime.Instance {
+            return hooks.createTextTrackList(element.ctx);
+        }
+    }.make);
+}
+
+/// The list of tracks that `keep` has, or that `make` makes for it, on its way
+/// to script.
+fn keptList(instance: *runtime.Instance, keep: *same_object.KeptChild, slot: engine.TracedSlot, comptime make: fn (*runtime.Instance) anyerror!*runtime.Instance) anyerror!*runtime.Instance {
+    const kept = keep.get();
     const made_now = kept == null;
     // The element has a wrapper from its first list on. The list keeps its tracks, and the track of a track element keeps that
     // one, which is in this element's tree: an edge that waited for the wrapper would hold the list strongly, and the element
@@ -2147,11 +2198,11 @@ pub fn get_textTracks(instance: *runtime.Instance) anyerror!*runtime.Instance {
     // wrapper lasts for as long as one of its tree does (dom.wrapper_tracing), and goes with the element.
     if (made_now and instance.ctx.hasEngine() and !engine.hasWrapper(instance)) (try engine.retainValue(instance.ctx, .{ .instance = instance })).release();
     const list = kept orelse made: {
-        const list = try hooks.createTextTrackList(instance.ctx);
-        self.tracks_keep.made(list);
+        const list = try make(instance);
+        keep.made(list);
         break :made list;
     };
-    self.tracks_keep.handOut(instance, list, text_tracks_slot) catch |err| {
+    keep.handOut(instance, list, slot) catch |err| {
         // The hand-out's edge could not be drawn (its wrap ran out of memory;
         // engine.traceChildChecked leaves the list unwrapped). A list made in
         // this call is forgotten and freed whole: left, it was named by the
@@ -2160,7 +2211,7 @@ pub fn get_textTracks(instance: *runtime.Instance) anyerror!*runtime.Instance {
         // the owner names the child). One made earlier stays the element's,
         // and the next read hands it out again.
         if (made_now) {
-            self.tracks_keep = .{};
+            keep.* = .{};
             runtime.gc.releaseOwned(list);
         }
         return err;

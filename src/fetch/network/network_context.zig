@@ -68,6 +68,7 @@ const backend = @import("backend.zig");
 const auth = @import("auth_entries.zig");
 const proxy_rules = @import("proxy_rules.zig");
 const address_space = @import("address_space.zig");
+const RulesInForce = @import("rules_in_force.zig").RulesInForce;
 const platform = @import("platform");
 const user_agent = @import("../internal/user_agent.zig");
 const Share = @import("kit_curl_share").Share;
@@ -161,6 +162,9 @@ pub const NetworkContext = struct {
     /// 0) - every request bypasses it.
     http_cache: ?*HttpCache = null,
     auth_entries: auth.AuthEntries,
+    /// What DevTools clients keep its pages away from, for the requests that are
+    /// no page's. Locks itself.
+    rules_in_force: RulesInForce = .{},
     /// What `configure` was told of the local network, fixed after it, so read
     /// on any thread without a lock. OWNED.
     local_network: LocalNetworkPolicy = .permission,
@@ -435,6 +439,7 @@ pub const NetworkContext = struct {
         self.http_cache = null;
         self.preflight_cache.deinit();
         self.auth_entries.deinit();
+        self.rules_in_force.deinit(self.allocator);
         // Every transfer has ended, so no pool has a user: each share
         // closes the connections it kept.
         var pools = self.pools.valueIterator();

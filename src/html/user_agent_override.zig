@@ -35,8 +35,8 @@ fn read(client: *anyopaque) http_fetch.UserAgentOverride {
             .user_agent = overrides.user_agent,
             .user_agent_metadata = overrides.user_agent_metadata,
             .accept_language = overrides.accept_language,
-            .extra_headers = overrides.extra_headers,
-            .network_rules = overrides.network_rules,
+            .extra_headers = overrides.extra_headers.items,
+            .network_rules = overrides.network_rules.items,
             .traversable = bc.getTop().id,
         };
     }
@@ -65,8 +65,8 @@ fn read(client: *anyopaque) http_fetch.UserAgentOverride {
     return .{
         .user_agent = overrides.devtools.user_agent orelse overrides.creation.user_agent,
         .accept_language = overrides.devtools.accept_language,
-        .extra_headers = overrides.devtools.extra_headers,
-        .network_rules = overrides.devtools.network_rules,
+        .extra_headers = overrides.devtools.extra_headers.items,
+        .network_rules = overrides.devtools.network_rules.items,
         .handshake_accept_language = overrides.creation.handshake_accept_language,
         .handshake_extra_headers = overrides.creation.handshake_extra_headers,
     };
@@ -87,8 +87,8 @@ pub fn ofNavigable(navigable: *dom.browser_state.BrowsingContext) http_fetch.Use
         .user_agent = overrides.user_agent,
         .user_agent_metadata = overrides.user_agent_metadata,
         .accept_language = overrides.accept_language,
-        .extra_headers = overrides.extra_headers,
-        .network_rules = overrides.network_rules,
+        .extra_headers = overrides.extra_headers.items,
+        .network_rules = overrides.network_rules.items,
         .traversable = navigable.getTop().id,
     };
 }

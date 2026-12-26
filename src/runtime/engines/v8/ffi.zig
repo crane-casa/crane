@@ -156,7 +156,8 @@ pub extern fn v8_FunctionCallbackInfo_ReturnHeldInRealm(info: *const FunctionCal
 /// The call returns a copy of `prepared` that keeps its `this`, held for that node by the traced hold `cell`, empty now,
 /// or by a new one: the hold, the node's; null, and nothing returned, without memory.
 pub extern fn v8_FunctionCallbackInfo_ReturnKept(info: *const FunctionCallbackInfo, prepared: *Object, cell: ?*anyopaque, kind: u32) ?*anyopaque;
-/// A new held object of `prepared`'s kind, of the platform object whose wrapper `wrapper` is. OWNED.
+/// A new held object of `prepared`'s kind, of the platform object whose wrapper `wrapper` is (BORROWED: read before
+/// anything is allocated). OWNED; null for an empty one.
 pub extern fn v8_Object_NewHeld(isolate: *Isolate, prepared: *Object, wrapper: *Object) ?*Object;
 /// The instance of the node that `object`, a held object, is of; null for any other object.
 pub extern fn v8_Object_HeldInstance(isolate: *Isolate, object: *Object) ?*anyopaque;
@@ -1473,6 +1474,9 @@ pub extern fn v8_Isolate_GetContextCounts(
     detached_contexts: ?*usize,
 ) void;
 pub extern fn v8_Isolate_ThrowException(isolate: *Isolate, exception: *Value) void;
+/// `v8_Isolate_ThrowException` of an exception that was made for it a moment ago, by a member that a script called: its own `stack` says
+/// where it was thrown, and V8 makes no message that says it again.
+pub extern fn v8_Isolate_ThrowMade(isolate: *Isolate, exception: *Value) void;
 /// A v8::ExternalMemoryAccounter: one agent's report of the host memory its
 /// objects keep alive (external_memory.zig), on the C++ heap. Made with
 /// `_New`, moved with `_Update`, ended with `_Delete` (which takes back what
@@ -4504,6 +4508,17 @@ pub extern fn v8_test_NodeWrapper_DropAsYoung(isolate: *Isolate, slot: *anyopaqu
 /// tests/v8: at least `n` young-generation collections of `isolate`
 /// (entered), by filling its young generation with unreachable arrays.
 pub extern fn v8_test_Isolate_MinorGC(isolate: *Isolate, n: u32) void;
+/// tests/v8/every_allocation.zig: `isolate`'s young generation (entered)
+/// emptied, and filled again but for its last `room` bytes: the first
+/// allocation they are too few for begins a young collection. Whole words;
+/// false when `room` cannot be reached.
+pub extern fn v8_test_Isolate_LeaveYoung(isolate: *Isolate, room: u32) bool;
+/// tests/v8/every_allocation.zig: `isolate`, the current one, collects at the
+/// `place`th place from here on where the adapter asks V8 for memory
+/// (collects.h) - everything, or its young generation - and with 0 at none.
+/// How many places were left to the one that it was told before: 0 when that
+/// one has come.
+pub extern fn v8_test_Isolate_CollectAt(isolate: *Isolate, place: u32, full: bool) u32;
 /// tests/v8/wr8_anchor_free_test.zig: a full collection V8 does not force
 /// (critical memory pressure), after which the C++ heap sweeps lazily; whether
 /// the C++ heap is still collecting when it returns.
@@ -5418,6 +5433,10 @@ pub extern fn v8_CompileEventHandlerWithParameters(
 /// carries `host_defined` (null: none). Free the result with
 /// v8_FreeScriptCompileResult; its script is OWNED.
 pub extern fn v8_Script_CompileWithHostDefined_Safe(context: *Context, source: *String, resource_name: ?*String, line_offset: c_int, column_offset: c_int, host_defined: ?*anyopaque, muted_errors: bool) *V8ScriptCompileResult;
+/// The same of a text that `stream` has parsed to its end
+/// (v8_ScriptStream_State 2), once: `source` is that text, a resource of its
+/// own.
+pub extern fn v8_Script_CompileStreamed_Safe(context: *Context, source: *String, resource_name: ?*String, host_defined: ?*anyopaque, muted_errors: bool, stream: *ScriptStream) *V8ScriptCompileResult;
 /// HostPromiseRejectionTracker step 2: the running script's muted-errors
 /// flag, read from its host-defined options. No handles leave this query.
 pub extern fn v8_Isolate_CurrentScriptHasMutedErrors(isolate: *Isolate) bool;
@@ -5534,8 +5553,9 @@ pub const ProtocolDynamicImportDispatch = *const fn (
 pub const ProtocolImportMetaUrlDispatch = *const fn (isolate: *Isolate, module: *Module, identity_hash: c_int, len: *usize) callconv(.c) ?[*]const u8;
 
 /// The protocol's import.meta.resolve dispatcher (HostGetImportMetaProperties
-/// step 4.2): the serialized URL (malloc'd, the caller frees it) or null.
-pub const ProtocolImportMetaResolveDispatch = *const fn (isolate: *Isolate, context: *Context, base_url: [*]const u8, base_url_len: usize, specifier: [*]const u8, specifier_len: usize, len: *usize) callconv(.c) ?[*]u8;
+/// step 4.2): the serialized URL, or with `refused` set the message of the
+/// TypeError (malloc'd, the caller frees it); or null.
+pub const ProtocolImportMetaResolveDispatch = *const fn (isolate: *Isolate, context: *Context, base_url: [*]const u8, base_url_len: usize, specifier: [*]const u8, specifier_len: usize, len: *usize, refused: *bool) callconv(.c) ?[*]u8;
 
 /// The process's import() and import.meta dispatchers: once, while the process
 /// starts (protocol_agents.initializeEngine), never per agent.
@@ -5923,6 +5943,9 @@ pub extern fn v8_Isolate_NudgeMemoryPressure(isolate: *Isolate) void;
 /// Isolate::RequestInterrupt: any thread, no lock (engine.requestInterrupt).
 /// `callback` is V8's InterruptCallback: (Isolate*, void* data).
 pub extern fn v8_Isolate_RequestInterrupt(isolate: *Isolate, callback: *const fn (isolate: *Isolate, data: ?*anyopaque) callconv(.c) void, data: ?*anyopaque) void;
+/// `call(data)` on a thread of V8's platform, once, `milliseconds` from now
+/// (protocol_agents.zig runsAfterItsKill). Any thread.
+pub extern fn v8_Platform_CallOnWorkerThread(call: *const fn (data: ?*anyopaque) callconv(.c) void, data: ?*anyopaque, milliseconds: u32) void;
 /// Isolate::AddCallCompletedCallback / RemoveCallCompletedCallback: run
 /// `callback` each time the outermost API call into script returns
 /// (engine.abortInterruptedScript).
@@ -6104,12 +6127,14 @@ pub extern fn v8_ParseTextAsScript(isolate: *Isolate, matcher: ?*PatternMatcher,
 /// CraneScriptStream), OWNED: v8_ScriptStream_Delete, once its parse stopped
 /// and its thread is joined - or it never ran.
 pub const ScriptStream = opaque {};
-/// A streaming parse in `isolate` (entered). `status`: 1 made; -1 busy (the
-/// process's four slots are held); -2 out of memory.
-pub extern fn v8_ScriptStream_New(isolate: *Isolate, status: *c_int) ?*ScriptStream;
+/// A streaming parse in `isolate` (entered); `bounded`: the copies of its text
+/// count under the process's bound, and it is refused what would pass it.
+/// `status`: 1 made; -1 busy (the process's four slots are held); -2 out of memory.
+pub extern fn v8_ScriptStream_New(isolate: *Isolate, bounded: bool, status: *c_int) ?*ScriptStream;
 /// The parse, start to stop, on its own thread - never the agent's.
 pub extern fn v8_ScriptStream_Run(stream: *ScriptStream) void;
-/// More text, copied. 1 queued (or dropped: the input ended); -2 out of memory.
+/// More text, copied. 1 queued (or dropped: the input ended, or the parse
+/// stopped); -2 out of memory, or a bounded stream's would pass the bound.
 pub extern fn v8_ScriptStream_Push(stream: *ScriptStream, data: [*]const u8, len: usize) c_int;
 /// The input's end after what was queued; `drop_queued`: at once, the text V8
 /// has not taken dropped (a cancel).
@@ -6122,6 +6147,8 @@ pub extern fn v8_ScriptStream_WaitReturned(stream: *ScriptStream, ms: u32) bool;
 /// the isolate is terminating. A native step.
 pub extern fn v8_ScriptStream_Finish(isolate: *Isolate, matcher: ?*PatternMatcher, stream: *ScriptStream, source: [*]const u8, source_len: c_int) c_int;
 pub extern fn v8_ScriptStream_Delete(stream: *ScriptStream) void;
+/// The bytes of text that the process's parses hold copies of (tests).
+pub extern fn v8_ScriptStream_BytesHeld() usize;
 /// The process's slots held (tests).
 pub extern fn v8_ScriptStream_SlotsInUse() c_int;
 // ---- end lane: orb1 ----
@@ -6198,8 +6225,9 @@ pub extern fn v8_Inspector_CanDispatch(method: [*]const u8, length: usize) bool;
 /// `context`. Its stack: an object exception's own, else `stack`'s (a copy;
 /// BORROWED) - whose top frame then gives the URL, line, column and script
 /// when `url` is empty - else the one of the throw (`thrown`, BORROWED: its
-/// script too), else the current one.
-pub extern fn v8_Inspector_ExceptionThrown(inspector: *Inspector, context: *Context, exception: ?*Value, message: [*]const u8, message_length: usize, detailed_message: [*]const u8, detailed_message_length: usize, url: [*]const u8, url_length: usize, line: c_uint, column: c_uint, stack: ?*const InspectorStack, thrown: ?*const V8ErrorInfo) c_uint;
+/// script too), else the current one. `page_url`: its URL when none of them
+/// names a script.
+pub extern fn v8_Inspector_ExceptionThrown(inspector: *Inspector, context: *Context, exception: ?*Value, message: [*]const u8, message_length: usize, detailed_message: [*]const u8, detailed_message_length: usize, url: [*]const u8, url_length: usize, page_url: [*]const u8, page_url_length: usize, line: c_uint, column: c_uint, stack: ?*const InspectorStack, thrown: ?*const V8ErrorInfo) c_uint;
 /// A captured JavaScript stack (v8_inspector::V8StackTrace).
 pub const InspectorStack = opaque {};
 /// The current stack as the inspector captures one; OWNED (null outside
@@ -6237,10 +6265,9 @@ pub extern fn v8_InspectorSession_Delete(session: ?*InspectorSession) void;
 /// (BORROWED for the call).
 pub extern fn v8_InspectorSession_State(session: *InspectorSession, sink: *const fn (host: ?*anyopaque, bytes: [*]const u8, length: usize) callconv(.c) void, host: ?*anyopaque) void;
 pub extern fn v8_InspectorSession_Dispatch(session: *InspectorSession, json: [*]const u8, length: usize) void;
-/// `value` (BORROWED) of context `context_id` as the session's RemoteObject: the
-/// Runtime.evaluate response, a message like any other of the session's, to
-/// `sink`.
-pub extern fn v8_InspectorSession_Wrap(session: *InspectorSession, context_id: c_int, value: *Value, group: [*]const u8, group_length: usize, sink: InspectorSend, sink_host: ?*anyopaque) bool;
+/// `value` (BORROWED) of the entered context as the session's RemoteObject in
+/// `group`, in the protocol's binary form (inspector_json.zig), to `sink`.
+pub extern fn v8_InspectorSession_Wrap(session: *InspectorSession, value: *Value, group: [*]const u8, group_length: usize, sink: InspectorSend, sink_host: ?*anyopaque) bool;
 /// The value the object id names (a new Global the caller owns), and its
 /// context's Crane id in `context_key`; null when it names nothing.
 pub extern fn v8_InspectorSession_Unwrap(session: *InspectorSession, object_id: [*]const u8, length: usize, context_key: *?*anyopaque) ?*Value;

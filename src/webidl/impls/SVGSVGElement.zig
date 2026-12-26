@@ -198,12 +198,9 @@ pub fn call_animationsPaused(instance: *runtime.Instance) anyerror!bool {
     return smil.animationsPaused(instance);
 }
 
-/// Operation: getIntersectionList
+/// SVG 2 5.13.2 getIntersectionList(rect, referenceElement): the elements of this one's content of which some is within `rect`.
 pub fn call_getIntersectionList(instance: *runtime.Instance, rect: *runtime.Instance, referenceElement: ?*runtime.Instance) anyerror!*runtime.Instance {
-    _ = instance;
-    _ = rect;
-    _ = referenceElement;
-    return error.NotImplemented;
+    return listWithin(instance, rect, referenceElement, .some);
 }
 
 /// SVG 2 5.13.2 getElementById(elementId): an element of this one's content (dom.svg_fragments).
@@ -216,12 +213,78 @@ pub fn call_unsuspendRedraw(instance: *runtime.Instance, suspendHandleID: u32) a
     _ = .{ instance, suspendHandleID };
 }
 
-/// Operation: getEnclosureList
+/// SVG 2 5.13.2 getEnclosureList(rect, referenceElement): those that are all within it.
 pub fn call_getEnclosureList(instance: *runtime.Instance, rect: *runtime.Instance, referenceElement: ?*runtime.Instance) anyerror!*runtime.Instance {
-    _ = instance;
-    _ = rect;
-    _ = referenceElement;
-    return error.NotImplemented;
+    return listWithin(instance, rect, referenceElement, .all);
+}
+
+const Part = dom.svg_geometry.Drawing.Part;
+
+/// "When getIntersectionList(rect, referenceElement) or getEnclosureList(rect, referenceElement) is called".
+fn listWithin(svg: *runtime.Instance, rect: *runtime.Instance, reference: ?*runtime.Instance, part: Part) anyerror!*runtime.Instance {
+    const node = dom.instance_bridge.getNodeBase(svg) orelse return error.InvalidStateError;
+    const allocator = runtime.allocatorOf(svg);
+    // Step 1.
+    var descendants = try elementsWithin(svg, rect, part, allocator);
+    defer descendants.deinit(allocator);
+    // Step 2: "If referenceElement is not null, then remove from descendants any element that does not have referenceElement as an ancestor."
+    if (reference) |element| {
+        const above = dom.instance_bridge.getNodeBase(element);
+        var kept: usize = 0;
+        for (descendants.items) |one| {
+            var ancestor = one.parent_node;
+            while (ancestor != null and ancestor != above) ancestor = ancestor.?.parent_node;
+            if (ancestor == null) continue;
+            descendants.items[kept] = one;
+            kept += 1;
+        }
+        descendants.shrinkRetainingCapacity(kept);
+    }
+    // Step 3: a static NodeList.
+    const list = try interfaces.NodeList.init(allocator, svg.ctx);
+    errdefer runtime.gc.releaseOwned(list);
+    try dom.node_lists.setFound(list, node, &descendants, false);
+    return list;
+}
+
+fn elementsWithin(svg: *runtime.Instance, rect: *runtime.Instance, part: Part, allocator: std.mem.Allocator) anyerror!std.ArrayList(*dom.NodeBase) {
+    var found: std.ArrayList(*dom.NodeBase) = .empty;
+    errdefer found.deinit(allocator);
+    try @import("html").layout_reads.elementsWithin(svg, .{
+        .x = try interfaces.SVGRect.get_x(rect),
+        .y = try interfaces.SVGRect.get_y(rect),
+        .width = try interfaces.SVGRect.get_width(rect),
+        .height = try interfaces.SVGRect.get_height(rect),
+    }, part, allocator, &found);
+    return found;
+}
+
+/// "When checkIntersection(element, rect) or checkEnclosure(element, rect) is called".
+fn isWithin(svg: *runtime.Instance, element: *runtime.Instance, rect: *runtime.Instance, part: Part) anyerror!bool {
+    const allocator = runtime.allocatorOf(svg);
+    // Step 1.
+    var descendants = try elementsWithin(svg, rect, part, allocator);
+    defer descendants.deinit(allocator);
+    // Steps 2 to 4: every graphics element within `element` that is no container is among them, and there is one. Both are in tree order.
+    const top = dom.instance_bridge.getNodeBase(element) orelse return false;
+    var left: []const *dom.NodeBase = descendants.items;
+    var any = false;
+    var at: ?*dom.NodeBase = top;
+    while (at) |node| {
+        const role = dom.svg_geometry.roleOf(node);
+        if (role == .graphics) {
+            left = left[(std.mem.indexOfScalar(*dom.NodeBase, left, node) orelse return false) + 1 ..];
+            any = true;
+        }
+        at = if (role == .container) node.firstChild() else null;
+        var from = node;
+        while (at == null and from != top) {
+            at = from.next_sibling;
+            from = from.parent_node orelse break;
+        }
+    }
+    // Step 5.
+    return any;
 }
 
 /// pauseAnimations() (5.8): pause the fragment's timeline; on the
@@ -266,20 +329,14 @@ pub fn call_getCurrentTime(instance: *runtime.Instance) anyerror!f32 {
     return smil.svgCurrentTime(instance);
 }
 
-/// Operation: checkIntersection
+/// SVG 2 5.13.2 checkIntersection(element, rect): whether some of each graphics element within `element` is within `rect`.
 pub fn call_checkIntersection(instance: *runtime.Instance, element: *runtime.Instance, rect: *runtime.Instance) anyerror!bool {
-    _ = instance;
-    _ = element;
-    _ = rect;
-    return error.NotImplemented;
+    return isWithin(instance, element, rect, .some);
 }
 
-/// Operation: checkEnclosure
+/// SVG 2 5.13.2 checkEnclosure(element, rect): whether all of each is.
 pub fn call_checkEnclosure(instance: *runtime.Instance, element: *runtime.Instance, rect: *runtime.Instance) anyerror!bool {
-    _ = instance;
-    _ = element;
-    _ = rect;
-    return error.NotImplemented;
+    return isWithin(instance, element, rect, .all);
 }
 
 /// unpauseAnimations() (5.8): unpause the fragment's timeline; on the

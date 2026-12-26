@@ -27,9 +27,10 @@ pub const ImplError = error{
 /// The timeline's model.
 pub const InternalState = animations.model.Timeline;
 
+const Own = runtime.OwnState(State, InternalState);
+
 fn timelineOf(instance: *runtime.Instance) ?*InternalState {
-    const state = instance.stateAs(State) orelse return null;
-    return state.own._internal;
+    return Own.get(instance);
 }
 
 pub fn installHooks() void {
@@ -37,19 +38,12 @@ pub fn installHooks() void {
 }
 
 /// AnimationTimeline's own construction steps: its model.
-pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
-    _ = StateType;
-    _ = args;
-    const timeline = try allocator.create(InternalState);
-    timeline.* = .{ .allocator = allocator, .instance = instance };
-    instance.getState(State).own._internal = timeline;
+pub fn initOwn(instance: *runtime.Instance, _: std.mem.Allocator, comptime Made: type, _: anytype) !void {
+    Own.createFor(Made, instance).* = .{ .instance = instance };
 }
 
 pub fn deinitOwn(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    const timeline = state.own._internal orelse return;
-    state.own._internal = null;
-    timeline.allocator.destroy(timeline);
+    Own.remove(instance);
 }
 
 /// Getter for currentTime: the timeline's current time, null while

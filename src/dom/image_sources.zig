@@ -105,18 +105,31 @@ pub const Picture = struct {
     }
 };
 
+/// What a layout has in the place of an element's picture (HTML 15.4.2 "Images"; GitHub #1505).
+pub const Instead = enum {
+    /// A box that has only what size it is given: the picture may still come, or nothing stands for it.
+    nothing,
+    /// The element's alternative text: there is no picture, and nothing says that one will come.
+    text,
+    /// The sign for a picture that is not there, and nothing else: its source gave none, and nobody said a text for it.
+    sign,
+};
+
 /// The steps each owner installs.
 pub const Implementation = struct {
     /// HTMLImageElement: its usability as an image source.
     image_usability: ?*const fn (image: *runtime.Instance) Usability = null,
-    /// HTMLImageElement: the natural size of its image, where that is usable.
+    /// HTMLImageElement: the natural size of its image, where there is one to show.
     image_size: ?*const fn (image: *runtime.Instance) ?Picture = null,
+    /// HTMLImageElement: what stands there where there is none.
+    image_instead: ?*const fn (image: *runtime.Instance) Instead = null,
     /// HTMLImageElement: run the image update for a relevant mutation.
     update_image_data: ?*const fn (image: *runtime.Instance) void = null,
     /// SVGImageElement: the width and the height of its picture, once that is there.
     svg_picture_size: ?*const fn (image: *runtime.Instance) ?[2]u32 = null,
     /// HTMLInputElement: the same of an image button (HTML 4.10.5.1.19).
     button_picture_size: ?*const fn (input: *runtime.Instance) ?Picture = null,
+    button_instead: ?*const fn (input: *runtime.Instance) Instead = null,
     /// HTMLVideoElement: the same of a poster frame (HTML 4.8.8).
     poster_size: ?*const fn (video: *runtime.Instance) ?Picture = null,
     /// HTMLCanvasElement: its usability as an image source - its bitmap.
@@ -180,10 +193,12 @@ pub fn installOffscreenContextSteps(steps: canvas_2d.OffscreenSteps) void {
 pub fn installImageElement(
     usability: *const fn (*runtime.Instance) Usability,
     size: *const fn (*runtime.Instance) ?Picture,
+    instead: *const fn (*runtime.Instance) Instead,
     update_image_data: *const fn (*runtime.Instance) void,
 ) void {
     implementation.installField("image_usability", usability);
     implementation.installField("image_size", size);
+    implementation.installField("image_instead", instead);
     implementation.installField("update_image_data", update_image_data);
 }
 
@@ -206,7 +221,8 @@ pub fn svgPictureSize(image: *runtime.Instance) ?[2]u32 {
 }
 
 /// HTMLInputElement's installHooks.
-pub fn installImageButton(picture_size: *const fn (*runtime.Instance) ?Picture) void {
+pub fn installImageButton(picture_size: *const fn (*runtime.Instance) ?Picture, instead: *const fn (*runtime.Instance) Instead) void {
+    implementation.installField("button_instead", instead);
     implementation.installField("button_picture_size", picture_size);
 }
 
@@ -223,6 +239,12 @@ pub fn posterSize(video: *runtime.Instance) ?Picture {
 /// The size of the picture of `input`; null while it has none, and for an input that is no image button.
 pub fn buttonPictureSize(input: *runtime.Instance) ?Picture {
     const step = implementation.read().button_picture_size orelse return null;
+    return step(input);
+}
+
+/// What stands in the place of the picture of `input` where `buttonPictureSize` is null.
+pub fn buttonInstead(input: *runtime.Instance) Instead {
+    const step = implementation.read().button_instead orelse return .nothing;
     return step(input);
 }
 
@@ -283,10 +305,16 @@ pub fn offscreenCanvasUsability(canvas: *runtime.Instance) Usability {
     return steps(canvas);
 }
 
-/// The natural size of an img element's image, null for one that is not usable
-/// (`imageUsability`), which decodes nothing: the size is in its header.
+/// The natural size of the image that an img element shows, null where it has
+/// none. It decodes nothing: the size is in its header.
 pub fn imageSize(image: *runtime.Instance) ?Picture {
     const step = implementation.read().image_size orelse return null;
+    return step(image);
+}
+
+/// What stands in the place of an img element's image where `imageSize` is null.
+pub fn imageInstead(image: *runtime.Instance) Instead {
+    const step = implementation.read().image_instead orelse return .nothing;
     return step(image);
 }
 

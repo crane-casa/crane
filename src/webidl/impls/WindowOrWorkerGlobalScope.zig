@@ -168,7 +168,10 @@ pub fn call_setInterval(instance: *runtime.Instance, handler: typedefs.TimerHand
 /// Spec: https://html.spec.whatwg.org/multipage/webappapis.html#dom-atob
 pub fn call_atob(instance: *runtime.Instance, data: runtime.DOMString) anyerror!runtime.ByteString {
     // Freed by the binding.
-    return html_core.base64_utility.atobBytes(instance.ctx.allocator, data.asSlice());
+    return html_core.base64_utility.atobBytes(instance.ctx.allocator, data.asSlice()) catch |err| switch (err) {
+        error.InvalidCharacterError => runtime.exception_text.fail(error.InvalidCharacterError, "The string is not base64."),
+        error.OutOfMemory => error.OutOfMemory,
+    };
 }
 
 /// The binding's `atob()` of a String of characters below U+0100 (codegen direct_members.zig): another has one that base64 has not.
@@ -181,7 +184,10 @@ pub fn direct_atob(_: *const runtime.Instance, data: dom.CallCharacters) error{A
 /// Spec: https://html.spec.whatwg.org/multipage/webappapis.html#dom-btoa
 pub fn call_btoa(instance: *runtime.Instance, data: runtime.DOMString) anyerror!runtime.DOMString {
     // Freed by the binding.
-    return runtime.DOMString.initOwned(try html_core.base64_utility.btoa(instance.ctx.allocator, data.asSlice()));
+    return runtime.DOMString.initOwned(html_core.base64_utility.btoa(instance.ctx.allocator, data.asSlice()) catch |err| return switch (err) {
+        error.InvalidCharacterError => runtime.exception_text.fail(error.InvalidCharacterError, "The string has a character above U+00FF in it, which is no byte."),
+        error.OutOfMemory => error.OutOfMemory,
+    });
 }
 
 /// The binding's `btoa()` of a String of characters below U+0100: of another it throws.
@@ -1497,16 +1503,10 @@ pub fn call_fetch(instance: *runtime.Instance, input: typedefs.RequestInfo, init
     // of Request as constructor with input and init. If this throws, reject
     // p with it and return p.
     //
-    // The binding converted `init` before this call, so a throwing getter in
-    // it has already propagated from fetch(), before p existed. Deviation: it
-    // should reject p.
-    const request_object = interfaces.Request.call_constructor(instance.ctx, input, init_data) catch |err| switch (err) {
-        error.OutOfMemory => return err,
-        else => {
-            rejectWithTypeError(instance.ctx, &capability, "Failed to execute 'fetch': the Request could not be constructed.");
-            return p.take();
-        },
-    };
+    // The binding does it: of an error of ours it makes a rejected promise,
+    // with what the constructor said is wrong, and of what a getter of `init`
+    // throws, which it read before this call.
+    const request_object = try interfaces.Request.call_constructor(instance.ctx, input, init_data);
     // Nothing script can see holds requestObject, unless its signal's
     // listeners wrapped it; it goes when the call does.
     const request_generation = runtime.SlabAllocator.generationOf(request_object);

@@ -390,8 +390,10 @@ fn takeBackPipe(body: *fetch.internal.Body, source: ?srd.Source) void {
     body.pipe = pipe;
 }
 
-/// Fetch §5.3 textStream(), steps 2–6, after the caller's unusable check.
+/// Fetch §5.3 textStream().
 pub fn textStream(o: Owner) !*runtime.Instance {
+    // 1. If this is unusable, then throw a TypeError.
+    try checkUsable(o);
     // 2–3. A body's stream, or a fresh, closed default stream for null.
     const stream = (try bodyStream(o)) orelse {
         // Streams §9.1 "set up": absent algorithms return undefined from
@@ -437,12 +439,17 @@ fn readWhole(o: Owner) bool {
     return body.isUsed();
 }
 
-/// "Unusable": this's body is non-null and its stream is disturbed or
-/// locked.
-pub fn isUnusable(o: Owner) bool {
-    const stream = o.stream.* orelse return readWhole(o);
-    const slots = srd.streamOf(stream) orelse return false;
-    return slots.disturbed or srd.isLocked(slots);
+/// "If this is unusable, then throw a TypeError": this's body is non-null
+/// and its stream is disturbed or locked. The error says which.
+pub fn checkUsable(o: Owner) error{TypeError}!void {
+    const already_read = "The body was already read.";
+    const stream = o.stream.* orelse {
+        if (readWhole(o)) return runtime.exception_text.fail(error.TypeError, already_read);
+        return;
+    };
+    const slots = srd.streamOf(stream) orelse return;
+    if (slots.disturbed) return runtime.exception_text.fail(error.TypeError, already_read);
+    if (srd.isLocked(slots)) return runtime.exception_text.fail(error.TypeError, "The body's stream is locked: it has a reader.");
 }
 
 /// "Clone a body", for `clone` - which has cloned the body itself (a pipe
@@ -877,14 +884,8 @@ pub fn consume(o: Owner, method: Method) anyerror!runtime.JSValue {
     }
 
     // Step 1: If object is unusable, return a promise rejected with a
-    // TypeError.
-    if (isUnusable(o)) {
-        const e = try realm.typeError("Body is unusable: it has been read or is locked");
-        defer js.dispose(e);
-        deferred.reject(realm, e);
-        deferred_taken = true;
-        return finishReturn(deferred);
-    }
+    // TypeError: what the binding makes of the error.
+    try checkUsable(o);
 
     const from: FullRead.From = from: {
         if (o.stream.* == null) if (o.body) |body| if (body.lazy == null) break :from .{ .body = .{ .body = body } };
@@ -1250,8 +1251,9 @@ const FullRead = struct {
 
     fn takeFromPipe(self: *FullRead, pipe: *BodyPipe) error{OutOfMemory}!void {
         try self.bytes.ensureUnusedCapacity(self.allocator, pipe.buffered.items.len);
+        const from = pipe.allocator;
         const taken = try pipe.take();
-        defer self.allocator.free(taken);
+        defer from.free(taken);
         self.bytes.appendSliceAssumeCapacity(taken);
     }
 
@@ -1815,8 +1817,9 @@ const PipeStream = struct {
             return true;
         }
         if (pipe.hasBytes()) {
+            const from = pipe.allocator;
             const bytes = pipe.take() catch return false;
-            defer self.allocator.free(bytes);
+            defer from.free(bytes);
             self.enqueue(realm, controller, bytes);
             if (self.detached) return true;
             if (pipe.state == .closed) srd.byteControllerClose(realm, controller) catch {};
