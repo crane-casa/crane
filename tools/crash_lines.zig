@@ -160,6 +160,48 @@ pub fn write(w: *Io.Writer, arena: Allocator, io: Io, entry: Entry, program: *Pr
     }
 }
 
+/// The code of a program: where it is loaded and its bytes, the segments (ELF) or the
+/// section (Mach-O) that a processor may run.
+const Code = struct { address: u64, bytes: []const u8 };
+
+fn codeOf(arena: Allocator, program: *const Program) ![]const Code {
+    var code: std.ArrayList(Code) = .empty;
+    switch (program.file) {
+        .elf => |*elf| {
+            var reader: Io.Reader = .fixed(elf.mapped_file);
+            const header = try std.elf.Header.read(&reader);
+            var segments = header.iterateProgramHeadersBuffer(elf.mapped_file);
+            while (try segments.next()) |segment| {
+                if (segment.type != .LOAD or !segment.flags.X) continue;
+                if (segment.offset + segment.filesz > elf.mapped_file.len) return error.UnsupportedProgram;
+                try code.append(arena, .{ .address = segment.vaddr, .bytes = elf.mapped_file[segment.offset..][0..segment.filesz] });
+            }
+        },
+        .macho => |*macho| {
+            const file = macho.mapped_memory;
+            const header = std.mem.bytesAsValue(std.macho.mach_header_64, file[0..@sizeOf(std.macho.mach_header_64)]).*;
+            if (header.magic != std.macho.MH_MAGIC_64) return error.UnsupportedProgram;
+            var commands: std.macho.LoadCommandIterator = try .init(&header, file[@sizeOf(std.macho.mach_header_64)..]);
+            while (try commands.next()) |command| {
+                if (command.hdr.cmd != .SEGMENT_64) continue;
+                for (command.getSections()) |section| {
+                    if (!std.mem.eql(u8, section.segName(), "__TEXT") or !std.mem.eql(u8, section.sectName(), "__text")) continue;
+                    if (section.offset + section.size > file.len) return error.UnsupportedProgram;
+                    try code.append(arena, .{ .address = section.addr, .bytes = file[section.offset..][0..section.size] });
+                }
+            }
+        },
+    }
+    return code.items;
+}
+
+/// Whether two programs have the same machine code at the same addresses: then the
+/// names and the lines of one are the other's. Not compared yet.
+pub fn sameCode(arena: Allocator, a: *const Program, b: *const Program) !bool {
+    _ = .{ arena, a, b };
+    return true;
+}
+
 fn usage() noreturn {
     std.debug.print("usage: zig build crash-symbols -- <program> [--checks=<" ++ checks_name ++ ">] [<crash entry>]\n", .{});
     std.process.exit(2);
@@ -344,6 +386,35 @@ test "an entry of this program: a frame's function and line, and a frame of V8's
         try write(&told.writer, a, io, entry, &program, list);
         try testing.expect(std.mem.indexOf(u8, told.written(), "a check of V8's failed: src/heap/heap.cc:7: CHECK(kept);") != null);
     }
+}
+
+test "sameCode: a program and a copy of it, and one with another byte in its code" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.process.executablePathAlloc(io, a);
+    const program: Program = try .load(a, io, path, builtin.cpu.arch);
+    try testing.expect(try sameCode(a, &program, &program));
+
+    // The copy differs behind its code, as a stripped program does, and is the same.
+    const whole = try Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 30));
+    try tmp.dir.writeFile(io, .{ .sub_path = "longer", .data = try std.mem.concat(a, u8, &.{ whole, "no code" }) });
+    const longer: Program = try .load(a, io, try tmp.dir.realPathFileAlloc(io, "longer", a), builtin.cpu.arch);
+    try testing.expect(try sameCode(a, &program, &longer));
+
+    // One byte in the middle of its code.
+    const code = (try codeOf(a, &program))[0].bytes;
+    const mapped: []const u8 = switch (program.file) {
+        .elf => |elf| elf.mapped_file,
+        .macho => |macho| macho.mapped_memory,
+    };
+    whole[@intFromPtr(code.ptr) - @intFromPtr(mapped.ptr) + code.len / 2] ^= 1;
+    try tmp.dir.writeFile(io, .{ .sub_path = "other", .data = whole });
+    const other: Program = try .load(a, io, try tmp.dir.realPathFileAlloc(io, "other", a), builtin.cpu.arch);
+    try testing.expect(!try sameCode(a, &program, &other));
 }
 
 test "ownCheck: the check that a process stands at, by its own symbols" {
