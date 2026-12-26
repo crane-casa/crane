@@ -3110,6 +3110,22 @@ test "locationUrl - relative, absolute, missing, duplicated, and the inherited f
     try std.testing.expect((try locationUrl(allocator, response, "http://a.test/")) == null);
 }
 
+test "locationUrl - of a response with no URL of its own, which a script made" {
+    const allocator = std.testing.allocator;
+    const response = try InternalResponse.init(allocator);
+    defer response.deinit();
+    response.status = 302;
+    try response.header_list.append("Location", "next");
+    const asked = (try locationUrl(allocator, response, "http://a.test/dir/page?q#frag")).?;
+    defer allocator.free(asked);
+    try std.testing.expectEqualStrings("http://a.test/dir/next#frag", asked);
+    // One from the network is below its own URL, wherever the request is by now.
+    try response.addUrl("http://b.test/other/page");
+    const own = (try locationUrl(allocator, response, "http://a.test/dir/page")).?;
+    defer allocator.free(own);
+    try std.testing.expectEqualStrings("http://b.test/other/next", own);
+}
+
 test "HTTP fetch step 4.4: a CORS-tainted response - a 304 too - must pass the CORS check" {
     const allocator = std.testing.allocator;
     const FetchController = @import("../internal/fetch_controller.zig").FetchController;
