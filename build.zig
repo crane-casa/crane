@@ -1631,6 +1631,60 @@ fn checkEveryTestRunsThroughTheLauncher(b: *std.Build, launch: *const TestLaunch
     }
 }
 
+/// `test-launch` makes what -Dtest-file or -Dspec names and nothing beside it
+/// (tools/test_suites.zig `launched`), and with a file it does make the file's
+/// program. Each program too many is a compile that nobody waits for: `-Dtest-file`
+/// had 164 of them, four with the whole engine in it, and a file of
+/// tests/browser was in none of them, so its run passed and had run no test of it
+/// (GitHub #1751). Read once every step exists, so that a suite which joins the
+/// step by another way than `checkEveryTestRunsThroughTheLauncher`'s fails it here,
+/// by name.
+fn checkLaunched(b: *std.Build, launch: *const TestLaunch, select: TestSelection, spec: ?[]const u8) void {
+    var beside: std.ArrayList(u8) = .empty;
+    var too_many: usize = 0;
+    var asked_for: usize = 0;
+    for (launch.step.dependencies.items) |step| {
+        const run = step.cast(std.Build.Step.Run) orelse continue;
+        const program = launchedProgram(launch, run) orelse continue;
+        if (test_suites.launched(suiteOf(b, step, program), select.file, spec)) {
+            asked_for += 1;
+            continue;
+        }
+        too_many += 1;
+        beside.appendSlice(b.allocator, if (too_many == 1) "" else ", ") catch @panic("OOM");
+        beside.appendSlice(b.allocator, step.name) catch @panic("OOM");
+    }
+    if (too_many > 0) launch.step.dependOn(&b.addFail(b.fmt("`test-launch` makes {d} test programs beside what {s} names: {s}", .{
+        too_many,
+        if (select.file) |file| b.fmt("-Dtest-file={s}", .{file}) else b.fmt("-Dspec={s}", .{spec orelse "all"}),
+        beside.items,
+    })).step);
+    if (select.file) |file| if (asked_for == 0 and select.file_holder.* != null) {
+        launch.step.dependOn(&b.addFail(b.fmt("`test-launch` runs no test of -Dtest-file={s}, which `{s}` runs", .{ file, select.file_holder.*.?.name })).step);
+    };
+}
+
+/// The test program that `run`, a run of the launcher, runs; null for a run of
+/// anything else.
+fn launchedProgram(launch: *const TestLaunch, run: *std.Build.Step.Run) ?*std.Build.Step.Compile {
+    if (run.producer != launch.launcher) return null;
+    for (run.argv.items) |arg| switch (arg) {
+        .artifact => |a| if (a.artifact != launch.launcher) return a.artifact,
+        else => {},
+    };
+    return null;
+}
+
+/// The suite that `step`, a run of the launcher (`addSuiteRunWith` names it
+/// "test <suite>"), runs in `program`.
+fn suiteOf(b: *std.Build, step: *std.Build.Step, program: *std.Build.Step.Compile) test_suites.Suite {
+    const root: ?[]const u8 = if (program.root_module.root_source_file) |file| switch (file) {
+        .src_path => |path| if (path.owner == b) path.sub_path else null,
+        else => null,
+    } else null;
+    return .{ .name = std.mem.cutPrefix(u8, step.name, "test ") orelse step.name, .root = root };
+}
+
 /// The impls' shared helpers, each a module of its own beside the impls
 /// (src/webidl/impls/<name>.zig): an impl imports one by name, and it imports
 /// what every impl imports - never an impl. They are the boundary rule 3's
@@ -8993,6 +9047,10 @@ pub fn build(b: *std.Build) void {
     const c_files_step = b.step("check-c-files", "Check that no program compiles one C file twice, which can make a build wait for itself for ever (configures only; nothing is built)");
     checkCFilesOncePerCompile(b, c_files_step);
     if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) test_step.dependOn(c_files_step);
+
+    // What -Dtest-file or -Dspec asks `test-launch` for, and no more: known
+    // here, once every step exists.
+    checkLaunched(b, launch, test_selection, spec_filter);
 
     // The kit's system library: whatever is built, its WebSocket check
     // runs with it, as the configure-time warning it replaces did - but for
