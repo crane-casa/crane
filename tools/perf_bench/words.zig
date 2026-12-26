@@ -1,5 +1,5 @@
 //! What the suite's tests do, in plain words: the headings of /performance/'s
-//! lists of single tests (linux_report.zig: the widest gaps to Chrome, and
+//! lists of single tests (linux_report.zig: the widest gaps, and
 //! what changed since the build before), and what a pointer reads on a row of
 //! "Every test". What each test measures, to the last detail:
 //! docs/performance.md, "What each workload measures".
