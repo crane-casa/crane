@@ -5,6 +5,7 @@ const std = @import("std");
 const testing = std.testing;
 const targets = @import("release_targets");
 const Channel = @import("crane_channel").Channel;
+const fixtures = @import("release_fixtures");
 
 test "four targets, each built where its SDK and runner are, each with its floor" {
     try testing.expectEqual(@as(usize, 4), targets.all.len);
@@ -121,6 +122,38 @@ test "a release builds under one neutral root: the checkout, the toolchain's lib
     const want = [_][]const u8{ "env", "ZIG_LIB_DIR=/opt/crane/zig-lib", "ZIG_GLOBAL_CACHE_DIR=/opt/crane/zig-global-cache" };
     try testing.expectEqual(want.len, env.len);
     for (want, env) |w, got| try testing.expectEqualStrings(w, got);
+}
+
+test "every Zig that a release starts runs in the checkout that it builds, wherever the release tool was started (GitHub #1591)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "src");
+    // A stand-in for zig, which says where it runs, a variable of its
+    // environment and what it was given.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "zig", .data = "#!/bin/sh\necho \"$(pwd -P)|$LIB|$*\"\n", .flags = .{ .permissions = .executable_file } });
+    const program = try tmp.dir.realPathFileAlloc(testing.io, "zig", a);
+    const tree = try tmp.dir.realPathFileAlloc(testing.io, "src", a);
+    for ([_]struct { env: []const []const u8, args: []const []const u8, says: []const u8 }{
+        .{ .env = &.{ "env", "LIB=/opt/crane/zig-lib" }, .args = &.{ "cc", "main.c", "-o", "main" }, .says = "|/opt/crane/zig-lib|cc main.c -o main\n" },
+        .{ .env = &.{ "env", "-u", "LIB" }, .args = &.{"env"}, .says = "||env\n" },
+        .{ .env = &.{}, .args = &.{"version"}, .says = "||version\n" },
+    }) |case| {
+        const command = try targets.zigIn(a, tree, case.env, program, case.args);
+        const ran = try std.process.run(a, testing.io, .{ .argv = command.argv, .cwd = .{ .path = command.cwd } });
+        try testing.expectEqualStrings(try std.mem.concat(a, u8, &.{ tree, case.says }), ran.stdout);
+    }
+}
+
+test "the release tool has one way to start Zig, which says where it runs (GitHub #1591)" {
+    const a = testing.allocator;
+    const source = try std.Io.Dir.cwd().readFileAlloc(testing.io, fixtures.release_tool, a, .limited(16 << 20));
+    defer a.free(source);
+    // The field, where it is filled, and `Context.zigIn`.
+    try testing.expectEqual(@as(usize, 3), std.mem.count(u8, source, "zig_program"));
+    try testing.expectEqual(@as(usize, 0), std.mem.count(u8, source, "c.zig,"));
 }
 
 test "the toolchain's lib directory is read from `zig env`" {

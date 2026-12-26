@@ -322,6 +322,16 @@ pub const Root = struct {
     }
 };
 
+/// A command, and the directory that it runs in.
+pub const Command = struct { cwd: []const u8, argv: []const []const u8 };
+
+/// Zig, `program`, with `args`, after the words of `env`: in the directory in
+/// which the release tool was started.
+pub fn zigIn(allocator: std.mem.Allocator, tree: []const u8, env: []const []const u8, program: []const u8, args: []const []const u8) std.mem.Allocator.Error!Command {
+    _ = tree;
+    return .{ .cwd = ".", .argv = try std.mem.concat(allocator, []const u8, &.{ env, &.{program}, args }) };
+}
+
 /// Makes the root ready to build in: its `zig-lib` link to the toolchain's
 /// lib directory `lib_dir` and its `v8` link to the archives' directory
 /// `engine_dir`, each to an absolute path (a relative one would be read from
