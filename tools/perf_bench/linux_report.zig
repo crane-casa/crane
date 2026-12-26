@@ -3008,6 +3008,55 @@ test "a week in which macOS ran Safari's tests on the slow cores has none of its
     for ([_][]const u8{ "Wall time", "Slower than", "CPU cycles" }) |gone| try testing.expect(!has(slow, gone));
 }
 
+test "a run that a Mac made on the slow cores is in no time and no count of cycles, whose browser it may be, and the page says how many there were (GitHub #1799)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const linux = try report.build(a, (try fiveBrowsers(a, 26, "2026-12-23T18:50:00Z")).items);
+    // Two runs of each test: in the second one the Mac's clock was slow for Crane in dom.a, and once for Safari in dom.b.
+    var recs: std.ArrayList(journal.Record) = .empty;
+    for (0..2) |run| for ([_]EngineName{ .crane, .safari }, 1..) |e, times| {
+        const from = recs.items.len;
+        try addEngine(a, &recs, 1, "2026-12-20T10:00:00Z", .{ e, "27.2" }, times, &three);
+        for (recs.items[from..]) |*r| {
+            r.host = mac_host;
+            r.run = @intCast(run);
+            if (run == 0 or !std.mem.eql(u8, r.workload, if (e == .crane) "dom.a" else "dom.b")) continue;
+            r.cpu_ms = cpuMs(3 * r.cycles.?, mac_slow_clock);
+            r.cycles = 3 * r.cycles.?;
+            r.wall_ms = &.{ 90_000, 90_000 };
+        }
+    };
+    const of = try report.buildWith(a, recs.items, .{ .leave_out_slow = true });
+    const text = try textOf(a, try sectionOf((try render(a, .{ .linux = &linux, .safari = &of }, .{})).index_html, "safari"));
+    try expectSays(text, "Left out of the times and cycles are runs that the Mac made at under 3 GHz: 1 of Crane\u{2019}s 6 and 1 of Safari\u{2019}s 6.");
+    try expectSays(text, "Wall time 3 tests Crane 14.00 s Safari 28.00 s Slower than the other in how many of 3 tests Crane 0 Safari 3");
+    try expectSays(text, "CPU cycles 3 tests Crane 4.20 billion Safari 8.40 billion");
+    try expectSays(text, "Instructions 3 tests Crane 10.0 billion Safari 20.0 billion");
+    // Without one there is nothing to say.
+    for (recs.items) |*r| r.cpu_ms = cpuMs(r.cycles.?, mac_clock);
+    const whole_week = try report.buildWith(a, recs.items, .{ .leave_out_slow = true });
+    try testing.expect(!has(try textOf(a, try sectionOf((try render(a, .{ .linux = &linux, .safari = &whole_week }, .{})).index_html, "safari")), "under 3 GHz"));
+}
+
+test "a week in which a web view stood in for Safari says so, what it lacks, and how it did against Safari itself (GitHub #1799)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const linux = try report.build(a, (try fiveBrowsers(a, 26, "2026-12-23T18:50:00Z")).items);
+    var recs: std.ArrayList(journal.Record) = .empty;
+    for ([_]EngineName{ .crane, .chrome, .firefox, .safari }, 1..) |e, times| try addEngine(a, &recs, 1, "2026-12-26T16:00:00Z", .{ e, if (e == .safari) "27.3 (22626.1.17.11.6)" else "160.0" }, times, &three);
+    for (recs.items) |*r| r.host = mac_host;
+    const itself = try textOf(a, try sectionOf((try render(a, .{ .linux = &linux, .safari = &try report.build(a, recs.items) }, .{})).index_html, "safari"));
+    try testing.expect(!has(itself, "web view"));
+    for (recs.items) |*r| if (r.engine.name == .safari) {
+        r.engine.stand_in = .{ .tests = 24, .time = 1.01, .instructions = 0.99, .cycles = 0.96 };
+    };
+    const text = try textOf(a, try sectionOf((try render(a, .{ .linux = &linux, .safari = &try report.build(a, recs.items) }, .{})).index_html, "safari"));
+    try expectSays(text, "Safari\u{2019}s times, cycles and instructions are those of its engine in a web view of the system, with the slowing of hidden pages off; Chrome and Firefox run headless. Its memory is that of the whole browser.");
+    try expectSays(text, "Over 24 tests the web view took 1.01 of Safari\u{2019}s own time, 0.99 of its instructions and 0.96 of its cycles, for Safari\u{2019}s own program is not in it.");
+}
+
 test "Safari, which runs only on macOS, is named at the page's top and in its head as not measured in the round, with a link to its section where there is one (GitHub #1639)" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();

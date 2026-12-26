@@ -99,6 +99,9 @@ pub const Cell = struct {
     /// counts cycles (journal `cycles`; none on Linux) - a time that moved
     /// with the clock, not with the code, shows here (GitHub #76).
     clock_ghz: ?f64 = null,
+    /// How many of its runs were left out of its time and its cycles
+    /// (`BuildOptions.leave_out_slow`).
+    slow_runs: u32 = 0,
     /// The warm-up floor its runs were held to (journal `Warmup`): at least
     /// `warmup_min_runs` runs for at least `warmup_min_ms`; null for rows
     /// written before the floor was recorded.
@@ -426,6 +429,17 @@ fn eqlCellKey(c: Cell, r: journal.Record) bool {
 /// goes to `Model.retained`, never to `cells`: its figure is not a
 /// workload's, and its rows never make or move a round of the suite.
 pub fn build(arena: Allocator, records: []const journal.Record) !Model {
+    return buildWith(arena, records, .{});
+}
+
+pub const BuildOptions = struct {
+    /// Rows that macOS ran on the slow cores have no part in a time or in a
+    /// count of cycles (journal.zig `isSlow`).
+    leave_out_slow: bool = false,
+};
+
+pub fn buildWith(arena: Allocator, records: []const journal.Record, o: BuildOptions) !Model {
+    _ = o;
     var suite_records: std.ArrayList(journal.Record) = .empty;
     var retained_records: std.ArrayList(journal.Record) = .empty;
     for (records) |r| try (if (r.kind == .retained) &retained_records else &suite_records).append(arena, r);

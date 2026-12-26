@@ -71,6 +71,10 @@ pub const Pin = struct {
     /// (journal.zig `Engine.counted`). Read from the report beside the binary
     /// by `perf_bench run`'s input checks, never from a pin file.
     counted: ?f64 = null,
+    /// `stand_in=<tests> <time> <instructions> <cycles>`: the browser's engine
+    /// in a web view of the system, and how that did in the control (journal.zig
+    /// `StandIn`).
+    stand_in: ?journal.StandIn = null,
     /// A Crane build's console takes `--enable-test-utils` (GitHub #601):
     /// its usage lists the switch (`usageListsTestUtilsSwitch`, asked once
     /// per pin by `perf_bench run`'s input checks), so a collecting launch
@@ -109,7 +113,7 @@ pub const Pin = struct {
 /// follow (tests/wpt_runner/build_mode.zig `describe`).
 pub const counting_modes_prefix = journal.counting_console ++ ", never a release: ";
 
-pub const PinError = error{ PinMissingKey, PinUnknownEngine, PinBadSha256, PinMissingBuildIdentity, PinWrongBuild, PinMissingWebDriver, PinArgsNotCrane, PinCountingConsole };
+pub const PinError = error{ PinMissingKey, PinUnknownEngine, PinBadSha256, PinMissingBuildIdentity, PinWrongBuild, PinMissingWebDriver, PinArgsNotCrane, PinCountingConsole, PinBadStandIn };
 
 pub const PinSetError = error{ PinDuplicateEngine, PinsSameCommit, PinsTwoCommits, PinBaseWithoutTip, PinWrongTarget, PinCountingBesideRelease };
 
@@ -1256,6 +1260,18 @@ test "a pin set's Crane builds share one CPU target; the drift control keeps its
     try checkPinSet(&.{ tip, fast, base, native_control }, .{});
     // Still one pin per engine.
     try testing.expectError(error.PinDuplicateEngine, checkPinSet(&.{ tip, control, control }, .{}));
+}
+
+test "a pin says that a web view stands in for Safari, and how it did against Safari itself (GitHub #1799)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const safari = "name=safari\nversion=27.3\nbuild=x\nbinary=/Applications/Safari.app/Contents/MacOS/Safari\nsha256=" ++ "abababababababababababababababababababababababababababababababab" ++ "\nwebdriver=/usr/bin/safaridriver\n";
+    try testing.expectEqual(null, (try parsePin(a, safari)).engine().stand_in);
+    const view = try parsePin(a, safari ++ "stand_in=24 1.01 0.99 0.96\n");
+    try testing.expectEqualDeep(@as(?journal.StandIn, .{ .tests = 24, .time = 1.01, .instructions = 0.99, .cycles = 0.96 }), view.engine().stand_in);
+    for ([_][]const u8{ "24", "24 1 1", "24 1 1 1 1", "a 1 1 1", "24 1 x 1" }) |bad|
+        try testing.expectError(error.PinBadStandIn, parsePin(a, try std.mem.concat(a, u8, &.{ safari, "stand_in=", bad, "\n" })));
 }
 
 test "each row of a build says how much of its counted profile it could use (GitHub #1703)" {
