@@ -2,6 +2,10 @@
 //! custom property, its `50cqw` the container. The animation says nothing of it, for it has not moved; the style says it, as of a value that a
 //! rule declares. So each row has two elements beside each other, one whose keyframes give the value and one whose rule does, and they have
 //! the same one before and after a change, at once and in the frames after it.
+//!
+//! (Web Animations 1 5.3.3 computes the keyframes with the element's style as it is. Of these rows Chrome 160 leaves two values as they were,
+//! light-dark() and attr() in `content`, and Firefox 162 ten, the viewport's units and `rem` among them: wpt-results/lanes/cmds1/evidence/
+//! idle/values-three-browsers.txt.)
 const std = @import("std");
 const testing = std.testing;
 const give_up = @import("give_up");
