@@ -111,8 +111,9 @@ pub const Options = struct {
     /// (build/snapshot_generator_mode.zig, `addStartupData`).
     snapshot_generator_optimize: ?std.builtin.OptimizeMode,
     /// `-Dsnapshot-generator-strip`: the snapshot generator without debug
-    /// information, or with it; null, not given, is without, but in a
-    /// thread-checked build (build/snapshot_generator_mode.zig `strips`).
+    /// information, or with it; null, not given, is without, but in the one
+    /// that `check-startup-data` compiles with the thread checker
+    /// (build/snapshot_generator_mode.zig `strips`).
     snapshot_generator_strip: ?bool,
     /// The identity of the V8 build this build links (`engineBuildId`): the
     /// snapshot generator writes it into every blob's stamp and the loader
@@ -228,7 +229,7 @@ pub fn declareOptions(b: *std.Build, target: std.Build.ResolvedTarget) Options {
         .snapshot_generator_strip = b.option(
             bool,
             "snapshot-generator-strip",
-            "Build the V8 snapshot generator without debug information, which costs most of its compile and changes nothing it writes (default: true; false under -Dsanitize-thread, whose race reports name lines); false: a generator that fails names its lines",
+            "Build the V8 snapshot generator without debug information, which costs most of its compile and changes nothing it writes (default: true; false for the thread-checked one of check-startup-data, whose race reports name lines); false: a generator that fails names its lines",
         ),
     };
     options.build_id = engineBuildId(b, target, options);
@@ -753,9 +754,10 @@ pub fn addStartupData(b: *std.Build, options: Options, request: engine_build.Sta
     // -Dsnapshot-generator-optimize builds another for a diagnosis.
     const snapshot_generator_optimize = snapshot_generator_mode.snapshotGeneratorMode(options.snapshot_generator_optimize);
     // And it has no debug information: it runs once per build and is thrown
-    // away. Under -Dsanitize-thread, where its runs are prepared
-    // (`request.prepare_run`), a race report needs it.
-    const snapshot_generator_strip = snapshot_generator_mode.strips(options.snapshot_generator_strip, request.prepare_run != null);
+    // away.
+    const snapshot_generator_strip = snapshot_generator_mode.strips(options.snapshot_generator_strip, false);
+    // Nor the thread checker, under -Dsanitize-thread too: it is run for its file.
+    const plain: GeneratorParts = .{ .modules = request.modules, .link = request.link };
 
     // Snapshot Generator tool for creating V8 heap snapshots with WebIDL
     // interfaces. Build-time tool: this one runs on the HOST - the manual
@@ -763,7 +765,7 @@ pub fn addStartupData(b: *std.Build, options: Options, request: engine_build.Sta
     // build for an aarch64-ios target would produce a phone binary and then
     // try to run it here (the same fix landed for codegen, the IDL scanner
     // and the three cldr tools).
-    const snapshot_gen_exe = snapshotGenerator(b, b.graph.host, snapshot_generator_optimize, snapshot_generator_strip, request);
+    const snapshot_gen_exe = snapshotGenerator(b, b.graph.host, snapshot_generator_optimize, snapshot_generator_strip, plain);
 
     // The generator every run here uses (queue 243): the products' one -
     // `snapshot_gen_exe` itself in a native build, the target's under Rosetta
@@ -783,7 +785,7 @@ pub fn addStartupData(b: *std.Build, options: Options, request: engine_build.Sta
     const runs_gen_exe = product_gen_exe orelse snapshot_gen_exe;
 
     // Add run step for Snapshot Generator (manual use)
-    const run_snapshot_gen = engine_build.startupRun(b, runs_gen_exe, request);
+    const run_snapshot_gen = b.addRunArtifact(runs_gen_exe);
     run_snapshot_gen.addPassthruArgs();
 
     const snapshot_gen_step = b.step("snapshot-generator", "Run snapshot generator (use -- to pass output path)");
@@ -815,7 +817,7 @@ pub fn addStartupData(b: *std.Build, options: Options, request: engine_build.Sta
     // of another OS (an iOS phone) runs nothing here: its products carry no
     // startup data, say so (`request.products.none`), and start V8 without
     // one (build/product_startup.zig).
-    const gen_snapshot = engine_build.startupRun(b, runs_gen_exe, request);
+    const gen_snapshot = b.addRunArtifact(runs_gen_exe);
     expectQuietSuccess(gen_snapshot);
     const product_blob = gen_snapshot.addOutputFileArg("crane_snapshot.bin");
     const install_snapshot = b.addInstallBinFile(product_blob, "crane_snapshot.bin");
@@ -828,18 +830,11 @@ pub fn addStartupData(b: *std.Build, options: Options, request: engine_build.Sta
     // file argument, so the run is cached on the generator's hash), passed
     // to tests/v8 by path (`request.test_options`, which tests/v8 imports as
     // `facts.startup.test_import`).
-    const gen_test_snapshot = engine_build.startupRun(b, runs_gen_exe, request);
+    const gen_test_snapshot = b.addRunArtifact(runs_gen_exe);
     expectQuietSuccess(gen_test_snapshot);
-    // Under -Dsanitize-thread the generator shares instrumented modules with
-    // the tests: it runs with their suppressions (`request.prepare_run`, and
-    // TSAN_OPTIONS through `startupRun`).
-    if (request.prepare_run) |prepare_run| {
-        prepare_run(b, gen_test_snapshot);
-        prepare_run(b, gen_snapshot);
-        prepare_run(b, run_snapshot_gen);
-    }
     const test_blob = gen_test_snapshot.addOutputFileArg("crane_snapshot.bin");
     request.test_options.addOptionPath("path", test_blob);
+    if (request.thread_checked) |checked| compareThreadChecked(b, options, runs_gen_exe, test_blob, checked);
     // What every program that runs the engine may read when it starts - the
     // tests' copy (tests/v8 by path, and every test build's Browsers by
     // default: browser process.zig) and the products' installed one: the
@@ -857,9 +852,40 @@ pub fn addStartupData(b: *std.Build, options: Options, request: engine_build.Sta
     return &install_snapshot.step;
 }
 
+/// Under -Dsanitize-thread, `check-startup-data`: the generator compiled with the
+/// thread checker, from the modules that it shares with the tests, writes the bytes of
+/// `blob`, the file of `plain`, which every build runs. V8 names a callback by its place in the table of
+/// references, and the checker moves none. It is compared, not assumed, because a
+/// thread-checked program that started from another table's snapshot would call one
+/// callback for another; and compared by this step alone, part of the whole run of
+/// the tests, because the compile takes 19 GB and 20 minutes (GitHub #1751).
+fn compareThreadChecked(b: *std.Build, options: Options, plain: *std.Build.Step.Compile, blob: std.Build.LazyPath, checked: engine_build.StartupRequest.ThreadChecked) void {
+    const root = plain.root_module;
+    // With debug information: a race report names lines.
+    const strip = snapshot_generator_mode.strips(options.snapshot_generator_strip, true);
+    const exe = snapshotGenerator(b, root.resolved_target.?, root.optimize.?, strip, .{ .modules = checked.modules, .link = checked.link });
+    const run = engine_build.startupRun(b, exe, checked);
+    expectQuietSuccess(run);
+    const compare = b.addRunArtifact(checked.probe);
+    compare.setName("compare the snapshots of the thread-checked and the plain generator");
+    compare.addArg("same-bytes");
+    compare.addFileArg(run.addOutputFileArg("crane_snapshot.bin"));
+    compare.addFileArg(blob);
+    compare.expectExitCode(0);
+    checked.check.dependOn(&compare.step);
+}
+
+/// What a snapshot generator is made of.
+const GeneratorParts = struct {
+    /// What it may import, by name.
+    modules: []const std.Build.Module.Import,
+    /// How it links the engine.
+    link: engine_build.Link,
+};
+
 /// The snapshot generator, built for `target`, linking the engine as the
-/// test executables do (it shares their modules).
-fn snapshotGenerator(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, strip: bool, request: engine_build.StartupRequest) *std.Build.Step.Compile {
+/// test executables do.
+fn snapshotGenerator(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, strip: bool, parts: GeneratorParts) *std.Build.Step.Compile {
     const exe = b.addExecutable(.{
         .name = "snapshot_generator",
         .root_module = b.createModule(.{
@@ -869,11 +895,11 @@ fn snapshotGenerator(b: *std.Build, target: std.Build.ResolvedTarget, optimize: 
             .target = target,
             .optimize = optimize,
             .strip = strip,
-            .imports = engine_build.importsByName(b, &.{ "runtime", facts.module_name, "interfaces", "namespaces" }, request.modules, "the V8 snapshot generator's module (engine_build.zig addStartupData)"),
+            .imports = engine_build.importsByName(b, &.{ "runtime", facts.module_name, "interfaces", "namespaces" }, parts.modules, "the V8 snapshot generator's module (engine_build.zig addStartupData)"),
         }),
     });
     // The engine, linked as the test executables link it.
-    request.link.into(b, exe.root_module);
+    parts.link.into(b, exe.root_module);
     // A ReleaseSafe generator (-Dsnapshot-generator-optimize) over the
     // Debug-built C libraries links the full UBSan runtime they call into.
     if (snapshot_generator_mode.sanitizeC(optimize)) |sanitizer| exe.root_module.sanitize_c = sanitizer;
@@ -889,7 +915,7 @@ fn productGenerator(b: *std.Build, host_exe: *std.Build.Step.Compile, optimize: 
     const target = productTarget(request) orelse return host_exe;
     return switch (product_startup.productGenerator(target.query.isNative(), target.result.os.tag, b.graph.host.result.os.tag)) {
         .host => host_exe,
-        .target => snapshotGenerator(b, target, optimize, strip, request),
+        .target => snapshotGenerator(b, target, optimize, strip, .{ .modules = request.modules, .link = request.link }),
         .none => null,
     };
 }
