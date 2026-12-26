@@ -22,8 +22,25 @@ pub fn boxFor(element: *runtime.Instance, pseudo: ?[]const u8, style: *const css
 /// (css.used_values.mayAsk), with the box where it does: not in line, for the
 /// size of a box in the frame of every other property's read.
 pub noinline fn serialize(element: *runtime.Instance, pseudo: ?[]const u8, style: *const css.computed_style.ComputedStyle, property: css.properties.Property, out: *std.ArrayList(u8), out_allocator: std.mem.Allocator, allocator: std.mem.Allocator) std.mem.Allocator.Error!void {
+    if (try serializeTracks(element, pseudo, style, property, out, out_allocator, allocator)) return;
     const box = boxFor(element, pseudo, style, property);
     return style.serializeResolvedProperty(property, if (box) |*b| b else null, out, out_allocator, allocator);
+}
+
+/// The resolved value of `property`, if the tracks of a grid container are it and the element,
+/// or its pseudo-element, is one with a box (css.used_values.asksForTracks); false, with
+/// nothing serialized, for any other: its computed value or its box says that.
+pub fn serializeTracks(element: *runtime.Instance, pseudo: ?[]const u8, style: *const css.computed_style.ComputedStyle, property: css.properties.Property, out: *std.ArrayList(u8), out_allocator: std.mem.Allocator, allocator: std.mem.Allocator) std.mem.Allocator.Error!bool {
+    const l = switch (property) {
+        .longhand => |l| l,
+        .shorthand => return false,
+    };
+    if (!css.used_values.asksForTracks(style, l)) return false;
+    const which: layout_source.Pseudo = if (pseudo) |name| pseudoOf(name) orelse return false else .none;
+    const tracks = (try @import("html").layout_reads.gridTracks(element, which, if (l == .grid_template_columns) .columns else .rows, allocator)) orelse return false;
+    defer allocator.free(tracks.sizes);
+    try style.serializeUsedTracks(l, &.{ .sizes = tracks.sizes, .before = tracks.before, .repeats = tracks.repeats }, out, out_allocator);
+    return true;
 }
 
 /// Those values, whatever they are for: a reader of many properties asks once.
