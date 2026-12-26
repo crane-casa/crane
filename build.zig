@@ -6946,7 +6946,10 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
             // Its test watches its own program, by the names of its functions.
             .strip = if (std.mem.eql(u8, name, "first_calls")) false else null,
-            .imports = &.{.{ .name = "static_server", .module = counted_profile_module.import_table.get("static_server").? }},
+            .imports = &.{
+                .{ .name = "static_server", .module = counted_profile_module.import_table.get("static_server").? },
+                .{ .name = "counted_bar", .module = counted_profile_module.import_table.get("counted_bar").? },
+            },
         }),
     }), b.fmt("tools-{s}", .{name}), null).step);
 
