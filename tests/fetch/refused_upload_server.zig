@@ -105,6 +105,8 @@ pub const Options = struct {
     times: u32 = 1,
     /// How many uploads are refused together.
     gather: u32 = 1,
+    /// A connection's handshake is answered once the test releases it.
+    holds_handshake: bool = false,
 };
 
 /// The paths the tests ask for: an upload's begins with `upload_prefix`, and
@@ -339,6 +341,10 @@ const Connection = struct {
         defer mbedtls.mbedtls_ssl_free(&self.ssl);
         if (mbedtls.mbedtls_ssl_setup(&self.ssl, &self.server.conf) != 0) return;
         mbedtls.mbedtls_ssl_set_bio(&self.ssl, self, send, recv, null);
+        while (self.server.options.holds_handshake and !self.server.released.load(.acquire)) {
+            if (self.over()) return;
+            clock.sleep(poll_slice_ms * std.time.ns_per_ms);
+        }
         while (true) {
             const r = mbedtls.mbedtls_ssl_handshake(&self.ssl);
             if (r == 0) break;

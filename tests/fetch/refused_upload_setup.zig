@@ -27,7 +27,7 @@ pub const Outcome = struct {
     version: ?network.HttpVersion = null,
     err: ?NetworkError = null,
 
-    fn record(context: ?*anyopaque, result: NetworkError!NetworkResponse) void {
+    pub fn record(context: ?*anyopaque, result: NetworkError!NetworkResponse) void {
         const self: *Outcome = @ptrCast(@alignCast(context.?));
         self.calls += 1;
         var response = result catch |err| {
