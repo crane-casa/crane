@@ -48,6 +48,7 @@ const interfaces = @import("interfaces");
 const clock = @import("clock");
 const builtin = @import("builtin");
 const instruction_count = @import("instruction_count");
+const give_up = @import("give_up");
 
 const DeferredTeardown = runtime.gc.DeferredTeardown;
 const ExternalMemory = runtime.gc.ExternalMemory;
@@ -544,22 +545,14 @@ test "inside a callback the fresh finalizers run in slices too" {
     try testing.expectEqual(@as(usize, 0), page.queued());
 }
 
-// A look inside a callback leaves what it has no time for where it is. Lane
-// finpace1's measurement window found each look of streams.enqueue-read
-// costing 4-5 ms with 550,000 records waiting: the look took the list whole
-// and put the unlooked rest back, a pass over everything that waits. With
-// 100,000 waiting that no callback may run (plain objects armed by the test
-// are never fresh), one exit's look stays within its slice. They are all the
-// newest collection's: a record of an EARLIER collection is looked at
-// whatever the budget (the bound), so the page's script runs before the
-// collection, and the objects are held strongly until all are armed at once
-// (a scavenge while they are made would queue the first ones earlier).
 /// Returns when calls that do nothing cost the same three times in a row: when
-/// what V8's helper threads had to do for the collection is over.
+/// what V8's helper threads had to do for the collection is over. On a Mac a
+/// count is the whole process's.
 fn settle(page: Page) !void {
     var last: u64 = 0;
     var same: usize = 0;
-    for (0..100_000) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("V8's helper threads to rest")) {
         var counter = try instruction_count.Counter.start();
         defer counter.deinit();
         try invoke(page, "nothing");
@@ -572,6 +565,16 @@ fn settle(page: Page) !void {
     return error.TheHelperThreadsNeverRest;
 }
 
+// A look inside a callback leaves what it has no time for where it is. Lane
+// finpace1's measurement window found each look of streams.enqueue-read
+// costing 4-5 ms with 550,000 records waiting: the look took the list whole
+// and put the unlooked rest back, a pass over everything that waits. With
+// 100,000 waiting that no callback may run (plain objects armed by the test
+// are never fresh), one exit's look stays within its slice. They are all the
+// newest collection's: a record of an EARLIER collection is looked at
+// whatever the budget (the bound), so the page's script runs before the
+// collection, and the objects are held strongly until all are armed at once
+// (a scavenge while they are made would queue the first ones earlier).
 test "inside a callback, a look's cost does not grow with the records that wait" {
     const self = try begin(0, 100_000, 0);
     defer end();
