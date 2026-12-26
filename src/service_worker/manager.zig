@@ -3235,11 +3235,12 @@ pub const Manager = struct {
 
     fn startJobThread(self: *Manager) !*WorkerLink {
         const owner_sink = self.owner_sink orelse blk: {
-            const sink = try TaskSink.create(self.allocator);
+            // The host's memory, as the link's, whose last holder lets go of it (WorkerLink.createIn).
+            const sink = try TaskSink.create(if (self.scope) |scope| scope.host_allocator else self.allocator);
             self.owner_sink = sink;
             break :blk sink;
         };
-        const link = try WorkerLink.create(self.allocator, owner_sink);
+        const link = try WorkerLink.createIn(self.scope, self.allocator, owner_sink);
         errdefer link.release();
         const registry: ?*html.WorkerRegistry = if (self.scope) |scope| scope.of(html.WorkerRegistry) catch null else null;
         if (registry) |r| try r.register(link);
