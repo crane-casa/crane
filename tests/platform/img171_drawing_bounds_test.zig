@@ -89,7 +89,7 @@ test "a drawing of more steps than it may have has its size and nothing in it, a
     try expectNothing(many.items, 10, 20_000);
     const read = try instruction_count.of(readHeader, .{many.items});
     const drawn = try instruction_count.of(drawAndDrop, .{many.items});
-    if (drawn > 6 * read) {
+    if (drawn > 2 * read) {
         std.debug.print("{d} instructions to read it, and {d} to find that it is not drawn\n", .{ read, drawn });
         return error.TestUnexpectedResult;
     }
@@ -344,7 +344,7 @@ test "dashes with nothing to be seen of them are work, and are counted before it
         try expectNothing(text.items, 10, 10);
         const read = try instruction_count.of(readHeader, .{text.items});
         const drawn = try instruction_count.of(drawAndDrop, .{text.items});
-        if (drawn > 3 * read) {
+        if (drawn > 2 * read) {
             std.debug.print("{d} instructions to read it, and {d} to find that it is not drawn\n", .{ read, drawn });
             return error.TestUnexpectedResult;
         }
