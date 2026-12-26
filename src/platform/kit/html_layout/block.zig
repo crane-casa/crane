@@ -986,7 +986,9 @@ noinline fn takesHeight(ctx: *Context, index: Index, available: *const Available
     const content_height = @max(0, offered.height - frame);
     const end = item.contents.end;
     try tree.setContentEnd(ctx.allocator, index, if (end.all > content_height) end else null);
-    box.height = content_height + frame;
+    // (The room of a legend is in the frame, but for a fieldset whose height knows nothing of it: `Midway.legend_inside`.)
+    const legend_room = if (style_mod.holdsHeight(box.style)) tree.legendRoom(index) else 0;
+    box.height = if (legend_room == 0) content_height + frame else @max(frame - legend_room, offered.height);
     if (held) box.baseline = onItself(box, box.baseline);
     box.flags.overflow_valid = false;
     item.given = offered;
