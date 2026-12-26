@@ -194,7 +194,7 @@ int crane_trust_store_add(crane_trust_store *store, const uint8_t *der,
 // anchor of `store`, through the server's other certificates (an issuer
 // source: an unordered pool), for TLS server authentication at `now` (POSIX
 // seconds; negative: the current time). No certificate of it has a key of
-// `refused`, `refused_count` SHA-256s of 32 bytes; null: Chrome's own list. A
+// `refused`, `refused_count` SHA-256s of 32 bytes; null: Chromium's list. A
 // Verdict.
 int crane_verify_server_chain(const crane_trust_store *store,
                               const uint8_t *const *ders, const size_t *lens,

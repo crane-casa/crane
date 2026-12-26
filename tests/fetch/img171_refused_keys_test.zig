@@ -1,8 +1,14 @@
-//! A certificate whose public key is on Chrome's list of refused keys is not
-//! trusted, whoever says that it is (GitHub #1609). Chrome asks its list of
-//! every certificate of a path, the trust anchor and the server's own too
-//! (CheckChainRevocationUsingCRLSet, net/cert/internal/revocation_checker.cc,
-//! over the keys that a CRLSet has built in: net/cert/crl_set.cc `Parse`).
+//! A certificate whose public key is on the list of refused keys is not trusted,
+//! whoever says that it is (GitHub #1609). All browsers refuse such certificates:
+//! - Chrome 160 has this very list in the program and asks it of every
+//!   certificate of a path, the trust anchor and the server's own too
+//!   (net/cert/internal/revocation_checker.cc CheckChainRevocationUsingCRLSet).
+//! - Firefox asks OneCRL of every certificate, the trust anchor too and before it
+//!   looks whether the user trusts it: 947 entries in the program, nearly all of
+//!   them one certificate and not a key (read in the source of 164,
+//!   security/certverifier/NSSCertDBTrustDomain.cpp GetCertTrust).
+//! - Safari leaves it to macOS, whose verifier has a database of its own: asked on
+//!   macOS 27.3 about one certificate of the list, it says that it is revoked.
 //!
 //! Fixtures: tests/fetch/fixtures/refused_keys/, two public certificates of the
 //! list, and Crane's own of tests/fetch/fixtures/boringssl1/ and tls1/ (a README in
@@ -96,7 +102,7 @@ test "a refused key ends a path wherever it stands: in the root, in between, and
     try testing.expectEqual(trust.Verdict.trusted, try verdictOf(&path, &.{root}, &.{other_root}));
 }
 
-test "a path with a refused key is left for the next one, as in Chrome: two roots have signed one key in between" {
+test "a path with a refused key is left for the next one: two roots have signed one key in between" {
     if (!trust.enabled) return error.SkipZigTest;
     const both = [_][]const u8{ root, other_root };
     for ([_][]const []const u8{ &.{ leaf, by_other_root, by_root }, &.{ leaf, by_root, by_other_root } }) |presented| {

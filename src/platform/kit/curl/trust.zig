@@ -47,10 +47,12 @@
 //! the subjectAltName alone, never the common name, and no partial
 //! wildcard (`verifyChain`).
 //!
-//! No certificate of a path may have a key of Chrome's list of refused keys
-//! (GitHub #1609; boringssl/cert_verify_proc_blocklist.inc): not one that the
-//! server sends, and not one that the platform's settings or the Browser's
-//! extra bundle trust. The verifier asks it, so every connection does that
+//! No certificate of a path may have a key of the list of refused keys
+//! (GitHub #1609; boringssl/cert_verify_proc_blocklist.inc, Chromium's): not
+//! one that the server sends, and not one that the platform's settings or the
+//! Browser's extra bundle trust. All browsers refuse such certificates: Chrome
+//! by this list and one that it fetches (CRLSet), Firefox by OneCRL, Safari by
+//! macOS's own verifier. The verifier asks it, so every connection does that
 //! verifies its server against a `Store`: a page's, a WebSocket's, a proxy's
 //! and the host's own requests (host_request.zig).
 //!
@@ -130,7 +132,7 @@ pub const Anchors = struct {
     /// Empty: none matched. OWNED.
     trust_anchor_ids: []const u8 = &.{},
     /// The keys that no certificate of a path may have, each the SHA-256 of a
-    /// SubjectPublicKeyInfo. Null: Chrome's own list, for every Browser; a test
+    /// SubjectPublicKeyInfo. Null: the list of the verifier's file, for every Browser; a test
     /// has its own, to say which path is tried and refused. BORROWED.
     refused_keys: ?[]const [32]u8 = null,
 
@@ -648,7 +650,7 @@ fn verifyPeer(ssl: ?*c.SSL, out_alert: [*c]u8, with_name: bool) c.enum_ssl_verif
     switch (verdict) {
         .trusted => return c.ssl_verify_ok,
         .denied => log.warn("the server's chain runs through a certificate the platform's trust store denies: not trusted", .{}),
-        .refused_key => log.warn("the server's chain runs through a certificate whose key is on Chrome's list of refused keys: not trusted", .{}),
+        .refused_key => log.warn("the server's chain runs through a certificate whose key is on the list of refused keys: not trusted", .{}),
         .untrusted, .malformed => {},
     }
     return c.ssl_verify_invalid;

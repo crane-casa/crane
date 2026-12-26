@@ -1,4 +1,4 @@
-# Two certificates whose keys are on Chrome's list of refused keys
+# Two certificates whose keys are on the list of refused keys
 
 Public certificates, unchanged from Chromium's `net/data/ssl/blocklist/` (main
 branch, `c80ad2f090de`, December 26, 2026), which has one for nearly every key of

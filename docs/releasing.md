@@ -52,7 +52,7 @@ A patch release must rebuild from tags alone, years later, after any third-party
 | Dependency | Pinned as | Held for a patch release by |
 | :--- | :--- | :--- |
 | curl (Crane's fork) | build.zig.zon `git+https://github.com/crane-casa/curl#<commit>`, content hash (`033241cd4c3a` since GitHub #479 fixed failed lookups in curl's DNS cache; `56d4348939b9` from GitHub #203, which backported upstream curl's busy-loop fix for paused transfers; `e3e1c4a9cfc9` from GitHub #230, which dropped the package's dead brotli dependency) | tag `crane-X.Y.Z` on crane-casa/curl (a branch can be force-pushed; a tag keeps the commit reachable) |
-| Chrome's list of refused keys ([below](#the-refused-keys)) | [`cert_verify_proc_blocklist.inc`](../src/platform/kit/curl/boringssl/cert_verify_proc_blocklist.inc), Chromium's file at `c80ad2f090de` of its main branch, December 26, 2026 | the copy |
+| The list of refused keys ([below](#the-refused-keys)) | [`cert_verify_proc_blocklist.inc`](../src/platform/kit/curl/boringssl/cert_verify_proc_blocklist.inc), Chromium's file at `c80ad2f090de` of its main branch, December 26, 2026 | the copy |
 | nghttp2 (Crane's fork) | `git+https://github.com/crane-casa/nghttp2#<commit>` (`c62429a6f83c`) | tag `crane-X.Y.Z` on crane-casa/nghttp2 |
 | BoringSSL | release asset of crane-casa/boringssl `source-5b83e5d1abf0`, content hash | that release (Crane's own mirror of googlesource's archive, GitHub #209); never re-uploaded |
 | Brotli, libjpeg-turbo, libwebp, NanoSVG, Expat, Mbed TLS | `codeload.github.com` archives of upstream commits, content hashes | the `deps-vX.Y.Z` mirror (below) |
@@ -127,14 +127,20 @@ gh release view toolchain-zig-0.17.1 --repo crane-casa/crane --json assets -q '.
 
 ### The refused keys
 
-Chrome has a list of public keys that no certificate may have: of certificates that were misissued, and of private keys that others have. Crane's verifier asks a copy of it (GitHub #1609). **It is read anew before each release and with each move of V8**, for a key that is added there is one that somebody could use today:
+Crane's verifier has a list of public keys that no certificate may have: of certificates that were misissued, and of private keys that others have (GitHub #1609). Every browser refuses such certificates, each by a list of its own:
+
+- Chrome 160: 109 keys in the program, and more that it fetches (CRLSet).
+- Firefox: 947 entries in the program, fetched anew while it runs (OneCRL, read in the source of 164 on December 26, 2026); 938 of them name one certificate each, nine a key.
+- Safari: macOS's verifier, whose database comes with the system (asked on macOS 27.3).
+
+Crane has the 109 keys, from Chromium's source. A key holds for every certificate that carries it, also for one that is made tomorrow, and a file can be read, compared and shipped on every system. **It is read anew before each release and with each move of V8**, for a key that is added there is one that somebody could use today:
 
 ```bash
 f=net/cert/cert_verify_proc_blocklist.inc; ours=src/platform/kit/curl/boringssl/${f##*/}
 curl -s "https://chromium.googlesource.com/chromium/src/+/refs/heads/main/$f?format=TEXT" | base64 -d | cmp - <(tail -n +5 "$ours") && echo "Chromium's newest"
 ```
 
-Where the two differ, the new file takes the place of the old one from its fifth line on, and its commit and date go into the first four lines, into the table above and into THIRD_PARTY_NOTICES.md. The list that Chrome fetches while it runs, CRLSet, is longer and Crane does not have it (#188).
+Where the two differ, the new file takes the place of the old one from its fifth line on, and its commit and date go into the first four lines, into the table above and into THIRD_PARTY_NOTICES.md. What the browsers fetch while they run is longer, and Crane has none of it (#188).
 
 ## Branches and tags
 
