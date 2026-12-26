@@ -30,6 +30,10 @@
 //! - Out of flow: absolutely positioned and floated boxes are blockified by
 //!   CSS already (computed display); they are laid out apart from the flow
 //!   (block.zig).
+//! - A flex container's children are its items, block-level each (their
+//!   computed display says so already): an element, floated or not (CSS
+//!   Flexbox 1 3), and each run of text, in an anonymous block, but one of
+//!   white space alone (4).
 //!
 //! KEPT ACROSS LAYOUTS (GitHub #547, incremental relayout). A box's position
 //! is relative to its FRAME - the content box of its nearest ancestor that
@@ -52,6 +56,8 @@ const source_mod = @import("source.zig");
 const replaced_mod = @import("replaced.zig");
 const date_fields = replaced_mod.date_fields;
 const style_mod = @import("style.zig");
+const moved_mod = @import("moved.zig");
+const foreign = @import("foreign.zig");
 
 const LayoutNode = platform.LayoutNode;
 const LayoutStyle = platform.LayoutStyle;
@@ -88,6 +94,8 @@ pub const Replaced = enum(u8) {
     video,
     canvas,
     iframe,
+    /// A `<frame>` in a frameset.
+    frame,
     embed,
     object,
     svg,
@@ -189,7 +197,13 @@ pub const Cache = struct {
 /// How far down the content of a box goes in the flow, from its content box's
 /// top: all of it, the margins that end it too, and its last line, which none
 /// of the blocks in its inline boxes is.
-pub const ContentEnd = struct { all: f64, lines: f64 };
+pub const ContentEnd = struct {
+    all: f64,
+    lines: f64,
+    /// It is a line-clamp container that cuts off some: that is what it can be
+    /// scrolled to, the last margin with it, whether it scrolls or not.
+    cut: bool = false,
+};
 
 pub const Flags = packed struct(u16) {
     /// Laid out at least once: `cache` holds what it was laid out in.
@@ -216,7 +230,9 @@ pub const Flags = packed struct(u16) {
     /// Its last layout's Result.collapses_through.
     collapses_through: bool = false,
     /// Its last layout met floats in the formatting context it shares
-    /// with its parent: where they were placed it (block.cacheHit).
+    /// with its parent: where they were placed it (block.cacheHit). Or it has a
+    /// formatting context of its own, and stood beside floats: `Tree.rooms` has what
+    /// room those left it.
     beside_floats: bool = false,
     /// Its level (its children) holds an in-flow block-level box: a block,
     /// or an anonymous block around an inline run. Exact: set where a level
@@ -238,6 +254,15 @@ pub const Flags = packed struct(u16) {
     /// An inline box that has a block's line among its own: `Tree.line_areas`
     /// has where those are.
     block_line: bool = false,
+};
+
+/// What of a text a fragment of its box has, in a formatting context whose lines are put in order (line_order.zig): from the first byte to behind the
+/// last, and their level: from right to left where that is odd. (Of a text as its style has it, which is as long as its node's: `text_metrics.
+/// transformed`.) None: one that begins and ends at 0.
+pub const TextRun = struct {
+    first: u32 = 0,
+    last: u32 = 0,
+    level: u8 = 0,
 };
 
 /// More of `Flags`, which has no room left.
@@ -302,6 +327,8 @@ pub const Box = struct {
     padding: [4]f64 = @splat(0),
     /// Inline boxes and text: one rect per line fragment, relative to the
     /// frame's content box, in `Tree.fragments[fragment_start..][0..fragment_count]`.
+    /// A block-level or atomic box has none, and in `fragment_start` the place of
+    /// its record, counted from 1, if it is an item that has one (`Tree.itemOf`).
     fragment_start: u32 = 0,
     fragment_count: u32 = 0,
     /// Where its subtree's boxes reach right and down, from its border
@@ -360,15 +387,54 @@ pub const Box = struct {
         return self.node.id != 0 or (self.kind == .block and self.node_kind == .none);
     }
 
-    /// Whether it is the containing block of the absolutely positioned boxes in it (CSS 2 10.1): it is positioned, or `holdsFixed`.
+    /// Whether it is the containing block of the absolutely positioned boxes in it (CSS 2 10.1): it is positioned, or will be, or
+    /// `holdsFixed`.
     pub fn holdsPositioned(self: *const Box) bool {
-        return self.style.position != .static or self.holdsFixed();
+        return self.style.position != .static or self.style.holds == .absolute or self.holdsFixed();
     }
 
     /// Whether it is the containing block of the fixed positioned boxes in it: it has layout or paint containment (CSS Contain 2 3.3,
-    /// 3.4), as one that skips its contents does (4).
+    /// 3.4), as one that skips its contents does (4), or is looked at through a filter, or transformed, which a non-replaced inline box
+    /// is not (LayoutStyle.holds).
     pub fn holdsFixed(self: *const Box) bool {
-        return self.style.holdsContents();
+        return self.style.holdsContents() or switch (self.style.holds) {
+            .nothing, .absolute => false,
+            .transformable => self.kind != .inline_box,
+            .any => true,
+        };
+    }
+
+    /// Whether it makes a stacking context, for what is in it is painted at its place among those around it.
+    pub fn stacks(self: *const Box) bool {
+        return self.holdsPositioned() or (self.style.stacks and self.kind != .text);
+    }
+
+    /// Whether it is the box of a "transformable element" (CSS Transforms 1 3): of an element or a pseudo-element that has one of its
+    /// own. (A text box has its parent's style, and an anonymous one none.)
+    pub fn isTransformable(self: *const Box) bool {
+        return self.isFrame() and self.node.id != 0;
+    }
+
+    /// Whether it, or what is in it, is seen somewhere else than the layout has it (moved.zig).
+    pub fn isTransformed(self: *const Box) bool {
+        return self.style.transformed and self.isTransformable();
+    }
+
+    /// Whether it is an svg element's that begins a drawing: what is in it is drawn, and it has the boxes of the drawing's foreignObject elements
+    /// (foreign.zig).
+    pub fn isDrawing(self: *const Box) bool {
+        return self.replaced == .svg or self.html_role == .drawing;
+    }
+
+    /// Whether it is in the top layer (CSS Position 4 3): nothing of the page is around it.
+    pub fn isTopLayer(self: *const Box) bool {
+        return self.style.top_layer and self.isFrame();
+    }
+
+    /// Whether its children are flex items (CSS Flexbox 1 3), and not blocks or
+    /// lines.
+    pub fn isFlexContainer(self: *const Box) bool {
+        return self.style.display.inner == .flex and self.isFrame() and self.html_role != .input_button and self.replaced == .no;
     }
 
     /// Whether its children are laid out in its own content box (a block
@@ -414,6 +480,13 @@ pub const HtmlRole = enum(u8) {
     /// The svg element that is the root of its document: sized by its style, as
     /// any root is, and what is in it is drawn, not laid out (SVG 2 7.2).
     drawing,
+    /// A `<wbr>`: a line may end at it (HTML 4.5.28).
+    word_break,
+    /// A `<frameset>`: what is in it are frames, and sets of them (frames.zig).
+    frameset,
+    /// A foreignObject, in the box of the svg element whose drawing shows it
+    /// (foreign.zig).
+    foreign_object,
 
     /// Whether the element uses HTML 15.5.3's button layout (block.zig).
     pub fn isButton(self: HtmlRole) bool {
@@ -429,15 +502,185 @@ pub const Static = struct {
     origin_box: Index,
     x: f64,
     y: f64,
-    /// `x` is the right margin edge's: `origin_box` is right-to-left, so that
-    /// its blocks and its lines begin at that side ("if the 'direction' property
-    /// of the element establishing the static-position containing block is
-    /// 'ltr' set 'left' to the static position ... otherwise, set 'right'").
-    from_right: bool = false,
+    /// Which of its margin edges `x` is: the right one where `origin_box` is
+    /// right-to-left, so that its blocks and its lines begin at that side ("if the
+    /// 'direction' property of the element establishing the static-position
+    /// containing block is 'ltr' set 'left' to the static position ... otherwise,
+    /// set 'right'"). In a flex container it is where its alignment puts it, and
+    /// `y` too (CSS Flexbox 1 4.1).
+    x_edge: Edge = .first,
+    y_edge: Edge = .first,
+    /// The rectangle that goes `width` to the right and `height` down from there is
+    /// the one in which the box stands by its self-alignment (CSS Position 3 3.5.3:
+    /// the "static-position rectangle"), whatever the edges above are. On a line
+    /// with nothing else on it a box has none (Chrome and Firefox).
+    aligns: bool = false,
+    width: f64 = 0,
+    height: f64 = 0,
     /// The width that its contents were offered where it was placed last
     /// (block.Placing.room), which its own style and its containing block do
     /// not say: it has no inset across, and stands where it was met.
     room: f64 = std.math.nan(f64),
+
+    /// The left or the top margin edge, the middle, the right or the bottom one.
+    pub const Edge = enum(u8) { first, middle, last };
+};
+
+/// What the container of an item asked it, and was answered (flex.zig), kept
+/// beside its box. NaN is no answer. Once something in the item is another one the
+/// answers are old (`Tree.mark`): the item is asked again, and where it answers the
+/// same its container is not laid out again (`flex.answersAsBefore`).
+pub const Item = struct {
+    /// How wide its contents are at the least and at the most (CSS Sizing 3 5.1:
+    /// `block.intrinsicContent`).
+    least: f64 = nan,
+    most: f64 = nan,
+    /// Whether they are of how high it is to be, as a picture's in it that has a
+    /// percentage of that, and the height that it was to have when that was asked.
+    widths_by_height: bool = false,
+    widths_of: Heights = .{},
+    /// They are other ones than when its container was laid out last.
+    widths_moved: bool = false,
+    /// Whether nothing in it is another one since that was asked, and since it was
+    /// measured.
+    widths_hold: bool = false,
+    measure_holds: bool = false,
+    /// Its last measure: in what and at which width it was made, and what it came
+    /// to.
+    measured: Measure = .{},
+    /// Its container measured it at another width too: when it was asked how wide it is
+    /// itself, or with an item on its line that is collapsed, or for a height that it was
+    /// to have itself. `measured_in`: in which of `Tree.passes` that was last.
+    measured_before: bool = false,
+    measured_in: u32 = 0,
+    /// How wide it was when it was laid out for that alone (flex.zig `askAcross`), and
+    /// in what. As old as the measure is.
+    across: Across = .{},
+    /// What its container gives it in the layout that it has now, or next
+    /// (block.layoutBlockLevel), and what it was given in its last one; how high its
+    /// contents were in that.
+    offered: Given = .{},
+    given: Given = .{},
+    contents: Contained = .{},
+    /// Something in it has, or had, a percentage of its height: its contents are
+    /// laid out again when that is another one (block.readsHeight).
+    reads_height: bool = false,
+
+    const nan = std.math.nan(f64);
+
+    /// The height that an item is to have before it is laid out, NaN for none (block.zig
+    /// `definiteHeight`), and what a percentage of a height in it is of: the same, but in
+    /// quirks mode that may be a height further up where the item has none (`heightIn`).
+    pub const Heights = struct {
+        own: f64 = nan,
+        passed: f64 = nan,
+
+        pub fn eql(self: *const Heights, other: *const Heights) bool {
+            return same(self.own, other.own) and same(self.passed, other.passed);
+        }
+    };
+
+    /// How high an item is that its container gives no height, `width` wide or as
+    /// wide as it makes itself (NaN).
+    pub const Measure = struct {
+        available_width: f64 = nan,
+        available_height: f64 = nan,
+        given_width: f64 = nan,
+        by_contents: bool = false,
+        /// Which baseline it was asked for, and whether what is in it was put in its place,
+        /// which only one that is aligned by that needs (`Context.measuring`).
+        asked: AskedBaseline = .first,
+        placed: bool = false,
+        /// Its border box, its contents' height, as if no property said it, and its baseline
+        /// (`Box.baseline`).
+        width: f64 = nan,
+        height: f64 = nan,
+        contents: f64 = nan,
+        baseline: f64 = nan,
+
+        /// Whether it answers what `question` asks, which has no answer in it.
+        pub fn isOf(self: *const Measure, question: *const Measure) bool {
+            return self.available_width == question.available_width and same(self.available_height, question.available_height) and
+                same(self.given_width, question.given_width) and self.by_contents == question.by_contents and
+                (!question.placed or (self.placed and self.asked == question.asked));
+        }
+    };
+
+    /// How wide an item is that its container has made `height` high.
+    pub const Across = struct {
+        available_width: f64 = nan,
+        available_height: f64 = nan,
+        height: f64 = nan,
+        definite: bool = false,
+        width: f64 = nan,
+
+        /// Whether it answers what `question` asks, which has no width in it.
+        pub fn isOf(self: *const Across, question: *const Across) bool {
+            return self.height == question.height and self.definite == question.definite and self.available_width == question.available_width and same(self.available_height, question.available_height);
+        }
+    };
+
+    /// What a container has decided of an item's border box; NaN where the item makes
+    /// it itself.
+    pub const Given = struct {
+        width: f64 = nan,
+        height: f64 = nan,
+        /// `height` is a definite one: a percentage in the item is of it (CSS Flexbox
+        /// 1 9.8), and is as `auto` otherwise.
+        definite: bool = false,
+        /// It is asked how high its contents are, and has no height of its own for that,
+        /// whatever its style says (CSS Sizing 3 5.1).
+        by_contents: bool = false,
+
+        pub fn isNone(self: *const Given) bool {
+            return std.math.isNan(self.width) and std.math.isNan(self.height);
+        }
+
+        pub fn eql(self: *const Given, other: *const Given) bool {
+            return same(self.width, other.width) and same(self.height, other.height) and
+                (if (std.math.isNan(self.height)) self.by_contents == other.by_contents else self.definite == other.definite);
+        }
+    };
+
+    /// Whether two sizes are one, or both are none.
+    pub fn same(a: f64, b: f64) bool {
+        return a == b or (std.math.isNan(a) and std.math.isNan(b));
+    }
+
+    /// The heights that its contents came to: with the floats in it, and the end of
+    /// what is in the flow and of its lines (`ContentEnd`).
+    pub const Contained = struct { height: f64 = nan, end: ContentEnd = .{ .all = 0, .lines = 0 } };
+};
+
+/// What an item answered while nothing in it was another one, but for its last answer, which
+/// is in its `Item`. A container may ask the same thing more than once: how wide the item is
+/// before it knows how high it is to be and then again, and how high it is at each of the
+/// widths that the container itself is asked for. So may the one around that, and with the
+/// last answer alone twenty of them in one another would be laid out some million times.
+pub const Answers = struct {
+    widths: std.ArrayList(Widths) = .empty,
+    measures: std.ArrayList(Item.Measure) = .empty,
+    across: std.ArrayList(Item.Across) = .empty,
+
+    pub const Widths = struct { of: Item.Heights, least: f64, most: f64 };
+
+    /// How many are kept of each: as Blink keeps of a box (min_max_sizes_cache.h,
+    /// measure_cache.h).
+    const most = 8;
+
+    /// `one` into `list`, of the three, for the oldest where that is full.
+    pub fn keep(allocator: Allocator, list: anytype, one: @TypeOf(list.items[0])) Allocator.Error!void {
+        const count = list.items.len;
+        // (Most items that are asked again are asked twice.)
+        if (count == most) _ = list.orderedRemove(0) else if (count == list.capacity) try list.ensureTotalCapacityPrecise(allocator, @max(1, 2 * count));
+        list.appendAssumeCapacity(one);
+    }
+
+    fn deinit(self: *Answers, allocator: Allocator) void {
+        self.widths.deinit(allocator);
+        self.measures.deinit(allocator);
+        self.across.deinit(allocator);
+    }
 };
 
 /// How far the text of a control goes, from its content box's origin
@@ -456,6 +699,18 @@ pub const Tree = struct {
     /// Fragment slots no box uses any more: the list is compacted when they
     /// pass half of it and `compact_at` (`compactFragments`).
     fragment_garbage: usize = 0,
+    /// The `TextRun` of each of `fragments`, from the first line on that was put in
+    /// order (`has_runs`): empty in a tree with none, which most are.
+    runs: std.ArrayList(TextRun) = .empty,
+    has_runs: bool = false,
+    /// How far below the top of its content box each line of such a formatting
+    /// context begins, by its block container: what is on one line is not in the
+    /// order of the page there (page_text.zig).
+    line_tops: std.AutoArrayHashMapUnmanaged(Index, []f64) = .empty,
+    /// How many layouts there were of it, or of a part of it.
+    passes: u32 = 0,
+    /// What the items said that were asked more than once (`Answers`).
+    answers: std.AutoArrayHashMapUnmanaged(Index, Answers) = .empty,
     /// The garbage below which the list is never compacted: a copy is not
     /// worth it for less. The incremental fuzz lowers it, so its short runs
     /// compact as a long-lived page does.
@@ -463,7 +718,8 @@ pub const Tree = struct {
     /// How far relative positioning (CSS Position 3 3.3) moves each box it
     /// moves, from where the flow put it: a box's stored position stays the
     /// flow's, which its siblings are laid out by, and a read adds the
-    /// offsets. Beside the boxes, as `naturals`: few boxes are moved. A box
+    /// offsets. And, between two layouts, how far sticky ones are from there
+    /// (sticky.zig). Beside the boxes, as `naturals`: few boxes are moved. A box
     /// that has one has `Flags.offset`.
     offsets: std.AutoArrayHashMapUnmanaged(Index, platform.Point) = .empty,
     /// Where the content ends of each box whose content is higher than its
@@ -479,17 +735,29 @@ pub const Tree = struct {
     /// than they are (block.zig). What is in such a box is placed from there
     /// (`contentOrigin`).
     content_shifts: std.AutoArrayHashMapUnmanaged(Index, f64) = .empty,
+    /// How wide the room was for the margin box of each box that was laid out
+    /// between floats (block.zig `besideFloats`; `Flags.beside_floats`): it is laid out
+    /// again when that is another one.
+    rooms: std.AutoArrayHashMapUnmanaged(Index, f64) = .empty,
     /// The rectangle of an inline box without the lines that the blocks in it
     /// have to themselves, for one that has such a line (`Flags.block_line`):
     /// there it has no box of its own (CSS 2 9.2.1.1), though its rectangle and
     /// its fragments are as wide as the line.
     line_areas: std.AutoArrayHashMapUnmanaged(Index, platform.Rect) = .empty,
-    /// How far left each box's contents reach, by box, from its border box's
-    /// origin (fragments.leftReach), while `Flags.overflow_valid`: what a
-    /// right-to-left box is scrolled to. Kept from the first such box on
-    /// (`has_rtl`), and empty in a tree with none, which most are.
+    /// What a line-clamp container cuts off ("visually suppressed", CSS Overflow 4
+    /// 5.3.1): how many of its fragments a text or an inline box still shows, and 0
+    /// of any other box, of which nothing is there, nor of what is in it. Each has
+    /// its place, but no part in how high the container is, and no point is on it.
+    suppressed: std.AutoArrayHashMapUnmanaged(Index, u32) = .empty,
+    /// How far left and how far up each box's contents reach, by box, from its
+    /// border box's origin (fragments.nearReach), while `Flags.overflow_valid`:
+    /// what a box is scrolled to whose scroll origin is at its right or its bottom
+    /// edge (`fragments.scrollsFrom`). Each is kept from the first such box on, and
+    /// empty in a tree with none, which most are.
     lefts: std.ArrayList(f64) = .empty,
-    has_rtl: bool = false,
+    tops: std.ArrayList(f64) = .empty,
+    keeps_lefts: bool = false,
+    keeps_tops: bool = false,
     /// A fixed box was made in this tree: only then is a level that is
     /// generated again asked what holds the fixed ones in it (`Offered`).
     has_fixed: bool = false,
@@ -498,6 +766,12 @@ pub const Tree = struct {
     has_fixed_held: bool = false,
     /// A box in the top layer was made in this tree.
     has_top_layer: bool = false,
+    /// One with a clip path was: only then does a hit look for one (clip_paths.zig).
+    has_clip_paths: bool = false,
+    /// A transformed box was: only then does a read ask where a box is seen.
+    any_moved: bool = false,
+    /// What says where (moved.zig): the document's, for as long as it is laid out.
+    moves: ?*moved_mod.Moves = null,
     /// Those there are, in the order that `paint_order` has them.
     top_order: std.ArrayList(LayoutNode) = .empty,
     /// How many boxes are size containers (LayoutStyle.size_container).
@@ -506,12 +780,21 @@ pub const Tree = struct {
     /// it is. (The layout that a Debug build compares with reads all at once.)
     /// `clear` keeps it.
     defers: bool = false,
+    /// The nodes that the source had no style of when the level that they are in was made,
+    /// in the pass that is open: one in a size container has none until the source knows how
+    /// large that is. No level is made with the style that such a node has then, whatever the
+    /// source says of it, which compares with its last answer (incremental.zig
+    /// `unboxedMoved`).
+    unsaid: std.AutoArrayHashMapUnmanaged(u64, void) = .empty,
     /// The size containers whose contents are to be read (`More.waits`), and
     /// those that were laid out, or went, since the source was told last.
     waiting: std.ArrayList(LayoutNode) = .empty,
     sized: std.ArrayList(LayoutNode) = .empty,
     /// The root element's box; `none` when the document has no box at all.
     root: Index = none,
+    /// The body whose overflow is the viewport's, if one's was when the document was laid
+    /// out last (fragments.bodyOfViewport).
+    viewport_body: Index = none,
     /// Each node's box.
     by_node: std.AutoArrayHashMapUnmanaged(u64, Index) = .empty,
     /// Each display: contents element generated, by id: the node whose box's
@@ -520,9 +803,10 @@ pub const Tree = struct {
     /// children moved (incremental.zig `removed`; GitHub #584). The node, not
     /// the box: that box may be freed since and its slot another box's (an
     /// anonymous block's, emptied when read as the level: fuzz seed
-    /// 0x22ce696a284c6eb7). An entry goes with the element's removal or a
-    /// whole layout; one left for an element no longer display: contents
-    /// costs a level generated again, never a wrong box.
+    /// 0x22ce696a284c6eb7). An entry goes with the element's removal, with a
+    /// whole layout, and once the element has a box of its own or none: what
+    /// moves into it then is in its level, and in no other one's
+    /// (incremental.zig `levelNow`).
     contents: std.AutoArrayHashMapUnmanaged(u64, Contents) = .empty,
     /// Each replaced box's natural size; an <input>'s or <textarea>'s
     /// size/cols/rows attribute in `width`/`height` when it has no natural
@@ -537,7 +821,17 @@ pub const Tree = struct {
     /// Every absolutely positioned and fixed box, by box, with its static
     /// position: placed after the flow (block.layoutPositioned).
     positioned: std.AutoArrayHashMapUnmanaged(Index, Static) = .empty,
+    /// Every box of a sticky element (sticky.zig).
+    sticky: std.AutoArrayHashMapUnmanaged(Index, void) = .empty,
+    /// Every box that `isDrawing`, and whether all that is in it is made again when it is read next (incremental.zig `readDrawings`). And whether one ever
+    /// had a box in it.
+    drawings: std.AutoArrayHashMapUnmanaged(Index, bool) = .empty,
+    has_foreign: bool = false,
     styles: StyleStore = .{},
+    /// What is known of the flex items (`itemOf`), and the places in it that are
+    /// free. A tree without any has none.
+    items: std.ArrayList(Item) = .empty,
+    free_items: std.ArrayList(u32) = .empty,
     /// The text of the control that was asked for its last (control_text.zig
     /// `measure`): no layout of the document knows of any.
     control: ?ControlText = null,
@@ -554,6 +848,9 @@ pub const Tree = struct {
     /// the tree's life: what a test reads to see a change laid out only what
     /// it reached.
     layouts: u64 = 0,
+    /// How many times an item got its `Item.reads_height`: an incremental layout asks
+    /// whether one did.
+    heights_read: u32 = 0,
     /// How many source nodes box generation read (`Builder.childOf`: a
     /// child's kind, its style, its box), over the tree's life: what a test
     /// reads to see an insertion generate the inserted node alone, not its
@@ -566,17 +863,30 @@ pub const Tree = struct {
         self.offsets.deinit(allocator);
         self.content_ends.deinit(allocator);
         self.content_shifts.deinit(allocator);
+        self.rooms.deinit(allocator);
         self.line_areas.deinit(allocator);
+        self.suppressed.deinit(allocator);
         self.lefts.deinit(allocator);
+        self.tops.deinit(allocator);
         self.boxes.deinit(allocator);
         self.free.deinit(allocator);
         self.fragments.deinit(allocator);
+        self.runs.deinit(allocator);
+        for (self.line_tops.values()) |tops| allocator.free(tops);
+        self.line_tops.deinit(allocator);
+        for (self.answers.values()) |*kept| kept.deinit(allocator);
+        self.answers.deinit(allocator);
         self.by_node.deinit(allocator);
         self.contents.deinit(allocator);
         self.positioned.deinit(allocator);
+        self.sticky.deinit(allocator);
+        self.drawings.deinit(allocator);
         self.styles.deinit(allocator);
+        self.items.deinit(allocator);
+        self.free_items.deinit(allocator);
         self.top_order.deinit(allocator);
         self.waiting.deinit(allocator);
+        self.unsaid.deinit(allocator);
         self.sized.deinit(allocator);
         if (self.paint_order) |order| allocator.free(order);
         self.* = .{};
@@ -594,22 +904,40 @@ pub const Tree = struct {
         self.offsets.clearRetainingCapacity();
         self.content_ends.clearRetainingCapacity();
         self.content_shifts.clearRetainingCapacity();
+        self.rooms.clearRetainingCapacity();
         self.line_areas.clearRetainingCapacity();
+        self.suppressed.clearRetainingCapacity();
         self.lefts.clearRetainingCapacity();
-        self.has_rtl = false;
+        self.tops.clearRetainingCapacity();
+        self.keeps_lefts = false;
+        self.keeps_tops = false;
         self.has_fixed = false;
         self.has_fixed_held = false;
         self.has_top_layer = false;
+        self.has_clip_paths = false;
+        self.any_moved = false;
         self.containers = 0;
         self.waiting.clearRetainingCapacity();
+        self.unsaid.clearRetainingCapacity();
         self.sized.clearRetainingCapacity();
         self.boxes.clearRetainingCapacity();
         self.free.clearRetainingCapacity();
         self.fragments.clearRetainingCapacity();
+        self.runs.clearRetainingCapacity();
+        self.has_runs = false;
+        for (self.line_tops.values()) |tops| allocator.free(tops);
+        self.line_tops.clearRetainingCapacity();
+        for (self.answers.values()) |*kept| kept.deinit(allocator);
+        self.answers.clearRetainingCapacity();
         self.fragment_garbage = 0;
         self.by_node.clearRetainingCapacity();
         self.contents.clearRetainingCapacity();
         self.positioned.clearRetainingCapacity();
+        self.sticky.clearRetainingCapacity();
+        self.drawings.clearRetainingCapacity();
+        self.has_foreign = false;
+        self.items.clearRetainingCapacity();
+        self.free_items.clearRetainingCapacity();
         self.invalidatePaintOrder(allocator);
         self.control = null;
         self.root = none;
@@ -619,14 +947,145 @@ pub const Tree = struct {
         return &self.boxes.items[index];
     }
 
+    /// What is known of item `index`; null for one that no container asked yet, and
+    /// for any other box. (In a tree that is not to be changed too: it is a
+    /// memory, no part of the layout.)
+    pub inline fn itemOf(self: *const Tree, index: Index) ?*Item {
+        const box = self.get(index);
+        if (box.fragment_start == 0 or !box.isFrame()) return null;
+        return &self.items.items[box.fragment_start - 1];
+    }
+
+    /// The same, made if there is none.
+    pub fn keepItem(self: *Tree, allocator: Allocator, index: Index) Allocator.Error!*Item {
+        if (self.itemOf(index)) |item| return item;
+        const place: u32 = self.free_items.pop() orelse place: {
+            // Room for each to be free (`freeBox`).
+            try self.free_items.ensureTotalCapacity(allocator, self.items.items.len + 1);
+            _ = try self.items.addOne(allocator);
+            break :place @intCast(self.items.items.len - 1);
+        };
+        // (What was laid out in it before said nothing to nobody.)
+        self.items.items[place] = .{ .reads_height = self.get(index).flags.laid_out or self.holdsLaidOut(index) };
+        self.get(index).fragment_start = place + 1;
+        return &self.items.items[place];
+    }
+
+    /// Whether something in box `index` that a percentage of its height may be of was laid
+    /// out already: what an anonymous block or an inline box holds is among that.
+    fn holdsLaidOut(self: *const Tree, index: Index) bool {
+        var at = self.get(index).first_child;
+        while (at != none) {
+            const box = self.get(at);
+            if (box.flags.laid_out) return true;
+            if ((box.kind == .anonymous_block or box.kind == .inline_box) and box.first_child != none) {
+                at = box.first_child;
+                continue;
+            }
+            while (at != index and self.get(at).next_sibling == none) at = self.get(at).parent;
+            if (at == index) return false;
+            at = self.get(at).next_sibling;
+        }
+        return false;
+    }
+
+    /// Something in box `index` is another one, or it is itself: it is laid out
+    /// again whatever it is offered, and what it answered as an item is old.
+    pub fn mark(self: *Tree, index: Index) void {
+        self.get(index).flags.needs_layout = true;
+        if (self.itemOf(index)) |item| {
+            item.widths_hold = false;
+            item.measure_holds = false;
+            item.across = .{};
+        }
+    }
+
+    /// What the items around box `index` answered, itself among them, is old.
+    pub fn outdateAround(self: *Tree, index: Index) void {
+        if (self.items.items.len == 0) return;
+        var at = index;
+        while (at != none) : (at = self.get(at).parent) if (self.itemOf(at)) |item| {
+            item.widths_hold = false;
+            item.measure_holds = false;
+            item.across = .{};
+        };
+    }
+
     /// Box `index` is in another one now: it is laid out again, and where that comes
     /// before the layout of this one (incremental.zig `climb`), asked for the first
     /// baseline, as every box is that nobody asked yet. What the one before asked for
-    /// is nothing that this one knows of (`More.asked_inside`; GitHub #1276).
-    pub fn putElsewhere(self: *Tree, index: Index) void {
+    /// is nothing that this one knows of (`More.asked_inside`; GitHub #1276), nor what
+    /// it was answered as its item.
+    pub fn putElsewhere(self: *Tree, allocator: Allocator, index: Index) void {
+        self.mark(index);
         const box = self.get(index);
-        box.flags.needs_layout = true;
         box.more.asked = .first;
+        if (self.itemOf(index) == null) return;
+        self.free_items.appendAssumeCapacity(box.fragment_start - 1);
+        box.fragment_start = 0;
+        self.dropAnswers(allocator, index);
+    }
+
+    fn dropAnswers(self: *Tree, allocator: Allocator, index: Index) void {
+        if (self.answers.count() == 0) return;
+        const kept = self.answers.getPtr(index) orelse return;
+        kept.deinit(allocator);
+        _ = self.answers.swapRemove(index);
+    }
+
+    /// The answers that are kept of item `index`, for one more.
+    pub fn answersOf(self: *Tree, allocator: Allocator, index: Index) Allocator.Error!*Answers {
+        const kept = try self.answers.getOrPut(allocator, index);
+        if (!kept.found_existing) kept.value_ptr.* = .{};
+        return kept.value_ptr;
+    }
+
+    /// The same, null where there is none.
+    pub inline fn keptAnswers(self: *Tree, index: Index) ?*Answers {
+        return if (self.answers.count() == 0) null else self.answers.getPtr(index);
+    }
+
+    /// Item `index` has the widths as its last answer that it gave for `heights`, if they are
+    /// kept.
+    pub fn recallWidths(self: *Tree, index: Index, heights: *const Item.Heights) bool {
+        const kept = self.keptAnswers(index) orelse return false;
+        const item = self.itemOf(index).?;
+        for (kept.widths.items) |*one| if (one.of.eql(heights)) {
+            const found = one.*;
+            one.* = .{ .of = item.widths_of, .least = item.least, .most = item.most };
+            item.widths_of = found.of;
+            item.least = found.least;
+            item.most = found.most;
+            return true;
+        };
+        return false;
+    }
+
+    /// The same of its measures, for what `question` asks.
+    pub fn recallMeasure(self: *Tree, index: Index, question: *const Item.Measure) bool {
+        const kept = self.keptAnswers(index) orelse return false;
+        for (kept.measures.items) |*one| if (one.isOf(question)) {
+            std.mem.swap(Item.Measure, one, &self.itemOf(index).?.measured);
+            return true;
+        };
+        return false;
+    }
+
+    /// And of how wide it was as high as its container made it.
+    pub fn recallAcross(self: *Tree, index: Index, question: *const Item.Across) bool {
+        const kept = self.keptAnswers(index) orelse return false;
+        const item = self.itemOf(index).?;
+        if (std.math.isNan(item.across.height)) return false;
+        for (kept.across.items) |*one| if (one.isOf(question)) {
+            std.mem.swap(Item.Across, one, &item.across);
+            return true;
+        };
+        return false;
+    }
+
+    /// Whether nothing in an element of that style has a box, for the element skips its contents.
+    pub fn skips(self: *const Tree, style: *const LayoutStyle) bool {
+        return style.content_visibility_hidden and !self.lays_out_skipped;
     }
 
     /// Whether `index` is in contents that a box around it skips.
@@ -686,17 +1145,23 @@ pub const Tree = struct {
         // Room on the free list for every slot there is: freeing a box then
         // never allocates.
         try self.free.ensureTotalCapacity(allocator, self.boxes.items.len + 1);
-        if (self.has_rtl) try self.lefts.resize(allocator, self.boxes.items.len + 1);
+        if (self.keeps_lefts) try self.lefts.resize(allocator, self.boxes.items.len + 1);
+        if (self.keeps_tops) try self.tops.resize(allocator, self.boxes.items.len + 1);
         try self.boxes.append(allocator, box);
         return index;
     }
 
-    /// The tree has a right-to-left box from now on: how far left its boxes
-    /// reach is kept too (`lefts`), and no extent read so far knows it.
-    pub noinline fn keepLefts(self: *Tree, allocator: Allocator) Allocator.Error!void {
-        if (self.has_rtl) return;
-        try self.lefts.resize(allocator, self.boxes.items.len);
-        self.has_rtl = true;
+    /// The tree has a box from now on that is scrolled from its right edge (`left`),
+    /// or from its bottom one (`up`): how far to that side its boxes reach is kept
+    /// too (`lefts`, `tops`), and no extent read so far knows it.
+    pub noinline fn keepNear(self: *Tree, allocator: Allocator, to_left: bool, up: bool) Allocator.Error!void {
+        const more_lefts = to_left and !self.keeps_lefts;
+        const more_tops = up and !self.keeps_tops;
+        if (!more_lefts and !more_tops) return;
+        if (more_lefts) try self.lefts.resize(allocator, self.boxes.items.len);
+        if (more_tops) try self.tops.resize(allocator, self.boxes.items.len);
+        if (more_lefts) self.keeps_lefts = true;
+        if (more_tops) self.keeps_tops = true;
         for (self.boxes.items) |*box| box.flags.overflow_valid = false;
     }
 
@@ -798,7 +1263,15 @@ pub const Tree = struct {
         if (box.flags.offset) _ = self.offsets.swapRemove(index);
         if (box.flags.block_line) _ = self.line_areas.swapRemove(index);
         if (box.more.contents_shifted) _ = self.content_shifts.swapRemove(index);
+        if (box.flags.beside_floats) _ = self.rooms.swapRemove(index);
+        // `keepItem` made room.
+        if (self.itemOf(index) != null) {
+            self.free_items.appendAssumeCapacity(box.fragment_start - 1);
+            self.dropAnswers(allocator, index);
+        }
         self.dropContentEnd(index);
+        self.showAll(index);
+        self.dropLineTops(allocator, index);
         if (box.isSizeContainer()) {
             self.noteSized(index);
             self.containers -= 1;
@@ -808,6 +1281,8 @@ pub const Tree = struct {
             if (at == index) _ = self.by_node.swapRemove(box.node.id);
         };
         if (box.out_of_flow.isPositioned()) _ = self.positioned.swapRemove(index);
+        if (self.sticky.count() != 0) _ = self.sticky.swapRemove(index);
+        if (box.isDrawing()) _ = self.drawings.swapRemove(index);
         // A positioned box met in this box's flow keeps its record until its
         // own box goes or its next static position replaces it.
         self.fragment_garbage += box.fragment_count;
@@ -850,15 +1325,54 @@ pub const Tree = struct {
         if (count <= box.fragment_count) {
             self.fragment_garbage += box.fragment_count - count;
             box.fragment_count = count;
+            if (self.has_runs) @memset(self.runs.items[box.fragment_start..][0..count], .{});
             return self.fragments.items[box.fragment_start..][0..count];
         }
         const start: u32 = @intCast(self.fragments.items.len);
+        if (self.has_runs) try self.runs.appendNTimes(allocator, .{}, count);
+        errdefer if (self.has_runs) self.runs.shrinkRetainingCapacity(start);
         try self.fragments.resize(allocator, self.fragments.items.len + count);
         const b = self.get(index);
         self.fragment_garbage += b.fragment_count;
         b.fragment_start = start;
         b.fragment_count = count;
         return self.fragments.items[start..][0..count];
+    }
+
+    /// The `TextRun`s of the fragments of text box `index`, which were reserved.
+    pub fn setRuns(self: *Tree, allocator: Allocator, index: Index, runs: []const TextRun) Allocator.Error!void {
+        if (!self.has_runs) {
+            try self.runs.resize(allocator, self.fragments.items.len);
+            @memset(self.runs.items, .{});
+            self.has_runs = true;
+        }
+        const box = self.get(index);
+        @memcpy(self.runs.items[box.fragment_start..][0..box.fragment_count], runs);
+    }
+
+    /// Null for a text on lines that are in the order of the page.
+    pub fn runsOf(self: *const Tree, index: Index) ?[]const TextRun {
+        const box = self.get(index);
+        if (!self.has_runs or box.fragment_count == 0) return null;
+        const own = self.runs.items[box.fragment_start..][0..box.fragment_count];
+        return if (own[0].last == 0) null else own;
+    }
+
+    /// `line_tops` of block container `index`: `count` of them, for the caller to write.
+    pub fn setLineTops(self: *Tree, allocator: Allocator, index: Index, count: usize) Allocator.Error![]f64 {
+        const entry = try self.line_tops.getOrPut(allocator, index);
+        if (!entry.found_existing) entry.value_ptr.* = &.{};
+        if (entry.value_ptr.len != count) {
+            errdefer self.dropLineTops(allocator, index);
+            const tops = try allocator.alloc(f64, count);
+            allocator.free(entry.value_ptr.*);
+            entry.value_ptr.* = tops;
+        }
+        return entry.value_ptr.*;
+    }
+
+    pub inline fn dropLineTops(self: *Tree, allocator: Allocator, index: Index) void {
+        if (self.line_tops.count() != 0) if (self.line_tops.fetchSwapRemove(index)) |entry| allocator.free(entry.value);
     }
 
     /// Drop the fragment slots no box uses once they are more than half
@@ -869,18 +1383,25 @@ pub const Tree = struct {
         var fresh: std.ArrayList(platform.Rect) = .empty;
         errdefer fresh.deinit(allocator);
         try fresh.ensureTotalCapacity(allocator, self.fragments.items.len - self.fragment_garbage);
+        var fresh_runs: std.ArrayList(TextRun) = .empty;
+        errdefer fresh_runs.deinit(allocator);
+        if (self.has_runs) try fresh_runs.ensureTotalCapacity(allocator, fresh.capacity);
         for (self.boxes.items) |*box| {
-            // One with none points nowhere: where it pointed is gone.
+            // One with none points nowhere: where it pointed is gone. (A frame has
+            // the place of its record there.)
             if (box.flags.free or box.fragment_count == 0) {
-                box.fragment_start = 0;
+                if (!box.isFrame()) box.fragment_start = 0;
                 continue;
             }
             const start: u32 = @intCast(fresh.items.len);
             fresh.appendSliceAssumeCapacity(self.fragments.items[box.fragment_start..][0..box.fragment_count]);
+            if (self.has_runs) fresh_runs.appendSliceAssumeCapacity(self.runs.items[box.fragment_start..][0..box.fragment_count]);
             box.fragment_start = start;
         }
         self.fragments.deinit(allocator);
         self.fragments = fresh;
+        self.runs.deinit(allocator);
+        self.runs = fresh_runs;
         self.fragment_garbage = 0;
     }
 
@@ -896,6 +1417,20 @@ pub const Tree = struct {
             at = box.parent;
         }
         return .none;
+    }
+
+    /// The text box of `index`, a Text node's box or a pseudo-element's, whose text
+    /// is in it.
+    pub fn textOn(self: *const Tree, index: Index) ?Index {
+        const box = self.get(index);
+        switch (box.node_kind) {
+            .text => return index,
+            .before, .after, .marker => {},
+            else => return null,
+        }
+        var it = self.children(index);
+        while (it.next()) |child| if (self.get(child).kind == .text) return child;
+        return null;
     }
 
     /// The box whose content box `index`'s position is relative to: its
@@ -925,9 +1460,7 @@ pub const Tree = struct {
     /// chain"): its parent, for a box in the flow and a float; for an
     /// absolutely positioned one the nearest positioned ancestor, for a fixed
     /// one the nearest that holds it (`Box.holdsFixed`); `none` for the
-    /// viewport's, and past the root. (For its geometry an
-    /// absolutely positioned box looks past inline boxes:
-    /// block.placePositioned.)
+    /// viewport's, and past the root.
     pub fn containingBlock(self: *const Tree, index: Index) Index {
         const box = self.get(index);
         switch (box.out_of_flow) {
@@ -948,6 +1481,18 @@ pub const Tree = struct {
         var at = parent;
         while (at != none and !self.get(at).holdsFixed()) at = self.get(at).parent;
         return at;
+    }
+
+    /// Whether a positioned box is in `index`'s: what one is placed in is
+    /// another box when `index`'s begins or ceases to hold those in it. (One made
+    /// in this pass is in no list yet: a fixed one is looked for, and any other
+    /// is placed by what holds it then.)
+    pub fn hasPositionedIn(self: *const Tree, index: Index) bool {
+        for (self.positioned.keys()) |box| {
+            var at = self.get(box).parent;
+            while (at != none) : (at = self.get(at).parent) if (at == index) return true;
+        }
+        return self.has_fixed and self.hasFixed(index);
     }
 
     /// Whether `index`'s box is a fixed one, or has one in it.
@@ -994,16 +1539,24 @@ pub const Tree = struct {
         }
     }
 
-    /// `index`'s own relative offset; none for a box that is not moved.
+    /// `index`'s own offset, by relative positioning or by sticking
+    /// (sticky.zig); none for a box that is not moved.
     pub fn offsetOf(self: *const Tree, index: Index) platform.Point {
         if (!self.get(index).flags.offset) return .{};
+        return self.offsets.get(index).?;
+    }
+
+    /// The one by relative positioning: what the scrollable overflow counts.
+    pub fn relativeOffsetOf(self: *const Tree, index: Index) platform.Point {
+        const box = self.get(index);
+        if (!box.flags.offset or box.style.position != .relative) return .{};
         return self.offsets.get(index).?;
     }
 
     /// Relatively positioned `index` is moved by `offset` from where the
     /// flow put it: its ancestors' extents are stale when it was not.
     pub fn setOffset(self: *Tree, allocator: Allocator, index: Index, offset: platform.Point) Allocator.Error!void {
-        const old = self.offsetOf(index);
+        const old = self.relativeOffsetOf(index);
         if (old.x == offset.x and old.y == offset.y) return;
         if (offset.x == 0 and offset.y == 0) {
             _ = self.offsets.swapRemove(index);
@@ -1018,9 +1571,9 @@ pub const Tree = struct {
     /// `content_ends` of `index`, which is laid out: `end` when its content is
     /// higher than its content box, else null. A box that never was laid out
     /// has none to drop.
-    pub fn setContentEnd(self: *Tree, allocator: Allocator, index: Index, end: ?ContentEnd) Allocator.Error!void {
+    pub inline fn setContentEnd(self: *Tree, allocator: Allocator, index: Index, end: ?ContentEnd) Allocator.Error!void {
         if (end) |below| return self.content_ends.put(allocator, index, below);
-        if (self.get(index).flags.laid_out) self.dropContentEnd(index);
+        if (self.content_ends.count() != 0 and self.get(index).flags.laid_out) self.dropContentEnd(index);
     }
 
     fn dropContentEnd(self: *Tree, index: Index) void {
@@ -1031,6 +1584,11 @@ pub const Tree = struct {
     pub fn contentEnd(self: *const Tree, index: Index) ?ContentEnd {
         if (self.content_ends.count() == 0) return null;
         return self.content_ends.get(index);
+    }
+
+    /// `rooms` of `index`; null for a box that stands beside no float.
+    pub fn setRoom(self: *Tree, allocator: Allocator, index: Index, room: ?f64) Allocator.Error!void {
+        if (room) |width| try self.rooms.put(allocator, index, width) else _ = self.rooms.swapRemove(index);
     }
 
     /// `content_shifts` of `index`.
@@ -1055,6 +1613,31 @@ pub const Tree = struct {
             try self.line_areas.put(allocator, index, own);
         } else if (box.flags.block_line) _ = self.line_areas.swapRemove(index);
         box.flags.block_line = area != null;
+    }
+
+    /// `suppressed` of `index`, which is laid out again: nothing of it is, until its
+    /// layout says so.
+    pub inline fn showAll(self: *Tree, index: Index) void {
+        if (self.suppressed.count() != 0) _ = self.suppressed.swapRemove(index);
+    }
+
+    /// Whether nothing of box `index` is there for a line-clamp container around it:
+    /// it, or a box that it is in, comes after the last line. An absolutely positioned
+    /// box does where its containing block does (CSS Overflow 4 5.3.1).
+    pub fn isSuppressed(self: *const Tree, index: Index) bool {
+        if (self.suppressed.count() == 0) return false;
+        var at = index;
+        while (at != none) : (at = self.containingBlock(at)) {
+            if (self.suppressed.get(at)) |shown| if (shown == 0) return true;
+        }
+        return false;
+    }
+
+    /// The fragments of box `index` that are there (`suppressed`).
+    pub fn shownFragments(self: *const Tree, index: Index) []const platform.Rect {
+        const all = self.fragmentsOf(self.get(index));
+        if (self.suppressed.count() == 0) return all;
+        return all[0..@min(all.len, self.suppressed.get(index) orelse return all)];
     }
 
     /// The absolute position that what is in frame `frame` is placed from: its
@@ -1274,15 +1857,17 @@ pub const Offered = struct {
     };
 
     /// What a box reads of the one that it is laid out in, besides the room it
-    /// is offered: which of its margins and insets give way, and whether it is
-    /// an item (block.establishesBfc).
+    /// is offered: which of its margins and insets give way, whether it is
+    /// an item (block.establishesBfc), and which baseline it was asked for: a new box
+    /// has asked for none.
     pub const Around = struct {
         kind: Kind,
         inner: platform.LayoutDisplay.Inner,
         direction: LayoutStyle.Direction,
+        asked: AskedBaseline,
 
         pub fn of(box: *const Box) Around {
-            return .{ .kind = box.kind, .inner = box.style.display.inner, .direction = box.style.direction };
+            return .{ .kind = box.kind, .inner = box.style.display.inner, .direction = box.style.direction, .asked = box.more.asked_inside };
         }
     };
 
@@ -1355,6 +1940,8 @@ pub const Builder = struct {
     /// Takes each node whose style is read for a level: a report of its style
     /// has nothing more to say in the pass (incremental.zig `Pass.checked`).
     seen: ?*std.AutoHashMapUnmanaged(u64, void) = null,
+    /// Something went elsewhere in the batch that the pass reads (`foreignIn`).
+    moved: bool = false,
     /// How many boxes of nodes the boxes made now are in (`max_depth`), and
     /// how many those of the level that is generated again are.
     depth: u32 = 0,
@@ -1440,11 +2027,13 @@ pub const Builder = struct {
     /// 'inline-block'" where it is inline (HTML 15.5.3). A replaced element whose
     /// display is a table part's "is handled instead as though the author had
     /// declared [...] inline" (CSS Tables 3 2.1), as a button is in the browsers.
-    pub fn kindOf(style: *const LayoutStyle, replaced: Replaced, what: enum { other, line_break, button }) struct { Kind, OutOfFlow } {
+    /// `floats`: not in a flex container, where `float` has no effect (CSS Flexbox
+    /// 1 3).
+    pub fn kindOf(style: *const LayoutStyle, replaced: Replaced, what: enum { other, line_break, button }, floats: bool) struct { Kind, OutOfFlow } {
         const out_of_flow: OutOfFlow = switch (style.position) {
             .absolute => if (style.top_layer) .page else .absolute,
             .fixed => .fixed,
-            else => switch (style.float) {
+            else => if (!floats) .no else switch (style.float) {
                 .left => .float_left,
                 .right => .float_right,
                 .none => .no,
@@ -1476,7 +2065,7 @@ pub const Builder = struct {
     /// decide (a replaced element or a form control): an attribute change
     /// generates it again (incremental.zig).
     fn readsAttributes(local: []const u8) bool {
-        const names = [_][]const u8{ "img", "video", "canvas", "iframe", "embed", "object", "audio", "textarea", "select", "meter", "progress", "svg", "input" };
+        const names = [_][]const u8{ "img", "video", "canvas", "iframe", "embed", "object", "audio", "textarea", "select", "meter", "progress", "svg", "input", "frameset" };
         for (names) |name| if (std.mem.eql(u8, local, name)) return true;
         return false;
     }
@@ -1492,13 +2081,17 @@ pub const Builder = struct {
         if (inside == .nothing) return index;
         self.depth += 1;
         defer self.depth -= 1;
-        if (inside == .select) try self.selectChildren(index, node, style) else try self.childrenOf(index, node, style);
+        switch (inside) {
+            .select => try self.selectChildren(index, node, style),
+            .foreign => try self.foreignIn(index, node, style),
+            .children, .nothing => try self.childrenOf(index, node, style),
+        }
         return index;
     }
 
-    /// Whose boxes are still to be made in an element's box: its children's, or a
-    /// customizable select's (`selectChildren`).
-    const Inside = enum { nothing, children, select };
+    /// Whose boxes are still to be made in an element's box: its children's, a
+    /// customizable select's (`selectChildren`), or a drawing's (`foreignIn`).
+    const Inside = enum { nothing, children, select, foreign };
 
     /// `element` without its children.
     noinline fn elementAlone(self: *Builder, parent: Index, node: LayoutNode, node_kind: platform.LayoutNodeKind, style: *const LayoutStyle, inside: *Inside) Allocator.Error!Index {
@@ -1512,7 +2105,7 @@ pub const Builder = struct {
         // `local` is borrowed until the next read: what it decides, first.
         const is_br = html and std.mem.eql(u8, local, "br");
         const is_input = html and std.mem.eql(u8, local, "input");
-        var role: HtmlRole = if (!html) .other else if (parent == none) .root else if (std.mem.eql(u8, local, "body")) .body else if (std.mem.eql(u8, local, "table")) .table else if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) .cell else if (std.mem.eql(u8, local, "button")) .button else .other;
+        var role: HtmlRole = if (!html) .other else if (parent == none) .root else if (std.mem.eql(u8, local, "body")) .body else if (std.mem.eql(u8, local, "table")) .table else if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) .cell else if (std.mem.eql(u8, local, "button")) .button else if (std.mem.eql(u8, local, "wbr")) .word_break else if (std.mem.eql(u8, local, "frameset")) .frameset else .other;
         const svg = !html and node_kind == .element and std.mem.eql(u8, local, "svg");
         const foreign_svg = svg and parent != none;
         if (svg and parent == none) role = .drawing;
@@ -1520,10 +2113,20 @@ pub const Builder = struct {
         // A customizable select (appearance: base-select) is no replaced
         // box: it lays out its own children (HTML 15.5.16).
         const base_select = html and style.base_select and std.mem.eql(u8, local, "select");
-        const replaced: Replaced = if (base_select) .no else if (html) try self.replacedKind(node, local) else if (foreign_svg) .svg else .no;
+        // (Everything in a set that has a box is one, or a set itself: `isFramed`. A frame that is in none shows nothing, HTML 15.6.)
+        const framed = role != .frameset and parent != none and self.tree.get(parent).html_role == .frameset;
+        const replaced: Replaced = if (base_select) .no else if (framed) .frame else if (html) try self.replacedKind(node, local) else if (foreign_svg) .svg else .no;
         if (is_input and replaced == .no and role == .other) role = .input_button;
-        const kind, var out_of_flow = kindOf(style, replaced, if (is_br) .line_break else if (role.isButton()) .button else .other);
+        // (Nothing else has a box there: `foreignIn`.)
+        if (parent != none and self.tree.get(parent).isDrawing()) {
+            role = .foreign_object;
+            self.tree.has_foreign = true;
+        }
+        const floats = parent == none or !self.tree.get(parent).isFlexContainer();
+        const kind, var out_of_flow = kindOf(style, replaced, if (is_br) .line_break else if (role.isButton()) .button else .other, floats);
         if (style.top_layer) self.tree.has_top_layer = true;
+        if (style.clip_path) self.tree.has_clip_paths = true;
+        if (style.transformed) self.tree.any_moved = true;
         if (out_of_flow == .fixed) {
             self.tree.has_fixed = true;
             if (!style.top_layer and self.tree.holderOfFixed(parent) != none) {
@@ -1542,14 +2145,21 @@ pub const Builder = struct {
             .flags = .{ .reads_attributes = reads_attributes or base_select },
         });
         try self.tree.by_node.put(self.allocator, node.id, index);
-        if (style.size_container and node_kind == .element) try self.tree.keepContainer(self.allocator, index, self.tree.get(index).isChildless() or (style.content_visibility_hidden and !self.tree.lays_out_skipped));
+        self.passesNoneOn(node);
+        if (style.position == .sticky) try self.tree.sticky.put(self.allocator, index, {});
+        if (style.size_container and node_kind == .element) try self.tree.keepContainer(self.allocator, index, self.tree.get(index).isChildless() or self.tree.skips(style));
         if (replaced != .no) {
             try self.tree.naturals.put(self.allocator, index, try self.naturalOf(node, replaced));
             if (replaced == .select) self.tree.selects += 1;
+            if (replaced != .svg) return index;
+        }
+        if (replaced == .svg or role == .drawing) {
+            try self.tree.drawings.put(self.allocator, index, false);
+            if (!self.tree.skips(style)) inside.* = .foreign;
             return index;
         }
         if (self.tree.get(index).more.waits) return index;
-        if (role == .drawing or style.content_visibility_hidden and !self.tree.lays_out_skipped) return index;
+        if (self.tree.skips(style)) return index;
         if (node_kind != .element or role == .input_button) {
             // A pseudo-element's generated text, or a button's label, read when
             // laid out.
@@ -1562,6 +2172,15 @@ pub const Builder = struct {
         }
         inside.* = if (base_select) .select else .children;
         return index;
+    }
+
+    /// The boxes of the foreignObject elements that the drawing of `node` shows, whose
+    /// box is `parent`, each with what is in it (SVG 2 12.1).
+    pub fn foreignIn(self: *Builder, parent: Index, node: LayoutNode, style: *const LayoutStyle) Allocator.Error!void {
+        for (try self.reader.foreignObjects(node, .{})) |*found| {
+            if (self.moved and !foreign.isReached(self.tree, self.reader, node, found.node)) continue;
+            try self.childOf(parent, found.node, style);
+        }
     }
 
     /// A customizable select's children (HTML 15.5.16): its first button
@@ -1676,8 +2295,8 @@ pub const Builder = struct {
     /// one skips as `content-visibility: hidden` does. `run` is what comes before that block from here on; that block's contents and
     /// what comes after it are the two runs that it interrupts.
     ///
-    /// Its own `display` lays the two out as a block's whatever it is (APPROXIMATION: a flex or grid details' items are these
-    /// two in the browsers), or as its parent's children where it is `contents`, as in the browsers.
+    /// The two are the items of a details that is a flex container (Chrome and Firefox), and its parent's children where its
+    /// `display` is `contents`, as in the browsers. (APPROXIMATION: one that is a grid lays them out as a block's.)
     fn detailsRuns(self: *Builder, outer: *std.ArrayList(Run), run: *Run) Allocator.Error!void {
         const children = run.children;
         const style = run.style;
@@ -1770,10 +2389,21 @@ pub const Builder = struct {
         if (offered.holds(parent)) try offered.made.append(self.reader.scratch, box);
     }
 
+    /// Whether `child` of a frameset has a rectangle there: a frame, or another set (HTML 15.6 step 6).
+    noinline fn isFramed(self: *Builder, child: LayoutNode) bool {
+        if (self.reader.kind(child) != .element) return false;
+        const local, const namespace = self.reader.name(child);
+        return namespace == .html and (std.mem.eql(u8, local, "frame") or std.mem.eql(u8, local, "frameset"));
+    }
+
     /// Flat-tree child `child` of `parent`: a text has its box here; an element that is to have one (`box`), or its children in
     /// its place (`contents`), is `met`.
     noinline fn meet(self: *Builder, parent: Index, child: LayoutNode, parent_style: *const LayoutStyle, met: *Met) Allocator.Error!enum { passed, contents, box } {
         self.tree.visits += 1;
+        if (parent != none and self.tree.get(parent).html_role == .frameset and !self.isFramed(child)) {
+            self.noBox(child);
+            return .passed;
+        }
         switch (self.reader.kind(child)) {
             .text => {
                 if (self.reader.text(child).len == 0) {
@@ -1802,12 +2432,14 @@ pub const Builder = struct {
                 }
                 const style = read orelse {
                     self.noBox(child);
+                    if (self.tree.defers) try self.tree.unsaid.put(self.allocator, child.id, {});
                     return .passed;
                 };
                 switch (style.display.box) {
                     .none => {
                         self.tree.styles.release(self.allocator, style);
                         self.noBox(child);
+                        self.passesNoneOn(child);
                         return .passed;
                     },
                     .contents => {
@@ -1843,6 +2475,13 @@ pub const Builder = struct {
     /// the same made here.
     fn takeOffered(self: *Builder, offered: *Offered, child: LayoutNode, parent: Index) Allocator.Error!?Index {
         const at = (try offered.find(self.reader.scratch, self.tree, child)) orelse return null;
+        // One that floats is none in a flex container, and was none where that was.
+        const kept = self.tree.get(offered.entries.items[at].box);
+        const around = self.tree.get(parent);
+        if (kept.style.float != .none and !kept.out_of_flow.isPositioned() and kept.out_of_flow.isFloat() == around.isFlexContainer()) return null;
+        // So a foreignObject is one in a drawing alone, and a frame in a frameset.
+        if ((kept.html_role == .foreign_object) != around.isDrawing()) return null;
+        if ((kept.replaced == .frame) != (around.html_role == .frameset and kept.html_role != .frameset)) return null;
         // Deeper in the tree than it was: an element around it that had
         // display: contents makes a box now.
         if (self.depth != self.level_depth + offered.entries.items[at].deeper and !self.standsHere(offered.entries.items[at].box)) return null;
@@ -1898,6 +2537,11 @@ pub const Builder = struct {
     /// check of the answer panicked (GitHub #671).
     fn noBox(self: *Builder, node: LayoutNode) void {
         _ = self.tree.by_node.swapRemove(node.id);
+    }
+
+    /// `node` is no `display: contents` element, whatever it was (`Tree.contents`).
+    inline fn passesNoneOn(self: *Builder, node: LayoutNode) void {
+        if (self.tree.contents.count() != 0) _ = self.tree.contents.swapRemove(node.id);
     }
 
     /// HTML 15.4 and 15.5: which elements are replaced, and as what.
@@ -1982,8 +2626,9 @@ pub const Builder = struct {
     }
 
     /// `fixup`'s work at `index`'s own level: the anonymous blocks around the
-    /// inline runs of a block container that holds blocks too. An inline box
-    /// that does has none (inline.zig).
+    /// inline runs of a block container that holds blocks too, and around those of
+    /// a flex container, whose items they are. An inline box that holds blocks has
+    /// none (inline.zig).
     pub fn fixupLevel(self: *Builder, index: Index) Allocator.Error!void {
         const tree = self.tree;
         const box = tree.get(index);
@@ -1997,7 +2642,7 @@ pub const Builder = struct {
             if (c.isBlockLevel()) has_block = true else has_inline = true;
         }
         if (box.kind == .atomic_inline or box.kind == .block or box.kind == .anonymous_block) {
-            if (has_block and has_inline) try self.wrapInlineRuns(index);
+            if (has_inline and (has_block or box.isFlexContainer())) try self.wrapInlineRuns(index);
         }
         setLevelShape(tree, index);
     }
@@ -2028,9 +2673,12 @@ pub const Builder = struct {
 
     /// Wrap each run of inline-level children of `index` (and the
     /// out-of-flow boxes inside the run) in an anonymous block box; a run of
-    /// only collapsible white space is dropped.
+    /// only collapsible white space is dropped. In a flex container a run ends at
+    /// an out-of-flow box too (as in Chrome and Firefox), and one of white space
+    /// alone has no box whatever `white-space` says (CSS Flexbox 1 4).
     fn wrapInlineRuns(self: *Builder, index: Index) Allocator.Error!void {
         const tree = self.tree;
+        const items = tree.get(index).isFlexContainer();
         var kids: std.ArrayList(Index) = .empty;
         var it = tree.children(index);
         while (it.next()) |child| try kids.append(self.reader.scratch, child);
@@ -2041,7 +2689,7 @@ pub const Builder = struct {
         var i: usize = 0;
         while (i < kids.items.len) {
             const child = kids.items[i];
-            if (tree.get(child).isBlockLevel() and tree.get(child).inFlow()) {
+            if (endsRun(tree.get(child), items)) {
                 tree.link(index, child);
                 i += 1;
                 continue;
@@ -2051,8 +2699,8 @@ pub const Builder = struct {
             var visible = false;
             while (end < kids.items.len) : (end += 1) {
                 const c = tree.get(kids.items[end]);
-                if (c.isBlockLevel() and c.inFlow()) break;
-                if (c.inFlow() and !self.collapsibleWhiteSpace(kids.items[end])) visible = true;
+                if (endsRun(c, items)) break;
+                if (c.inFlow() and !self.collapsibleWhiteSpace(kids.items[end], items)) visible = true;
             }
             if (!visible) {
                 // Out-of-flow boxes of a dropped run stay the parent's; its
@@ -2075,13 +2723,18 @@ pub const Builder = struct {
         }
     }
 
+    /// Whether child `box` stands beside a run of inline-level boxes, and in none.
+    fn endsRun(box: *const Box, items: bool) bool {
+        return if (box.inFlow()) box.isBlockLevel() else items;
+    }
+
     /// A text box of nothing but white space that collapses away (CSS Text 3
     /// 4.1.1: spaces, tabs and segment breaks under `white-space-collapse:
-    /// collapse`).
-    fn collapsibleWhiteSpace(self: *Builder, index: Index) bool {
+    /// collapse`), or of any white space (`preserved`).
+    fn collapsibleWhiteSpace(self: *Builder, index: Index, preserved: bool) bool {
         const box = self.tree.get(index);
         if (box.kind != .text) return false;
-        if (box.style.white_space_collapse != .collapse) return false;
+        if (box.style.white_space_collapse != .collapse and !preserved) return false;
         for (textOf(self.tree, self.reader, index)) |c| switch (c) {
             ' ', '\t', '\n', '\r', 0x0c => {},
             else => return false,
@@ -2091,14 +2744,17 @@ pub const Builder = struct {
 };
 
 /// A text box's text: its Text node's data, or its pseudo-element's
-/// generated text or its button's label (the parent box's node). Borrowed until
-/// the next read.
+/// generated text or its button's label (the node of the box around it, or around
+/// the anonymous one that a flex container has its text in). Borrowed until the next
+/// read.
 pub fn textOf(tree: *const Tree, reader: source_mod.Reader, index: Index) []const u8 {
     if (tree.given_text) |text| return text;
-    const box = tree.get(index);
-    if (box.node.id != 0) return reader.text(box.node);
-    if (box.parent == none) return "";
-    return reader.text(tree.get(box.parent).node);
+    var at = index;
+    while (at != none) : (at = tree.get(at).parent) {
+        const node = tree.get(at).node;
+        if (node.id != 0) return reader.text(node);
+    }
+    return "";
 }
 
 /// An anonymous box's style: it inherits the inherited properties of its
@@ -2129,8 +2785,14 @@ pub fn anonymousStyle(parent: *const LayoutStyle) LayoutStyle {
     style.word_break = parent.word_break;
     style.line_break = parent.line_break;
     style.line_break_ideographic = parent.line_break_ideographic;
+    style.hyphens = parent.hyphens;
     style.overflow_wrap = parent.overflow_wrap;
     style.direction = parent.direction;
+    // What of it is said of the lines of a block, and not of an inline box: these hold some of them.
+    switch (parent.unicode_bidi) {
+        .bidi_override, .isolate_override, .plaintext => style.unicode_bidi = parent.unicode_bidi,
+        .normal, .embed, .isolate => {},
+    }
     style.writing_mode = parent.writing_mode;
     style.list_style_position = parent.list_style_position;
     return style;

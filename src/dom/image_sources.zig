@@ -13,7 +13,7 @@
 //! build and read it) and whether a CanvasPattern is origin-clean (the
 //! fillStyle and strokeStyle setters' step 2).
 //!
-//! lint-impls: hook for HTMLImageElement, SVGImageElement, HTMLCanvasElement, CanvasRenderingContext2D, ImageBitmap, OffscreenCanvas, OffscreenCanvasRenderingContext2D, Path2D, CanvasPattern
+//! lint-impls: hook for HTMLImageElement, HTMLVideoElement, SVGImageElement, HTMLCanvasElement, CanvasRenderingContext2D, ImageBitmap, OffscreenCanvas, OffscreenCanvasRenderingContext2D, Path2D, CanvasPattern
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -22,6 +22,8 @@ const Hook = @import("hook.zig").Hook;
 const image_bitmaps = @import("image_bitmaps.zig");
 const canvas_2d = @import("canvas_2d.zig");
 const canvas_path = @import("canvas_path.zig");
+const platform = @import("platform");
+const available_images = @import("style/available_images.zig");
 
 /// Pixels a context can draw: `width` x `height`, RGBA8, rows top down.
 /// BORROWED for the call that asked: the source's owner keeps them.
@@ -85,16 +87,38 @@ pub const OutputBitmap = struct {
     }
 };
 
+/// The natural size of a picture (HTML 4.8.4.3, "density-corrected"), and of one that has none its ratio (`platform.ImageMetadata.sizeless`).
+pub const Picture = struct {
+    width: f64,
+    height: f64,
+    sizeless: bool = false,
+    ratio: f64 = 0,
+
+    pub fn of(image: *const available_images.Image) Picture {
+        return .{ .width = @floatFromInt(image.width), .height = @floatFromInt(image.height), .sizeless = image.sizeless, .ratio = image.ratio };
+    }
+
+    /// ... as a layout asks for it. One with neither a size nor a ratio is as wide as the default and as high, but nothing holds the two together.
+    pub fn natural(self: Picture) platform.NaturalSize {
+        if (!self.sizeless) return .{ .has_width = true, .has_height = true, .width = self.width, .height = self.height };
+        return if (self.ratio > 0) .{ .ratio = self.ratio } else .{ .has_width = true, .width = self.width };
+    }
+};
+
 /// The steps each owner installs.
 pub const Implementation = struct {
     /// HTMLImageElement: its usability as an image source.
     image_usability: ?*const fn (image: *runtime.Instance) Usability = null,
+    /// HTMLImageElement: the natural size of its image, where that is usable.
+    image_size: ?*const fn (image: *runtime.Instance) ?Picture = null,
     /// HTMLImageElement: run the image update for a relevant mutation.
     update_image_data: ?*const fn (image: *runtime.Instance) void = null,
     /// SVGImageElement: the width and the height of its picture, once that is there.
     svg_picture_size: ?*const fn (image: *runtime.Instance) ?[2]u32 = null,
     /// HTMLInputElement: the same of an image button (HTML 4.10.5.1.19).
-    button_picture_size: ?*const fn (input: *runtime.Instance) ?[2]u32 = null,
+    button_picture_size: ?*const fn (input: *runtime.Instance) ?Picture = null,
+    /// HTMLVideoElement: the same of a poster frame (HTML 4.8.8).
+    poster_size: ?*const fn (video: *runtime.Instance) ?Picture = null,
     /// HTMLCanvasElement: its usability as an image source - its bitmap.
     canvas_usability: ?*const fn (canvas: *runtime.Instance) Usability = null,
     /// ImageBitmap: its usability as an image source - its bitmap data.
@@ -155,9 +179,11 @@ pub fn installOffscreenContextSteps(steps: canvas_2d.OffscreenSteps) void {
 
 pub fn installImageElement(
     usability: *const fn (*runtime.Instance) Usability,
+    size: *const fn (*runtime.Instance) ?Picture,
     update_image_data: *const fn (*runtime.Instance) void,
 ) void {
     implementation.installField("image_usability", usability);
+    implementation.installField("image_size", size);
     implementation.installField("update_image_data", update_image_data);
 }
 
@@ -180,12 +206,22 @@ pub fn svgPictureSize(image: *runtime.Instance) ?[2]u32 {
 }
 
 /// HTMLInputElement's installHooks.
-pub fn installImageButton(picture_size: *const fn (*runtime.Instance) ?[2]u32) void {
+pub fn installImageButton(picture_size: *const fn (*runtime.Instance) ?Picture) void {
     implementation.installField("button_picture_size", picture_size);
 }
 
+pub fn installVideoElement(poster_size: *const fn (video: *runtime.Instance) ?Picture) void {
+    implementation.installField("poster_size", poster_size);
+}
+
+/// The size of the poster frame of `video`; null while it has none.
+pub fn posterSize(video: *runtime.Instance) ?Picture {
+    const step = implementation.read().poster_size orelse return null;
+    return step(video);
+}
+
 /// The size of the picture of `input`; null while it has none, and for an input that is no image button.
-pub fn buttonPictureSize(input: *runtime.Instance) ?[2]u32 {
+pub fn buttonPictureSize(input: *runtime.Instance) ?Picture {
     const step = implementation.read().button_picture_size orelse return null;
     return step(input);
 }
@@ -247,7 +283,15 @@ pub fn offscreenCanvasUsability(canvas: *runtime.Instance) Usability {
     return steps(canvas);
 }
 
-/// An img element's usability; `bad` when no owner installed one.
+/// The natural size of an img element's image, null for one that is not usable
+/// (`imageUsability`), which decodes nothing: the size is in its header.
+pub fn imageSize(image: *runtime.Instance) ?Picture {
+    const step = implementation.read().image_size orelse return null;
+    return step(image);
+}
+
+/// An img element's usability; `bad` when no owner installed one. A good one
+/// has its pixels, decoded here where nothing has yet.
 pub fn imageUsability(image: *runtime.Instance) Usability {
     const steps = implementation.read().image_usability orelse return .bad;
     return steps(image);

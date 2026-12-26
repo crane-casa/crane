@@ -426,6 +426,11 @@ pub fn sniffInImageContext(
     if (pattern_matching.matchImageTypePattern(resource_header)) |matched| {
         return matched;
     }
+    // STATED DEVIATION ([ruling img171-1], docs/deviations.md): an AVIF is one
+    // by its first bytes too, as in all three browsers. The algorithm has no
+    // pattern for it, so by the letter an AVIF that its server calls image/jpeg,
+    // or application/octet-stream, is a broken picture.
+    if (pattern_matching.isAvif(resource_header)) return mime_constants.IMAGE_AVIF;
 
     // 4. The computed MIME type is the supplied MIME type
     if (supplied_mime_type) |supplied| {

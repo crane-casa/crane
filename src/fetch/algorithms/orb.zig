@@ -30,8 +30,9 @@
 //!   HandleEndOfSniffableResponseBody: "Changing step 16 to fail open").
 //! - WebKit ships no ORB.
 //! Crane does what the PR says, as Gecko does: Chromium's fail-open lets a
-//! mislabeled HTML, JSON or text response through ([ruling orb1-2]). Two
-//! departures, each stated at its step: step 9 recognises AVIF and JPEG XL
+//! mislabeled HTML, JSON or text response through ([ruling orb1-2]). The
+//! departures, each stated at its step: a body with nothing in it is let
+//! through; step 9 recognises AVIF and JPEG XL
 //! as images, as Gecko does, and real font bytes at a font destination;
 //! step 15 reads at most `whole_body_cap` bytes;
 //! and a driver with no parser (an engine adapter without
@@ -236,6 +237,14 @@ fn sniffExactly(found: bool) Sniff {
 /// them (null: more bytes decide).
 fn firstBytesSteps(allocator: Allocator, request: *const InternalRequest, response: *const InternalResponse, first: []const u8, open: bool) Allocator.Error!?Next {
     const sniffing = mimesniff.pattern_matching;
+    // STATED DEVIATION ([ruling sites2-6], docs/deviations.md; GitHub #1386): a body that ended
+    // with nothing in it is let through. Steps 10-14 would block it for its
+    // status or its type and keep nothing from the page, which has an error
+    // of it either way; but a DevTools client would be told that the browser
+    // refused the answer, and not that it was a 404. Chromium's sniffers let
+    // it through (orb_impl.cc HandleEndOfSniffableResponseBody); Gecko has
+    // the PR's steps.
+    if (!open and first.len == 0) return .allowed;
     // 8. If the audio or video type pattern matching algorithm given bytes
     //    does not return undefined, then: (With the signatures that this step
     //    relies on, whatwg/mimesniff#219's: mimesniff/pattern_matching.zig.)
@@ -419,6 +428,8 @@ pub const WholeBody = struct {
     stream: ?*anyopaque = null,
     /// The engine has no streaming parse.
     no_stream: bool = false,
+    /// The process ran as many parses as it allows when this one was last asked for.
+    no_place: bool = false,
     end_sent: bool = false,
     ended: bool = false,
     body_failed: bool = false,
@@ -473,12 +484,13 @@ pub const WholeBody = struct {
         if (self.streaming()) |s| {
             const p = self.parser.?;
             if (self.stream == null and !self.no_stream) {
+                self.no_place = false;
                 if (s.begin(p.context)) |stream| {
                     self.stream = stream;
                 } else |err| switch (err) {
                     // The process runs as many parses as it allows: the
                     // text waits for one.
-                    error.Busy => {},
+                    error.Busy => self.no_place = true,
                     error.NotSupported => self.no_stream = true,
                     error.OutOfMemory => return error.OutOfMemory,
                 }
@@ -589,24 +601,13 @@ fn couldStartBom(bytes: []const u8) bool {
 }
 
 /// Gecko's AVIF and JPEG XL image signatures (image/imgLoader.cpp
-/// GetMimeTypeFromContent, reproduced): an ISO BMFF `ftyp` box whose major
-/// brand or one of its compatible brands is "avif" or "avis" (its
-/// nsMediaSniffer MatchesMP4 answering image/avif); a JPEG XL codestream (FF
-/// 0A) or the JPEG XL container's 12-byte signature box.
+/// GetMimeTypeFromContent, reproduced): an AVIF's by its `ftyp` box
+/// (`pattern_matching.isAvif`); a JPEG XL codestream (FF 0A) or the JPEG XL
+/// container's 12-byte signature box.
 fn isAvifOrJxl(bytes: []const u8) bool {
     if (std.mem.startsWith(u8, bytes, "\xff\x0a")) return true;
     if (std.mem.startsWith(u8, bytes, "\x00\x00\x00\x0cJXL \x0d\x0a\x87\x0a")) return true;
-    // The ftyp box: its size (big-endian), "ftyp", the major brand, the minor
-    // version, then compatible brands to the box's end.
-    if (bytes.len < 16 or !std.mem.eql(u8, bytes[4..8], "ftyp")) return false;
-    const box_size = std.mem.readInt(u32, bytes[0..4], .big);
-    if (box_size < 16 or box_size > bytes.len or box_size % 4 != 0) return false;
-    if (isAvifBrand(bytes[8..12])) return true;
-    var at: usize = 16;
-    while (at + 4 <= box_size) : (at += 4) {
-        if (isAvifBrand(bytes[at..][0..4])) return true;
-    }
-    return false;
+    return mimesniff.pattern_matching.isAvif(bytes);
 }
 
 /// `isAvifOrJxl` on a prefix of the first bytes (see MIME Sniffing's prefix
@@ -626,10 +627,6 @@ fn avifOrJxlPrefix(prefix: []const u8) Sniff {
     if (prefix.len >= 8 and !std.mem.eql(u8, prefix[4..8], "ftyp")) return .no_match;
     if (prefix.len >= box_size) return .no_match;
     return .need_more;
-}
-
-fn isAvifBrand(brand: []const u8) bool {
-    return std.mem.eql(u8, brand, "avif") or std.mem.eql(u8, brand, "avis");
 }
 
 // =============================================================================

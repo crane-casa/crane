@@ -2334,14 +2334,15 @@ pub extern fn v8_Isolate_SetPlatformWrapperHooks(
     /// The finalizer of a record whose wrapper died, called with the record.
     finalize: WeakCallbackFn,
     /// It for the first of `n` waiting records whose objects have nothing to
-    /// end: how many of `words`, from the first on, it ended. A word is a
+    /// end: how many of `words`, from the first on, it ended, once it has put
+    /// them into the order it likes. A word is a
     /// record's address, or - its low bit set - what is no record of a
     /// cache's. It runs no script, no collection and no other finalizer. All
     /// were queued by `collection` (its serial), and `waiting` that it queued
     /// are left, these with them. `innermost` is not 0 inside a callback: when
     /// the innermost one began, on the agent's callback clock, and an object
     /// that was made before that is not ended.
-    end_plainly: *const fn (?*anyopaque, words: [*]const usize, n: usize, collection: u32, waiting: usize, innermost: u32) callconv(.c) usize,
+    end_plainly: *const fn (?*anyopaque, words: [*]usize, n: usize, collection: u32, waiting: usize, innermost: u32) callconv(.c) usize,
     /// A run of the queued finalizers is over, outside any collection: how
     /// many objects ended plainly in it (`plain_object_ends`).
     drained: *const fn (?*anyopaque) callconv(.c) u64,
@@ -2677,6 +2678,12 @@ pub const V8ErrorInfo = extern struct {
     /// The script that threw was compiled with muted errors (HTML "report an
     /// exception" steps 3-4); false when V8 names no script.
     muted: bool,
+    /// The script that threw (v8::ScriptOrigin::ScriptId; 0: none is known), and
+    /// the stack there, a Global<StackTrace> of this struct's: V8 takes one of
+    /// any thrown value while a client has Runtime enabled. For the inspector
+    /// (v8_Inspector_ExceptionThrown).
+    script_id: c_int,
+    thrown_at: ?*anyopaque,
 
     /// Get the message as a Zig slice
     pub fn getMessage(self: *const V8ErrorInfo) ?[]const u8 {
@@ -6190,8 +6197,9 @@ pub extern fn v8_Inspector_CanDispatch(method: [*]const u8, length: usize) bool;
 /// Runtime.exceptionThrown for `exception` (BORROWED; null: undefined) in
 /// `context`. Its stack: an object exception's own, else `stack`'s (a copy;
 /// BORROWED) - whose top frame then gives the URL, line, column and script
-/// when `url` is empty - else the current one.
-pub extern fn v8_Inspector_ExceptionThrown(inspector: *Inspector, context: *Context, exception: ?*Value, message: [*]const u8, message_length: usize, detailed_message: [*]const u8, detailed_message_length: usize, url: [*]const u8, url_length: usize, line: c_uint, column: c_uint, stack: ?*const InspectorStack) c_uint;
+/// when `url` is empty - else the one of the throw (`thrown`, BORROWED: its
+/// script too), else the current one.
+pub extern fn v8_Inspector_ExceptionThrown(inspector: *Inspector, context: *Context, exception: ?*Value, message: [*]const u8, message_length: usize, detailed_message: [*]const u8, detailed_message_length: usize, url: [*]const u8, url_length: usize, line: c_uint, column: c_uint, stack: ?*const InspectorStack, thrown: ?*const V8ErrorInfo) c_uint;
 /// A captured JavaScript stack (v8_inspector::V8StackTrace).
 pub const InspectorStack = opaque {};
 /// The current stack as the inspector captures one; OWNED (null outside
@@ -6279,6 +6287,9 @@ pub extern fn v8_ObservableArray_New(context: *Context, number: i32, traps: *con
 /// The Proxy of the array whose handler is `handler`, a handle that is not
 /// empty. OWNED (a new Global).
 pub extern fn v8_ObservableArray_Value(handler: *Object) *Value;
+/// The number that the array `value` was made with; -1 for a value that is no
+/// observable array.
+pub extern fn v8_ObservableArray_NumberOf(value: *Value) i32;
 /// The compressed address of the String "length" that every property of the name
 /// has: V8 moves it nowhere, and it is the same for each isolate.
 pub extern fn v8_Isolate_LengthKey(isolate: *Isolate) u32;

@@ -37,7 +37,7 @@ const Asked = struct {
             &self.callback,
             .undefined,
             runtime.DOMString.initInterned(prefix),
-            .{ .report = .{ .report = report, .host = realm } },
+            .{ .report = report_exception.realmReporter(realm) },
             allocator,
         );
         const held = switch (completion) {
@@ -52,23 +52,6 @@ const Asked = struct {
         return allocator.dupe(u8, text.asSlice());
     }
 };
-
-fn report(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
-    const fallback: runtime.Context = @ptrCast(@alignCast(host orelse return));
-    const realm = info.realm orelse fallback;
-    const record = realm.getRealm() orelse return;
-    const global: *Instance = @ptrCast(@alignCast(record.global_object orelse return));
-    // HTML "report an exception": Window realms have no host override; their global fires the ErrorEvent. The shared reporter does both.
-    const extracted: runtime.ErrorInfo = .{
-        .message = info.message,
-        .filename = info.filename,
-        .lineno = info.lineno,
-        .colno = info.colno,
-        .error_value = if (info.error_value == .undefined) null else info.error_value,
-        .muted = info.muted,
-    };
-    _ = report_exception.reportErrorInfo(global, &extracted, .{});
-}
 
 /// XPathResult's types (DOM Level 3 XPath 1.4, resultType).
 const Type = struct {

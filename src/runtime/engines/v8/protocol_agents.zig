@@ -416,6 +416,9 @@ pub const AgentRecord = struct {
     host_state: ?*engine.HostState = null,
     /// AgentOptions.allocator: the agent's own state.
     allocator: std.mem.Allocator,
+    /// AgentOptions.engine_task_sink: what the agent's loop sleeps on. BORROWED: the isolate's task runner holds a reference until the
+    /// agent's end closes it, and this is null from then on.
+    engine_task_sink: ?*runtime.TaskSink = null,
     /// The isolate was restored from the engine's snapshot, whose bytes it
     /// reads in place for its whole life (v8_Isolate_NewFromSnapshot): the
     /// host may free them only after the agent is destroyed
@@ -1178,7 +1181,15 @@ const TestHooks = struct {
             @export(&releaseEngineTaskRunner, .{ .name = "crane_test_release_engine_task_runner" });
             @export(&postEngineTask, .{ .name = "crane_test_post_engine_task" });
             @export(&nextEngineTaskDelay, .{ .name = "crane_test_next_engine_task_delay" });
+            @export(&holdScriptStreams, .{ .name = "crane_test_hold_script_streams" });
         }
+    }
+
+    /// Every streaming parse that `agent` starts from now on calls `hold` on its own thread before it parses anything; null: none does.
+    /// On the agent's thread. `hold` is copied.
+    fn holdScriptStreams(agent: *anyopaque, hold: ?*const runtime.task_sink.Hold) callconv(.c) void {
+        const record = recordOf(@ptrCast(@alignCast(agent))) orelse return;
+        record.script_streams.probe.before_run = if (hold) |h| h.* else null;
     }
 
     fn dropNothing(_: ?*anyopaque) callconv(.c) void {}
@@ -1348,6 +1359,7 @@ pub fn createAgentWithYoungGeneration(options: engine.AgentOptions, young_genera
         .host = options.host,
         .host_state = options.host_state,
         .allocator = options.allocator,
+        .engine_task_sink = options.engine_task_sink,
         .from_snapshot = ffi.v8_Isolate_IsFromSnapshot(isolate),
         .deferred_teardown = deferred_teardown,
         .own_deferred_teardown = own_queue,
@@ -1501,6 +1513,7 @@ pub fn endAgent(agent: *Agent) void {
         defer entered_for_streams.leave();
         _ = r.script_streams.endAll(isolate);
     };
+    if (record) |r| r.engine_task_sink = null;
     ffi.v8_Isolate_CloseForegroundTasks(isolate);
     const allocator = if (record) |r| r.allocator else allocatorOf(isolate);
     const shadow_realms = if (record) |r| r.shadow_realms else null;

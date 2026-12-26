@@ -235,7 +235,7 @@ fn selectedBoundaries(internal: *const InternalState) ?range_boundaries.Boundari
     };
 }
 
-fn notifySelection(range: *runtime.Instance, internal: *InternalState, before: ?range_boundaries.Boundaries) void {
+fn notifySelection(range: *runtime.Instance, internal: *InternalState, before: ?range_boundaries.Boundaries, by: dom.selection.ChangedBy) void {
     const old = before orelse return;
     const link: Link = .{ .instance = internal.selection orelse return, .generation = internal.selection_generation };
     if (!link.isLive()) {
@@ -252,7 +252,7 @@ fn notifySelection(range: *runtime.Instance, internal: *InternalState, before: ?
         // Blink RangeUpdateScope updates the associated selection on exit;
         // our hook checks the association and queues without dispatching
         // inside a mutation. This notifier reads no Range state after handoff.
-        dom.selection.rangeMutated(link.instance, range, containers_changed);
+        dom.selection.rangeMutated(link.instance, range, containers_changed, by);
     }
 }
 
@@ -504,7 +504,7 @@ fn setBoundary(comptime which: Boundary, range: *runtime.Instance, container: *r
     } else false;
     if (which == .start or both) startAt(range, internal, container, offset);
     if (which == .end or both) endAt(range, internal, container, offset);
-    defer notifySelection(range, internal, before);
+    defer notifySelection(range, internal, before, .range);
     // Only a changed container can change the node document during this
     // synchronous setter. Adoption already calls updateOwnerDocument through
     // range_boundaries. Avoid its lookup on offset-only changes (Q19).
@@ -707,7 +707,7 @@ pub fn call_setEndAfter(instance: *runtime.Instance, node: *runtime.Instance) an
 pub fn call_collapse(instance: *runtime.Instance, toStart: webidl.Opt(bool)) anyerror!void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     const before = selectedBoundaries(internal);
-    defer notifySelection(instance, internal, before);
+    defer notifySelection(instance, internal, before, .range);
 
     const collapse_to_start = if (toStart.was_passed) toStart.value else false;
     if (collapse_to_start) {
@@ -740,7 +740,7 @@ pub fn call_selectNodeContents(instance: *runtime.Instance, node: *runtime.Insta
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     const previous_start = internal.startNode();
     const before = selectedBoundaries(internal);
-    defer notifySelection(instance, internal, before);
+    defer notifySelection(instance, internal, before, .range);
 
     // If node is a doctype, throw InvalidNodeTypeError
     if (baseOf(node).node_type == NodeBase.DOCUMENT_TYPE_NODE) return error.InvalidNodeTypeError;
@@ -1131,7 +1131,7 @@ fn containedRoots(allocator: std.mem.Allocator, bounds: Bounds, meeting: Meeting
 pub fn call_deleteContents(instance: *runtime.Instance) anyerror!void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     const before = selectedBoundaries(internal);
-    defer notifySelection(instance, internal, before);
+    defer notifySelection(instance, internal, before, .range);
     // Step 2: "Let originalStartNode, originalStartOffset, originalEndNode,
     // and originalEndOffset be this's start node, start offset, end node, and
     // end offset, respectively."
@@ -1441,7 +1441,7 @@ fn enterContentsLevel(
 /// Extract `instance`: DOM 5.5 "extract" a live range.
 fn extractThis(instance: *runtime.Instance, internal: *InternalState) anyerror!OwnFragment {
     const before = selectedBoundaries(internal);
-    defer notifySelection(instance, internal, before);
+    defer notifySelection(instance, internal, before, .range);
     const bounds = Bounds.of(internal) orelse return error.InvalidStateError;
     var held: Bounds.Held = .{};
     bounds.hold(&held);
@@ -1496,7 +1496,7 @@ pub fn call_cloneContents(instance: *runtime.Instance) anyerror!*runtime.Instanc
 pub fn call_insertNode(instance: *runtime.Instance, node: *runtime.Instance) anyerror!void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     const before = selectedBoundaries(internal);
-    defer notifySelection(instance, internal, before);
+    defer notifySelection(instance, internal, before, .range);
     const start = internal.startNode() orelse return error.InvalidStateError;
     const start_offset = internal.start_offset;
     const start_type = try interfaces.Node.get_nodeType(start);
@@ -2044,7 +2044,7 @@ fn livePoints(instance: *runtime.Instance) ?range_boundaries.LivePoints {
 fn setStartBoundary(instance: *runtime.Instance, container: *runtime.Instance, offset: u32) void {
     const internal = getInternal(instance) orelse return;
     const before = selectedBoundaries(internal);
-    defer notifySelection(instance, internal, before);
+    defer notifySelection(instance, internal, before, .tree);
     startAt(instance, internal, container, offset);
 }
 
@@ -2053,7 +2053,7 @@ fn setStartBoundary(instance: *runtime.Instance, container: *runtime.Instance, o
 fn setEndBoundary(instance: *runtime.Instance, container: *runtime.Instance, offset: u32) void {
     const internal = getInternal(instance) orelse return;
     const before = selectedBoundaries(internal);
-    defer notifySelection(instance, internal, before);
+    defer notifySelection(instance, internal, before, .tree);
     endAt(instance, internal, container, offset);
 }
 
@@ -2061,7 +2061,7 @@ fn setEndBoundary(instance: *runtime.Instance, container: *runtime.Instance, off
 fn setStartOffset(instance: *runtime.Instance, offset: u32) void {
     const internal = getInternal(instance) orelse return;
     const before = selectedBoundaries(internal);
-    defer notifySelection(instance, internal, before);
+    defer notifySelection(instance, internal, before, .tree);
     internal.start_offset = offset;
 }
 
@@ -2069,7 +2069,7 @@ fn setStartOffset(instance: *runtime.Instance, offset: u32) void {
 fn setEndOffset(instance: *runtime.Instance, offset: u32) void {
     const internal = getInternal(instance) orelse return;
     const before = selectedBoundaries(internal);
-    defer notifySelection(instance, internal, before);
+    defer notifySelection(instance, internal, before, .tree);
     internal.end_offset = offset;
 }
 

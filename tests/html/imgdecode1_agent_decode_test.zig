@@ -130,6 +130,15 @@ test "imgdecode1: every img fires load with no pixel decode on the agent's threa
     try testing.expectEqual(@as(u32, 0), fixture.decodes().probe.agent.load(.monotonic));
 }
 
+test "a layout has the size of a picture from its header, and decodes none for it (GitHub #1175)" {
+    if (platform.capabilities.image_decoding == .unsupported or platform.capabilities.layout == .unsupported) return;
+    var fixture: Fixture = undefined;
+    try fixture.start();
+    defer fixture.stop();
+    try expectEvaluates(fixture.browser, "[...document.images].map(i => { const r = i.getBoundingClientRect(); return r.width + 'x' + r.height; }).join()", "300x150,320x240,100x50,100x50");
+    try testing.expectEqual(@as(u32, 0), fixture.decodes().probe.agent.load(.monotonic));
+}
+
 test "imgdecode1: decode() decodes on the Browser's image decode thread, an SVG with no decode" {
     if (platform.capabilities.image_decoding == .unsupported) return;
     var fixture: Fixture = undefined;
@@ -179,12 +188,13 @@ test "imgdecode1: a canvas draws a decoded image as it is and decodes an undecod
     try testing.expectEqual(@as(u32, 1), fixture.decodes().probe.agent.load(.monotonic));
 }
 
-test "imgdecode1: a Browser starts at most one decode thread fewer than its processors, at least one, at most four" {
+test "imgdecode1: a Browser starts at most one decode thread fewer than its processors, at least one, at most eight" {
     const ImageDecodes = dom.image_decodes.ImageDecodes;
     try testing.expectEqual(@as(u32, 1), ImageDecodes.limitFor(0));
     try testing.expectEqual(@as(u32, 1), ImageDecodes.limitFor(1));
     try testing.expectEqual(@as(u32, 1), ImageDecodes.limitFor(2));
     try testing.expectEqual(@as(u32, 2), ImageDecodes.limitFor(3));
     try testing.expectEqual(@as(u32, 4), ImageDecodes.limitFor(5));
-    try testing.expectEqual(@as(u32, 4), ImageDecodes.limitFor(64));
+    try testing.expectEqual(@as(u32, 7), ImageDecodes.limitFor(8));
+    try testing.expectEqual(@as(u32, 8), ImageDecodes.limitFor(64));
 }

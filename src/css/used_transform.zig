@@ -48,6 +48,24 @@ pub fn matrixOf(allocator: Allocator, style: *const ComputedStyle, box: Referenc
     return box_transforms.multiply(matrix, translation(-box.x - origin[0], -box.y - origin[1], -origin[2]));
 }
 
+/// The matrix that the boxes in an element of `style` are seen through, from its reference box `box` (CSS Transforms 2 4.1, "perspective matrix"):
+/// null without `perspective`.
+pub fn perspectiveOf(allocator: Allocator, style: *const ComputedStyle, box: Reference) Allocator.Error!?Matrix {
+    const depth = switch (style.get(.perspective)) {
+        .length => |length| length.value,
+        .number => |number| number,
+        else => return null,
+    };
+    const given = style.get(.perspective_origin);
+    const origin: [2]f64 = (if (given == .image_position) try box_transforms.usedPerspectiveOrigin(given.image_position, allocator, .{ box.width, box.height }) else null) orelse .{ box.width / 2, box.height / 2 };
+    // "Values less than 1px must be treated as 1px for rendering".
+    var matrix = translation(0, 0, 0);
+    matrix[2 * 4 + 3] = -1 / @max(1, depth);
+    const x = box.x + origin[0];
+    const y = box.y + origin[1];
+    return box_transforms.multiply(box_transforms.multiply(translation(x, y, 0), matrix), translation(-x, -y, 0));
+}
+
 fn translation(x: f64, y: f64, z: f64) Matrix {
     return .{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1 };
 }
