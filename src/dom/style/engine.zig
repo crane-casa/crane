@@ -10230,10 +10230,27 @@ pub fn stylesStillMoved(document: *runtime.Instance) void {
     if (engine.rare) |rare| rare.invalidation.asked = null;
 }
 
-/// Whether it is known, with no style resolved, that `element` is being rendered as a focusable area is (`isRenderedForFocus`):
-/// each style of its flat-tree lineage is there and nothing has made it stale (`readStyleIn`'s test of a cached one), and none
-/// of them hides it. False may mean no more than that a read would have to resolve one.
+/// Whether it is known, with no style resolved, that `element` is being rendered as a focusable area is (`isRenderedForFocus`),
+/// for all that its document says; of the frames around that `isKnownShown` does. False may mean no more than that a read would
+/// have to resolve a style.
 pub fn isKnownRenderedForFocus(element: *runtime.Instance) bool {
+    return isKnownRendered(element, .focus);
+}
+
+/// Whether it is known so that `document` is shown, for all that the frames around it are (`documentIsShown`; GitHub #787).
+pub fn isKnownShown(document: *runtime.Instance) bool {
+    var window = (interfaces.Document.get_defaultView(document) catch null) orelse return false;
+    while (navigable_container.of(window)) |container| {
+        if (!isKnownRendered(container, .frame)) return false;
+        const around = (interfaces.Node.get_ownerDocument(container) catch null) orelse return false;
+        window = (interfaces.Document.get_defaultView(around) catch null) orelse return false;
+    }
+    return true;
+}
+
+/// Whether each style of the flat-tree lineage of `element` is there, nothing has made it stale (`readStyleIn`'s test of a
+/// cached one), and none of them hides it: an element that has the focus, or the container of a frame, which a box shows.
+fn isKnownRendered(element: *runtime.Instance, comptime as: enum { focus, frame }) bool {
     const node = instance_bridge.getNodeBase(element) orelse return false;
     if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) return false;
     const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return false;
@@ -10256,7 +10273,10 @@ pub fn isKnownRenderedForFocus(element: *runtime.Instance) bool {
         if (child) |below| {
             if (below.parent_serial != cached.serial) return false;
             if (@import("content_visibility.zig").contentsSkipped(e, cached.style)) return false;
-        } else if (!takesFocus(cached.style)) return false;
+        } else switch (as) {
+            .focus => if (!takesFocus(cached.style)) return false,
+            .frame => if (cached.style.display().box == .contents) return false,
+        }
         if (cached.style.display().box == .none) return false;
         child = cached;
         var slotted = false;
@@ -10931,7 +10951,18 @@ pub fn flushForAnimations(root: *runtime.Instance, subtree: bool) void {
     // The document's, as in the browsers (Blink's Document::UpdateStyleAndLayoutTreeForSubtree, WebKit's Document::updateStyleIfNeeded, Gecko's
     // FlushPendingNotifications). One of this tree alone took the marks off a slot in it, and no later one came to what is slotted there
     // (GitHub #1454).
-    @import("engine").runInRealm(document.ctx, recalculateForRead, document) catch {};
+    @import("engine").runInRealm(document.ctx, recalculateForAnimations, document) catch {};
+}
+
+/// The update of `flushForAnimations`. Which rules hold is asked first, as a read of a style asks: where the document's frame has another size than the active
+/// sheets were built for, nothing in the document says so, and the resize steps that would (`StyleEngine.viewportMoved`) run at the next rendering. The browsers
+/// lay the document around the frame out before they update the one in it, whose rules may ask for its size (Blink's ParentLayoutUpgrade in
+/// core/css/layout_upgrade.h, WebKit's Document::matchingAnimations, Gecko's Document::FlushPendingNotifications).
+fn recalculateForAnimations(context: ?*anyopaque) void {
+    const document: *runtime.Instance = @ptrCast(@alignCast(context orelse return));
+    const engine = hooks.engineOf(document) orelse return;
+    _ = engine.ensureActive(document) catch {};
+    recalculate(document, .forced_read);
 }
 
 /// CSS View Transitions 1 §7.1.1: `document`'s view transition state, made

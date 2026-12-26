@@ -945,6 +945,7 @@ pub const Browser = struct {
             registry.joinAll();
         }
         self.failPendingEvaluations();
+        @import("dom").indexeddb.browserLeaves(self.scope);
         // As at `deinit`: this Browser's own writes, then its stores'.
         @import("dom").storage_checkpoint.finish(self.scope);
         @import("profile_stores.zig").flush(self.scope);
