@@ -36,6 +36,8 @@ globalThis.alternativeRows = () => {
     'an image button': ['<input type=image src="data:image/png,x" alt="Two words"><span>after</span>', '0 2 79.7 16 | 79.7 0 32 17 | 18'],
     'an image button with no text': ['<input type=image src="data:image/png,x"><span>after</span>', '0 2 57.5 16 | 57.5 0 32 17 | 18'],
     'an image button with a size': ['<input type=image src="data:image/png,x" alt="Two words" width=100 height=50><span>after</span>', '0 2 100 50 | 100 0 32 17 | 52'],
+    'an image button with its text in the middle': ['<input type=image src="data:image/png,x" alt="Two words" width=100 height=50 style="align-content: center"><span>after</span>', '0 0 100 50 | 100 15 32 17 | 50'],
+    'an image button with its text at the end': ['<input type=image src="data:image/png,x" alt="Two words" width=100 height=50 style="align-content: end; overflow: hidden"><span>after</span>', '0 0 100 50 | 100 32 32 17 | 50'],
   };
 };
 globalThis.alternativeText = async () => {

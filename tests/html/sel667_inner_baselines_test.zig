@@ -26,6 +26,14 @@ test "a control and a scroller give the box around them the baseline that they h
     try helpers.onFreshThread(controls);
 }
 
+fn aligned() !void {
+    try answers("alignedFields()");
+}
+
+test "`align-content` moves what is in a file's field, and what stands beside that" {
+    try helpers.onFreshThread(aligned);
+}
+
 fn scrollers() !void {
     try answers("scrollerBaselines()");
 }

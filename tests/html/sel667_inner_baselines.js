@@ -64,3 +64,17 @@ globalThis.ownBaselines = () => {
   }
   at.remove(); return wrong.join('\n') || 'ok';
 };
+// A file's field is a block whose content `align-content` moves (CSS Box Alignment 3 5.1.1), and so is what stands beside it; a text field has its line in the middle whatever that says.
+// How far down the letters before each begin, in 16px monospace with lines of 20px. (In Firefox one that is at the end is a px higher: its button is 2 px higher.)
+globalThis.alignedFields = () => {
+  const at = baselinePlace(), wrong = [], S = 'height: 60px; width: 60px; padding: 10px; box-sizing: border-box; margin: 10px 0;'; at.style.font = '16px/20px monospace';
+  const rows = {
+    'a file': [`<input type=file style="${S}">`, 20], 'a file in the middle': [`<input type=file style="${S} align-content: center">`, 29.5], 'a file at the end': [`<input type=file style="${S} align-content: end">`, 39],
+    'a file with no room': [`<input type=file style="${S} height: 30px; align-content: center">`, 20], 'a text': [`<input value=x style="${S} align-content: end">`, 29.5], 'a button': [`<button style="${S} align-content: end">x</button>`, 29.5],
+  };
+  for (const [name, [html, want]] of Object.entries(rows)) {
+    at.innerHTML = `<div>x${html}</div>`; const r = document.createRange(); r.selectNodeContents(at.firstChild.firstChild);
+    const got = r.getBoundingClientRect().top - at.getBoundingClientRect().top; if (Math.abs(got - want) > 0.6) wrong.push(`${name}: ${got}, not ${want}`);
+  }
+  at.remove(); return wrong.join('\n') || 'ok';
+};
