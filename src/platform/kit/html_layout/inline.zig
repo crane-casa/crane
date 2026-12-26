@@ -1172,8 +1172,8 @@ const Breaker = struct {
                     p.skipped = false;
                     switch (p.kind) {
                         .forced_break, .block => {
-                            // (The spaces before them collapse, whatever edges are behind those.)
-                            if (opened.wide and x - opened.spaces > band_right + grain) if (opened.beforeBreak(self.ctx.tree, pieces, last_break) orelse last_split orelse last_hyphen) |at| {
+                            // (The spaces before them collapse, whatever edges are behind those, and kept ones behind the last edge hang.)
+                            if (opened.wide and x - @max(spaces, opened.spaces) > band_right + grain) if (opened.beforeBreak(self.ctx.tree, pieces, last_break) orelse last_split orelse last_hyphen) |at| {
                                 end = at + 1;
                                 break;
                             };
