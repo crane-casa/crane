@@ -1342,9 +1342,19 @@ fn forHost(b: *std.Build, copies: *std.AutoHashMapUnmanaged(*std.Build.Module, *
     if (module.link_objects.items.len != 0 or module.include_dirs.items.len != 0 or module.c_macros.items.len != 0 or
         module.lib_paths.items.len != 0 or module.frameworks.count() != 0 or module.link_libcpp == true)
         std.debug.panic("build.zig forHost: {s} compiles or links more than Zig code, so a host program cannot import a copy of it (GitHub #458)", .{moduleRootName(b, module)});
-    const copy = b.createModule(.{
+    const copy = codeOf(b, module, b.graph.host);
+    copies.put(b.allocator, module, copy) catch @panic("OOM");
+    var imports = module.import_table.iterator();
+    while (imports.next()) |entry| copy.addImport(entry.key_ptr.*, forHost(b, copies, entry.value_ptr.*));
+    return copy;
+}
+
+/// A module of `module`'s Zig code for `target`, compiled in the same way: with no
+/// import yet, and with nothing that `module` links or compiles as C.
+fn codeOf(b: *std.Build, module: *const std.Build.Module, target: ?std.Build.ResolvedTarget) *std.Build.Module {
+    return b.createModule(.{
         .root_source_file = module.root_source_file,
-        .target = b.graph.host,
+        .target = target,
         .optimize = module.optimize,
         .link_libc = module.link_libc,
         .single_threaded = module.single_threaded,
@@ -1364,9 +1374,21 @@ fn forHost(b: *std.Build, copies: *std.AutoHashMapUnmanaged(*std.Build.Module, *
         .error_tracing = module.error_tracing,
         .no_builtin = module.no_builtin,
     });
+}
+
+/// `module` as a program imports it that needs what Crane's modules declare, and
+/// nothing that they link (GitHub #1816): a copy of its Zig code, without the
+/// thread checker that a module of the tests is given, whose imports are copied
+/// the same way - one copy per module (`copies`, as `forHost`). What such a program
+/// links, it links in its root. A module of C alone is in none of them.
+fn withoutLibraries(b: *std.Build, copies: *std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module), module: *std.Build.Module) *std.Build.Module {
+    if (copies.get(module)) |copy| return copy;
+    const copy = codeOf(b, module, module.resolved_target);
+    copy.sanitize_thread = null;
     copies.put(b.allocator, module, copy) catch @panic("OOM");
-    var imports = module.import_table.iterator();
-    while (imports.next()) |entry| copy.addImport(entry.key_ptr.*, forHost(b, copies, entry.value_ptr.*));
+    for (module.import_table.keys(), module.import_table.values()) |name, imported| {
+        if (imported.root_source_file != null) copy.addImport(name, withoutLibraries(b, copies, imported));
+    }
     return copy;
 }
 
@@ -5982,10 +6004,12 @@ pub fn build(b: *std.Build) void {
     // below waits for an install of it or reads a file beside itself - and
     // this build's copy for its tests. The install is the `snapshot` step's
     // (a file a host may pass explicitly); null when the engine has none.
-    // Its programs link the engine as the tests do and share the products'
-    // modules. Under -Dsanitize-thread those are instrumented for the tests, so
-    // there the programs have a graph of their own that is not: the build runs
-    // them for a file, and the checker would only make them cost ten times as much.
+    // Its programs link the engine as the tests do, in their root, and read what
+    // the products' modules declare: they have copies of those that link nothing
+    // (`withoutLibraries`), so no C library is built for them. Nor have the copies
+    // the thread checker that the tests' modules are given under
+    // -Dsanitize-thread: the build runs these programs for a file, and it would
+    // only make them cost ten times as much.
     // `check-startup-data` holds the file to what the thread-checked program
     // writes (GitHub #1751). `engine_startup_inputs`
     // collects every file of it a program reads when it starts, which each
@@ -5994,22 +6018,19 @@ pub fn build(b: *std.Build) void {
     var engine_startup_inputs: std.ArrayList(std.Build.LazyPath) = .empty;
     const startup_compared_step = b.step("check-startup-data", "With -Dsanitize-thread: compile the engine's startup programs with the thread checker, as the tests are, and fail unless they write the same bytes as the plain ones that every build runs (part of the whole test run)");
     const startup_modules = struct {
-        fn of(owner: *std.Build, module_name: []const u8, graph: CraneModules) []const std.Build.Module.Import {
+        fn of(owner: *std.Build, module_name: []const u8, graph: CraneModules) []std.Build.Module.Import {
             return owner.allocator.dupe(std.Build.Module.Import, &.{
                 .{ .name = "runtime", .module = graph.runtime },
                 .{ .name = module_name, .module = graph.engine_impl },
                 .{ .name = "interfaces", .module = graph.interfaces },
-                .{ .name = "namespaces", .module = graph.namespaces },
             }) catch @panic("OOM");
         }
     }.of;
+    const startup_imports = startup_modules(b, engine.facts.module_name, crane_graph);
+    var startup_copies: std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module) = .empty;
+    for (startup_imports) |*import| import.module = withoutLibraries(b, &startup_copies, import.module);
     _ = if (engine_startup_tests) |startup_tests| engine.addStartupData(b, .{
-        .modules = startup_modules(b, engine.facts.module_name, if (sanitize_thread_option) plain: {
-            var config = module_config;
-            config.libraries = libraries.forGraphApart(b, platform_build.prepareC(target));
-            config.build_options_module = build_options.createModule();
-            break :plain addCraneModules(b, target, target_platform, config, false);
-        } else crane_graph),
+        .modules = startup_imports,
         .link = if (sanitize_thread_option) plain: {
             var link = tests_engine_link;
             link.request.thread_sanitized = false;

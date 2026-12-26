@@ -895,7 +895,7 @@ fn snapshotGenerator(b: *std.Build, target: std.Build.ResolvedTarget, optimize: 
             .target = target,
             .optimize = optimize,
             .strip = strip,
-            .imports = engine_build.importsByName(b, &.{ "runtime", facts.module_name, "interfaces", "namespaces" }, parts.modules, "the V8 snapshot generator's module (engine_build.zig addStartupData)"),
+            .imports = engine_build.importsByName(b, &.{facts.module_name}, parts.modules, "the V8 snapshot generator's module (engine_build.zig addStartupData)"),
         }),
     });
     // The engine, linked as the test executables link it.
