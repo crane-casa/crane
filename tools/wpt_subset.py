@@ -85,6 +85,7 @@ INCLUDE = [
     ('html/rendering/non-replaced-elements/tables/table-bordercolor-default.html', 'computed styles of a table and its cells; no picture'),
     ('html/rendering/non-replaced-elements/tables/table-rules-computed-style.html', 'computed styles of a table and its cells; no picture'),
     ('html/rendering/non-replaced-elements/tables/table-ua-stylesheet.html', 'computed styles of a table and its cells; no picture'),
+    ('html/rendering/replaced-elements/attributes-for-embedded-content-and-images/img-empty-alt-replaced.html', 'the height of pictures that did not load: nothing with an empty alternative text, and else its text (#1505)'),
     ('html/interaction/focus/', 'focus, autofocus and sequential navigation; the tentative files that depend on a grid or a visual order are out below'),
     ('html/semantics/interactive-elements/', 'dialog, details and summary'),
 
@@ -654,6 +655,7 @@ INCLUDE = [
     # GitHub #1342: what the user puts in, as React hears it. The rest of uievents/ presses keys and a mouse at places of a page.
     ('uievents/textInput/',   'the textInput event, before the text that the user puts in'),
     ('quirks/classname-query-after-sibling-adoption.html', 'quirks-mode class-name matching after adoption'),
+    ('quirks/blocks-ignore-line-height.html', 'how high a line without text is in quirks mode and in limited quirks mode (#1434)'),
     ('quirks/hashless-hex-color/', 'quirks-mode CSS color parsing'),
     ('quirks/unitless-length/', 'quirks-mode CSS length parsing'),
     ('quirks/supports.html',   'quirks-mode CSS.supports and conditional declaration parsing'),
@@ -681,6 +683,7 @@ INCLUDE = [
     ('html/semantics/the-button-element/', 'button'),
     ('html/semantics/links/',              'a, href'),
     ('html/semantics/embedded-content/the-iframe-element/', 'iframe, full spec minus rendering'),
+    ('html/semantics/embedded-content/the-img-element/current-pixel-density/error.html', 'the size of a picture that did not load, whatever the density of its source (#1505)'),
     # Lane cmds1 (GitHub #707; the integrator's ruling, 2026-12-25): a hyperlink's downloads and a frame's, which Crane has since then.
     # The six of a sandboxed frame are tentative by name alone: the flag is HTML's ("sandboxed downloads", 7.1.5; 7.4.5 step 5.5.2), and
     # each passes whole in one browser at least (wpt.fyi stable, the aligned runs of 2026-12-18: Chrome 159, Firefox 162, Safari 27.3).
@@ -1907,6 +1910,8 @@ EXCLUSION_EXCEPTIONS = {
     'html/rendering/non-replaced-elements/tables/table-bordercolor-default.html': 'html/rendering/',
     'html/rendering/non-replaced-elements/tables/table-rules-computed-style.html': 'html/rendering/',
     'html/rendering/non-replaced-elements/tables/table-ua-stylesheet.html': 'html/rendering/',
+    # How high a picture is that did not load (#1505).
+    'html/rendering/replaced-elements/attributes-for-embedded-content-and-images/img-empty-alt-replaced.html': 'html/rendering/',
 }
 
 
