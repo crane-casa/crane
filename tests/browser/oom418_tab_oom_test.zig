@@ -122,15 +122,19 @@ test "small arrays that grow in number without bound crash their Browser the sam
     try runawayBeside("data:text/html,<title>runaway</title><script>const keep = []; for (;;) keep.push(new Array(1000).fill(0));</script>");
 }
 
-/// Script that keeps arrays without end, in a function of some 100 KB of
-/// bytecode that has run for a while. (No double quote in it.)
-const keeps_in_a_large_function = "let keep = []; new Function('if (self.none) none(1);'.repeat(8000) + 'for (let i = 0; i < 1e6; i++); for (;;) keep = [keep, new Array(8000).fill(0)];')();";
+/// Script that keeps arrays without end, in a function of so many statements,
+/// each some 16 bytes of bytecode, that has run for a while. (No double quote
+/// in it.)
+fn keepsInAFunctionOf(comptime statements: []const u8) []const u8 {
+    return "let keep = []; new Function('if (self.none) none(1);'.repeat(" ++ statements ++ ") + 'for (let i = 0; i < 1e6; i++); for (;;) keep = [keep, new Array(8000).fill(0)];')();";
+}
 
 test "a page with one large script that keeps arrays without bound crashes its Browser the same way" {
-    // V8 looks for interrupts in such a function when a budget is used up, and
-    // it had 2^30 bytes of it: the script was told at its limit to end, and had
-    // used up the memory of the whole process before it looked (GitHub #1612).
-    try runawayBeside("data:text/html,<title>runaway</title><script>" ++ keeps_in_a_large_function ++ "</script>");
+    // V8 looks for interrupts in such a function when a budget is used up that
+    // grows with the function, and is largest in one of more than 60 KB: the
+    // script was told at its limit to end, and had used up the memory of the
+    // whole process before it looked (GitHub #1612).
+    inline for (.{ "3000", "8000" }) |statements| try runawayBeside("data:text/html,<title>runaway</title><script>" ++ comptime keepsInAFunctionOf(statements) ++ "</script>");
 }
 
 test "a runaway that holds its Browser's thread for longer than an evaluation waits still crashes it, and only the crash ends the bystander's watch" {
@@ -157,7 +161,7 @@ test "a dedicated worker that keeps small arrays without end is killed alone the
 }
 
 test "a dedicated worker with one large script that keeps arrays without end is killed alone the same way" {
-    try workerRunaway(keeps_in_a_large_function);
+    inline for (.{ "3000", "8000" }) |statements| try workerRunaway(comptime keepsInAFunctionOf(statements));
 }
 
 /// A dedicated worker runs `script`, which keeps arrays without end, and its page answers.
