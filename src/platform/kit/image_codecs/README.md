@@ -12,7 +12,7 @@ unmodified; this directory contains only Crane's adapters and licence texts.
 | dav1d | 1.5.5, its release archive | BSD-2-Clause, and a patent licence; licenses/dav1d-COPYING.txt and licenses/dav1d-PATENTS.txt |
 | NASM, for the build alone | 2.16.03, its release archive | BSD-2-Clause; in no program that is shipped |
 | NanoSVG | 239e102ec2c691f2902e20ace2ed36ee4a35cfe6 | zlib; licenses/nanosvg-LICENSE.txt |
-| Expat | 2.9.0 / a76b1174c1ea52abb639a4c69d52b630a8a106a2 | MIT; licenses/expat-LICENSE.txt |
+| Expat | 2.11.0 and later, 13360303a0044aa017ea16c2b2fe1db621f15dba | MIT; licenses/expat-LICENSE.txt |
 
 This software is based in part on the work of the Independent JPEG Group.
 
