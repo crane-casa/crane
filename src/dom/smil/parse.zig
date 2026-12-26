@@ -182,16 +182,17 @@ pub fn parseClockValue(text: []const u8) Time {
     return Time.fromSeconds(total);
 }
 
-/// The index of the first '.' not escaped by a backslash (SMIL Animation
-/// 3.6.7: "ignore any '.' separator characters preceded by a backslash").
-fn findUnescapedDot(text: []const u8) ?usize {
+/// The index of the first of `signs` not escaped by a backslash (SMIL
+/// Animation 3.6.7: "ignore any '.' separator characters preceded by a
+/// backslash").
+fn findUnescaped(text: []const u8, signs: []const u8) ?usize {
     var escaped = false;
     for (text, 0..) |c, i| {
         if (escaped) {
             escaped = false;
         } else if (c == '\\') {
             escaped = true;
-        } else if (c == '.') {
+        } else if (std.mem.indexOfScalar(u8, signs, c) != null) {
             return i;
         }
     }
@@ -223,21 +224,24 @@ fn unescape(allocator: std.mem.Allocator, text: []const u8) error{OutOfMemory}![
 pub fn parseCondition(allocator: std.mem.Allocator, text: []const u8) error{OutOfMemory}!?Condition {
     const value = strip(text);
     // The offset: everything from the first sign on ("Build a token
-    // substring up to but not including any sign indicator").
+    // substring up to but not including any sign indicator"). An escaped
+    // hyphen is the id's or the event's: "the reverse solidus character '\'
+    // must be used to escape these characters within Id-values and
+    // Event-symbols, otherwise these characters will be interpreted as the
+    // full stop separator and hyphen-minus sign" (SMIL 3.0, "Parsing timing
+    // specifiers"). So in Firefox; in Chrome no value can name such an id.
     var condition_text = value;
     var offset: Time = .zero;
-    const plus = std.mem.indexOfScalar(u8, value, '+');
-    const minus = if (plus == null) std.mem.indexOfScalar(u8, value, '-') else null;
-    if (plus orelse minus) |pos| {
+    if (findUnescaped(value, "+-")) |pos| {
         condition_text = strip(value[0..pos]);
         offset = parseOffsetValue(value[pos + 1 ..]);
         if (offset.isUnresolved()) return null;
-        if (minus != null) offset = offset.negate();
+        if (value[pos] == '-') offset = offset.negate();
     }
     if (condition_text.len == 0) return null;
     var base_text: []const u8 = "";
     var name = condition_text;
-    if (findUnescapedDot(condition_text)) |dot| {
+    if (findUnescaped(condition_text, ".")) |dot| {
         base_text = condition_text[0..dot];
         name = condition_text[dot + 1 ..];
     }

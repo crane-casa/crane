@@ -722,7 +722,7 @@ const event_handler_names = blk: {
     @setEvalBranchQuota(200_000);
     var names: []const []const u8 = &.{};
     for (.{ interfaces.HTMLElement, interfaces.Element, interfaces.HTMLBodyElement, interfaces.HTMLMediaElement, interfaces.SVGAnimationElement }) |Interface| {
-        for (Interface.Meta.properties) |property| {
+        for (.{ Interface.Meta.properties, dom.event_handlers.emulatedRows(Interface) }) |rows| for (rows) |property| {
             const name: []const u8 = property[0];
             if (name.len <= 2 or !std.mem.startsWith(u8, name, "on")) continue;
             var seen = false;
@@ -731,7 +731,7 @@ const event_handler_names = blk: {
                 break;
             };
             if (!seen) names = names ++ .{name};
-        }
+        };
     }
     break :blk names;
 };

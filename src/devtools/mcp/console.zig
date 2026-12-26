@@ -34,6 +34,8 @@ pub const max_per_navigation: usize = 10_000;
 
 pub const Message = struct {
     id: u32 = 0,
+    /// The collector's (collectors.zig).
+    counted: usize = 0,
     /// Puppeteer's ConsoleMessage.type(), or "error" for an uncaught one.
     type: []u8,
     /// Puppeteer's ConsoleMessage.text(), or SymbolizedError's message.
@@ -51,6 +53,10 @@ pub const Message = struct {
         allocator.free(self.text);
         allocator.free(self.detail_json);
         allocator.free(self.stack_json);
+    }
+
+    pub fn size(self: *const Message) usize {
+        return @sizeOf(Message) + self.type.len + self.text.len + self.detail_json.len + self.stack_json.len;
     }
 };
 

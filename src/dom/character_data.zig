@@ -183,6 +183,11 @@ pub fn processingInstructionDataChanged(node: *runtime.Instance) void {
 /// in new storage and then lets the old go, so a node never writes into the
 /// blob or into bytes a reader borrowed (Gecko's Append copies a shared
 /// buffer out before it grows it; CharacterDataBuffer.cpp, `!mInHeap`).
+/// "If offset is greater than length, then throw an "IndexSizeError" DOMException."
+pub noinline fn beyond(offset: u32, length: u32) error{IndexSizeError} {
+    return runtime.exception_text.failWith(error.IndexSizeError, "The offset {d} is beyond the end of the data, which has {d} characters.", .{ offset, length });
+}
+
 pub const Data = struct {
     /// The two lengths: CharacterData's own state.
     head: *Head,
@@ -493,7 +498,7 @@ pub const Data = struct {
     /// replaceData with `data`'s length in code units already counted.
     pub fn replaceDataUnits(self: Data, allocator: std.mem.Allocator, offset: u32, count_param: u32, data: []const u8, data_units: u32) !void {
         const length = self.head.units;
-        if (offset > length) return error.IndexSizeError;
+        if (offset > length) return beyond(offset, length);
 
         // Clamp count to available length. Compared as a difference: offset
         // plus a count near 2^32 - `deleteData(1, 0xFFFFFFFF)` - wraps.

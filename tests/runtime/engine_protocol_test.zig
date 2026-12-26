@@ -189,6 +189,8 @@ test "the Agent a realm records is the one the protocol's agent operations take"
     var agent_storage: u8 = 0;
     const agent: *engine.Agent = @ptrCast(&agent_storage);
     engine.requestGarbageCollection(agent);
+    // Nothing of an engine that ends no script is ever cut short.
+    try std.testing.expectEqual(@as(u32, 0), engine.scriptsCutShort(agent));
 }
 
 const ParseReport = struct {

@@ -32,8 +32,8 @@ test "list_page_links is listed after get_page_markdown in Crane's content categ
     try h.start();
     defer h.stop();
     const listed = try h.listed();
-    // Chrome's 32 default tools, then Crane's three content tools.
-    try testing.expectEqual(@as(usize, 35), listed.len);
+    // Chrome's 32 default tools, then Crane's three content tools and wait_for_event.
+    try testing.expectEqual(@as(usize, 36), listed.len);
     try testing.expectEqualStrings("get_page_markdown", listed[32].object.get("name").?.string);
     try testing.expectEqualStrings("list_page_links", listed[33].object.get("name").?.string);
     const definition = (try h.definition("list_page_links")).?.object;

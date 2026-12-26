@@ -5,7 +5,8 @@
 //! keywords, inherited (integrator probe 1027a, Chrome 155 / Firefox 158 /
 //! Safari 27: -webkit-center/-left/-right in Chrome and Safari, -moz-* in
 //! Firefox; justify and absmiddle plain in all three), and center a th
-//! unless its parent's text-align is not the initial value.
+//! unless its parent's text-align is not the initial value. A heading's
+//! align is plain, as the spec has it, in Chrome 160 and Safari (GitHub #1489).
 const std = @import("std");
 const helpers = @import("edges_node_holders_helpers.zig");
 const harness = @import("editing4_harness.zig");
@@ -18,6 +19,7 @@ fn hints() !void {
         \\  '<div id=dc align=center>x</div><div id=dm align=MIDDLE>x</div><div id=dl align=left>x</div>' +
         \\  '<div id=dr align=right>x</div><div id=dj align=justify>x</div><div id=dx align=bogus>x</div>' +
         \\  '<p id=pc align=center>x</p><h1 id=hr align=right>x</h1><p id=pj align=justify>x</p>' +
+        \\  '<p id=pm align=middle>x</p><h4 id=hm align=middle>x</h4>' +
         \\  '<table><tbody id=tb align=right><tr id=tr align=left><td id=td align=center>x</td><th id=th align=justify>x</th>' +
         \\  '<td id=tm align=middle>x</td><td id=tn>x</td><th id=tha>x</th></tr></tbody>' +
         \\  '<tbody><tr><th id=th0>x</th></tr><tr style="text-align:right"><th id=thr>x</th></tr>' +
@@ -27,8 +29,8 @@ fn hints() !void {
     );
     // Flow content: center and div[align].
     try harness.expectEval(page, "['c','dc','dm','dl','dr','dj','dx'].map(ta).join()", "-webkit-center,-webkit-center,-webkit-center,-webkit-left,-webkit-right,justify,start");
-    // p and h1-h6.
-    try harness.expectEval(page, "['pc','hr','pj','p'].map(ta).join()", "-webkit-center,-webkit-right,justify,start");
+    // p, and h1-h6.
+    try harness.expectEval(page, "['pc','hr','pj','p','pm','hm'].map(ta).join()", "-webkit-center,right,justify,start,-webkit-center,center");
     // Table parts, and a cell inheriting its row's value.
     try harness.expectEval(page, "['tb','tr','td','th','tm','tn','tab'].map(ta).join()", "-webkit-right,-webkit-left,-webkit-center,justify,-webkit-center,-webkit-left,center");
     // The th rule: center under an initial text-align, else the parent's.

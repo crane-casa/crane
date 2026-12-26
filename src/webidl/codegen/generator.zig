@@ -1671,12 +1671,8 @@ fn generateInterfaceFile(
     // Track allocated async iterator method arrays for cleanup
     var values_args_alloc: ?[]types.Argument = null;
     var values_extAttrs_alloc: ?[]types.ExtendedAttribute = null;
-    var getAsyncIterator_args_alloc: ?[]types.Argument = null;
-    var getAsyncIterator_extAttrs_alloc: ?[]types.ExtendedAttribute = null;
     defer if (values_args_alloc) |arr| allocator.free(arr);
     defer if (values_extAttrs_alloc) |arr| allocator.free(arr);
-    defer if (getAsyncIterator_args_alloc) |arr| allocator.free(arr);
-    defer if (getAsyncIterator_extAttrs_alloc) |arr| allocator.free(arr);
 
     // Add values() and [Symbol.asyncIterator]() for async_iterable interfaces (per WebIDL spec)
     // This ensures they appear in own_methods and get registered in V8
@@ -1696,22 +1692,6 @@ fn generateInterfaceFile(
             .extAttrs = values_extAttrs,
         };
         try own_ops.append(allocator, values_op);
-
-        // Create [Symbol.asyncIterator]() operation (mapped to getAsyncIterator in impl)
-        const getAsyncIterator_args = try allocator.dupe(types.Argument, async_iter.arguments);
-        getAsyncIterator_args_alloc = getAsyncIterator_args;
-
-        const getAsyncIterator_extAttrs = try allocator.alloc(types.ExtendedAttribute, 0);
-        getAsyncIterator_extAttrs_alloc = getAsyncIterator_extAttrs;
-
-        const getAsyncIterator_op = types.Operation{
-            .name = "getAsyncIterator",
-            .idlType = types.IDLType{ .type = "ReadableStreamAsyncIterator" },
-            .arguments = getAsyncIterator_args,
-            .special = null,
-            .extAttrs = getAsyncIterator_extAttrs,
-        };
-        try own_ops.append(allocator, getAsyncIterator_op);
     }
 
     // Check if base type is an interface (vs dictionary/typedef)
@@ -3831,6 +3811,13 @@ fn writeNamespaceOperation(
     try w.writeAll("    }\n\n");
 }
 
+/// The unshipped_members.zig entry of `name`'s member, when its family is off
+/// the objects (GitHub #145).
+fn hiddenMember(model: ?*const ir_mod.IR, name: []const u8, member: []const u8) ?*const @import("unshipped_members.zig").Member {
+    const m = model orelse return null;
+    return m.unshipped.hidden(name, member);
+}
+
 /// Whether namespace `name`'s impl declares `function` as a whole-body
 /// NotImplemented stub (GH #216, stubs.zig): not implemented.
 fn namespaceStub(model: ?*const ir_mod.IR, name: []const u8, function: []const u8) !bool {
@@ -3972,7 +3959,9 @@ pub fn generateNamespace(
             // GH #216: a whole-body NotImplemented stub is not implemented.
             const getter = try std.fmt.allocPrint(allocator, "get_{s}", .{attr.name});
             defer allocator.free(getter);
-            if (try namespaceStub(model, namespace.name, getter)) {
+            if (hiddenMember(model, namespace.name, attr.name)) |entry| {
+                try w.print("            .{{ \"{s}\", \"get_{s}\", false }}, // off the objects (GitHub #145): {s}\n", .{ attr.name, attr.name, @tagName(entry.family) });
+            } else if (try namespaceStub(model, namespace.name, getter)) {
                 try w.print("            .{{ \"{s}\", \"get_{s}\", false }}, // {s}_impl.get_{s} is a NotImplemented stub\n", .{ attr.name, attr.name, namespace.name, attr.name });
             } else {
                 try w.print("            .{{ \"{s}\", \"get_{s}\", @hasDecl({s}_impl, \"get_{s}\") }},\n", .{ attr.name, attr.name, namespace.name, attr.name });
@@ -3993,7 +3982,9 @@ pub fn generateNamespace(
     } else {
         try w.writeAll("    pub const implemented = .{\n");
         for (overload_sets) |set| {
-            if (set.isOverloaded()) {
+            if (hiddenMember(model, namespace.name, set.name)) |entry| {
+                try w.print("        .call_{s} = false, // off the objects (GitHub #145): {s}\n", .{ set.name, @tagName(entry.family) });
+            } else if (set.isOverloaded()) {
                 try w.print("        .call_{s} = webidl.exposure.overloadSet(\"{s}\", \"{s}\", .{{ ", .{ set.name, namespace.name, set.name });
                 for (0..set.operations.len) |k| {
                     const function = if (k == 0) try std.fmt.allocPrint(allocator, "call_{s}", .{set.name}) else try std.fmt.allocPrint(allocator, "call_{s}__{d}", .{ set.name, k });

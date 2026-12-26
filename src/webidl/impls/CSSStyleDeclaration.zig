@@ -335,7 +335,7 @@ pub fn set_cssText(instance: *runtime.Instance, value: typedefs.CSSOMString) any
         changed(internal);
         return;
     };
-    if (internal.kind == .computed) return error.NoModificationAllowedError;
+    if (internal.kind == .computed) return readOnly();
     if (internal.kind == .inline_style) return kept_set_cssText(internal.inlineOwner() orelse return, value);
     const block = (try writableBlock(internal)) orelse return;
     var context = try parseOptions(instance, internal, value.asSlice());
@@ -494,7 +494,7 @@ pub fn call_setProperty(instance: *runtime.Instance, property: typedefs.CSSOMStr
         if (try rule.data.page.descriptors.setProperty(context.options(), property.asSlice(), value.asSlice(), prio)) changed(internal);
         return;
     };
-    if (internal.kind == .computed) return error.NoModificationAllowedError;
+    if (internal.kind == .computed) return readOnly();
     if (internal.inlineOwner()) |owner| return kept_call_setProperty(owner, property, value, priority);
     const prio: []const u8 = if (priority.wasPassed()) priority.getValue().asSlice() else "";
     const block = (try writableBlock(internal)) orelse return;
@@ -520,7 +520,7 @@ pub fn call_removeProperty(instance: *runtime.Instance, property: typedefs.CSSOM
         if (try descriptors.removeProperty(property.asSlice(), &old)) changed(internal);
         return ownedString(instance.ctx.allocator, old.items);
     };
-    if (internal.kind == .computed) return error.NoModificationAllowedError;
+    if (internal.kind == .computed) return readOnly();
     if (internal.inlineOwner()) |owner| return kept_call_removeProperty(owner, property);
     const block = (try writableBlock(internal)) orelse return runtime.DOMString.initEmpty();
     var old: std.ArrayList(u8) = .empty;
@@ -540,11 +540,15 @@ pub fn held_get_cssText(element: *runtime.Instance) anyerror!typedefs.CSSOMStrin
     return .initEmpty();
 }
 
+fn readOnly() error{NoModificationAllowedError} {
+    return runtime.exception_text.fail(error.NoModificationAllowedError, "A computed style cannot be changed.");
+}
+
 /// "If the readonly flag is set, then throw a NoModificationAllowedError
 /// exception" - here and in each operation that would change it.
 pub fn held_set_cssText(element: *runtime.Instance, value: typedefs.CSSOMString) anyerror!void {
     _ = .{ element, value };
-    return error.NoModificationAllowedError;
+    return readOnly();
 }
 
 pub fn held_get_length(element: *runtime.Instance) anyerror!u32 {
@@ -578,12 +582,12 @@ pub fn held_call_getPropertyPriority(element: *runtime.Instance, property: typed
 
 pub fn held_call_setProperty(element: *runtime.Instance, property: typedefs.CSSOMString, value: typedefs.CSSOMString, priority: webidl.Opt(typedefs.CSSOMString)) anyerror!void {
     _ = .{ element, property, value, priority };
-    return error.NoModificationAllowedError;
+    return readOnly();
 }
 
 pub fn held_call_removeProperty(element: *runtime.Instance, property: typedefs.CSSOMString) anyerror!typedefs.CSSOMString {
     _ = .{ element, property };
-    return error.NoModificationAllowedError;
+    return readOnly();
 }
 
 // ============================================================================
@@ -712,7 +716,7 @@ pub fn call_setNamedItem(instance: *runtime.Instance, name: runtime.DOMString, v
     var buffer: [256]u8 = undefined;
     const property = propertyNameOf(name.asSlice(), &buffer) orelse return;
     if (properties.lookup(property) == null) return;
-    if (internal.kind == .computed) return error.NoModificationAllowedError;
+    if (internal.kind == .computed) return readOnly();
     // CSSOM 6.6.1: a named CSS setter invokes setProperty. Use its generated
     // interface so HTML CEReactions steps 1-6 finish before this setter returns.
     return interfaces.CSSStyleDeclaration.call_setProperty(instance, runtime.DOMString.initInterned(property), value, webidl.Opt(typedefs.CSSOMString).notPassed());

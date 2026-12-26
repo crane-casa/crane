@@ -25,7 +25,7 @@ pub const Frame = struct {
 /// The page's frames (Page.getFrameTree), the main frame first, each
 /// before its children; in `ctx.arena`.
 pub fn frames(ctx: *Context, page: *Page) ![]Frame {
-    var r = try ctx.session.client.call("Page.getFrameTree", "{}", page.session_id, session_mod.command_timeout_ms);
+    var r = try ctx.session.client.call("Page.getFrameTree", "{}", page.session_id, ctx.look_timeout_ms);
     defer r.deinit();
     var out: std.ArrayList(Frame) = .empty;
     const result = r.result() orelse return out.items;

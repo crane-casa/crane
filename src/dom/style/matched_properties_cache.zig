@@ -848,6 +848,7 @@ fn parentCorresponds(hit: *MatchedPropertiesCache.Correspondence, parent: *const
     // adjust() and the base-appearance / forced-colors bits (Blink
     // IsCacheCompatible, WebKit inBaseAppearanceSubtree).
     if (cached.flags.in_base_appearance != parent.flags.in_base_appearance or
+        cached.font_size_origin != parent.font_size_origin or
         cached.flags.forced_colors_active != parent.flags.forced_colors_active or
         cached.flags.in_forced_colors_mode != parent.flags.in_forced_colors_mode or
         cached.flags.forced_color != parent.flags.forced_color or
@@ -904,6 +905,7 @@ pub fn differenceBetween(allocator: Allocator, style: *const ComputedStyle, fres
     if (style.flags.used_color_scheme != fresh.flags.used_color_scheme or style.flags.box_context != fresh.flags.box_context or
         style.flags.holds_items != fresh.flags.holds_items or style.flags.is_item != fresh.flags.is_item or
         style.flags.subgrid_ineligible != fresh.flags.subgrid_ineligible or style.flags.in_base_appearance != fresh.flags.in_base_appearance or
+        style.font_size_origin != fresh.font_size_origin or
         style.flags.forced_colors_active != fresh.flags.forced_colors_active or style.flags.in_forced_colors_mode != fresh.flags.in_forced_colors_mode or
         style.flags.forced_color != fresh.flags.forced_color or
         style.registered != fresh.registered) return .flags;
