@@ -595,9 +595,11 @@ pub const CookieJar = struct {
             // "The cookie's domain is not a public suffix" (RFC 6265bis 5.8.3
             // step 1), whose note has this case: the list was another one when
             // the cookie was stored. Nor is it sent to the suffix's own host:
-            // any host below may have set it. (Chrome and Firefox send it there,
-            // since both keep a cookie under its registrable domain or, without
-            // one, its host: CookieMonster::GetKey.)
+            // any host below may have set it. (Firefox reads no such cookie from
+            // its database: CookieCommons::GetBaseDomainFromHost. Chrome sends it
+            // to the suffix's own host, since it keeps a cookie under its
+            // registrable domain or, without one, its host: CookieMonster::GetKey.
+            // Safari's cookies are CFNetwork's, whose source is closed: not asked.)
             if (cookie.of_a_suffix) return false;
             if (!domain_matching.domainMatches(options.host, domain)) return false;
         }

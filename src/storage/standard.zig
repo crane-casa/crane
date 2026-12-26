@@ -335,9 +335,12 @@ pub const StorageKey = struct {
     /// came into the list.
     ///
     /// Chrome, Firefox and Safari name such a page's storage by its origin
-    /// alone, so that no list changes it (blink::StorageKey::Serialize, its case
-    /// 1; an OriginAttributes with no partitionKey; ClientOrigin, whose top is
-    /// the page's own origin). Crane's names have the site since 0.1.0.
+    /// alone, so that no list changes it: blink::StorageKey::Serialize, its case
+    /// 1 (chromium/src 74dd00cac68e); StoragePrincipalHelper.cpp's
+    /// ChooseOriginAttributes, which gives a partition to a third party alone
+    /// (mozilla-firefox/firefox 300cd2a1df86); NetworkStorageManager.cpp's
+    /// originDirectoryPath, by the page's origin and the origin of the page at the
+    /// top (WebKit 0ce4a04e4a14). Crane's names have the site since 0.1.0.
     ///
     /// None for a page inside another site's page. Its partition is the site at
     /// the top, and the older one was of several sites together: what a widget

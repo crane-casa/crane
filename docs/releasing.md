@@ -342,7 +342,7 @@ zig run tools/url/generate_psl.zig -- tmp/public_suffix_list.dat src/url/public_
 rm tmp/public_suffix_list.dat
 ```
 
-The tool refuses a list that is cut off, and writes a rule with letters outside ASCII as hosts are sent (`xn--55qx5d.cn`). `tests/url/nightly1_suffix_list_test.zig` holds the file to publicsuffix.org's own test vectors; it names four rules that came and one that went, and one of those can change again.
+The tool refuses a list that is cut off, and writes a rule with letters outside ASCII as hosts are sent (`xn--55qx5d.cn`). `tests/url/nightly1_suffix_list_test.zig` holds the file to publicsuffix.org's own test vectors. It names some rules that came and two that went, and one of those can change again.
 
 The nightly says each night how old the list is, and raises an ALERT when it is more than 60 days ([`tools/release/suffix_age.zig`](../tools/release/suffix_age.zig)).
 
@@ -351,7 +351,7 @@ The nightly says each night how old the list is, and raises an ALERT when it is 
 - A page that is not inside another site's page finds its `localStorage`, its databases and its caches again, under the name that they had (`StorageKey.keptName`, [`src/storage/standard.zig`](../src/storage/standard.zig)). The older Crane finds them there too, after a `--rollback`.
 - A page inside another site's page has the storage of the site that the new list gives, and that is empty at first. The older one was of several sites together.
 - A cookie for a whole domain that is a public suffix now is sent to nobody. It stays in the profile until it runs out.
-- A partitioned cookie is of the site at the top, and is not found under another one. So it is in Chrome.
+- A partitioned cookie is of the site at the top, and is not found under another one.
 
 ### The release notes
 

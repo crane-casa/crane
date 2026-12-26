@@ -13,8 +13,9 @@
 //! A rule is written as the host parser writes a host: a label with letters
 //! outside ASCII in its xn-- form (RFC 3492). As the list writes it, 公司.cn, it
 //! would never match one. Chromium's net/tools/tld_cleanup and Firefox's
-//! netwerk/dns/prepare_tlds.py do the same. Every rule is held to the host
-//! parser by tests/url/nightly1_suffix_list_test.zig.
+//! netwerk/dns/prepare_tlds.py do the same; WebKit has no list of its own and asks
+//! the system. Every rule is held to the host parser by
+//! tests/url/nightly1_suffix_list_test.zig.
 //!
 //! A list that is cut off, or that is something else, is refused, and nothing
 //! is written. std only.

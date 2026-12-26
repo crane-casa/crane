@@ -9,7 +9,8 @@ const std = @import("std");
 const epoch = std.time.epoch;
 
 /// Chrome and Firefox take a new list into each release, and theirs are weeks
-/// apart. It is made anew by hand here, before each release of Crane.
+/// apart; Safari has the system's (WebKit asks CFNetwork). It is made anew by hand
+/// here, before each release of Crane.
 pub const most_days = 60;
 
 pub const Age = struct {
