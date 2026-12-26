@@ -106,7 +106,7 @@ pub fn installDebugInfo(b: *std.Build, exe: *std.Build.Step.Compile, install: *s
 /// On the books it can cost memory: the kernel maps the whole piece at the first
 /// touch of it. An idle crane whose file was read from the disk by its own start
 /// held 27 MB of its code, and 88 when the file had just been written 8 MB at a
-/// time; 9 and 33 since what runs until it rests stands together (GitHub
+/// time; 9 and 39 since what runs until it rests stands together (GitHub
 /// #1704). The pages are the file's, which the system has once for every process
 /// and takes back when it wants the room.
 pub fn layOut(exe: *std.Build.Step.Compile) void {
