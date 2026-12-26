@@ -888,7 +888,10 @@ pub fn executeTests(
     else
         null;
     defer if (run_journal) |*j| j.deinit();
-    if (run_journal) |*j| j.build = journal_build;
+    if (run_journal) |*j| {
+        j.build = journal_build;
+        j.server_places = options.server_places;
+    }
 
     // A supervised child beats once per run (stall_watchdog.Heartbeat) into the
     // file its supervisor names: a file is `globals x variants` runs, each
@@ -1322,6 +1325,8 @@ const SelfStall = struct {
     /// Files in the run: a mark at or past this index is the teardown, which
     /// is no file's TIMEOUT.
     files: usize,
+    /// The run's places at the test server, for the record.
+    server_places: u32,
     journal_buf: [std.Io.Dir.max_path_bytes + 1]u8 = undefined,
     journal_len: usize = 0,
 
@@ -1349,6 +1354,7 @@ const SelfStall = struct {
             .status = .timeout,
             .message = message,
             .build = journal_build,
+            .server_places = self.server_places,
         }) catch return;
         const path: [*:0]const u8 = @ptrCast(self.journal_buf[0..self.journal_len :0].ptr);
         const fd = std.c.open(path, .{ .ACCMODE = .WRONLY, .APPEND = true, .CREAT = true }, @as(c_uint, 0o644));
@@ -1901,6 +1907,11 @@ fn run(init: std.process.Init) !u8 {
                 if (runner_allocator.tracesNote(builtin.mode, want_traces)) |note| print("{s}: {s}\n", .{ runner_build.binaryName(), note });
             },
         }
+        if (options.server_places > 0) {
+            print("{s}: {d} files at once, of all the runs on this host, have the test server hand their messages about; the others wait (server_share.zig, --server-places=N)\n", .{ runner_build.binaryName(), options.server_places });
+        } else {
+            print("{s}: as many files at once as there are have the test server hand their messages about (--server-places=0)\n", .{runner_build.binaryName()});
+        }
     }
 
     if (options.allocator_self_check and production) {
@@ -2048,7 +2059,7 @@ fn run(init: std.process.Init) !u8 {
     // Nobody supervises this process, so nobody else can end it: give it the
     // deadline a supervisor gives its child, on a thread of its own. It stays
     // up through teardown and the report, which are unbounded too.
-    var self_stall: SelfStall = .{ .files = discovery.test_files.items.len };
+    var self_stall: SelfStall = .{ .files = discovery.test_files.items.len, .server_places = options.server_places };
     const self_journal = try options.journalPath(allocator);
     defer if (self_journal) |p| allocator.free(p);
     if (self_journal) |p| self_stall.setJournal(p);
@@ -2208,6 +2219,8 @@ const Shard = struct {
     io: std.Io,
     options: *const Options,
     self_exe: []const u8,
+    /// Whether that is this very runner, and not a repeat series' other one.
+    this_runner: bool,
     worklist_path: []const u8,
     journal_path: []const u8,
     /// Shard-local order, so `paths[i]` is the test at local index `i`.
@@ -2268,6 +2281,7 @@ fn runShard(allocator: std.mem.Allocator, shard: Shard) !void {
             .journal = shard.journal_path,
             .output_dir = options.output_dir,
             .heartbeat = heartbeat_path,
+            .this_runner = shard.this_runner,
         });
 
         print("{s}running tests {d}..{d}\n", .{ shard.label orelse "--> ", next, total });
@@ -2323,6 +2337,7 @@ fn runShard(allocator: std.mem.Allocator, shard: Shard) !void {
             var j = try journal.Journal.append(allocator, shard.journal_path);
             defer j.deinit();
             j.build = journal_build;
+            j.server_places = shard.options.server_places;
             const message = try std.fmt.allocPrint(
                 allocator,
                 "supervisor killed a child that made no progress for {d}ms",
@@ -2370,6 +2385,7 @@ fn runShard(allocator: std.mem.Allocator, shard: Shard) !void {
         var j = try journal.Journal.append(allocator, shard.journal_path);
         defer j.deinit();
         j.build = journal_build;
+        j.server_places = shard.options.server_places;
         const message = try std.fmt.allocPrint(allocator, "process terminated: {any}", .{term});
         defer allocator.free(message);
         try j.record(.{
@@ -2496,7 +2512,7 @@ fn runQueue(
         .reporter = .{ .write = printText },
         .build = journal_build,
     });
-    const counts = try work_queue.writeMerged(allocator, options.output_dir, paths.len, journal_path, journal_build);
+    const counts = try work_queue.writeMerged(allocator, options.output_dir, paths.len, journal_path, journal_build, options.server_places);
     if (counts.duplicates > 0) print("\nSupervisor: WARNING: {d} record(s) of files already journalled; the first record of each file stands\n", .{counts.duplicates});
     if (outcome == .finished and counts.missing > 0) print("\nSupervisor: WARNING: {d} file(s) of the worklist have no record\n", .{counts.missing});
     return outcome;
@@ -2862,6 +2878,7 @@ fn superviseRepeat(
                 .io = io,
                 .options = &run_options,
                 .self_exe = exe,
+                .this_runner = side == .this,
                 .worklist_path = worklist_path,
                 .journal_path = run_journal,
                 .paths = paths,

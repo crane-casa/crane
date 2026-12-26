@@ -259,9 +259,8 @@ pub const Record = struct {
     /// How many files at once, of all the runs on the host, could have the
     /// test server hand their pages' messages about while this one ran
     /// (server_share.zig, `--server-places`); 0: as many as there were. Null
-    /// for a record the supervisor wrote and in journals written before the
-    /// field, when it was as many as there were. `Journal.record` stamps its
-    /// own number on a record that has none.
+    /// in journals written before the field, when it was as many as there
+    /// were. `Journal.record` stamps its own number on a record that has none.
     server_places: ?u32 = null,
 
     /// True when the file ran in crashtest mode (`MANIFEST.json` `items.crashtest`,
@@ -440,6 +439,7 @@ pub fn writeRecord(w: *std.Io.Writer, rec: Record) !void {
     }
     if (rec.build) |b| try w.print(",\"build\":\"{s}\"", .{b.toString()});
     if (rec.heap_rung) |r| try w.print(",\"heap_rung\":\"{t}\"", .{r});
+    if (rec.server_places) |n| try w.print(",\"server_places\":{d}", .{n});
     if (rec.crashtest) try w.writeAll(",\"crashtest\":true");
     if (rec.retry_skipped) try w.print(",\"retry_skipped\":\"{s}\"", .{retry_skipped_marker});
     if (rec.retry) |r| {
@@ -522,6 +522,7 @@ pub const Journal = struct {
         self.line.clearRetainingCapacity();
         var stamped = rec;
         if (stamped.build == null) stamped.build = self.build;
+        if (stamped.server_places == null) stamped.server_places = self.server_places;
         try writeRecord(&self.line.writer, stamped);
         try self.file.writeStreamingAll(host.io(), self.line.written());
     }
@@ -721,6 +722,10 @@ pub fn parseLines(allocator: Allocator, bytes: []const u8) !Log {
             },
             .heap_rung = switch (obj.get("heap_rung") orelse .null) {
                 .string => |r| HeapRung.fromString(r),
+                else => null,
+            },
+            .server_places = switch (obj.get("server_places") orelse .null) {
+                .integer => |n| std.math.cast(u32, n),
                 else => null,
             },
         });
