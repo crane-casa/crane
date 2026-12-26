@@ -652,6 +652,8 @@ pub const TestTree = struct {
         if (!self.in_pass) return 0;
         const n = self.nodeOf(node) orelse return 0;
         if (n.kind != .element or !n.has_style or self.waits(node, n)) return 0;
+        // (It has a style then, as in Crane after any read of it: element_style.of.)
+        if (!self.keeps_marks) n.styled = true;
         self.resolve(node, n);
         const value = self.valueOf(n);
         self.gives(n);
