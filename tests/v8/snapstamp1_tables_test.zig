@@ -154,6 +154,12 @@ test "the same number of callbacks in another layout has another layout digest" 
     try std.testing.expect(layoutOf(&two_and_one) != layoutOf(&.{ "A.f", "B.f", "B.g" }));
 }
 
+test "two callbacks in each other's place are another layout" {
+    // An interface's operations in another order: as many callbacks, and as many
+    // of each owner. V8 would call one for the other (GitHub #1816).
+    try std.testing.expect(layoutOf(&.{ "A.add", "A.remove", "B.f" }) != layoutOf(&.{ "A.remove", "A.add", "B.f" }));
+}
+
 test "a blob made against as many callbacks in another layout is refused, naming the layout" {
     const bytes = try readSnapshot();
     defer std.testing.allocator.free(bytes);
