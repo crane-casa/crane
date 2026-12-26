@@ -302,7 +302,10 @@ pub const State = struct {
         // Top-layer membership changes :modal, :popover-open and :fullscreen
         // with no DOM mutation: wake step 16 when CSS transitions/animations
         // are declared so they start without relying on volatile styles.
-        if (@import("style/engine.zig").declaresAnimations(self.owner)) @import("update_the_rendering.zig").requestFrame(self.owner);
+        const styles = @import("style/engine.zig");
+        if (styles.declaresAnimations(self.owner)) @import("update_the_rendering.zig").requestFrame(self.owner);
+        // And what is shown now may use pictures and fonts that nothing did (GitHub #1718).
+        styles.resource_loading.stale(self.owner);
     }
 
     /// `entry`, a pin, is a showing popover's or an open picker's from now on: its
