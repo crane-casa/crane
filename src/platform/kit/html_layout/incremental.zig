@@ -843,8 +843,9 @@ const Pass = struct {
                 .contents => return self.regenerateLevel(p, true),
                 else => {},
             }
-            // (An inline-level one is on a line whatever it is; what a part of a table would be is a block here.)
-            const what = if (style.display.outer == .block or style.display.box == .internal) self.builder.breakIn(child) else .other;
+            // (An inline-level one in the flow is on a line whatever it is; what a part of a table would be is a block here.)
+            const is_on_line = style.display.outer != .block and style.display.box != .internal and style.float == .none and style.position != .absolute and style.position != .fixed;
+            const what = if (is_on_line) .other else self.builder.breakIn(child);
             const box_kind, const out_of_flow = box_tree.Builder.kindOf(style, .no, what, !parent_box.isItemContainer());
             in_flow = out_of_flow == .no;
             block_level = box_kind == .block;
