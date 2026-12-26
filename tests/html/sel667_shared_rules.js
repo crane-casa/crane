@@ -108,6 +108,15 @@ globalThis.sharedRows = [
   ['wbr called a container', '<style>@container (min-width: 1px) { q { color: red } }</style><div style="width: 60px">aaaa<wbr style="container-type: size">bbbb</div>', 'style 0,0 0x0 | div 0,0 60x40 | wbr | all 40'],
   ['br, a block and a container', '<style>@container (min-width: 1px) { q { color: red } }</style><div>aaaa<br style="display: block; container-type: inline-size">bb</div>', 'style 0,0 0x0 | div 0,0 600x40 | br | all 40'],
   ['br in flex that contains its size', '<div style="display: inline-flex">aaaa<br style="contain: size">bb</div>', 'div 0,0 38.5x40 | br | all 40'],
+  // In a grid as in a flex container, but that its row is as high as what is in it where a ratio says less.
+  ['br in a grid', '<div style="display: inline-grid">aaaa<br>bb</div>', 'div 0,0 38.5x40 | br | all 40'],
+  ['br between spans in a grid', '<div style="display: inline-grid"><span>aa</span><br><span>bb</span></div>', 'div 0,0 19.3x60 | span 0,0 19.3x20 | br | span 0,40 19.3x20 | all 60', 'F: div 0,0 19.3x40 | span 0,0 19.3x20 | br | span 0,20 19.3x20 | all 40'],
+  ['br in a grid of two columns', '<div style="display: inline-grid; grid-template-columns: 50px 50px">aaaa<br>bb<span>cc</span></div>', 'div 0,0 100x40 | br | span 50,0 50x40 | all 40'],
+  ['wbr in a grid', '<div style="display: inline-grid; width: 30px">aaaa<wbr>bb</div>', 'div 0,0 30x40 | wbr | all 40'],
+  ['indent in a grid of two columns', '<div style="display: inline-grid; text-indent: 28px; grid-template-columns: auto auto">aaaa<span>bb</span>cc dd</div>', 'div 0,0 123.4x40 | span 76.2,0 47.3x20 | all 40'],
+  ['ratio grid, words', '<div style="display: grid; width: 50px; aspect-ratio: 2 / 1">aaaa bbbb cccc</div>', 'div 0,0 50x60 | all 60'],
+  ['grid beside a float, negative start', '<div><div style="float: right; width: 30px; height: 50px"></div><div style="display: grid; margin-left: -5px">a</div></div>', 'div 0,0 600x20 | div 570,0 30x50 | div 0,0 570x20 | all 50'],
+  ['grid too wide with an automatic start', '<div style="width: 100px"><div style="display: grid; width: 200px; margin-left: auto">a</div></div>', 'div 0,0 100x20 | div 0,0 200x20 | all 20'],
   // An item that is stretched is as high as its container, where a ratio says how high that is: a container of one line does not become higher for it.
   ['item with ratio, content higher', '<div style="display: flex"><div style="width: 50px; aspect-ratio: 1 / 2"><div style="height: 300px">a</div></div></div>', 'div 0,0 600x300 | div 0,0 50x300 | div 0,0 50x300 | all 300'],
   ['flex item with ratio, content higher', '<div style="display: flex"><div style="display: flex; width: 50px; aspect-ratio: 1 / 2"><div style="height: 300px">a</div></div></div>', 'div 0,0 600x300 | div 0,0 50x300 | div 0,0 9.6x300 | all 300'],
