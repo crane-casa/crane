@@ -608,23 +608,6 @@ pub fn setScriptingEnabled(instance: *runtime.Instance, enabled: bool) void {
 }
 
 // =============================================================================
-// Import Map Management (HTML Standard §8.1.6)
-// =============================================================================
-
-/// Check if import map has been acquired.
-pub fn hasImportMapAcquired(instance: *runtime.Instance) bool {
-    const internal = getInternal(instance) orelse return false;
-    return internal.import_map_acquired;
-}
-
-/// Mark import map as acquired.
-pub fn setImportMapAcquired(instance: *runtime.Instance) void {
-    if (getInternal(instance)) |internal| {
-        internal.import_map_acquired = true;
-    }
-}
-
-// =============================================================================
 // Content Security Policy Management (CSP Level 3)
 // =============================================================================
 

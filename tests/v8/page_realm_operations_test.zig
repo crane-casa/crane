@@ -4259,14 +4259,15 @@ const ResolveHost = struct {
     base_buffer: [64]u8 = undefined,
     base_len: usize = 0,
 
-    fn resolve(host: ?*anyopaque, r: runtime.Context, base_url: []const u8, specifier: []const u8, allocator: std.mem.Allocator) ?[]u8 {
+    fn resolve(host: ?*anyopaque, r: runtime.Context, base_url: []const u8, specifier: []const u8, allocator: std.mem.Allocator) ?protocol.MetaResolution {
         const self: *ResolveHost = @ptrCast(@alignCast(host.?));
         self.calls += 1;
         self.realm = r;
         self.base_len = @min(base_url.len, self.base_buffer.len);
         @memcpy(self.base_buffer[0..self.base_len], base_url[0..self.base_len]);
-        if (std.mem.eql(u8, specifier, "bad")) return null;
-        return std.fmt.allocPrint(allocator, "{s}?{s}", .{ base_url, specifier }) catch null;
+        if (std.mem.eql(u8, specifier, "none")) return null;
+        if (std.mem.eql(u8, specifier, "bad")) return .{ .refused = allocator.dupe(u8, "'bad' is in no map") catch return null };
+        return .{ .url = std.fmt.allocPrint(allocator, "{s}?{s}", .{ base_url, specifier }) catch return null };
     }
 };
 
@@ -4310,8 +4311,9 @@ test "protocol: import.meta.resolve is a builtin that asks the host with the mod
     const calls = host.calls;
     try expectEval(r, "try { resolve(Symbol('s')); 'resolved' } catch (e) { e.constructor.name }", "TypeError");
     try std.testing.expectEqual(calls, host.calls);
-    // The host's failure is a TypeError.
-    try expectEval(r, "try { resolve('bad'); 'resolved' } catch (e) { e.constructor.name }", "TypeError");
+    // The host's failure is a TypeError, in the host's words if it has any.
+    try expectEval(r, "try { resolve('bad'); 'resolved' } catch (e) { e.constructor === TypeError && e.message }", "'bad' is in no map");
+    try expectEval(r, "try { resolve('none'); 'resolved' } catch (e) { e.constructor === TypeError && e.message }", "Failed to resolve module specifier");
     try expectEval(r, "delete globalThis.resolve && delete globalThis.meta", "true");
 }
 

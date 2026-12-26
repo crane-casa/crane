@@ -719,10 +719,12 @@ fn addRunInputTree(b: *std.Build, run: *std.Build.Step.Run, inputs: *ConfigureIn
 /// worktrees leave that submodule uninitialized, and tests reading it skip
 /// when absent.
 fn addSuiteRuntimeInputs(b: *std.Build, run: *std.Build.Step.Run, launch: *const TestLaunch, suite_name: []const u8, groups: []const SuiteGroup) void {
-    // tests/wpt_runner harness modules: config.zig reads the worklist,
+    // tests/wpt_runner harness modules: config.zig reads the worklist and
+    // the script that makes it (which folders it leaves out),
     // build_compare.zig reads the build-differences table.
     if (std.mem.startsWith(u8, suite_name, "wpt_runner-")) {
         run.addFileInput(b.path("tests/wpt_0_1_worklist.txt"));
+        run.addFileInput(b.path("tools/wpt_subset.py"));
         run.addFileInput(b.path("tools/wpt_build_differences.txt"));
         run.addFileInput(b.path("tools/wpt_handle_leaks_baseline.txt"));
         run.addFileInput(b.path("tools/wpt_handle_unsettled.txt"));

@@ -873,6 +873,14 @@ pub const AgentClock = extern struct {
     wall_now: *const fn (context: ?*anyopaque) callconv(.c) i64,
 };
 
+/// What `HostHooks.importMetaResolve` answers, OWNED (the allocator it was given).
+pub const MetaResolution = union(enum) {
+    /// The URL, serialized.
+    url: []u8,
+    /// The message of the TypeError.
+    refused: []u8,
+};
+
 /// The host's side of the ECMAScript host hooks, installed per agent. A hook
 /// whose capability the engine lacks is never called.
 pub const HostHooks = struct {
@@ -897,10 +905,12 @@ pub const HostHooks = struct {
     /// serialization of url." Resolving reads only moduleScript's settings
     /// object - `realm`'s - and its base URL, which import.meta.url
     /// serializes: the engine passes those. The result is OWNED
-    /// (`allocator`); null is the failure "resolve a module specifier"
-    /// throws, which the engine throws as a TypeError. An engine that does
-    /// not call this makes no `resolve` on import.meta.
-    importMetaResolve: ?*const fn (host: ?*anyopaque, realm: Context, base_url: []const u8, specifier: []const u8, allocator: std.mem.Allocator) ?[]u8 = null,
+    /// (`allocator`): the URL, or the message of the TypeError "resolve a
+    /// module specifier" throws, which the engine makes and throws. Null - the
+    /// host has no memory, or no settings object for the realm - is a
+    /// TypeError in the engine's words. An engine that does not call this
+    /// makes no `resolve` on import.meta.
+    importMetaResolve: ?*const fn (host: ?*anyopaque, realm: Context, base_url: []const u8, specifier: []const u8, allocator: std.mem.Allocator) ?MetaResolution = null,
     /// HostPromiseRejectionTracker [promise_rejection_tracking]. `promise`
     /// OWNED. `reason` OWNED: on "reject" the rejection value - the promise's
     /// [[PromiseResult]] from then on, which the host keeps beside the promise
