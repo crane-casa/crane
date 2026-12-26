@@ -6,6 +6,9 @@
 const std = @import("std");
 const testing = std.testing;
 const give_up = @import("give_up");
+const browser_mod = @import("browser");
+const dom = @import("dom");
+const requests = @import("fetch").internal.request;
 const cdp = @import("cdp_client.zig");
 const events = @import("page_events.zig");
 const Tab = @import("cmds1_tabs.zig").Tab;
@@ -154,6 +157,44 @@ test "a page goes to no address that one of its sessions refuses, whoever has sp
     const asked = try scene.fx.site.takeAsked(testing.allocator);
     defer testing.allocator.free(asked);
     try testing.expect(std.mem.indexOf(u8, asked, "/refused") == null);
+}
+
+/// The network that a request of the tab meets. The page itself would need a clock to say it.
+const Network = struct {
+    tab: browser_mod.Browser.TabId,
+    conditions: ?requests.NetworkConditions = null,
+
+    fn look(context: ?*anyopaque, browser: *browser_mod.Browser) void {
+        const self: *Network = @ptrCast(@alignCast(context.?));
+        const own = dom.browser_state.browsingContextOf(browser.traversableWindow(self.tab) orelse return) orelse return;
+        self.conditions = requests.resolveNetworkConditions(testing.allocator, own.host_overrides.network_rules.items, "http://a.test/") catch null;
+    }
+};
+
+test "a page's network is as late and as narrow as any of its sessions has asked for, whoever came first" {
+    var scene: Scene = .{};
+    try scene.start(kinds[0]);
+    defer scene.fx.stop();
+    const Asked = struct { offline: bool = false, latency: i64, downloadThroughput: i64, uploadThroughput: i64 };
+    // One has the longer latency and the other the narrower download; one alone says something of the upload.
+    const late: Asked = .{ .latency = 600, .downloadThroughput = 240_000, .uploadThroughput = -1 };
+    const narrow: Asked = .{ .latency = 200, .downloadThroughput = 60_000, .uploadThroughput = 30_000 };
+    const both: requests.NetworkConditions = .{ .latency_ms = 600, .download_bps = 60_000, .upload_bps = 30_000 };
+    const late_alone: requests.NetworkConditions = .{ .latency_ms = 600, .download_bps = 240_000 };
+    for ([_]Tab{ scene.one, scene.two }) |session| _ = try session.ok("Network.enable", .{});
+    for ([_][2]Tab{ .{ scene.one, scene.two }, .{ scene.two, scene.one } }) |order| {
+        var network: Network = .{ .tab = scene.fx.tab };
+        for ([_]Asked{ late, narrow }, order) |asked, session| _ = try session.ok("Network.emulateNetworkConditions", asked);
+        try scene.fx.host.call(&network, Network.look);
+        try testing.expectEqual(both, network.conditions.?);
+        // The other way round, and then one of them asks for nothing more.
+        for ([_]Asked{ narrow, late }, order) |asked, session| _ = try session.ok("Network.emulateNetworkConditions", asked);
+        try scene.fx.host.call(&network, Network.look);
+        try testing.expectEqual(both, network.conditions.?);
+        _ = try order[0].ok("Network.emulateNetworkConditions", .{ .offline = false, .latency = 0, .downloadThroughput = -1, .uploadThroughput = -1 });
+        try scene.fx.host.call(&network, Network.look);
+        try testing.expectEqual(late_alone, network.conditions.?);
+    }
 }
 
 test "the headers of two sessions go out together, and a session takes its own alone with it" {

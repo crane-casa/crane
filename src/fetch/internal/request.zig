@@ -432,10 +432,11 @@ pub const NetworkRule = struct {
 /// The emulated network conditions for `url`: the first rule whose pattern
 /// matches it, or none; where several clients set rules, the first of each,
 /// and all of these hold (GitHub #1780). So it is offline where one client has
-/// it so, as in Chrome 160, whatever another one says, and else as slow as the
-/// slowest has it. Of two latencies Chrome has the first session's, and the
-/// other client's command, which it answers with success, does nothing.
-/// Firefox and Safari have no such command.
+/// it so, as in Chrome 160, whatever another one says, and else has the longest
+/// latency and the smallest throughput that one asked for ([ruling cmds1-53]).
+/// Chrome has the first session's of these, and the other client's command,
+/// which it answers with success, does nothing. Firefox and Safari have no such
+/// command.
 ///
 /// Of one client's: Chrome's ThrottlingProfile::FindInterceptor walks
 /// its matchers in the rules' order, one per rule (each rule's conditions
