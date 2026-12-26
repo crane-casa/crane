@@ -4339,6 +4339,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "host", .module = testing_graph.host },
             .{ .name = "clock", .module = testing_graph.clock },
             .{ .name = "service_worker", .module = testing_graph.service_worker },
+            .{ .name = "storage", .module = testing_graph.storage },
             .{ .name = "html", .module = testing_graph.html },
             .{ .name = "html_core", .module = testing_graph.html_core },
             .{ .name = "runtime", .module = testing_graph.runtime },
@@ -4631,6 +4632,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "storage", .module = testing_graph.storage },
             // infra.tombstones: the slot counts of storage's long-lived maps.
             .{ .name = "infra", .module = testing_graph.infra },
+            .{ .name = "platform", .module = testing_graph.platform },
         };
         if (addTestFilesFromDirCompile(b, test_step, "tests/storage", target, &storage_imports, false, test_selection) catch |err| blk: {
             std.debug.print("Warning: Failed to add storage test files: {}\n", .{err});
