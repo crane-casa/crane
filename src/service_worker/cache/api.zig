@@ -715,29 +715,9 @@ pub fn put(cache_object: *runtime.Instance, handle: CacheHandle, request: Reques
     const realm = cache_object.ctx;
     var scope = try Scope.of(realm);
     defer scope.deinit();
-    const allocator = realm.allocator;
-    // 1-3. innerRequest.
-    var stored_request = try storedRequestFromInfo(realm, request);
-    errdefer stored_request.deinit(allocator);
-    // 4. An http(s) URL, GET.
-    if (!isHttpScheme(stored_request.url) or !std.mem.eql(u8, stored_request.method, "GET")) return error.TypeError;
     // 5. innerResponse.
     const inner: *InternalResponse = @ptrCast(@alignCast(dom.fetch_objects.responseOf(response) orelse return error.TypeError));
-    // 6. A partial response.
-    if (inner.status == 206) return error.TypeError;
-    // 7. Vary: *.
-    if (try varyHasStar(allocator, inner)) return error.TypeError;
-    // 8. A body that is disturbed or locked.
-    if (try interfaces.Response.get_bodyUsed(response)) return error.TypeError;
-    if (try interfaces.Response.get_body(response)) |stream| {
-        if (try interfaces.ReadableStream.get_locked(stream)) return error.TypeError;
-    }
-    // 9. clonedResponse, its body still to come.
-    var stored_response = try storedResponseOf(allocator, inner);
-    errdefer stored_response.deinit(allocator);
-    const op = try PutOp.create(realm, handle, &.{stored_request}, &.{stored_response});
-    stored_request = undefined;
-    stored_response = undefined;
+    const op = try putOpOf(realm, handle, request, response, inner);
     defer op.release();
     // 10-11. A non-null body: read all its bytes - which locks and disturbs
     // the response's body - then 19, the batch. An opaque response's body
@@ -753,6 +733,32 @@ pub fn put(cache_object: *runtime.Instance, handle: CacheHandle, request: Reques
     }
     op.maybeCommit();
     return op.promise();
+}
+
+/// put() steps 1 to 9: the operation, which has the stored request and the
+/// stored response, its body still to come. Whatever fails before it has them
+/// frees them here, and nothing after: reading the body fails too, where the
+/// worker's agent has been told to end (GitHub #1568).
+fn putOpOf(realm: runtime.Context, handle: CacheHandle, request: RequestInfo, response: *runtime.Instance, inner: *InternalResponse) !*PutOp {
+    const allocator = realm.allocator;
+    // 1-3. innerRequest.
+    var stored_request = try storedRequestFromInfo(realm, request);
+    errdefer stored_request.deinit(allocator);
+    // 4. An http(s) URL, GET.
+    if (!isHttpScheme(stored_request.url) or !std.mem.eql(u8, stored_request.method, "GET")) return error.TypeError;
+    // 6. A partial response.
+    if (inner.status == 206) return error.TypeError;
+    // 7. Vary: *.
+    if (try varyHasStar(allocator, inner)) return error.TypeError;
+    // 8. A body that is disturbed or locked.
+    if (try interfaces.Response.get_bodyUsed(response)) return error.TypeError;
+    if (try interfaces.Response.get_body(response)) |stream| {
+        if (try interfaces.ReadableStream.get_locked(stream)) return error.TypeError;
+    }
+    // 9. clonedResponse.
+    var stored_response = try storedResponseOf(allocator, inner);
+    errdefer stored_response.deinit(allocator);
+    return PutOp.create(realm, handle, &.{stored_request}, &.{stored_response});
 }
 
 /// add(request) (5.4.3): addAll([request]), resolving with undefined.
