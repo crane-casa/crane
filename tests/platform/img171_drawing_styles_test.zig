@@ -154,6 +154,23 @@ test "a style sheet is read as CSS is" {
     try expectColor(text.items, lime);
 }
 
+/// The rules of W3C's test of ancestors, children and neighbours in a style sheet (SVG 1.1, styling-css-03-b), where each of six shapes is to be green, and
+/// red says what went wrong. Here green is lime.
+const w3c = "<style>.mummy {fill:lime} .mummy rect {fill:red} .mummy > .thischild {fill:lime} .child {fill:red} .gap > .thischild {fill:lime} " ++
+    ".daddy {fill:red} .daddy > .tertius {fill:lime} .primus + .secundus {fill:lime} .daddy :first-child {fill:lime}</style>";
+
+test "the six shapes of W3C's test of ancestors, children and neighbours are green" {
+    const circle = "<circle cx=\"10\" cy=\"10\" r=\"10\"/>";
+    for (comptime [_][]const u8{
+        w3c ++ "<g class=\"mummy\">" ++ square("class=\"thischild\"") ++ "</g>",
+        w3c ++ "<g class=\"mummy\"><rect class=\"thischild\"/>" ++ circle ++ "</g>",
+        w3c ++ "<g class=\"mummy\"><rect class=\"thischild\"/><circle/><g class=\"child\"><g class=\"generation gap\">" ++ square("class=\"thischild\"") ++ "</g></g></g>",
+        w3c ++ "<g class=\"daddy\"><circle class=\"primus\" cx=\"10\" cy=\"10\" r=\"10\"/></g>",
+        w3c ++ "<g class=\"daddy\"><circle class=\"primus\"/>" ++ square("class=\"secundus\"") ++ "</g>",
+        w3c ++ "<g class=\"daddy\"><circle class=\"primus\"/><rect class=\"secundus\"/><path class=\"tertius\" d=\"M0 0h20v20h-20z\"/></g>",
+    }) |content| try expectColor(content, lime);
+}
+
 test "a rule that asks for more than one class is not one for the last of them" {
     // (Where the rest is there too, the browsers take the rule and Crane does not.)
     for (comptime [_][]const u8{
