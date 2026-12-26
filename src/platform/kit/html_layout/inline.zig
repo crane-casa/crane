@@ -1007,7 +1007,7 @@ const Breaker = struct {
         for (list, self.lines.items) |*own, *line| own.* = .{
             .top = line.top,
             .bottom = line.top + line.height,
-            .baseline = line.baseline,
+            .baseline = if (line.visible) line.baseline else std.math.nan(f64),
             .block = if (line.block) pieces[line.start].box else box_tree.none,
         };
         try self.ctx.tree.keepLineBoxes(general, self.index, list);

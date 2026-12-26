@@ -218,7 +218,8 @@ pub const Reach = struct {
 };
 
 /// A line of a block container, from the top of its content box, with its baseline from its own
-/// top; and the block that it is the line of, for one in an inline box (`inline.Line.block`).
+/// top (NaN where nothing is on it); and the block that it is the line of, for one in an inline box
+/// (`inline.Line.block`).
 pub const LineBox = struct { top: f64, bottom: f64, baseline: f64, block: Index = box_tree.none };
 
 /// Where a box is that more than one column has something of.
@@ -1127,7 +1128,8 @@ const Baseline = struct {
                 .line => {
                     const lines = list.tree.line_boxes.get(unit.box).?;
                     const line = &lines[unit.count];
-                    if (line.bottom > line.top) self.hears(i, line.baseline);
+                    // (One of text has a baseline though it is no pixel high: `line-height: 0`.)
+                    if (line.bottom > line.top or line.block == box_tree.none and !std.math.isNan(line.baseline)) self.hears(i, line.baseline);
                 },
                 .solid, .across => if (block.baselineGiven(list.tree, unit.box, self.asked)) |down| self.hears(i, down),
                 .begin => if (list.tree.get(unit.box).isItemContainer() or list.tree.get(unit.box).part() == .table or list.tree.columns.contains(unit.box)) {
@@ -1522,8 +1524,8 @@ const Moving = struct {
                 try filling.stitch(filling.runner.places[unit].row);
                 break :where self.shiftOf(filling.runner.settled(filling.inAll(filling.placeMet(unit, y)), false), y);
             } else self.around(index);
-            const begins = filling.cornerOf(0);
-            try self.boxes.put(self.scratch, index, .{ .by = .{ .x = if (by_left) static.x else begins.x, .y = if (by_top) static.y else begins.y + self.droppedAround(index) } });
+            // (Where an inset says it, it stands where it stood: also in a container that begins further down now, for the one around that has kept its place.)
+            try self.boxes.put(self.scratch, index, .{ .by = .{ .x = if (by_left) static.x else 0, .y = if (by_top) static.y else self.droppedAround(index) } });
         }
     }
 
