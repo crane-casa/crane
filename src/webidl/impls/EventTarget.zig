@@ -2001,8 +2001,35 @@ fn dispatchTrustedLegacyTargetOverride(window: *runtime.Instance, event: *runtim
     return dispatchEventWithTrust(window, event, true, null, document, dom_module.event_dispatch.DispatchPath.any_world, .no);
 }
 
+/// The dispatch of an event for steps that go by whether a listener threw: DOM's
+/// "legacyOutputDidListenersThrowFlag", which inner invoke sets as it reports
+/// what one threw. IndexedDB alone has it: a transaction is aborted when a
+/// listener of its event threw, and committed otherwise when it has no request
+/// left (5.7 step 10.6, 5.9 step 8, 5.10 step 8).
+///
+/// Departure, golden rule 2 [ruling cmds1-29]: a listener that did not run to
+/// its end because its host ended it, or did not let it begin, sets the flag as
+/// one that threw, and the microtasks behind it do. "Abort a running script"
+/// (HTML 8.1.4.5) throws nothing: by the letter such a listener has returned,
+/// and what it had asked for by then is all of the transaction. A page that is
+/// closed in the middle of an upgrade, or a worker that is terminated there,
+/// would leave a version with half of its stores to every page after it
+/// (GitHub #1581). Of a listener that was ended, Chrome 160 and Firefox 162
+/// keep nothing (Blink's JSBasedEventListener::Invoke sets the flag for all that
+/// its TryCatch caught, a termination too; Gecko's EventListenerManager::
+/// HandleEventSingleListener for a call that failed). Of a microtask behind it
+/// they do keep what it had asked for: Firefox always, Chrome where the page
+/// goes on. An upgrade that awaits its requests, as one does with any of the
+/// libraries, runs in those microtasks, so half of it is as wrong there.
 fn dispatchTrustedWithThrows(target: *runtime.Instance, event: *runtime.Instance, did_throw: *bool) anyerror!bool {
-    return dispatchEventWithTrust(target, event, true, did_throw, null, dom_module.event_dispatch.DispatchPath.any_world, .no);
+    // The agent's, for the target may be gone after its listeners ran.
+    const agent = target.ctx.agent;
+    const cut_short = if (agent) |own| engine.scriptsCutShort(own) else 0;
+    const not_canceled = try dispatchEventWithTrust(target, event, true, did_throw, null, dom_module.event_dispatch.DispatchPath.any_world, .no);
+    if (agent) |own| if (engine.scriptsCutShort(own) != cut_short) {
+        did_throw.* = true;
+    };
+    return not_canceled;
 }
 
 /// dispatchEvent()'s steps with isTrusted given: false for script (DOM 2.8
