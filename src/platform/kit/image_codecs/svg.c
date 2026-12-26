@@ -14,6 +14,8 @@
 #include <limits.h>
 #include <setjmp.h>
 #include <stdint.h>
+/* As the library is built (image_codecs_build.zig): what it has against entities. */
+#define XML_GE 1
 #include <expat.h>
 #include "image_codecs.h"
 #include "svg_styles.h"
@@ -97,6 +99,8 @@ struct crane_svg {
     NSVGattrib *deeper;
     size_t deep, deep_room;
     double ratio;
+    /* What the XML parser does for each tag because of the document type (`declared`). */
+    double tag_steps;
     /* How many gradients the library has in its list, which it goes along from one end. */
     double gradients;
     /* What the drawing has cost until now, and may (`spend`). */
@@ -167,13 +171,36 @@ static void stop(struct crane_svg *self, int failure) {
     XML_StopParser(self->xml, XML_FALSE);
 }
 
+/* The XML parser's own work, which is a square where the file wants it to be. For each
+ * tag, shown or not, it goes along all attributes that the document type declares for
+ * the element (CVE-2026-141595 is a part of that), and takes longer with one that is a
+ * namespace or in one, whose name it reads and writes anew. Here each tag has what all
+ * elements have. */
+static void declared(void *user, const char *element, const char *attribute, const char *type, const char *value, int required) {
+    struct crane_svg *self = user;
+    const int of_namespace = strchr(attribute, ':') || !strcmp(attribute, "xmlns");
+    (void)element;
+    (void)type;
+    (void)required;
+    self->tag_steps += of_namespace ? 128 + 2 * (value ? (double)strlen(value) : 0) : 4;
+}
+
+/* A tag has been read; the names of its attributes have those of their namespaces. */
+static int spend_tag(struct crane_svg *self, const char **attr) {
+    double steps = 20 + self->tag_steps;
+    for (size_t i = 0; attr[i]; i += 2) steps += 4 * (double)strlen(attr[i]);
+    if (spend(self, steps)) return 1;
+    stop(self, CRANE_CORRUPT);
+    return 0;
+}
+
 /* The style sheets, wherever they stand: they hold for what is before them too, and
  * are read before all else. */
 static void sheet_start(void *user, const char *qualified, const char **attr) {
     struct crane_svg *self = user;
     const char *name = svg_name(qualified);
     ++self->depth;
-    if (self->sheet || !name || strcmp(name, "style")) return;
+    if (!spend_tag(self, attr) || self->sheet || !name || strcmp(name, "style")) return;
     for (size_t i = 0; attr[i]; i += 2) {
         const char *is = attr[i + 1];
         if (!strcmp(attr[i], "media") && strcmp(is, "") && strcmp(is, "all") && strcmp(is, "screen")) return;
@@ -242,6 +269,7 @@ static void start(void *user, const char *qualified, const char **attr) {
     struct crane_svg *self = user;
     const char *name = svg_name(qualified);
     ++self->depth;
+    if (!spend_tag(self, attr)) return;
     if (!self->root) {
         if (!name || strcmp(name, "svg")) return stop(self, CRANE_CORRUPT);
         self->root = 1;
@@ -281,7 +309,13 @@ static int read_xml(struct crane_svg *self, const unsigned char *data, size_t le
     self->xml = XML_ParserCreate_MM(NULL, &memory, "\x1f");
     if (!self->xml) return CRANE_OOM;
     self->depth = 0;
+    self->tag_steps = 0;
     XML_SetUserData(self->xml, self);
+    XML_SetAttlistDeclHandler(self->xml, declared);
+    /* An entity's text is no more than ten times the file, once all is eight megabytes.
+     * Expat has a hundred, which is seconds for a megabyte; libxml2, with which Chrome
+     * reads a drawing, five times after one megabyte. */
+    XML_SetBillionLaughsAttackProtectionMaximumAmplification(self->xml, 10);
     if (sheets) XML_SetElementHandler(self->xml, sheet_start, sheet_end);
     else XML_SetElementHandler(self->xml, start, end);
     if (sheets) XML_SetCharacterDataHandler(self->xml, sheet_text);
