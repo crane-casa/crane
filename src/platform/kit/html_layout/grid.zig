@@ -1644,8 +1644,8 @@ const Grid = struct {
     // ------------------------------------------------------------------
 
     /// The border box of `item` on side `s` where it is as large as its area, which is `height`
-    /// high where that is known.
-    fn stretched(self: *const Grid, item: *const Item, s: usize, height: ?f64) f64 {
+    /// high where that is known. `measured`: how high its contents are was asked in this layout.
+    fn stretched(self: *const Grid, item: *const Item, s: usize, height: ?f64, measured: bool) f64 {
         const tree = self.ctx.tree;
         const box = tree.get(item.box);
         const style = box.style;
@@ -1667,7 +1667,7 @@ const Grid = struct {
             const sizes: ?block.Intrinsic = if (box.replaced == .no and block.isHeldByContents(style)) .{ .min = record.least, .max = record.most } else null;
             return frame + block.within(style, own, area, extra[0], sizes, own);
         }
-        const itself: ?f64 = if (block.isHeldHigh(style) and !std.math.isNan(record.measured.contents)) record.measured.contents else null;
+        const itself: ?f64 = if (measured and block.isHeldHigh(style) and !std.math.isNan(record.measured.contents)) record.measured.contents else null;
         return frame + block.withinHeight(style, own, area, extra[1], itself);
     }
 
@@ -1677,7 +1677,7 @@ const Grid = struct {
     fn toMeasure(self: *Grid, item: *Item) bool {
         const by_baseline = isByBaseline(item);
         const height = if (by_baseline) self.heightAlone(item) else null;
-        const width = if (self.fills(item, 0, height != null)) self.stretched(item, 0, height) else nan;
+        const width = if (self.fills(item, 0, height != null)) self.stretched(item, 0, height, false) else nan;
         self.offer = .{ .width = self.areaOf(item, 0), .height = height, .quirk_height = height, .baseline = self.baselineAsked(item) };
         if (flex.wasMeasured(self.ctx.tree, item.box, &.{
             .available_width = self.offer.width,
@@ -1690,7 +1690,8 @@ const Grid = struct {
         if (self.step == .down_again or self.constraint != .none) record.measured_before = true;
         record.offered = .{ .width = width, .definite = height != null };
         if (height) |high| if (self.fills(item, 1, true)) {
-            record.offered.height = self.stretched(item, 1, high);
+            // (What its record says of its contents may be of an earlier layout. `give` holds it to them once they are known.)
+            record.offered.height = self.stretched(item, 1, high, false);
         };
         self.current = item;
         self.asked_for = .height;
@@ -1838,8 +1839,8 @@ const Grid = struct {
         const record = self.ctx.tree.itemOf(item.box).?;
         const height = self.areaOf(item, 1);
         record.offered = .{
-            .width = if (self.fills(item, 0, true)) self.stretched(item, 0, height) else nan,
-            .height = if (self.fills(item, 1, true)) self.stretched(item, 1, height) else nan,
+            .width = if (self.fills(item, 0, true)) self.stretched(item, 0, height, true) else nan,
+            .height = if (self.fills(item, 1, true)) self.stretched(item, 1, height, true) else nan,
             .definite = true,
         };
         self.offer = .{ .width = self.areaOf(item, 0), .height = height, .quirk_height = height, .baseline = self.baselineAsked(item) };
