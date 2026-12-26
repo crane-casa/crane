@@ -459,11 +459,12 @@ fn bars() !Text {
 }
 
 test "the rows of a drawing are as NanoSVG's own loop draws them, to the pixel" {
-    // (What it drew of the same files, before Crane had a loop of its own; as 2,105 drawings of WPT and of real pages, which are not here.)
+    // (What it drew of the same files, before Crane had a loop of its own; as 2,105 drawings of WPT and of real pages, which are not here. But for the empty
+    // pixels, which the library gives the color of those beside them.)
     inline for (.{
-        .{ star, .{ "evenodd", "#f00" }, 0x869806283b3ed3c8 },
-        .{ star, .{ "nonzero", "#00f" }, 0xfecdcd93d0d073f4 },
-        .{ bars, .{}, 0x3aa9958bba6724e2 },
+        .{ star, .{ "evenodd", "#f00" }, 0x9df5244011ad52ad },
+        .{ star, .{ "nonzero", "#00f" }, 0x23a383d182eef1ab },
+        .{ bars, .{}, 0x6515008fab9f67c5 },
     }) |case| {
         var text: Text = try @call(.auto, case[0], case[1]);
         defer text.deinit(testing.allocator);
@@ -484,7 +485,6 @@ test "an edge that is almost level breaks no drawing" {
     try testing.expectEqual(platform.ImageDecodeStatus.complete, image.status);
     for (0..10) |y| for (0..10) |x| {
         const pixel = image.pixels.slice()[(y * 10 + x) * 4 ..][0..4].*;
-        // (Beside what is drawn the library leaves its color, with nothing of it to be seen.)
-        if (y < 5) try testing.expectEqual(@as(u8, 0), pixel[3]) else try testing.expectEqual([4]u8{ 255, 0, 0, 255 }, pixel);
+        try testing.expectEqual(if (y < 5) [4]u8{ 0, 0, 0, 0 } else [4]u8{ 255, 0, 0, 255 }, pixel);
     };
 }
