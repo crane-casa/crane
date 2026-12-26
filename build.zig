@@ -1146,7 +1146,7 @@ fn sourceFileName(b: *std.Build, path: std.Build.LazyPath, name: []const u8) []c
 /// modules lacks (GitHub #817). A root that says itself that it is not stripped
 /// keeps its own too: its tests read the debug information of the program that
 /// they are. Called once every program exists.
-fn stripTests(b: *std.Build, launch: *const TestLaunch) void {
+fn stripTests(b: *std.Build, launch: *const TestLaunch, steps: []const *std.Build.Step) void {
     var imported: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
     var pending: std.ArrayList(*std.Build.Module) = .empty;
     for (launch.test_exes.items) |test_exe| pending.append(b.allocator, test_exe.root_module) catch @panic("OOM");
@@ -1167,6 +1167,59 @@ fn stripTests(b: *std.Build, launch: *const TestLaunch) void {
         test_exe.root_module.strip = true;
         run.addArg("--stripped");
     }
+    for (steps) |step| checkStripped(b, step, &imported);
+}
+
+/// Under -Dstrip-tests, fails `step`, one that runs or makes test suites, for
+/// every program and library with the engine's Zig in it that it makes with
+/// debug information all the same: the suites' own have none (`stripTests`), and
+/// what they link or start is read by nobody either. The C library of tests/c_abi
+/// kept it, and where LLVM makes the code that one library took 20 GB of memory
+/// and 22 minutes in place of 11 GB and two (GitHub #1751). `imported`: the roots
+/// that another program imports, which keep theirs. A root whose debug
+/// information is read says so, with `.strip = false`.
+fn checkStripped(b: *std.Build, step: *std.Build.Step, imported: *const std.AutoHashMapUnmanaged(*std.Build.Module, void)) void {
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var stack: std.ArrayList(*std.Build.Step) = .empty;
+    stack.append(b.allocator, step) catch @panic("OOM");
+    while (stack.pop()) |reached| {
+        if ((seen.getOrPut(b.allocator, reached) catch @panic("OOM")).found_existing) continue;
+        stack.appendSlice(b.allocator, reached.dependencies.items) catch @panic("OOM");
+        const compile = reached.cast(std.Build.Step.Compile) orelse continue;
+        const root = compile.root_module;
+        appendLinked(b, root, &stack);
+        // One that nothing asks for its binary makes no code (`addCompileCheck`).
+        if (root.strip != null or imported.contains(root) or compile.generated_bin == .none) continue;
+        if (findModuleByRoot(b.allocator, root, "src/dom/root.zig") == null) continue;
+        step.dependOn(&b.addFail(b.fmt("-Dstrip-tests: `{s}` makes {s} ({s}) with debug information that nobody reads: strip its root module, or say with `.strip = false` who does", .{ step.name, compile.name, moduleRootName(b, root) })).step);
+    }
+}
+
+/// The steps that make what a program of root module `root` links and what its
+/// modules are written by, onto `steps`: the build system adds them to a compile's
+/// dependencies only after `build` has returned.
+fn appendLinked(b: *std.Build, root: *std.Build.Module, steps: *std.ArrayList(*std.Build.Step)) void {
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
+    defer seen.deinit(b.allocator);
+    var modules: std.ArrayList(*std.Build.Module) = .empty;
+    defer modules.deinit(b.allocator);
+    modules.append(b.allocator, root) catch @panic("OOM");
+    while (modules.pop()) |module| {
+        if ((seen.getOrPut(b.allocator, module) catch @panic("OOM")).found_existing) continue;
+        modules.appendSlice(b.allocator, module.import_table.values()) catch @panic("OOM");
+        if (module.root_source_file) |file| appendMaker(b, file, steps);
+        for (module.link_objects.items) |object| switch (object) {
+            .other_step => |made| steps.append(b.allocator, &made.step) catch @panic("OOM"),
+            .static_path, .assembly_file => |file| appendMaker(b, file, steps),
+            .system_lib, .c_source_file, .c_source_files, .win32_resource_file => {},
+        };
+    }
+}
+
+/// The step that writes `file`, when one does, onto `steps`.
+fn appendMaker(b: *std.Build, file: std.Build.LazyPath, steps: *std.ArrayList(*std.Build.Step)) void {
+    if (file != .generated) return;
+    steps.append(b.allocator, b.graph.generated_files.items[@backingInt(file.generated.index)]) catch @panic("OOM");
 }
 
 /// Every unoptimized program of the build whose target needs it is compiled
@@ -9062,7 +9115,7 @@ pub fn build(b: *std.Build) void {
         if (&top.step != configure_environment_step) top.step.dependOn(&check.step);
     };
 
-    if (launch.strip_tests and !launch.sanitize_thread) stripTests(b, launch);
+    if (launch.strip_tests and !launch.sanitize_thread) stripTests(b, launch, &.{ test_step, launch.step, launch.check_tests, test_browser_step, eventsource_test_step });
     giveFunctionsTheirSections(b);
 
     // Every lint is under `lints`, and `test` runs none of them but there:
