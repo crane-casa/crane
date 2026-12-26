@@ -6938,13 +6938,17 @@ pub fn build(b: *std.Build) void {
         .target = b.graph.host,
         .optimize = .Debug,
     }) }), "tools-taken_symbols", null).step);
-    for ([_][]const u8{ "training", "by_use", "first_calls" }) |name| test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path(b.fmt("tools/release/{s}.zig", .{name})),
-        .target = b.graph.host,
-        .optimize = .Debug,
-        .link_libc = true,
-        .imports = &.{.{ .name = "static_server", .module = counted_profile_module.import_table.get("static_server").? }},
-    }) }), b.fmt("tools-{s}", .{name}), null).step);
+    for ([_][]const u8{ "training", "by_use", "first_calls" }) |name| test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path(b.fmt("tools/release/{s}.zig", .{name})),
+            .target = b.graph.host,
+            .optimize = .Debug,
+            .link_libc = true,
+            // Its test watches its own program, by the names of its functions.
+            .strip = if (std.mem.eql(u8, name, "first_calls")) false else null,
+            .imports = &.{.{ .name = "static_server", .module = counted_profile_module.import_table.get("static_server").? }},
+        }),
+    }), b.fmt("tools-{s}", .{name}), null).step);
 
     // ========================================================================
     // The thread-local block check
