@@ -328,14 +328,33 @@ pub const Event = struct {
     /// The after-change style: the new base style (animation-* are not
     /// animatable, so the base style's are the computed ones).
     after: *const ComputedStyle,
-    /// The element is being rendered now, judged on its base style
-    /// (CSS Animations 2 2.1: "when ignoring the Transitions and Animations
-    /// cascade origins").
+    /// The element is being rendered now: by its base style or by what an
+    /// effect makes of its `display` (CSS Animations 2 2.1: what runs ends when
+    /// "its display value would compute to none when ignoring the Transitions
+    /// and Animations cascade origins" and is `none` with them).
     rendered: bool,
     keyframes: Keyframes,
     /// The style engine's generation now (the keyframes' version).
     generation: u64,
 };
+
+/// Whether an animation that `style` names has keyframes for its `display`: what
+/// `display: none` hides they may show (`@keyframes out { from { display: block } }`).
+pub fn movesDisplay(style: *const ComputedStyle, keyframes: Keyframes) bool {
+    const names = style.get(.animation_name);
+    if (names != .animation_list) return false;
+    const list = names.animation_list;
+    for (list.items.items) |it| {
+        if (it != .name) continue;
+        const found = keyframes.find(keyframes.context, list.tree_scope.serial, it.name) orelse continue;
+        if (found.rule.data != .keyframes) continue;
+        for (found.rule.data.keyframes.children.items) |child| {
+            if (child.data != .keyframe) continue;
+            for (child.data.keyframe.block.entries.items) |*entry| if (entry.* == .typed and entry.typed.longhand == .display) return true;
+        }
+    }
+    return false;
+}
 
 /// CSS Animations 1 section 2 / CSS Animations 2 2.1 and 3.2 for (element,
 /// pseudo) at one of its style change events. Returns whether an animation
@@ -717,6 +736,9 @@ fn cancelAll(set: *ElementAnimations, pseudo: ?[]const u8, every: bool) bool {
 /// css_transitions.cancelFromStyle's order.
 pub fn cancelFromStyle(animation: *model.Animation) void {
     leaveList(animation);
+    // One that has come to its end since the last frame looked at it is not cut
+    // off: its end is told (Chrome 160).
+    if (animation.playState() == .finished) css_events.update(animation);
     animation.cancel();
     css_events.update(animation);
     css_events.detach(animation);

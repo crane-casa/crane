@@ -957,10 +957,20 @@ fn customIndex(customs: *const Customs, name: []const u8) ?usize {
 /// web-animations/interfaces/Animation/style-change-events.html, whose
 /// covering animation keeps every probe transition from starting).
 pub fn animatesProperty(element: *runtime.Instance, pseudo: ?[]const u8, style: *const ComputedStyle, longhand: ?Longhand, custom: ?[]const u8) bool {
+    return drives(element, pseudo, style, longhand, custom, .animations);
+}
+
+/// Whether an effect in place on (element, pseudo), a transition or an animation, is on its `display`.
+pub fn movesDisplay(element: *runtime.Instance, pseudo: ?[]const u8, style: *const ComputedStyle) bool {
+    return drives(element, pseudo, style, .display, null, null);
+}
+
+/// `level`: of effects of that one alone.
+fn drives(element: *runtime.Instance, pseudo: ?[]const u8, style: *const ComputedStyle, longhand: ?Longhand, custom: ?[]const u8, level: ?Level) bool {
     const effects = effectsOf(element) orelse return false;
     for (effects) |link| {
         const effect = liveEffect(link) orelse continue;
-        if (!samePseudo(effect, pseudo) or levelOf(effect) != .animations) continue;
+        if (!samePseudo(effect, pseudo) or level != null and levelOf(effect) != level.?) continue;
         for (effect.keyframes.frames.items) |frame| for (frame.properties.items) |property| {
             if (custom) |name| {
                 if (std.mem.eql(u8, property.name, name)) return true;
