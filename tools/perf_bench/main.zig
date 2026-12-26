@@ -1426,6 +1426,61 @@ fn writePageFiles(io: Io, arena: Allocator, out_dir: []const u8, out: report.Out
 
 /// `perf_bench report --archive=...`: the Linux series' page and the
 /// archive's (linux_report.zig).
+/// What the rounds below `dir_path` say of themselves (`Remark.file` in a
+/// round's directory), by their numbers.
+fn readRemarks(arena: Allocator, io: Io, dir_path: []const u8) ![]const linux_report.Remark {
+    var dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch |err| fail("{s}: {t}", .{ dir_path, err });
+    defer dir.close(io);
+    var remarks: std.ArrayList(linux_report.Remark) = .empty;
+    var entries = dir.iterate();
+    while (try entries.next(io)) |e| {
+        const round = std.fmt.parseInt(u32, e.name, 10) catch continue;
+        const path = try std.fmt.allocPrint(arena, "{s}/{s}", .{ e.name, linux_report.Remark.file });
+        const bytes = dir.readFileAlloc(io, path, arena, .limited(1 << 16)) catch |err| switch (err) {
+            error.FileNotFound, error.NotDir => continue,
+            else => fail("{s}/{s}: {t}", .{ dir_path, path, err }),
+        };
+        const remark = linux_report.Remark.parse(arena, round, bytes) catch |err| switch (err) {
+            error.OutOfMemory => |x| return x,
+            error.NoDay => fail("{s}/{s}: its first line is not a day like 2026-12-25", .{ dir_path, path }),
+            error.NoText => fail("{s}/{s}: it says nothing below the day", .{ dir_path, path }),
+        };
+        try remarks.append(arena, remark);
+    }
+    std.mem.sort(linux_report.Remark, remarks.items, {}, struct {
+        fn lt(_: void, a: linux_report.Remark, b: linux_report.Remark) bool {
+            return a.round < b.round;
+        }
+    }.lt);
+    return remarks.items;
+}
+
+test "what the rounds say of themselves is read from their directories, with a journal there or without one (GitHub #1503)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    for ([_][2][]const u8{
+        .{ "9/remark.txt", "2026-12-06\nIt was cold.\n" },
+        .{ "28/remark.txt", "2026-12-25\nOther tests ran.\n" },
+        .{ "28/journal.jsonl", "" },
+        .{ "27/note.txt", "Main 88c769fb5.\n" },
+        // No round.
+        .{ "old/remark.txt", "2026-12-25\nOf nothing.\n" },
+    }) |f| {
+        try tmp.dir.createDirPath(io, std.fs.path.dirname(f[0]).?);
+        try tmp.dir.writeFile(io, .{ .sub_path = f[0], .data = f[1] });
+    }
+    const remarks = try readRemarks(a, io, try tmp.dir.realPathFileAlloc(io, ".", a));
+    try std.testing.expectEqual(@as(usize, 2), remarks.len);
+    for (remarks, [_]u32{ 9, 28 }, [_][]const u8{ "It was cold.", "Other tests ran." }) |r, round, text| {
+        try std.testing.expectEqual(round, r.round);
+        try std.testing.expectEqualStrings(text, r.text);
+    }
+}
+
 fn writeLinuxReport(arena: Allocator, io: Io, args: *const Args) !void {
     const linux = try report.build(arena, try readJournals(arena, io, args.need("journals")));
     const archive = try report.build(arena, try readJournals(arena, io, args.need("archive")));
@@ -1440,7 +1495,8 @@ fn writeLinuxReport(arena: Allocator, io: Io, args: *const Args) !void {
         std.debug.print("perf_bench: round {d}L: crane_control {s} ({s}) over crane: instructions {d:.4}, time {d:.4}, steady {d:.4}, peak {d:.4} over {d} workloads; furthest {s} {d:.4}\n", .{ linux.latest_round, sc.control_version, if (sc.same_binary) "a byte copy" else "another console", sc.versus.instr_ratio orelse 0, sc.versus.time_ratio orelse 0, sc.versus.memory_ratio orelse 0, sc.versus.peak_ratio orelse 0, sc.versus.instr_n, sc.worst_workload, sc.worst_instr orelse 0 });
     }
     const site_url = args.get("site-url") orelse report.default_site_url;
-    const page = try linux_report.render(arena, .{ .linux = &linux, .safari = safari }, .{ .site_url = site_url });
+    const remarks = try readRemarks(arena, io, args.need("journals"));
+    const page = try linux_report.render(arena, .{ .linux = &linux, .remarks = remarks, .safari = safari }, .{ .site_url = site_url });
     const archive_page = try linux_report.renderArchive(arena, &archive, .{ .site_url = site_url });
     const out_dir = args.need("out");
     const written = try writePageFiles(io, arena, out_dir, page);

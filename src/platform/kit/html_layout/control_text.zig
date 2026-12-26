@@ -21,6 +21,7 @@ const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
 const fragments = @import("fragments.zig");
 const inline_layout = @import("inline.zig");
+const replaced = @import("replaced.zig");
 const scroll = @import("scroll.zig");
 const source_mod = @import("source.zig");
 const style_mod = @import("style.zig");
@@ -223,20 +224,31 @@ const no_width = "\u{200B}";
 fn keyOf(box: *const Box, width: f64, text: []const u8) u64 {
     var seed = style_mod.hashStyle(box.style);
     seed = seed *% 0x9e3779b97f4a7c15 ^ @as(u64, @bitCast(width)) ^ @backingInt(box.replaced);
+    // (A percentage of another height may be.)
+    if (box.replaced == .text_input) seed = seed *% 0x9e3779b97f4a7c15 ^ @as(u64, @bitCast(fieldLineOf(box)));
     const key = std.hash.Wyhash.hash(seed, text);
     // (`Laid.key` 0: none.)
     return if (key == 0) 1 else key;
 }
 
 /// The style that the text of control `box` is laid out in: the inherited values of
-/// the control. A field shows one line, whatever the page says of its white space.
+/// the control. A field shows one line, whatever the page says of its white space,
+/// as high as its baseline is made of (replaced.zig).
 fn styleOf(box: *const Box) platform.LayoutStyle {
     var style = box_tree.anonymousStyle(box.style);
     if (box.replaced == .text_input) {
         style.white_space_collapse = .preserve;
         style.text_wrap_mode = .nowrap;
+        style.line_height = .{ .kind = .length, .value = fieldLineOf(box) };
     }
     return style;
+}
+
+/// How high the one line of field `box` is, as large as the box is now.
+fn fieldLineOf(box: *const Box) f64 {
+    const border = box.border();
+    const around = border[top] + box.padding[top] + box.padding[style_mod.bottom] + border[style_mod.bottom];
+    return replaced.textLine(box.style, box.height - around, Font.of(box.style));
 }
 
 fn beginsBy(offset: u32, line: Line) bool {
@@ -251,5 +263,6 @@ fn isAbove(y: f64, line: Line) bool {
 fn lettersOf(line: *const Line, style: *const platform.LayoutStyle, text: []const u8) Letters {
     var letters: Letters = .of(style, text, line.first, line.last, line.left);
     letters.most = line.right;
+    letters.hyphen = line.hyphen;
     return letters;
 }

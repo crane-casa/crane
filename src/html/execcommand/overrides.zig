@@ -48,10 +48,8 @@ pub fn cssStylingFlag(edit: *Edit) !bool {
 
 /// The identity of the selection's range and boundary points now.
 fn selectionKey(edit: *Edit) !FormattingOverrides.SelectionKey {
-    const count = try interfaces.Selection.get_rangeCount(edit.selection);
-    var key: FormattingOverrides.SelectionKey = .{ .range_count = count };
-    if (count == 0) return key;
-    const range = try interfaces.Selection.call_getRangeAt(edit.selection, 0);
+    const range = (try edit.activeRange()) orelse return .{ .range_count = 0 };
+    var key: FormattingOverrides.SelectionKey = .{ .range_count = 1 };
     key.range = @intFromPtr(range);
     key.range_generation = runtime.SlabAllocator.generationOf(range);
     const start = (try edit.rangeStart()) orelse return key;

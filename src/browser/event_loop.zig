@@ -1134,7 +1134,7 @@ pub const EventLoop = struct {
         // caller, which may be waiting for what that work did, hears of it
         // within the millisecond it always did - and while something the
         // turn moves may be ready without a word to the sink (`waitCapMs`:
-        // the fetches in flight, the engine's background work). A turn that
+        // the engine's background work, a few waits of a fetch's). A turn that
         // found nothing to do otherwise sleeps until its next wake-up, as
         // Chromium's pump sleeps with no delayed work
         // (MessagePumpDefault::Run: event_.Wait()) and as this Browser's
@@ -1411,16 +1411,18 @@ pub const EventLoop = struct {
     /// when work came while the turn ran - a command step 3b ran may have
     /// queued a task, or the engine a task due now; a millisecond
     /// (native_timer.zig max_block_ms, the worker loop's busy slice) while
-    /// what the turn moves may be ready with no word to the sink - the
-    /// fetches in flight, pumped each turn, and the engine's background
-    /// work; otherwise no cap: every other source of work posts to the sink
-    /// or is a deadline step 3 counted.
+    /// the engine's background work may be ready with no word to the sink;
+    /// as long as the fetches in flight say, for the few things that they
+    /// have to ask for (AgentFetches.sleepBoundMs); otherwise no cap: every
+    /// other source of work posts to the sink or is a deadline step 3
+    /// counted. docs/event-loop-wake-ups.md lists each thing that a turn
+    /// looks at with what wakes the loop for it: a new one needs its row.
     fn waitCapMs(self: *Self) u64 {
         if (self.runnableQueued() or self.sink.hasPosted() or self.deferredPending()) return 0;
         var cap: u64 = std.math.maxInt(u64);
         if (engine.nextEngineTaskDelay(self.agent)) |ns| cap = ceilMs(ns);
-        if (self.fetches) |fetches| if (fetches.inFlight() > 0) {
-            cap = @min(cap, TimerManager.max_block_ms);
+        if (self.fetches) |fetches| if (fetches.sleepBoundMs()) |ms| {
+            cap = @min(cap, ms);
         };
         if (engine.hasPendingEngineWork(self.agent)) cap = @min(cap, TimerManager.max_block_ms);
         return cap;

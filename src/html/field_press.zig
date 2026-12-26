@@ -120,7 +120,7 @@ fn isIn(selected: Selection, offset: u32) bool {
 /// The place in `field` that is nearest to `point`, which is one of the page around every frame.
 fn placeIn(field: *Instance, point: ?pointer_point.Point) ?field_caret.To {
     const document = (interfaces.Node.get_ownerDocument(field) catch return null) orelse return null;
-    const at = (point orelse return null).minus(pointer_point.viewportOrigin(document));
+    const at = pointer_point.fromPage(document, point orelse return null);
     return field_caret.nearestTo(field, at.x, at.y);
 }
 

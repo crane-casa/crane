@@ -533,7 +533,7 @@ pub const Session = struct {
         errdefer allocator.destroy(self);
         self.* = .{ .allocator = allocator, .client = .{ .allocator = allocator, .link = link }, .paths = .{ .allocator = allocator }, .url_policy = owned_policy };
         errdefer self.url_policy.deinit();
-        self.client.sink = .{ .context = self, .on_event = onEvent, .has_crashed = hasCrashed };
+        self.client.sink = .{ .context = self, .on_event = onEvent, .fate = fateOf };
         var discover = try self.client.call("Target.setDiscoverTargets", "{\"discover\":true}", "", command_timeout_ms);
         discover.deinit();
         self.initial_attach = true;
@@ -691,7 +691,7 @@ pub const Session = struct {
             // waiting for the debugger, which #attachWorker lets go once
             // their rules are sent (CDP worker targets, GH #87).
             var auto = self.client.call("Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true}", session_id, command_timeout_ms) catch |err| blk: {
-                log.warn("mcp: Target.setAutoAttach on page {d}: {t}", .{ p.id, err });
+                if (err != error.PageClosed) log.warn("mcp: Target.setAutoAttach on page {d}: {t}", .{ p.id, err });
                 break :blk null;
             };
             if (auto) |*answer| answer.deinit();
@@ -700,7 +700,7 @@ pub const Session = struct {
             if (try self.url_policy.ruleParams(self.allocator)) |params| {
                 defer self.allocator.free(params);
                 var r = self.client.call("Network.emulateNetworkConditionsByRule", params, session_id, command_timeout_ms) catch |err| blk: {
-                    log.warn("mcp: Network.emulateNetworkConditionsByRule on page {d}: {t}", .{ p.id, err });
+                    if (err != error.PageClosed) log.warn("mcp: Network.emulateNetworkConditionsByRule on page {d}: {t}", .{ p.id, err });
                     break :blk null;
                 };
                 if (r) |*answer| answer.deinit();
@@ -710,7 +710,7 @@ pub const Session = struct {
             // name their frames), Network and Log.
             for ([_][]const u8{ "Page.enable", "Page.getFrameTree", "Runtime.enable", "Network.enable", "Log.enable" }) |method| {
                 var r = self.client.call(method, "{}", session_id, command_timeout_ms) catch |err| {
-                    log.warn("mcp: {s} on page {d}: {t}", .{ method, p.id, err });
+                    if (err != error.PageClosed) log.warn("mcp: {s} on page {d}: {t}", .{ method, p.id, err });
                     continue;
                 };
                 defer r.deinit();
@@ -766,15 +766,15 @@ pub const Session = struct {
         self.event(method, params, session_id) catch |err| log.warn("mcp: event {s}: {t}", .{ method, err });
     }
 
-    /// Whether `session_id` is a crashed page's: its own, or its universe's.
-    fn hasCrashed(context: *anyopaque, session_id: []const u8) bool {
+    /// What has become of the page of `session_id`: its own, or its universe's.
+    fn fateOf(context: *anyopaque, session_id: []const u8) client_mod.Fate {
         const self: *const Session = @ptrCast(@alignCast(context));
         for (self.pages.items) |page| {
-            if (!page.crashed) continue;
-            if (std.mem.eql(u8, page.session_id, session_id)) return true;
-            if (page.debugger_session_id) |universe| if (std.mem.eql(u8, universe, session_id)) return true;
+            if (!page.crashed and !page.closed) continue;
+            const its = std.mem.eql(u8, page.session_id, session_id) or if (page.debugger_session_id) |universe| std.mem.eql(u8, universe, session_id) else false;
+            if (its) return if (page.closed) .closed else .crashed;
         }
-        return false;
+        return .open;
     }
 
     fn event(self: *Session, method: []const u8, params: std.json.Value, session_id: []const u8) !void {

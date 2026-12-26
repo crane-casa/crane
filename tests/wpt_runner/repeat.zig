@@ -24,6 +24,14 @@
 //! test (tests/wpt/crane/), so ten runs of one read "0 subtests passed in
 //! every run" (lane flk2's finding, lane tl2's fix).
 //!
+//! `--parallel=M` runs the files of a repetition beside each other on M
+//! runners, which claim them from a queue as a sweep's do (`runnersOf`), so a
+//! slow file holds one runner and not the files after it: a verify of 60 files,
+//! five of which ran into their time-outs, took 54 minutes one file after
+//! another (GitHub #1415). The repetitions still follow each other. A file
+//! never runs twice at once against one server (file_lock.zig), so ten runs of
+//! it take ten times its time, however they are arranged.
+//!
 //! A repetition never writes a sweep record. Its child keeps its own journal
 //! and result stream under `<output>/repeat/<k>/` (`Layout`), two levels
 //! below the output directory, where tools/wpt_progress.py never reads (it
@@ -39,6 +47,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const journal = @import("journal.zig");
 const options_mod = @import("options.zig");
+const selection = @import("selection.zig");
 
 /// Which runner a repetition used: this binary, or `--repeat-with`'s.
 pub const Side = enum(u1) {
@@ -57,6 +66,19 @@ pub fn sideOf(k: usize, alternating: bool) Side {
 /// Repetitions in all: N for each runner.
 pub fn totalRuns(n: usize, alternating: bool) usize {
     return if (alternating) 2 * n else n;
+}
+
+/// How many runners run the files of one repetition: `requested` is the
+/// series' `--parallel=N`, null without one (GitHub #1415).
+///
+/// With several, a repetition is a run over the shared queue, as a sweep is
+/// (work_queue.run). With one, it is one child that runs the whole list. So it
+/// is without `--parallel`: one file many times over, on a host that does
+/// nothing else, is what a flake's rate is measured with. And so it is with
+/// `--repeat-with`: the second runner may be from before there was a queue.
+pub fn runnersOf(requested: ?usize, alternating: bool, files: usize, cpu_count: usize) usize {
+    if (alternating) return 1;
+    return selection.resolveShardCount(requested orelse 1, files, cpu_count);
 }
 
 /// The directory runner binary `exe` runs from: `<root>` for
@@ -609,6 +631,19 @@ test "a repetition's files live under <output>/repeat/<k>/, below where the prog
         try testing.expect(!std.mem.endsWith(u8, t, ".jsonl"));
         try testing.expectEqual(@as(usize, 0), depthBelow(out, t));
     }
+}
+
+test "a series with --parallel runs the files of each repetition beside each other, one for each runner; without it, or with a second runner, one child runs them all (GitHub #1415)" {
+    try testing.expectEqual(@as(usize, 16), runnersOf(16, false, 55, 32));
+    // Never more runners than there are files.
+    try testing.expectEqual(@as(usize, 3), runnersOf(16, false, 3, 32));
+    // --parallel=0: as many as the machine has processors.
+    try testing.expectEqual(@as(usize, 32), runnersOf(0, false, 55, 32));
+    // One file many times over, to find how often it fails: as it always was.
+    try testing.expectEqual(@as(usize, 1), runnersOf(null, false, 1, 32));
+    try testing.expectEqual(@as(usize, 1), runnersOf(null, false, 55, 32));
+    // Two runners take turns, and the second may be from before the queue.
+    try testing.expectEqual(@as(usize, 1), runnersOf(16, true, 55, 32));
 }
 
 test "a repetition's child keeps its own journal, never the parent's" {

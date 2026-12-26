@@ -19,6 +19,9 @@ const svg_namespace = "http://www.w3.org/2000/svg";
 pub fn applies(element: *runtime.Instance, display: Display) bool {
     const names = node_creation.elementNames(element) orelse return false;
     const html = std.mem.eql(u8, names.namespace orelse "", html_namespace);
+    // No element of a drawing has containment: what is in such a foreignObject is
+    // seen, in Chrome 160 and Firefox 162 (GitHub #1117).
+    if (!html and isInDrawing(element, names.namespace orelse "")) return false;
     // HTML Rendering 15.4.2: audio without controls generates no box,
     // including when an author supplies an otherwise eligible display.
     if (html and std.mem.eql(u8, names.local_name, "audio")) {
@@ -28,6 +31,14 @@ pub fn applies(element: *runtime.Instance, display: Display) bool {
     if (display.canSizeContain(false)) return true;
     if (display.box != .normal or display.inner == .table) return false;
     return display.canSizeContain(replaced(element, names.local_name, names.namespace orelse ""));
+}
+
+/// Whether `element`, of that namespace, is an SVG one in another.
+fn isInDrawing(element: *runtime.Instance, namespace: []const u8) bool {
+    if (!std.mem.eql(u8, namespace, svg_namespace)) return false;
+    const parent = (interfaces.Node.get_parentElement(element) catch null) orelse return false;
+    const names = node_creation.elementNames(parent) orelse return false;
+    return std.mem.eql(u8, names.namespace orelse "", svg_namespace);
 }
 
 /// CSS Contain 2 §4: whether already-computed style skips these contents.
