@@ -174,6 +174,12 @@ globalThis.keptBehindEdges = () => {
     'a word that has room without the edge': [6, `x yyyy${b('    zz')}`, 3, 1],
     'a word that has room, and a wide edge': [6, `x yy${b('    zz', px(2) + 5)}`, 3, 1],
     'no edge': [6, `x yyyy${b('    zz', 0)}`, 2, 0],
+    // What stands before a line break needs room for the edge, and not for the spaces that hang behind it.
+    'a word that has room, spaces and a line break': [6, `x yy${b('    <br>zz')}`, 2, 0],
+    'the edge has no room before the line break': [6, `x yy${b('    <br>zz', px(2) + 5)}`, 3, 1],
+    'a word that has room, spaces and the end': [6, `x yy${b('    ')}`, 1, 0],
+    'a word that has room, spaces and a block': [6, `x yy${b('    <p style="margin: 0">zz</p>')}`, 2, 0],
+    'a word that may be parted': [5, `<div style="overflow-wrap: anywhere">xxxxxxx${b('    <br>yyyy')}</div>`, 3, 1],
   };
   for (const [name, [width, html, lines, first]] of Object.entries(rows)) {
     at.innerHTML = `<div style="width: ${px(width) + 1}px; white-space: pre-wrap">${html}</div>`;
