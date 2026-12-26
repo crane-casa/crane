@@ -1451,8 +1451,10 @@ pub const Tree = struct {
         return own.*;
     }
 
-    /// The labels of select `index` are to be measured again.
+    /// The labels of `index`, where it is a select, are to be measured again. (Any other box keeps its natural width: that is its picture's, and
+    /// nobody would ask for it again, GitHub #1640.)
     pub fn relabel(self: *Tree, index: Index) void {
+        if (self.get(index).replaced != .select) return;
         if (self.naturals.getPtr(index)) |own| own.has_width = false;
     }
 
