@@ -2643,8 +2643,10 @@ noinline fn heightOf(ctx: *const Context, index: Index, passes: bool) ?f64 {
         const style = box.style;
         // CSS 2 9.2.1.1: a percentage is of what an anonymous block is in.
         if (box.kind == .anonymous_block or box.kind == .inline_box) continue;
-        // (A cell is asked before its row has a height: a percentage makes none, whatever height the table is given. Chrome and Firefox.)
-        if (style.height.has_percent and box.part() == .cell) break null;
+        // (A cell is asked before its row has a height: a percentage makes none, whatever height the table is given. Chrome and Firefox. Nor does `stretch`, and as
+        // its least or its largest height that says nothing: Chrome 160 and Firefox 162; in Safari 27.3 no height that a cell says has a part in this.)
+        const is_cell = box.part() == .cell;
+        if (is_cell and (style.height.has_percent or style.height.kind == .stretch)) break null;
         if (!style.height.has_percent and !isStretched(tree, at) and style.height.kind != .stretch) {
             const frame = Frame.of(style, 0);
             const own = style_mod.contentSize(style, style.height, null, frame.extra) orelse {
@@ -2659,7 +2661,7 @@ noinline fn heightOf(ctx: *const Context, index: Index, passes: bool) ?f64 {
                 break null;
             };
             // (Else what is around it says how low or how high that may be.)
-            if (!style.min_height.has_percent and !style.max_height.has_percent and !style_mod.stretchesDown(style)) break style_mod.clamp(style, own, style.min_height, style.max_height, null, frame.extra);
+            if (is_cell or (!style.min_height.has_percent and !style.max_height.has_percent and !style_mod.stretchesDown(style))) break style_mod.clamp(style, own, style.min_height, style.max_height, null, frame.extra);
         }
         // counted walk: a percentage of so many percentages is of nothing.
         if (count == inside.len) break null;
