@@ -58,6 +58,10 @@ lint-traced-edges` counts the ones that do. Collected trees are freed in slices 
 (`runtime.gc.DeferredTeardown`), or, small and with nothing to end, at the agent's safe point after the
 collection (`Slice.freeTree` in src/dom/plain_teardown.zig), never inside the collector.
 
+- **An object stays while an event may still come that a listener of it hears**, whatever script holds of
+  it: each standard says it of its own kinds. docs/kept-objects.md has the rule for each, where Crane
+  holds it and which test collects in between; a new kind that fires events takes its row there, the
+  keep and a line in tests/html/bst598_forgotten_objects_test.zig (GitHub #1544).
 - **Checked by `zig build lint-refcount`** (part of `zig build test`; tools/lint_refcount.zig):
   no direct `.parent_node =` writes outside NodeBase's setter, and no counted reference stored in
   node state (back links stay raw). Its baseline only goes down.
