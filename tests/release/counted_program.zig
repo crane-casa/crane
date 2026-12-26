@@ -6,6 +6,7 @@
 //!   counted_program                      sums 2,000 times over 1,000 numbers, and prints the sum
 //!   counted_program refuse               the same, with a length that a check in that loop refuses
 //!   counted_program library              what its library makes of the numbers (counted_library.c), and the last of them
+//!   counted_program never                what no run asks for that a profile is made of
 
 const std = @import("std");
 const edited = @import("options").edited;
@@ -32,6 +33,7 @@ pub fn main(init: std.process.Init) !u8 {
         try std.Io.File.stdout().writeStreamingAll(init.io, try std.fmt.bufPrint(&line, "{d} {d}\n", .{ counted_library(&numbers, @intCast(len)), step(len, &numbers[len - 1], 1) }));
         return 0;
     }
+    if (args.len == 2 and std.mem.eql(u8, args[1], "never")) return unasked(len);
     if (args.len > 1) len += 1;
     var sum: u64 = 0;
     for (0..2000) |round| sum +%= sumOf(&numbers, len, round);
@@ -43,6 +45,12 @@ extern fn counted_library(numbers: [*]const u32, len: u32) u64;
 
 comptime {
     @export(&step, .{ .name = "counted_step", .visibility = .hidden });
+}
+
+/// What no run asks for.
+noinline fn unasked(len: usize) u8 {
+    std.debug.print("{d} numbers\n", .{len});
+    return 3;
 }
 
 /// What the library calls by its name, and the program too. The first argument
