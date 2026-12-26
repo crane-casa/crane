@@ -2254,8 +2254,9 @@ pub const LayoutStyle = extern struct {
     /// it had no contents, then by `contain-intrinsic-size`.
     size_containment: SizeContainment = .none,
     /// `contain-intrinsic-width` and `-height` (CSS Sizing 4 5.1) in px; a
-    /// negative value is `none`. `auto <length>` gives its length (no
-    /// last-remembered size is kept here).
+    /// negative value is `none`. `auto <length>` gives its length, or, of a
+    /// box that skips its contents, the size that the element remembers from
+    /// before it did (5.2.1).
     contain_intrinsic_width: f64 = -1,
     contain_intrinsic_height: f64 = -1,
     /// The box keeps one line when it has no in-flow content: an editing

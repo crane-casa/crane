@@ -485,6 +485,31 @@ pub fn forStyles(document: *runtime.Instance, question: dom.style.hooks.LayoutQu
     }
 }
 
+/// CSS Sizing 4 5.2.1, "at the time that ResizeObserver events are determined and
+/// delivered": each element of `document` whose `contain-intrinsic-size` says `auto`
+/// remembers how large its content box is, where it has one that is shown and does
+/// not skip what is in it, and one that is in the document no more forgets what it
+/// was (dom.style.remembered_sizes). A document that says nothing of it is not asked.
+pub fn rememberSizes(document: *runtime.Instance) void {
+    const sizes = dom.style.engine.rememberedSizes(document) orelse return;
+    // The layout reads the styles, which say who remembers (dom.layout_source).
+    if (!forStyles(document, .make_current)) return;
+    var at: usize = 0;
+    while (at < sizes.elements.count()) {
+        const element = dom.layout_source.nodeOf(document, .{ .id = sizes.elements.keys()[at] });
+        const node = if (element) |its| dom.instance_bridge.getNodeBase(its) else null;
+        if (node == null or !node.?.is_connected or node.?.documentInstance() != document) {
+            sizes.elements.swapRemoveAt(at);
+            continue;
+        }
+        if (sizes.elements.values()[at].records and isShown(element.?)) if (contentBox(element.?)) |box| if (!box.inline_box) {
+            sizes.elements.values()[at].record(box.content.width, box.content.height);
+        };
+        at += 1;
+    }
+    asked(document);
+}
+
 /// Tell the platform's layout that `element`'s box changed with nothing
 /// in the DOM or the style moving (protocol 6.9 invalidateLayout): an
 /// image's natural size arriving, an object deciding what it represents.

@@ -237,6 +237,15 @@ pub const Source = struct {
         self.steps.deinit(self.allocator);
     }
 
+    /// Whether the element of number `id`, whose style is `values`, remembers how large it is (a `contain-intrinsic-*` of it says `auto`), or did until now
+    /// (`rememberedSize`): it is laid out by more than its style.
+    fn isAskedForSize(self: *Source, id: LayoutNode, values: *const ComputedStyle) bool {
+        if (saysAuto(values.get(.contain_intrinsic_width)) or saysAuto(values.get(.contain_intrinsic_height))) return true;
+        const pass = self.openPass() orelse return true;
+        const sizes = pass.remembered orelse return false;
+        return sizes.elements.contains(id.id);
+    }
+
     /// The innermost open pass; null outside any, and in one past those kept
     /// (`passes`).
     fn openPass(self: *Source) ?*Pass {
@@ -490,6 +499,8 @@ const Pass = struct {
     /// The document's styles ask how large its size containers are, so the
     /// renderer is told which boxes are some (LayoutStyle.size_container).
     containers: bool = false,
+    /// The elements of the document that remember how large they were, once something in it asked for that (`rememberedSize`).
+    remembered: ?*const @import("style/remembered_sizes.zig").RememberedSizes = null,
 
     /// The longest list `numbered` is kept with.
     const numbered_kept = 64;
@@ -560,6 +571,7 @@ fn openPassOf(self: *Source, document: LayoutNode) void {
     pass.document_base = base;
     pass.document_key = base.keyAsDocument();
     pass.containers = style_engine.asksForContainers(resolved.node);
+    pass.remembered = style_engine.rememberedSizes(resolved.node);
 }
 
 /// A read about to read a style: the innermost pass's scope, opened now if
@@ -1245,7 +1257,47 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     }
     if (showsItsText(resolved.node)) asItsText(resolved.node, out);
     if (out.size_containment == .none and isOnALine(out.display)) containAtomic(held.style, resolved.node, out);
+    if (source.isAskedForSize(id, held.style)) rememberedSize(source, id, resolved, held.style, out) catch {
+        noteOutOfMemory(source);
+        return false;
+    };
     return true;
+}
+
+/// Whether a computed `contain-intrinsic-*` is `auto` and a length, or none (`containIntrinsic`).
+fn saysAuto(value: Value) bool {
+    return value == .text_values;
+}
+
+/// CSS Sizing 4 5.1 and 5.2.1, of the element that `resolved` names, whose box `out` describes: from now on it remembers how large it is on the axes whose
+/// `contain-intrinsic-size` says `auto`, and is that large on them while it skips its contents, instead of what the property has beside that word. One without
+/// a box says nothing: what it remembers stays (dom.style.remembered_sizes).
+fn rememberedSize(source: *Source, id: LayoutNode, resolved: Resolved, values: *const ComputedStyle, out: *LayoutStyle) std.mem.Allocator.Error!void {
+    if (out.display.box == .none or out.display.box == .contents) return;
+    const computed: Read = .{ .style = values };
+    const width = saysAuto(computed.get(.contain_intrinsic_width));
+    const height = saysAuto(computed.get(.contain_intrinsic_height));
+    const base = resolved.nodeBase() orelse return;
+    const document = (if (base.documentIsLive()) base.documentInstance() else null) orelse return;
+    const sizes = (if (width or height) style_engine.rememberSizes(document) else style_engine.rememberedSizes(document)) orelse return;
+    const vertical = computed.keyword(.writing_mode) != .horizontal_tb;
+    // An inline box has no content box ("only elements capable of being ResizeObserver targets"), and what the element remembers stays: Blink, Gecko and WebKit.
+    // One that has size containment remembers how large it is with that, which the text has it not: "but does not have size containment". It would jump from there
+    // to the size of long ago when it begins to skip its contents, and what is around it with it. (All three, and auto-012.html: docs/deviations.md.)
+    const boxed = !isOnALine(out.display) or content_visibility.isReplaced(resolved.node);
+    const its = (try sizes.read(source.allocator, id.id, .{
+        .auto = if (vertical) .{ height, width } else .{ width, height },
+        .records = boxed and !out.content_visibility_hidden,
+        .vertical = vertical,
+    })) orelse return;
+    if (!out.content_visibility_hidden) return;
+    const said: [2]?f64 = .{ its.axes[@intFromBool(vertical)].size, its.axes[@intFromBool(!vertical)].size };
+    if (width) if (said[0]) |size| {
+        out.contain_intrinsic_width = size;
+    };
+    if (height) if (said[1]) |size| {
+        out.contain_intrinsic_height = size;
+    };
 }
 
 /// Whether a box of `display` is an inline box, or that of a replaced element on a line.
@@ -1493,8 +1545,8 @@ fn styleNumber(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
     const now = source.stateOf(id, element, held.style);
     // A filter of the document element holds nothing, and that of any other one what is in it (`Effects.of`).
     if (Effects.isFiltered(held.style) and isDocumentElement(element)) return 0;
-    // (Nor has one that is laid out by more than its style: `ownDisplay`, `asItsText`, `skipsNothing`, `containAtomic`.)
-    if (ownDisplay(element) != .its_styles or showsItsText(element) or containmentAsksWhose(held.style)) return 0;
+    // (Nor has one that is laid out by more than its style: `ownDisplay`, `asItsText`, `skipsNothing`, `containAtomic`, `rememberedSize`.)
+    if (ownDisplay(element) != .its_styles or showsItsText(element) or containmentAsksWhose(held.style) or source.isAskedForSize(id, held.style)) return 0;
     const entry = pass.numbered.getOrPutAdapted(source.allocator, NumberedStyle.Asked{ .style = held.style, .state = now }, NumberedStyle.Adapted{}) catch return 0;
     if (!entry.found_existing) {
         entry.key_ptr.* = .{ .held = held_style.hold(element.ctx, held.style), .state = now };
