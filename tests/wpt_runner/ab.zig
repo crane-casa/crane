@@ -24,8 +24,8 @@
 //!          (--dirs=<prefix,...> | --full) [--sample] [--extra-dirs=<prefix,...>] [--files=<list file>]
 //!          [--crane-tests=<path,...>]
 //!          [--steps=ab,bug,rerun,timers,verify[,verifybase]] [--runners=16] [--reruns=3]
-//!          [--timers=3] [--verify-repeat=10] [--wpt-root=<dir>] [--measure=<crane-measure.sh>]
-//!          [--label=<lane>] [--stop-file=<f> ...] [--dry-run]
+//!          [--timers=3] [--verify-repeat=10] [--server-places=N] [--wpt-root=<dir>]
+//!          [--measure=<crane-measure.sh>] [--label=<lane>] [--stop-file=<f> ...] [--dry-run]
 //!
 //! A frozen dir holds the runners of one tree: wpt_runner,
 //! wpt_runner_bug_finding and wpt_build_compare with a SHA256SUMS over them
@@ -80,6 +80,13 @@
 //! again; merge_gate then takes a ruling on one only with the open issue that
 //! owns it.
 //!
+//! BOTH SIDES HAVE AS MANY PLACES AT THE TEST SERVER (server_share.zig; GitHub
+//! #1580): every run of the window gets the same `--server-places=N`, the
+//! runner's own number unless one is given, and 0 takes them away. A
+//! generation's run says in its journal how many it had, and the tip gets
+//! those; a runner from before there was a number had none, and then the
+//! other side has none either. The first check lines say which it is.
+//!
 //! Exit: 0 no loss and every gate held; 1 a finding (a file that lost
 //! subtests, a subtest that lost its PASS - in a file that gained too -, a
 //! new blocking file, any crash of the tip, the bug-finding gate, a verify
@@ -92,6 +99,7 @@ const host = @import("host");
 const common = @import("window_common");
 const journal = @import("journal.zig");
 const build_compare = @import("build_compare.zig");
+const server_share = @import("server_share.zig");
 
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -143,6 +151,11 @@ pub const Options = struct {
     label: []const u8 = "ab",
     stop_files: []const []const u8 = &.{},
     dry_run: bool = false,
+    /// `--server-places=N`: how many files at once, of all the runs on the
+    /// host, have the test server hand their messages about, on both sides.
+    server_places: u32 = server_share.places,
+    /// `Window.quiet`, for a test; never parsed.
+    quiet: bool = false,
 };
 
 // ---------------------------------------------------------------------------
@@ -963,9 +976,28 @@ pub fn sampleOf(arena: Allocator, worklist: []const []const u8) ![]const []const
     return out.items;
 }
 
-/// A store's runs are of one class: the runner count they ran at.
-pub fn storeClass(arena: Allocator, runners: u32) ![]const u8 {
+/// A store's runs are of one class: the runner count they ran at and, when
+/// the store's runner takes a number of places at the test server, that.
+pub fn storeClass(arena: Allocator, runners: u32, places: ?u32) ![]const u8 {
+    if (places) |n| return std.fmt.allocPrint(arena, "r{d}p{d}", .{ runners, n });
     return std.fmt.allocPrint(arena, "r{d}", .{runners});
+}
+
+// ---------------------------------------------------------------------------
+// Places at the test server (server_share.zig; GitHub #1580, [ruling cmds1-31]).
+
+/// Whether `runner` takes `--server-places=N`: a runner says what it supports
+/// when it is asked, and one from before there was a number runs as with 0.
+fn takesPlaces(arena: Allocator, io: Io, runner: []const u8) bool {
+    const r = std.process.run(arena, io, .{ .argv = &.{ runner, "--capabilities" } }) catch return false;
+    for ([_][]const u8{ r.stdout, r.stderr }) |text| if (std.mem.indexOf(u8, text, "server-places") != null) return true;
+    return false;
+}
+
+/// How many places the run that wrote `records` had.
+fn placesOf(records: []const journal.Record) u32 {
+    for (records) |r| if (r.server_places) |n| return n;
+    return 0;
 }
 
 /// A store's MANIFEST: which part holds each file's run on the store's one
@@ -974,7 +1006,7 @@ pub fn storeClass(arena: Allocator, runners: u32) ![]const u8 {
 ///   commit  <sha>
 ///   host    <host>                       the host the runs are of
 ///   runner  <sha256 of frozen wpt_runner>
-///   part    <NNN> <class> <made, ET> <files> <the window's --out>
+///   part    <NNN> <class> <made, ET> <files> <the window's --out>      (the class: storeClass)
 ///   file    <path> <class> <NNN> <sha256 of the served test file> <fingerprint>
 ///
 /// A later `file` line for the same path and class replaces an earlier one.
@@ -1462,6 +1494,10 @@ const Window = struct {
     crashes: std.ArrayList(FoundCrash) = .empty,
     /// A test's window prints nothing: its launcher reads its standard output.
     quiet: bool = false,
+    /// How many files at once send by the test server on either side, and the
+    /// runners that take the number (server_share.zig).
+    places: u32 = 0,
+    take_places: []const []const u8 = &.{},
 
     fn nowS(w: *const Window) i64 {
         return @intCast(@divFloor(Io.Clock.real.now(w.io).nanoseconds, std.time.ns_per_s));
@@ -1538,6 +1574,10 @@ const Window = struct {
         } else {
             try argv.appendSlice(w.arena, &.{ w.measure, "run", label, n, runner, try std.fmt.allocPrint(w.arena, "--wpt-root={s}", .{w.wpt_root}), try std.fmt.allocPrint(w.arena, "--output={s}", .{dir}), try std.fmt.allocPrint(w.arena, "--parallel={s}", .{n}), try std.fmt.allocPrint(w.arena, "--from-file={s}", .{list_path}) });
         }
+        for (w.take_places) |x| if (std.mem.eql(u8, x, runner)) {
+            try argv.append(w.arena, try std.fmt.allocPrint(w.arena, "--server-places={d}", .{w.places}));
+            break;
+        };
         try argv.appendSlice(w.arena, extra);
         w.say("-- {s} START {s}: {d} files, {d} runners", .{ name, w.when(false), list.len, parallel });
         const rc = try w.child(argv.items, try w.path(try std.fmt.allocPrint(w.arena, "{s}.log", .{name})));
@@ -1670,7 +1710,7 @@ const RerunSide = struct { records: []const journal.Record, run: *const build_co
 
 /// The whole A/B; its exit status.
 pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
-    var w: Window = .{ .arena = arena, .io = io, .opts = opts, .measure = "", .wpt_root = "" };
+    var w: Window = .{ .arena = arena, .io = io, .opts = opts, .measure = "", .wpt_root = "", .quiet = opts.quiet };
     const input = struct {
         fn f(win: *Window, comptime fmt: []const u8, args: anytype) Exit {
             win.say("INPUT CHECK FAILED: " ++ fmt, args);
@@ -1746,9 +1786,27 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
         };
         const this_host = try hostName(arena, io);
         if (try storeProblem(arena, m, this_host, &base.?.runner_sha256)) |p| return input(&w, "{s}: {s}", .{ dir, p });
-        shared = .{ .dir = dir, .manifest_path = manifest_path, .manifest = m, .host = this_host, .class = try storeClass(arena, opts.runners) };
+        shared = .{ .dir = dir, .manifest_path = manifest_path, .manifest = m, .host = this_host, .class = "" };
         w.say("check: base store {s} (main {s}, runner {s}, {s}): {d} parts, {d} file runs; two different runners", .{ dir, sha, base.?.runner_sha256[0..12], this_host, m.parts.len, m.files.len });
     } else return input(&w, "a base: --base=<frozen dir> --base-commit=<sha>, --base-generation=<frozen generation dir>, or --base-shared=<main sha> --store=<root>", .{});
+
+    // As many files at once send by the test server on one side as on the
+    // other, or each of them waits longer for it on that side: a generation
+    // had what its run says, and a runner from before there was a number has
+    // as many as there are.
+    const tip_takes = takesPlaces(arena, io, tip.runner);
+    const base_takes = if (base) |b| takesPlaces(arena, io, b.runner) else false;
+    const old = !tip_takes or (generation == null and !base_takes);
+    w.places = if (old) 0 else if (generation) |g| placesOf(try w.readRecords(g)) else opts.server_places;
+    var takers: std.ArrayList([]const u8) = .empty;
+    if (tip_takes) try takers.appendSlice(arena, &.{ tip.runner, tip.bug_runner });
+    if (base_takes) try takers.append(arena, base.?.runner);
+    w.take_places = takers.items;
+    if (shared) |*sh| sh.class = try storeClass(arena, opts.runners, if (base_takes) w.places else null);
+    w.say("check: files at once that send by the test server, on both sides: {s}{s}", .{
+        if (w.places > 0) try std.fmt.allocPrint(arena, "{d}", .{w.places}) else "as many as there are",
+        if (old) ", for a runner from before there was a number" else if (generation != null) ", as in the generation's run" else "",
+    });
 
     // The tree, the wrapper.
     w.wpt_root = opts.wpt_root orelse if (opts.base_generation) |g| try std.fs.path.join(arena, &.{ g, "tests", "wpt" }) else return input(&w, "--wpt-root=<the WPT tree the runs serve> (the mirror's tests/wpt)", .{});
@@ -2178,8 +2236,8 @@ const usage =
     \\              --out=<dir> [--out-exists=refuse|move-aside]
     \\              (--dirs=<prefix,...> | --full) [--sample] [--extra-dirs=<prefix,...>] [--files=<list>] [--crane-tests=<path,...>]
     \\              [--steps=ab,bug,rerun,timers,verify[,verifybase]] [--runners=16] [--reruns=3] [--timers=3]
-    \\              [--verify-repeat=10] [--wpt-root=<dir>] --measure=<crane-measure.sh> [--label=<lane>]
-    \\              [--stop-file=<f> ...] [--dry-run]
+    \\              [--verify-repeat=10] [--server-places=N] [--wpt-root=<dir>] --measure=<crane-measure.sh>
+    \\              [--label=<lane>] [--stop-file=<f> ...] [--dry-run]
     \\       (tests/wpt_runner/ab.zig says what each does)
     \\
 ;
@@ -2215,6 +2273,11 @@ pub fn parseArgs(arena: Allocator, argv: []const []const u8, why: *[]const u8) !
         } else if (valueOf(arg, "--dirs")) |v| o.dirs = try splitList(arena, v) else if (std.mem.eql(u8, arg, "--full")) o.full = true else if (valueOf(arg, "--extra-dirs")) |v| o.extra_dirs = try splitList(arena, v) else if (valueOf(arg, "--files")) |v| o.files = v else if (valueOf(arg, "--crane-tests")) |v| o.crane_tests = try splitList(arena, v) else if (valueOf(arg, "--steps")) |v| {
             o.steps = parseSteps(arena, v) catch {
                 why.* = "--steps: ab, bug, rerun, timers, verify, verifybase, comma-separated";
+                return null;
+            };
+        } else if (valueOf(arg, "--server-places")) |v| {
+            o.server_places = int(v) orelse {
+                why.* = "--server-places: a whole number (0: as many as there are)";
                 return null;
             };
         } else if (valueOf(arg, "--runners")) |v| o.runners = int(v) orelse 0 else if (valueOf(arg, "--reruns")) |v| o.reruns = int(v) orelse 0 else if (valueOf(arg, "--timers")) |v| o.timers = int(v) orelse 0 else if (valueOf(arg, "--verify-repeat")) |v| o.verify_repeat = int(v) orelse 0 else if (valueOf(arg, "--wpt-root")) |v| o.wpt_root = v else if (valueOf(arg, "--measure")) |v| o.measure = v else if (valueOf(arg, "--label")) |v| o.label = v else if (valueOf(arg, "--stop-file")) |v| try stops.append(arena, v) else if (std.mem.eql(u8, arg, "--dry-run")) o.dry_run = true else {
@@ -2869,6 +2932,9 @@ test "the command line: required options, steps, and what is refused" {
     try testing.expectEqualSlices(Step, &.{ .ab, .timers, .rerun }, o.steps);
     try testing.expectEqual(@as(u32, 1), o.timers);
     try testing.expectEqual(@as(usize, 2), o.stop_files.len);
+    try testing.expectEqual(@as(u32, server_share.places), o.server_places);
+    try testing.expectEqual(@as(u32, 0), (try parseArgs(a, &.{ "--tip=/t", "--tip-commit=x", "--out=/o", "--server-places=0" }, &why)).?.server_places);
+    try testing.expectEqual(@as(?Options, null), try parseArgs(a, &.{ "--tip=/t", "--tip-commit=x", "--out=/o", "--server-places=many" }, &why));
     try testing.expectEqual(@as(?Options, null), try parseArgs(a, &.{"--tip=/t"}, &why));
     try testing.expectEqual(@as(?Options, null), try parseArgs(a, &.{ "--tip=/t", "--tip-commit=x", "--out=/o", "--steps=ab,cost" }, &why));
     try testing.expectEqual(@as(?Options, null), try parseArgs(a, &.{ "--tip=/t", "--tip-commit=x", "--out=/o", "--bogus" }, &why));
@@ -3055,6 +3121,136 @@ test "the command line: a shared base needs its store and is the only base; --sa
     // The drift guard needs its reruns.
     try testing.expectEqual(@as(?Options, null), try parseArgs(a, &.{ "--tip=/t", "--tip-commit=x", "--base-shared=5a4bfd4a7", "--store=/s", "--out=/o", "--reruns=0" }, &why));
     try testing.expectEqualStrings("--base-shared reruns every changed file on both sides in the window: --reruns of at least 1", why);
+}
+
+/// Two sides for a whole A/B in `dir`: a WPT tree, a wrapper, and frozen dirs whose runners are scripts.
+const FakeSides = struct {
+    a: Allocator,
+    dir: Io.Dir,
+    root: []const u8,
+
+    const list = "dom/a.html\n" ++ timers_dir ++ "/b.html\n";
+    const now = "shared-queue server-places";
+    const before = "shared-queue";
+
+    fn init(a: Allocator, dir: Io.Dir) !FakeSides {
+        const io = testing.io;
+        try dir.createDirPath(io, "wpt/resources");
+        try dir.writeFile(io, .{ .sub_path = "wpt/resources/testharness.js", .data = "" });
+        // `<measure> run <label> <runners> <runner> ...`, with /bin/sh as the wrapper, runs this script.
+        try dir.writeFile(io, .{ .sub_path = "wpt/run", .data = "shift 2; exec \"$@\"\n" });
+        return .{ .a = a, .dir = dir, .root = try dir.realPathFileAlloc(io, ".", a) };
+    }
+
+    /// A frozen dir named `name`. Its runner answers `--capabilities` with `capabilities`, and refuses `--server-places` when they do not
+    /// name it, as a runner refuses every option that it does not know. It passes `passed` subtests of each listed file, and a line of
+    /// <name>/given says for each of its runs how many places it was given.
+    fn freeze(f: FakeSides, name: []const u8, commit: []const u8, capabilities: []const u8, passed: u32) ![]const u8 {
+        const io = testing.io;
+        const dir = try std.fs.path.join(f.a, &.{ f.root, name });
+        var d = try f.dir.createDirPathOpen(io, name, .{});
+        defer d.close(io);
+        try d.writeFile(io, .{ .sub_path = "wpt_runner", .flags = .{ .permissions = .executable_file }, .data = try std.fmt.allocPrint(f.a,
+            \\#!/bin/sh
+            \\if [ "$1" = --capabilities ]; then echo "wpt_runner capabilities: {s}" >&2; exit 0; fi
+            \\places=; for x in "$@"; do case "$x" in --output=*) out=${{x#--output=}} ;; --from-file=*) list=${{x#--from-file=}} ;; --server-places=*) places=${{x#--server-places=}} ;; esac; done
+            \\echo "${{places:-not}} given" >> "{s}/given"
+            \\case "{s}" in *server-places*) ;; *) [ -z "$places" ] || exit 2 ;; esac
+            \\mkdir -p "$out"; i=0
+            \\while read -r p; do echo "{{\"index\":$i,\"path\":\"$p\",\"context\":\"\",\"status\":\"OK\",\"passed\":{d}}}" >> "$out/journal.jsonl"; i=$((i+1)); done < "$list"
+            \\
+        , .{ capabilities, dir, capabilities, passed }) });
+        var hex: [64]u8 = undefined;
+        try common.sha256File(io, try std.fs.path.join(f.a, &.{ dir, "wpt_runner" }), &hex);
+        try d.writeFile(io, .{ .sub_path = "SHA256SUMS", .data = try std.fmt.allocPrint(f.a, "{s}  wpt_runner\n", .{&hex}) });
+        try d.writeFile(io, .{ .sub_path = "worklist.txt", .data = list });
+        try d.writeFile(io, .{ .sub_path = "wpt_build_differences.txt", .data = "" });
+        try d.writeFile(io, .{ .sub_path = "BUILD_INFO", .data = try std.fmt.allocPrint(f.a, "tree=lane/x {s}\n", .{commit}) });
+        return dir;
+    }
+
+    /// The A/B of the two, each file of the list compared, run again and timed once.
+    fn options(f: FakeSides, tip: []const u8, out: []const u8) !Options {
+        return .{ .tip = tip, .tip_commit = "97ab1aaf2", .out = try std.fs.path.join(f.a, &.{ f.root, out }), .full = true, .steps = &.{ .ab, .rerun, .timers }, .reruns = 1, .timers = 1, .wpt_root = try std.fs.path.join(f.a, &.{ f.root, "wpt" }), .measure = "/bin/sh", .quiet = true };
+    }
+
+    fn given(f: FakeSides, dir: []const u8) ![]const u8 {
+        return Io.Dir.cwd().readFileAlloc(testing.io, try std.fs.path.join(f.a, &.{ dir, "given" }), f.a, .limited(1 << 20));
+    }
+};
+
+test "both sides of an A/B have as many files at once that send by the test server, and one from before there was a number has the other run without (GitHub #1580)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]struct { base: []const u8, asked: u32, base_given: []const u8, tip_given: []const u8 }{
+        .{ .base = FakeSides.now, .asked = 7, .base_given = "7 given\n", .tip_given = "7 given\n" },
+        .{ .base = FakeSides.now, .asked = 0, .base_given = "0 given\n", .tip_given = "0 given\n" },
+        .{ .base = FakeSides.before, .asked = 7, .base_given = "not given\n", .tip_given = "0 given\n" },
+    }) |case| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const sides: FakeSides = try .init(a, tmp.dir);
+        const base = try sides.freeze("base", "0aa42fcdc", case.base, 1);
+        const tip = try sides.freeze("tip", "97ab1aaf2", FakeSides.now, 2);
+        var o = try sides.options(tip, "out");
+        o.base = base;
+        o.base_commit = "0aa42fcdc";
+        o.server_places = case.asked;
+        try testing.expectEqual(Exit.clean, try run(a, testing.io, o));
+        // The comparison, the changed files' re-run and the timers: three runs of a side.
+        try testing.expectEqualStrings(try std.mem.concat(a, u8, &.{ case.base_given, case.base_given, case.base_given }), try sides.given(base));
+        try testing.expectEqualStrings(try std.mem.concat(a, u8, &.{ case.tip_given, case.tip_given, case.tip_given }), try sides.given(tip));
+    }
+}
+
+test "a store's base run stands for windows with as many files at once that send by the test server, and not for others (GitHub #1580)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const sides: FakeSides = try .init(a, tmp.dir);
+    const base = try sides.freeze("store/0aa42fcdc/frozen", "0aa42fcdc", FakeSides.now, 1);
+    const tip = try sides.freeze("tip", "97ab1aaf2", FakeSides.now, 2);
+    // Each window runs the changed files again on both sides; the first and the last have to run the comparison's base too.
+    for ([_]u32{ 7, 7, 0 }, [_][]const u8{ "7 given\n7 given\n", "7 given\n7 given\n7 given\n", "7 given\n7 given\n7 given\n0 given\n0 given\n" }, 0..) |places, given, n| {
+        var o = try sides.options(tip, try std.fmt.allocPrint(a, "out{d}", .{n}));
+        o.base_shared = "0aa42fcdc";
+        o.store = try std.fs.path.join(a, &.{ sides.root, "store" });
+        o.steps = &.{.ab};
+        o.server_places = places;
+        try testing.expectEqual(Exit.clean, try run(a, testing.io, o));
+        try testing.expectEqualStrings(given, try sides.given(base));
+    }
+}
+
+test "against a generation, the tip has as many files at once that send by the test server as the generation's run had (GitHub #1580)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]struct { field: []const u8, given: []const u8 }{
+        .{ .field = ",\"server_places\":9", .given = "9 given\n" },
+        .{ .field = "", .given = "0 given\n" },
+    }) |case| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const sides: FakeSides = try .init(a, tmp.dir);
+        const generation = try sides.freeze("main-0aa42fcdc", "0aa42fcdc", FakeSides.before, 1);
+        try tmp.dir.createDirPath(testing.io, "main-0aa42fcdc/full");
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "main-0aa42fcdc/full/journal.jsonl", .data = try std.fmt.allocPrint(a,
+            \\{{"index":0,"path":"dom/a.html","context":"","status":"CRASH","passed":0}}
+            \\{{"index":1,"path":"{s}/b.html","context":"","status":"OK","passed":1{s}}}
+            \\
+        , .{ timers_dir, case.field }) });
+        const tip = try sides.freeze("tip", "97ab1aaf2", FakeSides.now, 2);
+        var o = try sides.options(tip, "out");
+        o.base_generation = generation;
+        o.steps = &.{.ab};
+        o.reruns = 0;
+        try testing.expectEqual(Exit.clean, try run(a, testing.io, o));
+        try testing.expectEqualStrings(case.given, try sides.given(tip));
+    }
 }
 
 test "the window and the command line compile in the test build (the tests above reach only their parts)" {
