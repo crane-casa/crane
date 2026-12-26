@@ -1892,6 +1892,47 @@ test "a block in an inline box follows the block that comes to be around them, a
     try testing.expectEqual(full, f.layout.full_passes);
 }
 
+test "a block in an inline box stands where that says that the blocks in it do: in the middle, at one end, or nowhere, from each time that it says so (GitHub #1489)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const outer = try f.tree.element(body, "div", sized(test_tree.block(), 200, null));
+    const span = try f.tree.element(outer, "span", test_tree.inlineBox());
+    const block = try f.tree.element(span, "div", sized(test_tree.block(), 50, 10));
+    // One in a box that is no block's: its own says it.
+    const holder = try f.tree.element(outer, "div", test_tree.contents());
+    const inner = try f.tree.element(holder, "div", sized(test_tree.block(), 50, 10));
+    // And one that is in the span as well, further in.
+    const bold = try f.tree.element(span, "b", test_tree.inlineBox());
+    const further = try f.tree.element(bold, "div", sized(test_tree.block(), 50, 10));
+    try f.start();
+    const full = f.layout.full_passes;
+    const Step = struct { aligns: bool, to: LayoutStyle.TextAlign, x: f64 };
+    for ([_]Step{ .{ .aligns = true, .to = .center, .x = 75 }, .{ .aligns = true, .to = .right, .x = 150 }, .{ .aligns = false, .to = .right, .x = 0 }, .{ .aligns = true, .to = .center, .x = 75 }, .{ .aligns = true, .to = .left, .x = 0 } }) |step| {
+        for ([_]u64{ span, holder }) |around| {
+            f.tree.at(around).style.aligns_blocks = step.aligns;
+            f.tree.at(around).style.text_align = step.to;
+            f.restyled(around);
+            try f.expectWhole();
+        }
+        try testing.expectEqual(step.x, (try f.rect(block)).x);
+        try testing.expectEqual(@as(f64, 0), (try f.rect(inner)).x);
+        try testing.expectEqual(@as(f64, 0), (try f.rect(further)).x);
+    }
+    // The element that has no box gets one, which aligns what is in it, and goes again.
+    f.tree.at(holder).style = test_tree.inlineBox();
+    f.tree.at(holder).style.aligns_blocks = true;
+    f.tree.at(holder).style.text_align = .center;
+    f.restyled(holder);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 75), (try f.rect(inner)).x);
+    f.tree.at(holder).style = test_tree.contents();
+    f.restyled(holder);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 0), (try f.rect(inner)).x);
+    try testing.expectEqual(full, f.layout.full_passes);
+}
+
 test "a block inserted into an inline box stands among its lines, and goes again" {
     var f = try Fixture.init();
     defer f.deinit();
