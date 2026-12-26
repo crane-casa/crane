@@ -2253,7 +2253,8 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
     }
     out.max = @max(out.max, line - trailing_space + floats.most);
     out.min = @max(out.min, run - run_space);
-    // An indent of less than nothing makes a line narrower than the float that is beside it.
+    // "the effective max-content size is floored by the min-content size" (CSS Sizing 3 2.1): an indent of less than nothing makes a line
+    // narrower than a word on it, or than the float beside it. (Chrome 160 the same; Firefox 162 has no such floor.)
     out.max = @max(out.max, out.min);
     return out;
 }

@@ -418,7 +418,7 @@ test "an indent is of the first line of a block, not of one after a block in it,
     try testing.expectEqual(@as(f64, 15), (try f.rect(first)).x);
     try testing.expectEqual(@as(f64, 0), (try f.rect(after)).x);
     try testing.expectEqual(@as(f64, 55), (try f.rect(wide)).width);
-    // On one line it would be 5 wide; a box is not narrower than its longest word all the same (Chrome 160, and WebKit; Firefox 162 has the 5).
+    // On one line it would be 5 wide; no box of its contents is narrower than its longest word all the same (CSS Sizing 3 2.1; Chrome 160, not Firefox 162).
     try testing.expectEqual(@as(f64, 10), (try f.rect(narrow)).width);
 }
 
