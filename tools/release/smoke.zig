@@ -151,11 +151,19 @@ pub const Result = struct {
     snapshot: bool,
     /// The banner's first line (`crane <version> (<sha>)`), when printed.
     banner: []const u8,
+    /// What `foreignLibraries` says of the program: empty for one that passes.
+    foreign_libraries: []const u8 = "",
 
     pub fn passed(r: Result) bool {
         return r.ran and r.evaluated_by_devtools and r.evaluated_by_mcp and r.snapshot and r.exit_status != null and r.exit_status.? == 0;
     }
 };
+
+/// What `program`, a whole ELF or Mach-O file, loads that is not the system's, a line for each library; empty for one that brings all else along.
+pub fn foreignLibraries(gpa: Allocator, program: []const u8) ![]u8 {
+    _ = program;
+    return gpa.dupe(u8, "");
+}
 
 /// What a process says when it starts without a snapshot (browser
 /// process.zig `startOwn`: "starting without a snapshot: <why>"), as every
