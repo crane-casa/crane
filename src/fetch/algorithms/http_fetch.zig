@@ -1884,6 +1884,13 @@ pub const UserAgentOverride = struct {
     /// read only with `user_agent`: null then means the override carries
     /// none, and no UA client hint is sent (Chrome). BORROWED as the strings.
     user_agent_metadata: ?*const user_agent.Metadata = null,
+    /// For the opening handshake of a WebSocket alone, of a dedicated worker:
+    /// the languages and the extra headers that its tab had when it was made.
+    /// Its requests carry its own session's only (above), and its handshakes
+    /// the tab's too, as Chrome 160's do (GitHub #1706; src/websocket/
+    /// client_headers.zig).
+    handshake_accept_language: ?[]const u8 = null,
+    handshake_extra_headers: []const ExtraHeader = &.{},
     /// The tab these overrides are of - its top-level traversable's
     /// navigable id - for a request made now from them and fetched away
     /// from its Window (a navigation's, a Window's worker's script request):

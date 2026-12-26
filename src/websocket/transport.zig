@@ -4,6 +4,9 @@
 
 const std = @import("std");
 const fetch = @import("fetch");
+const ClientHeaders = @import("client_headers.zig").ClientHeaders;
+
+const no_client_headers: ClientHeaders = .{};
 const platform = @import("platform");
 const cookiestore = @import("cookiestore");
 const log = std.log.scoped(.websocket);
@@ -116,6 +119,10 @@ pub const WebSocketTransport = struct {
     /// handshake sends. Null: none (a backend no Browser made).
     user_agent: ?[]const u8 = null,
 
+    /// What a DevTools client set for the requests of the page (client_headers.zig;
+    /// BORROWED from the connection, which outlives its transport).
+    client_headers: *const ClientHeaders = &no_client_headers,
+
     /// The proxy the handshake goes through: the client's Browser's for the
     /// URL (BORROWED, as the user agent). Null: the system's.
     proxy: ?fetch.network.ProxyConfig = null,
@@ -198,6 +205,9 @@ pub const WebSocketTransport = struct {
 
         /// What the handshake's request may reach (http_fetch.reachOf).
         reach: fetch.network.address_space.Reach = .all,
+
+        /// What a DevTools client set for the page's requests (`client_headers`).
+        client_headers: *const ClientHeaders = &no_client_headers,
     };
 
     /// Initialize a new WebSocket backend.
@@ -253,6 +263,7 @@ pub const WebSocketTransport = struct {
             .reach = options.reach,
             .address_overrides = if (options.network) |network| network.address_overrides else &.{},
             .user_agent = if (options.network) |network| network.userAgent() else null,
+            .client_headers = options.client_headers,
             .proxy = if (options.network) |network| network.proxyFor(url) else null,
             .proxy_password = proxy_password,
             .keeps_text = options.keeps_text,
@@ -293,7 +304,10 @@ pub const WebSocketTransport = struct {
 
     pub fn startConnect(self: *Self) !void {
         if (self.handle != null) return error.AlreadyConnected;
-        var headers: [10]platform.Header = undefined;
+        const said = self.client_headers;
+        // Ten of the browser's own at most, and the client's.
+        const headers = try self.allocator.alloc(platform.Header, 10 + said.others.items.len);
+        defer self.allocator.free(headers);
         var count: usize = 0;
         // The handshake request is fetched (WebSockets "establish a WebSocket
         // connection"): its cache mode "no-store" makes HTTP-network-or-cache
@@ -311,9 +325,9 @@ pub const WebSocketTransport = struct {
         const trustworthy = fetch.algorithms.http_fetch.advertisesEveryCoding(self.url);
         headers[count] = .{ .name = .from("Accept-Encoding"), .value = .from(fetch.content_coding.acceptEncoding(trustworthy)) };
         count += 1;
-        const language = try fetch.algorithms.fetch_job.defaultAcceptLanguage(self.allocator, null);
+        const language = if (said.accept_language == null) try fetch.algorithms.fetch_job.defaultAcceptLanguage(self.allocator, null) else null;
         defer if (language) |value| self.allocator.free(value);
-        if (language) |value| {
+        if (said.accept_language orelse language) |value| {
             headers[count] = .{ .name = .from("Accept-Language"), .value = .from(value) };
             count += 1;
         }
@@ -353,6 +367,16 @@ pub const WebSocketTransport = struct {
             headers[count] = .{ .name = .from("Cookie"), .value = .from(value) };
             count += 1;
         }
+        // A client's own, each in the place of the browser's of its name.
+        for (said.others.items) |header| {
+            const slot = for (headers[0..count]) |*sent| {
+                if (std.ascii.eqlIgnoreCase(sent.name.slice(), header.name)) break sent;
+            } else blk: {
+                count += 1;
+                break :blk &headers[count - 1];
+            };
+            slot.* = .{ .name = .from(header.name), .value = .from(header.value) };
+        }
         const proxy = self.proxy;
         const username = if (self.proxy_password) |kept| kept.username else if (proxy) |p| p.username else null;
         const password = if (self.proxy_password) |kept| kept.password else if (proxy) |p| p.password else null;
@@ -361,7 +385,7 @@ pub const WebSocketTransport = struct {
             .keeps_text = self.keeps_text,
             .headers = .from(headers[0..count]),
             .network = .{
-                .user_agent = .from(self.user_agent orelse ""),
+                .user_agent = .from(said.user_agent orelse self.user_agent orelse ""),
                 .verify_peer = self.cert_options.verify_peer,
                 .verify_host = self.cert_options.verify_host,
                 .ca_bundle_path = .from(self.cert_options.ca_bundle_path orelse ""),

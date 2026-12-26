@@ -169,6 +169,7 @@ test "a client's headers take the place of the browser's own in a handshake, but
             .@"User-Agent" = "Extra/1",
             .@"accept-language" = "xx",
             .@"Cache-Control" = "max-age=0",
+            .Accept = "text/x",
             // Chrome 160 leaves the first six out, and opens no socket at all with one of the others.
             .Origin = "http://other.test",
             .Cookie = "mine=2",
@@ -186,6 +187,7 @@ test "a client's headers take the place of the browser's own in a handshake, but
         .{ "User-Agent", "Extra/1" },
         .{ "Accept-Language", "xx" },
         .{ "Cache-Control", "max-age=0" },
+        .{ "Accept", "text/x" },
         .{ "Origin", events.header(before, "Origin") },
         .{ "Cookie", events.header(before, "Cookie") },
         .{ "Connection", "Upgrade" },

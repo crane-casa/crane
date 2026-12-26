@@ -797,6 +797,7 @@ fn prepareHandshakeRequest(instance: *runtime.Instance, connection: *WebSocketCo
     defer allocator.free(connection_url);
     try connection.setHandshakeUrl(connection_url);
     connection.reach = try fetch.algorithms.http_fetch.reachOf(request);
+    connection.client_headers = try .of(connection.allocator, fetch.algorithms.http_fetch.userAgentOverrideOf(request));
     return .allowed;
 }
 

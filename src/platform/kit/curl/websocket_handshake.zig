@@ -11,7 +11,8 @@
 //! Sec-WebSocket-Protocol: policy above the platform), then Basic credentials
 //! from the URL. They go out in Chrome 157's order (queue 247, [ruling
 //! net2-7]; measured: wpt-results/lanes/net2/probes/headers-247): Host,
-//! Connection, Pragma, Cache-Control, User-Agent, Upgrade, Origin,
+//! Connection, Pragma, Cache-Control, User-Agent, [what a DevTools client
+//! adds, as in Chrome 160: GitHub #1706], Upgrade, Origin,
 //! Sec-WebSocket-Version, [Sec-Fetch-Site, -Mode, -Dest: [ruling net2-9]],
 //! Accept-Encoding, Accept-Language, Cookie,
 //! Sec-WebSocket-Key, Sec-WebSocket-Extensions, Sec-WebSocket-Protocol -
@@ -22,7 +23,7 @@
 //! websocket_handshake_stream_base.cc AddVectorHeaders (Key, Extensions,
 //! Protocol). Chrome sends no Accept on the handshake; Firefox and Safari
 //! send `*/*` and so does Fetch ([ruling net2-8] b), here where Firefox puts
-//! it, after User-Agent.
+//! it, after User-Agent - unless the caller gives another.
 
 const std = @import("std");
 
@@ -90,7 +91,10 @@ fn writeAll(writer: *std.Io.Writer, target: Target, key: []const u8, user_agent:
     try writer.writeAll("Connection: Upgrade\r\n");
     try writeFields(writer, fields, &.{ "Pragma", "Cache-Control" });
     if (user_agent) |value| try writer.print("User-Agent: {s}\r\n", .{value});
-    try writer.writeAll("Accept: */*\r\nUpgrade: websocket\r\n");
+    if (!has(fields, "Accept")) try writer.writeAll("Accept: */*\r\n");
+    // Any other field the caller gives, in its order.
+    for (fields) |field| if (!isPlaced(field.name)) try writer.print("{s}: {s}\r\n", .{ field.name, field.value });
+    try writer.writeAll("Upgrade: websocket\r\n");
     try writeFields(writer, fields, &.{"Origin"});
     try writer.writeAll("Sec-WebSocket-Version: 13\r\n");
     // The network service's Fetch Metadata layer, before URLRequestHttpJob's
@@ -100,14 +104,7 @@ fn writeAll(writer: *std.Io.Writer, target: Target, key: []const u8, user_agent:
     try writeFields(writer, fields, &.{ "Accept-Encoding", "Accept-Language", "Cookie" });
     try writer.print("Sec-WebSocket-Key: {s}\r\n", .{key});
     try writeFields(writer, fields, &.{ "Sec-WebSocket-Extensions", "Sec-WebSocket-Protocol" });
-    // Any other field the caller gives, in its order.
-    var has_authorization = false;
-    for (fields) |field| {
-        if (std.ascii.eqlIgnoreCase(field.name, "Authorization")) has_authorization = true;
-        if (isPlaced(field.name)) continue;
-        try writer.print("{s}: {s}\r\n", .{ field.name, field.value });
-    }
-    if (authorization) |value| if (!has_authorization) try writer.print("Authorization: {s}\r\n", .{value});
+    if (authorization) |value| if (!has(fields, "Authorization")) try writer.print("Authorization: {s}\r\n", .{value});
     try writer.writeAll("\r\n");
 }
 
@@ -116,6 +113,11 @@ const placed = [_][]const u8{ "Pragma", "Cache-Control", "Origin", "Sec-Fetch-Si
 
 fn isPlaced(name: []const u8) bool {
     for (placed) |p| if (std.ascii.eqlIgnoreCase(name, p)) return true;
+    return false;
+}
+
+fn has(fields: []const Field, name: []const u8) bool {
+    for (fields) |field| if (std.ascii.eqlIgnoreCase(field.name, name)) return true;
     return false;
 }
 
