@@ -66,7 +66,7 @@ pub const Facts = struct {
     bits: u32,
     /// Its wrapper is held by a weak handle: V8 would keep it through a young collection.
     weak: bool,
-    /// Its anchor traces the nodes it holds (VTable.trace_held_nodes).
+    /// Its anchor traces the nodes and the values that it holds for script (VTable.trace_held_nodes).
     holds_nodes: bool,
 
     /// A share of the figure as its record keeps it (`Cell.Stamp.held`), and in the bytes that V8 is told of.
@@ -190,12 +190,14 @@ pub inline fn takeReceiver(isolate: *ffi.Isolate, info: *const ffi.FunctionCallb
     const record = try cache.takeCell(instance, it.held.code);
     // Made by this call, for script: fresh inside a callback (finalizer_safe_point.zig).
     const made = dom_algorithm.freshStamp(isolate);
-    if (!young_objects.takeReceiver(cache, known.realm, info, record, made, it.bits, it.held.bytes)) holdReceiver(cache, info, facts, record, made, it.bits, it.held.bytes);
+    if (!young_objects.takeReceiver(cache, known.realm, info, record, made, it.bits, it.held.bytes)) try holdReceiver(cache, info, facts, record, made, it.bits, it.held.bytes);
     cache.tracedByWrapper(instance);
 }
 
-/// The object V8 made for the construct call `info` gets all that stands beside a wrapper: no young collection would ask about it.
-noinline fn holdReceiver(cache: *WrapperCache, info: *const ffi.FunctionCallbackInfo, facts: *const Facts, record: *wrapper_cache.Cell, made: u32, bits: u32, held: usize) void {
+/// The object V8 made for the construct call `info` gets all that stands beside a wrapper: no young collection would ask about it. On an error
+/// nothing was done, and `record` is the pool's again.
+noinline fn holdReceiver(cache: *WrapperCache, info: *const ffi.FunctionCallbackInfo, facts: *const Facts, record: *wrapper_cache.Cell, made: u32, bits: u32, held: usize) error{OutOfMemory}!void {
+    if (facts.holds_nodes) try listed(cache, record);
     ffi.v8_PlatformWrapper_TakeReceiver(info, @ptrCast(record), made, bits, facts.holds_nodes, held);
     if (facts.weak) cache.tookPlain(record, true) else cache.tookPlain(record, false);
 }
@@ -279,14 +281,25 @@ fn wrapNew(comptime beside: Beside, cache: *WrapperCache, isolate: *ffi.Isolate,
     // Its cache's weak processing passes the record by until it has the wrapper: the copy may collect.
     const record = cache.takeCell(instance, it.held.code) catch return null;
     if (comptime beside == .settled) {
-        holdCopy(cache, isolate, known, record, it.bits, it.held.bytes);
-    } else if (!young_objects.takeCopy(cache, instance.ctx, known.prepared, record, it.bits, it.held.bytes)) holdCopy(cache, isolate, known, record, it.bits, it.held.bytes);
+        holdCopy(cache, isolate, known, record, it.bits, it.held.bytes) catch return null;
+    } else if (!young_objects.takeCopy(cache, instance.ctx, known.prepared, record, it.bits, it.held.bytes)) holdCopy(cache, isolate, known, record, it.bits, it.held.bytes) catch return null;
     cache.tracedByWrapper(instance);
     return record.handle();
 }
 
-/// A copy of the prepared object with all that stands beside a wrapper.
-noinline fn holdCopy(cache: *WrapperCache, isolate: *ffi.Isolate, known: *const Table.Entry, record: *wrapper_cache.Cell, bits: u32, held: usize) void {
+/// The object that `record` was taken for is on its realm's list of the unwrapped (`WrapperCache.tracedByWrapper`) while its wrapper gets an anchor:
+/// one that is made, on the agent's C++ heap, may have V8 collect before anything leads from the wrapper to the object, and by then the object
+/// may hold values for script that only its wrapper is to trace (young_objects.zig `Names.arm`).
+fn listed(cache: *WrapperCache, record: *wrapper_cache.Cell) error{OutOfMemory}!void {
+    cache.unwrapped_traced_owners.note(cache.allocator, record.instance, cache.walks != 0) catch |err| {
+        cache.putBack(record);
+        return err;
+    };
+}
+
+/// A copy of the prepared object with all that stands beside a wrapper. On an error nothing was done, and `record` is the pool's again.
+noinline fn holdCopy(cache: *WrapperCache, isolate: *ffi.Isolate, known: *const Table.Entry, record: *wrapper_cache.Cell, bits: u32, held: usize) error{OutOfMemory}!void {
+    if (known.facts.holds_nodes) try listed(cache, record);
     ffi.v8_PlatformWrapper_MakePlain(isolate, known.prepared, @ptrCast(record), bits, known.facts.holds_nodes, held);
     if (known.facts.weak) cache.tookPlain(record, true) else cache.tookPlain(record, false);
 }
