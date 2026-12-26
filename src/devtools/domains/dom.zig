@@ -2502,10 +2502,12 @@ fn collectQuads(node: *runtime.Instance, arena: Allocator, out: *std.ArrayList(D
             if (children.items.len != 0) return;
         }
     }
-    if (is_element) if (layout_reads.usedBox(node, .none)) |used| if (!used.inline_box) if (layout_reads.boxSize(node)) |size| {
+    const rects = boxesOf(node, arena) catch return error.OutOfMemory;
+    // (A box in several columns has one for each of its pieces. Where such a box is turned these are the rectangles around them.)
+    if (is_element and rects.len == 1) if (layout_reads.usedBox(node, .none)) |used| if (!used.inline_box) if (layout_reads.boxSize(node)) |size| {
         return out.append(arena, try quadIn(arena, node, .{ .width = size.offset.width, .height = size.offset.height }));
     };
-    for (boxesOf(node, arena) catch return error.OutOfMemory) |rect| try out.append(arena, try quadOf(arena, rect));
+    for (rects) |rect| try out.append(arena, try quadOf(arena, rect));
 }
 
 /// How deep an element's contents are looked for: a box of the layout is in no
@@ -2535,15 +2537,17 @@ pub fn getBoxModel(session: *PageSession, params: D.getBoxModel.Params, reply: R
     // A text's box has none of these: they are its element's.
     const used = if ((interfaces.Node.get_nodeType(node) catch 0) == 1) layout_reads.usedBox(node, .none) else null;
     if (used) |u| if (!u.inline_box) if (layout_reads.boxSize(node)) |size| {
-        const own: platform.Rect = .{ .width = size.offset.width, .height = size.offset.height };
+        // One in several columns has its edges as if it were in one, from where its first piece begins, and the size of the rectangle around them.
+        const whole = if (layout_reads.contentBox(node)) |inside| inside.offset else size.offset;
+        const own: platform.Rect = .{ .width = whole.width, .height = whole.height };
         const inner = expanded(own, inward(u.border));
         return reply.ok(.{ .model = .{
             .content = try quadIn(arena, node, expanded(inner, inward(u.padding))),
             .padding = try quadIn(arena, node, inner),
             .border = try quadIn(arena, node, own),
             .margin = try quadIn(arena, node, expanded(own, u.margin)),
-            .width = std.math.lossyCast(i64, @round(own.width)),
-            .height = std.math.lossyCast(i64, @round(own.height)),
+            .width = std.math.lossyCast(i64, @round(size.offset.width)),
+            .height = std.math.lossyCast(i64, @round(size.offset.height)),
         } });
     };
     if (used) |u| {

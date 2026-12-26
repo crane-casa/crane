@@ -269,3 +269,4 @@ test {
 }
 
 pub const select_picker = @import("select_picker.zig");
+pub const option_view = @import("option_view.zig");

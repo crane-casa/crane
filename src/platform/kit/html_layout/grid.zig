@@ -802,18 +802,16 @@ const Grid = struct {
     /// Whether `item` is as large as its area on side `s`, where the height of that is `known`
     /// or not yet. A box with an aspect ratio is as wide as its area, and its height is of that;
     /// but its width is of its height where that is known: of its own, or its area's for one
-    /// that says `stretch`. One that is not as wide as its area is as high as it (Chrome 160;
-    /// Firefox 162 has that for how wide the columns are, and makes the box itself as high as
-    /// its contents then).
+    /// that says `stretch`. One that is not as wide as its area is as large as what is in it.
     fn fills(self: *const Grid, item: *const Item, s: usize, known: bool) bool {
-        if (item.fill[s] != .normal) return item.fill[s] == .always;
+        if (item.fill[s] != .normal or self.sides[s].axis != .columns) return item.fill[s] == .always;
         const style = self.ctx.tree.get(item.box).style;
         const other = item.fill[s ^ 1];
         const length = if (s == 0) &style.height else &style.width;
         // (The width of an area is known first.)
         const is_known = known or s == 1;
-        if (self.sides[s].axis == .columns) return if (length.kind == .length) length.has_percent and !is_known else other != .always or !is_known;
-        return known and other == .never and length.kind == .auto;
+        if (length.kind == .length) return length.has_percent and !is_known;
+        return other != .always or !is_known;
     }
 
     // ------------------------------------------------------------------
@@ -1658,9 +1656,12 @@ const Grid = struct {
         const frame = pad[near] + pad[near ^ 2] + border[near] + border[near ^ 2];
         const area = if (s == 0) width else height.?;
         var own = @max(0, area - (margins[near] orelse 0) - (margins[near ^ 2] orelse 0) - frame);
+        // (One whose least size is `stretch` is no less, whatever the largest one is: CSS Sizing 4 4.2, CSS 2 10.4.)
+        if ((if (s == 0) style.min_width.kind else style.min_height.kind) == .stretch) return frame + own;
         // The limits of its other size are those of this one too, by its aspect ratio; but not
-        // of one that says `stretch` (Chrome 160; Firefox 162 has them there too), nor of a
-        // height that is its area's.
+        // of one that says `stretch`, which "can distort the aspect ratio of an item with a
+        // preferred aspect ratio" (6.2), nor of a height that is its area's. (Chrome 160 the
+        // same; Firefox 162 and Safari 27.3 hold a stretched width by them, Safari a height too.)
         if (item.fill[s] == .normal and self.sides[s].axis == .columns) own = block.heldByRatio(style, own, s == 0, if (s == 0) height else width, extra[0], extra[1]);
         const record = tree.itemOf(item.box).?;
         if (s == 0) {
@@ -1676,7 +1677,10 @@ const Grid = struct {
     /// that says where the baseline is.
     fn toMeasure(self: *Grid, item: *Item) bool {
         const by_baseline = isByBaseline(item);
-        const height = if (by_baseline) self.heightAlone(item) else null;
+        // (One that is as high as its area, as far as its contents let it be, says how high those
+        // are first.)
+        const is_held = item.fill[1] != .never and block.isHeldHigh(self.ctx.tree.get(item.box).style);
+        const height = if (by_baseline and !is_held) self.heightAlone(item) else null;
         const width = if (self.fills(item, 0, height != null)) self.stretched(item, 0, height, false) else nan;
         self.offer = .{ .width = self.areaOf(item, 0), .height = height, .quirk_height = height, .baseline = self.baselineAsked(item) };
         if (flex.wasMeasured(self.ctx.tree, item.box, &.{

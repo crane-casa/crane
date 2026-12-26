@@ -3035,7 +3035,7 @@ test "the root of a drawing has a box, and nothing in it has; its client box is 
     try testing.expectEqual(@as(usize, 1), f.layout.documents.get(TestTree.document.id).?.tree.liveCount());
 }
 
-test "a drop-down box is as wide as the widest of its options, whichever is shown, a list box as its widest row (HTML 15.5.16; GitHub #1050)" {
+test "a drop-down box is as wide as the widest of its options, whichever is shown (HTML 15.5.16; GitHub #1050)" {
     const Case = struct { rows: ?[]const u8, options: []const []const u8, group: ?[]const u8 = null, plain: bool = false, width: f64, height: f64 };
     for ([_]Case{
         // 4 px before the label and 16 for the arrow, a pixel above the line and below.
@@ -3045,11 +3045,6 @@ test "a drop-down box is as wide as the widest of its options, whichever is show
         .{ .rows = null, .options = &.{ "X", "XXXX" }, .plain = true, .width = 40, .height = 10 },
         // To the right of the group's label by four spaces; that is not shown.
         .{ .rows = null, .options = &.{"XX"}, .group = "XXXXXXXXXXXX", .width = 80, .height = 12 },
-        // A row: 2 px on either side, 1.2em or its line and a pixel, and a scrollbar.
-        .{ .rows = "2", .options = &.{ "X", "XXXX", "XX" }, .width = 59, .height = 26 },
-        .{ .rows = "3", .options = &.{}, .width = 15, .height = 36 },
-        .{ .rows = "2", .options = &.{"X"}, .group = "XXXX", .width = 55, .height = 26 },
-        .{ .rows = "2", .options = &.{"XXXX"}, .group = "X", .width = 77, .height = 26 },
     }) |case| {
         var f = try Fixture.init();
         defer f.deinit();

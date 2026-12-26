@@ -47,6 +47,8 @@ pub const Node = struct {
     width_given: ?f64 = null,
     /// What moves its box where it is seen (LayoutSource.transform), of a style that says so.
     moves: platform.BoxTransforms = .{},
+    /// ... or half a turn about its middle, however large it is.
+    half_turn: bool = false,
     /// Its round corners (LayoutSource.corners), whatever its style.
     corners: ?platform.BoxCorners = null,
     /// What its clip path leaves (LayoutSource.clipPathAt), of a style that has one, from the corner of its border box.
@@ -123,6 +125,8 @@ pub const TestTree = struct {
     /// How often a transform was asked for (LayoutSource.transform), and the corners
     /// of a box (LayoutSource.corners).
     transforms_asked: u64 = 0,
+    /// And how large the box was that it was asked for last.
+    transform_size: platform.Size = .{},
     corners_asked: u64 = 0,
     /// How often a clip path was (LayoutSource.clipPathAt), and what it was told the
     /// last time.
@@ -219,6 +223,12 @@ pub const TestTree = struct {
             return;
         };
         try attributes.append(self.allocator, .{ name, value });
+    }
+
+    /// The value of an attribute of `node`; null where it has none of that name.
+    pub fn attributeValue(self: *TestTree, node: u64, name: []const u8) ?[]const u8 {
+        for (self.nodes.items[node - 1].attributes.items) |attribute| if (std.mem.eql(u8, attribute[0], name)) return attribute[1];
+        return null;
     }
 
     pub fn setNatural(self: *TestTree, node: u64, natural: platform.NaturalSize) void {
@@ -377,6 +387,7 @@ pub const TestTree = struct {
     fn valueOf(self: *TestTree, n: *const Node) LayoutStyle {
         var out = self.ownValueOf(n);
         if (n.isBreak()) out.size_container = false;
+        if (isListBox(n)) asListBox(&out);
         // As Crane's source has the box of a foreignObject.
         if (!self.isForeign(n)) return out;
         if (out.display.box != .none) out.display = .{ .outer = .block };
@@ -390,6 +401,31 @@ pub const TestTree = struct {
         out.clip_path = false;
         out.size_container = false;
         return out;
+    }
+
+    /// Whether `n` is a select that shows its options in rows.
+    fn isListBox(n: *const Node) bool {
+        if (!isSelect(n)) return false;
+        for (n.attributes.items) |attribute| {
+            if (std.mem.eql(u8, attribute[0], "multiple")) return true;
+            if (std.mem.eql(u8, attribute[0], "size") and (std.fmt.parseInt(u32, attribute[1], 10) catch 0) > 1) return true;
+        }
+        return false;
+    }
+
+    /// As Crane's source has the box of one (dom.layout_source `asListBox`).
+    fn asListBox(out: *LayoutStyle) void {
+        const display = &out.display;
+        if (display.box == .none or display.box == .contents) return;
+        const on_a_line = display.box == .internal or display.outer == .inline_;
+        display.* = .{ .outer = if (on_a_line) .inline_ else .block, .inner = .flow_root, .was_inline = display.was_inline };
+        if (out.overflow_x == .visible and out.overflow_y == .visible) {
+            out.overflow_x = .hidden;
+            out.overflow_y = .scroll;
+        }
+        out.column_count = 0;
+        out.column_width = std.math.nan(f64);
+        out.line_clamp = 0;
     }
 
     fn ownValueOf(self: *TestTree, n: *const Node) LayoutStyle {
@@ -411,11 +447,13 @@ pub const TestTree = struct {
         answers.reads(answers.context);
     }
 
-    fn transformOf(context: ?*anyopaque, node: LayoutNode, _: *const platform.TransformBox, out: *platform.BoxTransforms) callconv(.c) bool {
+    fn transformOf(context: ?*anyopaque, node: LayoutNode, box: *const platform.TransformBox, out: *platform.BoxTransforms) callconv(.c) bool {
         const self = of(context);
         self.transforms_asked += 1;
         self.readsFirst();
-        out.* = (self.nodeOf(node) orelse return false).moves;
+        self.transform_size = .{ .width = box.width, .height = box.height };
+        const n = self.nodeOf(node) orelse return false;
+        out.* = if (n.half_turn) .{ .own = .{ -1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0, box.width, box.height, 0, 1 } } else n.moves;
         return true;
     }
 
@@ -532,6 +570,14 @@ pub const TestTree = struct {
         if (isSelect(n)) {
             if (!self.keeps_marks) self.unmark(n);
             return platform.Str.from(self.labelsOf(node.id));
+        }
+        // An option's label: its attribute's (`text`), or the texts in it.
+        if (n.kind == .element and std.mem.eql(u8, n.name, "option")) {
+            if (!self.keeps_marks) self.unmark(n);
+            if (n.text.len != 0) return platform.Str.from(n.text);
+            self.labels.clearRetainingCapacity();
+            self.textsIn(node.id);
+            return platform.Str.from(self.labels.items);
         }
         return platform.Str.from(n.text);
     }

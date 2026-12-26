@@ -1,6 +1,8 @@
 //! Grid layout (grid.zig) against the browsers: the boxes that each page has in Chrome
-//! 160.0.8195.19, asked with getBoundingClientRect, and Firefox 162.0 has the same. Those on
-//! which the two differ are in the last test, and it is Chrome's way that is taken there.
+//! 160.0.8195.19, asked with getBoundingClientRect. Firefox 162.0 has the same, but for the
+//! two tests that say who differs; Safari 27.3 has them on five of six pages. (Where it does
+//! not: columns that it does not size again once the rows are, `fit-content()` tracks under an
+//! item over several, drawings without a size, and boxes to tick, which it does not stretch.)
 
 const std = @import("std");
 const platform = @import("platform");
@@ -2230,108 +2232,165 @@ test "the axes of a grid are those of its writing mode" {
     });
 }
 
-test "where Chrome 160 and Firefox 162 differ, Chrome's way" {
+// By the text, and so in Firefox 162. Safari 27.3 has the same boxes in columns of a length, `auto` and `minmax(0, 1fr)`, and makes them as high as their row in
+// those of `1fr` and `min-content`. Chrome 160 makes them as high as their row in every column, and as wide as the ratio makes that: 320px beside the neighbour
+// of 180px, over which such a box lies and whose clicks it takes. The columns are as wide in all three.
+test "a box with an aspect ratio that is not as wide as its column is as large as what is in it (CSS Grid 2 6.2; GitHub #1650)" {
     try test_page.expectBrowser(&.{
         .{
-            .what = "it is as high as its row, and its width is of that, where it is not as wide as its column",
+            .what = "with nothing in it there is nothing of it",
             .page =
-            \\<div t=g style="display:grid;grid-template-columns:min-content auto;justify-content:start"><div t=a style="aspect-ratio:2/1;justify-self:start">A</div><div t=b style="height:80px">A</div></div>
+            \\<div t=g style="display:grid;grid-template-rows:60px"><div t=a style="aspect-ratio:1;justify-self:start"></div></div>
             ,
-            .browser = "g=0,0,400,80 | a=0,0,160,80 | b=160,0,10,80",
+            .browser = "g=0,0,400,60 | a=0,0,0,0",
         },
         .{
-            .what = "... stretched",
+            .what = "at the start of its column it is as wide as its words, and as high as the ratio makes that",
             .page =
-            \\<div t=g style="display:grid;grid-template-columns:min-content auto;justify-content:start"><div t=a style="aspect-ratio:2/1;justify-self:start;align-self:stretch">A</div><div t=b style="height:80px">A</div></div>
+            \\<div t=g style="display:grid;grid-template-rows:60px"><div t=a style="aspect-ratio:1;justify-self:start">AA</div></div>
             ,
-            .browser = "g=0,0,400,80 | a=0,0,160,80 | b=160,0,10,80",
+            .browser = "g=0,0,400,60 | a=0,0,20,20",
         },
         .{
-            .what = "with automatic margins",
-            .page =
-            \\<div t=g style="display:grid;grid-template-columns:auto auto;grid-template-rows:80px;justify-content:start"><div t=a style="aspect-ratio:2/1;margin:0 auto">A</div><div t=b style="">A</div></div>
-            ,
-            .browser = "g=0,0,400,80 | a=0,0,160,80 | b=160,0,10,80",
-        },
-        .{
-            .what = "... in a column that has room",
-            .page =
-            \\<div t=g style="display:grid;grid-template-columns:200px;grid-template-rows:80px"><div t=a style="aspect-ratio:2/1;margin:0 auto">A</div></div>
-            ,
-            .browser = "g=0,0,400,80 | a=20,0,160,80",
-        },
-        .{
-            .what = "at the start of a column",
+            .what = "... but no lower than its words",
             .page =
             \\<div t=g style="display:grid;grid-template-columns:200px;grid-template-rows:80px"><div t=a style="aspect-ratio:2/1;justify-self:start">A</div></div>
             ,
-            .browser = "g=0,0,400,80 | a=0,0,160,80",
+            .browser = "g=0,0,400,80 | a=0,0,10,10",
         },
         .{
             .what = "... in a row that it makes itself",
             .page =
             \\<div t=g style="display:grid;grid-template-columns:200px"><div t=a style="aspect-ratio:2/1;justify-self:start">A</div></div>
             ,
-            .browser = "g=0,0,400,10 | a=0,0,20,10",
+            .browser = "g=0,0,400,10 | a=0,0,10,10",
         },
         .{
             .what = "... with a largest height",
             .page =
             \\<div t=g style="display:grid;grid-template-columns:200px;grid-template-rows:80px"><div t=a style="aspect-ratio:2/1;justify-self:start;max-height:50px">A</div></div>
             ,
-            .browser = "g=0,0,400,80 | a=0,0,100,50",
+            .browser = "g=0,0,400,80 | a=0,0,10,10",
         },
         .{
-            .what = "... in a column that its words make",
-            .page =
-            \\<div t=g style="display:grid;grid-template-columns:auto;justify-content:start;grid-template-rows:60px"><div t=a style="aspect-ratio:1;justify-self:start">AAAAAAAA</div></div>
-            ,
-            .browser = "g=0,0,400,60 | a=0,0,60,60",
-        },
-        .{
-            .what = "... narrower than its words",
+            .what = "... higher than its row",
             .page =
             \\<div t=g style="display:grid;grid-template-columns:200px;grid-template-rows:60px"><div t=a style="aspect-ratio:1;justify-self:start">AAAAAAAA</div></div>
             ,
-            .browser = "g=0,0,400,60 | a=0,0,60,60",
+            .browser = "g=0,0,400,60 | a=0,0,80,80",
         },
         .{
-            .what = "a width that is stretched is held by no height",
+            .what = "... in a column that it makes",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:auto;justify-content:start;grid-template-rows:60px"><div t=a style="aspect-ratio:1;justify-self:start">AAAAAAAA</div></div>
+            ,
+            .browser = "g=0,0,400,60 | a=0,0,80,80",
+        },
+        .{
+            .what = "... with a least width, which makes it higher than its row",
+            .page =
+            \\<div t=g style="display:grid;grid-template-rows:30px"><div t=a style="min-width:100px;margin-left:auto;aspect-ratio:2/1">A</div></div>
+            ,
+            .browser = "g=0,0,400,30 | a=300,0,100,50",
+        },
+        .{
+            .what = "with automatic margins",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:200px;grid-template-rows:80px"><div t=a style="aspect-ratio:2/1;margin:0 auto">A</div></div>
+            ,
+            .browser = "g=0,0,400,80 | a=95,0,10,10",
+        },
+        .{
+            .what = "squares in one row are as large as their words are long",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:repeat(3,100px);justify-items:center"><div t=a style="aspect-ratio:1">1</div><div t=b style="aspect-ratio:1">22</div><div t=c style="aspect-ratio:1">333</div></div>
+            ,
+            .browser = "g=0,0,400,30 | a=45,0,10,10 | b=140,0,20,20 | c=235,0,30,30",
+        },
+        .{
+            .what = "beside a high neighbour it does not lie over that",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:200px 1fr"><div t=a style="aspect-ratio:16/9;justify-self:start">A</div><div t=b style="height:180px">B</div></div>
+            ,
+            .browser = "g=0,0,400,180 | a=0,0,10,10 | b=200,0,200,180",
+        },
+        .{
+            .what = "a height in percent is one of its own, whatever is beside it",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:200px 1fr"><div t=a style="aspect-ratio:16/9;justify-self:start;height:100%">A</div><div t=b style="height:180px">B</div></div>
+            ,
+            .browser = "g=0,0,400,180 | a=0,0,320,180 | b=200,0,200,180",
+        },
+        .{
+            .what = "the column that it is in is as wide as the height of its row makes it",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:min-content auto;justify-content:start"><div t=a style="aspect-ratio:2/1;justify-self:start">A</div><div t=b style="height:80px">A</div></div>
+            ,
+            .browser = "g=0,0,400,80 | a=0,0,10,10 | b=160,0,10,80",
+        },
+        .{
+            .what = "... with automatic margins",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:auto auto;grid-template-rows:80px;justify-content:start"><div t=a style="aspect-ratio:2/1;margin:0 auto">A</div><div t=b style="">A</div></div>
+            ,
+            .browser = "g=0,0,400,80 | a=75,0,10,10 | b=160,0,10,80",
+        },
+        .{
+            .what = "... and with nothing in it",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:auto 1fr"><div t=a style="aspect-ratio:1;justify-self:start"></div><div t=b style="height:60px">B</div></div>
+            ,
+            .browser = "g=0,0,400,60 | a=0,0,0,0 | b=60,0,340,60",
+        },
+    });
+}
+
+test "where Chrome 160, Firefox 162 and Safari 27.3 differ: these are Chrome's numbers, and what the text says of each" {
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "a box with an aspect ratio at the start of its column that says `align-self: stretch` is as high as its row, and its width is of that",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:min-content auto;justify-content:start"><div t=a style="aspect-ratio:2/1;justify-self:start;align-self:stretch">A</div><div t=b style="height:80px">A</div></div>
+            ,
+            .browser = "g=0,0,400,80 | a=0,0,160,80 | b=160,0,10,80",
+        },
+        .{
+            .what = "a width that is stretched is held by no height (Firefox and Safari: 40 and 160px wide)",
             .page =
             \\<div t=g style="display:grid;grid-template-columns:100px 100px;justify-items:stretch"><div t=a style="aspect-ratio:2/1;max-height:20px"></div><div t=b style="aspect-ratio:2/1;min-height:80px"></div></div>
             ,
             .browser = "g=0,0,400,80 | a=0,0,100,20 | b=100,0,100,80",
         },
         .{
-            .what = "columns by the limits of a height",
+            .what = "a column that is as wide as its longest word is no narrower for a largest height (Firefox and Safari: 40px)",
             .page =
             \\<div t=g style="display:grid;grid-template-columns:auto auto;justify-content:start"><div t=a style="aspect-ratio:2/1;max-height:20px">AAAAAAAA</div><div t=b style="aspect-ratio:2/1;min-height:80px"></div></div>
             ,
             .browser = "g=0,0,400,80 | a=0,0,40,20 | b=80,0,160,80",
         },
         .{
-            .what = "a picture that is as wide as its column makes a row as high as it is then",
+            .what = "a picture that is as wide as its column makes a row as high as it is then (Firefox and Safari: 20px, and the picture lies over the next row or is pressed)",
             .page =
             \\<div t=g style="display:grid;grid-template-columns:100px 100px"><canvas t=a width=40 height=20></canvas><canvas t=b width=40 height=20 style="justify-self:stretch"></canvas></div>
             ,
             .browser = "g=0,0,400,50 | a=0,0,40,20 | b=100,0,100,50",
         },
         .{
-            .what = "a box with an aspect ratio that is stretched is as wide as its height makes it",
+            .what = "a box with an aspect ratio that is stretched is as wide as its height makes it (Safari too; Firefox: 100px, and 10px)",
             .page =
             \\<div t=g style="display:grid;grid-template-columns:100px 100px;grid-template-rows:80px"><div t=a style="aspect-ratio:2/1">A</div><div t=b style="aspect-ratio:2/1;align-self:stretch">B</div><div t=c style="aspect-ratio:2/1;align-self:stretch;justify-self:start">B</div></div>
             ,
             .browser = "g=0,0,400,90 | a=0,0,100,50 | b=100,0,160,80 | c=0,80,20,10",
         },
         .{
-            .what = "a box with no line, half as high as a row of a size, by a baseline",
+            .what = "a box with no line, half as high as a row of a size, by a baseline: its lower edge (Safari too; Firefox: its upper one)",
             .page =
             \\<div t=g style="display:grid;grid-template-columns:auto auto;justify-content:start;align-items:baseline;grid-template-rows:50px"><div t=a style="width:20px;height:50%"></div><div t=b style="padding-top:20px;padding-bottom:12px">A</div></div>
             ,
             .browser = "g=0,0,400,50 | a=0,3,20,25 | b=20,0,10,42",
         },
         .{
-            .what = "by the last line, with a height in percent: where the line is once the row has its height",
+            .what = "by the last line, with a height in percent: where the line is once the row has its height (Safari too, and so the next three; Firefox: where it was before)",
             .page =
             \\<div t=g style="display:grid;grid-template-columns:auto auto;justify-content:start;align-items:last baseline"><div t=a style="width:20px;height:50%">A</div><div t=b style="padding-top:20px;padding-bottom:12px">A</div></div>
             ,
@@ -2953,7 +3012,7 @@ test "a grid that is a size container is no wider for what is in it, though a li
 }
 
 test "an item whose size is `stretch` fills its area, and one in an area whose size nobody knows yet is as large as if nothing were said (CSS Sizing 4 4.2, CSS Grid 2 6.2)" {
-    // (Chrome 160; Firefox 162 knows no `stretch`.)
+    // (Chrome 160 and Safari 27.3; Firefox 162 knows no `stretch`.)
     try test_page.expectBrowser(&.{
         .{
             .what = "both sizes, in an area of a size",
@@ -2998,6 +3057,13 @@ test "an item whose size is `stretch` fills its area, and one in an area whose s
             .browser = "g=0,0,400,28 | a=10,5,180,18 | b=200,0,200,28",
         },
         .{
+            .what = "as a least size it is more than a largest one, as any other is",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:100px 100px 100px;grid-template-rows:42px"><div t=a style="min-height:stretch;max-height:10px">AA BB</div><div t=b style="min-width:stretch;max-width:10px;height:stretch;min-height:stretch;max-height:fit-content">AA BB</div><div t=c style="width:stretch;min-width:stretch;max-width:10px;margin:2px;padding:3px;border:1px solid">AA BB</div></div>
+            ,
+            .browser = "g=0,0,400,42 | a=0,0,100,42 | b=100,0,100,42 | c=202,2,96,38",
+        },
+        .{
             .what = "where nothing says how high the area is there is no largest height",
             .page =
             \\<div t=g style="display:grid;grid-template-columns:auto;justify-content:start"><div t=a style="height:200px;max-height:stretch">AA BB</div><div t=b>B</div></div>
@@ -3010,6 +3076,83 @@ test "an item whose size is `stretch` fills its area, and one in an area whose s
             \\<div t=g style="display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto 1fr;height:120px"><div t=a style="align-self:start;height:stretch">AA BB</div><div t=b>B</div></div>
             ,
             .browser = "g=0,0,400,120 | a=0,0,390,10 | b=390,0,10,10",
+        },
+    });
+}
+
+test "an item that is as high as its area, as far as its contents let it be, and stands by its baseline: the row has a size, and how high the contents are is asked first (Refs #512, Refs #1395)" {
+    // (Chrome 160, and Safari 27.3 but for the second, which it holds to its row, and the last, where both stand at the end of the row and the higher one
+    // sticks out of it. Firefox 162 knows no `stretch`.)
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "higher than its row, by its contents",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:50px 50px;grid-template-rows:20px"><div t=a style="align-self:baseline;height:stretch;min-height:fit-content">AA BB CC DD EE FF</div><div t=b style="align-self:baseline;padding-top:8px">B</div></div>
+            ,
+            .browser = "g=0,0,400,20 | a=0,8,50,30 | b=50,0,50,18",
+        },
+        .{
+            .what = "... that are called the least ones",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:50px 50px;grid-template-rows:20px"><div t=a style="align-self:baseline;height:stretch;min-height:min-content">AA BB CC DD EE FF</div><div t=b style="align-self:baseline;padding-top:8px">B</div></div>
+            ,
+            .browser = "g=0,0,400,20 | a=0,8,50,30 | b=50,0,50,18",
+        },
+        .{
+            .what = "no higher than its contents",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:50px 50px;grid-template-rows:80px"><div t=a style="align-self:baseline;height:stretch;max-height:max-content">AA BB CC DD EE FF</div><div t=b style="align-self:baseline;padding-top:8px">B</div></div>
+            ,
+            .browser = "g=0,0,400,80 | a=0,8,50,30 | b=50,0,50,18",
+        },
+        .{
+            .what = "by its last line, with margins, a border and a padding",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:50px 50px;grid-template-rows:80px"><div t=a style="align-self:last baseline;height:stretch;max-height:fit-content;margin:2px;padding:1px;border:1px solid">AA BB CC DD EE FF</div><div t=b style="align-self:last baseline;padding-bottom:8px">B</div></div>
+            ,
+            .browser = "g=0,0,400,80 | a=2,10,46,64 | b=50,62,50,18",
+        },
+        .{
+            .what = "a picture no lower than it is of itself",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:50px 50px;grid-template-rows:80px"><canvas t=a width=40 height=100 style="align-self:last baseline;height:stretch;min-height:fit-content"></canvas><div t=b style="align-self:last baseline;padding-bottom:8px">B</div></div>
+            ,
+            .browser = "g=0,0,400,80 | a=0,-30,40,100 | b=50,62,50,18",
+        },
+        .{
+            .what = "a picture no higher than it is of itself",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:50px 50px;grid-template-rows:80px"><canvas t=a width=40 height=20 style="align-self:last baseline;height:stretch;max-height:fit-content"></canvas><div t=b style="align-self:last baseline;padding-bottom:8px">B</div></div>
+            ,
+            .browser = "g=0,0,400,80 | a=0,50,40,20 | b=50,62,50,18",
+        },
+        .{
+            .what = "... and one that is not aligned by a line",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:50px 50px;grid-template-rows:20px"><div t=a style="align-self:start;height:stretch;min-height:fit-content">AA BB CC DD EE FF</div><div t=b style="align-self:baseline;padding-top:8px">B</div></div>
+            ,
+            .browser = "g=0,0,400,20 | a=0,0,50,30 | b=50,0,50,18",
+        },
+        .{
+            .what = "of any height",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:50px 50px;height:60px"><div t=a style="align-self:baseline;height:stretch">AA</div><div t=b style="align-self:baseline;padding-top:8px">B</div></div>
+            ,
+            .browser = "g=0,0,400,60 | a=0,8,50,60 | b=50,0,50,18",
+        },
+        .{
+            .what = "... in a row that is as high as what is in it",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:50px 50px 50px"><div t=a style="align-self:baseline;height:stretch">AA</div><div t=b style="align-self:baseline;padding-top:8px">B</div><div t=c>X<br>X<br>X</div></div>
+            ,
+            .browser = "g=0,0,400,30 | a=0,8,50,30 | b=50,0,50,18 | c=100,0,50,30",
+        },
+        .{
+            .what = "... by its last line",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:50px 50px 50px"><div t=a style="align-self:last baseline;height:stretch">AA</div><div t=b style="align-self:last baseline;padding-bottom:8px">B</div><div t=c>X<br>X<br>X</div></div>
+            ,
+            .browser = "g=0,0,400,30 | a=0,0,50,30 | b=50,0,50,18 | c=100,0,50,30",
         },
     });
 }

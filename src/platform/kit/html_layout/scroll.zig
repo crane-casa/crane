@@ -58,24 +58,24 @@ pub fn clamped(tree: *Tree, frame: fragments.Frame, index: Index, point: platfor
 /// on an axis on which it clips nothing.
 pub const Shows = struct { edges: Edges, scroll_container: bool };
 
-/// What `index`'s box shows of the boxes it is around: a scroll container what
-/// is in its padding box, one with `overflow: clip` or paint containment what is
-/// within its overflow clip edge. Null for a box that clips nothing. Its used
-/// overflow decides: the root's and a body's that is the viewport's (CSS
-/// Overflow 3 3.1.4) are visible, and clip nothing (GitHub #788).
-pub fn shows(tree: *const Tree, index: Index) ?Shows {
+/// What `index`'s box, as large as `size`, shows of the boxes it is around: a scroll
+/// container what is in its padding box, one with `overflow: clip` or paint
+/// containment what is within its overflow clip edge. Null for a box that clips
+/// nothing. Its used overflow decides: the root's and a body's that is the
+/// viewport's (CSS Overflow 3 3.1.4) are visible, and clip nothing (GitHub #788).
+pub fn shows(tree: *const Tree, index: Index, size: platform.Size) ?Shows {
     const box = tree.get(index);
     if (fragments.letsAllOut(box.style) or !fragments.takesOverflow(box)) return null;
     const end = std.math.inf(f64);
     var out: Shows = .{ .edges = .{ .left = -end, .top = -end, .right = end, .bottom = end }, .scroll_container = fragments.isScrollContainer(tree, index) };
     if (out.scroll_container) {
         const top, const right, const bottom, const left = box.border();
-        out.edges = .{ .left = left, .top = top, .right = box.width - right, .bottom = box.height - bottom };
+        out.edges = .{ .left = left, .top = top, .right = size.width - right, .bottom = size.height - bottom };
     }
     const clips_x, const clips_y = fragments.clipsAt(tree, index);
     if (!out.scroll_container and !clips_x and !clips_y) return null;
     if (clips_x or clips_y) {
-        const edge = fragments.clipEdge(box);
+        const edge = fragments.clipEdge(box, size);
         if (clips_x) out.edges = .{ .left = @max(out.edges.left, edge.left), .top = out.edges.top, .right = @min(out.edges.right, edge.right), .bottom = out.edges.bottom };
         if (clips_y) out.edges = .{ .left = out.edges.left, .top = @max(out.edges.top, edge.top), .right = out.edges.right, .bottom = @min(out.edges.bottom, edge.bottom) };
     }

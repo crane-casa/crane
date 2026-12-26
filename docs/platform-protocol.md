@@ -729,6 +729,14 @@ names have; `[<name>-start]` and `[<name>-end]`, which a placement asks for firs
 `repeat()` with a number is written out, and `repeat(auto-fill)` is in the list once, with its place: how often it
 repeats is for who knows how large the box is. `subgrid` is said, and its line names; no renderer here follows it yet.
 
+**Columns** (CSS Multi-column Layout 1, CSS Fragmentation 3; GitHub #1372). How many columns a box has what is in it in,
+and how wide each is at the least, is in `LayoutStyle.column_count` and `column_width`: of any box whose style says so,
+for whether it is a block container that has them the renderer knows. What a box says of a break between two columns
+before it, after it and in it, how many of its lines are to stay together at one, and whether it stands across them all
+is in the style of every box (`break_before`, `break_after`, `avoids_break`, `orphans`, `widows`, `column_span`). A box
+that is in several columns has a rectangle in each (`clientRects`); its offset box is the smallest one around them, and
+its content box and its client box are as high as its pieces are together.
+
 **The top layer** (CSS Position 4 3; GitHub #1048). A popover that shows, a modal dialog and a fullscreen element have
 their box where the element is in the tree, with `LayoutStyle.top_layer`, and so does their `::backdrop`, a node of its
 own (`LayoutNodeKind.backdrop`) that `children` lists first. Such a box is in the viewport or the initial containing

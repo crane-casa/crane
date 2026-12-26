@@ -958,7 +958,9 @@ pub fn skipsContents(element: *Instance, node: *const NodeBase, computed: *const
     if (content_visibility.contentsSkipped(element, computed)) return true;
     const data = element_data.ofNode(node) orelse return false;
     if (data.name.namespace == .svg) return data.name.is(.svg, "svg");
-    if (data.name.is(.html, "select")) return read.keyword(.appearance) != .base_select;
+    // (The options of a list box have boxes, and what is in one is its label's.)
+    if (data.name.is(.html, "select")) return selector_matching.selectKindOf(data) != .list_box and read.keyword(.appearance) != .base_select;
+    if (data.name.is(.html, "option")) return isRow(node);
     if (data.name.is(.html, "object")) return !embedded_rendering.representsNestedContent(element);
     inline for (.{ "video", "audio", "canvas", "iframe", "embed", "textarea", "meter", "progress" }) |replaced| if (data.name.is(.html, replaced)) return true;
     return false;
@@ -982,7 +984,7 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
                 return platform.Str.from(data);
             }
             noteAttributesRead(resolved);
-            return platform.Str.from(controlText(source, resolved.node) orelse buttonLabel(resolved.node) orelse alternativeText(resolved.node) orelse optionLabels(source, resolved));
+            return platform.Str.from(controlText(source, resolved.node) orelse buttonLabel(resolved.node) orelse alternativeText(resolved.node) orelse rowLabel(source, resolved) orelse optionLabels(source, resolved));
         },
         .backdrop => return .empty,
         .before, .after, .marker => {},
@@ -1128,7 +1130,28 @@ fn alternativeText(node: *Instance) ?[]const u8 {
     return a11y.attribute(node, "alt") orelse "";
 }
 
-/// What a select shows its list by (HTML 15.5.16), a line for each option and
+/// What the row of an option or of a group shows in a list box (HTML 15.5.16); null for any other node.
+fn rowLabel(source: *Source, resolved: Resolved) ?[]const u8 {
+    const node = resolved.nodeBase() orelse return null;
+    const what = option_list.rowOf(node) orelse return null;
+    source.scratch.clearRetainingCapacity();
+    if (what == .option) labelsRead(node);
+    option_list.writeLabel(node, what, source.allocator, &source.scratch) catch {
+        noteOutOfMemory(source);
+        return "";
+    };
+    return source.scratch.items;
+}
+
+/// Whether option `node` is a row of a list box that shows its label, and not what is in it (`appearance: base-select`).
+fn isRow(node: *const NodeBase) bool {
+    const select = option_list.selectAround(node) orelse return false;
+    if (selector_matching.selectKindOf(element_data.ofElement(select)) != .list_box) return false;
+    const state = element_style.existingOf(select.instance()) orelse return true;
+    return if (state.cached) |*cached| (Read{ .style = cached.style }).keyword(.appearance) != .base_select else true;
+}
+
+/// What a drop-down box shows its list by (HTML 15.5.16), a line for each option and
 /// group with what it is in front (platform.LayoutLabel). Empty for any other node.
 fn optionLabels(source: *Source, resolved: Resolved) []const u8 {
     const select = resolved.nodeBase() orelse return "";
@@ -1142,7 +1165,7 @@ fn optionLabels(source: *Source, resolved: Resolved) []const u8 {
     return source.scratch.items;
 }
 
-/// The layout has read what `select` has in it, for one box: it is told of the next change of each list and text there again (`readNow`), and of
+/// The layout has read what `select` has in it, or an option, for one box: it is told of the next change of each list and text there again (`readNow`), and of
 /// an attribute of what is there, one of which is a label (`noteAttributesRead`).
 fn labelsRead(select: *NodeBase) void {
     const counts = refcount.countsOfDocumentNode(select.documentBase() orelse return) orelse return;
@@ -1265,6 +1288,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         .its_styles => {},
         .foreign => asForeign(out),
         .fieldset => asFieldset(out),
+        .list_box => asListBox(out),
     }
     if (showsItsText(resolved.node)) asItsText(resolved.node, out);
     if (out.size_containment == .none and isOnALine(out.display)) containAtomic(held.style, resolved.node, out);
@@ -1464,10 +1488,29 @@ fn isBreak(element: *Instance) bool {
 }
 
 /// Whose `display` the box of `element` has: what its style says, or another one by what the element is.
-fn ownDisplay(element: *Instance) enum { its_styles, foreign, fieldset } {
+fn ownDisplay(element: *Instance) enum { its_styles, foreign, fieldset, list_box } {
     const data = element_data.of(element) orelse return .its_styles;
     if (data.name.is(.svg, "foreignObject")) return .foreign;
+    if (data.name.is(.html, "select")) return if (selector_matching.selectKindOf(data) == .list_box) .list_box else .its_styles;
     return if (data.name.is(.html, "fieldset")) .fieldset else .its_styles;
+}
+
+/// `out`, the style of a select that shows its options in rows, as its box has it (HTML 15.5.16: "expected to render as an 'inline-block' box"): a block
+/// container, whatever the inner display type is that the page says, and one that scrolls, also where the page says `overflow: visible`. The options that
+/// have no room would stand over what is below the select then, and be out of reach where that hides them (Firefox 162 and Safari 27.3 scroll it too;
+/// Chrome 160 lets them out).
+fn asListBox(out: *LayoutStyle) void {
+    const display = &out.display;
+    if (display.box == .none or display.box == .contents) return;
+    const on_a_line = display.box == .internal or display.outer == .inline_;
+    display.* = .{ .outer = if (on_a_line) .inline_ else .block, .inner = .flow_root, .was_inline = display.was_inline };
+    if (out.overflow_x == .visible and out.overflow_y == .visible) {
+        out.overflow_x = .hidden;
+        out.overflow_y = .scroll;
+    }
+    out.column_count = 0;
+    out.column_width = std.math.nan(f64);
+    out.line_clamp = 0;
 }
 
 /// HTML 15.3.12: the `display` of a fieldset acts as `inline-block` where it is an inline one, and as `flow-root` else, a part of a table too; what
@@ -2129,7 +2172,9 @@ pub const layout_longhands = [_]Longhand{
     .border_spacing,       .caption_side,        .grid_template_columns,   .grid_template_rows,
     .grid_auto_columns,    .grid_auto_rows,      .grid_template_areas,     .grid_auto_flow,
     .grid_row_start,       .grid_row_end,        .grid_column_start,       .grid_column_end,
-    .font_size_adjust,
+    .column_count,         .column_width,        .column_fill,             .column_span,
+    .break_before,         .break_after,         .break_inside,            .orphans,
+    .widows,               .font_size_adjust,
 };
 
 const Longhand = css.properties.Longhand;
@@ -2620,6 +2665,7 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
     };
     out.appearance_none = computed.keyword(.appearance) == .none;
     out.table_layout_fixed = computed.keyword(.table_layout) == .fixed;
+    try inColumns(computed, calculations, out);
     out.border_collapse = computed.keyword(.border_collapse) == .collapse;
     out.caption_bottom = computed.keyword(.caption_side) == .bottom;
     const spacing = computed.get(.border_spacing);
@@ -2688,6 +2734,43 @@ fn alignsContents(computed: Read, calculations: Calculations, out: *LayoutStyle)
     if (column_gap != .keyword) out.column_gap = try calculations.size(column_gap);
     const row_gap = computed.get(.row_gap);
     if (row_gap != .keyword) out.row_gap = try calculations.size(row_gap);
+}
+
+/// What a multi-column container says of its columns, and a box in one of the breaks between them (CSS Multi-column Layout 1 3 and 7, CSS Fragmentation 3 3).
+/// `always` and `all` ask for a break of the columns too: they are "of all types" (CSS Fragmentation 4 3.1). Chrome 160 and Safari 27.3 know neither, and
+/// Firefox 162 has `always` for pages alone.
+fn inColumns(computed: Read, calculations: Calculations, out: *LayoutStyle) std.mem.Allocator.Error!void {
+    if (computed.hasOwn(.column_count) or computed.hasOwn(.column_width)) {
+        const count = computed.get(.column_count);
+        if (count == .integer) out.column_count = @intCast(std.math.clamp(count.integer, 1, std.math.maxInt(u16)));
+        const width = computed.get(.column_width);
+        if (width != .keyword) out.column_width = @max(0, px(width));
+        // (A flex and a grid container are none of columns, and `normal` is no gap at all in them: CSS Box Alignment 3 8.)
+        const is_container = out.display.inner != .flex and out.display.inner != .grid;
+        if (is_container and (out.column_count != 0 or width != .keyword)) {
+            const gap = computed.get(.column_gap);
+            out.column_gap = if (gap == .keyword) .fixed(out.font_size) else try calculations.size(gap);
+        }
+    }
+    if (computed.hasOwn(.column_fill)) out.column_fill_auto = computed.keyword(.column_fill) == .auto;
+    if (computed.hasOwn(.column_span)) out.column_span = computed.keyword(.column_span) == .all;
+    if (computed.hasOwn(.break_before)) out.break_before = columnBreak(computed.keyword(.break_before));
+    if (computed.hasOwn(.break_after)) out.break_after = columnBreak(computed.keyword(.break_after));
+    if (computed.hasOwn(.break_inside)) out.avoids_break = columnBreak(computed.keyword(.break_inside)) == .avoid;
+    if (computed.hasOwn(.orphans)) out.orphans = lineCount(computed.get(.orphans));
+    if (computed.hasOwn(.widows)) out.widows = lineCount(computed.get(.widows));
+}
+
+fn columnBreak(keyword: css.style_values.Keyword) LayoutStyle.ColumnBreak {
+    return switch (keyword) {
+        .column, .always, .all => .always,
+        .avoid, .avoid_column => .avoid,
+        else => .auto,
+    };
+}
+
+fn lineCount(value: Value) u16 {
+    return if (value == .integer) @intCast(std.math.clamp(value.integer, 1, std.math.maxInt(u16))) else 1;
 }
 
 /// `display: -webkit-box` is a flex container that the older properties speak of

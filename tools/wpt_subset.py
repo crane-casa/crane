@@ -256,6 +256,7 @@ INCLUDE = [
     ('css/css-inline/', 'lines: baselines, initial letters and the trim of a text box'),
     ('css/css-lists/', 'counters and markers'),
     ('css/css-masking/', 'masks and clip paths: their animations, and what is under a pointer'),
+    ('css/css-multicol/', 'columns: where the pieces of the boxes in them are, and what is under a pointer'),
     ('css/css-overflow/', 'how far a box is scrolled, what it clips, line-clamp, scroll markers and buttons'),
     ('css/css-position/', 'positioned and sticky boxes: where they are'),
     ('css/css-shapes/', 'shapes: their animations and where a line ends beside one'),

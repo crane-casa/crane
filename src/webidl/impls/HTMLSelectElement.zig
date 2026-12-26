@@ -57,7 +57,8 @@ pub const InternalState = struct {
     options: dom.same_object_cache.KeptCollection = .{},
     selected_options: dom.same_object_cache.KeptCollection = .{},
     picker_open: bool = false,
-    has_selected_option: bool = false,
+    /// Whether one of its options is selected; null until somebody asks, once one of many was let go of.
+    has_selected_option: ?bool = false,
     inserted_stamp: ?InsertionStamp = null,
     typeahead: std.ArrayListUnmanaged(u8) = .empty,
     last_typeahead_time: f64 = -std.math.inf(f64),
@@ -217,6 +218,7 @@ fn selectInstance(node: *dom.NodeBase) ?*runtime.Instance {
 
 fn insertionSteps(node: *dom.NodeBase) bool {
     const select = selectInstance(node) orelse return false;
+    forms.option_view.came(select);
     const stamp = currentInsertionStamp(select) orelse return false;
     // DOM insert step 7 runs a select before its descendant options. No
     // mutation occurs between those callbacks, even for a linked batch.
@@ -249,11 +251,12 @@ fn selectionInvariant(select: *runtime.Instance) bool {
 
 fn hasSelectedOption(instance: *runtime.Instance) bool {
     const internal = instance.getState(State).own._internal orelse return false;
-    return internal.has_selected_option;
+    if (internal.has_selected_option == null) internal.has_selected_option = selectedOption(nodeOf(instance)) != null;
+    return internal.has_selected_option.?;
 }
 
-fn setHasSelectedOption(instance: *runtime.Instance, value: bool) !void {
-    if (!value and instance.getState(State).own._internal == null) return;
+fn setHasSelectedOption(instance: *runtime.Instance, value: ?bool) !void {
+    if (value != true and instance.getState(State).own._internal == null) return;
     (try internalState(instance)).has_selected_option = value;
 }
 

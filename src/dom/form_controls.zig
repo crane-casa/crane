@@ -100,7 +100,7 @@ pub const Control = struct {
     selected_index: ?*const fn (select: *runtime.Instance) anyerror!?usize = null,
     set_selected_index: ?*const fn (select: *runtime.Instance, index: ?usize) anyerror!void = null,
     has_selected_option: ?*const fn (select: *runtime.Instance) bool = null,
-    set_has_selected_option: ?*const fn (select: *runtime.Instance, value: bool) anyerror!void = null,
+    set_has_selected_option: ?*const fn (select: *runtime.Instance, value: ?bool) anyerror!void = null,
     /// Whether this insertion also inserted the option's owning select.
     option_owner_unchanged: ?*const fn (select: *runtime.Instance) bool = null,
     /// Diagnostic seam: native tests call it; production algorithms never do.
@@ -462,7 +462,8 @@ pub fn hasSelectedOption(select: *runtime.Instance) bool {
     return false;
 }
 
-pub fn setHasSelectedOption(select: *runtime.Instance, value: bool) !void {
+/// `value`: null where nobody knows it, and the select looks at its options once somebody asks (`hasSelectedOption`).
+pub fn setHasSelectedOption(select: *runtime.Instance, value: ?bool) !void {
     for (controls.read().slice()) |control| {
         if (control.set_has_selected_option) |write| if (control.is(select)) return write(select, value);
     }
