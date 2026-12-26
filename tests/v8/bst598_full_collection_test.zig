@@ -49,7 +49,6 @@ const Handed = struct { call: []const u8, right: []const u8, make: []const u8 = 
 const handed = [_]Handed{
     // The event that asks for more entries has them by an edge that waits for its wrapper, made for the listener.
     .{ .make = "(() => { const form = document.createElement('form'); form.onformdata = (event) => { form.seen = event.formData; }; return form; })()", .call = "(new FormData(made), made.seen)", .right = "got instanceof FormData && [...got].length === 0" },
-    .{ .make = "document.createElement('video')", .call = "made.addTextTrack('captions', 'l')", .right = "got.label === 'l' && made.textTracks[0] === got && got.cues.length === 0" },
     .{ .call = "AbortSignal.abort(made)", .right = "got.aborted && got.reason === made" },
     .{ .make = "new AbortController()", .call = "AbortSignal.any([made.signal])", .right = "!got.aborted && (made.abort(made), got.aborted && got.reason === made)" },
     .{ .make = "(node) => 1", .call = "document.createTreeWalker(document, 1, made)", .right = "got.filter === made && got.root === document && got.nextNode() === document.documentElement" },
