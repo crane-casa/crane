@@ -5,11 +5,14 @@
 //! over the keys that a CRLSet has built in: net/cert/crl_set.cc `Parse`).
 //!
 //! Fixtures: tests/fetch/fixtures/refused_keys/, two public certificates of the
-//! list, and Crane's own of tests/fetch/fixtures/boringssl1/ (a README in each).
+//! list, and Crane's own of tests/fetch/fixtures/boringssl1/ and tls1/ (a README in
+//! each).
 
 const std = @import("std");
 const testing = std.testing;
 const kit = @import("kit_curl_share");
+const fetch = @import("fetch");
+const curl = fetch.network.curl_ffi;
 const tls12 = @import("tls1_tls12_server.zig");
 const trust = kit.trust;
 
@@ -104,5 +107,40 @@ test "a path with a refused key is left for the next one, as in Chrome: two root
         try testing.expectEqual(trust.Verdict.refused_key, try verdictOf(presented, &both, &both));
         // The key in between is the same on both ways.
         try testing.expectEqual(trust.Verdict.refused_key, try verdictOf(presented, &both, &.{by_root}));
+    }
+}
+
+/// A GET, with the options that all of Crane's connections have, from a server
+/// on this machine whose certificate comes from an intermediate, by a Browser
+/// that trusts the root and refuses the keys of the certificates `refused`.
+fn get(refused: []const []const u8) !tls12.Fetched {
+    const dir = "tests/fetch/fixtures/tls1/";
+    try fetch.network.globalInit();
+    defer fetch.network.globalCleanup();
+    const server = try tls12.Server.start(testing.allocator, .{
+        .chain_pem_paths = &.{ dir ++ "leaf2.pem", dir ++ "inter.pem" },
+        .key_pem_path = dir ++ "leaf2.key",
+        .scheme = .rsa_pkcs1_sha256,
+    });
+    defer server.deinit();
+    var store: trust.Store = .init(testing.allocator);
+    defer store.deinit();
+    var keys: [2][32]u8 = undefined;
+    for (keys[0..refused.len], refused) |*key, name| key.* = try keyOf(name);
+    const anchors = store.anchorsFor(dir ++ "root.pem") orelse return error.NoAnchors;
+    anchors.refused_keys = keys[0..refused.len];
+    return tls12.get(server.port, &store, dir ++ "root.pem");
+}
+
+test "a connection to a server whose certificates have a refused key ends in the handshake" {
+    if (!trust.enabled) return error.SkipZigTest;
+    const loaded = try get(&.{});
+    try testing.expectEqual(@as(curl.CURLcode, curl.CURLE_OK), loaded.code);
+    try testing.expectEqualStrings("tls1 ok", loaded.text());
+    for ([_][]const u8{ "root.pem", "inter.pem", "leaf2.pem" }) |name| {
+        var buffer: [64]u8 = undefined;
+        const refused = try get(&.{try std.fmt.bufPrint(&buffer, "tests/fetch/fixtures/tls1/{s}", .{name})});
+        try testing.expectEqual(@as(curl.CURLcode, curl.CURLE_PEER_FAILED_VERIFICATION), refused.code);
+        try testing.expectEqualStrings("", refused.text());
     }
 }
