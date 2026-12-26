@@ -133,7 +133,7 @@ fn collectAt(info: *const Info) callconv(.c) void {
     const isolate = info.getIsolate();
     const full = info.get(1);
     defer ffi.v8_Global_Dispose(full);
-    v8.v8_layout.returnInteger(info, ffi.v8_test_Isolate_CollectAt(isolate, @intCast(place), ffi.v8_Value_BooleanValue(full, isolate)));
+    v8.v8_layout.returnInteger(info, ffi.v8_Isolate_CollectAt(isolate, @intCast(place), ffi.v8_Value_BooleanValue(full, isolate)));
 }
 
 fn wrapForPage(info: *const Info) callconv(.c) void {

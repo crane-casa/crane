@@ -138,6 +138,9 @@ pub fn nextEngineTaskDelay(_: *Agent) ?u64 {
 }
 
 pub fn requestGarbageCollection(_: *Agent) void {}
+pub fn collectAtPlace(_: *Agent, _: u32, _: bool) u32 {
+    return 0;
+}
 pub fn notifyMemoryPressure(_: *Agent, _: engine.MemoryPressure) void {}
 /// Gated: no caller compiles it here.
 pub fn setSystemTimeZone(_: *Agent, _: ?*engine.TabScope, _: ?[]const u8) engine.SystemTimeZoneError!void {
