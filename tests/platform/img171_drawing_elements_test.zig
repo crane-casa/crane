@@ -138,6 +138,27 @@ test "what is drawn stands in svg, g, a or switch, and nowhere else" {
     try expectBox("<path fill=\"lime\" d=\"M0 0h20v20h-20z\"><g><rect width=\"40\" height=\"40\" fill=\"lime\"/></g></path>", .{ 0, 0, 20, 20 });
 }
 
+test "what a use or a paint shows is drawn where it stands, and so is an svg in a foreignObject" {
+    // Crane has no `use` and no patterns. What they show stands often enough where they show it, as here; without it a logo of a real page was gone.
+    const shape = "<rect width=\"10\" height=\"10\" fill=\"lime\"/>";
+    const red = "<rect width=\"40\" height=\"40\" fill=\"red\"/>";
+    try expectBox("<symbol id=\"a.b-1\">" ++ shape ++ "</symbol><use href=\"#a.b-1\"/>", at_home);
+    try expectBox("<g><use href='#s'/></g><symbol id=\"s\"><g>" ++ shape ++ "</g></symbol>", at_home);
+    try expectBox("<symbol id=\"s\">" ++ shape ++ "</symbol><symbol id=\"sr\">" ++ red ++ "</symbol><symbol>" ++ red ++ "</symbol><use href=\"#s\"/>", at_home);
+    try expectBox("<g fill=\"lime\"><symbol id=\"s\"><g fill=\"red\"/></symbol><rect width=\"10\" height=\"10\"/><use href=\"#s\"/></g>", at_home);
+    try expectBox("<pattern id=\"p\" width=\"1\" height=\"1\">" ++ shape ++ "</pattern><rect width=\"10\" height=\"10\" fill=\"url(#p)\"/>", at_home);
+    try expectBox("<pattern id=\"p\" width=\"1\" height=\"1\">" ++ red ++ "</pattern><pattern id=\"q\" width=\"1\" height=\"1\">" ++ shape ++ "</pattern><rect width=\"10\" height=\"10\" fill=\"url( '#q' )\"/>", at_home);
+    // What is not drawn itself shows nothing of them either.
+    try expectBox("<mask><symbol id=\"s\">" ++ red ++ "</symbol></mask>" ++ shape ++ "<g display=\"none\"><use href=\"#s\"/></g>", at_home);
+    // The svg is a picture of its own there; other shapes have none that they could stand in.
+    const foreign = "<foreignObject width=\"40\" height=\"40\">";
+    try expectBox(foreign ++ "<svg>" ++ shape ++ "</svg></foreignObject>", at_home);
+    try expectBox(foreign ++ red ++ "<svg>" ++ shape ++ "</svg>" ++ red ++ "<g>" ++ red ++ "</g></foreignObject>", at_home);
+    try expectBox(foreign ++ "<svg/></foreignObject>" ++ foreign ++ red ++ "</foreignObject>" ++ shape, at_home);
+    try expectBox(foreign ++ "<svg>" ++ foreign ++ red ++ "<svg><g/></svg>" ++ red ++ "</foreignObject>" ++ shape ++ "</svg>" ++ red ++ "</foreignObject>", at_home);
+    try expectBox("<mask>" ++ foreign ++ "<svg>" ++ red ++ "</svg></foreignObject></mask>" ++ shape, at_home);
+}
+
 test "a group in what is not drawn changes nothing behind it" {
     inline for (.{ "defs", "mask", "symbol" }) |name| {
         try expectBox("<g fill=\"lime\"><" ++ name ++ "><g/></" ++ name ++ "><rect width=\"10\" height=\"10\"/></g>", at_home);
