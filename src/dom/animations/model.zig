@@ -118,6 +118,12 @@ pub const Effect = struct {
     /// Web Animations 2 the iteration composite operation (kept; applied
     /// with the animated values).
     iteration_accumulate: bool = false,
+    /// Another number for whatever it or its animation was given: keyframes, a
+    /// target, a composition, a timing, a state (`Animation.settle`,
+    /// `registry.effectChanged`). What the time alone moves is its `place`.
+    given: u64 = 0,
+    /// Its `place` in the last frame (`Animation.timeMoved`).
+    seen_at: u64 = 0,
     keyframes: keyframes_mod.List = .{},
     /// The tree scope (opaque, css.cascade.TreeScopeRef.serial) tree-scoped
     /// names in the keyframes' values resolve in: a CSS animation's
@@ -177,6 +183,14 @@ pub const Effect = struct {
         const backwards = if (animation) |a| a.playback_rate < 0 else false;
         const local = if (animation) |a| a.currentTime() else null;
         return timing_mod.compute(&self.timing, local, backwards, inclusive);
+    }
+
+    /// Where it is, as one number: what its values are taken at (5.3.4), the
+    /// iteration progress, the current iteration and the before flag.
+    pub fn place(self: *const Effect) u64 {
+        const at = self.computed();
+        const parts = [_]u64{ @bitCast(at.progress orelse -1), @bitCast(at.current_iteration orelse -1), @intFromBool(at.progress != null), @intFromBool(at.before_flag) };
+        return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(&parts)) | 1;
     }
 
     /// 4.6.6 "in play": in the active phase, and its animation not finished.
@@ -844,8 +858,28 @@ pub const Animation = struct {
     pub fn settle(self: *Animation) void {
         // Every change to an animation ends here: the effect values may
         // have moved (effect_stack.component).
-        registry.valuesChanged(self.instance.ctx);
-        if (self.effectModel()) |effect| registry.targetMoves(effect);
+        if (self.effectModel()) |effect| registry.effectChanged(effect) else registry.valuesChanged(self.instance.ctx);
+        self.attend();
+    }
+
+    /// `settle` in a frame, which has given the animation nothing but a time
+    /// (`registry.updateAnimationsAndSendEvents`): the values of one that stands
+    /// still are those of the last frame. (One that is over and fills, or is
+    /// paused, was a change in each frame that its page had for another reason.)
+    pub fn timeMoved(self: *Animation) void {
+        if (self.effectModel()) |effect| {
+            const place = effect.place();
+            if (place != effect.seen_at) {
+                effect.seen_at = place;
+                registry.valuesChanged(self.instance.ctx);
+                registry.targetMoves(effect);
+            }
+        }
+        self.attend();
+    }
+
+    /// The frames it needs, and whether it stays alive.
+    pub fn attend(self: *Animation) void {
         const needs_frame = self.hasPendingTask() or self.queued_events > 0 or self.playState() == .running;
         const document = self.documentForTiming();
         if (needs_frame) if (document) |d| registry.requestFrameFor(d);
