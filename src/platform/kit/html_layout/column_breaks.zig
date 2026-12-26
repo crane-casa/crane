@@ -706,7 +706,10 @@ pub const Runner = struct {
         if (above < needed) return .{ .unit = i, .appeal = .few_lines };
         if (lines.units.len - own >= lines.widows) return self.before(i);
         const all = lines.units.len - first;
-        return self.before(lines.units[first + @min(above, @max(all -| lines.widows, @min(all, lines.orphans)))]);
+        const place = first + @min(above, @max(all -| lines.widows, @min(all, lines.orphans)));
+        // (No line takes one of two blocks along: it is in an anonymous block of its own behind them, CSS 2 9.2.1.1.)
+        if (place > first and units[lines.units[place]].kind != .line and units[lines.units[place - 1]].kind != .line) return self.before(i);
+        return self.before(lines.units[place]);
     }
 
     /// The place above line `unit`, which there are enough lines above and below of; or above a block among them, which may say that none is wanted there.
