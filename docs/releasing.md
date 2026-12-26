@@ -131,7 +131,7 @@ Crane's verifier has a list of public keys that no certificate may have: of cert
 
 - Chrome 160: 109 keys in the program, and more that it fetches (CRLSet).
 - Firefox: 947 entries in the program, fetched anew while it runs (OneCRL, read in the source of 164 on December 26, 2026); 938 of them name one certificate each, nine a key.
-- Safari: macOS's verifier, whose database comes with the system (asked on macOS 27.3).
+- Safari: macOS's verifier, whose database the system fetches anew from Apple, every three hours at most (read in the source of Security 61901.120.67, `SecRevocationDb.c`; asked on macOS 27.3).
 
 Crane has the 109 keys, from Chromium's source. A key holds for every certificate that carries it, also for one that is made tomorrow, and a file can be read, compared and shipped on every system. **It is read anew before each release and with each move of V8**, for a key that is added there is one that somebody could use today:
 
