@@ -212,6 +212,62 @@ test "a pseudo-element that comes to have a box asks for its picture then (GitHu
     try helpers.onFreshThread(eachComesWithItsBox);
 }
 
+/// A page with a list, two fields, a details element and a picture that it asked for, and which was laid out and changed since: `sheet(text)` brings it a style sheet,
+/// `gone(word)` takes those with the word.
+fn openWithPicture(comptime rule: []const u8) !Page {
+    const page = try Page.open();
+    errdefer page.close();
+    try page.run("document.head.innerHTML = '<style>#pic { background-image: url(data:image/gif,pic) } " ++ rule ++ "</style>'; " ++
+        "document.body.innerHTML = '<p id=pic>x</p><p id=one>x</p><ul><li id=item>x</ul><details id=details open><summary>s</summary>x</details><input id=field placeholder=x><input id=file type=file>'; " ++
+        "globalThis.sheet = (text) => { document.head.append(Object.assign(document.createElement('style'), { textContent: text })); }; " ++
+        "globalThis.gone = (word) => { for (const s of [...document.querySelectorAll('style')]) if (s.textContent.includes(word)) s.remove(); };");
+    try page.settle();
+    try testing.expect(try asked(page, "pic"));
+    // (The first layout asks for the styles of pseudo-elements itself, and their elements are looked at with the next change.)
+    try after(page, "document.body.offsetHeight; document.body.append(document.createElement('p'))");
+    try testing.expectEqual(@as(usize, 0), (try stateOf(page)).touched.items.len);
+    return page;
+}
+
+/// A script brings the first rule of the page's that gives such a pseudo-element a picture, and measures behind it at once: in a document that declares
+/// a transition that brings every style up to date before the task is over, and the element's own is the one it was.
+fn eachComesWithASheetThatIsRead() !void {
+    var missing: usize = 0;
+    inline for (.{ "", "#pic { transition: color 1s }" }) |rule| {
+        inline for (.{
+            .{ "sheet('#one::first-letter { background-image: url(data:image/gif,letter) }'); one.offsetWidth", "letter" },
+            .{ "document.styleSheets[0].insertRule('#one::first-line { background-image: url(data:image/gif,line) }'); one.offsetWidth", "line" },
+            .{ "sheet('#item::marker { content: url(data:image/gif,marker) }'); item.offsetWidth", "marker" },
+            .{ "sheet('#field::placeholder { background-image: url(data:image/gif,placeholder) }'); pic.offsetWidth", "placeholder" },
+            .{ "sheet('#file::file-selector-button { background-image: url(data:image/gif,button) }'); document.getAnimations()", "button" },
+            .{ "const s = new CSSStyleSheet(); s.replaceSync('#details::details-content { background-image: url(data:image/gif,contents) }'); document.adoptedStyleSheets = [s]; details.offsetWidth", "contents" },
+        }) |change| {
+            const page = try openWithPicture(rule);
+            defer page.close();
+            try after(page, change[0]);
+            const one = try missingAfter(page, change[0], change[1]);
+            if (one != 0) std.debug.print("    with {s}\n", .{if (rule.len == 0) "no transition" else "a transition"});
+            missing += one;
+        }
+        // Another one where the pseudo-element has one, and one again after a time with none.
+        const page = try openWithPicture(rule);
+        defer page.close();
+        inline for (.{ "first", "another" }) |name| {
+            const change = "sheet('#one::first-letter { background-image: url(data:image/gif," ++ name ++ ") }'); one.offsetWidth";
+            try after(page, change);
+            missing += try missingAfter(page, change, name);
+        }
+        try after(page, "gone('::first-letter'); one.offsetWidth");
+        try after(page, "sheet('#one::first-letter { background-image: url(data:image/gif,again) }'); one.offsetWidth");
+        missing += try missingAfter(page, "a time with none", "again");
+    }
+    try testing.expectEqual(@as(usize, 0), missing);
+}
+
+test "a sheet that a script brings, and reads the page behind, brings the picture of a pseudo-element (GitHub #1412)" {
+    try helpers.onFreshThread(eachComesWithASheetThatIsRead);
+}
+
 fn eachComesWithItsWindow() !void {
     const page = try Page.open();
     defer page.close();
