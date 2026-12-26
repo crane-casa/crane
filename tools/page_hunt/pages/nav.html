@@ -1,0 +1,17 @@
+<!doctype html><meta charset=utf-8><title>nav</title>
+<!-- Navigations of every kind, and more of them from each event that a navigation fires. -->
+<link rel=stylesheet href=/style.css><body><script>/*prelude*/
+const next = () => '/nav.html?' + any(1e6), quiet = (r) => { r.committed.catch(() => {}); r.finished.catch(() => {}); };
+const go = nested(5, () => act([
+  () => { location.href = next(); }, () => location.replace(next()), () => history.pushState({}, '', '#' + any(9)), () => history.back(), () => history.forward(), () => history.go(-any(4)), () => location.reload(), () => { location.hash = any(99); }, () => location.replace('#' + any(99)),
+  () => quiet(navigation.navigate(next(), { history: pick(['auto', 'replace', 'push']) })), () => quiet(navigation.navigate('#' + any(99))), () => quiet(navigation.back()), () => quiet(navigation.traverseTo(pick(navigation.entries()).key)), () => document.open(), () => stop(),
+  () => { document.write('<p>w'); document.close(); }, () => frames[0].location.replace(next()), () => { const m = document.createElement('meta'); m.httpEquiv = 'refresh'; m.content = '0;url=' + next(); document.head.append(m); },
+  () => { const f = document.createElement('form'); f.action = next(); f.method = pick(['get', 'post', 'dialog']); f.target = pick(['', 'f']); document.body.append(f); f.submit(); },
+  () => { const a = document.createElement('a'); a.href = pick([next(), '#x', 'javascript:"<p>j"', 'blob:x', 'data:text/html,x']); if (any(4) === 0) a.download = 'x'; document.body.append(a); a.click(); a.remove(); }]));
+const wait = () => new Promise((done, fail) => later(any(3) ? done : fail, any(80)));
+navigation.onnavigate = (e) => { e.signal.onabort = () => { if (any(4) === 0) go(); }; if (e.canIntercept && any(3) === 0) e.intercept({ handler: async () => { if (any(4) === 0) go(); await wait(); }, ...(e.cancelable && any(3) === 0 ? { precommitHandler: wait } : {}) }); if (any(8) === 0) e.preventDefault(); if (any(8) === 0) go(); };
+for (const type of ['currententrychange', 'navigateerror', 'navigatesuccess']) navigation['on' + type] = () => { if (any(4) === 0) go(); };
+for (const type of ['popstate', 'hashchange', 'pageshow', 'load', 'DOMContentLoaded', 'pageswap', 'pagereveal', ...leaving]) addEventListener(type, () => { if (any(4) === 0) go(); });
+const f = document.createElement('iframe'); f.name = 'f'; f.src = '/leaf.html'; document.body.append(f);
+later(go, any(400)); later(go, any(900)); often(() => { if (any(3) === 0) go(); }, 150);
+</script></body>
