@@ -405,7 +405,12 @@ fn readElf(allocator: Allocator, reader: Reader) anyerror!Functions {
     var symtab: ?Section = null;
     for (0..shnum) |k| {
         const s = sectionAt(sections, shentsize, k);
-        if (s.name < section_names.len and std.mem.eql(u8, std.mem.sliceTo(section_names[s.name..], 0), ".text")) text_size = s.size;
+        // A release program has some of its code in sections in front of the
+        // rest: `.text.start` and its like (tools/release/by_use.zig).
+        if (s.name < section_names.len) {
+            const name = std.mem.sliceTo(section_names[s.name..], 0);
+            if (std.mem.eql(u8, name, ".text") or std.mem.startsWith(u8, name, ".text.")) text_size += s.size;
+        }
         if (s.type == 2) symtab = s; // SHT_SYMTAB
     }
     const table_section = symtab orelse return error.NoSymbolTable;
