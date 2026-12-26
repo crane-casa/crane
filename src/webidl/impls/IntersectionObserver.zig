@@ -994,7 +994,11 @@ fn computeIntersections(observer: *runtime.Instance, internal: *InternalState) !
         var intersection_ratio: f64 = 0;
         if (target_area > 0 and is_intersecting) {
             const intersect_area = intersect.width * intersect.height;
-            intersection_ratio = @min(intersect_area / target_area, 1.0);
+            const part = intersect_area / target_area;
+            // All of it is 1, which `threshold: 1` asks for, whatever the
+            // last digits are after the sums on the way through a frame that
+            // is scaled and back: less than all of a box is less by far more.
+            intersection_ratio = if (part > 1 - 1e-9) 1 else part;
         } else if (target_area == 0 and is_intersecting) {
             // Per spec: if target area is 0 but intersecting, ratio is 1
             intersection_ratio = 1.0;
@@ -1011,6 +1015,15 @@ fn computeIntersections(observer: *runtime.Instance, internal: *InternalState) !
                 break;
             }
         }
+        // Deviation from step 11: a target whose ratio is below the first
+        // threshold does not intersect, and nothing is said of it when it
+        // comes to touch the root or leaves it. With `threshold: 1` a page asks
+        // whether a box can be seen whole, and is told so. Chrome 160, Firefox
+        // 162 and Safari 27.3 do the same (asked, tests/html/
+        // sites2_observer_thresholds_test.zig; w3c/IntersectionObserver#432),
+        // and WPT expects it (intersection-observer/isIntersecting-threshold.html;
+        // docs/deviations.md). GitHub #1648, [ruling sites2-13].
+        if (threshold_index == 0) is_intersecting = false;
 
         // Check if we need to queue an entry (threshold crossing or intersection state change)
         const should_queue = (threshold_index != obs.previous_threshold_index) or
