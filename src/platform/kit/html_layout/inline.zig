@@ -1398,7 +1398,7 @@ const Breaker = struct {
             const hyphenated = end < pieces.len and last.kind == .word and last.break_after and last.hyphen != 0;
             const last_word: ?usize = if (hyphenated) end - 1 else null;
             if (hyphenated) last.width += last.hyphen;
-            end = self.endOfBoxes(pieces, end, next);
+            end = self.endOfBoxes(pieces, end, next, band_right);
             const on_line = pieces[start..end];
             // A space ending the line hangs: it is not measured (4.1.2),
             // whatever inline boxes end or are empty after it.
@@ -1484,8 +1484,9 @@ const Breaker = struct {
     /// begins there and has content begins on the next line. A float is no content,
     /// but a positioned box is; one that stands there alone is on the line before it
     /// as an empty box is, in Chrome, and in Firefox where no letter follows.
-    /// Piece `next` is on the next line in any case: a positioned box that this one has no room for (`breakTo`).
-    fn endOfBoxes(self: *const Breaker, pieces: []const Piece, at: usize, next: usize) usize {
+    /// (Behind a space that goes over the end of the line, `right_end`, it is on the next one in both.) Piece `next` is there in any case: a positioned box that
+    /// this line has no room for (`breakTo`).
+    fn endOfBoxes(self: *const Breaker, pieces: []const Piece, at: usize, next: usize, right_end: f64) usize {
         const forced = pieces[at - 1].kind == .forced_break;
         var end = at;
         var begun: usize = 0;
@@ -1501,7 +1502,7 @@ const Breaker = struct {
                 // (A float behind a forced break is on the next line, which begins at it, and so is what ends behind it.)
                 if (forced) break;
                 if (!self.ctx.tree.get(p.box).out_of_flow.isFloat()) {
-                    if (begun != 0) break;
+                    if (begun != 0 or (self.mayPart(p) and p.x > right_end + grain)) break;
                     end = i + 1;
                 }
             },

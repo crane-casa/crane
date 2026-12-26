@@ -310,6 +310,8 @@ globalThis.partsRows = [
   ['behind two kept spaces, one of which has room', '<div style="width: 40px; white-space: pre-wrap">aaa  <b style="position: absolute"></b>bbb</div>', 'b 0,20 0x0'],
   ['with nothing behind it', '<div style="width: 32px">aaa <b style="position: absolute"></b></div>', 'b 28.9,0 0x0'],
   ['before a line break', '<div style="width: 32px">aaa <b style="position: absolute"></b><br>bbb</div>', 'b 28.9,0 0x0'],
+  ['in a box that does not wrap, behind its space', '<div style="width: 32px"><span style="white-space: nowrap">aaa <b style="position: absolute"></b></span> bbb</div>', 'b 28.9,0 0x0'],
+  ['in a longer one', '<div style="width: 32px"><span style="white-space: nowrap">aaaaa <b style="position: absolute"></b></span> bbb</div>', 'b 48.2,0 0x0'],
 ];
 
 // Lines that floats, positioned boxes, line breaks and edges meet at their end, with all rectangles of each element: Chrome's answers, which are Firefox's too but for half a px
