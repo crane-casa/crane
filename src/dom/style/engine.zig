@@ -8841,9 +8841,11 @@ const Replay = struct {
             try res.matched.appendSlice(res.allocator, matched[self.from..again.at]);
             self.from = again.at + 1;
             const rule = again.rule;
-            if (rule.condition) |condition| if (!again.contents.candidateHolds(condition, &res.active.media, res.containerQueries())) continue;
+            // In a full match's order: the size of a container that a rule for the pointer asks for is no matter of an element that the pointer is not over.
             const matcher = self.matcherOf() orelse continue;
-            if (matcher.isIn(self.node, rule.own_states) and matchesUnscoped(matcher, self.node, rule, again.covered)) try res.matched.append(res.allocator, matched[again.at]);
+            if (!matcher.isIn(self.node, rule.own_states)) continue;
+            if (rule.condition) |condition| if (!again.contents.candidateHolds(condition, &res.active.media, res.containerQueries())) continue;
+            if (matchesUnscoped(matcher, self.node, rule, again.covered)) try res.matched.append(res.allocator, matched[again.at]);
         }
         try res.matched.appendSlice(res.allocator, matched[self.from..end]);
         self.from = end;
