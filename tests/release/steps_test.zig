@@ -690,6 +690,25 @@ test "a work that fails leaves no proof" {
     }
 }
 
+/// The one package of others that is pinned by a commit: ECMA-262's own tests,
+/// which no release is built from (GitHub #1355).
+const theirs = "tc39/test262";
+
+test "ECMA-262's own tests get no tag, since they are of others and in no release, and hold none up" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var m: Model = .{ .a = arena.allocator() };
+    m.before(.forks);
+    var r = release;
+    r.forks = &.{ forks[0], .{ .owner = "tc39", .name = "test262", .commit = measured }, forks[1] };
+    errdefer std.debug.print("{s}", .{m.said.items});
+    try testing.expectEqual(@as(u8, 0), try steps.run(m.world(), m.a, r, .forks, .yes));
+    try m.expectSaid("forks: done: curl, " ++ theirs ++ " (theirs: no tag, and a copy in the mirror), zlib\n");
+    for ([_][]const u8{ "curl", "zlib" }) |name|
+        try testing.expect(m.refs.contains(try std.fmt.allocPrint(m.a, "crane-casa/{s} refs/tags/crane-9.8.7", .{name})));
+    try testing.expectEqual(@as(usize, 2), m.refs.count());
+}
+
 test "the forks and the packages of this repository's own build.zig.zon" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
@@ -697,14 +716,18 @@ test "the forks and the packages of this repository's own build.zig.zon" {
     const zon = try std.Io.Dir.cwd().readFileAlloc(testing.io, fixtures.zon, a, .limited(16 << 20));
     const own = try steps.pinnedForks(a, zon);
     // Whatever is pinned by a commit needs a tag that keeps it, and only one of
-    // our own repositories can get it.
+    // our own repositories can get it. A second package of others is asked about
+    // here: what a release is built from has a fork of ours.
     try testing.expectEqual(std.mem.count(u8, zon, ".url = \"git+"), own.len);
-    try testing.expect(own.len >= 3);
+    var ours: usize = 0;
     for (own) |fork| {
         try testing.expect(steps.isCommit(fork.commit));
-        try testing.expectEqualStrings("crane-casa", fork.owner);
         try testing.expect(std.mem.indexOfAny(u8, fork.name, "/#.") == null);
+        if (std.mem.eql(u8, theirs, try std.fmt.allocPrint(a, "{s}/{s}", .{ fork.owner, fork.name }))) continue;
+        try testing.expectEqualStrings("crane-casa", fork.owner);
+        ours += 1;
     }
+    try testing.expect(ours >= 3);
     const hashes = try steps.pinnedPackages(a, zon);
     try testing.expectEqual(std.mem.count(u8, zon, "\n            .hash = \""), hashes.len);
     for (hashes) |hash| try testing.expect(hash.len > 20);

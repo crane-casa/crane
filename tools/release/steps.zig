@@ -169,6 +169,21 @@ pub const Fork = struct {
     commit: []const u8,
 };
 
+/// The packages of others that the build pins by a commit, "<owner>/<name>". Nobody
+/// here can give them a tag, and they need none: no release is built from them, so a
+/// commit that is gone there stops no build of one, and the mirror of the packages
+/// keeps a copy (`mirror` fetches the lazy ones too).
+const theirs = [_][]const u8{
+    // ECMA-262's own tests, at the revision that the linked V8 names. Only `zig
+    // build test262 -Dtest262` fetches them (GitHub #1355).
+    "tc39/test262",
+};
+
+fn isTheirs(repo: []const u8) bool {
+    for (theirs) |one_of_them| if (std.mem.eql(u8, repo, one_of_them)) return true;
+    return false;
+}
+
 /// The release, as the tool read it at its commit.
 pub const Release = struct {
     /// "9.8.7"
@@ -607,12 +622,17 @@ fn forks(e: *Eyes, r: Release) !Found {
     var why: std.ArrayList([]const u8) = .empty;
     var names: std.ArrayList([]const u8) = .empty;
     for (r.forks) |fork| {
-        try names.append(e.a, fork.name);
-        if (!std.mem.eql(u8, fork.owner, Release.owner)) {
-            try why.append(e.a, try e.print("{s}/{s} is pinned by a commit and is not of " ++ Release.owner ++ ": no tag of ours can keep it", .{ fork.owner, fork.name }));
+        const repo = try e.print("{s}/{s}", .{ fork.owner, fork.name });
+        if (isTheirs(repo)) {
+            try names.append(e.a, try e.print("{s} (theirs: no tag, and a copy in the mirror)", .{repo}));
             continue;
         }
-        const ref: Ref = .{ .repo = try e.print("{s}/{s}", .{ fork.owner, fork.name }), .ref = try e.print("refs/tags/crane-{s}", .{r.version}), .commit = fork.commit };
+        try names.append(e.a, fork.name);
+        if (!std.mem.eql(u8, fork.owner, Release.owner)) {
+            try why.append(e.a, try e.print("{s} is pinned by a commit and is not of " ++ Release.owner ++ ": no tag of ours can keep it. What a release is built from needs a fork of ours; what no release is built from is named in `theirs` (tools/release/steps.zig)", .{repo}));
+            continue;
+        }
+        const ref: Ref = .{ .repo = repo, .ref = try e.print("refs/tags/crane-{s}", .{r.version}), .commit = fork.commit };
         if (try there(e, ref, &why)) continue;
         try acts.append(e.a, try makeRef(e, try e.print("gives {s} the tag crane-{s} at {s}", .{ ref.repo, r.version, short(fork.commit) }), ref));
     }

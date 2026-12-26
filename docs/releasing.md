@@ -99,7 +99,7 @@ The sums are of the files as they are served, unpacked. Google publishes the Lin
 
 Host packages the release hosts need (llvm-objcopy 21, qemu-user and Ubuntu's libc6-arm64-cross on Linux; Xcode's tools and Rosetta 2 on macOS) are in [Release host prerequisites](#release-host-prerequisites).
 
-**The tags** (`step forks`): `crane-X.Y.Z`, a lightweight tag, at the commit that each pin names. Which repositories have one build.zig.zon says: every one of `crane-casa` that it takes by commit, and the web platform tests' by the `tests/wpt` gitlink.
+**The tags** (`step forks`): `crane-X.Y.Z`, a lightweight tag, at the commit that each pin names. Which repositories have one build.zig.zon says: every one of `crane-casa` that it takes by commit, and the web platform tests' by the `tests/wpt` gitlink. ECMA-262's own tests (`tc39/test262`) are of others and get none: no release is built from them, and the mirror keeps a copy. The step refuses any other package of others that is taken by a commit.
 
 **The mirror** (`step mirror`): every package that a build of `<sha>` fetches, lazy ones included, from the network into an empty cache - the package directory is empty too - and as the cache holds it: one file for each package, `p/<hash>.tar.gz`, copied unchanged (GitHub #230). Each file gives back its own hash, and a second fetch finds all of them with the network cut, before anything is published. At 2026-12-25 they are 27 packages, 197 MB.
 
