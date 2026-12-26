@@ -790,7 +790,7 @@ const Flex = struct {
         if ((if (self.axes.across) style.height.kind else style.width.kind) == .stretch) {
             item.stretches = true;
             item.fills = true;
-            item.place = .start;
+            if (item.place != .first_baseline) item.place = .start;
         }
         return item;
     }

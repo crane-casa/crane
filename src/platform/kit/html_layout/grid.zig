@@ -1675,7 +1675,10 @@ const Grid = struct {
     /// that says where the baseline is.
     fn toMeasure(self: *Grid, item: *Item) bool {
         const by_baseline = isByBaseline(item);
-        const height = if (by_baseline) self.heightAlone(item) else null;
+        // (One that is as high as its area, as far as its contents let it be, says how high those
+        // are first.)
+        const is_held = item.fill[1] != .never and block.isHeldHigh(self.ctx.tree.get(item.box).style);
+        const height = if (by_baseline and !is_held) self.heightAlone(item) else null;
         const width = if (self.fills(item, 0, height != null)) self.stretched(item, 0, height) else nan;
         self.offer = .{ .width = self.areaOf(item, 0), .height = height, .quirk_height = height, .baseline = self.baselineAsked(item) };
         if (flex.wasMeasured(self.ctx.tree, item.box, &.{
