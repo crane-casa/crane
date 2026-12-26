@@ -4,8 +4,8 @@
 //! the same one before and after a change, at once and in the frames after it.
 //!
 //! (Web Animations 1 5.3.3 computes the keyframes with the element's style as it is. Of these rows Chrome 160 leaves two values as they were,
-//! light-dark() and attr() in `content`, and Firefox 162 ten, the viewport's units and `rem` among them: wpt-results/lanes/cmds1/evidence/
-//! idle/values-three-browsers.txt.)
+//! light-dark() and attr() in `content`; Safari 27.3 eight, `rem`, `lh`, a typed attr() and light-dark() among them; Firefox 162 ten, the
+//! viewport's units and `rem` among them: wpt-results/lanes/cmds1/evidence/idle/values-three-browsers.txt.)
 const std = @import("std");
 const testing = std.testing;
 const give_up = @import("give_up");

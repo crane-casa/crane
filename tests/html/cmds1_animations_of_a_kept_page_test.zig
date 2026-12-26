@@ -1,7 +1,8 @@
 //! A page that the back/forward cache gives back has its animations from its first event on (GitHub #1611). While it is kept its timeline has
 //! no time (Web Animations 1 4.3.1: its document is no active one), so whatever asks for a style in the page shown meanwhile finds its
 //! running animations nowhere. Shown again it has them where they are, which for one that holds its value is where they were: nothing about
-//! the animation itself says that anything has changed.
+//! the animation itself says that anything has changed. In Chrome 160, Firefox 162 and Safari 27.3 such a page has them in its `pageshow`
+//! (wpt-results/lanes/cmds1/evidence/idle/kept-page-three-browsers.txt).
 //!
 //! Pages come from a loopback HTTP server through the Browser's proxy: a kept page needs an HTTP URL and a 200 response.
 const std = @import("std");

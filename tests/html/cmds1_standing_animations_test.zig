@@ -1,7 +1,8 @@
 //! An animation that stands still - over and filling, paused, or not begun and filling - gives its element the style that it had, whatever
 //! moves elsewhere (GitHub #1598). Its page was laid out again in each frame of an animation in a frame's document, or in any other of the
-//! tab: nytimes.com, with a picture that has faded in and a hidden frame that turns, 60 times a second for as long as it was open. Chrome
-//! 160 lays out none of these pages (wpt-results/lanes/cmds1/evidence/idle/hiddenspin.py).
+//! tab: nytimes.com, with a picture that has faded in and a hidden frame that turns, 60 times a second for as long as it was open. In Chrome
+//! 160, Firefox 162 and Safari 27.3 a frame of such a page costs the same with a thousand animations that are over as with none
+//! (wpt-results/lanes/cmds1/evidence/idle/cost-three-browsers.txt).
 //!
 //! Counted in frames of the page's own, never in time: the page asks for them, and each is one in which the other animation has moved.
 const std = @import("std");
