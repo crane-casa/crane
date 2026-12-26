@@ -51,11 +51,13 @@
 //! (GitHub #1609; boringssl/cert_verify_proc_blocklist.inc): not one that the
 //! server sends, and not one that the platform's settings or the Browser's
 //! extra bundle trust. The verifier asks it, so every connection does that
-//! verifies its server: a page's, a WebSocket's, a proxy's and the host's own
-//! requests (host_request.zig).
+//! verifies its server against a `Store`: a page's, a WebSocket's, a proxy's
+//! and the host's own requests (host_request.zig).
 //!
-//! A system libcurl (-Dsystem-curl) keeps its own CA loading: there the
-//! Browser's extra bundle goes to CURLOPT_CAINFO (options.zig), as before.
+//! Two do not, and curl verifies those itself, with no list: a handle made
+//! without a `Store`, which no request of a Browser is (options.zig), and all
+//! of a system libcurl's (-Dsystem-curl), which keeps its own CA loading. There
+//! the Browser's extra bundle goes to CURLOPT_CAINFO, as before.
 
 const std = @import("std");
 const sorting = @import("sorting");
