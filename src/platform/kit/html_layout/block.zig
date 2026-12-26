@@ -44,6 +44,7 @@ const foreign = @import("foreign.zig");
 const grid = @import("grid.zig");
 const text_metrics = @import("text_metrics.zig");
 const columns = @import("columns.zig");
+const list_box = @import("list_box.zig");
 
 const Box = box_tree.Box;
 const Index = box_tree.Index;
@@ -689,7 +690,7 @@ pub fn establishesBfc(tree: *const Tree, box: *const Box) bool {
     // frameset has a layout of its own (frames.zig), and what is in a foreignObject has
     // nothing to do with what is around the drawing. The text of a picture that is not
     // there goes around the sign for that, which nothing after it does.
-    if (box.html_role.isButton() or box.html_role == .frameset or box.html_role == .foreign_object or box.html_role == .alternative) return true;
+    if (box.html_role.isButton() or box.html_role == .frameset or box.html_role == .foreign_object or box.html_role == .alternative or box.html_role == .list_box) return true;
     const style = box.style;
     if (style.display.inner != .flow) return true;
     if (style.display.box == .internal) return true;
@@ -1077,9 +1078,10 @@ pub const Midway = struct {
         if (tree.has_columns) tree.dropColumns(ctx.allocator, index);
         level.measuring = ctx.measuring;
         level.unfinished = ctx.unfinished;
-        // The line that it is on is by its baseline, which only a layout says; and where the
-        // columns of a container end is of where everything in it is.
-        if (box.kind == .atomic_inline or columns.asksFor(style)) ctx.measuring = false;
+        // The line that it is on is by its baseline, which only a layout says; where the columns of
+        // a container end is of where everything in it is; and a list box is as high as so many of
+        // its rows.
+        if (box.kind == .atomic_inline or columns.asksFor(style) or box.html_role == .list_box) ctx.measuring = false;
         if (tree.items.items.len != 0) readsHeight(ctx, index);
         if (box.html_role == .frameset) try frames.fillWindow(ctx, index);
         const given = givenTo(tree, index);
@@ -1167,10 +1169,11 @@ pub const Midway = struct {
             // A table's auto width is its content's (CSS Tables 3 3.9.1):
             // shrink-to-fit. So is a button's: "if the computed value of
             // 'inline-size' is 'auto', then the used value is the fit-content inline size"
-            // (HTML 15.5.3), but between two insets (Chrome and Firefox). And so is that
+            // (HTML 15.5.3), but between two insets (Chrome and Firefox); and a list box's, of
+            // which the text says nothing, in all three browsers. And so is that
             // of a flex container whose lines are vertical: it is how high the lines
             // make it, its "block size" (CSS Writing Modes 4 7.3).
-            const of_contents = box.html_role.isButton() or (box.isFlexContainer() and style.writing_mode != .horizontal_tb);
+            const of_contents = box.html_role.isButton() or box.html_role == .list_box or (box.isFlexContainer() and style.writing_mode != .horizontal_tb);
             const width_mode: WidthMode = if (part == .table) .shrink else if (stretched != null) .normal else if (of_contents) .shrink else mode;
             // From its content: a change inside it may change its width
             // (incremental.zig lays it out again).
@@ -1251,7 +1254,7 @@ pub const Midway = struct {
 
         level.contents = if (box.isDrawing()) (if (box.first_child == box_tree.none) .none else .foreign) else if (box.replaced != .no) .none else if (box.isItemContainer()) .items else if (part == .table) .table else if (box.html_role == .frameset) .frames else if (hasOnlyInlineChildren(tree, index)) .inline_level else .blocks;
         level.content_height = replaced_height orelse 0;
-        if (box.replaced != .no) box.baseline = replaced.baseline(box, tree.naturals.get(index), replaced_height.?) orelse std.math.nan(f64);
+        if (box.replaced != .no) box.baseline = replaced.baseline(box, replaced_height.?) orelse std.math.nan(f64);
         level.lines_end = null;
         level.margin_below = 0;
         level.frame_v = frame_v;
@@ -1398,8 +1401,8 @@ pub const Midway = struct {
         } else if (bfc and (level.specified_height == null or isHeldHigh(style) or alignsContents(style) or box.part() == .cell) and style.line_clamp == 0) if (own_floats.lowest()) |bottom_edge| {
             content_height = @max(content_height, bottom_edge);
         };
-        const contents_height = content_height;
-        const contained_height = contained(box, contents_height);
+        const contents_height = if (box.html_role == .list_box) list_box.heightOf(tree, index) else content_height;
+        const contained_height = contained(tree, index, contents_height);
         // 3.3: a box with layout containment has no baseline for anything outside
         // it; size containment alone leaves it one (WPT css/css-contain/
         // contain-layout-baseline-001.html, contain-size-baseline-001.html).
@@ -1505,10 +1508,10 @@ pub const Midway = struct {
         const box = ctx.tree.get(index);
         if (box.part() == .cell) return contents;
         const style = level.style;
-        var height = level.specified_height orelse contained(box, contents);
+        var height = level.specified_height orelse contained(ctx.tree, index, contents);
         // CSS Sizing 4 4.3: its automatic minimum is what its contents take.
         if (level.ratio_height) |h| height = if (style.min_height.kind == .auto and !style_mod.scrolls(style.overflow_y)) @max(height, h) else h;
-        height = withinHeight(style, height, available.height, level.extra_v, level.ofItself(box, contents));
+        height = withinHeight(style, height, available.height, level.extra_v, level.ofItself(ctx.tree, index, contents));
         // Quirks Mode 3.6 and 3.7: the root fills the viewport, the body the
         // root - each at least its normal size.
         if (quirkFill(ctx, index, available.*)) |high| height = @max(height, high - level.frame_v);
@@ -1517,21 +1520,25 @@ pub const Midway = struct {
 
     /// What `min-content` and its like say of its least or its largest height, null for a
     /// box that has none of them: as high as it would be of itself, with `contents` so high.
-    fn ofItself(level: *const Midway, box: *const Box, contents: f64) ?f64 {
+    fn ofItself(level: *const Midway, tree: *const Tree, index: Index, contents: f64) ?f64 {
         const style = level.style;
+        const box = tree.get(index);
         // (A replaced one's height is held by its own: replaced.zig.)
         if (!isHeldHigh(style) or box.replaced != .no) return null;
         const extra_h = style_mod.sizingExtra(style, box.padding, box.border(), true);
         // (Its contents may be laid out in a column of it, and no wider than that.)
         const width = if (columns.asksFor(style)) box.width - box.padding[left] - box.padding[right] - box.border()[left] - box.border()[right] else level.child_available.width;
-        return level.ratio_height orelse ratioHeight(style, width, extra_h, level.extra_v) orelse contained(box, contents - level.margin_below);
+        return level.ratio_height orelse ratioHeight(style, width, extra_h, level.extra_v) orelse contained(tree, index, contents - level.margin_below);
     }
 
     /// CSS Contain 2 3.2: size containment lays the contents out but sizes the box
     /// as if it had none - its auto height is contain-intrinsic-height (CSS Sizing
-    /// 4 5.1), else 0.
-    fn contained(box: *const Box, contents: f64) f64 {
-        return if (style_mod.holdsHeight(box.style) and box.replaced == .no) @max(0, box.style.contain_intrinsic_height) else contents;
+    /// 4 5.1), else 0, and that of a list box is of its rows.
+    fn contained(tree: *const Tree, index: Index, contents: f64) f64 {
+        const box = tree.get(index);
+        if (!style_mod.holdsHeight(box.style) or box.replaced != .no) return contents;
+        const said = box.style.contain_intrinsic_height;
+        return if (said < 0 and box.html_role == .list_box) list_box.heightOfNone(tree, index) else @max(0, said);
     }
 };
 
@@ -1875,7 +1882,7 @@ pub fn baselineGiven(tree: *const Tree, child: Index, asked: box_tree.AskedBasel
 /// browsers, and so has a flex or a grid container.
 pub fn endsOnEdge(tree: *const Tree, index: Index) bool {
     const b = tree.get(index);
-    if (b.replaced != .no) return replaced.hasRows(b, tree.naturals.get(index));
+    if (b.replaced != .no) return b.replaced == .textarea;
     if (b.html_role.isButton() or b.style.baseline_source != .auto or !style_mod.isScrollContainer(b.style)) return false;
     return b.style.display.inner == .flow or b.style.display.inner == .flow_root;
 }
@@ -2592,6 +2599,8 @@ pub fn intrinsicContent(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
             out.max = @max(out.max, beside.widthOf(ctx.tree, child, outer.max));
         }
     }
+    const more = list_box.beside(ctx.tree.get(index));
+    out = .{ .min = out.min + more, .max = out.max + more };
     if (columns.asksFor(ctx.tree.get(index).style)) {
         columns.widen(ctx.tree, index, &out);
         out = .{ .min = @max(out.min, ctx.across.min), .max = @max(out.max, ctx.across.max) };
@@ -2700,7 +2709,7 @@ noinline fn intrinsicOfItself(ctx: *Context, index: Index, out: *Intrinsic) Allo
     // inline size is the empty box's - contain-intrinsic-width (CSS Sizing
     // 4 5.1), else 0.
     if (!style_mod.holdsWidth(style)) return false;
-    const width = @max(0, style.contain_intrinsic_width);
+    const width = if (style.contain_intrinsic_width < 0) list_box.beside(box) else style.contain_intrinsic_width;
     out.* = .{ .min = width, .max = width };
     return true;
 }

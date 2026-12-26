@@ -2682,8 +2682,10 @@ pub const LayoutSource = extern struct {
     /// empty (no report says that it is another: `textPlace`); the labels of an
     /// HTML <select>'s options and groups (HTML 15.5.16), in the order of its
     /// list, each after a byte that says what it is (`LayoutLabel`) and with a
-    /// line feed after it - what is in the select changes them, which is reported
-    /// of the node it happens to. Empty otherwise.
+    /// line feed after it, for a drop-down box - what is in the select changes them,
+    /// which is reported of the node it happens to; the label of an option or of a
+    /// group that is in a list box, where each has a row of its own.
+    /// Empty otherwise.
     text: *const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) Str,
     /// An element's local name, and its namespace in `namespace`.
     name: *const fn (context: ?*anyopaque, node: LayoutNode, namespace: *LayoutNamespace) callconv(.c) Str,

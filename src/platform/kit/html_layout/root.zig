@@ -264,17 +264,20 @@ pub const DocumentLayout = struct {
         const ask = src.heldBack orelse return null;
         for (self.tree.boxes.items, 0..) |*box, index| {
             if (box.flags.free or box.node.id == 0) continue;
-            const is_select = box.replaced == .select;
+            // What is in a drop-down box, or in a row of a list box, are its labels.
+            const has_labels = box.replaced == .select or box.html_role == .option;
             const reads = switch (box.node_kind) {
                 .text => true,
-                .element => if (is_select)
-                    // Its labels, once they were measured.
+                .element => if (box.replaced == .select)
+                    // Once they were measured.
                     if (self.tree.naturals.get(@intCast(index))) |own| own.has_width else false
+                else if (box.html_role == .option)
+                    !box.isBarren() and box.part() != .column_group and !box.more.waits and !self.tree.skips(box.style)
                 else
                     !box.holdsNoBox() and !box.more.waits and !self.tree.skips(box.style),
                 else => continue,
             };
-            if (reads and ask(src.context, box.node, is_select)) return box.node;
+            if (reads and ask(src.context, box.node, has_labels)) return box.node;
             // It is in the lists of the display: contents elements around it, too.
             var at = src.parent(src.context, box.node);
             while (at.id != 0 and at.id != document.id and self.tree.of(at) == null) : (at = src.parent(src.context, at)) {

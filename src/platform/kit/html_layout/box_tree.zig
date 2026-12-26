@@ -64,6 +64,7 @@ const grid_mod = @import("grid.zig");
 const columns_mod = @import("columns.zig");
 const date_fields = replaced_mod.date_fields;
 const style_mod = @import("style.zig");
+const text_metrics = @import("text_metrics.zig");
 const moved_mod = @import("moved.zig");
 const foreign = @import("foreign.zig");
 
@@ -371,10 +372,10 @@ pub const Box = struct {
         return @bitCast(std.hash.Wyhash.hash(0, text));
     }
 
-    /// Whether its element's children have no box: it is replaced, or a button
-    /// or a picture whose contents are its label, or the root of a drawing.
+    /// Whether its element's children have no box: it is replaced, or a button,
+    /// an option or a picture whose contents are its label, or the root of a drawing.
     pub fn isChildless(self: *const Box) bool {
-        return self.replaced != .no or self.html_role == .input_button or self.html_role == .alternative or self.html_role == .drawing;
+        return self.replaced != .no or self.html_role == .input_button or self.html_role == .option or self.html_role == .alternative or self.html_role == .drawing;
     }
 
     /// Whether nothing in its element has a box: it `isChildless`, or `isBarren`.
@@ -438,8 +439,8 @@ pub const Box = struct {
         // (A text has its parent's style; a replaced element and a button with a display of this kind are inline, or blocks: `Builder.kindOf`.)
         if (!self.isFrame() or self.kind == .anonymous_block or self.replaced != .no) return .none;
         switch (self.html_role) {
-            .button, .input_button, .alternative, .drawing, .frameset, .foreign_object => return .none,
-            .other, .root, .body, .table, .cell, .column, .word_break => {},
+            .button, .input_button, .alternative, .drawing, .frameset, .foreign_object, .list_box => return .none,
+            .other, .root, .body, .table, .cell, .column, .word_break, .option, .drawn_option, .option_group, .group_label => {},
         }
         return .ofDisplay(&self.style.display);
     }
@@ -505,7 +506,7 @@ pub const Box = struct {
     }
 
     fn holdsItems(self: *const Box) bool {
-        return self.isFrame() and self.html_role != .input_button and self.replaced == .no;
+        return self.isFrame() and self.html_role != .input_button and self.html_role != .option and self.replaced == .no;
     }
 
     /// Whether its children are laid out in its own content box (a block
@@ -651,10 +652,27 @@ pub const HtmlRole = enum(u8) {
     /// An img or an image button that shows its text in the place of a picture
     /// that is not there (HTML 15.4.2): `Builder.alternativeIn`.
     alternative,
+    /// A `<select>` that shows its options in rows, one below the other, and scrolls
+    /// them (HTML 15.5.16, "as a list box"): `Tree.naturals` has how many it shows.
+    list_box,
+    /// An `<option>` in a list box: what it shows is its label (LayoutSource.text).
+    option,
+    /// One in a list box that the page draws (`appearance: base-select`): what it shows
+    /// is what is in it.
+    drawn_option,
+    /// An `<optgroup>` in a list box: its label is a row of its own, above what is in it.
+    option_group,
+    /// That row, a box of nobody.
+    group_label,
 
     /// Whether the element uses HTML 15.5.3's button layout (block.zig).
     pub fn isButton(self: HtmlRole) bool {
         return self == .button or self == .input_button;
+    }
+
+    /// Whether a list box alone has it.
+    pub fn isInList(self: HtmlRole) bool {
+        return self == .option or self == .drawn_option or self == .option_group;
     }
 };
 
@@ -1014,6 +1032,8 @@ pub const Tree = struct {
     /// How many boxes are selects, whose width is of what is in them: a change
     /// there has no box that says so (incremental.zig `relabels`).
     selects: u32 = 0,
+    /// How many of these are list boxes, whose options have boxes.
+    list_boxes: u32 = 0,
     /// How often the labels of one were measured. A test reads it.
     measured_labels: u64 = 0,
     /// Every absolutely positioned and fixed box, by box, with its static
@@ -1135,6 +1155,7 @@ pub const Tree = struct {
         self.hides_columns = false;
         self.naturals.clearRetainingCapacity();
         self.selects = 0;
+        self.list_boxes = 0;
         self.offsets.clearRetainingCapacity();
         self.content_ends.clearRetainingCapacity();
         self.content_shifts.clearRetainingCapacity();
@@ -1506,7 +1527,7 @@ pub const Tree = struct {
         const own = self.naturals.getPtr(index) orelse return null;
         const box = self.get(index);
         if (box.replaced == .select and !own.has_width) {
-            own.width = try replaced_mod.widthOfLabels(box, own.*, reader.text(box.node), reader.scratch);
+            own.width = try replaced_mod.widthOfLabels(box, reader.text(box.node), reader.scratch);
             own.has_width = true;
             self.measured_labels += 1;
         }
@@ -1523,8 +1544,10 @@ pub const Tree = struct {
     fn freeBox(self: *Tree, allocator: Allocator, index: Index) void {
         const box = self.get(index);
         if (box.flags.free) return;
-        if (box.replaced != .no) _ = self.naturals.swapRemove(index);
-        if (box.replaced == .select) self.selects -= 1;
+        const is_list = box.html_role == .list_box;
+        if (box.replaced != .no or is_list) _ = self.naturals.swapRemove(index);
+        if (box.replaced == .select or is_list) self.selects -= 1;
+        if (is_list) self.list_boxes -= 1;
         if (box.flags.offset) _ = self.offsets.swapRemove(index);
         if (box.flags.block_line) _ = self.line_areas.swapRemove(index);
         if (box.more.contents_shifted) _ = self.content_shifts.swapRemove(index);
@@ -1826,6 +1849,23 @@ pub const Tree = struct {
         var it = self.children(index);
         while (it.next()) |child| if (self.get(child).kind == .text) return child;
         return null;
+    }
+
+    /// The list box that `index` is, or is in; `none` in a page without one.
+    pub fn listBoxOf(self: *const Tree, index: Index) Index {
+        if (self.list_boxes == 0) return none;
+        var at = index;
+        while (at != none) : (at = self.get(at).parent) if (self.get(at).html_role == .list_box) return at;
+        return none;
+    }
+
+    /// The row that says what option group `index` is called, its first box; `none` for
+    /// one that has a `<legend>` for that.
+    pub fn groupLabel(self: *const Tree, index: Index) Index {
+        // (In the boxes that are around the parts of a table, if the group is one.)
+        var at = self.get(index).first_child;
+        while (at != none and self.get(at).isWrapper()) : (at = self.get(at).first_child) if (self.get(at).html_role == .group_label) return at;
+        return none;
     }
 
     /// The box whose content box `index`'s position is relative to: its
@@ -2555,47 +2595,54 @@ pub const Builder = struct {
         switch (inside) {
             .select => try self.selectChildren(index, node, style),
             .foreign => try self.foreignIn(index, node, style),
+            .group => try self.groupIn(index, node, style),
             .children, .nothing => try self.childrenOf(index, node, style),
         }
         return index;
     }
 
     /// Whose boxes are still to be made in an element's box: its children's, a
-    /// customizable select's (`selectChildren`), or a drawing's (`foreignIn`).
-    const Inside = enum { nothing, children, select, foreign };
+    /// customizable select's (`selectChildren`), a drawing's (`foreignIn`), or those of a
+    /// group of options (`groupIn`).
+    const Inside = enum { nothing, children, select, foreign, group };
 
     /// `element` without its children.
     noinline fn elementAlone(self: *Builder, parent: Index, node: LayoutNode, node_kind: platform.LayoutNodeKind, style: *const LayoutStyle, inside: *Inside) Allocator.Error!Index {
         var local: []const u8 = "";
         var html = false;
+        // (Nothing else has a box there: `foreignIn`.)
+        const is_foreign = parent != none and self.tree.get(parent).isDrawing();
         if (node_kind == .element) {
             const named = self.reader.name(node);
             local = named[0];
-            html = named[1] == .html;
+            html = named[1] == .html and !is_foreign;
         }
         // `local` is borrowed until the next read: what it decides, first.
         const is_br = html and std.mem.eql(u8, local, "br");
         const is_input = html and std.mem.eql(u8, local, "input");
         const is_image = html and std.mem.eql(u8, local, "img");
+        const is_select = html and std.mem.eql(u8, local, "select");
+        const in_list: HtmlRole = if (html and self.tree.list_boxes != 0) self.roleInList(parent, local) else .other;
         var role: HtmlRole = if (!html) .other else if (parent == none) .root else if (std.mem.eql(u8, local, "body")) .body else if (std.mem.eql(u8, local, "table")) .table else if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) .cell else if (std.mem.eql(u8, local, "col") or std.mem.eql(u8, local, "colgroup")) .column else if (std.mem.eql(u8, local, "button")) .button else if (std.mem.eql(u8, local, "wbr")) .word_break else if (std.mem.eql(u8, local, "frameset")) .frameset else .other;
         const svg = !html and node_kind == .element and std.mem.eql(u8, local, "svg");
         const foreign_svg = svg and parent != none;
         if (svg and parent == none) role = .drawing;
-        const reads_attributes = (html and readsAttributes(local)) or foreign_svg or role == .cell or role == .column;
-        // A customizable select (appearance: base-select) is no replaced
-        // box: it lays out its own children (HTML 15.5.16).
-        const base_select = html and style.base_select and std.mem.eql(u8, local, "select");
+        const reads_attributes = (html and readsAttributes(local)) or foreign_svg or role == .cell or role == .column or in_list != .other;
         // (Everything in a set that has a box is one, or a set itself: `isFramed`. A frame that is in none shows nothing, HTML 15.6.)
         const framed = role != .frameset and parent != none and self.tree.get(parent).html_role == .frameset;
-        var replaced: Replaced = if (base_select) .no else if (framed) .frame else if (html) try self.replacedKind(node, local) else if (foreign_svg) .svg else .no;
+        // How many rows a list box shows (HTML 15.5.16), which lays out its children, as a
+        // customizable select does (`appearance: base-select`). Neither is a replaced box.
+        const rows: f64 = if (is_select) try self.rowsOf(node) else 0;
+        if (rows != 0) role = .list_box else if (in_list != .other) role = in_list;
+        const base_select = is_select and style.base_select and rows == 0;
+        var replaced: Replaced = if (base_select or rows != 0) .no else if (framed) .frame else if (is_select) .select else if (html) try self.replacedKind(node, local) else if (foreign_svg) .svg else .no;
         // (In quirks mode a picture that is not there and has both of its sizes is a box of them, HTML 15.4.2.)
         if (is_image and replaced == .no and self.quirks == .quirks and style.width.kind != .auto and style.height.kind != .auto) replaced = .image;
         if (replaced == .no and role == .other) {
             if (is_image) role = .alternative;
             if (is_input) role = if (self.reader.naturalSize(node).nested_content) .alternative else .input_button;
         }
-        // (Nothing else has a box there: `foreignIn`.)
-        if (parent != none and self.tree.get(parent).isDrawing()) {
+        if (is_foreign) {
             role = .foreign_object;
             self.tree.has_foreign = true;
         }
@@ -2630,9 +2677,14 @@ pub const Builder = struct {
         if ((part == .column or part == .column_group) and style.visibility == .collapse) self.tree.hides_columns = true;
         if (style.position == .sticky) try self.tree.sticky.put(self.allocator, index, {});
         if (style.size_container and node_kind == .element) try self.tree.keepContainer(self.allocator, index, self.tree.get(index).holdsNoBox() or self.tree.skips(style));
+        if (role == .list_box) {
+            self.tree.selects += 1;
+            self.tree.list_boxes += 1;
+            try self.tree.naturals.put(self.allocator, index, .{ .height = rows });
+        }
         if (replaced != .no) {
-            try self.tree.naturals.put(self.allocator, index, try self.naturalOf(node, replaced));
             if (replaced == .select) self.tree.selects += 1;
+            try self.tree.naturals.put(self.allocator, index, try self.naturalOf(node, replaced));
             if (replaced != .svg) return index;
         }
         if (replaced == .svg or role == .drawing) {
@@ -2643,18 +2695,70 @@ pub const Builder = struct {
         if (self.tree.get(index).more.waits) return index;
         if (self.tree.skips(style) or self.tree.get(index).isBarren()) return index;
         if (role == .alternative) try self.signIn(index, style);
-        if (node_kind != .element or role == .input_button or role == .alternative) {
-            // A pseudo-element's generated text, or the label of a button or of a
-            // picture, read when laid out.
-            const content = self.reader.text(node);
-            if (content.len > 0) {
-                self.tree.styles.retain(style);
-                _ = try self.append(index, .{ .node = .none, .node_kind = .text, .kind = .text, .style = style, .cache = .{ .width = Box.textHash(content) } });
-            }
+        if (node_kind != .element or role == .input_button or role == .alternative or role == .option) {
+            // A pseudo-element's generated text, or the label of a button, of an option or
+            // of a picture, read when laid out.
+            try self.textIn(index, node, style);
             return index;
         }
-        inside.* = if (base_select) .select else .children;
+        inside.* = if (base_select) .select else if (role == .option_group) .group else .children;
         return index;
+    }
+
+    /// The box of the text that `node` says it shows (LayoutSource.text), if any, in box `parent`
+    /// of `style`.
+    pub fn textIn(self: *Builder, parent: Index, node: LayoutNode, style: *const LayoutStyle) Allocator.Error!void {
+        // (Columns alone have a box in a group of these.)
+        if (self.tree.get(parent).part() == .column_group) return;
+        const content = self.reader.text(node);
+        if (content.len == 0) return;
+        self.tree.styles.retain(style);
+        _ = try self.append(parent, .{ .node = .none, .node_kind = .text, .kind = .text, .style = style, .cache = .{ .width = Box.textHash(content) } });
+    }
+
+    /// What HTML element `local` is in a list box, whose box, or one in it, is `parent`; `.other`
+    /// anywhere else.
+    noinline fn roleInList(self: *const Builder, parent: Index, local: []const u8) HtmlRole {
+        const is_group = std.mem.eql(u8, local, "optgroup");
+        if (!is_group and !std.mem.eql(u8, local, "option")) return .other;
+        const list = self.tree.listBoxOf(parent);
+        if (list == none) return .other;
+        return if (is_group) .option_group else if (self.tree.nodeStyle(list).base_select) .drawn_option else .option;
+    }
+
+    /// How many rows select `node` shows as a list box, and 0 if it is a drop-down box (HTML
+    /// 15.5.16): its display size, which is 4 with `multiple` where it says none (4.10.7).
+    fn rowsOf(self: *Builder, node: LayoutNode) Allocator.Error!f64 {
+        const multiple = (try self.reader.attribute(node, "multiple")) != null;
+        const rows = try self.number(node, "size", if (multiple) 4 else 1);
+        return if (multiple or rows > 1) rows else 0;
+    }
+
+    /// The boxes in `parent`, option group `node`'s: a row with its label, one with nothing in it
+    /// where the page has none, and its children's. Not above a `<legend>`, which is the label
+    /// then (HTML 4.10.9).
+    pub fn groupIn(self: *Builder, parent: Index, node: LayoutNode, style: *const LayoutStyle) Allocator.Error!void {
+        const has_legend = for (try self.reader.children(node)) |child| {
+            if (self.reader.kind(child) != .element) continue;
+            const named = self.reader.name(child);
+            if (named[1] == .html and std.mem.eql(u8, named[0], "legend")) break true;
+        } else false;
+        if (!has_legend and self.tree.get(parent).part() != .column_group) {
+            var row = anonymousStyle(style);
+            if (self.tree.nodeStyle(self.tree.listBoxOf(parent)).base_select) {
+                // As such a list has a legend: `padding-inline: 0.5em; min-block-size: 1lh` (HTML 15.5.16).
+                row.min_height = .fixed(style_mod.lineHeight(style, text_metrics.Font.of(style)));
+                row.padding = .{ .{}, .fixed(0.5 * style.font_size), .{}, .fixed(0.5 * style.font_size) };
+            } else {
+                // As the other has an option (html.css).
+                row.min_height = .fixed(1.2 * style.font_size);
+                row.padding = .{ .{}, .fixed(2), .fixed(1), .fixed(2) };
+            }
+            const kept = try self.tree.styles.intern(self.allocator, &row);
+            const label = try self.append(parent, .{ .node = .none, .node_kind = .none, .kind = .block, .style = kept, .html_role = .group_label });
+            try self.textIn(label, node, kept);
+        }
+        try self.childrenOf(parent, node, style);
     }
 
     /// What the attributes of cell or column `index` say (HTML 4.9.11, 4.9.4): whether that is another thing than it was.
@@ -2819,6 +2923,21 @@ pub const Builder = struct {
     noinline fn enter(self: *Builder, outer: *std.ArrayList(Run), run: *Run, node: LayoutNode) Allocator.Error!void {
         run.children = try self.reader.children(node);
         if (run.style.details) try self.detailsRuns(outer, run);
+        const parent = self.tree.get(run.parent);
+        if (parent.html_role == .list_box and parent.node.id == node.id) run.children = try self.elementsAmong(run.children);
+    }
+
+    /// Those of a list box's children that have a box in it: no text that is right in the select is
+    /// shown, nor is anything before or after them, in Firefox and Safari as in a drop-down box
+    /// (Chrome shows a ::before).
+    noinline fn elementsAmong(self: *Builder, children: []const LayoutNode) Allocator.Error![]const LayoutNode {
+        const elements = try self.reader.scratch.alloc(LayoutNode, children.len);
+        var count: usize = 0;
+        for (children) |child| if (self.reader.kind(child) == .element) {
+            elements[count] = child;
+            count += 1;
+        } else self.noBox(child);
+        return elements[0..count];
     }
 
     /// A details element's children (HTML 15.5.5), in the two slots of its shadow tree: its first summary child - a line for "its own
@@ -3023,6 +3142,9 @@ pub const Builder = struct {
         if ((kept.replaced == .frame) != (around.html_role == .frameset and kept.html_role != .frameset)) return null;
         // And in a group of columns there is nothing but these.
         if (around.part() == .column_group and kept.part() != .column) return null;
+        // Nor is an option a row but in a list box: what came into one, or out of it, with
+        // options in it is made again.
+        if (parent != offered.level and self.tree.listBoxOf(parent) != self.tree.listBoxOf(offered.level)) return null;
         // Deeper in the tree than it was: an element around it that had
         // display: contents makes a box now.
         const wrappers = around.part().wrappersAround(kept.part());
@@ -3108,6 +3230,7 @@ pub const Builder = struct {
         if (eql(u8, local, "object")) return if (self.reader.naturalSize(node).nested_content) .no else .object;
         if (eql(u8, local, "audio")) return .audio;
         if (eql(u8, local, "textarea")) return .textarea;
+        // (A list box is none: `elementAlone`.)
         if (eql(u8, local, "select")) return .select;
         if (eql(u8, local, "meter")) return .meter;
         if (eql(u8, local, "progress")) return .progress;
@@ -3145,13 +3268,8 @@ pub const Builder = struct {
             // Which of them it is.
             .date_input => .{ .width = @floatFromInt(date_fields.indexOf((try self.reader.attribute(node, "type")) orelse "") orelse 0) },
             .textarea => .{ .width = try self.number(node, "cols", 20), .height = try self.number(node, "rows", 2) },
-            // A list box's rows, 0 for a drop-down box; how wide its labels are is
-            // measured when it is laid out (`has_width`: Tree.naturalOf).
-            .select => blk: {
-                const multiple = (try self.reader.attribute(node, "multiple")) != null;
-                const rows = try self.number(node, "size", if (multiple) 4 else 0);
-                break :blk .{ .height = if (multiple or rows > 1) rows else 0 };
-            },
+            // (How wide a drop-down box's labels are is measured when it is laid out,
+            // `has_width`: Tree.naturalOf.)
             else => .{},
         };
     }
