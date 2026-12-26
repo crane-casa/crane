@@ -50,7 +50,7 @@ const changes = [_][2][]const u8{
     .{ "three.style.backgroundImage = picture(5)", "d3" },
     .{ "four.className = 'g6'", "d4" },
     .{ "box.className = 'on'", "d5" },
-    .{ "d6.append(box.lastElementChild)", "d6" },
+    .{ "d6.append(moved)", "d6" },
     .{ "inner.append(element('p', 'p9'))", "outer" },
 };
 
@@ -64,8 +64,7 @@ fn whenItIsOpened(comptime sheet: []const u8) !void {
         \\document.body.innerHTML = '<div id=box></div>'; box.append(details('', 'd1'), details('<p id=two>x</p>', 'd2'), details('<div><p id=three>x</p></div>', 'd3'), details('<p id=four>x</p>', 'd4'), details('<p class=o7>x</p>', 'd5'), details('', 'd6'), details('<details open><summary>s</summary><div id=inner>x</div></details>', 'outer'));
         \\d1.insertAdjacentHTML('beforeend', '<div id=one>x</div>');
     );
-    // (The last of them is the one that is moved: `p8`.)
-    try after(page, "box.append(element('p', 'p8'))");
+    try after(page, "globalThis.moved = element('p', 'p8'); box.append(moved)");
     var asked: usize = 1;
     try testing.expectEqual(asked, try pictures(page));
     for (changes) |change| {

@@ -5717,7 +5717,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
     if (proven_style) |proven| if (proven != own.style or resolved_any)
         invariant.fail(@src(), "a proven lone read answered a style the full read did not: the read proof misses an input");
     if (read_stamp) |*now| {
-        if (builtin.mode == .debug) if (reader != null) checkLoneRead(prepared, node);
+        if (builtin.mode == .debug) if (reader != null) checkLoneRead(prepared, node, now);
         if (resolved_any) LoneRun.note(engine, now) else proveLone(engine, now.*, state, in_container);
     }
     const p = pseudo orelse return own.style;
@@ -5737,9 +5737,12 @@ fn proveLone(engine: *StyleEngine, now: ProofStamp, state: *ElementStyle, in_con
 }
 
 /// Debug builds: every style from the root to `node`, whose own a lone read just
-/// answered from where another one left off, is the one of now.
-fn checkLoneRead(prepared: *const Prepared, node: *NodeBase) void {
+/// answered from where another one left off, is the one of now. `inputs`: those that
+/// the read began with. It may have begun an animation itself, which gives every
+/// element that has one other values: the next read finds its inputs changed.
+fn checkLoneRead(prepared: *const Prepared, node: *NodeBase, inputs: *const ProofStamp) void {
     if (prepared.counts == null) return;
+    const began = prepared.registry != null and prepared.registry.?.values_revision != inputs.values_revision;
     var at = node;
     var slotted = false;
     while (true) {
@@ -5747,7 +5750,7 @@ fn checkLoneRead(prepared: *const Prepared, node: *NodeBase) void {
         if (explainInvalid(prepared, element, at)) |check| switch (check) {
             // Such a style, and what is below it, is resolved at every read.
             .cache_volatile, .parent_volatile => {},
-            inline else => |c| invariant.fail(@src(), "a style read that began where the last one was left takes a style that fails its check " ++ @tagName(c)),
+            inline else => |c| if (c != .animations or !began) invariant.fail(@src(), "a style read that began where the last one was left takes a style that fails its check " ++ @tagName(c)),
         };
         switch (flatParent(at, &slotted)) {
             .element => |parent| at = parent,

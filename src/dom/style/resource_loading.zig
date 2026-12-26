@@ -21,6 +21,7 @@ const document_activity = @import("../document_activity.zig");
 const instance_bridge = @import("../instance_bridge.zig");
 const element_data = @import("../element_data.zig");
 const attribute_names = @import("../attribute_names.zig");
+const details_contents = @import("../details_contents.zig");
 const NodeBase = @import("../node_base.zig").NodeBase;
 pub const font_loading = @import("font_loading.zig");
 pub const svg_resources = @import("svg_resources.zig");
@@ -1108,7 +1109,16 @@ const Shown = struct {
 /// Those of `root` and of everything in it.
 fn selectResourcesIn(state: *State, selection: *ResourceSelection, root: *NodeBase) Allocator.Error!void {
     var walk: @import("../tree_helpers.zig").ShadowIncludingWalk = .init(root);
-    while (walk.next()) |node| if (node.node_type == NodeBase.ELEMENT_NODE and node.is_connected) try selectElementResources(state, selection, node);
+    while (walk.next()) |node| {
+        if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) continue;
+        // The check of a Debug build leaves out what a closed details holds, to which no update goes (engine.updateSubtreeWith): what comes there has its
+        // pictures asked for when the details is opened, as in Chrome 160 (GitHub #1578).
+        if (audits and state.auditing) if (node.parent_node) |parent| if (details_contents.skips(parent, node)) {
+            walk.passOver(node);
+            continue;
+        };
+        try selectElementResources(state, selection, node);
+    }
 }
 
 pub fn isElementIn(node: *NodeBase, document: *runtime.Instance) bool {
