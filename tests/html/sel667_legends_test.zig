@@ -65,6 +65,33 @@ test "the text of a fieldset has its legend where the document has it" {
     try helpers.onFreshThread(texts);
 }
 
+fn displays() !void {
+    try expectAnswer("legendDisplays()",
+        \\inline: inline "one\ntwo"
+        \\inline-block: inline-block "one\ntwo"
+        \\inline-flex: inline-flex "one\ntwo"
+        \\inline-grid: inline-grid "one\ntwo"
+        \\inline-table: inline-table "one\ntwo"
+        \\table-cell: table-cell "one\ntwo"
+        \\table-row: table-row "one\ntwo"
+        \\ruby: ruby "one\ntwo"
+        \\flex: flex "one\ntwo"
+        \\list-item: list-item "one\ntwo"
+        \\contents: contents "onetwo"
+        \\none: none "two"
+        \\the second: inline "zero\naonetwo"
+        \\the second, behind one that floats: inline "zero\na\none\ntwo"
+        \\behind a text: inline "a\none\ntwo"
+        \\it floats: block "a\none\ntwo"
+        \\in a div: inline "aonetwo"
+        \\on the line
+    );
+}
+
+test "a legend has the display that the page gives it, and is a block where a fieldset has it on its border alone" {
+    try helpers.onFreshThread(displays);
+}
+
 fn observed() !void {
     if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
     const page = try helpers.Page.open();

@@ -264,3 +264,20 @@ globalThis.legendTexts = () => {
   for (const inner of ['<legend>XX</legend><p style="margin: 0">one</p>', 'one<legend>two</legend>three']) { boxesOf(`<fieldset>${inner}</fieldset>`); said.push(document.querySelector('#place fieldset').innerText); }
   return JSON.stringify(said);
 };
+
+// The `display` of a legend is what the page says, whatever its box is ("This does not change the computed value", HTML 15.3.12), and that of the rendered one is a block:
+// so its text is a line of its own. (Firefox 162 has these displays, and the text of a rendered legend that says `inline` on the line of what is behind it. In Chrome 160 and
+// Safari 27.3 every legend is a block, where no fieldset is too: GitHub #1630.)
+globalThis.legendDisplays = () => {
+  const place = document.getElementById('place') ?? document.body.appendChild(Object.assign(document.createElement('div'), { id: 'place' })), said = [];
+  const row = (name, html) => { place.innerHTML = html; const l = place.querySelector('.l'); said.push(`${name}: ${getComputedStyle(l).display} ${JSON.stringify(place.innerText)}`); };
+  for (const d of ['inline', 'inline-block', 'inline-flex', 'inline-grid', 'inline-table', 'table-cell', 'table-row', 'ruby', 'flex', 'list-item', 'contents', 'none']) row(d, `<fieldset><legend class=l style="display:${d}">one</legend>two</fieldset>`);
+  row('the second', '<fieldset><legend>zero</legend>a<legend class=l style="display:inline">one</legend>two</fieldset>');
+  row('the second, behind one that floats', '<fieldset><legend style="float:left">zero</legend>a<legend class=l style="display:inline">one</legend>two</fieldset>');
+  row('behind a text', '<fieldset>a<legend class=l style="display:inline">one</legend>two</fieldset>');
+  row('it floats', '<fieldset>a<legend class=l style="display:inline; float:left">one</legend>two</fieldset>');
+  row('in a div', '<div>a<legend class=l style="display:inline">one</legend>two</div>');
+  const l = place.querySelector('.l'), wide = l.offsetWidth < 100 && l.offsetLeft > place.firstChild.offsetLeft ? 'on the line' : 'a block';
+  place.innerHTML = '';
+  return [...said, wide].join('\n');
+};
