@@ -1,6 +1,10 @@
-//! GitHub #145: `ontouchstart` and the three other handlers of the touch events are on the objects of a page whose tab has touch alone. Pages take
-//! the name for a phone: on GitHub no card opened over a name, on Wikipedia no preview over a link. A client that emulates a touch screen gives them
-//! to the pages that it opens from then on, and one that emulates a phone gives them `onorientationchange`, as Chrome does.
+//! GitHub #145, #1310: `ontouchstart` and the three other handlers of the touch events are on the objects of a page whose tab has touch alone. Pages
+//! take the name for a phone: on GitHub no card opened over a name, on Wikipedia no preview over a link. A client that emulates a touch screen gives
+//! them to the pages that it opens from then on, and one that emulates a phone gives them `window.orientation` and its handler.
+//!
+//! On a computer none of Chrome 160, Firefox 162 and Safari 27.3 has any of these names. Where touch is emulated Chrome and Firefox have the touch
+//! events' four; where a phone is, Chrome has `orientation` 0 and `onorientationchange` in the window, and Firefox fires the event without them.
+//! Safari's responsive design mode was not asked.
 
 const std = @import("std");
 const testing = std.testing;
@@ -87,12 +91,15 @@ test "parse2_touch_names: the handlers of touch and of a phone that is turned ar
             defer testing.allocator.free(source);
             try tab.say(source, if (visit.touch) everywhere else "none");
         }
-        try tab.say("['onorientationchange' in window, 'onorientationchange' in document.body, 'onorientationchange' in p, 'capture' in document.createElement('input')].join()", if (visit.phone) "true,true,false,false" else "false,false,false,false");
+        try tab.say("['orientation' in window, window.orientation, 'onorientationchange' in window, 'onorientationchange' in document.body, 'onorientationchange' in p].map(String).join()", if (visit.phone) "true,0,true,true,false" else "false,undefined,false,false,false");
+        if (visit.phone) try tab.say("(() => { const d = Object.getOwnPropertyDescriptor(window, 'orientation'); window.orientation = 5; return [d.get.name, d.set, d.enumerable, d.configurable, window.orientation].map(String).join(); })()", "get orientation,undefined,true,true,0");
+        // What the browsers of phones alone have and what does its work here stays on every page.
+        try tab.say("(() => { const input = document.createElement('input'); input.capture = 'user'; const touch = new Touch({ identifier: 1, target: p, altitudeAngle: 0.5, azimuthAngle: 1.25, touchType: 'stylus' }); return [input.outerHTML, touch.altitudeAngle, touch.azimuthAngle, touch.touchType].join(); })()", "<input capture=\"user\">,0.5,1.25,stylus");
         if (visit.phone) try tab.say("log.length = 0; document.body.onorientationchange = () => log.push('turned'); window.dispatchEvent(new Event('orientationchange')); [log.join(), window.onorientationchange === document.body.onorientationchange].join()", "turned,true");
         try tab.say("made()", if (visit.touch) "TouchEvent" else "NotSupportedError");
         // What is not the handler's stays: a page may hear the event itself, and a script make one.
         try tab.say("log.length = 0; p.addEventListener('touchstart', () => log.push('listener')); p.dispatchEvent(new TouchEvent('touchstart')); log.join()", "listener");
-        // The content attribute is a handler's on every page, as in Chrome: what reads a page for them - Trusted Types, the Sanitizer - has them.
+        // The content attribute is a handler's on every page: what reads markup for them - Trusted Types, the Sanitizer - has them.
         try tab.say("log.length = 0; document.body.dispatchEvent(new Event('touchend')); log.join()", "content attribute");
         try tab.say("p.setHTML('<b ontouchstart=\"x()\" onclick=\"x()\">b</b>'); p.innerHTML", "<b>b</b>");
         try tab.say("trustedTypes.getAttributeType('b', 'ontouchstart')", "TrustedScript");
@@ -103,5 +110,78 @@ test "parse2_touch_names: the handlers of touch and of a phone that is turned ar
         try tab.say("(() => { const d = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'ontouchstart'); return [d.get.name, d.set.name, d.set.length, d.enumerable, d.configurable].join(); })()", "get ontouchstart,set ontouchstart,1,true,true");
         // A frame's page is the tab's too.
         try tab.say("(() => { const frame = document.body.appendChild(document.createElement('iframe')).contentWindow; return ['ontouchstart' in frame, 'onorientationchange' in frame].join(); })()", if (visit.phone) "true,true" else "true,false");
+    }
+}
+
+/// What a page hears while its tab is turned: `orientationchange` at the window, then `change` at screen.orientation, each with the new angles.
+const turning_page =
+    \\<!doctype html><body><iframe srcdoc="<script>addEventListener('orientationchange', () => top.heard.push('frame ' + window.orientation))</script>"></iframe><script>
+    \\const heard = [], angles = () => window.orientation + ' ' + screen.orientation.angle;
+    \\addEventListener('orientationchange', (e) => heard.push(['window', e.target === window, e.isTrusted, e.bubbles, e.cancelable, angles()].join(' ')));
+    \\document.body.onorientationchange = () => heard.push('handler');
+    \\screen.orientation.onchange = () => heard.push('change ' + angles());
+    \\</script>
+;
+
+/// The client turns what the tab emulates, as CDP's setDeviceMetricsOverride with another screenOrientation does.
+fn turn(tab: Tab, angle: u16) void {
+    const top = tab.context.getTop();
+    const before = html.screen_info.current(top);
+    top.host_overrides.setScreen(1, .{ .orientation = .{ .type = if (angle % 180 == 0) .portrait_primary else .landscape_primary, .angle = angle } });
+    html.screen_info.changed(top, before);
+}
+
+test "parse2_touch_names: a phone that is turned tells its windows, with the new angle, and a computer whose screen is turned does not" {
+    const routes_of_turns = [_]http.Route{.{ .path = "/turns", .content_type = "text/html", .body = turning_page }};
+    const server = try http.Server.start(testing.allocator, &routes_of_turns);
+    defer server.stop();
+    var proxy_buffer: [64]u8 = undefined;
+    const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "", .proxy = .{ .manual = .{ .http = try server.proxyUrl(&proxy_buffer), .no_proxy = "" } } });
+    defer browser.deinit();
+    for ([_]bool{ true, false }) |phone| {
+        errdefer std.debug.print("a phone: {}\n", .{phone});
+        const id = try browser.createTab(.{});
+        const tab: Tab = .{ .browser = browser, .context = for (browser.tabs.items) |each| {
+            const context = each.browsing_context orelse continue;
+            if (context.id == id) break context;
+        } else return error.NoTab };
+        try testing.expect(browser_mod.viewport.setDevice(browser.scope, id, .{ .width = 390, .height = 844 }, phone));
+        turn(tab, 0);
+        try tab.goTo("/turns");
+        for ([_]struct { u16, []const u8 }{ .{ 90, "90 90" }, .{ 180, "180 180" }, .{ 270, "-90 270" }, .{ 0, "0 0" } }) |step| {
+            const angle, const angles = step;
+            turn(tab, angle);
+            // The same angle again is no turn.
+            turn(tab, angle);
+            const waiting: give_up.Deadline = .default();
+            while (waiting.on("the change")) {
+                _ = try browser.runEventLoopBlocking(10);
+                const said = try tab.ask("heard.some((what) => what.startsWith('change')) && (!('orientation' in window) || heard.some((what) => what.startsWith('frame')))");
+                defer testing.allocator.free(said);
+                if (std.mem.eql(u8, said, "true")) break;
+            } else return error.TimedOut;
+            var buffer: [160]u8 = undefined;
+            const change = angles[std.mem.indexOfScalar(u8, angles, ' ').? + 1 ..];
+            const expected = if (phone)
+                try std.fmt.bufPrint(&buffer, "window true true false false {s}, handler, change {s}, frame {s}", .{ angles, angles, angles[0 .. angles.len - change.len - 1] })
+            else
+                try std.fmt.bufPrint(&buffer, "change undefined {s}", .{change});
+            try tab.say("heard.splice(0).join(', ')", expected);
+        }
+        // The client lets go of the phone while the page is turned: the page has `window.orientation`, so it hears that this moved.
+        turn(tab, 90);
+        const top = tab.context.getTop();
+        const before = html.screen_info.current(top);
+        try testing.expect(browser_mod.viewport.setDevice(browser.scope, id, null, false));
+        top.host_overrides.setScreen(1, null);
+        html.screen_info.changed(top, before);
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("both turns")) {
+            _ = try browser.runEventLoopBlocking(10);
+            const said = try tab.ask("heard.filter((what) => what.startsWith('change')).length === 2 && (!('orientation' in window) || heard.filter((what) => what.startsWith('frame')).length === 2)");
+            defer testing.allocator.free(said);
+            if (std.mem.eql(u8, said, "true")) break;
+        } else return error.TimedOut;
+        try tab.say("heard.splice(0).filter((what) => /^(frame|window)/.test(what)).join(', ') + ' ' + String(window.orientation)", if (phone) "window true true false false 90 90, frame 90, window true true false false 0 0, frame 0 0" else " undefined");
     }
 }

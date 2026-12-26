@@ -39,6 +39,7 @@ const dictionaries = @import("dictionaries");
 const permissions = @import("permissions");
 const probe = @import("refcount_probe.zig");
 const Page = probe.Page;
+const hidden = @import("hidden_interface_objects.zig");
 
 const slack: usize = 64;
 const rounds: usize = 200;
@@ -55,6 +56,10 @@ const NoReport = struct {
 fn expectCyclesCollected(comptime body: []const u8, comptime label: []const u8) !void {
     const page = try Page.open("");
     defer page.close();
+    try expectCyclesCollectedOn(page, body, label);
+}
+
+fn expectCyclesCollectedOn(page: Page, body: []const u8, label: []const u8) !void {
     try page.run(body);
     try page.settle();
     const grown = page.grown();
@@ -170,7 +175,10 @@ test "ImageData with data expando referencing the ImageData collects" {
 }
 
 fn xsltProcessorCycle() !void {
-    try expectCyclesCollected(
+    const page = try Page.open("");
+    defer page.close();
+    try hidden.give(page.browser.current_context.?, interfaces.XSLTProcessor);
+    try expectCyclesCollectedOn(page,
         \\for (let i = 0; i < 200; i++) {
         \\  const proc = new XSLTProcessor();
         \\  proc.setParameter('', 'self', proc);
@@ -354,6 +362,7 @@ test "unwrapped Zig-made PromiseRejectionEvent keeps promise and reason across f
 fn reachableOwnersKeepTheirValues() !void {
     const page = try Page.open("<div id=root><span>a</span><span>b</span></div>");
     defer page.close();
+    try hidden.give(page.browser.current_context.?, interfaces.XSLTProcessor);
     try page.run(
         \\const root = document.getElementById('root');
         \\globalThis.iter = document.createNodeIterator(root, NodeFilter.SHOW_ELEMENT, (n) =>

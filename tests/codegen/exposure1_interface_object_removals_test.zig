@@ -7,13 +7,12 @@
 //! interface is not exposed in, or an interface that already has
 //! [LegacyNoInterfaceObject], is stale: codegen stops.
 //!
-//! The table is empty by the user's ruling of 2026-12-09 ("restore": every
-//! interface object it left off is back); an entry is added only with the
-//! user's explicit approval for that interface. The writer reads the live
-//! table, so while it is empty the path that writes
-//! `Meta.no_interface_object_in` is untested here: the fixture's interfaces
-//! (named in the table before 2026-12-09) are checked to have none. The
-//! stale-entry check is tested on entries of its own below.
+//! An entry is added only with the user's explicit approval for that
+//! interface: the 150 of 2026-12-03 came back on 2026-12-09 ("restore"), and
+//! there are three since 2026-12-26 (GitHub #1605, #1617). The writer reads the
+//! live table, so the fixture has an interface that the table names beside two
+//! that it does not any more. The stale-entry check is tested on entries of its
+//! own below.
 
 const std = @import("std");
 const codegen = @import("codegen");
@@ -30,7 +29,7 @@ fn readGenerated(root: []const u8, sub_path: []const u8) ![]u8 {
     return std.Io.Dir.cwd().readFileAlloc(testing.io, path, testing.allocator, .limited(1 << 20));
 }
 
-test "with the table empty, no interface's Meta names a global with no interface object" {
+test "an interface of the table names the globals without its interface object, and no other interface does" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.createDirPath(testing.io, "out");
@@ -55,6 +54,12 @@ test "with the table empty, no interface's Meta names a global with no interface
     const kept = try readGenerated(root, "interfaces/Exposure1Kept.zig");
     defer testing.allocator.free(kept);
     try testing.expect(!contains(kept, "no_interface_object_in"));
+
+    // Off every global that it is exposed in, and its members as before.
+    const group = try readGenerated(root, "interfaces/GroupEffect.zig");
+    defer testing.allocator.free(group);
+    try testing.expect(contains(group, "pub const no_interface_object_in = .{\"*\"};"));
+    try testing.expect(contains(group, ".{ \"weight\", \"get_weight\", \"set_weight\" },"));
 }
 
 test "an entry is stale when a global it names does not expose the interface, or the IDL already has no interface object" {
@@ -71,9 +76,8 @@ test "an entry is stale when a global it names does not expose the interface, or
     try testing.expect(removals.problem(every, &.{}, false) != null);
 }
 
-test "the live table is empty: the user's ruling of 2026-12-09 restored every interface object it left off" {
-    try testing.expectEqual(@as(usize, 0), removals.table.len);
-    try testing.expect(removals.find(&removals.table, "CSSRGB") == null);
-    try testing.expect(removals.find(&removals.table, "CSSFontFeatureValuesMap") == null);
-    try testing.expect(removals.find(&removals.table, "HTMLPortalElement") == null);
+test "the live table has the three interfaces that the user named on 2026-12-26, and none of those that came back on 2026-12-09" {
+    for ([_][]const u8{ "GroupEffect", "SequenceEffect", "XSLTProcessor" }) |off| try testing.expect(removals.find(&removals.table, off) != null);
+    try testing.expectEqual(3, removals.table.len);
+    for ([_][]const u8{ "CSSRGB", "CSSFontFeatureValuesMap", "HTMLPortalElement", "AnimationNodeList" }) |kept| try testing.expect(removals.find(&removals.table, kept) == null);
 }

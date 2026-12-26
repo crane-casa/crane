@@ -251,3 +251,55 @@ test "a page is pointed at with a mouse, and with a touch screen alone where a c
     page.session = try allocator.dupe(u8, cdp.stringAt(attached.value, "result.sessionId").?);
     try expectPointing(&page, "101010010011 2px 0px, heard 9");
 }
+
+/// What a page says of the device that it is on: the table of GitHub #1310.
+const device_page = "data:text/html,<script>turns=[];addEventListener('orientationchange',()=>turns.push(window.orientation));" ++
+    "device=()=>[...['(hover: hover)','(pointer: fine)','(hover: none)','(pointer: coarse)'].map(q=>matchMedia(q).matches),'ontouchstart' in window,'onorientationchange' in window,window.orientation].map(String).join()</script>";
+
+fn expectSaid(page: *CdpPage, source: []const u8, expected: []const u8) !void {
+    const said = try page.evalString(page.allocator, source);
+    defer page.allocator.free(said);
+    try testing.expectEqualStrings(expected, said);
+}
+
+fn setPhone(page: *CdpPage, params: []const u8) !void {
+    var answer = try page.client.call("Emulation.setDeviceMetricsOverride", params, page.session);
+    defer answer.deinit();
+    try testing.expect(cdp.at(answer.value, "error") == null);
+}
+
+test "a page on a computer, and one on a phone that a client emulates: the pointer, ontouchstart and window.orientation (GitHub #1310)" {
+    var gpa = LeakChecked.init;
+    defer testing.expectEqual(.ok, gpa.deinit()) catch {};
+    const allocator = gpa.allocator();
+
+    var page = try CdpPage.open(allocator, device_page);
+    defer page.close();
+    // As Chrome 160, Firefox 162 and Safari 27.3 say on a computer.
+    const computer = "true,true,false,false,false,false,undefined";
+    try expectSaid(&page, "device()", computer);
+    try setTouch(&page, "{\"enabled\":true,\"maxTouchPoints\":5}");
+    try setPhone(&page, "{\"width\":390,\"height\":844,\"deviceScaleFactor\":3,\"mobile\":true}");
+    // The names are on the objects of the pages that the tab opens from now on.
+    const opened = struct {
+        fn again(p: *CdpPage) !void {
+            p.allocator.free(try p.host.navigate(p.allocator, p.tab, device_page, .{ .wait = .complete, .timeout_ms = give_up.hostCall(give_up.default_ms) }));
+        }
+    }.again;
+    try opened(&page);
+    // As Chrome 160 says (asked on December 26, 2026). Firefox 162 has the first five where it emulates touch, and the last two on Android alone;
+    // Safari's responsive design mode was not asked.
+    try expectSaid(&page, "device()", "false,false,true,true,true,true,0");
+    try setPhone(&page, "{\"width\":844,\"height\":390,\"deviceScaleFactor\":3,\"mobile\":true,\"screenOrientation\":{\"type\":\"landscapeSecondary\",\"angle\":270}}");
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("orientationchange")) {
+        if (try page.evalBool("turns.length > 0")) break;
+    } else return error.TimedOut;
+    try expectSaid(&page, "turns.join() + ' ' + window.orientation", "-90 -90");
+    // The client lets go of the phone: the next page is on a computer.
+    try setTouch(&page, "{\"enabled\":false}");
+    var cleared = try page.client.call("Emulation.clearDeviceMetricsOverride", "{}", page.session);
+    cleared.deinit();
+    try opened(&page);
+    try expectSaid(&page, "device()", computer);
+}

@@ -80,8 +80,8 @@ fn expectEval(r: runtime.Context, source: []const u8, want: []const u8) !void {
 
 /// Whether `T`'s interface object is left off a Window
 /// (`Meta.no_interface_object_in`, from
-/// src/webidl/codegen/interface_object_removals.zig, #30 - empty since the
-/// user's ruling of 2026-12-09).
+/// src/webidl/codegen/interface_object_removals.zig: those that the user has
+/// named one by one).
 fn noWindowInterfaceObject(comptime T: type) bool {
     comptime {
         // hasdecl: T is a generated interface; codegen writes Meta.no_interface_object_in as `pub const`.
