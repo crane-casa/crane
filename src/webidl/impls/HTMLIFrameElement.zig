@@ -1625,13 +1625,24 @@ fn endMatureNavigationsBefore(integration: *IFrameIntegration, id: u64) void {
 fn reloadEnded(browsing_context_ptr: *anyopaque, ended_navigation: bool) void {
     const integration = integrationOfBrowsingContext(@ptrCast(@alignCast(browsing_context_ptr))) orelse return;
     const bc = integration.browsing_context orelse return;
-    if (integration.state == .discarded or integration.ongoing_navigation != .none or hasCommittingNavigation(integration)) return;
-    if (html_core.navigation.apply_history_step.reloadPendingFor(bc)) return;
-    // The document that stays still loads: the end of that is told.
-    const document = activeDocumentOf(integration) orelse return;
-    if (!document_lifecycle.isCompletelyLoaded(document)) return;
+    if (html_core.navigation.apply_history_step.reloadPendingFor(bc) or !loadsNothing(integration)) return;
     endLoadDelay(integration);
-    if (ended_navigation) if (integration.navigables) |list| observer.notify(list, .{ .navigable_id = bc.id, .event = .stopped_loading });
+    if (ended_navigation) tellStopped(integration);
+}
+
+/// Whether no navigation of `integration` is under way, and the document that it
+/// shows has loaded.
+fn loadsNothing(integration: *IFrameIntegration) bool {
+    if (integration.state == .discarded or integration.ongoing_navigation != .none or hasCommittingNavigation(integration)) return false;
+    return document_lifecycle.isCompletelyLoaded(activeDocumentOf(integration) orelse return false);
+}
+
+/// The navigation observer hears that `integration`'s navigable has stopped
+/// loading (CDP frameStoppedLoading): its last navigation ended, and made no
+/// document. A document that loads still says so itself, at its end.
+fn tellStopped(integration: *IFrameIntegration) void {
+    const bc = integration.browsing_context orelse return;
+    if (integration.navigables) |list| observer.notify(list, .{ .navigable_id = bc.id, .event = .stopped_loading });
 }
 
 /// dom.navigables: whether the navigable is on its way, and what `asker` asks for
@@ -8118,7 +8129,7 @@ fn iframesDelayLoadEvent(document: *runtime.Instance) bool {
 }
 
 /// dom.content_navigables: window.stop() ended `document`'s load before its
-/// load event (Document's lifecycleStopLoad), so the iframe load event steps,
+/// load event (Document's endLoadWithoutEvent), so the iframe load event steps,
 /// which end its navigable's delay on the container's document, never run:
 /// the delay ends now. HTML sets "is delaying load events" false at the
 /// commit ("finalize a cross-document navigation" step 2); Crane holds it to
@@ -8168,7 +8179,19 @@ fn integrationOfContainer(container: *runtime.Instance) ?*IFrameIntegration {
 /// dom.content_navigables: HTML "stop loading" the content navigable whose
 /// active document is `document`. Only step 2's navigation cancellation is
 /// conditional on unloading; step 3 always aborts the document and descendants.
-fn stopLoadingDocument(document: *runtime.Instance) void {
+///
+/// Step 3, "abort a document and its descendants", queues a task for each
+/// descendant, and aborts the document first. Stated deviation ([ruling
+/// cmds1-25], docs/deviations.md; GitHub #1446): the frames are stopped here, the
+/// innermost first, and the document after them, as in all three engines -
+/// Blink's FrameLoader::StopAllLoaders (core/loader/frame_loader.cc) and WebKit's
+/// FrameLoader::stopAllLoaders call themselves for each child frame before they
+/// stop the frame's own loads, and Gecko's nsDocLoader::Stop stops each child
+/// loader before it cancels its load group. So a page that waited for nothing but
+/// its frames loads before stop() returns, as in Chrome 160 and Firefox 162; with
+/// the queue its load was called off while its frames went on, and no load event
+/// ever came.
+fn stopLoadingDocument(document: *runtime.Instance, by: dom_module.content_navigables.StoppedBy) void {
     const generation = runtime.SlabAllocator.generationOf(document);
     const pin = engine.retainValue(document.ctx, .{ .instance = document }) catch null;
     defer if (pin) |held| held.release();
@@ -8186,46 +8209,62 @@ fn stopLoadingDocument(document: *runtime.Instance) void {
     // Blink's FrameLoader::StopAllLoaders, Gecko's nsDocShell::StopInternal,
     // whatwg/html#12609).
     dom_module.form_submission.cancelPlannedNavigations(document);
-    // "Abort a document and its descendants" steps 2-3: snapshot the
-    // descendants and queue each document's global task before aborting the
-    // root (step 4). Abort listeners may remove or replace descendants.
-    var documents = dom_module.navigables.inclusiveDescendantDocuments(document, document.ctx.allocator);
-    defer documents.deinit(document.ctx.allocator);
-    const descendant_start: usize = if (documents.items.len > 0) 1 else 0;
-    for (documents.items[descendant_start..]) |entry| {
-        if (runtime.SlabAllocator.generationOf(entry.document) != entry.generation) continue;
-        const descendant = navigableOfDocument(entry.document) orelse continue;
-        const context = descendant.browsing_context orelse continue;
-        // Each descendant navigable's navigation in flight ends too, as the
-        // stopped navigable's does at step 2. Stated deviation from HTML,
-        // whose "stop loading" sets only the stopped navigable's ongoing
-        // navigation to null - golden rule 2, no newer spec, the majority:
-        // Chrome 157 and Firefox 159 cancel a descendant's navigation -
-        // srcdoc, a src whose fetch is in flight, a src not yet fetched -
-        // whether it started in stop()'s own task or earlier (lane nav2's
-        // three-browser probe, 2026-11-14: the child stays on its initial
-        // about:blank, no load event, a later navigation of it loads); Safari
-        // 27 cancels it only when it started in an earlier task (a child
-        // frame's navigation waits on its NavigationScheduler's timer, and
-        // FrameLoader::stopAllLoaders, unlike stopForBackForwardCache,
-        // cancels no NavigationScheduler). Blink FrameLoader::StopAllLoaders
-        // recurses into each local child frame (InformAboutCanceledNavigation,
-        // CancelClientNavigation, DocumentLoader::StopLoading) and WebKit
-        // FrameLoader::stopAllLoaders into each local child (its provisional
-        // and current document loaders stopped), children before the frame
-        // itself. Crane test dw-abort-descendant-navigation-control.html.
-        // Setting the ongoing navigation informs the descendant's navigation
-        // API about aborting navigation, as Blink's does.
-        if (!document_lifecycle.isUnloading(entry.document)) {
-            descendant.busy += 1;
-            defer finishBusy(descendant);
-            stopNavigation(descendant);
+    // The descendants as they are now: abort listeners may remove or replace
+    // one. Each depth in tree order, from the deepest up.
+    const allocator = document.ctx.allocator;
+    var documents = dom_module.navigables.inclusiveDescendantDocuments(document, allocator);
+    defer documents.deinit(allocator);
+    var end = documents.items.len;
+    while (end > 1) {
+        const depth = documents.items[end - 1].depth;
+        var start = end;
+        while (start > 1 and documents.items[start - 1].depth == depth) start -= 1;
+        for (documents.items[start..end]) |entry| {
+            stopFrame(document, entry);
+            if (runtime.SlabAllocator.generationOf(document) != generation) return;
         }
-        if (runtime.SlabAllocator.generationOf(document) != generation) return;
-        if (runtime.SlabAllocator.generationOf(entry.document) != entry.generation) continue;
-        html_module.document_abort.DescendantAbort.queue(document, entry.document, context.id);
+        end = start;
     }
-    document_lifecycle.abort(document);
+    switch (by) {
+        .stop => document_lifecycle.stop(document),
+        .open => document_lifecycle.abort(document),
+    }
+}
+
+/// `stopLoadingDocument` for a frame somewhere in `root`: its navigation in
+/// flight ends, and its document is stopped.
+///
+/// The navigation: stated deviation from HTML, whose "stop loading" sets only
+/// the stopped navigable's ongoing navigation to null - golden rule 2, no newer
+/// spec, the majority: Chrome 157 and Firefox 159 cancel a descendant's
+/// navigation - srcdoc, a src whose fetch is in flight, a src not yet fetched -
+/// whether it started in stop()'s own task or earlier (lane nav2's three-browser
+/// probe, 2026-11-14: the child stays on its initial about:blank, no load event, a
+/// later navigation of it loads); Safari 27 cancels it only when it started in an
+/// earlier task (a child frame's navigation waits on its NavigationScheduler's
+/// timer, and FrameLoader::stopAllLoaders, unlike stopForBackForwardCache, cancels
+/// no NavigationScheduler). Crane test dw-abort-descendant-navigation-control.html.
+/// Setting the ongoing navigation informs the descendant's navigation API about
+/// aborting navigation, as Blink's does.
+fn stopFrame(root: *runtime.Instance, entry: dom_module.navigables.DocumentEntry) void {
+    if (runtime.SlabAllocator.generationOf(entry.document) != entry.generation) return;
+    const frame = navigableOfDocument(entry.document) orelse return;
+    const pin = engine.retainValue(entry.document.ctx, .{ .instance = entry.document }) catch null;
+    defer if (pin) |held| held.release();
+    frame.busy += 1;
+    defer finishBusy(frame);
+    if (!document_lifecycle.isUnloading(entry.document)) stopNavigation(frame);
+    if (runtime.SlabAllocator.generationOf(entry.document) != entry.generation or !entry.document.ctx.hasEngine()) return;
+    engine.runInRealm(entry.document.ctx, stopDocument, entry.document) catch {};
+    // "If descendantNavigable's active document's salvageable state is false,
+    // then set document's salvageable state to false": the active document, which
+    // an abort listener may have replaced.
+    if (frame.state == .discarded) return;
+    if (activeDocumentOf(frame)) |active| document_lifecycle.propagateAbort(root, active);
+}
+
+fn stopDocument(data: ?*anyopaque) void {
+    document_lifecycle.stop(@ptrCast(@alignCast(data.?)));
 }
 
 /// "Stop loading" step 2 for `integration`'s navigable: its ongoing navigation
@@ -8244,6 +8283,7 @@ fn stopNavigation(integration: *IFrameIntegration) void {
         .id => {
             setOngoingNavigation(integration, .none);
             endLoadDelay(integration);
+            if (loadsNothing(integration)) tellStopped(integration);
         },
         .none => if (stopped.any) if (integration.browsing_context) |bc| reloadEnded(@ptrCast(bc), stopped.ended_navigation),
         .traversal => {},
