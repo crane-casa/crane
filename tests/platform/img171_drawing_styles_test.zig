@@ -273,6 +273,22 @@ test "of two rules that hold the one that asks for more goes before the later on
     }) |content| try expectColor(content, lime);
 }
 
+/// A drawing to a line, behind the color of its square: names, classes, ids and rules put together by chance. Of 7,235 such drawings these are the few in which
+/// each of 39 mistakes that a matcher can make, as to take the nearest neighbour alone, is seen five times or more. The browsers were asked for them too.
+const by_chance = @embedFile("fixtures/drawing-rules.txt");
+
+test "rules that were put together by chance give 73 squares the colors that browsers give them" {
+    var lines = std.mem.tokenizeScalar(u8, by_chance, '\n');
+    var count: usize = 0;
+    while (lines.next()) |line| : (count += 1) {
+        errdefer std.debug.print("{s}\n", .{line});
+        var is = black;
+        _ = try std.fmt.hexToBytes(is[0..3], line[0..6]);
+        try testing.expectEqual(is, try color(line[7..]));
+    }
+    try testing.expectEqual(73, count);
+}
+
 test "a selector that is none makes its whole rule none, and one that is not read here is left out alone" {
     for (comptime [_][]const u8{
         "<style>.a{fill:lime}.a,{fill:red}</style>" ++ square(a),
