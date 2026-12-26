@@ -573,7 +573,11 @@ fn pump(token: *PollToken, instance: *runtime.Instance) bool {
         // Content); connect to its final URL. A policy or allocation failure
         // fails the connection; the close task fires `error` and `close`.
         if (internal.handshake != .allowed) {
-            if (internal.handshake == .bad_port) connection.tell(.{ .failed = "Error in connection establishment: net::ERR_UNSAFE_PORT" });
+            switch (internal.handshake) {
+                .bad_port => connection.tell(.{ .failed = "Error in connection establishment: net::ERR_UNSAFE_PORT" }),
+                .offline => connection.tell(.{ .failed = "Error in connection establishment: net::ERR_INTERNET_DISCONNECTED" }),
+                .refused, .allowed => {},
+            }
             connection.fail();
         } else {
             const origin = clientOrigin(instance);
@@ -744,6 +748,8 @@ const Handshake = enum {
     allowed,
     /// To a port that no request may go to.
     bad_port,
+    /// A DevTools client keeps the page away from its address.
+    offline,
     /// A policy of the page's refuses it, or it could not be made.
     refused,
 };
@@ -786,6 +792,9 @@ fn prepareHandshakeRequest(instance: *runtime.Instance, connection: *WebSocketCo
     // request carries the client's violation reporter.
     if (fetch.algorithms.csp_check.shouldRequestBeBlockedWithOptions(request, .{ .report_url = url })) return .refused;
     if (try fetch.mixed_content.shouldBlockRequest(request)) return .refused;
+    // As any request that is about to go to the network. A rule's pattern has
+    // the scheme that the page gave, ws or wss, as in Chrome.
+    if ((try fetch.algorithms.http_fetch.networkConditionsAt(allocator, request, url)).offline) return .offline;
 
     // "Obtain a WebSocket connection" uses the request's current URL. Map
     // HTTP(S) back for libcurl; the WebSocket object's constructor URL stays

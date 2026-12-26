@@ -90,14 +90,16 @@ fn newPage(fx: *replay.Fixture, allocator: std.mem.Allocator) !Page {
     // Discovery saw the tab and its page (Target.targetCreated).
     _ = try rec.awaitEvent("Target.targetCreated", "", start, &.{.{ .path = "params.targetInfo.targetId", .equals = target_id }});
 
-    // The tab session's auto-attach brings the page child, NOT waiting
-    // (l.267); the tab's run releases the page.
+    // The tab session's auto-attach brings the page child. In Chrome it is
+    // NOT waiting (l.267), and the tab's run releases the page; here it waits
+    // for its own (`run` below), so that it has its rules before it loads
+    // anything (GitHub #1534).
     const child_start = rec.log.items.len;
     const child_auto = try rec.send("Target.setAutoAttach", "{\"waitForDebuggerOnStart\":true,\"flatten\":true,\"autoAttach\":true,\"filter\":[{}]}", tab_session);
     const child_run = try rec.send("Runtime.runIfWaitingForDebugger", "{}", tab_session);
     try rec.awaitAll(&.{ child_auto, child_run });
     const attached = try rec.awaitEvent("Target.attachedToTarget", tab_session, child_start, &.{.{ .path = "params.targetInfo.targetId", .equals = target_id }});
-    try testing.expect(!cdp.at(rec.at(attached), "params.waitingForDebugger").?.bool);
+    try testing.expect(cdp.at(rec.at(attached), "params.waitingForDebugger").?.bool);
     try testing.expectEqualStrings("page", cdp.stringAt(rec.at(attached), "params.targetInfo.type").?);
     const session = try replay.dupeAt(allocator, rec.at(attached), "params.sessionId");
     errdefer allocator.free(session);

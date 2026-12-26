@@ -205,10 +205,11 @@ const Hyperlink = struct {
 
     /// The document that `request` was made for may go, and is told nothing of it. So the
     /// request has no Window (fetch.internal.Traversable), and a copy of what the requests of
-    /// its tab say of the user agent, as a navigation's has.
+    /// its tab say of the user agent, and of what they are kept away from, as a navigation's has.
+    /// (Chrome 160 asks for a download whatever a client's rules say: GitHub #1534.)
     fn leaveDocument(request: *fetch.internal.InternalRequest, tab: u64) !void {
         const said = fetch.algorithms.http_fetch.userAgentOverrideOf(request);
-        try request.setOverrideSnapshot(said.user_agent, said.accept_language, said.extra_headers);
+        try request.setOverrideSnapshotWithNetwork(said.user_agent, said.accept_language, said.extra_headers, said.network_rules);
         try request.setOverrideSnapshotUserAgentMetadata(said.user_agent_metadata);
         request.traversable_for_user_prompts = .{ .traversable = .{ .tab = tab } };
         request.csp_violation_reporter = null;
