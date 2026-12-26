@@ -126,7 +126,7 @@ pub const Cached = struct {
     /// removed from the document since (its removing steps clear it). A
     /// style resolved while not rendered is no before-change style (CSS
     /// Transitions 1 section 3, CSS Transitions 2 section 3).
-    rendered: bool = true,
+    rendered: Rendered = .yes,
     /// H-R3-ENGINE-KEY. The element's own animation component when resolved
     /// (dom.animations.effect_stack.component): 0 with no effect, so a
     /// running animation moves only its targets' keys.
@@ -178,7 +178,7 @@ pub const Cached = struct {
     /// The before-change style this cached style gives the next style
     /// change event: its base style, or null when it has none.
     pub fn beforeChange(self: *const Cached) ?*const ComputedStyle {
-        if (!self.rendered) return null;
+        if (self.rendered == .no) return null;
         return self.base orelse self.style;
     }
 
@@ -188,6 +188,16 @@ pub const Cached = struct {
         self.style.release();
         if (self.base) |base| base.release();
     }
+};
+
+/// Whether an element was being rendered when its style was resolved.
+pub const Rendered = enum(u8) {
+    no,
+    /// It has `display: none`, or one above it has, and an effect on that `display`
+    /// shows it all the same: a transition of it that runs, or an animation (CSS
+    /// Display 4 2.9). It is inert for as long.
+    by_effects,
+    yes,
 };
 
 /// ::before, ::after and ::marker, by whether a rule can match them.
@@ -765,8 +775,8 @@ pub const ElementStyle = struct {
         self.layout = .{ .state = self.layout.state };
         // What changes in it from here on nobody says.
         self.walk.uncounted = false;
-        if (self.cached) |*c| c.rendered = false;
-        for (self.pseudo.items) |*p| p.cached.rendered = false;
+        if (self.cached) |*c| c.rendered = .no;
+        for (self.pseudo.items) |*p| p.cached.rendered = .no;
     }
 
     pub fn pseudoCached(self: *ElementStyle, name: []const u8) ?*PseudoCached {

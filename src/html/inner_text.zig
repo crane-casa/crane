@@ -664,7 +664,7 @@ const Style = struct {
     fn of(element: *runtime.Instance, style: *const css.computed_style.ComputedStyle, comptime bounded: bool) Style {
         var read_: Style = ofFacts(element, .of(style));
         if (bounded) {
-            read_.selectable = style.keywordAt(.interactivity) != .inert and !@import("focus.zig").isHostInert(element);
+            read_.selectable = !dom.style.engine.isInertByStyle(element, style) and !@import("focus.zig").isHostInert(element);
             read_.user_select = switch (style.keywordAt(.user_select)) {
                 .text => .text,
                 .none => .none,

@@ -1528,7 +1528,8 @@ const ElementState = packed struct(u6) {
 
 /// What an element's box takes from HTML's state rather than its style: an
 /// editing host's line (`lineIfEmpty`); a customizable select (appearance:
-/// base-select) lays out its children, its picker's while it matches :open;
+/// base-select) lays out its children, its picker's while it matches :open and
+/// until the picker has faded out;
 /// what a details element shows beside its first summary while it is open; and
 /// for the two values of line-break that go by it, the language of its text.
 fn elementState(source: *Source, element: *runtime.Instance, computed: *const ComputedStyle) ElementState {
@@ -1537,7 +1538,7 @@ fn elementState(source: *Source, element: *runtime.Instance, computed: *const Co
     var out: ElementState = .{ .line_if_empty = lineIfEmpty(source, element, node, data) };
     if (std.mem.eql(u8, data.localName(), "select") and (Read{ .style = computed }).keyword(.appearance) == .base_select) {
         out.base_select = true;
-        out.picker_open = html_pseudo_classes.matches(element, .open);
+        out.picker_open = html_pseudo_classes.matches(element, .open) or style_engine.pickerLeaves(element);
     } else if (details_contents.isDetails(node)) {
         out.details = true;
         out.details_open = details_contents.isOpen(node);
