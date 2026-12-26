@@ -38,6 +38,8 @@ pub const Fixture = struct {
     elsewhere: bool = false,
     /// Where `expectWhole` asks both layouts what is there.
     points: [3]platform.Point = @splat(.{ .x = -1, .y = -1 }),
+    /// The whole layout that `expectWhole` made last, and the number that the kept one had then.
+    last: ?struct { whole: *root.Layout, boxes: *root.DocumentLayout, number: u32 } = null,
 
     pub fn init() !Fixture {
         var f: Fixture = .{ .tree = try TestTree.init(testing.allocator), .layout = .init(testing.allocator) };
@@ -47,9 +49,17 @@ pub const Fixture = struct {
     }
 
     pub fn deinit(self: *Fixture) void {
+        self.forgetLast();
         self.layout.deinit();
         self.tree.deinit();
         self.log.deinit(testing.allocator);
+    }
+
+    fn forgetLast(self: *Fixture) void {
+        const last = self.last orelse return;
+        last.whole.deinit();
+        testing.allocator.destroy(last.whole);
+        self.last = null;
     }
 
     fn note(self: *Fixture, comptime format: []const u8, args: anytype) void {
@@ -226,8 +236,13 @@ pub const Fixture = struct {
         }
         self.tree.keeps_marks = true;
         defer self.tree.keeps_marks = false;
-        var whole: root.Layout = .init(testing.allocator);
-        defer whole.deinit();
+        const whole = try testing.allocator.create(root.Layout);
+        whole.* = .init(testing.allocator);
+        var is_kept = false;
+        defer if (!is_kept) {
+            whole.deinit();
+            testing.allocator.destroy(whole);
+        };
         {
             const numbers = self.tree.numbers;
             self.tree.numbers = false;
@@ -268,7 +283,7 @@ pub const Fixture = struct {
             defer testing.allocator.free(kept);
             const anew = try whole.hitTest(TestTree.document, point, .all, testing.allocator);
             defer testing.allocator.free(anew);
-            if (sameNodes(kept, anew) or try self.isOnAnEdge(&whole, point)) continue;
+            if (sameNodes(kept, anew) or try self.isOnAnEdge(whole, point)) continue;
             std.debug.print("after: {s}\nat {d},{d} is another order of nodes: {any}, the whole layout {any}, the top layer {any}\n", .{ self.log.items, point.x, point.y, kept, anew, self.tree.top_layer.items });
             return error.TestUnexpectedResult;
         }
@@ -282,6 +297,15 @@ pub const Fixture = struct {
             dumpContentEnds(&fresh.tree);
             return error.TestUnexpectedResult;
         }
+        // One that has the number of the last one has its boxes.
+        const number = self.layout.currentNumber(TestTree.document);
+        if (self.last) |last| if (number != 0 and number == last.number) if (verify.differs(&last.boxes.tree, &fresh.tree, &message)) |difference| {
+            std.debug.print("after: {s}\nthe layout has the number of the one before, and other boxes: {s}\n", .{ self.log.items, difference });
+            return error.TestUnexpectedResult;
+        };
+        self.forgetLast();
+        self.last = .{ .whole = whole, .boxes = fresh, .number = number };
+        is_kept = true;
     }
 
     /// The source knows how large each size container in `tree` is, and of no
@@ -434,6 +458,55 @@ test "a change of a value no box reads (a colour) lays nothing out" {
     try f.expectWhole();
     try testing.expectEqual(full, f.layout.full_passes);
     try testing.expectEqual(layouts, f.doc().tree.layouts);
+}
+
+test "a layout has the number of the one before it where no box is another one, so that nobody asks for the boxes again because of a colour (GitHub #1396)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const div = try f.tree.element(body, "div", sized(test_tree.block(), null, 10));
+    const text = try f.tree.text(div, "text");
+    const placed = try f.tree.element(body, "div", sized(test_tree.block(), 5, 5));
+    f.tree.at(placed).style.position = .absolute;
+    try f.start();
+    try f.expectWhole();
+    const first = f.layout.currentNumber(TestTree.document);
+    try testing.expect(first != 0);
+    // It is told of three styles that are the same ones to it.
+    for ([_]u64{ div, placed, body }) |node| f.restyled(node);
+    try testing.expectEqual(@as(u32, 0), f.layout.currentNumber(TestTree.document));
+    const passes = f.layout.passes;
+    try f.expectWhole();
+    try testing.expectEqual(passes + 1, f.layout.passes);
+    try testing.expectEqual(first, f.layout.currentNumber(TestTree.document));
+    // Each of these has another box, or the same one elsewhere, or over another one.
+    var last = first;
+    for (0..5) |which| {
+        switch (which) {
+            0 => {
+                f.tree.at(div).style.height = LayoutLength.fixed(20);
+                f.restyled(div);
+            },
+            1 => {
+                f.tree.at(placed).style.z_index_auto = false;
+                f.tree.at(placed).style.z_index = 1;
+                f.restyled(placed);
+            },
+            2 => {
+                f.tree.at(text).text = "a longer text";
+                f.tell(text, .text, 0);
+            },
+            3 => {
+                f.tree.remove(placed);
+                f.removed(body, placed);
+            },
+            else => f.inserted(div, try f.tree.element(div, "b", .{})),
+        }
+        try f.expectWhole();
+        const next = f.layout.currentNumber(TestTree.document);
+        try testing.expect(next != 0 and next != last);
+        last = next;
+    }
 }
 
 test "a restyle that tells of a whole page asks nothing about what is hidden but the style of what hides it, and makes no level again" {
