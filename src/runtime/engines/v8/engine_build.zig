@@ -1000,6 +1000,7 @@ const tests: engine_build.Tests = .{
 /// tests/v8's tests that need their process to themselves under the
 /// many-Browsers variant (`SuiteConfig.alone`; lane tsanfix1).
 const alone = snapshot_first ++ snapshot_stamps ++ [_]engine_build.DeclaredTest{
+    .{ .name = "snapshot_made_here_test.test.the snapshot that the build made is the one that this program's templates make", .reason = "it starts V8 with the flags that a snapshot is made with, and V8 takes its flags once in a process" },
     // The subject is a count the whole process shares.
     .{ .name = "diagnostic_live_counters_test.test.live_agents counts an agent from createAgent to destroyAgent", .reason = "the subject is engine.live_agents, the process's count of live agents, which the busy Browser's agent is in" },
     .{ .name = "worker_thread_state_test.test.worker threads that end leave no per-thread containers mapped", .reason = "the subject is the process's mapped memory over 32 worker threads, which the busy Browser's allocations grow" },

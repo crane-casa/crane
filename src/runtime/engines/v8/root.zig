@@ -89,8 +89,12 @@ pub const cross_origin = @import("cross_origin.zig");
 // pub const bindings = @import("v8/bindings.zig");
 pub const interface_bindings = @import("interface_bindings.zig");
 
-/// External references registry for V8 snapshots
+/// The callbacks that Crane's snapshot names, in their places.
 pub const external_references = @import("external_references.zig");
+
+/// Makes Crane's snapshot: for the build's generator (snapshot_generator.zig), and
+/// for tests/v8, which makes it once more and compares.
+pub const snapshot_maker = @import("snapshot_maker.zig");
 
 /// V8 Event Loop Integration
 pub const event_loop_mod = @import("event_loop.zig");
