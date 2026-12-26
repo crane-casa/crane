@@ -385,6 +385,8 @@ const Item = struct {
     /// Which of its margins are automatic.
     auto: [4]bool = @splat(false),
     takes: [2]Takes = .{ .{}, .{} },
+    /// How wide its contents are, as the grid was told. (Its record says what it was asked last, which may have been by itself, and for another height.)
+    contents: block.Intrinsic = .{},
     /// How wide it is, is of how high it is, and what it took of the columns before that was
     /// known.
     by_height: bool = false,
@@ -655,6 +657,8 @@ const Grid = struct {
                     self.depends = self.depends or item.by_height;
                 } else if (!takes.eql(item.takes[0])) self.moved = true;
                 item.takes[0] = takes;
+                const record = self.ctx.tree.itemOf(item.box).?;
+                item.contents = .{ .min = record.least, .max = record.most };
             },
             .height => {
                 try flex.keepMeasure(self.ctx, item.box, &self.offer, self.measured_width, !self.ctx.measuring);
@@ -1662,12 +1666,13 @@ const Grid = struct {
         // of one that says `stretch` (Chrome 160; Firefox 162 has them there too), nor of a
         // height that is its area's.
         if (item.fill[s] == .normal and self.sides[s].axis == .columns) own = block.heldByRatio(style, own, s == 0, if (s == 0) height else width, extra[0], extra[1]);
-        const record = tree.itemOf(item.box).?;
         if (s == 0) {
-            const sizes: ?block.Intrinsic = if (box.replaced == .no and block.isHeldByContents(style)) .{ .min = record.least, .max = record.most } else null;
+            // (A table is no narrower than its columns need where it is as high as it will be, and sees to that itself.)
+            const sizes: ?block.Intrinsic = if (box.replaced != .no or !block.isHeldByContents(style) or (measured and !block.isNamed(style.min_width) and !block.isNamed(style.max_width))) null else item.contents;
             return frame + block.within(style, own, area, extra[0], sizes, own);
         }
-        const itself: ?f64 = if (measured and block.isHeldHigh(style) and !std.math.isNan(record.measured.contents)) record.measured.contents else null;
+        const contents = tree.itemOf(item.box).?.measured.contents;
+        const itself: ?f64 = if (measured and block.isHeldHigh(style) and !std.math.isNan(contents)) contents else null;
         return frame + block.withinHeight(style, own, area, extra[1], itself);
     }
 
