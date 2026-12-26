@@ -30,6 +30,12 @@
 //! - Out of flow: absolutely positioned and floated boxes are blockified by
 //!   CSS already (computed display); they are laid out apart from the flow
 //!   (block.zig).
+//! - The parts of a table stand in one another as they have to, with boxes of
+//!   nobody around what does not (CSS Tables 3 2.2; `fixupTable`, `wrapParts`):
+//!   a cell around what is none in a row, a group or a table, and a table around
+//!   the parts of one that are in something else. APPROXIMATION of the text, which
+//!   no geometry shows: cells right in a table or a group are in no row's box, and
+//!   rows right in a table in no group's (table.zig has a row and a group for them).
 //! - A flex container's children are its items, block-level each (their
 //!   computed display says so already): an element, floated or not (CSS
 //!   Flexbox 1 3), and each run of text, in an anonymous block, but one of
@@ -370,6 +376,19 @@ pub const Box = struct {
         return self.replaced != .no or self.html_role == .input_button or self.html_role == .alternative or self.html_role == .drawing;
     }
 
+    /// Whether nothing in its element has a box: it `isChildless`, or `isBarren`.
+    pub fn holdsNoBox(self: *const Box) bool {
+        return self.isChildless() or self.isBarren();
+    }
+
+    /// Whether it is a column of a table. "Children of a 'table-column' are treated as if they
+    /// had 'display: none'" (CSS Tables 3 2.2.1), and those of a group of columns that are no
+    /// columns, as the two boxes of a details element.
+    pub fn isBarren(self: *const Box) bool {
+        const own = self.part();
+        return own == .column or (own == .column_group and self.style.details);
+    }
+
     /// Whether what is in it may ask how large it is. (A text box has its
     /// parent's style.)
     pub fn isSizeContainer(self: *const Box) bool {
@@ -395,7 +414,29 @@ pub const Box = struct {
     /// `selectChildren`), so that a chain of those is no deeper than a chain of nodes. Not an anonymous block, which comes and goes
     /// with the box's siblings.
     pub fn isCounted(self: *const Box) bool {
-        return self.node.id != 0 or (self.kind == .block and self.node_kind == .none);
+        return self.node.id != 0 or (self.node_kind == .none and (self.kind == .block or self.kind == .atomic_inline));
+    }
+
+    /// Whether it is a box of nobody around some of an element's children, which are of the element's level all the same.
+    pub fn isWrapper(self: *const Box) bool {
+        return self.node.id == 0 and self.node_kind == .none;
+    }
+
+    /// What it is of a table (CSS Tables 3 2.1).
+    pub fn part(self: *const Box) Part {
+        const display = &self.style.display;
+        if (display.box == .normal and display.inner != .table) return .none;
+        return partOf(self);
+    }
+
+    noinline fn partOf(self: *const Box) Part {
+        // (A text has its parent's style; a replaced element and a button with a display of this kind are inline, or blocks: `Builder.kindOf`.)
+        if (!self.isFrame() or self.kind == .anonymous_block or self.replaced != .no) return .none;
+        switch (self.html_role) {
+            .button, .input_button, .alternative, .drawing, .frameset, .foreign_object => return .none,
+            .other, .root, .body, .table, .cell, .column, .word_break => {},
+        }
+        return .ofDisplay(&self.style.display);
     }
 
     /// Whether it is the containing block of the absolutely positioned boxes in it (CSS 2 10.1): it is positioned, or will be, or
@@ -473,12 +514,22 @@ pub const Box = struct {
     }
 
     /// The used border widths: its style's (Backgrounds 3 3.3, a none or
-    /// hidden side 0, as the source gives them); none for text and <br>.
+    /// hidden side 0, as the source gives them); none for text and <br>, nor for
+    /// a table's rows and columns: "In [the separated borders] model, ... rows,
+    /// columns, row groups, and column groups cannot have borders" (CSS 2 17.6.1),
+    /// and in the other one theirs are the cells' (table_borders.zig).
     pub fn border(self: *const Box) [4]f64 {
         return switch (self.kind) {
             .text, .line_break => @splat(0),
-            else => self.style.border,
+            else => if (self.style.display.box == .internal and self.part().isBare()) @splat(0) else self.style.border,
         };
+    }
+
+    /// How far in from its border box its padding edge is: its borders, but none for a table, whose box is that of its wrapper, which has none ("the
+    /// containing block corresponds to the area around which the table margins are applied, including the area where the table border is drawn and the
+    /// margin area of any table-caption", CSS Tables 3 4.1; so are `clientTop` and `clientWidth`, WPT css/cssom-view/table-client-props.html).
+    pub fn edges(self: *const Box) [4]f64 {
+        return if (self.part() == .table) @splat(0) else self.border();
     }
 
     pub fn baselineOrNull(self: *const Box) ?f64 {
@@ -491,12 +542,92 @@ pub const Box = struct {
     }
 };
 
+/// What a box is of a table, itself the table's among them (CSS Tables 3 2.1).
+pub const Part = enum(u8) {
+    none,
+    table,
+    caption,
+    /// A `colgroup`, in which are columns, or none.
+    column_group,
+    column,
+    /// A `thead`, a `tbody` or a `tfoot`.
+    row_group,
+    row,
+    cell,
+
+    /// By what `display` says, of an element that is no replaced one and no button.
+    pub fn ofDisplay(display: *const platform.LayoutDisplay) Part {
+        return switch (display.box) {
+            .normal => if (display.inner == .table) .table else .none,
+            .internal => switch (display.internal) {
+                .table_caption => .caption,
+                .table_column_group => .column_group,
+                .table_column => .column,
+                .table_row_group, .table_header_group, .table_footer_group => .row_group,
+                .table_row => .row,
+                .table_cell => .cell,
+                else => .none,
+            },
+            else => .none,
+        };
+    }
+
+    /// Whether it is in a table, and only there.
+    pub fn isInTable(self: Part) bool {
+        return self != .none and self != .table;
+    }
+
+    /// "a tabular container": what is in it is rows and cells.
+    pub fn isTabular(self: Part) bool {
+        return self == .table or self == .row_group or self == .row;
+    }
+
+    /// Whether it is no more than where its cells are.
+    pub fn isBare(self: Part) bool {
+        return switch (self) {
+            .column_group, .column, .row_group, .row => true,
+            .none, .table, .caption, .cell => false,
+        };
+    }
+
+    /// Whether `child` stands in it as it is.
+    pub fn holds(self: Part, child: Part) bool {
+        return switch (self) {
+            .table => child.isInTable(),
+            .row_group => child == .row or child == .cell,
+            .row => child == .cell,
+            .column_group => child == .column,
+            .none, .caption, .cell => !child.isInTable(),
+            .column => false,
+        };
+    }
+
+    /// How many boxes come between a box that is `self` and what is in it, `child`, for that to stand where it may.
+    fn wrappersAround(self: Part, child: Part) u32 {
+        if (self.holds(child)) return 0;
+        return if (self.isTabular() and child.isInTable()) 2 else 1;
+    }
+};
+
+/// What the attributes of a cell or a column say (HTML 4.9.11, 4.9.4).
+pub const Span = struct {
+    /// `colspan`, or the `span` of a column.
+    columns: u16 = 1,
+    /// `rowspan`: 0 for all that are left of the row group.
+    rows: u16 = 1,
+    /// `nowrap`, which says something in quirks mode alone.
+    nowrap: bool = false,
+};
+
 pub const HtmlRole = enum(u8) {
     other,
     root,
     body,
     table,
+    /// A `<td>` or a `<th>`.
     cell,
+    /// A `<col>` or a `<colgroup>`.
+    column,
     /// A `<button>`.
     button,
     /// An `<input>` that is a button (`type` submit, reset or button), whose
@@ -554,8 +685,8 @@ pub const Static = struct {
     pub const Edge = enum(u8) { first, middle, last };
 };
 
-/// What the container of an item asked it, and was answered (flex.zig), kept
-/// beside its box. NaN is no answer. Once something in the item is another one the
+/// What the container of an item asked it, and was answered (flex.zig; a table its
+/// cells and its captions, table.zig), kept beside its box. NaN is no answer. Once something in the item is another one the
 /// answers are old (`Tree.mark`): the item is asked again, and where it answers the
 /// same its container is not laid out again (`flex.answersAsBefore`).
 pub const Item = struct {
@@ -615,12 +746,14 @@ pub const Item = struct {
         available_height: f64 = nan,
         given_width: f64 = nan,
         by_contents: bool = false,
+        /// A cell's: `block.Context.restricted` was it.
+        restricted: bool = false,
         /// Which baseline it was asked for, and whether what is in it was put in its place,
         /// which only one that is aligned by that needs (`Context.measuring`).
         asked: AskedBaseline = .first,
         placed: bool = false,
         /// Its border box, its contents' height, as if no property said it, and its baseline
-        /// (`Box.baseline`).
+        /// (`Box.baseline`; a cell's, table.zig `rowBaseline`).
         width: f64 = nan,
         height: f64 = nan,
         contents: f64 = nan,
@@ -629,7 +762,7 @@ pub const Item = struct {
         /// Whether it answers what `question` asks, which has no answer in it.
         pub fn isOf(self: *const Measure, question: *const Measure) bool {
             return self.available_width == question.available_width and same(self.available_height, question.available_height) and
-                same(self.given_width, question.given_width) and self.by_contents == question.by_contents and
+                same(self.given_width, question.given_width) and self.by_contents == question.by_contents and self.restricted == question.restricted and
                 (!question.placed or (self.placed and self.asked == question.asked));
         }
     };
@@ -855,6 +988,20 @@ pub const Tree = struct {
     stretches_down: bool = false,
     /// Every box of a sticky element (sticky.zig).
     sticky: std.AutoArrayHashMapUnmanaged(Index, void) = .empty,
+    /// What the attributes say of each cell and column that is over more than one, or `nowrap` (`spanOf`).
+    spans: std.AutoArrayHashMapUnmanaged(Index, Span) = .empty,
+    /// The tables whose borders collapse, and whether which border is where is to be found again (table_borders.zig).
+    collapsing: std.AutoArrayHashMapUnmanaged(Index, bool) = .empty,
+    /// The style of its node of each box that has another one for its layout: that of such a table, and of a cell in it, has the borders that they
+    /// come to. A reference each. (`nodeStyle`)
+    node_styles: std.AutoArrayHashMapUnmanaged(Index, *const LayoutStyle) = .empty,
+    /// One of those boxes may be in another table now, whose borders do not collapse.
+    parts_moved: bool = false,
+    /// How high the captions of each table that has any are, above it and below: its box is as high as they and it (CSS 2 17.4).
+    captions: std.AutoArrayHashMapUnmanaged(Index, [2]f64) = .empty,
+    /// Whether a column was made in this tree that is hidden (`visibility: collapse`): only then are the widths of a table's columns asked for before
+    /// its own (table.zig `shownWidth`).
+    hides_columns: bool = false,
     /// Every box that `isDrawing`, and whether all that is in it is made again when it is read next (incremental.zig `readDrawings`). And whether one ever
     /// had a box in it.
     drawings: std.AutoArrayHashMapUnmanaged(Index, bool) = .empty,
@@ -915,6 +1062,10 @@ pub const Tree = struct {
         self.positioned.deinit(allocator);
         self.sticky.deinit(allocator);
         self.drawings.deinit(allocator);
+        self.spans.deinit(allocator);
+        self.collapsing.deinit(allocator);
+        self.node_styles.deinit(allocator);
+        self.captions.deinit(allocator);
         self.styles.deinit(allocator);
         self.items.deinit(allocator);
         self.free_items.deinit(allocator);
@@ -933,6 +1084,13 @@ pub const Tree = struct {
             if (box.flags.free) continue;
             self.styles.release(allocator, box.style);
         }
+        for (self.node_styles.values()) |style| self.styles.release(allocator, style);
+        self.node_styles.clearRetainingCapacity();
+        self.spans.clearRetainingCapacity();
+        self.collapsing.clearRetainingCapacity();
+        self.parts_moved = false;
+        self.captions.clearRetainingCapacity();
+        self.hides_columns = false;
         self.naturals.clearRetainingCapacity();
         self.selects = 0;
         self.offsets.clearRetainingCapacity();
@@ -1315,6 +1473,7 @@ pub const Tree = struct {
             self.containers -= 1;
         }
         self.styles.release(allocator, box.style);
+        self.freePart(allocator, index);
         if (box.node.id != 0) if (self.by_node.get(box.node.id)) |at| {
             if (at == index) _ = self.by_node.swapRemove(box.node.id);
         };
@@ -1328,6 +1487,76 @@ pub const Tree = struct {
         box.* = .{ .node = .none, .node_kind = .none, .kind = .text, .style = undefined, .flags = .{ .free = true } };
         // `add` made room for every slot.
         self.free.appendAssumeCapacity(index);
+    }
+
+    /// What is kept beside a table and its parts goes with their boxes.
+    fn freePart(self: *Tree, allocator: Allocator, index: Index) void {
+        if (self.spans.count() != 0) _ = self.spans.swapRemove(index);
+        if (self.captions.count() != 0) _ = self.captions.swapRemove(index);
+        if (self.collapsing.count() != 0) _ = self.collapsing.swapRemove(index);
+        if (self.node_styles.count() != 0) if (self.node_styles.fetchSwapRemove(index)) |own| self.styles.release(allocator, own.value);
+    }
+
+    /// The style of box `index`'s node, whatever its borders have come to.
+    pub fn nodeStyle(self: *const Tree, index: Index) *const LayoutStyle {
+        if (self.node_styles.count() != 0) if (self.node_styles.get(index)) |own| return own;
+        return self.get(index).style;
+    }
+
+    /// Box `index` is laid out with `style`, a reference that it takes, and its node's stays what it is.
+    pub fn useStyle(self: *Tree, allocator: Allocator, index: Index, style: *const LayoutStyle) Allocator.Error!void {
+        errdefer self.styles.release(allocator, style);
+        const box = self.get(index);
+        const own = try self.node_styles.getOrPut(allocator, index);
+        // (The first time the box's reference is the node's from then on.)
+        if (!own.found_existing) own.value_ptr.* = box.style else self.styles.release(allocator, box.style);
+        box.style = style;
+        if (style != own.value_ptr.*) return;
+        self.styles.release(allocator, own.value_ptr.*);
+        self.node_styles.swapRemoveAt(own.index);
+    }
+
+    /// Box `index` is laid out with its node's style again.
+    pub fn useNodeStyle(self: *Tree, allocator: Allocator, index: Index) void {
+        if (self.node_styles.count() == 0) return;
+        const own = self.node_styles.fetchSwapRemove(index) orelse return;
+        self.styles.release(allocator, self.get(index).style);
+        self.get(index).style = own.value;
+    }
+
+    /// How high the captions of table `index` are, above it and below.
+    pub fn captionsOf(self: *const Tree, index: Index) [2]f64 {
+        return if (self.captions.count() == 0) @splat(0) else self.captions.get(index) orelse @splat(0);
+    }
+
+    /// Over how many columns and rows cell or column `index` is.
+    pub fn spanOf(self: *const Tree, index: Index) Span {
+        return if (self.spans.count() == 0) .{} else self.spans.get(index) orelse .{};
+    }
+
+    /// The table that box `index` is a part of, or that it is; null for any other box.
+    pub fn tableOf(self: *const Tree, index: Index) ?Index {
+        var at = index;
+        while (true) {
+            switch (self.get(at).part()) {
+                .none => return null,
+                .table => return at,
+                else => {},
+            }
+            at = self.get(at).parent;
+        }
+    }
+
+    /// The borders of the table of box `index`, which is another part of it now, or whose table has other parts, collapse again.
+    pub fn collapseAgain(self: *Tree, index: Index) void {
+        if (self.collapsing.count() == 0) return;
+        const stale = self.collapsing.getPtr(self.tableOf(index) orelse return) orelse return;
+        stale.* = true;
+    }
+
+    /// The boxes in `level`'s, those that a box of nobody is around among them (`Box.isWrapper`).
+    pub fn boxesOf(self: *const Tree, level: Index) LevelIterator {
+        return .{ .tree = self, .level = level, .at = self.get(level).first_child };
     }
 
     /// Size container `index` was laid out, or goes: the source is told how
@@ -1729,6 +1958,34 @@ pub const ChildIterator = struct {
         const current = self.at;
         self.at = self.tree.get(current).next_sibling;
         return current;
+    }
+};
+
+/// `Tree.boxesOf`.
+pub const LevelIterator = struct {
+    tree: *const Tree,
+    level: Index,
+    at: Index,
+
+    pub fn next(self: *LevelIterator) ?Index {
+        while (self.at != none) {
+            const here = self.at;
+            const box = self.tree.get(here);
+            const goes_in = box.isWrapper() and box.first_child != none;
+            self.at = if (goes_in) box.first_child else self.after(here);
+            if (!box.isWrapper()) return here;
+        }
+        return null;
+    }
+
+    /// What comes next where nothing in `index` does.
+    fn after(self: *const LevelIterator, index: Index) Index {
+        var at = index;
+        while (at != self.level) : (at = self.tree.get(at).parent) {
+            const sibling = self.tree.get(at).next_sibling;
+            if (sibling != none) return sibling;
+        }
+        return none;
     }
 };
 
@@ -2161,8 +2418,10 @@ pub const Builder = struct {
         var inside: Inside = .nothing;
         const index = try self.elementAlone(parent, node, node_kind, style, &inside);
         if (inside == .nothing) return index;
-        self.depth += 1;
-        defer self.depth -= 1;
+        // (What a part of a table that stands elsewhere is to be in counts from here on: it is made when all of the level is.)
+        const boxes = 1 + if (parent == none) 0 else self.tree.get(parent).part().wrappersAround(self.tree.get(index).part());
+        self.depth += boxes;
+        defer self.depth -= boxes;
         switch (inside) {
             .select => try self.selectChildren(index, node, style),
             .foreign => try self.foreignIn(index, node, style),
@@ -2188,11 +2447,11 @@ pub const Builder = struct {
         const is_br = html and std.mem.eql(u8, local, "br");
         const is_input = html and std.mem.eql(u8, local, "input");
         const is_image = html and std.mem.eql(u8, local, "img");
-        var role: HtmlRole = if (!html) .other else if (parent == none) .root else if (std.mem.eql(u8, local, "body")) .body else if (std.mem.eql(u8, local, "table")) .table else if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) .cell else if (std.mem.eql(u8, local, "button")) .button else if (std.mem.eql(u8, local, "wbr")) .word_break else if (std.mem.eql(u8, local, "frameset")) .frameset else .other;
+        var role: HtmlRole = if (!html) .other else if (parent == none) .root else if (std.mem.eql(u8, local, "body")) .body else if (std.mem.eql(u8, local, "table")) .table else if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) .cell else if (std.mem.eql(u8, local, "col") or std.mem.eql(u8, local, "colgroup")) .column else if (std.mem.eql(u8, local, "button")) .button else if (std.mem.eql(u8, local, "wbr")) .word_break else if (std.mem.eql(u8, local, "frameset")) .frameset else .other;
         const svg = !html and node_kind == .element and std.mem.eql(u8, local, "svg");
         const foreign_svg = svg and parent != none;
         if (svg and parent == none) role = .drawing;
-        const reads_attributes = (html and readsAttributes(local)) or foreign_svg;
+        const reads_attributes = (html and readsAttributes(local)) or foreign_svg or role == .cell or role == .column;
         // A customizable select (appearance: base-select) is no replaced
         // box: it lays out its own children (HTML 15.5.16).
         const base_select = html and style.base_select and std.mem.eql(u8, local, "select");
@@ -2234,6 +2493,10 @@ pub const Builder = struct {
         });
         try self.tree.by_node.put(self.allocator, node.id, index);
         self.passesNoneOn(node);
+        if (role == .cell or role == .column) _ = try self.readSpan(index);
+        const part = self.tree.get(index).part();
+        if (part == .table and style.border_collapse) try self.tree.collapsing.put(self.allocator, index, true);
+        if ((part == .column or part == .column_group) and style.visibility == .collapse) self.tree.hides_columns = true;
         if (style.position == .sticky) try self.tree.sticky.put(self.allocator, index, {});
         if (style.size_container and node_kind == .element) try self.tree.keepContainer(self.allocator, index, self.tree.get(index).isChildless() or self.tree.skips(style));
         if (replaced != .no) {
@@ -2247,7 +2510,7 @@ pub const Builder = struct {
             return index;
         }
         if (self.tree.get(index).more.waits) return index;
-        if (self.tree.skips(style)) return index;
+        if (self.tree.skips(style) or self.tree.get(index).isBarren()) return index;
         if (role == .alternative) try self.signIn(index, style);
         if (node_kind != .element or role == .input_button or role == .alternative) {
             // A pseudo-element's generated text, or the label of a button or of a
@@ -2261,6 +2524,39 @@ pub const Builder = struct {
         }
         inside.* = if (base_select) .select else .children;
         return index;
+    }
+
+    /// What the attributes of cell or column `index` say (HTML 4.9.11, 4.9.4): whether that is another thing than it was.
+    pub fn readSpan(self: *Builder, index: Index) Allocator.Error!bool {
+        const tree = self.tree;
+        const node = tree.get(index).node;
+        const is_cell = tree.get(index).html_role == .cell;
+        const span: Span = .{
+            .columns = try self.countIn(node, if (is_cell) "colspan" else "span", 1, 1000),
+            .rows = if (is_cell) try self.countIn(node, "rowspan", 0, 65534) else 1,
+            .nowrap = is_cell and self.quirks == .quirks and try self.reader.attribute(node, "nowrap") != null,
+        };
+        const was = tree.spanOf(index);
+        if (std.meta.eql(span, was)) return false;
+        if (std.meta.eql(span, Span{})) _ = tree.spans.swapRemove(index) else try tree.spans.put(self.allocator, index, span);
+        return true;
+    }
+
+    /// "the rules for parsing non-negative integers" (HTML 2.3.4.2) for a count of columns or rows, which is 1 where they find none, or one that is less
+    /// than `least`, and `most` where it is more.
+    fn countIn(self: *Builder, node: LayoutNode, name: []const u8, least: u16, most: u16) Allocator.Error!u16 {
+        const raw = (try self.reader.attribute(node, name)) orelse return 1;
+        var value = std.mem.trimStart(u8, raw, " \t\n\r\x0c");
+        const is_negative = value.len != 0 and value[0] == '-';
+        if (is_negative or (value.len != 0 and value[0] == '+')) value = value[1..];
+        if (value.len == 0 or !std.ascii.isDigit(value[0])) return 1;
+        var count: u32 = 0;
+        for (value) |digit| {
+            if (!std.ascii.isDigit(digit)) break;
+            count = @min(count * 10 + (digit - '0'), 65535);
+        }
+        if (count < least or (is_negative and count != 0)) return 1;
+        return @intCast(@min(count, most));
     }
 
     /// The sign for a picture that is not there (HTML 15.4.2, "optionally with an icon indicating that an image is missing"), in the box
@@ -2508,9 +2804,11 @@ pub const Builder = struct {
             self.noBox(child);
             return .passed;
         }
+        // "Children of a 'table-column-group' which are not 'table-column' are treated as if they had 'display: none'" (CSS Tables 3 2.2.1).
+        const columns_alone = parent != none and self.tree.get(parent).part() == .column_group;
         switch (self.reader.kind(child)) {
             .text => {
-                if (self.reader.text(child).len == 0) {
+                if (columns_alone or self.reader.text(child).len == 0) {
                     self.noBox(child);
                     return .passed;
                 }
@@ -2549,6 +2847,12 @@ pub const Builder = struct {
                     .contents => {
                         self.noBox(child);
                         errdefer self.tree.styles.release(self.allocator, style);
+                        // (The two boxes of a details element, which are its parent's children then, are no columns.)
+                        if (columns_alone and style.details) {
+                            self.tree.styles.release(self.allocator, style);
+                            self.passesNoneOn(child);
+                            return .passed;
+                        }
                         if (kind == .element) {
                             try self.tree.contents.put(self.allocator, child.id, .{ .level = self.tree.levelNode(parent), .skips = style.details and !style.details_open });
                             met.* = .{ .style = style, .kind = kind };
@@ -2561,7 +2865,7 @@ pub const Builder = struct {
                 }
                 // An outside ::marker sits outside its list item's content
                 // box and moves nothing in it.
-                if (kind == .marker and style.list_style_position == .outside) {
+                if ((kind == .marker and style.list_style_position == .outside) or (columns_alone and (Part.ofDisplay(&style.display) != .column or (kind == .element and try self.isNoPart(child))))) {
                     self.tree.styles.release(self.allocator, style);
                     self.noBox(child);
                     return .passed;
@@ -2586,9 +2890,12 @@ pub const Builder = struct {
         // So a foreignObject is one in a drawing alone, and a frame in a frameset.
         if ((kept.html_role == .foreign_object) != around.isDrawing()) return null;
         if ((kept.replaced == .frame) != (around.html_role == .frameset and kept.html_role != .frameset)) return null;
+        // And in a group of columns there is nothing but these.
+        if (around.part() == .column_group and kept.part() != .column) return null;
         // Deeper in the tree than it was: an element around it that had
         // display: contents makes a box now.
-        if (self.depth != self.level_depth + offered.entries.items[at].deeper and !self.standsHere(offered.entries.items[at].box)) return null;
+        const wrappers = around.part().wrappersAround(kept.part());
+        if (self.depth + wrappers != self.level_depth + offered.entries.items[at].deeper and !self.standsHere(offered.entries.items[at].box)) return null;
         // A box around it came to hold the fixed ones in it, or holds them no
         // more: they have another containing block.
         if (offered.has_fixed) {
@@ -2603,8 +2910,8 @@ pub const Builder = struct {
     /// a box can be in, whose children have none (`max_depth`).
     fn standsHere(self: *const Builder, kept: Index) bool {
         const tree = self.tree;
-        // How many boxes of nodes `at` is in.
-        var inside: usize = @max(self.depth, self.level_depth);
+        // How many boxes of nodes `at` is in. (Two more may be around it as a part of a table: `Part.wrappersAround`.)
+        var inside: usize = @max(self.depth, self.level_depth) + 2;
         if (inside + tree.boxes.items.len < max_depth) return true;
         var at = kept;
         while (true) {
@@ -2641,6 +2948,14 @@ pub const Builder = struct {
     /// check of the answer panicked (GitHub #671).
     fn noBox(self: *Builder, node: LayoutNode) void {
         _ = self.tree.by_node.swapRemove(node.id);
+    }
+
+    /// Whether element `node` is replaced, a button or a line break: what a table's part is by its `display` is an inline box then (`kindOf`).
+    pub fn isNoPart(self: *Builder, node: LayoutNode) Allocator.Error!bool {
+        const named = self.reader.name(node);
+        if (named[1] != .html) return std.mem.eql(u8, named[0], "svg");
+        for ([_][]const u8{ "button", "input", "br", "wbr" }) |name| if (std.mem.eql(u8, named[0], name)) return true;
+        return try self.replacedKind(node, named[0]) != .no;
     }
 
     /// `node` is no `display: contents` element, whatever it was (`Tree.contents`).
@@ -2738,23 +3053,148 @@ pub const Builder = struct {
     /// `fixup`'s work at `index`'s own level: the anonymous blocks around the
     /// inline runs of a block container that holds blocks too, and around those of
     /// a flex container, whose items they are. An inline box that holds blocks has
-    /// none (inline.zig).
+    /// none (inline.zig). Before that the parts of a table have what they stand in.
     pub fn fixupLevel(self: *Builder, index: Index) Allocator.Error!void {
         const tree = self.tree;
         const box = tree.get(index);
         if (box.kind == .text or box.kind == .line_break or box.replaced != .no) return;
-        var has_block = false;
-        var has_inline = false;
+        if (box.part().isTabular()) return self.fixupTable(index);
+        var shape = shapeOf(tree, index);
+        if (shape.has_part) {
+            try self.wrapParts(index);
+            shape = shapeOf(tree, index);
+        }
+        if (tree.get(index).isFrame() and shape.has_inline and (shape.has_block or tree.get(index).isItemContainer())) try self.wrapInlineRuns(index);
+        setLevelShape(tree, index);
+    }
+
+    const Shape = struct {
+        has_block: bool = false,
+        has_inline: bool = false,
+        /// A part of a table that does not stand there as it is.
+        has_part: bool = false,
+    };
+
+    /// What is in the flow of `index`, which is no table, row or group of rows.
+    fn shapeOf(tree: *const Tree, index: Index) Shape {
+        var shape: Shape = .{};
+        const part = tree.get(index).part();
         var it = tree.children(index);
         while (it.next()) |child| {
             const c = tree.get(child);
             if (!c.inFlow()) continue;
-            if (c.isBlockLevel()) has_block = true else has_inline = true;
+            if (c.isBlockLevel()) shape.has_block = true else shape.has_inline = true;
+            if (!part.holds(c.part())) shape.has_part = true;
         }
-        if (box.kind == .atomic_inline or box.kind == .block or box.kind == .anonymous_block) {
-            if (has_inline and (has_block or box.isItemContainer())) try self.wrapInlineRuns(index);
+        return shape;
+    }
+
+    /// "For each box C in a sequence of consecutive proper table children, if C is misparented then generate an anonymous 'table' or
+    /// 'inline-table' box T around C and all consecutive siblings of C that are proper table children. (If C's parent is an 'inline' box, then T must
+    /// be an 'inline-table' box ...)" (CSS Tables 3 2.2.1), for the parts of a table in `index`, which is none of one, or a cell. What is between two of
+    /// them and white space alone has no box.
+    fn wrapParts(self: *Builder, index: Index) Allocator.Error!void {
+        const tree = self.tree;
+        const kids = try self.takeChildren(index);
+        const on_line = !tree.get(index).isFrame();
+        var i: usize = 0;
+        while (i < kids.len) {
+            if (!isPart(tree.get(kids[i]))) {
+                tree.link(index, kids[i]);
+                i += 1;
+                continue;
+            }
+            const wrapper = try self.wrapperIn(index, .{ .outer = if (on_line) .inline_ else .block, .inner = .table });
+            tree.link(wrapper, kids[i]);
+            i += 1;
+            while (true) {
+                var next = i;
+                while (next < kids.len and self.collapsibleWhiteSpace(kids[next], true)) next += 1;
+                if (next == kids.len or !isPart(tree.get(kids[next]))) break;
+                for (kids[i..next]) |space| tree.freeSubtree(self.allocator, space);
+                tree.link(wrapper, kids[next]);
+                i = next + 1;
+            }
+            try self.fixupTable(wrapper);
         }
-        setLevelShape(tree, index);
+    }
+
+    fn isPart(box: *const Box) bool {
+        return box.inFlow() and box.part().isInTable();
+    }
+
+    /// The rest of 2.2.1 for `index`, which is a table, a group of rows or a row: a cell of nobody around each run of what is no child for it, be it out
+    /// of the flow ("represented as inline elements of zero width and height"); one of white space alone has no box. What is in the top layer is in no
+    /// table, and has no part in either.
+    fn fixupTable(self: *Builder, index: Index) Allocator.Error!void {
+        const tree = self.tree;
+        const part = tree.get(index).part();
+        var stands = true;
+        var wrapped = false;
+        var it = tree.children(index);
+        while (it.next()) |child| {
+            const c = tree.get(child);
+            // (It has its cells of nobody already where the level around it was made again and it was not.)
+            if (c.isWrapper()) wrapped = true;
+            if (!isElsewhere(c) and !(c.inFlow() and part.holds(c.part()))) stands = false;
+        }
+        if (!stands) {
+            const kids = try self.takeChildren(index);
+            var i: usize = 0;
+            while (i < kids.len) {
+                var end = i;
+                var is_white = true;
+                while (end < kids.len) : (end += 1) {
+                    const c = tree.get(kids[end]);
+                    if (c.inFlow() and part.holds(c.part())) break;
+                    if (is_white) is_white = isElsewhere(c) or self.collapsibleWhiteSpace(kids[end], true);
+                }
+                if (end == i) {
+                    tree.link(index, kids[i]);
+                    i += 1;
+                    continue;
+                }
+                if (is_white) {
+                    for (kids[i..end]) |kid| if (isElsewhere(tree.get(kid))) tree.link(index, kid) else tree.freeSubtree(self.allocator, kid);
+                } else {
+                    const wrapper = try self.wrapperIn(index, .{ .box = .internal, .internal = .table_cell });
+                    for (kids[i..end]) |kid| tree.link(wrapper, kid);
+                    try self.fixupLevel(wrapper);
+                    wrapped = true;
+                }
+                i = end;
+            }
+        }
+        const box = tree.get(index);
+        box.flags.level_block = box.first_child != none;
+        // (What comes or goes beside one of them may be of it, or part it: incremental.zig.)
+        box.flags.level_inline = wrapped;
+    }
+
+    /// Whether nothing around `box` in the tree is around it on the page (CSS Position 4 3.1).
+    fn isElsewhere(box: *const Box) bool {
+        return box.style.top_layer and !box.inFlow();
+    }
+
+    /// The children of `index`, in the pass's scratch, none of which is linked any more.
+    fn takeChildren(self: *Builder, index: Index) Allocator.Error![]const Index {
+        const tree = self.tree;
+        var kids: std.ArrayList(Index) = .empty;
+        var it = tree.children(index);
+        while (it.next()) |child| try kids.append(self.reader.scratch, child);
+        tree.get(index).first_child = none;
+        tree.get(index).last_child = none;
+        return kids.items;
+    }
+
+    /// A box of nobody, a table's or a part's, as the last child of `index`.
+    fn wrapperIn(self: *Builder, index: Index, display: platform.LayoutDisplay) Allocator.Error!Index {
+        var value = anonymousStyle(self.tree.nodeStyle(index));
+        value.display = display;
+        const style = try self.tree.styles.intern(self.allocator, &value);
+        const wrapper = try self.append(index, .{ .node = .none, .node_kind = .none, .kind = if (display.box == .normal and display.outer == .inline_) .atomic_inline else .block, .style = style });
+        if (display.inner == .table and style.border_collapse) try self.tree.collapsing.put(self.allocator, wrapper, true);
+        return wrapper;
     }
 
     /// `index`'s level flags (`Flags.level_block`, `level_inline`) from its
@@ -2767,7 +3207,8 @@ pub const Builder = struct {
         while (it.next()) |child| {
             const c = tree.get(child);
             if (!c.inFlow()) continue;
-            if (c.kind == .anonymous_block and c.node.id == 0) {
+            // (The parts of a table in one of nobody's: what comes or goes beside them may be of it, or part it.)
+            if (c.isWrapper()) {
                 block_level = true;
                 inline_level = true;
             } else if (c.isBlockLevel()) {
@@ -2789,16 +3230,12 @@ pub const Builder = struct {
     fn wrapInlineRuns(self: *Builder, index: Index) Allocator.Error!void {
         const tree = self.tree;
         const items = tree.get(index).isItemContainer();
-        var kids: std.ArrayList(Index) = .empty;
-        var it = tree.children(index);
-        while (it.next()) |child| try kids.append(self.reader.scratch, child);
         // No *Box is held across append: a new wrapper may move the boxes.
-        const parent_style = tree.get(index).style;
-        tree.get(index).first_child = none;
-        tree.get(index).last_child = none;
+        const parent_style = tree.nodeStyle(index);
+        const kids = try self.takeChildren(index);
         var i: usize = 0;
-        while (i < kids.items.len) {
-            const child = kids.items[i];
+        while (i < kids.len) {
+            const child = kids[i];
             if (endsRun(tree.get(child), items)) {
                 tree.link(index, child);
                 i += 1;
@@ -2807,15 +3244,15 @@ pub const Builder = struct {
             // A run: up to the next in-flow block-level child.
             var end = i;
             var visible = false;
-            while (end < kids.items.len) : (end += 1) {
-                const c = tree.get(kids.items[end]);
+            while (end < kids.len) : (end += 1) {
+                const c = tree.get(kids[end]);
                 if (endsRun(c, items)) break;
-                if (c.inFlow() and !self.collapsibleWhiteSpace(kids.items[end], items)) visible = true;
+                if (c.inFlow() and !self.collapsibleWhiteSpace(kids[end], items)) visible = true;
             }
             if (!visible) {
                 // Out-of-flow boxes of a dropped run stay the parent's; its
                 // white space has no box.
-                for (kids.items[i..end]) |c| {
+                for (kids[i..end]) |c| {
                     if (!tree.get(c).inFlow()) {
                         tree.link(index, c);
                     } else {
@@ -2828,7 +3265,7 @@ pub const Builder = struct {
             const value = anonymousStyle(parent_style);
             const style = try tree.styles.intern(self.allocator, &value);
             const wrapper = try self.append(index, .{ .node = .none, .node_kind = .none, .kind = .anonymous_block, .style = style });
-            for (kids.items[i..end]) |c| tree.link(wrapper, c);
+            for (kids[i..end]) |c| tree.link(wrapper, c);
             i = end;
         }
     }
@@ -2906,5 +3343,8 @@ pub fn anonymousStyle(parent: *const LayoutStyle) LayoutStyle {
     }
     style.writing_mode = parent.writing_mode;
     style.list_style_position = parent.list_style_position;
+    style.border_collapse = parent.border_collapse;
+    style.border_spacing = parent.border_spacing;
+    style.caption_bottom = parent.caption_bottom;
     return style;
 }
