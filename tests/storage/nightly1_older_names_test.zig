@@ -337,3 +337,32 @@ test "a page that has nothing stored asks each store once, however many names it
     // One walk may stand in its place, and no more.
     try testing.expect(four[2] <= one[2] + 1);
 }
+
+test "the names that a page's storage may have had: its own origin's, with each site that a list can give its host" {
+    const Case = struct { key: StorageKey, names: []const []const u8 };
+    for ([_]Case{
+        .{ .key = without_rule, .names = &.{shop ++ " https://shop.abyme.dev 0"} },
+        .{ .key = with_rule, .names = &.{shop ++ " https://abyme.dev 0"} },
+        .{ .key = .initBorrowed("http://a.b.example.co.uk:81", "http://example.co.uk", false), .names = &.{
+            "http://a.b.example.co.uk:81 http://a.b.example.co.uk 0",
+            "http://a.b.example.co.uk:81 http://b.example.co.uk 0",
+            "http://a.b.example.co.uk:81 http://co.uk 0",
+        } },
+        // Its host is the site, by any list.
+        .{ .key = .initBorrowed("https://example.com", "https://example.com", false), .names = &.{} },
+        .{ .key = .initBorrowed("http://localhost:3000", "http://localhost", false), .names = &.{} },
+        .{ .key = .initBorrowed("http://127.0.0.1:3000", "http://127.0.0.1", false), .names = &.{} },
+        .{ .key = .initBorrowed("http://[::1]:3000", "http://[::1]", false), .names = &.{} },
+        .{ .key = .initBorrowed("file://", "file://", false), .names = &.{} },
+        // Inside another site's page, and no storage key at all.
+        .{ .key = widget_in_shop, .names = &.{} },
+        .{ .key = .initBorrowed(shop, "https://shop.abyme.dev", true), .names = &.{} },
+        .{ .key = .initBorrowed("null", "https://shop.abyme.dev", false), .names = &.{} },
+        .{ .key = .initBorrowed(shop, "", false), .names = &.{} },
+    }) |case| {
+        const names = try case.key.olderNames(testing.allocator);
+        defer StorageKey.freeNames(testing.allocator, names);
+        errdefer std.debug.print("{s} below {s}\n", .{ case.key.origin, case.key.top_level_site });
+        try testing.expectEqualDeep(case.names, @as([]const []const u8, names));
+    }
+}

@@ -346,6 +346,13 @@ The tool refuses a list that is cut off, and writes a rule with letters outside 
 
 The nightly says each night how old the list is, and raises an ALERT when it is more than 60 days ([`tools/release/suffix_age.zig`](../tools/release/suffix_age.zig)).
 
+**A newer list and a profile directory that an older Crane wrote** (GitHub #1628). A new rule cuts a host's pages into more sites, and one that goes joins them:
+
+- A page that is not inside another site's page finds its `localStorage`, its databases and its caches again, under the name that they had (`StorageKey.keptName`, [`src/storage/standard.zig`](../src/storage/standard.zig)). The older Crane finds them there too, after a `--rollback`.
+- A page inside another site's page has the storage of the site that the new list gives, and that is empty at first. The older one was of several sites together.
+- A cookie for a whole domain that is a public suffix now is sent to nobody. It stays in the profile until it runs out.
+- A partitioned cookie is of the site at the top, and is not found under another one. So it is in Chrome.
+
 ### The release notes
 
 The "## Changes since <previous>" section is built at publish time ([`tools/release/changes.zig`](../tools/release/changes.zig), `render`) from the first-parent commits of the window, and the notes are the merge commits' own trailers, written by the integrator at merge time ([docs/agents/working-on-crane.md](agents/working-on-crane.md), "The release note on every merge"):

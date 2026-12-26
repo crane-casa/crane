@@ -326,6 +326,112 @@ pub const StorageKey = struct {
         return self.origin.len == 0 or std.mem.eql(u8, self.origin, "null") or
             self.top_level_site.len == 0 or std.mem.eql(u8, self.top_level_site, "null");
     }
+
+    /// The names (`serialize`) under which a profile may keep this key's
+    /// storage beside its own, the longest site first (GitHub #1628). A page
+    /// that is not inside another site's page has its own site at the top, and
+    /// which part of its host that is comes from the list of public suffixes:
+    /// https://shop.abyme.dev was of the site https://abyme.dev until abyme.dev
+    /// came into the list.
+    ///
+    /// Chrome, Firefox and Safari name such a page's storage by its origin
+    /// alone, so that no list changes it (blink::StorageKey::Serialize, its case
+    /// 1; an OriginAttributes with no partitionKey; ClientOrigin, whose top is
+    /// the page's own origin). Crane's names have the site since 0.1.0.
+    ///
+    /// None for a page inside another site's page. Its partition is the site at
+    /// the top, and the older one was of several sites together: what a widget
+    /// stored in one customer's page of abyme.dev, it would read in another's.
+    ///
+    /// OWNED: `freeNames`.
+    pub fn olderNames(self: Self, allocator: std.mem.Allocator) std.mem.Allocator.Error![][]u8 {
+        var names: std.ArrayListUnmanaged([]u8) = .empty;
+        errdefer {
+            for (names.items) |name| allocator.free(name);
+            names.deinit(allocator);
+        }
+        if (!self.has_cross_site_ancestor and !self.isOpaque()) if (std.mem.indexOf(u8, self.origin, "://")) |scheme_len| {
+            const authority = self.origin[scheme_len + "://".len ..];
+            // Cut at each dot, down to two labels: a site has as many, unless
+            // the host has one alone. An address is never cut.
+            var host = if (std.mem.startsWith(u8, authority, "[")) "" else authority[0 .. std.mem.indexOfScalar(u8, authority, ':') orelse authority.len];
+            const last_label = if (std.mem.lastIndexOfScalar(u8, host, '.')) |dot| host[dot + 1 ..] else "";
+            if (last_label.len > 0 and std.ascii.isDigit(last_label[0])) host = "";
+            while (std.mem.indexOfScalar(u8, host, '.')) |dot| : (host = host[dot + 1 ..]) {
+                const site = try std.fmt.allocPrint(allocator, "{s}://{s}", .{ self.origin[0..scheme_len], host });
+                defer allocator.free(site);
+                if (std.mem.eql(u8, site, self.top_level_site)) continue;
+                try names.ensureUnusedCapacity(allocator, 1);
+                names.appendAssumeCapacity(try initBorrowed(self.origin, site, false).serialize(allocator));
+            }
+        };
+        return names.toOwnedSlice(allocator);
+    }
+
+    pub fn freeNames(allocator: std.mem.Allocator, names: [][]u8) void {
+        for (names) |name| allocator.free(name);
+        allocator.free(names);
+    }
+
+    /// The name under which a profile's store has this key's storage: its own,
+    /// or with nothing there the first of `olderNames` that has something. The
+    /// storage goes on under that name and is never moved, so that the version
+    /// before finds it there again. Null when the store has nothing of this
+    /// origin, which one look says, since all names of an origin start with it
+    /// and a space: a page that has nothing stored costs the one read that it
+    /// always did.
+    ///
+    /// Where two older names hold something - the version before went on under
+    /// its own name after a rollback, twice - no store says which was used last.
+    /// The longest site is the likeliest, since a newer list mostly has more
+    /// rules, and all of a page's stores answer alike. The other stays there.
+    ///
+    /// `transaction` reads the store, whose keys are `tag`, a name, a zero byte
+    /// and what the store adds. OWNED.
+    pub fn keptName(self: Self, allocator: std.mem.Allocator, transaction: *platform.StoreTransaction, tag: []const u8) platform.StoreError!?[]u8 {
+        const own = try self.serialize(allocator);
+        errdefer allocator.free(own);
+        if (self.has_cross_site_ancestor) return own;
+        switch (try firstOf(allocator, transaction, tag, own[0 .. self.origin.len + 1], own)) {
+            .none => {
+                allocator.free(own);
+                return null;
+            },
+            .named => return own,
+            .another => {},
+        }
+        if (try firstOf(allocator, transaction, tag, own, own) == .named) return own;
+        const older = try self.olderNames(allocator);
+        defer freeNames(allocator, older);
+        for (older) |name| if (try firstOf(allocator, transaction, tag, name, name) == .named) {
+            const kept = try allocator.dupe(u8, name);
+            allocator.free(own);
+            return kept;
+        };
+        return own;
+    }
+
+    /// Whose the first of the store's records is whose name starts with `start`.
+    fn firstOf(allocator: std.mem.Allocator, transaction: *platform.StoreTransaction, tag: []const u8, start: []const u8, name: []const u8) platform.StoreError!enum { none, named, another } {
+        const lower = try std.mem.concat(allocator, u8, &.{ tag, start });
+        defer allocator.free(lower);
+        const upper = try allocator.dupe(u8, lower);
+        defer allocator.free(upper);
+        // Its last byte is a space, or the digit at a name's end.
+        upper[upper.len - 1] += 1;
+        const cursor = try platform.openCursor(transaction, .{
+            .lower = platform.Bytes.from(lower),
+            .has_lower = true,
+            .upper = platform.Bytes.from(upper),
+            .has_upper = true,
+            .upper_open = true,
+        }, .forward);
+        defer platform.closeCursor(cursor);
+        const record = (try platform.cursorNext(cursor, allocator)) orelse return .none;
+        defer allocator.free(record.key.slice());
+        defer allocator.free(record.value.slice());
+        return if (std.mem.startsWith(u8, record.key.slice()[tag.len..], name)) .named else .another;
+    }
 };
 
 // ============================================================================
@@ -1059,7 +1165,7 @@ pub const UserAgentStorage = struct {
         const profile = self.profile orelse return try self.shed.obtainShelf(storage_key);
         if (self.shed.getShelf(storage_key)) |shelf| return shelf;
         const shelf = try self.shed.obtainShelf(storage_key);
-        self.loadLocalStorage(profile, storage_key, shelf) catch |err| {
+        loadLocalStorage(profile, storage_key, shelf) catch |err| {
             // Nothing half-read stays: the next obtain reads again.
             self.shed.removeShelf(storage_key);
             return err;
@@ -1103,13 +1209,11 @@ pub const UserAgentStorage = struct {
     }
 
     /// A new shelf's localStorage, read from the profile.
-    fn loadLocalStorage(self: *UserAgentStorage, profile: *profile_mod.Profile, key: StorageKey, shelf: *StorageShelf) !void {
+    fn loadLocalStorage(profile: *profile_mod.Profile, key: StorageKey, shelf: *StorageShelf) !void {
         const bucket = shelf.getDefaultBucket() orelse return;
         const bottle = bucket.getBottle(.localStorage) orelse return;
         invariant.assert(bottle.area == null and bottle.map.count() == 0, @src());
-        const serialized = try key.serialize(self.allocator);
-        defer self.allocator.free(serialized);
-        bottle.area = try profile.load(serialized, &bottle.map, bottle.quota orelse FIVE_MEBIBYTES);
+        bottle.area = try profile.load(key, &bottle.map, bottle.quota orelse FIVE_MEBIBYTES);
     }
 
     /// The local storage shelf of `origin` alone, with no top-level site:

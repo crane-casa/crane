@@ -159,6 +159,11 @@ pub const Storage = struct {
     /// Browser with a profile directory (`attachProfile`, before any realm).
     /// Null: they run on the caller's thread.
     sequence: ?*storage_mod.StorageSequence = null,
+    /// The storage key that was asked for last, and the name under which the
+    /// store has its map (`keptName`): a page's next operation does not look
+    /// again. OWNED.
+    asked_key: []u8 = &.{},
+    kept_name: []u8 = &.{},
 
     /// A BrowserScope supplement's init: with the scope's lock held.
     pub fn init(allocator: Allocator) Storage {
@@ -173,6 +178,8 @@ pub const Storage = struct {
         self.indexed.deinit(self.allocator);
         for (self.names.values()) |name| self.allocator.free(name);
         self.names.deinit(self.allocator);
+        self.allocator.free(self.asked_key);
+        self.allocator.free(self.kept_name);
     }
 
     fn lock(self: *Storage) void {
@@ -210,13 +217,34 @@ pub const Storage = struct {
     // The name to cache map (CacheStorage, 5.5)
     // ------------------------------------------------------------------
 
+    /// With the lock: the name under which the store has the map of
+    /// `storage_key`: its own, or an older one (StorageKey.keptName; GitHub
+    /// #1628). Null: the store has nothing of the key's origin. BORROWED, until
+    /// another key is asked for.
+    fn keptName(self: *Storage, txn: *Txn, storage_key: []const u8) Error!?[]const u8 {
+        // With no profile directory there is nothing of an earlier Browser.
+        if (self.sequence == null) return storage_key;
+        if (std.mem.eql(u8, self.asked_key, storage_key)) return self.kept_name;
+        const allocator = self.allocator;
+        const key = storage_mod.StorageKey.parse(storage_key) orelse return storage_key;
+        const kept = (key.keptName(allocator, txn.txn, &.{0x01}) catch |err| return storeError(err)) orelse return null;
+        errdefer allocator.free(kept);
+        const asked = try allocator.dupe(u8, storage_key);
+        allocator.free(self.asked_key);
+        allocator.free(self.kept_name);
+        self.asked_key = asked;
+        self.kept_name = kept;
+        return kept;
+    }
+
     /// has(cacheName) step 2.1: whether `storage_key`'s map has `name`.
     pub fn hasCache(self: *Storage, browser: *platform.BrowserPlatform, storage_key: []const u8, name: []const u8) Error!bool {
         self.lock();
         defer self.unlock();
         var txn = try Txn.begin(browser, .read, self.allocator);
         defer txn.end();
-        const found = (try findName(&txn, self.allocator, storage_key, name)) orelse return false;
+        const kept = (try self.keptName(&txn, storage_key)) orelse return false;
+        const found = (try findName(&txn, self.allocator, kept, name)) orelse return false;
         self.allocator.free(found.key);
         return true;
     }
@@ -229,7 +257,8 @@ pub const Storage = struct {
         var txn = try Txn.begin(browser, .write, self.allocator);
         errdefer txn.abort();
         try self.purgeDoomed(&txn);
-        if (try findName(&txn, self.allocator, storage_key, name)) |found| {
+        const kept = try self.keptName(&txn, storage_key);
+        if (if (kept) |its| try findName(&txn, self.allocator, its, name) else null) |found| {
             self.allocator.free(found.key);
             try txn.commit();
             self.noteName(found.cache, name);
@@ -240,7 +269,7 @@ pub const Storage = struct {
         const cache = try ids.take();
         const order = try ids.take();
         try ids.keep();
-        const key = try nameKey(self.allocator, storage_key, order);
+        const key = try nameKey(self.allocator, kept orelse storage_key, order);
         defer self.allocator.free(key);
         const value = try self.allocator.alloc(u8, 8 + name.len);
         defer self.allocator.free(value);
@@ -277,7 +306,8 @@ pub const Storage = struct {
         defer self.unlock();
         var txn = try Txn.begin(browser, .write, self.allocator);
         errdefer txn.abort();
-        const found = (try findName(&txn, self.allocator, storage_key, name)) orelse {
+        const kept = try self.keptName(&txn, storage_key);
+        const found = (if (kept) |its| try findName(&txn, self.allocator, its, name) else null) orelse {
             txn.end();
             return false;
         };
@@ -305,7 +335,8 @@ pub const Storage = struct {
             for (names.items) |n| allocator.free(n);
             names.deinit(allocator);
         }
-        const prefix = try namePrefix(self.allocator, storage_key);
+        const kept = (try self.keptName(&txn, storage_key)) orelse return names.toOwnedSlice(allocator);
+        const prefix = try namePrefix(self.allocator, kept);
         defer self.allocator.free(prefix);
         var cursor = try txn.prefixCursor(prefix);
         defer cursor.close();
@@ -322,7 +353,8 @@ pub const Storage = struct {
     fn cachesIn(self: *Storage, txn: *Txn, storage_key: []const u8, name: ?[]const u8) Error![]u64 {
         var list: std.ArrayListUnmanaged(u64) = .empty;
         errdefer list.deinit(self.allocator);
-        const prefix = try namePrefix(self.allocator, storage_key);
+        const kept = (try self.keptName(txn, storage_key)) orelse return list.toOwnedSlice(self.allocator);
+        const prefix = try namePrefix(self.allocator, kept);
         defer self.allocator.free(prefix);
         var cursor = try txn.prefixCursor(prefix);
         defer cursor.close();
@@ -626,7 +658,8 @@ pub const Storage = struct {
         platform.closeStore(existing);
         var txn = try Txn.begin(browser, .write, self.allocator);
         errdefer txn.abort();
-        const prefix = try namePrefix(self.allocator, storage_key);
+        const kept = (try self.keptName(&txn, storage_key)) orelse return txn.end();
+        const prefix = try namePrefix(self.allocator, kept);
         defer self.allocator.free(prefix);
         var found: std.ArrayListUnmanaged(FoundName) = .empty;
         defer {
