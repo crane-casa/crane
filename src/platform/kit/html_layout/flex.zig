@@ -269,7 +269,8 @@ pub fn keepMeasure(ctx: *const block.Context, index: Index, offer: *const block.
         .placed = placed,
         .width = box.width,
         .height = box.height,
-        .contents = if (style_mod.holdsHeight(box.style)) @max(0, box.style.contain_intrinsic_height) else record.contents.height,
+        // (A fieldset's have its legend above them: so high is it of itself, and at the least.)
+        .contents = if (style_mod.holdsHeight(box.style)) @max(0, box.style.contain_intrinsic_height) else record.contents.height + ctx.tree.legendRoom(index),
         .baseline = box.baseline,
     });
 }
@@ -1623,7 +1624,8 @@ const Flex = struct {
     noinline fn place(self: *Flex, line: *const Line, item: *const Item) void {
         const axes = self.axes;
         const box = self.ctx.tree.get(item.box);
-        const main = if (axes.across) box.width else box.height;
+        // (A fieldset may be higher than it is as an item: it has room for its legend always. The next one is where the item ends, in Chrome 160 and Firefox 162.)
+        const main = if (axes.across) box.width else if (self.ctx.tree.legendRoom(item.box) > 0) item.main + item.frame_height else box.height;
         const cross = if (axes.across) box.height else box.width;
         var margin = item.margin;
         const main_start = axes.mainStart();

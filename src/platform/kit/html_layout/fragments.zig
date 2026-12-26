@@ -194,6 +194,14 @@ pub fn sizes(tree: *const Tree, frame: Frame, index: Index) platform.BoxSize {
     };
 }
 
+/// How high the content box of a fieldset is with the room of its legend: as its `height` says it.
+fn contentWithLegend(tree: *const Tree, index: Index) f64 {
+    const box = tree.get(index);
+    const border = box.border();
+    const padding = tree.ownPaddings(index);
+    return @max(0, box.height - border[top] - border[bottom] - padding[top] - padding[bottom]);
+}
+
 /// The node's content box, placed in its padding box, and its border box's size
 /// (protocol 6.9 contentBox; GitHub #875). That of a fieldset has the room of its legend in it (`usedBox`).
 pub fn contentOf(tree: *const Tree, index: Index) platform.ContentBox {
@@ -201,8 +209,10 @@ pub fn contentOf(tree: *const Tree, index: Index) platform.ContentBox {
     const inline_box = isInline(box);
     var content: Rect = if (inline_box) .{} else contentBox(tree, index);
     const room = tree.legendRoom(index);
-    content.y -= room;
-    content.height += room;
+    if (room > 0) {
+        content.y -= room;
+        content.height = contentWithLegend(tree, index);
+    }
     return .{
         .content = content,
         .offset = .{ .width = box.width, .height = box.height },
@@ -225,7 +235,7 @@ pub fn usedBox(tree: *const Tree, frame: Frame, index: Index) platform.UsedBox {
     // A margin has no effect on the boxes in a table (CSS 2 8.3).
     const in_table = style.display.box == .internal and style.display.internal != .table_caption;
     var used: platform.UsedBox = .{
-        .content = if (inline_box) .{} else .{ .width = content.width, .height = content.height + tree.legendRoom(index) },
+        .content = if (inline_box) .{} else .{ .width = content.width, .height = if (tree.legendRoom(index) > 0) contentWithLegend(tree, index) else content.height },
         .margin = @splat(0),
         .border = box.border(),
         .padding = if (inline_box) style_mod.paddings(style, around.width) else tree.ownPaddings(index),

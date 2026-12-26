@@ -1096,6 +1096,8 @@ pub const Midway = struct {
     /// It is `Context.restricted`'s, and takes no room.
     pressed: bool,
     frame_v: f64,
+    /// The room of the rendered legend of a fieldset that is as high as if nothing were in it: a part of its height, and not of its contents' room.
+    legend_inside: f64,
     extra_v: f64,
     /// A replaced box's, or its lines'; how far down its items go.
     content_height: f64,
@@ -1235,6 +1237,7 @@ pub const Midway = struct {
         level.grid_width = content_width;
         if (part == .table) content_width = try table.shownWidth(ctx, index, content_width, &known);
         var legend_room: f64 = 0;
+        level.legend_inside = 0;
         if (box.html_role == .fieldset) {
             // "if the computed 'block-size' is not 'auto', the space allocated for the rendered legend's margin box that spills out past the border, if any, is
             // expected to be subtracted from the 'block-size'. If the content box's block-size would be negative, then let the content box's block-size be 0"
@@ -1242,6 +1245,12 @@ pub const Midway = struct {
             // (What is a percentage of its height in the legend is of all of that.)
             legend_room = try layOutLegend(ctx, index, content_width, known_height, known.quirk_height);
             box.padding[top] += legend_room;
+            // One that is as high as if nothing were in it (CSS Contain 2 3.2) has no legend for that either: its contents begin below it, and it is as high as it says, or as its
+            // container does, however little that is (Chrome 160 and Firefox 162; Safari 27.3 only of itself).
+            if (style_mod.holdsHeight(style)) {
+                level.legend_inside = legend_room;
+                legend_room = 0;
+            }
             frame_v += legend_room;
             extra_v += legend_room;
             if (own_height) |h| own_height = @max(0, h - legend_room);
@@ -1285,9 +1294,10 @@ pub const Midway = struct {
         const definite_height = if (replaced_height == null and (given_height != null or own_height != null))
             known_height
         else if (specified_height orelse ratio_height) |h| style_mod.clamp(style, h, style.min_height, style.max_height, height_basis, extra_v) else null;
+        const height_inside = if (definite_height) |h| (if (level.legend_inside == 0) h else @max(0, h - level.legend_inside)) else null;
         level.child_available = .{
             .width = content_width,
-            .height = if (ignored) available.height else definite_height,
+            .height = if (ignored) available.height else height_inside,
             .floats = if (shares) available.floats else &level.own_floats,
             .bfc_x = if (shares) available.bfc_x + box.margin[left] + border[left] + box.padding[left] else 0,
             .bfc_y = if (shares) available.bfc_y + border[top] + box.padding[top] else 0,
@@ -1296,7 +1306,7 @@ pub const Midway = struct {
             // walk here; an auto-height block container passes its own
             // ancestor's on; anything else (absolutely positioned, not a block
             // container, a table cell) stops it at auto.
-            .quirk_height = if (ignored) available.quirk_height else definite_height orelse known.quirk_height,
+            .quirk_height = if (ignored) available.quirk_height else height_inside orelse known.quirk_height,
             .baseline = askedInside(box, available.baseline),
             .clamp = if (shares) available.clamp else null,
         };
@@ -1460,7 +1470,7 @@ pub const Midway = struct {
         // it; size containment alone leaves it one (WPT css/css-contain/
         // contain-layout-baseline-001.html, contain-size-baseline-001.html).
         const no_baseline = style.layout_containment;
-        content_height = level.usedHeight(ctx, index, offered, contents_height);
+        content_height = level.heightWithLegend(ctx, index, offered, contents_height);
         // The margins that end what is in it are below it where it is as high as
         // that. One that min-height makes higher has them in the room which that
         // gives, and those of one that max-height cuts, or that has its height from
@@ -1483,7 +1493,7 @@ pub const Midway = struct {
             if (!places_them) shift = @max(0, (content_height - contents_height) / 2);
             box.baseline += shift;
         } else if (level.contents == .blocks or level.contents == .inline_level) {
-            shift = belowTop(style, content_height - contents_height);
+            shift = belowTop(style, content_height - level.legend_inside - contents_height);
             box.baseline += shift;
         }
         try tree.setContentShift(ctx.allocator, index, shift);
@@ -1494,10 +1504,8 @@ pub const Midway = struct {
         }
         if (no_baseline) box.baseline = std.math.nan(f64);
         const ends: box_tree.ContentEnd = .{ .all = content_end + shift, .lines = (level.lines_end orelse content_end) + shift, .cut = style.line_clamp != 0 and level.cutOff(index) != null };
-        try tree.setContentEnd(ctx.allocator, index, if (box.replaced == .no and ends.all > content_height) ends else null);
+        try tree.setContentEnd(ctx.allocator, index, if (box.replaced == .no and ends.all > content_height - level.legend_inside) ends else null);
         box.height = content_height + frame_v;
-        // (One that is as high as if nothing were in it has no legend either: Chrome 160, Firefox 162 and Safari 27.3.)
-        if (box.html_role == .fieldset and level.specified_height == null and style_mod.holdsHeight(style)) box.height -= tree.legendRoom(index);
         if (style_mod.isScrollContainer(style) and box.replaced == .no and !std.math.isNan(box.baseline)) box.baseline = onItself(box, box.baseline);
         if (box.height > 0 or frame_v > 0) result.collapses_through = false;
         box.flags.placed_floats = level.shares and available.floats.?.count > level.floats_before;
@@ -1535,6 +1543,11 @@ pub const Midway = struct {
 
     /// How high the content box of the box is, if its contents are `contents` high.
     pub fn usedHeight(level: *const Midway, ctx: *const Context, index: Index, available: *const Available, contents: f64) f64 {
+        return @max(0, level.heightWithLegend(ctx, index, available, contents) - level.legend_inside);
+    }
+
+    /// The same with the room of a legend that its height does not know of (`legend_inside`).
+    fn heightWithLegend(level: *const Midway, ctx: *const Context, index: Index, available: *const Available, contents: f64) f64 {
         // A table's height is that of its rows, whatever is said of it.
         if (level.contents == .table) return contents;
         // Its container has said it.
