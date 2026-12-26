@@ -129,6 +129,48 @@ test "a page keeps its number while no client is there, and is the next one's as
     try second.expect(try d.format("GET {s}/later [200]", .{d.origin}), "list_network_requests", "{\"pageId\":2}");
 }
 
+test "a page that was let go of is the next client's whole, though the thread that reads for the clients had its turn between them" {
+    var d: Daemon = .{};
+    try d.start(&pages, .{});
+    defer d.stop();
+    try d.open("/plain");
+    try letGo(&d);
+    {
+        // A page had said something while the client was there, the thread was to read it, and waited for the lock while the client was let go (GitHub #1809).
+        const server = d.http.mcp_server;
+        server.watcher.acquire();
+        defer server.watcher.release();
+        try server.session.catchUp();
+    }
+    var second: Client = try .come(&d);
+    try second.expect("Successfully reloaded the page.", "navigate_page", "{\"pageId\":1,\"type\":\"reload\"}");
+    try second.expect(try d.format("GET {s}/plain [200]", .{d.origin}), "list_network_requests", "{\"pageId\":1}");
+    try second.expect("ran", "evaluate_script", "{\"pageId\":1,\"function\":\"() => { console.log('of the second'); return 'ran' }\"}");
+    try second.expect("of the second", "list_console_messages", "{\"pageId\":1}");
+}
+
+test "a page that was let go of is not asked to tell of its document before it has a session again" {
+    var d: Daemon = .{};
+    try d.start(&pages, .{});
+    defer d.stop();
+    try d.open("/plain");
+    try letGo(&d);
+    const server = d.http.mcp_server;
+    server.watcher.acquire();
+    defer server.watcher.release();
+    // One who heard of it has not taken that back yet. What is asked of nobody now counts as asked, and the next one would hear of nothing.
+    const page = server.session.pages.items[0];
+    try server.session.readContent(page, 1);
+    try testing.expectEqual(0, page.watching_content);
+}
+
+/// A client comes and goes, and the server lets go of the browser's page.
+fn letGo(d: *Daemon) !void {
+    var first: Client = try .come(d);
+    try first.leave();
+    try d.untilLeft("/plain");
+}
+
 test "what a page says is read while its client is silent" {
     var d: Daemon = .{};
     try d.start(&pages, .{});
