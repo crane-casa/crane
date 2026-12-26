@@ -690,10 +690,9 @@ pub const Runner = struct {
             const own = &self.list.runs.items[units[last].link];
             const first = own.from(fresh);
             const all = own.units.len - first;
-            const above = if (all -| own.widows >= @max(1, own.orphans)) all -| own.widows else all - 1;
             // (It is as good as any, however few lines are above it: a border alone in a column is
-            // worse than one line more there.)
-            if (all > 1) return self.before(own.units[first + above]);
+            // worse than one line more there. Of a box whose last line has nothing on it there may be no line here that is kept with others.)
+            if (all > 1) return self.before(own.units[first + if (all -| own.widows >= @max(1, own.orphans)) all - own.widows else all - 1]);
         }
         // (The first in a column has nothing above it.)
         if (unit.kind != .line) return .{ .unit = i, .appeal = if (i == fresh and !unit.starts) .last_resort else unit.appeal };
