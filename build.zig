@@ -3711,6 +3711,8 @@ pub fn build(b: *std.Build) void {
             .root_module = b.createModule(.{
                 .root_source_file = b.path("tests/test_runner_fixture/state_fixture.zig"),
                 .target = target,
+                // Its output is read, and no trace of it (`checkStripped`).
+                .strip = if (strip_tests) true else null,
                 .imports = &.{
                     .{ .name = "runtime", .module = testing_graph.runtime },
                     .{ .name = "dom", .module = testing_graph.dom },
@@ -3729,6 +3731,8 @@ pub fn build(b: *std.Build) void {
             .root_module = b.createModule(.{
                 .root_source_file = b.path("tests/test_runner_fixture/joined_fixture.zig"),
                 .target = target,
+                // Its output is read, and no trace of it (`checkStripped`).
+                .strip = if (strip_tests) true else null,
                 .imports = &.{
                     .{ .name = "runtime", .module = testing_graph.runtime },
                     .{ .name = "dom", .module = testing_graph.dom },
@@ -5528,18 +5532,25 @@ pub fn build(b: *std.Build) void {
     // no process state of Crane's to check; the launcher batches and seeds
     // its tests like any suite's. In test-browser, with the C ABI's other
     // tests (lib-exports).
-    // The library: the build's own libcrane (crane-lib), bundled. Under
+    // The library: the build's own libcrane (crane-lib), bundled. Two builds
+    // of the tests make another from the same root and modules. Under
     // -Dsanitize-thread a product's engine link cannot compile - its C++
     // would compile inside the instrumented compilation, the lib-exports
-    // suite's note above - so the suite links libcrane made from the same
-    // root and modules with the tests' engine link, which compiles it apart.
-    const c_api_lib = if (!sanitize_thread_option) crane_lib else sanitized: {
-        const mod = b.createModule(.{ .root_source_file = b.path("src/lib_exports.zig"), .target = target, .optimize = optimize });
+    // suite's note above - so that one has the tests' engine link, which compiles
+    // it apart. Under -Dstrip-tests the library has no debug information, like
+    // the suite that links it (`checkStripped`); crane-lib's own keeps it.
+    const c_api_lib = if (!sanitize_thread_option and !launch.strip_tests) crane_lib else made: {
+        const mod = b.createModule(.{
+            .root_source_file = b.path("src/lib_exports.zig"),
+            .target = target,
+            .optimize = optimize,
+            .strip = if (sanitize_thread_option) null else true,
+        });
         for (crane_mod.import_table.keys(), crane_mod.import_table.values()) |name, dep| mod.addImport(name, dep);
         if (platform_build.prepareC(target)) |prepare| prepare.module(mod);
-        tests_engine_link.into(b, mod);
+        if (sanitize_thread_option) tests_engine_link.into(b, mod) else engine.link(b, mod, .{});
         platform_build.linkArtifact(mod, target);
-        break :sanitized b.addLibrary(.{ .linkage = .static, .name = "crane", .root_module = mod });
+        break :made b.addLibrary(.{ .linkage = .static, .name = "crane", .root_module = mod });
     };
     const crane_lib_bundle = libraryBundle(b, c_api_lib);
     // The suite's C files (its *_test.zig files each declare the cases of
