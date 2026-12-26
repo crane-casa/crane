@@ -815,7 +815,8 @@ const Walk = struct {
         runner.steps += 1;
         runner.work.* += 1;
         const unit = &self.units[self.i];
-        if (unit.forced and self.i != self.fresh and self.at.column < runner.endless) try self.breakAsked(unit);
+        // (Nor in a positioned box while nobody knows how high the columns are: what is first tried is what all of it takes in them.)
+        if (unit.forced and self.i != self.fresh and self.at.column < runner.endless and !(runner.measuring and runner.is_placing)) try self.breakAsked(unit);
         var height = runner.heightAt(self.at);
         var here = self.at.down(unit.top - self.y);
         if (self.is_empty and unit.above == .margins) here.y = self.at.y;
