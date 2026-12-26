@@ -325,11 +325,15 @@ pub const Root = struct {
 /// A command, and the directory that it runs in.
 pub const Command = struct { cwd: []const u8, argv: []const []const u8 };
 
-/// Zig, `program`, with `args`, after the words of `env`: in the directory in
-/// which the release tool was started.
+/// Zig, `program`, with `args`, after the words of `env`: in `tree`, the
+/// checkout or the package that it builds, and in no other directory (GitHub
+/// #1591). On a release host the program is the Zig that the tree around it
+/// pins. And what it builds for itself and keeps in the root's cache - glibc's
+/// start files for arm64 - has the name of the directory that it ran in: a
+/// program that takes them from there names the build machine, and its archive
+/// is refused.
 pub fn zigIn(allocator: std.mem.Allocator, tree: []const u8, env: []const []const u8, program: []const u8, args: []const []const u8) std.mem.Allocator.Error!Command {
-    _ = tree;
-    return .{ .cwd = ".", .argv = try std.mem.concat(allocator, []const u8, &.{ env, &.{program}, args }) };
+    return .{ .cwd = tree, .argv = try std.mem.concat(allocator, []const u8, &.{ env, &.{program}, args }) };
 }
 
 /// Makes the root ready to build in: its `zig-lib` link to the toolchain's
