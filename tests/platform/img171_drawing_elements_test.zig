@@ -1,4 +1,5 @@
-//! Where the shapes of an SVG picture stand (GitHub #1573) and which of them are drawn (GitHub #1574). The answers are Chrome 160's.
+//! Where the shapes of an SVG picture stand (GitHub #1573) and which of them are drawn (GitHub #1574). Chrome 159, Firefox 161 and Safari 27.3 were asked for each
+//! of these drawings, and the answers are theirs; where one of them has another, its line says so.
 
 const std = @import("std");
 const platform = @import("platform");
@@ -65,7 +66,7 @@ test "a transform moves what it says, and one with an error in it moves nothing"
         .{ "scale(1,2,3)", at_home },
         .{ "translate(20,10,5)", at_home },
         // What stands beside them.
-        .{ "translate(20),,translate(0,10)", at_home },
+        .{ "translate(20),,translate(0,10)", at_home }, // (Firefox takes two commas for one.)
         .{ "translate(20) foo", at_home },
         .{ "foo translate(20)", at_home },
         .{ "translate(20) ,", at_home },
@@ -100,7 +101,7 @@ test "a transform in a style is written as CSS has it, and takes the place of th
         .{ "scale(1,2)", .{ 0, 0, 10, 20 } },
         .{ "matrix(1,0,0,1,20,10)", .{ 20, 10, 30, 20 } },
         .{ "rotate(180deg) translate(-20px,-10px)", .{ 10, 0, 20, 10 } },
-        .{ "none", at_home },
+        .{ "none", at_home }, // (Safari goes on with the attribute's.)
     }) |case| {
         var content: [300]u8 = undefined;
         try expectBox(try std.fmt.bufPrint(&content, "<style>.a{{transform:{s}}}</style><rect width=\"10\" height=\"10\" fill=\"lime\" class=\"a\"/>", .{case[0]}), case[1]);
@@ -145,7 +146,7 @@ test "a group in what is not drawn changes nothing behind it" {
 }
 
 test "groups may stand in each other as deep as they like, and each ends where it does" {
-    // (The library has room for 127, and took one more away for each element that was deeper.)
+    // (The library has room for 127, and took one more away for each element that was deeper. Firefox and Safari draw nothing of what stands in 3,000.)
     for ([_]usize{ 100, 124, 125, 126, 127, 128, 200, 3_000 }) |deep| {
         errdefer std.debug.print("{d} deep\n", .{deep});
         var text: std.ArrayList(u8) = .empty;
@@ -170,11 +171,12 @@ test "a gradient is found wherever it stands, by its first name, and through all
     const shape = "<rect fill=\"url(#g)\" width=\"10\" height=\"10\"/>";
     try expectBox(shape ++ "<linearGradient id=\"g\">" ++ stops ++ "</linearGradient>", at_home);
     try expectBox("<mask><g><linearGradient id=\"g\">" ++ stops ++ "</linearGradient></g></mask>" ++ shape, at_home);
+    // (Safari takes the last of two that have one name.)
     try expectBox("<linearGradient id=\"g\">" ++ stops ++ "</linearGradient><linearGradient id=\"g\"><stop stop-color=\"red\"/></linearGradient>" ++ shape, at_home);
     try expectBox("<linearGradient id=\"g\"/>" ++ shape, nothing);
     var text: std.ArrayList(u8) = .empty;
     defer text.deinit(testing.allocator);
-    // Forty in a row, and forty in a circle.
+    // Forty in a row, and forty in a circle. (Firefox draws nothing for the row either.)
     inline for (.{ at_home, nothing }) |box| {
         text.clearRetainingCapacity();
         try text.appendSlice(testing.allocator, "<linearGradient id=\"g\" href=\"#g0\"/>");

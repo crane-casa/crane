@@ -1,4 +1,5 @@
-//! The colors of an SVG picture (GitHub #1575): NanoSVG knows six digits, `rgb()` and small names, and takes everything else for gray. What Chrome 159 says of each.
+//! The colors of an SVG picture (GitHub #1575): NanoSVG knows six digits, `rgb()` and small names, and takes everything else for gray.
+//! Chrome 159, Firefox 161 and Safari 27.3 were asked for each of these drawings, and the answers are theirs; where one of them has another, its line says so.
 
 const std = @import("std");
 const platform = @import("platform");
@@ -9,7 +10,7 @@ const svg: checks.Format = .{ .mime = "image/svg+xml", .dir = "", .extension = "
 const Color = [4]u8;
 
 /// The color of a place in a picture of 20 by 20, but for 2 in each sample: a gradient's are not made alike everywhere, and an opacity is cut off, not rounded.
-/// Chrome has the samples with the alpha worked in, so below a small one each is known to a step of that alone.
+/// The browsers have the samples with the alpha worked in, so below a small one each is known to a step of that alone.
 fn expectColor(is: Color, comptime format: []const u8, arguments: anytype) !void {
     const text = try std.fmt.allocPrint(testing.allocator, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\">" ++ format ++ "</svg>", arguments);
     defer testing.allocator.free(text);
@@ -139,6 +140,7 @@ test "what a group says of color and visibility holds for what is in it, and no 
         .{ square ++ " fill=\"lime\" visibility=\"hidden\"/>", .{ 0, 0, 0, 0 } },
         .{ "<g visibility=\"hidden\">" ++ square ++ " fill=\"lime\"/></g>", .{ 0, 0, 0, 0 } },
         .{ "<g visibility=\"hidden\">" ++ square ++ " fill=\"lime\" visibility=\"visible\"/></g>", .{ 0, 255, 0, 255 } },
+        // (Safari draws this one.)
         .{ "<g style=\"visibility:collapse\">" ++ square ++ " fill=\"lime\"/></g>", .{ 0, 0, 0, 0 } },
         .{ "<g stroke-width=\"20\" stroke=\"lime\"><path d=\"M0 10h20\" stroke-width=\"inherit\"/></g>", .{ 0, 255, 0, 255 } },
     }) |case| try expectColor(case[1], "{s}", .{case[0]});

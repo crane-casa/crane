@@ -1,6 +1,6 @@
 //! The style sheets of an SVG picture (GitHub #1566). The library that draws these pictures took a declaration for an attribute, whatever its name was, and so a
 //! class whose style names the class was read for ever, and the browser ended. Crane reads the styles itself now, and gives each element what CSS gives it: the
-//! answers here are Chrome 160's.
+//! answers here are those of Chrome 159, Firefox 161 and Safari 27.3, which were asked for each of these drawings.
 
 const std = @import("std");
 const platform = @import("platform");
@@ -133,7 +133,7 @@ test "of all that an element has for a property CSS says what it is given" {
 test "a style sheet is read as CSS is" {
     for (comptime [_][]const u8{
         "<style>/* .a{fill:red} */.a{/**/fill/**/:/**/lime/**/}/* .a{fill:red}</style>" ++ square("class=\"a\""),
-        "<style><![CDATA[ .a > .b { fill : lime ; } ]]></style>" ++ square("class=\"b\""),
+        "<style><![CDATA[ .b { fill : lime ; } ]]></style>" ++ square("class=\"b\""),
         "<style>@import url(a.css);@charset \"x\";.a{fill:lime}</style>" ++ square("class=\"a\""),
         "<style>.a{fill:lime}@media (prefers-color-scheme:dark){.a{fill:red}.a{fill:red}}</style>" ++ square("class=\"a\""),
         "<style>@media print{.a{fill:red}.a{fill:red}}.a{fill:lime}</style>" ++ square("class=\"a\""),
@@ -152,6 +152,17 @@ test "a style sheet is read as CSS is" {
     for (0..40) |i| try text.print(testing.allocator, "{s}.c{d}", .{ if (i == 0) "" else ",", i });
     try text.appendSlice(testing.allocator, "{fill:lime}</style>" ++ comptime square("class=\"c39\""));
     try expectColor(text.items, lime);
+}
+
+test "a rule that asks for more than one class is not one for the last of them" {
+    // (Where the rest is there too, the browsers take the rule and Crane does not.)
+    for (comptime [_][]const u8{
+        "<style>.b{fill:lime}.a .b{fill:red}</style>" ++ square("class=\"b\""),
+        "<style>.b{fill:lime}.a>.b{fill:red}</style><g><g class=\"a\"/>" ++ square("class=\"b\"") ++ "</g>",
+        "<style>.b{fill:lime}.a + .b{fill:red}</style><g class=\"a\">" ++ square("class=\"b\"") ++ "</g>",
+        "<style>.b{fill:lime}.a~.b{fill:red}</style>" ++ square("class=\"a b\""),
+        "<style>.b{fill:lime}rect .b,#a>.b{fill:red}</style>" ++ square("class=\"b\""),
+    }) |content| try expectColor(content, lime);
 }
 
 test "a style sheet is found in a file of any encoding, and behind any prefix" {
