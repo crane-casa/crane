@@ -125,8 +125,8 @@ const script =
 /// count: Exo's lines are 27 high there in Chrome and in WebKit.
 ///
 /// Where Crane is off, the last two numbers are by how much it may be, for a reason: a glyph for three letters - "ffi" - counts as those of the first two and of
-/// the last two here; Lato's Cyrillic pairs are beyond the room that a face has for them; the pairs of a variable font are those of its own weight; and a line
-/// whose letters are of two fonts is as high as both in the browsers.
+/// the last two here; Lato's Cyrillic pairs are beyond the room that a face has for them; and a line whose letters are of two fonts is as high as both
+/// in the browsers.
 const expected =
     \\none is there: 60.22 24.00
     \\exo: 409.25 22.00
@@ -138,15 +138,15 @@ const expected =
     \\inter 100: 113.08 49.00
     \\inter 400: 117.97 49.00
     \\inter 550: 121.00 49.00
-    \\inter 700: 124.00 49.00 0.2
-    \\inter 900: 128.02 49.00 0.2
+    \\inter 700: 124.00 49.00
+    \\inter 900: 128.02 49.00
     \\a rule of one weight: 117.97 49.00
-    \\by a setting: 124.00 49.00 0.2
-    \\a rule that says no weight: 124.00 49.00 0.2
+    \\by a setting: 124.00 49.00
+    \\a rule that says no weight: 124.00 49.00
     \\a rule of weight normal: 117.97 49.00
     \\a rule of some weights, below: 116.34 49.00
-    \\a rule of some weights, above: 121.98 49.00 0.2
-    \\a rule with a setting: 124.00 49.00 0.2
+    \\a rule of some weights, above: 121.98 49.00
+    \\a rule with a setting: 124.00 49.00
     \\and the style has one: 117.97 49.00
     \\a rule that says no width: 122.55 47.00
     \\a rule of width normal: 100.08 47.00
