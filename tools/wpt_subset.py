@@ -657,6 +657,7 @@ INCLUDE = [
     ('uievents/textInput/',   'the textInput event, before the text that the user puts in'),
     ('quirks/classname-query-after-sibling-adoption.html', 'quirks-mode class-name matching after adoption'),
     ('quirks/blocks-ignore-line-height.html', 'how high a line without text is in quirks mode and in limited quirks mode (#1434)'),
+    ('quirks/table-cell-nowrap-minimum-width-calculation.html', 'how wide a cell with nowrap and a width is in quirks mode (#512)'),
     ('quirks/hashless-hex-color/', 'quirks-mode CSS color parsing'),
     ('quirks/unitless-length/', 'quirks-mode CSS length parsing'),
     ('quirks/supports.html',   'quirks-mode CSS.supports and conditional declaration parsing'),
@@ -891,6 +892,7 @@ INCLUDE = [
     ('intersection-observer/observer-callback-arguments.html', 'IntersectionObserver callback this and arguments (no geometry)'),
     ('intersection-observer/callback-cross-realm-report-exception.html', 'IntersectionObserver cross-realm exception reporting (no geometry)'),
     ('intersection-observer/thresholds-frozen-array.html', 'IntersectionObserver.thresholds FrozenArray (no geometry)'),
+    ('intersection-observer/root-is-table-with-overflow-scroll.html', 'an IntersectionObserver whose root is a table (#512)'),
     ('intersection-observer/root-margin-scroll-margin-units.html', 'IntersectionObserver rootMargin/scrollMargin unit serialization (no geometry)'),
     # Lane smalls2 io2 (2026-11-28, main's approval 12:10 AM ET 11-29): run the
     # update intersection observations steps 5-6 (another document; outside the
