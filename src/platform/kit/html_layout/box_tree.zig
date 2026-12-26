@@ -870,6 +870,18 @@ pub const Answers = struct {
 /// (control_text.zig).
 pub const ControlText = struct { index: Index, left: f64, right: f64, height: f64 };
 
+/// A box's room between floats.
+pub const RoomBeside = struct {
+    /// How wide it is for the margin box; NaN where no float is beside the box.
+    width: f64 = nan,
+    /// How wide the first one was that it was laid out in, and how high it came out there, where it reached down to a float that left it less than that:
+    /// NaN for any other box. As long as nothing in it is another it need not be laid out in that room again to see that.
+    first_width: f64 = nan,
+    first_height: f64 = nan,
+
+    const nan = std.math.nan(f64);
+};
+
 /// A document's boxes. Its lists are the Browser's general allocator's, not
 /// an arena's: an arena keeps every buffer a growing list outgrows, and the
 /// tree is updated in place for as long as the document lives ([ruling
@@ -924,10 +936,9 @@ pub const Tree = struct {
     /// block-start side is expected to be the element's 'border-block-start-width' or the rendered legend's margin box size [...], whichever is greater" (HTML
     /// 15.3.12). It is in the box's top padding, which every layout of contents begins behind; what is about the padding or the border itself takes it off.
     legend_rooms: std.AutoArrayHashMapUnmanaged(Index, f64) = .empty,
-    /// How wide the room was for the margin box of each box that was laid out
-    /// between floats (block.zig `besideFloats`; `Flags.beside_floats`): it is laid out
-    /// again when that is another one.
-    rooms: std.AutoArrayHashMapUnmanaged(Index, f64) = .empty,
+    /// The room between floats of each box that was laid out in one (block.zig
+    /// `besideFloats`; `Flags.beside_floats`): it is laid out again when that is another one.
+    rooms: std.AutoArrayHashMapUnmanaged(Index, RoomBeside) = .empty,
     /// The rectangle of an inline box without the lines that the blocks in it
     /// have to themselves, for one that has such a line (`Flags.block_line`):
     /// there it has no box of its own (CSS 2 9.2.1.1), though its rectangle and
@@ -1903,8 +1914,8 @@ pub const Tree = struct {
     }
 
     /// `rooms` of `index`; null for a box that stands beside no float.
-    pub fn setRoom(self: *Tree, allocator: Allocator, index: Index, room: ?f64) Allocator.Error!void {
-        if (room) |width| try self.rooms.put(allocator, index, width) else _ = self.rooms.swapRemove(index);
+    pub fn setRoom(self: *Tree, allocator: Allocator, index: Index, room: ?RoomBeside) Allocator.Error!void {
+        if (room) |one| try self.rooms.put(allocator, index, one) else _ = self.rooms.swapRemove(index);
     }
 
     /// The rendered legend of fieldset `index` goes before all that is before it: "that element is expected to be the first child box" (HTML 15.3.12).
