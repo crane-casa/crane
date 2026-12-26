@@ -71,7 +71,7 @@ Steps can also be run individually (`deps`, `checkout`, `profile`, `build`, `rus
 
 ### Crane's Patches
 
-Four small changes of V8's sources are in [`scripts/v8-patches`](../scripts/v8-patches). Each file says at its top what it repairs, where it comes from, what tests it and with which V8 it goes. Three keep the check for interrupts in loops that V8's optimizing compiler took it out of by mistake, so that a script without end can be ended (GitHub #1613); two of those are V8's own commits, of a later version. The fourth compiles the C++ ABI library in on a Mac too ([below](#1-chromiums-hardened-libc-use_custom_libcxx--true)).
+Five small changes of V8's sources are in [`scripts/v8-patches`](../scripts/v8-patches). Each file says at its top what it repairs, where it comes from, what tests it and with which V8 it goes. Four are for scripts without end, which have to end when they are told to (GitHub #1613). Three of them keep the check for interrupts in loops that V8's optimizing compiler took it out of by mistake, and two of those are V8's own commits, of a later version. One has a loop of V8's other compilers and its interpreter look for interrupts soon enough. The fifth compiles the C++ ABI library in on a Mac too ([below](#1-chromiums-hardened-libc-use_custom_libcxx--true)).
 
 The `checkout` step puts the files that they change back to V8's own and applies them in their order, so a patch that no longer fits ends the build. The archive has them in `patches/`, and `PROVENANCE` names each with its SHA-256. When V8's version changes, a patch whose repair the new version has is deleted. A patch is the last way out, for what neither a flag, a build argument nor the adapter can do, and it is another build of V8: the next `V8_BUILD`.
 

@@ -1,0 +1,85 @@
+Crane's own (GitHub #1612, #1613).
+
+A loop in the code of V8's interpreter, of Sparkplug or of Maglev looks for interrupts only when its function's interrupt budget is used up. The
+budget says when to compile the function anew, so it grows with the function's size. Where there was nothing to decide it was INT_MAX / 2:
+while the function is being compiled, and for a function of more than 60 KB of bytecode, which V8 never optimizes. Such a loop made tens of
+millions of turns before it heard that it was to end: seconds, or minutes where a turn takes long. And a script that the embedder's callback
+terminates at the heap's limit could use up the heap that it was granted to end in before it looked, and V8 ended the process.
+
+- tiering-manager.cc: the budget is 256 KB in both cases, some ten thousand turns of a short loop. The interrupt finds nothing to decide
+  there, and costs a call.
+- heap.cc: when the callback has terminated the script, the budgets of the functions on the stack are used up at once.
+
+Goes when V8 has such a loop look for itself. V8's main had INT_MAX / 2 on December 26, 2026.
+Tested by tests/v8/rel1613_loop_interrupt_test.zig, "a function that is too large to be optimized", and tests/v8/oom418_memory_limit_test.zig,
+"whatever the size of its function".
+
+diff --git a/src/execution/tiering-manager.cc b/src/execution/tiering-manager.cc
+index 6f8f9e0be..0ea1ea036 100644
+--- a/src/execution/tiering-manager.cc
++++ b/src/execution/tiering-manager.cc
+@@ -197,6 +197,11 @@ bool TiersUpToMaglev(std::optional<CodeKind> code_kind) {
+ // operation for forward jump.
+ constexpr int kMaxInterruptBudget = INT_MAX / 2;
+ 
++// The budget where tiering has nothing to decide. A loop in unoptimized or
++// Maglev code looks for interrupts only when its function's budget is used up,
++// so this is how far such a loop runs on after a request to terminate it.
++constexpr int kInterruptBudgetWithoutTiering = 256 * KB;
++
+ int ScaleInterruptBudget(int64_t invocations, int bytecode_length) {
+   int64_t budget = invocations * bytecode_length;
+   return static_cast<int>(std::clamp<int64_t>(budget, 0, kMaxInterruptBudget));
+@@ -223,9 +228,10 @@ int InterruptBudgetFor(Isolate* isolate, std::optional<CodeKind> code_kind,
+   bool tiering_in_progress = function->tiering_in_progress();
+   bool osr_tiering_in_progress = function->osr_tiering_in_progress();
+ 
+-  // Avoid interrupts while we're already tiering.
++  // Avoid interrupts while we're already tiering, but not for good: a frame of
++  // this function may be in a loop.
+   if (tiering_in_progress && !osr_tiering_in_progress) {
+-    return kMaxInterruptBudget;
++    return kInterruptBudgetWithoutTiering;
+   }
+ 
+   // Stretch loop interrupts while tiering is already in progress.
+@@ -293,7 +299,7 @@ int TieringManager::InterruptBudgetFor(
+ 
+   DCHECK(function->has_feedback_vector());
+   if (bytecode_length > v8_flags.max_optimized_bytecode_size) {
+-    return kMaxInterruptBudget;
++    return kInterruptBudgetWithoutTiering;
+   }
+   return ::i::InterruptBudgetFor(
+       isolate,
+diff --git a/src/heap/heap.cc b/src/heap/heap.cc
+index 3db714bc3..52e7089b3 100644
+--- a/src/heap/heap.cc
++++ b/src/heap/heap.cc
+@@ -40,6 +40,7 @@
+ #include "src/debug/debug.h"
+ #include "src/deoptimizer/deoptimizer.h"
+ #include "src/execution/embedder-state.h"
++#include "src/execution/frames-inl.h"
+ #include "src/execution/isolate-utils-inl.h"
+ #include "src/execution/microtask-queue.h"
+ #include "src/execution/v8threads.h"
+@@ -4075,6 +4076,18 @@ bool Heap::InvokeNearHeapLimitCallback() {
+     void* data = near_heap_limit_callbacks_.back().second;
+     size_t heap_limit = callback(data, limits()->max_old_generation_size(),
+                                  limits()->initial_max_old_generation_size());
++    if (isolate()->stack_guard()->CheckTerminateExecution()) {
++      // The callback terminates the script, and grants it the heap to end in.
++      // A loop in unoptimized or Maglev code looks for interrupts only when
++      // its function's budget is used up, and could use up that heap first.
++      for (JavaScriptStackFrameIterator it(isolate()); !it.done();
++           it.Advance()) {
++        Tagged<JSFunction> function = it.frame()->function();
++        if (function->has_feedback_vector()) {
++          function->raw_feedback_cell()->set_interrupt_budget(0);
++        }
++      }
++    }
+     if (heap_limit > limits()->max_old_generation_size()) {
+       limits()->SetMaximumSizes(
+           std::min(heap_limit, kAllocatorLimitOnMaxOldGenerationSize),
