@@ -2,6 +2,7 @@
 const std = @import("std");
 const give_up = @import("give_up");
 const browser_mod = @import("browser");
+const loop_settle = @import("loop_settle.zig");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const engine = @import("engine");
@@ -376,7 +377,7 @@ fn pendingStylesheet() !void {
     try browser.navigate("about:blank", .window);
     const page = browser.current_context orelse return error.NoPage;
     try page.loadHTML("<!doctype html><head></head><body></body>", .{ .base_url = "about:blank" });
-    _ = try browser.runEventLoopBlocking(30);
+    try loop_settle.waitForLoad(browser);
     const realm = browser.getRealm() orelse return error.NoRealm;
     const value = try browser.evaluateScript(
         \\globalThis.cr1FontOrder = []; globalThis.cr1ReadyDone = false;
@@ -394,8 +395,7 @@ fn pendingStylesheet() !void {
     try std.testing.expect(dom.style_sheet_owners.delaysLoadEvent(document));
     dom.style.engine.resource_loading.updateRendering(document);
     try std.testing.expect(!state.ready.fulfilled);
-    _ = try browser.runEventLoopBlocking(120);
-    try std.testing.expect(state.ready.fulfilled);
+    try untilFontsReady(browser);
     const observed = try browser.evaluateScript("JSON.stringify(cr1FontOrder) === '[\"sheet:false\",\"ready\"]'");
     defer observed.release();
     try std.testing.expect(engine.toBoolean(realm, observed.borrow()));
