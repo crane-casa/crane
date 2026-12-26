@@ -29,7 +29,7 @@ pub const Fixture = struct {
     /// parentId and parentFrameId.
     page_id_buffer: [32]u8 = undefined,
 
-    const Options = struct {
+    pub const Options = struct {
         /// The page session's Target.setAutoAttach: its
         /// waitForDebuggerOnStart, or null for no auto-attach.
         page_auto_attach: ?bool = null,
@@ -44,6 +44,8 @@ pub const Fixture = struct {
         /// on the host before anything is asked of it, so the fixture's own
         /// navigation waits that way too. Null: real-time limits.
         give_up: ?BrowserHost.TestGiveUp = null,
+        /// The memory that each agent's script may have (BrowserConfig.js_memory_limit). Null: the engine's own limit.
+        js_memory_limit: ?usize = null,
     };
 
     /// A tab on the site's page; a server on the host's Browser (a context
@@ -52,7 +54,7 @@ pub const Fixture = struct {
     pub fn open(allocator: std.mem.Allocator, options: Options) !Fixture {
         const site = try site_mod.Site.start(allocator);
         errdefer site.stop();
-        const host = try BrowserHost.start(allocator, .{ .platform = .{ .virtual_clock = options.virtual_clock } });
+        const host = try BrowserHost.start(allocator, .{ .platform = .{ .virtual_clock = options.virtual_clock }, .js_memory_limit = options.js_memory_limit });
         errdefer host.stop();
         host.test_give_up = options.give_up;
         const tab = try host.createTab(.{});
