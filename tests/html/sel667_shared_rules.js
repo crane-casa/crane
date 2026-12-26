@@ -301,6 +301,15 @@ globalThis.partsRows = [
   ['the same and a word behind the box', '<div style="width: 60px"><s><u style="padding-right: 30px">aaaa </u><b style="position: absolute"></b><i style="float: left; width: 5px; height: 5px"></i></s> cc</div>', 'b 5,20 0x0'],
   ['the same without the float', '<div style="width: 60px"><s><u style="padding-right: 30px">aaaa </u><b style="position: absolute"></b></s></div>', 'b 0,20 0x0'],
   ['the same without the float, and a word', '<div style="width: 60px"><s><u style="padding-right: 30px">aaaa </u><b style="position: absolute"></b></s> cc</div>', 'b 0,20 0x0'],
+  ['a positioned one behind a space that has no room, and a word', '<div style="width: 32px">aaa <b style="position: absolute"></b>bbb</div>', 'b 0,20 0x0'],
+  ['the space is kept', '<div style="width: 32px; white-space: pre-wrap">aaa <b style="position: absolute"></b>bbb</div>', 'b 0,20 0x0'],
+  ['from right to left', '<div style="width: 32px; direction: rtl">aaa <b style="position: absolute"></b>bbb</div>', 'b 3.1,20 0x0'],
+  ['behind a box that ends with the space', '<div style="width: 32px"><u>aaa </u><b style="position: absolute"></b>bbb</div>', 'b 0,20 0x0'],
+  ['at the end of a box, behind the space', '<div style="width: 32px"><u>aaa <b style="position: absolute"></b></u>bbb</div>', 'b 0,20 0x0'],
+  ['before an empty box', '<div style="width: 32px">aaa <b style="position: absolute"></b><u></u>bbb</div>', 'b 0,20 0x0'],
+  ['behind two kept spaces, one of which has room', '<div style="width: 40px; white-space: pre-wrap">aaa  <b style="position: absolute"></b>bbb</div>', 'b 0,20 0x0'],
+  ['with nothing behind it', '<div style="width: 32px">aaa <b style="position: absolute"></b></div>', 'b 28.9,0 0x0'],
+  ['before a line break', '<div style="width: 32px">aaa <b style="position: absolute"></b><br>bbb</div>', 'b 28.9,0 0x0'],
 ];
 
 // Lines that floats, positioned boxes, line breaks and edges meet at their end, with all rectangles of each element: Chrome's answers, which are Firefox's too but for half a px
