@@ -2628,9 +2628,11 @@ noinline fn outerOf(ctx: *const Context, index: Index, sizes: ?*const Intrinsic)
 /// static position): its record (Tree.positioned) takes it.
 pub fn recordStatic(ctx: *Context, box: Index, static: box_tree.Static) Allocator.Error!void {
     const record = try ctx.tree.positioned.getOrPut(ctx.allocator, box);
-    const room = if (record.found_existing) record.value_ptr.room else static.room;
+    const before: box_tree.Static = if (record.found_existing) record.value_ptr.* else static;
     record.value_ptr.* = static;
-    record.value_ptr.room = room;
+    // (What it was placed with last is its last layout's.)
+    record.value_ptr.room = before.room;
+    record.value_ptr.filled = before.filled;
 }
 
 /// CSS 2 10.3.7 and 10.6.4: each absolutely positioned box, after the flow is
@@ -3011,6 +3013,7 @@ fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
         .y = 0,
         .x_edge = if (tree.get(tree.root).style.direction == .rtl) .last else .first,
         .room = tree.positioned.get(index).?.room,
+        .filled = tree.positioned.get(index).?.filled,
     };
     const origin_x, const origin_y = tree.contentOrigin(static.origin_box);
     // Moved with the relatively positioned inline boxes it was met in.
@@ -3053,9 +3056,16 @@ fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
     }
     // (Nor of what a height is stretched to.)
     if (style_mod.stretchesDown(style)) box.flags.needs_layout = true;
+    const fills_height = down and on_y.isFilledBy(box) and !by_ratio and style.height.kind == .auto;
+    // (Nor whether its insets make a size at all.)
+    const filled: box_tree.Static.Filled = .{ .across = fills_width, .down = fills_height };
+    if (filled != static.filled) {
+        tree.positioned.getPtr(index).?.filled = filled;
+        box.flags.needs_layout = true;
+    }
     ctx.placing = .{
         .width = if (fills_width) leaves_width else null,
-        .height = if (down and on_y.isFilledBy(box) and !by_ratio and style.height.kind == .auto) leaves_height else null,
+        .height = if (fills_height) leaves_height else null,
         .room = room,
         .room_down = room_down,
     };

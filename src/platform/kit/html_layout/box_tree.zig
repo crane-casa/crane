@@ -680,6 +680,12 @@ pub const Static = struct {
     /// (block.Placing.room), which its own style and its containing block do
     /// not say: it has no inset across, and stands where it was met.
     room: f64 = std.math.nan(f64),
+    /// Which of its sizes its insets made there (block.Placing.width, height), which
+    /// they do not say either: whether `justify-self` or `align-self` is of its width
+    /// is by where the lines of its containing block go.
+    filled: Filled = .{},
+
+    pub const Filled = packed struct { across: bool = false, down: bool = false };
 
     /// The left or the top margin edge, the middle, the right or the bottom one.
     pub const Edge = enum(u8) { first, middle, last };
