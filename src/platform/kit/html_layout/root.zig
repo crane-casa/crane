@@ -1582,4 +1582,5 @@ test {
     _ = @import("alternative_test.zig");
     _ = @import("floats_test.zig");
     _ = @import("heights_test.zig");
+    _ = @import("breaks_test.zig");
 }
