@@ -8386,6 +8386,74 @@ test "a positioned box that was met in a container in the columns, and that this
     });
 }
 
+test "a positioned box that nothing in the columns holds stands where its insets say, though the container that it is in begins further down (CSS Fragmentation 3 5.5)" {
+    // (The three browsers are alike.)
+    try test_page.expectPieces(&.{
+        .{
+            .what = "from the end of the page's box",
+            .page =
+            \\<div t=m style="columns:2;column-gap:0;column-fill:auto;height:60px;width:200px"><div style="height:10px"></div><div t=i style="columns:2;column-gap:0;column-fill:auto;height:60px"><div t=p style="position:absolute;bottom:10px;height:7px;width:8px"></div></div></div>
+            ,
+            .browser = "m=0,0,200,60 | i=0,10,100,50 + 100,0,100,10 | p=0,43,8,7",
+        },
+        .{
+            .what = "from its top",
+            .page =
+            \\<div t=m style="columns:2;column-gap:0;column-fill:auto;height:60px;width:200px"><div style="height:10px"></div><div t=i style="columns:2;column-gap:0;column-fill:auto;height:60px"><div t=p style="position:absolute;top:5px;height:7px;width:8px"></div></div></div>
+            ,
+            .browser = "m=0,0,200,60 | i=0,10,100,50 + 100,0,100,10 | p=0,5,8,7",
+        },
+        .{
+            .what = "from its left too",
+            .page =
+            \\<div t=m style="columns:2;column-gap:0;column-fill:auto;height:60px;width:200px"><div style="height:10px"></div><div t=i style="columns:2;column-gap:0;column-fill:auto;height:60px"><div t=p style="position:absolute;bottom:10px;left:3px;height:7px;width:8px"></div></div></div>
+            ,
+            .browser = "m=0,0,200,60 | i=0,10,100,50 + 100,0,100,10 | p=3,43,8,7",
+        },
+    });
+}
+
+test "lines that are no pixel high have a baseline, and their container has it (CSS 2 10.8.1, CSS Multicol 1 5; CSS Align 3 9.1)" {
+    // (Chrome 160 and Firefox 162. In Safari 27.3 the first and the last stand at the top of the line.)
+    try test_page.expectPieces(&.{
+        .{
+            .what = "one line",
+            .page =
+            \\<div t=w>A<div t=c style="line-height:0;display:inline-block;width:50px;columns:2;column-gap:0;column-fill:auto;height:60px">X</div>B</div>
+            ,
+            .browser = "w=0,0,400,65 | c=10,5,50,60",
+        },
+        .{
+            .what = "two",
+            .page =
+            \\<div t=w>A<div t=c style="line-height:0;display:inline-block;width:50px;columns:2;column-gap:0;column-fill:auto;height:60px">X<br>X</div>B</div>
+            ,
+            .browser = "w=0,0,400,65 | c=10,5,50,60",
+        },
+        .{
+            .what = "in a block",
+            .page =
+            \\<div t=w>A<div t=c style="line-height:0;display:inline-block;width:50px;columns:2;column-gap:0;column-fill:auto;height:60px"><div>X</div></div>B</div>
+            ,
+            .browser = "w=0,0,400,65 | c=10,5,50,60",
+        },
+        .{
+            .what = "behind something with a height",
+            .page =
+            \\<div t=w>A<div t=c style="line-height:0;display:inline-block;width:50px;columns:2;column-gap:0;column-fill:auto;height:60px"><div style="height:12px"></div>X</div>B</div>
+            ,
+            .browser = "w=0,0,400,60 | c=10,0,50,60",
+        },
+        .{
+            .what = "balanced",
+            .page =
+            \\<div t=w>A<div t=c style="line-height:0;display:inline-block;width:50px;columns:2;column-gap:0;column-fill:auto;">X</div>B</div>
+            ,
+            .browser = "w=0,0,400,10 | c=10,5,50,0",
+        },
+    });
+}
+
 test "a break that is asked for in a positioned box, where nothing in the columns has a height: what is above it has none either (CSS Fragmentation 3 3.1)" {
     // (Chrome 160 has a break there too, below a column that is 1px high; in Firefox 162 and Safari 27.3 the box is in one column.)
     try test_page.expectPieces(&.{.{
