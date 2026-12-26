@@ -145,6 +145,13 @@ globalThis.lineQuirkRows = [
   ['<div id=t style="overflow: hidden"><i id=i style="float: left">I</i></div>', '30 0 0', null, '34 0 0'],
   ['<div id=t style="line-height: 40px"><i id=i style="line-height: 10px; padding: 3px">x</i></div>', '10 -7', null, '40 8'],
   ['<div id=t style="line-height: 40px"><i id=i style="line-height: 10px; padding: 3px"></i>I</div>', '30 13 0', null, '45 13 0'],
+  // What is in a link at the top of its line, or at the bottom, is there with it (GitHub #1540).
+  ['<div id=t>x<a style="vertical-align: top">I</a></div>', '30 0', null, '34 0'],
+  ['<div id=t><a style="vertical-align: top">I</a></div>', '30 0', null, '34 0'],
+  ['<div id=t>x<a style="vertical-align: bottom">I</a></div>', '30 0', null, '34 0'],
+  ['<div id=t>x<a style="vertical-align: top">y<b style="vertical-align: 10px">z</b></a></div>', '28', null, '28'],
+  ['<div id=t style="line-height: 40px">x<a style="vertical-align: top; line-height: 10px">I</a></div>', '40 0', null, '40 0'],
+  ['<div id=t style="line-height: 10px">x<a style="vertical-align: top; line-height: 40px">I</a></div>', '30 0', null, '45 0'],
 ];
 globalThis.lineQuirks = (rows = lineQuirkRows) => {
   const image = '<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==" width=30 height=30>', wrong = [], frames = [];
