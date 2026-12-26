@@ -2129,6 +2129,7 @@ pub const layout_longhands = [_]Longhand{
     .border_spacing,       .caption_side,        .grid_template_columns,   .grid_template_rows,
     .grid_auto_columns,    .grid_auto_rows,      .grid_template_areas,     .grid_auto_flow,
     .grid_row_start,       .grid_row_end,        .grid_column_start,       .grid_column_end,
+    .font_size_adjust,
 };
 
 const Longhand = css.properties.Longhand;
@@ -2397,6 +2398,14 @@ fn fillFont(computed: Read, out: *LayoutStyle) void {
     fontFamilies(computed.get(.font_family), out);
     const weight = computed.get(.font_weight);
     out.font_weight = if (weight == .number) @floatCast(weight.number) else 400;
+    const adjust = computed.get(.font_size_adjust);
+    // (Computed, it is a metric and a number: css.font_size_adjust `compute`.)
+    if (adjust == .font_size_adjust) if (adjust.font_size_adjust.aspect) |aspect| if (aspect == .number) {
+        out.font_size_adjust = aspect.number;
+        out.font_size_adjust_by = switch (adjust.font_size_adjust.metric) {
+            inline else => |metric| @field(platform.LayoutFontMeasure, @tagName(metric)),
+        };
+    };
     out.font_italic = switch (computed.keyword(.font_style)) {
         .italic, .oblique => true,
         else => computed.get(.font_style) == .font_oblique,
