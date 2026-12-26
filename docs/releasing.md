@@ -129,15 +129,20 @@ gh release view toolchain-zig-0.17.1 --repo crane-casa/crane --json assets -q '.
 
 A library that Crane ships has a public list of what is wrong with it, and whoever wants to end a browser reads it. The newest version says nothing about that: NanoSVG's was pinned, and its list had stood for four months with a drawing in it that ended Crane (GitHub #1566). So **each list is read when a library is pinned or its pin moves, and all of them before each release**, from the day of the last look on: the open issues and pull requests, and the security page. Each finding gets one line in the issue that the release has for it: whether it touches us, and why not. What a page can reach is an issue of its own at once.
 
+**Two lists know all the libraries**, and a flaw may stand in them alone: Brotli's CVE-2026-111497 was in the notes of a release and in no advisory of the project, and strangers used it for two months while Crane had it (GitHub #1595). They are asked for each library by its name, and the names come from [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md), not from memory:
+
+- [CISA's list of flaws that are used](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (also [as JSON](https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json)). One in it that is in a version we ship waits for no batch and no release.
+- [GitHub's advisories](https://github.com/advisories), of every project.
+
 | Library | What is open | Security |
 | :--- | :--- | :--- |
-| V8, and what it bundles (ICU, zlib, Abseil, Highway) | [issues.chromium.org](https://issues.chromium.org/issues?q=status:open%20v8) | the V8 entries of [Chrome's release notes](https://chromereleases.googleblog.com/) since the pinned branch |
-| BoringSSL | [crbug.com/boringssl](https://crbug.com/boringssl) | the same notes |
+| V8, and what it bundles (ICU, zlib, Abseil, Highway) | [issues.chromium.org](https://issues.chromium.org/issues?q=status:open%20v8) | the V8 entries of [Chrome's release notes](https://chromereleases.googleblog.com/) since the pinned version; V8's `git log` names the bug of each, and so says which of them a version has |
+| BoringSSL | [crbug.com/boringssl](https://crbug.com/boringssl) | [its advisories](https://boringssl.googlesource.com/boringssl/+/refs/heads/main/docs/advisories/), and its `git log` of `pki/` and `ssl/` since the pin: not every repair has an advisory |
 | curl | [curl/curl](https://github.com/curl/curl/issues) | [curl.se/docs/security.html](https://curl.se/docs/security.html), by version |
 | nghttp2 | [nghttp2/nghttp2](https://github.com/nghttp2/nghttp2/issues) | [its advisories](https://github.com/nghttp2/nghttp2/security/advisories) |
 | Mbed TLS | [Mbed-TLS/mbedtls](https://github.com/Mbed-TLS/mbedtls/issues) | [its advisories](https://mbed-tls.readthedocs.io/en/latest/security-advisories/) |
 | zlib (Chromium's) | [madler/zlib](https://github.com/madler/zlib/issues) | Chrome's release notes |
-| Brotli | [google/brotli](https://github.com/google/brotli/issues) | the same list |
+| Brotli | [google/brotli](https://github.com/google/brotli/issues) | the notes of [its releases](https://github.com/google/brotli/releases): it publishes no advisories |
 | SQLite | [its forum](https://sqlite.org/forum/forum) | [sqlite.org/cves.html](https://www.sqlite.org/cves.html) |
 | libjpeg-turbo | [libjpeg-turbo/libjpeg-turbo](https://github.com/libjpeg-turbo/libjpeg-turbo/issues) | [its advisories](https://github.com/libjpeg-turbo/libjpeg-turbo/security/advisories) |
 | libwebp | [issues.webmproject.org](https://issues.webmproject.org/issues?q=status:open%20webp), and its `git log` since the pin | Chrome's release notes |
