@@ -15,29 +15,33 @@ const Browser = @import("browser").Browser;
 const testing = std.testing;
 const page_url = "https://put.test/page.html";
 
-/// `realm`'s allocator, whose allocation number `left` fails.
+/// A realm's allocator, whose allocation number `left` fails while it is on. What is made meanwhile keeps a copy of it, and frees its memory by that: so this
+/// is there until the Browser has gone.
 const FailAt = struct {
-    realm: runtime.Context,
-    saved: std.mem.Allocator,
-    left: usize,
+    saved: std.mem.Allocator = testing.allocator,
+    left: usize = 0,
+    on: bool = false,
     failed: bool = false,
 
     fn start(self: *FailAt, realm: runtime.Context, left: usize) void {
-        self.* = .{ .realm = realm, .saved = realm.allocator, .left = left };
+        self.* = .{ .saved = realm.allocator, .left = left, .on = true };
         realm.allocator = .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
     }
 
-    fn end(self: *FailAt) void {
-        self.realm.allocator = self.saved;
+    fn end(self: *FailAt, realm: runtime.Context) void {
+        realm.allocator = self.saved;
+        self.on = false;
     }
 
     fn alloc(context: *anyopaque, len: usize, alignment: std.mem.Alignment, ra: usize) ?[*]u8 {
         const self: *FailAt = @ptrCast(@alignCast(context));
-        if (self.left == 0 and !self.failed) {
-            self.failed = true;
-            return null;
+        if (self.on and !self.failed) {
+            if (self.left == 0) {
+                self.failed = true;
+                return null;
+            }
+            self.left -= 1;
         }
-        self.left -|= 1;
         return self.saved.rawAlloc(len, alignment, ra);
     }
 
@@ -68,16 +72,16 @@ fn answerOf(browser: *Browser) ![]u8 {
 const Heard = struct { refused: usize = 0, nothing: usize = 0 };
 
 /// `call`, an expression that gives a promise, again and again, each time with the next one of the allocations that it makes failing, until none is left.
-fn eachFailing(browser: *Browser, comptime call: []const u8) !Heard {
+fn eachFailing(browser: *Browser, fail: *FailAt, comptime call: []const u8) !Heard {
     const page = browser.current_context orelse return error.NoPage;
+    const realm = browser.getRealm() orelse return error.NoRealm;
     var heard: Heard = .{};
     for (0..500) |n| {
         errdefer std.debug.print("{s}: the allocation that failed was number {d}\n", .{ call, n });
         try page.runScript("globalThis.answer = 'not run'; globalThis.go = () => { answer = 'nothing'; try { " ++ call ++ ".then(() => { answer = 'done'; }, () => { answer = 'refused'; }); } catch { answer = 'refused'; } };");
-        var fail: FailAt = undefined;
-        fail.start(browser.getRealm() orelse return error.NoRealm, n);
+        fail.start(realm, n);
         page.runScript("go();") catch {};
-        fail.end();
+        fail.end(realm);
         const answer = try answerOf(browser);
         defer testing.allocator.free(answer);
         if (std.mem.eql(u8, answer, "refused")) heard.refused += 1;
@@ -90,6 +94,7 @@ fn eachFailing(browser: *Browser, comptime call: []const u8) !Heard {
 }
 
 test "bst598 cache put: whatever has no memory, each record is freed once and the page hears of it" {
+    var fail: FailAt = .{};
     const browser = try Browser.init(testing.allocator, .{ .snapshot_path = "" });
     defer browser.deinit();
     try browser.navigateWithOptions(page_url, .window, .{ .skip_load = true });
@@ -100,9 +105,9 @@ test "bst598 cache put: whatever has no memory, each record is freed once and th
     defer testing.allocator.free(open);
     try testing.expectEqualStrings("open", open);
 
-    const put = try eachFailing(browser, "cache.put('/x', new Response('after'))");
+    const put = try eachFailing(browser, &fail, "cache.put('/x', new Response('after'))");
     // (put() has looked at the body before it reads it, which makes its stream.)
-    const read = try eachFailing(browser, "((r) => { r.body; return r.arrayBuffer(); })(new Response('after'))");
+    const read = try eachFailing(browser, &fail, "((r) => { r.body; return r.arrayBuffer(); })(new Response('after'))");
     errdefer std.debug.print("put() was refused {d} times and silent {d}, arrayBuffer() {d} and {d}\n", .{ put.refused, put.nothing, read.refused, read.nothing });
     // The records, the operation, its slots and the read of the body.
     try testing.expect(put.refused >= 5);
