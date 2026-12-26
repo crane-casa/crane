@@ -12,6 +12,8 @@ WebIDL 3.9's algorithms for these internal methods read the object's supported p
 
 **What Happened**: Lane wrap1 batch 2 was asked to make the handler one per realm (it cost 3,860 B per wrapper) and to show first that script cannot observe it. Writing that proof found the three holes: a test that set `Object.prototype.get` got "hijacked" from `el.children.length`; reading the traps to see what they did with their arguments found the `Reflect` lookups. tests/v8/wrap1_legacy_proxy_traps_test.zig asks one object every internal method before and after each tampering and compares the answers; tests/wpt/crane/wrap1-legacy-platform-object-no-script-calls.html does the same in a page, across an iframe.
 
+**Again (2026-12-25, GitHub #1416)**: the adapter made a DevTools client's remote objects by evaluating the console's `$0` in the page. A page with a variable or an element named `$0` answered for every node that Puppeteer or Playwright resolved: it chose what the client clicked. Rule 3 below is for what the host asks as much as for the binding. The value was in hand all the time, and V8InspectorSession::wrapObject takes it. tests/devtools/cmds1_resolved_node_test.zig asks with five such pages.
+
 **Fix**:
 1. A helper object handed to the engine has NO prototype (`Object::New(isolate, Null(isolate), nullptr, nullptr, 0)`) and gets its fields by CreateDataProperty, never [[Set]]. If it lives longer than one call, freeze it.
 2. Read a field of an engine-made record object with HasOwnProperty, not [[HasProperty]].
