@@ -160,6 +160,9 @@
 //!       one lane pair read both ways in the shadow week (shadow.zig): the
 //!       Mac window's verdict and the Linux instruction job's, row by row;
 //!       its last line, SHADOW:, is held-files.md's. Exit 1 on a disagreement
+//!   perf_bench safari-view --port=<n>
+//!       Safari's engine in a web view of the system, driven as safaridriver is
+//!       (safari_view.zig); what a pin with `stand_in=` launches. macOS only
 //!   perf_bench serve --root=<tests/perf> [--port=<n>]
 //!       the pages alone, for a person to open in a browser
 //!   perf_bench load --engine=crane|chrome --bin=<path> --out=<dir> [--ctx]
