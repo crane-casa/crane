@@ -905,7 +905,8 @@ pub const Animation = struct {
 
     /// The frames it needs, and whether it stays alive.
     pub fn attend(self: *Animation) void {
-        const needs_frame = self.hasPendingTask() or self.queued_events > 0 or self.playState() == .running;
+        const running = self.playState() == .running;
+        const needs_frame = self.hasPendingTask() or self.queued_events > 0 or running;
         const document = self.documentForTiming();
         if (needs_frame) if (document) |d| registry.requestFrameFor(d);
         // A CSS animation that lost its owning element takes its place in
@@ -916,7 +917,7 @@ pub const Animation = struct {
         // Member), until it leaves that set; a CSS animation while its owning
         // element lists it (css_animations; Blink's running_animations_).
         const keep = self.hasPendingTask() or self.queued_events > 0 or self.finish_queued or
-            (self.playState() == .running and document != null) or
+            (running and document != null) or
             (self.isRelevant() and self.targetConnected()) or
             @import("css_transitions.zig").isRunningMember(self) or
             @import("css_animations.zig").isListedMember(self);

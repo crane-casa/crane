@@ -173,16 +173,16 @@ pub fn canceled(animation: *model.Animation) void {
     state.canceled_active_time = timing_mod.activeTime(&both, local, the_phase) orelse 0;
 }
 
-/// The phase now (CSS Animations 2 5.1; CSS Transitions 2 5.1 "the
-/// transition phase").
-fn currentPhase(animation: *const model.Animation, state: *const State) Phase {
-    const effect = animation.effectModel() orelse {
+/// The phase now, of an animation whose effect's is `of_effect`, null without
+/// one (CSS Animations 2 5.1; CSS Transitions 2 5.1 "the transition phase").
+fn currentPhase(animation: *const model.Animation, state: *const State, of_effect: ?timing_mod.Phase) Phase {
+    const phase = of_effect orelse {
         const current = animation.currentTime() orelse return .idle;
         return if (current < 0) .before else .after;
     };
     if (state.kind == .transition and animation.hasPendingTask() and
         (state.previous_phase == .idle or state.previous_phase == .pending)) return .pending;
-    return switch (effect.place().phase) {
+    return switch (phase) {
         .idle => .idle,
         .before => .before,
         .active => .active,
@@ -197,8 +197,9 @@ pub fn update(animation: *model.Animation) void {
     // CSS Animations 2: only when the animation has no pending task.
     if (state.kind == .animation and animation.hasPendingTask()) return;
     const previous = state.previous_phase;
-    const now = currentPhase(animation, state);
-    const iteration = if (animation.effectModel()) |effect| effect.computed().current_iteration else null;
+    const at = if (animation.effectModel()) |effect| effect.computed() else null;
+    const now = currentPhase(animation, state, if (at) |found| found.phase else null);
+    const iteration = if (at) |found| found.current_iteration else null;
     defer {
         state.previous_phase = now;
         state.previous_iteration = iteration;
