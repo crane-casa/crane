@@ -46,10 +46,10 @@ const Memory = struct {
     codec: CodecMemory,
     styles: Styles,
 
-    fn begin(self: *Memory, allocator: std.mem.Allocator, len: usize) void {
-        self.bounded = .{ .child = allocator, .left = most_memory +| memory_per_byte *| len };
+    fn begin(self: *Memory, allocator: std.mem.Allocator, bytes: []const u8) void {
+        self.bounded = .{ .child = allocator, .left = most_memory +| memory_per_byte *| bytes.len };
         self.codec = .{ .allocator = self.bounded.allocator() };
-        self.styles = .{ .allocator = self.bounded.allocator() };
+        self.styles = .{ .allocator = self.bounded.allocator(), .file = bytes };
         self.codec.begin();
     }
 
@@ -110,7 +110,7 @@ fn pixels(width_f: f64, height_f: f64, limits: platform.ImageLimits) ImageError!
 /// nobody's allocator is named for it here.
 pub fn metadata(bytes: []const u8, limits: platform.ImageLimits) ImageError!platform.ImageMetadata {
     var memory: Memory = undefined;
-    memory.begin(std.heap.c_allocator, bytes.len);
+    memory.begin(std.heap.c_allocator, bytes);
     defer memory.end();
     const drawing = try open(&memory, bytes, limits);
     return .{ .width = drawing.width, .height = drawing.height, .sizeless = drawing.ratio >= 0, .ratio = @max(0, drawing.ratio) };
@@ -119,7 +119,7 @@ pub fn metadata(bytes: []const u8, limits: platform.ImageLimits) ImageError!plat
 /// The pixels are OWNED by `allocator`.
 pub fn decode(allocator: std.mem.Allocator, bytes: []const u8, limits: platform.ImageLimits) ImageError!DecodedImage {
     var memory: Memory = undefined;
-    memory.begin(allocator, bytes.len);
+    memory.begin(allocator, bytes);
     defer memory.end();
     const drawing = try open(&memory, bytes, limits);
     const count = @as(u64, drawing.width) * drawing.height;

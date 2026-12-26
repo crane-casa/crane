@@ -164,17 +164,23 @@ const Inherited = struct {
     visible: bool = true,
     fill: Paint = .{},
     stroke: Paint = .{},
+    /// Whether the group is drawn in what is not (`Kind.again`).
+    again: bool = false,
 
     /// The library has a color without its alpha, which is worked into the opacity.
     const Paint = struct { alpha: f32 = 1, opacity: f32 = 1 };
 };
 
-pub const Kind = enum(c_int) { group, shape, gradient };
+pub const Kind = enum(c_int) { group, shape, gradient, again };
 
 /// The styles of one drawing. What it allocates is the decode's, and goes with it
 /// (svg.zig).
 pub const Styles = struct {
     allocator: Allocator,
+    /// The file, and the names in it that something is referred to by, in order, once
+    /// they are asked for.
+    file: []const u8,
+    names: ?std.ArrayList([]const u8) = null,
     /// The sheet that is being read.
     text: std.ArrayList(u8) = .empty,
     /// How many rules there were before: the place of the next one.
@@ -317,8 +323,34 @@ pub const Styles = struct {
         return self.list.items[0 .. self.list.items.len - 1 :null].ptr;
     }
 
-    fn endGroup(self: *Styles) void {
-        _ = self.groups.pop();
+    fn endGroup(self: *Styles) bool {
+        const group = self.groups.pop() orelse return false;
+        return group.again;
+    }
+
+    /// Whether `#name` stands in the file. It is gone through once for all names, as
+    /// bytes: what says the same in another way (an entity, a percent sign) is not found.
+    fn isNamed(self: *Styles, name: []const u8) Allocator.Error!bool {
+        const order = struct {
+            fn before(_: void, a: []const u8, b: []const u8) bool {
+                return std.mem.lessThan(u8, a, b);
+            }
+            fn compare(it: []const u8, other: []const u8) std.math.Order {
+                return std.mem.order(u8, it, other);
+            }
+        };
+        const names = self.names orelse read: {
+            var list: std.ArrayList([]const u8) = .empty;
+            var at: usize = 0;
+            while (std.mem.indexOfScalarPos(u8, self.file, at, '#')) |mark| {
+                at = std.mem.indexOfAnyPos(u8, self.file, mark + 1, white ++ "\"'),;<>") orelse self.file.len;
+                try list.append(self.allocator, self.file[mark + 1 .. at]);
+            }
+            sorting.unstable([]const u8, list.items, {}, order.before);
+            self.names = list;
+            break :read list;
+        };
+        return std.sort.binarySearch([]const u8, names.items, name, order.compare) != null;
     }
 
     /// Works what the element is in and what it says itself into the values that the
@@ -326,6 +358,7 @@ pub const Styles = struct {
     fn handDown(self: *Styles, kind: Kind, values: *Values) Allocator.Error!void {
         const outer: Inherited = if (self.groups.items.len == 0) .{} else self.groups.items[self.groups.items.len - 1];
         var has = outer;
+        has.again = kind == .again;
         self.written = .fixed(&self.written_in);
         if (values.get(.color)) |text| has.color = if (isInitial(text)) .black else colors.parse(text, outer.color) orelse outer.color;
         if (values.get(.visibility)) |text| if (!isInherit(text)) {
@@ -346,7 +379,7 @@ pub const Styles = struct {
         };
         // (A shape has nothing in it that could be seen again.)
         if (kind == .shape and !has.visible) values.of.set(.display, .{ .text = "none" });
-        if (kind == .group) try self.groups.append(self.allocator, has);
+        if (kind == .group or kind == .again) try self.groups.append(self.allocator, has);
     }
 
     /// One paint and its opacity, `outer` being what is handed down of them: a color is
@@ -508,6 +541,10 @@ export fn crane_svg_attributes(styles: *Styles, kind: Kind, given: [*:null]const
     return styles.attributes(kind, given, length) catch null;
 }
 
-export fn crane_svg_group_end(styles: *Styles) callconv(.c) void {
-    styles.endGroup();
+export fn crane_svg_group_end(styles: *Styles) callconv(.c) c_int {
+    return @intFromBool(styles.endGroup());
+}
+
+export fn crane_svg_is_named(styles: *Styles, name: [*:0]const u8) callconv(.c) c_int {
+    return if (styles.isNamed(std.mem.span(name))) |named| @intFromBool(named) else |_| -1;
 }

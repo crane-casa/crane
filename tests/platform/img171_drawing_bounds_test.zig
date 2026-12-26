@@ -368,6 +368,9 @@ test "each allocation of a drawing that fails is an OutOfMemory, with nothing le
     try expectWhole(everything);
     const asked = try checks.sweepAllocations(svg, everything);
     try testing.expect(asked > 60);
+    // An empty element ends even where its beginning has stopped the reader.
+    _ = try checks.sweepAllocations(svg, "<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+    _ = try checks.sweepAllocations(svg, "<svg xmlns=\"http://www.w3.org/2000/svg\"><symbol id=\"a\"><g/></symbol><foreignObject><svg/></foreignObject><use href=\"#a\"/></svg>");
 }
 
 /// A figure of 90 corners that crosses itself, so that the edges change places from line to line.
