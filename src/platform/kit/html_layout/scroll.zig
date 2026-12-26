@@ -45,8 +45,8 @@ pub fn positionOf(tree: *const Tree, positions: *const Positions, index: Index) 
 /// (CSSOM View 1 "scroll an element" steps 2-3): to the left of the origin where
 /// it is right-to-left, and up from it where it is a flex container that begins at
 /// its bottom (`fragments.scrollsTo`).
-pub fn clamped(tree: *Tree, frame: fragments.Frame, index: Index, point: platform.Point) platform.Point {
-    const width, const height, const client = fragments.scrollingArea(tree, frame, index);
+pub fn clamped(tree: *Tree, index: Index, point: platform.Point) platform.Point {
+    const width, const height, const client = fragments.scrollingArea(tree, index);
     const max_x = @max(0, width - client.width);
     const max_y = @max(0, height - client.height);
     const min_x = if (fragments.scrollsTo(.left, tree, index)) 0 - max_x else 0;

@@ -151,11 +151,11 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
         offset.y = y;
     }
     const is_window = standsForWindow(tree, frame, index);
-    const client = clientBox(tree, frame, index, is_window);
+    const client: Rect = if (is_window) .{ .width = frame.viewport.width, .height = frame.viewport.height } else clientBox(tree, index);
     const scroll_width, const scroll_height = if (is_window) windowScrollSize(tree, frame, index) else scrollSize(tree, index, client);
     const scroll_container = hasScrollPosition(tree, index);
     // (A body that scrolls itself does so in its own box, whatever it says of the window.)
-    const room = if (scroll_container and is_window) clientBox(tree, frame, index, false) else client;
+    const room = if (is_window and scroll_container) ownClientBox(tree, index) else client;
     return .{
         .offset = offset,
         .offset_parent = if (parent) |p| tree.get(p).node else .none,
@@ -188,7 +188,10 @@ fn firstCorner(tree: *const Tree, index: Index) struct { f64, f64 } {
 /// box, with nothing else `metrics` reads.
 pub fn sizes(tree: *const Tree, frame: Frame, index: Index) platform.BoxSize {
     const box = tree.get(index);
-    return .{ .offset = .{ .width = box.width, .height = box.height }, .client = clientBox(tree, frame, index, standsForWindow(tree, frame, index)) };
+    return .{
+        .offset = .{ .width = box.width, .height = box.height },
+        .client = if (standsForWindow(tree, frame, index)) .{ .width = frame.viewport.width, .height = frame.viewport.height } else clientBox(tree, index),
+    };
 }
 
 /// The node's content box, placed in its padding box, and its border box's size
@@ -328,20 +331,19 @@ fn contentBox(tree: *const Tree, index: Index) Rect {
 /// Whether the box stands for the window where it is asked how large that is and what there is to
 /// scroll in it (CSSOM View 6): the root, or the body in quirks mode.
 inline fn standsForWindow(tree: *const Tree, frame: Frame, index: Index) bool {
-    return (index == tree.root and frame.quirks != .quirks) or (tree.get(index).html_role == .body and frame.quirks == .quirks);
+    return if (frame.quirks == .quirks) tree.get(index).html_role == .body else index == tree.root;
 }
 
 /// The node's client box (CSSOM View 6, `metrics`' client*): the padding
-/// box less scroll bars - none are rendered here; zero for an inline box;
-/// the viewport's for the root in no-quirks mode and the body in quirks
-/// mode.
+/// box less scroll bars - none are rendered here; zero for an inline box.
+/// What stands for the window (`standsForWindow`) says how large that is, and
+/// not this.
 ///
 /// A field of one line shows its text between its left and right paddings, and
 /// that is its client box across, in Chrome 160 and Firefox 162: a page finds out
 /// by `scrollWidth > clientWidth` that a text is cut off.
-fn clientBox(tree: *const Tree, frame: Frame, index: Index, is_window: bool) Rect {
+inline fn clientBox(tree: *const Tree, index: Index) Rect {
     const box = tree.get(index);
-    if (is_window) return .{ .width = frame.viewport.width, .height = frame.viewport.height };
     if (isInline(box)) return .{};
     const border = box.edges();
     const in_left, const in_right = if (box.replaced == .text_input) .{ box.padding[left], box.padding[right] } else .{ 0, 0 };
@@ -362,12 +364,18 @@ fn scrollSize(tree: *Tree, index: Index, client: Rect) struct { f64, f64 } {
     return .{ @max(client.width, overflow_width), @max(client.height, overflow_height) };
 }
 
+/// `clientBox` where no read of a size waits for it: of a box that scrolls, and of a body that has
+/// that beside the size of the window.
+noinline fn ownClientBox(tree: *const Tree, index: Index) Rect {
+    return clientBox(tree, index);
+}
+
 /// The scroll width and height of what stands for the window (`standsForWindow`): the page's (steps
 /// 4 and 5). But a body in quirks mode that is "potentially scrollable" - its `overflow` is its own,
 /// and not the viewport's - has its own, and the window's size is no part of that (step 7; Chrome
 /// 160, Firefox 162, Safari 27.3).
 fn windowScrollSize(tree: *Tree, frame: Frame, index: Index) struct { f64, f64 } {
-    if (index != tree.root and isScrollContainer(tree, index)) return scrollSize(tree, index, clientBox(tree, frame, index, false));
+    if (index != tree.root and isScrollContainer(tree, index)) return scrollSize(tree, index, ownClientBox(tree, index));
     return viewportScrollingArea(tree, frame);
 }
 
@@ -404,8 +412,8 @@ pub fn viewportScrollingArea(tree: *Tree, frame: Frame) struct { f64, f64 } {
 
 /// The same of `index`'s box, a scroll container, and its client box: its own one, though it is the
 /// body in quirks mode.
-pub fn scrollingArea(tree: *Tree, frame: Frame, index: Index) struct { f64, f64, Rect } {
-    const client = clientBox(tree, frame, index, false);
+pub fn scrollingArea(tree: *Tree, index: Index) struct { f64, f64, Rect } {
+    const client = ownClientBox(tree, index);
     const width, const height = scrollSize(tree, index, client);
     return .{ width, height, client };
 }

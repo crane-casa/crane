@@ -140,7 +140,7 @@ fn shiftOf(tree: *Tree, frame: fragments.Frame, index: Index) Point {
     const view = viewOf(tree, frame, index, scroller);
     const holder = holderOf(tree, index);
     if (holder == box_tree.none) return .{};
-    const around = if (holder == scroller) scrolledArea(tree, frame, scroller) else contentArea(tree, holder);
+    const around = if (holder == scroller) scrolledArea(tree, scroller) else contentArea(tree, holder);
     const x, const y = tree.absolute(index);
     var margin: [4]f64 = undefined;
     // (The one that is asked for: a block's used one takes what is left of the
@@ -195,8 +195,8 @@ fn contentArea(tree: *const Tree, index: Index) [2]Span {
 
 /// All that is in scroll container `index`, less its paddings: what a box right in
 /// it stays in.
-fn scrolledArea(tree: *Tree, frame: fragments.Frame, index: Index) [2]Span {
-    const width, const height, _ = fragments.scrollingArea(tree, frame, index);
+fn scrolledArea(tree: *Tree, index: Index) [2]Span {
+    const width, const height, _ = fragments.scrollingArea(tree, index);
     const box = tree.get(index);
     const content = contentArea(tree, index);
     return .{

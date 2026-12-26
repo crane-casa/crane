@@ -1233,10 +1233,10 @@ pub const Layout = struct {
     fn scrollElement(self: *Layout, document: LayoutNode, node: LayoutNode, point: platform.Point) void {
         const doc, const index = self.scrollerOf(document, node) orelse return;
         if (!fragments.hasScrollPosition(&doc.tree, index)) return;
-        const frame = self.frameOf(document, doc);
+        _ = self.frameOf(document, doc);
         self.measureText(doc, index);
         // Out of memory: it stays where it is.
-        self.keepPosition(doc, node, scroll.clamped(&doc.tree, frame, index, point)) catch {};
+        self.keepPosition(doc, node, scroll.clamped(&doc.tree, index, point)) catch {};
     }
 
     fn keepPosition(self: *Layout, doc: *DocumentLayout, node: LayoutNode, point: platform.Point) Allocator.Error!void {
@@ -1381,7 +1381,7 @@ pub const Layout = struct {
         const node: LayoutNode = .{ .id = doc.positions.keys()[i] };
         const was = doc.positions.values()[i];
         self.measureText(doc, index);
-        const now = scroll.clamped(&doc.tree, doc.frame, index, was);
+        const now = scroll.clamped(&doc.tree, index, was);
         if (now.x == was.x and now.y == was.y) return;
         doc.scrolls += 1;
         if (now.x == 0 and now.y == 0) doc.positions.swapRemoveAt(i) else doc.positions.values()[i] = now;

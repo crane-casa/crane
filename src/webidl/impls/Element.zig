@@ -1436,14 +1436,14 @@ pub fn get_scrollLeft(instance: *runtime.Instance) anyerror!f64 {
 pub fn get_scrollWidth(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    return scrollLength(instance, .width);
+    return scrollLength(instance, dom.instance_bridge.getNodeBase(instance) orelse return 0, .width);
 }
 
 /// Getter for scrollHeight (CSSOM View 6): as scrollWidth, for the height.
 pub fn get_scrollHeight(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    return scrollLength(instance, .height);
+    return scrollLength(instance, dom.instance_bridge.getNodeBase(instance) orelse return 0, .height);
 }
 
 /// Getter for clientTop (CSSOM View 6): the top border's width (and a
@@ -1452,14 +1452,14 @@ pub fn get_scrollHeight(instance: *runtime.Instance) anyerror!i32 {
 pub fn get_clientTop(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    return clientLength(instance, .y);
+    return clientLength(instance, dom.instance_bridge.getNodeBase(instance) orelse return 0, .y);
 }
 
 /// Getter for clientLeft (CSSOM View 6): as clientTop, for the left border.
 pub fn get_clientLeft(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    return clientLength(instance, .x);
+    return clientLength(instance, dom.instance_bridge.getNodeBase(instance) orelse return 0, .x);
 }
 
 /// Getter for clientWidth
@@ -1472,7 +1472,7 @@ pub fn get_clientLeft(instance: *runtime.Instance) anyerror!i32 {
 pub fn get_clientWidth(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    return clientLength(instance, .width);
+    return clientLength(instance, dom.instance_bridge.getNodeBase(instance) orelse return 0, .width);
 }
 
 /// Getter for clientHeight
@@ -1480,23 +1480,26 @@ pub fn get_clientWidth(instance: *runtime.Instance) anyerror!i32 {
 pub fn get_clientHeight(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    return clientLength(instance, .height);
+    return clientLength(instance, dom.instance_bridge.getNodeBase(instance) orelse return 0, .height);
 }
 
 /// A length of the element's client box, the renderer's; 0 with no box. Its
-/// sizes alone: no position or scroll extent (GitHub #585).
-fn clientLength(instance: *runtime.Instance, comptime length: enum { x, y, width, height }) i32 {
-    const size = @import("html").layout_reads.boxSize(instance) orelse return switch (length) {
-        .x, .y => 0,
-        .width => lengthOfWindow(instance, .width, .client),
-        .height => lengthOfWindow(instance, .height, .client),
+/// sizes alone: no position or scroll extent (GitHub #585). `node` is the
+/// element's.
+fn clientLength(instance: *runtime.Instance, node: *const dom.NodeBase, comptime length: enum { x, y, width, height }) i32 {
+    const size = @import("html").layout_reads.boxSizeOf(instance, node) orelse {
+        if (length == .x or length == .y or !isNextToDocument(node)) return 0;
+        return lengthOfWindow(instance, node, if (length == .width) .width else .height, .client);
     };
     return roundedLength(@field(size.client, @tagName(length)));
 }
 
 /// A length of the element's scrolling area, the renderer's; 0 with no box.
-fn scrollLength(instance: *runtime.Instance, comptime length: enum { width, height }) i32 {
-    const box = @import("html").layout_reads.layoutBox(instance) orelse return lengthOfWindow(instance, if (length == .width) .width else .height, .scroll);
+fn scrollLength(instance: *runtime.Instance, node: *const dom.NodeBase, comptime length: enum { width, height }) i32 {
+    const box = @import("html").layout_reads.layoutBoxOf(instance, node) orelse {
+        if (!isNextToDocument(node)) return 0;
+        return lengthOfWindow(instance, node, if (length == .width) .width else .height, .scroll);
+    };
     return roundedLength(@field(box, "scroll_" ++ @tagName(length)));
 }
 
@@ -1504,12 +1507,10 @@ fn scrollLength(instance: *runtime.Instance, comptime length: enum { width, heig
 /// mode the body. scrollWidth and scrollHeight have the page's size there (CSSOM View 6, steps 4 and
 /// 5), before step 6 has 0 for no box. clientWidth and clientHeight ask for the box first, and
 /// Chrome 160, Firefox 162 and Safari 27.3 have the window's all the same (GitHub #1747). 0 for any
-/// other element.
-noinline fn lengthOfWindow(instance: *runtime.Instance, comptime length: enum { width, height }, comptime of: enum { client, scroll }) i32 {
-    const node = dom.instance_bridge.getNodeBase(instance) orelse return 0;
+/// other element. `node` is the element's, and next to its document (`isNextToDocument`).
+noinline fn lengthOfWindow(instance: *runtime.Instance, node: *const dom.NodeBase, comptime length: enum { width, height }, comptime of: enum { client, scroll }) i32 {
     const parent = node.parent_node orelse return 0;
     const root = if (parent.node_type == dom.NodeBase.DOCUMENT_NODE) node else parent;
-    if (root != node and (root.parent_node orelse return 0).node_type != dom.NodeBase.DOCUMENT_NODE) return 0;
     const window = viewportWindowOf(instance) orelse return 0;
     const own = switch (length) {
         .width => interfaces.Window.get_innerWidth(window),
@@ -1517,33 +1518,41 @@ noinline fn lengthOfWindow(instance: *runtime.Instance, comptime length: enum { 
     } catch return 0;
     if (of == .client or root == node) return own;
     // (A body that is not shown is in a page that may be larger than the window without it.)
-    return @max(own, scrollLength(root.registeredInstance() orelse return own, if (length == .width) .width else .height));
+    return @max(own, scrollLength(@constCast(root).registeredInstance() orelse return own, root, if (length == .width) .width else .height));
+}
+
+/// Whether `node` is the child of a document or the child of one: the root element and the body are
+/// no further in. An element that has no box is asked this first, for most are.
+inline fn isNextToDocument(node: *const dom.NodeBase) bool {
+    const parent = node.parent_node orelse return false;
+    if (parent.node_type == dom.NodeBase.DOCUMENT_NODE) return true;
+    return (parent.parent_node orelse return false).node_type == dom.NodeBase.DOCUMENT_NODE;
 }
 
 // The same as direct members (codegen/direct_members.zig).
 
 pub fn direct_scrollWidth(element: *const dom.NodeBase) error{AskGeneric}!i32 {
-    return scrollLength(try measured(element), .width);
+    return scrollLength(try measured(element), element, .width);
 }
 
 pub fn direct_scrollHeight(element: *const dom.NodeBase) error{AskGeneric}!i32 {
-    return scrollLength(try measured(element), .height);
+    return scrollLength(try measured(element), element, .height);
 }
 
 pub fn direct_clientTop(element: *const dom.NodeBase) error{AskGeneric}!i32 {
-    return clientLength(try measured(element), .y);
+    return clientLength(try measured(element), element, .y);
 }
 
 pub fn direct_clientLeft(element: *const dom.NodeBase) error{AskGeneric}!i32 {
-    return clientLength(try measured(element), .x);
+    return clientLength(try measured(element), element, .x);
 }
 
 pub fn direct_clientWidth(element: *const dom.NodeBase) error{AskGeneric}!i32 {
-    return clientLength(try measured(element), .width);
+    return clientLength(try measured(element), element, .width);
 }
 
 pub fn direct_clientHeight(element: *const dom.NodeBase) error{AskGeneric}!i32 {
-    return clientLength(try measured(element), .height);
+    return clientLength(try measured(element), element, .height);
 }
 
 fn roundedLength(value: f64) i32 {
