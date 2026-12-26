@@ -8143,9 +8143,11 @@ pub fn generatedPseudos(element: *runtime.Instance) GeneratedPseudos {
 
 /// generatedPseudos as a layout needs them: an outside ::marker takes no
 /// space in its list item's flow (CSS Lists 3 3.1; Blink places it beside
-/// the first line, outside the content box), so only an inside marker is
-/// looked at - an outside one's style is never resolved for a geometry
-/// read (the platform layout's LayoutSource.children).
+/// the first line, outside the content box), so an inside marker is
+/// looked at, and an outside one that may be a picture, which may be higher
+/// than the item's own letters (GitHub #1708). The style of any other is
+/// never resolved for a geometry read (the platform layout's
+/// LayoutSource.children).
 pub fn generatedPseudosForLayout(element: *runtime.Instance) GeneratedPseudos {
     return generatedPseudosWith(element, false, null);
 }
@@ -8192,9 +8194,19 @@ fn generatedPseudosOf(element: *runtime.Instance, style: *const ComputedStyle, o
     // user agent's list-style makes it.
     if (cached.generated.before) out.before = pseudoGenerates(element, "before", true, reader, failed);
     if (cached.generated.after) out.after = pseudoGenerates(element, "after", true, reader, failed);
-    if (display.list_item and (outside_markers or generated_text.isInside(style))) out.marker = pseudoGenerates(element, "marker", false, reader, failed);
+    if (display.list_item and (outside_markers or generated_text.isInside(style) or mayBePictured(element, style, &cached))) out.marker = pseudoGenerates(element, "marker", false, reader, failed);
     if (inTopLayerOf(element) and style.keyword(.overlay) == .auto) out.backdrop = pseudoGenerates(element, "backdrop", false, reader, failed);
     return out;
+}
+
+/// Whether the marker of the list item `element`, whose style is `style`, may be a picture: its `list-style-image`, or one in the `content` that a rule gives it.
+fn mayBePictured(element: *runtime.Instance, style: *const ComputedStyle, cached: *const element_style.Cached) bool {
+    if (generated_text.hasMarkerImage(style)) return true;
+    if (!cached.generated.marker) return false;
+    // (Most of those rules are for its color.)
+    const node = instance_bridge.getNodeBase(element) orelse return true;
+    const engine = invalidation.engineOfNode(node.getNodeDocument() orelse return true) orelse return true;
+    return engine.picturedPseudos().contains(.marker);
 }
 
 /// The pseudo-element `name` of `element` has a box: its display is not
@@ -8225,7 +8237,7 @@ fn contentGenerates(style: *const ComputedStyle, needs_list: bool, is_marker: bo
     if (needs_list) return false;
     if (content == .keyword and content.keyword == .none) return false;
     // CSS Lists 3 3.2: a marker with nothing in it has no box.
-    return !is_marker or generated_text.Marker.of(style) != .nothing;
+    return !is_marker or generated_text.Marker.of(style) != .nothing or generated_text.hasMarkerImage(style);
 }
 
 pub fn inTopLayerOf(element: *runtime.Instance) bool {

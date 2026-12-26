@@ -70,6 +70,7 @@ const svg_lengths = @import("svg_lengths.zig");
 const svg_reflection = @import("svg_reflection.zig");
 const svg_values = @import("svg_values.zig");
 const generated_text = @import("style/generated_text.zig");
+const generated_pictures = @import("style/generated_pictures.zig");
 const svg_geometry = @import("svg_geometry.zig");
 const top_layer = @import("top_layer.zig");
 
@@ -170,6 +171,8 @@ pub const Source = struct {
     steps: std.ArrayList(platform.LayoutStep) = .empty,
     /// The tracks, names and areas of its grid, and its place in one.
     grids: std.heap.ArenaAllocator,
+    /// The pictures among what is written in it.
+    pictures: std.ArrayList(platform.LayoutPicture) = .empty,
     /// The Browser's platform, which `revision` reads the environment's
     /// revision from (html.platform_state sets it with the source): a
     /// read's revision asks no supplement lookup for it.
@@ -238,6 +241,7 @@ pub const Source = struct {
         self.scratch.deinit(self.allocator);
         self.steps.deinit(self.allocator);
         self.grids.deinit();
+        self.pictures.deinit(self.allocator);
     }
 
     /// Whether the element of number `id`, whose style is `values`, remembers how large it is (a `contain-intrinsic-*` of it says `auto`), or did until now
@@ -1001,7 +1005,7 @@ pub fn generatedTextOf(source: *Source, element: *Instance, pseudo: Pseudo) []co
 /// What is written in a pseudo-element's box: the strings of its computed `content` (CSS Content 3 1), and among them the values of counters and
 /// the marks of quotations, which are counted over the whole document (dom.style.generated_text; GitHub #1187); in a ::marker without a
 /// `content` of its own the string or the number that `list-style-type` says (CSS Lists 3 3.2). A symbol is drawn, and nothing is written for it
-/// (`markerRoom`). Images are left out (APPROXIMATION).
+/// (`markerRoom`), nor for a picture (`picturesIn`).
 fn generatedText(source: *Source, id: LayoutNode, resolved: Resolved) style_engine.Error![]const u8 {
     const held = (try source.readStyleOf(resolved.node, pseudoName(resolved.pseudo))) orelse return "";
     defer held.release();
@@ -1017,7 +1021,7 @@ fn generatedText(source: *Source, id: LayoutNode, resolved: Resolved) style_engi
     }
     if (resolved.pseudo != .marker) return "";
     comptime checkRead(.list_style_type);
-    comptime checkRead(.list_style_image);
+    if (try markerPicture(resolved.node, held.style) != null) return "";
     switch (generated_text.Marker.of(held.style)) {
         .nothing, .bullet, .disclosure => return "",
         .number => return countedText(source, id, resolved.node),
@@ -1028,6 +1032,40 @@ fn generatedText(source: *Source, id: LayoutNode, resolved: Resolved) style_engi
             return source.scratch.items;
         },
     }
+}
+
+/// The pictures among what is written in the box of the pseudo-element `id`, whose style is `computed`, go to `source.pictures` (LayoutStyle.pictures): those of its
+/// `content` (CSS Content 3 2), or in a ::marker without one of its own the `list-style-image` of its item (CSS Lists 3 3.3).
+fn picturesIn(source: *Source, id: LayoutNode, resolved: Resolved, computed: *const ComputedStyle) style_engine.Error!void {
+    const value = (Read{ .style = computed }).get(.content);
+    if (value != .content) {
+        if (resolved.pseudo != .marker) return;
+        const size = (try markerPicture(resolved.node, computed)) orelse return;
+        return source.pictures.append(source.allocator, .{ .size = size });
+    }
+    const content = value.content;
+    if (!generated_text.hasPicture(content)) return;
+    const document = documentOf(bridge.getNodeBase(resolved.node) orelse return) orelse return;
+    const counted = generated_text.isCounted(value);
+    if (counted) _ = try countedText(source, id, resolved.node);
+    var at: usize = 0;
+    for (if (content.alternate) |alternate| content.items[0..alternate] else content.items, 0..) |*item, i| switch (item.kind) {
+        .text => at += item.text.len,
+        .image => {
+            const size = (try generated_pictures.ofContent(document, item, id.id)) orelse continue;
+            try source.pictures.append(source.allocator, .{ .at = @intCast(if (counted) generated_text.placeOf(document, id.id, i) else at), .size = size });
+        },
+        else => {},
+    };
+}
+
+/// The picture that the marker of the list item `element` is, by `computed`, the marker's style or its item's; null for one that is as its `list-style-type` says.
+fn markerPicture(element: *Instance, computed: *const ComputedStyle) style_engine.Error!?platform.NaturalSize {
+    comptime checkRead(.list_style_image);
+    if (!generated_text.hasMarkerImage(computed)) return null;
+    const document = documentOf(bridge.getNodeBase(element) orelse return null) orelse return null;
+    const read: Read = .{ .style = computed };
+    return generated_pictures.ofMarker(document, read.get(.list_style_image), px(read.get(.font_size)), idOf(element, .marker).id);
 }
 
 fn countedText(source: *Source, id: LayoutNode, element: *Instance) style_engine.Error![]const u8 {
@@ -1046,14 +1084,15 @@ fn countedText(source: *Source, id: LayoutNode, element: *Instance) style_engine
 /// square, and the triangle of a summary, are, and how far what follows stands from them. No specification says it (CSS Counter Styles 3 6.3
 /// leaves the look of the symbols to the browser), and the browsers differ: this is Blink's, whose sizes hang on the font alone
 /// (ListMarker::WidthOfSymbol and InlineMarginsForInside, list_marker.cc). In Gecko a symbol is as wide as its glyph and a space, in WebKit the
-/// distance is the rest of the font's ascent. The font's ascent is the renderer's to know: 0.9 em here (APPROXIMATION).
-fn markerRoom(marker: *const ComputedStyle, out: *LayoutStyle) void {
+/// distance is the rest of the font's ascent. The font's ascent is the renderer's to know: 0.9 em here (APPROXIMATION). What follows a picture stands 7 px
+/// from it, as in Chrome 160 and Safari 27.3 (8 px in Firefox 162).
+fn markerRoom(marker: *const ComputedStyle, is_picture: bool, out: *LayoutStyle) void {
     const read: Read = .{ .style = marker };
     if (read.get(.content) == .content) return;
     const size = px(read.get(.font_size));
-    if (size == 0) return;
+    if (size == 0 and !is_picture) return;
     const Room = struct { before: f64 = 0, wide: f64, after: f64 };
-    const room: Room = switch (generated_text.Marker.of(marker)) {
+    const room: Room = if (is_picture) .{ .wide = 0, .after = 7 } else switch (generated_text.Marker.of(marker)) {
         // In whole px, as Blink reckons.
         .bullet => .{ .before = -1, .wide = @floor((@floor(@round(size * 0.9) * 2 / 3) + 1) / 2) + 2, .after = size },
         .disclosure => .{ .wide = 0.66 * size, .after = 0.4 * size },
@@ -1218,6 +1257,26 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         noteOutOfMemory(source);
         return false;
     };
+    source.pictures.clearRetainingCapacity();
+    switch (resolved.pseudo) {
+        .before, .after, .marker => picturesIn(source, id, resolved, held.style) catch {
+            noteOutOfMemory(source);
+            return false;
+        },
+        // The marker of an item whose `list-style-type` is `none` is a picture or nothing.
+        .none => if (out.display.list_item and !out.list_style_none and isNone(held.style.get(.list_style_type))) {
+            const picture = markerPicture(resolved.node, held.style) catch {
+                noteOutOfMemory(source);
+                return false;
+            };
+            out.list_style_none = picture == null;
+        },
+        .backdrop => {},
+    }
+    if (source.pictures.items.len != 0) {
+        out.pictures = source.pictures.items.ptr;
+        out.picture_count = std.math.cast(u16, source.pictures.items.len) orelse std.math.maxInt(u16);
+    }
     const state = element_style.existingOf(resolved.node);
     // The layout is told of an element that comes to the document by its style only if it has a style state (invalidation.markInserted):
     // any other has no box yet.
@@ -1232,7 +1291,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         if (state) |s| if (s.cached) |*cached| if (generated_text.isInside(cached.style)) {
             out.list_style_position = .inside;
         };
-        markerRoom(held.style, out);
+        markerRoom(held.style, source.pictures.items.len != 0, out);
     }
     if (resolved.pseudo == .none) {
         const now = source.stateOf(id, resolved.node, held.style);
