@@ -870,7 +870,8 @@ test "a seed is one page, and what is drawn is what a parser reads: a list has i
     var tables: usize = 0;
     var canvases: usize = 0;
     var legends: usize = 0;
-    for ([_]u8{ 1, 2, 3, 4 }) |parts| for (0..500) |seed| {
+    var columns: usize = 0;
+    for ([_]u8{ 1, 2, 3, 4, 5 }) |parts| for (0..500) |seed| {
         const case = try drawn(arena, seed, parts);
         const text = try markup(arena, case);
         try testing.expectEqualStrings(text, try markup(arena, try drawn(arena, seed, parts)));
@@ -886,11 +887,14 @@ test "a seed is one page, and what is drawn is what a parser reads: a list has i
         try testing.expect(parts >= 2 or std.mem.indexOf(u8, text, "flex") == null and std.mem.indexOf(u8, text, "position") == null);
         try testing.expect(parts >= 3 or std.mem.indexOf(u8, text, "grid") == null and std.mem.indexOf(u8, text, "aspect-ratio") == null);
         const has_legend = std.mem.indexOf(u8, text, "<fieldset") != null and std.mem.indexOf(u8, text, "<legend") != null;
-        try testing.expect(parts == 4 or !has_legend and std.mem.indexOf(u8, text, "align=") == null);
+        try testing.expect(parts >= 4 or !has_legend and std.mem.indexOf(u8, text, "align=") == null);
         legends += @intFromBool(has_legend);
+        const has_columns = std.mem.indexOf(u8, text, "\"columns:") != null or std.mem.indexOf(u8, text, ";columns:") != null;
+        try testing.expect(parts >= 5 or !has_columns and std.mem.indexOf(u8, text, "break-before") == null and std.mem.indexOf(u8, text, "column-span") == null);
+        columns += @intFromBool(has_columns);
     };
     try testing.expect(tables > 40 and canvases > 40);
-    try testing.expect(legends > 100);
+    try testing.expect(legends > 200 and columns > 100);
 }
 
 test "a table that differs is made a block with its cells' contents where that is enough" {
