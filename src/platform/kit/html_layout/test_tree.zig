@@ -123,6 +123,8 @@ pub const TestTree = struct {
     /// How often a transform was asked for (LayoutSource.transform), and the corners
     /// of a box (LayoutSource.corners).
     transforms_asked: u64 = 0,
+    /// And how large the box was that it was asked for last.
+    transform_size: platform.Size = .{},
     corners_asked: u64 = 0,
     /// How often a clip path was (LayoutSource.clipPathAt), and what it was told the
     /// last time.
@@ -403,9 +405,10 @@ pub const TestTree = struct {
         return @intCast(list.len);
     }
 
-    fn transformOf(context: ?*anyopaque, node: LayoutNode, _: *const platform.TransformBox, out: *platform.BoxTransforms) callconv(.c) bool {
+    fn transformOf(context: ?*anyopaque, node: LayoutNode, box: *const platform.TransformBox, out: *platform.BoxTransforms) callconv(.c) bool {
         const self = of(context);
         self.transforms_asked += 1;
+        self.transform_size = .{ .width = box.width, .height = box.height };
         out.* = (self.nodeOf(node) orelse return false).moves;
         return true;
     }
