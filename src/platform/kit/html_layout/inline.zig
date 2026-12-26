@@ -37,6 +37,7 @@ const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
 const line_order = @import("line_order.zig");
 const line_breaks = @import("line_breaks.zig");
+const columns = @import("columns.zig");
 const style_mod = @import("style.zig");
 const text_metrics = @import("text_metrics.zig");
 
@@ -995,6 +996,21 @@ const Breaker = struct {
             .word, .space, .open, .close, .forced_break, .word_break => {},
         };
         if (collector.has_block) self.result.flow = self.stack.finish();
+        if (tree.has_columns) try self.keepBoxes(pieces);
+    }
+
+    /// Where each line is, in a tree with columns: one of these may end between two (columns.zig).
+    noinline fn keepBoxes(self: *const Breaker, pieces: []const Piece) Allocator.Error!void {
+        const general = self.ctx.allocator;
+        const list = try general.alloc(columns.LineBox, self.lines.items.len);
+        errdefer general.free(list);
+        for (list, self.lines.items) |*own, *line| own.* = .{
+            .top = line.top,
+            .bottom = line.top + line.height,
+            .baseline = line.baseline,
+            .block = if (line.block) pieces[line.start].box else box_tree.none,
+        };
+        try self.ctx.tree.keepLineBoxes(general, self.index, list);
     }
 
     /// The band of a line whose top is `y` below the container's content

@@ -36,6 +36,7 @@ const sorting = @import("sorting");
 const builtin = @import("builtin");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
+const columns = @import("columns.zig");
 const block = @import("block.zig");
 const flex = @import("flex.zig");
 const table = @import("table.zig");
@@ -88,6 +89,7 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platfo
         .read = .{ .verify = verify_numbers },
     };
     pass.tree.passes +%= 1;
+    const had_columns = pass.tree.has_columns;
     pass.builder.read = &pass.read;
     pass.builder.seen = &pass.checked;
     defer pass.read.deinit(&doc.tree, allocator);
@@ -121,12 +123,17 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platfo
     doc.reports.clearRetainingCapacity();
     std.mem.swap(std.ArrayList(root_mod.Report), &doc.reports, &doc.postponed);
     reader.boxesMade(document);
+    // (Nobody has said where the lines are of what was laid out while there were no columns:
+    // columns.zig.)
+    if (pass.tree.has_columns and !had_columns) return error.Whole;
     for (try table_borders.resolveAll(pass.tree, allocator, scratch)) |index| try pass.markLayout(index);
     // The fragments of the boxes that went, before the new ones' are added.
     try pass.tree.compactFragments(allocator);
     var fresh: block.Fresh = try .init(scratch, pass.tree);
     pass.ctx.fresh = &fresh;
     try pass.markBodies();
+    try pass.markAcross();
+    if (pass.tree.containers_moved) try pass.markNested();
     try pass.layOutRoots();
     try block.layoutPositioned(&pass.ctx);
     rechecks.placed += pass.ctx.placed;
@@ -1613,6 +1620,8 @@ const Pass = struct {
         try self.restyleLevel(index, old, new);
         if (old.z_index != new.z_index or old.z_index_auto != new.z_index_auto or old.stacks != new.stacks or old.holds != new.holds or old.order != new.order or old.display.inner != new.display.inner) self.paint_order_stale = true;
         if (new.clip_path) tree.has_clip_paths = true;
+        try tree.hearColumns(self.allocator, index, new);
+        if (columns.asksFor(old)) tree.containers_moved = true;
         if (old.transformed or new.transformed) {
             // Where it is seen, what is around it reaches (fragments.extent).
             tree.any_moved = true;
@@ -2038,9 +2047,10 @@ const Pass = struct {
             // change that is deeper in the tree may have their container laid out before that.
             if (at != none) tree.outdateAround(at);
             while (at != none) : (at = tree.get(at).parent) {
-                // (A table hears of what is in a cell from that: `table.answersAsBefore`.)
+                // (A table hears of what is in a cell from that: `table.answersAsBefore`. Where a column
+                // ends is of all that is in it: columns.zig.)
                 const by_contents = tree.get(at).flags.shrink and tree.get(at).part() != .table;
-                if (by_contents or (has_items and flex.isMeasuredOtherwise(tree, at))) try self.markLayout(at);
+                if (by_contents or (has_items and flex.isMeasuredOtherwise(tree, at)) or (tree.has_columns and tree.columns.contains(at))) try self.markLayout(at);
             }
         }
         var order: std.ArrayList(Root) = .empty;
@@ -2106,6 +2116,37 @@ const Pass = struct {
         // (The box of the one before may be gone, and its place be another one's.)
         for ([_]Index{ before, now }) |body| {
             if (body != none and !tree.get(body).flags.free and tree.get(body).html_role == .body) try self.markLayout(body);
+        }
+    }
+
+    /// A box stands across the columns of another container than it did, or of none any more, for what its own style says or that of a box between the two
+    /// (`columns.spannedBy`): it is as wide as something else then, and its margins are one with others. So it is laid out again, and what it is in.
+    fn markAcross(self: *Pass) Error!void {
+        const tree = self.tree;
+        var n = tree.across.count();
+        while (n != 0) {
+            n -= 1;
+            const index = tree.across.keys()[n];
+            const was = tree.across.values()[n];
+            const now = columns.spannedBy(tree, tree.get(index));
+            if (tree.get(index).style.column_span) tree.across.values()[n] = now else tree.across.swapRemoveAt(n);
+            if (now == was) continue;
+            // (Up to both, where one is in the other. The one before may be gone.)
+            var ends = @as(u8, @intFromBool(now != none)) + @intFromBool(was != none);
+            var at = index;
+            while (at != none and ends != 0) : (at = tree.get(at).parent) {
+                try self.markLayout(at);
+                if (at == now or at == was) ends -= 1;
+            }
+        }
+    }
+
+    /// A multi-column container is in more others than it was, or in fewer: what is in its own columns may be parted there now, or not any more.
+    noinline fn markNested(self: *Pass) Error!void {
+        const tree = self.tree;
+        tree.containers_moved = false;
+        for (tree.columns.keys(), tree.columns.values()) |index, *kept| {
+            if (columns.countAround(tree, index) != kept.around) try self.markLayout(index);
         }
     }
 
@@ -2199,7 +2240,10 @@ const Pass = struct {
             }
             if (tree.get(x).parent != none) tree.invalidateOverflow(tree.get(x).parent);
             if (Outcome.of(tree.get(x)).eql(before)) return;
-            x = try self.upTo(x, tree.frameOf(x));
+            // (What was laid out just now is asked again, and most boxes are laid out for that again: what is in them answers from what it knows. A container
+            // of columns answers so itself, for these are filled in each of its layouts.)
+            const answers = tree.has_columns and tree.columns.contains(x);
+            x = try self.upTo(if (answers) tree.get(x).parent else x, tree.frameOf(x));
         }
     }
 

@@ -30,9 +30,11 @@ pub const Corners = struct {
 
     /// Whether the point `x` and `y` from the corner of `index`'s border box is outside of the box's curve.
     pub fn cutOff(self: *Corners, index: Index, x: f64, y: f64) bool {
-        const box = self.tree.get(index);
-        const own = self.of(index, box.width, box.height) orelse return false;
-        return isOutside(&own, box.width, box.height, x, y);
+        // (One in several columns has its corners where the first of its pieces begins and the last one ends, and is as high as all of them there: CSS
+        // Fragmentation 3 5.4, `box-decoration-break: slice`.)
+        const size = self.tree.sizeOf(index);
+        const own = self.of(index, size.width, size.height) orelse return false;
+        return isOutside(&own, size.width, size.height, x, y);
     }
 
     /// `cutOff` of piece `piece` of an inline box, from the corner of that: the first one has the corners where the element begins and the last one those
@@ -58,14 +60,14 @@ pub const Corners = struct {
 
     /// Whether the point, which is within `edges` of box `index`, all of them from the corner of its border box, is outside of their curve.
     pub fn cutOffAt(self: *Corners, index: Index, edges: scroll_mod.Edges, x: f64, y: f64) bool {
-        const box = self.tree.get(index);
-        var own = self.of(index, box.width, box.height) orelse return false;
-        const sides = [2]f64{ edges.left, box.width - edges.right };
-        const ends = [2]f64{ edges.top, box.height - edges.bottom };
+        const size = self.tree.sizeOf(index);
+        var own = self.of(index, size.width, size.height) orelse return false;
+        const sides = [2]f64{ edges.left, size.width - edges.right };
+        const ends = [2]f64{ edges.top, size.height - edges.bottom };
         for (&own.radii, 0..) |*radius, corner| {
             const across = sides[@intFromBool(corner == top_right or corner == bottom_right)];
             const down = ends[@intFromBool(corner == bottom_right or corner == bottom_left)];
-            radius.* = insetBy(radius.*, .{ box.width, box.height }, .{ across, down });
+            radius.* = insetBy(radius.*, .{ size.width, size.height }, .{ across, down });
         }
         return isOutside(&own, edges.right - edges.left, edges.bottom - edges.top, x - edges.left, y - edges.top);
     }

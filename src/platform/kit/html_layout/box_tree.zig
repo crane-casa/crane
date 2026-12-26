@@ -61,6 +61,7 @@ const platform = @import("platform");
 const source_mod = @import("source.zig");
 const replaced_mod = @import("replaced.zig");
 const grid_mod = @import("grid.zig");
+const columns_mod = @import("columns.zig");
 const date_fields = replaced_mod.date_fields;
 const style_mod = @import("style.zig");
 const moved_mod = @import("moved.zig");
@@ -870,6 +871,32 @@ pub const Tree = struct {
     line_tops: std.AutoArrayHashMapUnmanaged(Index, []f64) = .empty,
     /// Where the lines of each grid container are that was laid out (grid.zig `Kept`).
     grid_lines: std.AutoArrayHashMapUnmanaged(Index, grid_mod.Kept) = .empty,
+    /// The rows of columns of each multi-column container, whose contents were laid out in one
+    /// column (columns.zig): a tree that has one keeps where the lines of each block container
+    /// are too (`line_boxes`), and one with a break that is asked for, or with a box that stands
+    /// across, has them looked for.
+    columns: std.AutoArrayHashMapUnmanaged(Index, columns_mod.Kept) = .empty,
+    has_columns: bool = false,
+    breaks_columns: bool = false,
+    /// Some box is such a container since the last layout, or is none any more: how many are around another one is asked again (`columns.Kept.around`).
+    containers_moved: bool = false,
+    line_boxes: std.AutoArrayHashMapUnmanaged(Index, []columns_mod.LineBox) = .empty,
+    /// Between two layouts: the boxes that more than one column has something of, and where the
+    /// lines begin of a block whose lines are in several columns (`columns.Moves`, which has the
+    /// memory).
+    pieces: std.AutoArrayHashMapUnmanaged(Index, columns_mod.Pieces) = .empty,
+    line_places: std.AutoArrayHashMapUnmanaged(Index, []const platform.Point) = .empty,
+    /// The containers whose contents are in their columns, as they were moved there: one before those in it.
+    shared: std.ArrayList(Index) = .empty,
+    /// `columns.Pieces.reach` is of the boxes as they are.
+    reaches_known: bool = false,
+    /// The boxes whose style has `column-span: all`, each with the container whose columns it stands across, as it was laid out last: none for one that stands
+    /// in a column as any other does (`columns.spannedBy`).
+    across: std.AutoArrayHashMapUnmanaged(Index, Index) = .empty,
+    /// How far a box can be scrolled is asked without those of its columns that are in it (`columns.measure`).
+    leaves_across: bool = false,
+    /// How often a positioned box was placed (`block.placePositioned`): since the same number none was.
+    placings: u32 = 0,
     /// How many layouts there were of it, or of a part of it.
     passes: u32 = 0,
     /// What the items said that were asked more than once (`Answers`).
@@ -1055,6 +1082,13 @@ pub const Tree = struct {
         self.line_tops.deinit(allocator);
         for (self.grid_lines.values()) |*lines| lines.deinit(allocator);
         self.grid_lines.deinit(allocator);
+        self.clearColumns(allocator);
+        self.columns.deinit(allocator);
+        self.line_boxes.deinit(allocator);
+        self.pieces.deinit(allocator);
+        self.line_places.deinit(allocator);
+        self.shared.deinit(allocator);
+        self.across.deinit(allocator);
         for (self.answers.values()) |*kept| kept.deinit(allocator);
         self.answers.deinit(allocator);
         self.by_node.deinit(allocator);
@@ -1121,6 +1155,10 @@ pub const Tree = struct {
         self.line_tops.clearRetainingCapacity();
         for (self.grid_lines.values()) |*lines| lines.deinit(allocator);
         self.grid_lines.clearRetainingCapacity();
+        self.clearColumns(allocator);
+        // (`has_columns` stays: the layout that is made now may have them in a size container, which
+        // is looked into later, and would be thrown away for them once more: incremental.zig.)
+        self.breaks_columns = false;
         for (self.answers.values()) |*kept| kept.deinit(allocator);
         self.answers.clearRetainingCapacity();
         self.fragment_garbage = 0;
@@ -1321,6 +1359,22 @@ pub const Tree = struct {
         return self.fragments.items[box.fragment_start..][0..box.fragment_count];
     }
 
+    /// How large box `index` is: one that is in several columns as high as its pieces together
+    /// (columns.zig).
+    pub inline fn sizeOf(self: *const Tree, index: Index) platform.Size {
+        if (self.pieces.count() != 0) if (self.pieces.getPtr(index)) |pieces| return .{ .width = pieces.width, .height = pieces.height };
+        const box = self.get(index);
+        return .{ .width = box.width, .height = box.height };
+    }
+
+    /// Where the pieces of box `index` are that is in several columns, from its corner; null for
+    /// any other box.
+    pub inline fn piecesOf(self: *const Tree, index: Index) ?[]const platform.Rect {
+        if (self.pieces.count() == 0) return null;
+        const pieces = self.pieces.getPtr(index) orelse return null;
+        return if (pieces.rects.len != 0) pieces.rects else null;
+    }
+
     pub fn children(self: *const Tree, parent: Index) ChildIterator {
         return .{ .tree = self, .at = self.get(parent).first_child };
     }
@@ -1357,6 +1411,12 @@ pub const Tree = struct {
         if (more_tops) try self.tops.resize(allocator, self.boxes.items.len);
         if (more_lefts) self.keeps_lefts = true;
         if (more_tops) self.keeps_tops = true;
+        self.outdateOverflow();
+    }
+
+    /// No box's extent is as it was.
+    pub fn outdateOverflow(self: *Tree) void {
+        self.reaches_known = false;
         for (self.boxes.items) |*box| box.flags.overflow_valid = false;
     }
 
@@ -1468,6 +1528,11 @@ pub const Tree = struct {
         self.showAll(index);
         self.dropLineTops(allocator, index);
         self.dropGridLines(allocator, index);
+        if (self.has_columns) {
+            if (self.columns.contains(index)) self.containers_moved = true;
+            self.dropColumns(allocator, index);
+        }
+        if (self.across.count() != 0) _ = self.across.swapRemove(index);
         if (box.isSizeContainer()) {
             self.noteSized(index);
             self.containers -= 1;
@@ -1651,6 +1716,48 @@ pub const Tree = struct {
 
     pub fn dropGridLines(self: *Tree, allocator: Allocator, index: Index) void {
         if (self.grid_lines.count() != 0) if (self.grid_lines.fetchSwapRemove(index)) |entry| entry.value.deinit(allocator);
+    }
+
+    /// `style` is box `index`'s from now on.
+    pub fn hearColumns(self: *Tree, allocator: Allocator, index: Index, style: *const LayoutStyle) Allocator.Error!void {
+        if (columns_mod.asksFor(style)) {
+            self.has_columns = true;
+            self.containers_moved = true;
+        }
+        if (style.column_span or style.break_before != .auto or style.break_after != .auto) self.breaks_columns = true;
+        if (style.column_span) {
+            const kept = try self.across.getOrPut(allocator, index);
+            if (!kept.found_existing) kept.value_ptr.* = none;
+        }
+    }
+
+    /// What there is of columns, and nothing of it is shared out.
+    fn clearColumns(self: *Tree, allocator: Allocator) void {
+        for (self.columns.values()) |*kept| kept.deinit(allocator);
+        self.columns.clearRetainingCapacity();
+        for (self.line_boxes.values()) |own| allocator.free(own);
+        self.line_boxes.clearRetainingCapacity();
+        self.pieces.clearRetainingCapacity();
+        self.line_places.clearRetainingCapacity();
+        self.shared.clearRetainingCapacity();
+        self.across.clearRetainingCapacity();
+    }
+
+    /// `line_boxes` of block container `index`, which the tree has from here on.
+    pub fn keepLineBoxes(self: *Tree, allocator: Allocator, index: Index, lines: []columns_mod.LineBox) Allocator.Error!void {
+        const entry = try self.line_boxes.getOrPut(allocator, index);
+        if (entry.found_existing) allocator.free(entry.value_ptr.*);
+        entry.value_ptr.* = lines;
+    }
+
+    /// Box `index` is no multi-column container any more, nor has it lines, until its layout
+    /// says so; or it goes.
+    pub noinline fn dropColumns(self: *Tree, allocator: Allocator, index: Index) void {
+        if (self.columns.fetchSwapRemove(index)) |entry| {
+            var kept = entry.value;
+            kept.deinit(allocator);
+        }
+        if (self.line_boxes.fetchSwapRemove(index)) |entry| allocator.free(entry.value);
     }
 
     /// Drop the fragment slots no box uses once they are more than half
@@ -1878,6 +1985,18 @@ pub const Tree = struct {
         box.more.contents_shifted = shift != 0;
     }
 
+    /// Box `index` has none between two layouts (columns.zig), and has it again.
+    pub fn dropContentShift(self: *Tree, index: Index) void {
+        _ = self.content_shifts.swapRemove(index);
+        self.get(index).more.contents_shifted = false;
+    }
+
+    pub fn putContentShift(self: *Tree, index: Index, shift: f64) void {
+        // (There was room for it before it was taken out.)
+        self.content_shifts.putAssumeCapacity(index, shift);
+        self.get(index).more.contents_shifted = true;
+    }
+
     /// How far below the top of `index`'s content box its contents begin.
     pub fn contentShift(self: *const Tree, index: Index) f64 {
         return if (self.get(index).more.contents_shifted) self.content_shifts.get(index) orelse 0 else 0;
@@ -1939,6 +2058,7 @@ pub const Tree = struct {
     /// a layout of its ancestors, or as the root of one whose ancestors this
     /// marks).
     pub fn invalidateOverflow(self: *Tree, index: Index) void {
+        self.reaches_known = false;
         var at = index;
         while (at != none) {
             const box = self.get(at);
@@ -2491,6 +2611,7 @@ pub const Builder = struct {
             .out_of_flow = out_of_flow,
             .flags = .{ .reads_attributes = reads_attributes or base_select },
         });
+        try self.tree.hearColumns(self.allocator, index, style);
         try self.tree.by_node.put(self.allocator, node.id, index);
         self.passesNoneOn(node);
         if (role == .cell or role == .column) _ = try self.readSpan(index);
@@ -3348,5 +3469,7 @@ pub fn anonymousStyle(parent: *const LayoutStyle) LayoutStyle {
     style.border_collapse = parent.border_collapse;
     style.border_spacing = parent.border_spacing;
     style.caption_bottom = parent.caption_bottom;
+    style.orphans = parent.orphans;
+    style.widows = parent.widows;
     return style;
 }

@@ -68,7 +68,7 @@ pub const Moves = struct {
         self.stale = false;
     }
 
-    /// The source says that `index`'s are others now.
+    /// The source says that `index`'s are others now, or the box has another size: in the columns that it stands in (columns.zig).
     pub fn forget(self: *Moves, index: Index) void {
         _ = self.kept.swapRemove(index);
     }
@@ -126,8 +126,9 @@ pub const Matrices = struct {
         };
         if (std.mem.eql(f64, matrix, &in_place)) return null;
         const x, const y = self.tree.absolute(index);
+        const first = beginning(self.tree, index);
         const by = self.frame.scrolledBy(self.tree, index);
-        return about(matrix, x - by.x, y - by.y);
+        return about(matrix, x + first.x - by.x, y + first.y - by.y);
     }
 
     /// Whether box `index` shows its back, with `backface-visibility: hidden`
@@ -269,12 +270,26 @@ pub const Matrices = struct {
 /// rendering context" (CSS Overflow 3 3.3) - here onto its parent's, which it may
 /// be in the space of.
 pub noinline fn reachOf(tree: *const Tree, index: Index, x: f64, y: f64, rect: Rect) Rect {
-    var matrix = if (transformsOf(tree, index)) |both| both.own else in_place;
+    const first = beginning(tree, index);
+    var matrix = if (transformsOf(tree, index)) |both| about(&both.own, first.x, first.y) else in_place;
     const parent = tree.get(index).parent;
     if (parent != box_tree.none) if (transformsOf(tree, parent)) |both| {
-        matrix = multiply(&about(&both.contents, -x, -y), &matrix);
+        const outer = beginning(tree, parent);
+        matrix = multiply(&about(&both.contents, outer.x - x, outer.y - y), &matrix);
     };
     return boundsOf(&matrix, rect);
+}
+
+/// What a matrix of `index`'s box is about, from the corner of its border box: another point for one in several columns alone, where the first of these has it.
+///
+/// APPROXIMATION (docs/deviations.md): such a box is moved as one, by a matrix that is made of all of it (`Tree.sizeOf`). "Such effects are applied per
+/// fragment: for example, rotation applied to a fragmented box will calculate a rotation origin for each fragment and independently rotate that fragment around
+/// its origin" (CSS Fragmentation 3 5.5). So does Firefox 162, and Chrome 160 where it paints and looks for what is at a point; its client rectangles are as
+/// here. Safari 27.3 moves the box in one column, and parts what comes of that. Whoever asks for what is in the box would have to say in which of its pieces
+/// that is, for each such box around it.
+fn beginning(tree: *const Tree, index: Index) Point {
+    const pieces = tree.piecesOf(index) orelse return .{};
+    return .{ .x = pieces[0].x, .y = pieces[0].y };
 }
 
 /// What the source says of `index`'s box; null for one that is not transformed.
@@ -294,7 +309,8 @@ fn transformsOf(tree: *const Tree, index: Index) ?platform.BoxTransforms {
     var out: platform.BoxTransforms = .{};
     const outer = moves.asking;
     moves.asking = true;
-    _ = ask(src.context, box.node, &.{ .width = box.width, .height = box.height, .content = content }, &out);
+    const size = tree.sizeOf(index);
+    _ = ask(src.context, box.node, &.{ .width = size.width, .height = size.height, .content = content }, &out);
     moves.asking = outer;
     moves.keep(index, out);
     return out;

@@ -55,6 +55,7 @@ pub const incremental = @import("incremental.zig");
 pub const control_text = @import("control_text.zig");
 pub const moved = @import("moved.zig");
 const sticky = @import("sticky.zig");
+const columns = @import("columns.zig");
 const letters = @import("letters.zig");
 const page_text = @import("page_text.zig");
 pub const verify = @import("verify.zig");
@@ -723,6 +724,7 @@ pub const Layout = struct {
         doc.epoch = self.nextNumber();
         doc.moves.clear();
         sticky.unstick(&doc.tree);
+        if (doc.tree.has_columns) columns.gather(&doc.tree);
         // One pass, one extent of reads (protocol 6.9 LayoutSource.beginPass;
         // GitHub #586): the incremental layout, its Debug verification's
         // whole layout, or the whole layout - and the revision read after it.
@@ -782,6 +784,7 @@ pub const Layout = struct {
             if (doc.heldBack(src, document)) |node| std.debug.panic("html_layout: a layout of document {d} keeps boxes of what node {d} has, and its next change would not be told", .{ document.id, node.id });
             self.check(doc, src, document);
         }
+        if (doc.tree.has_columns) columns.share(&doc.tree, self.allocator) catch {};
         if (made_whole) {
             doc.revision = laidOutAt(src, document);
             self.passed(doc, src, document, true);
@@ -1256,7 +1259,7 @@ pub const Layout = struct {
         while (at != box_tree.none and at != last) : (at = tree.containingBlock(at)) {
             const box = tree.get(at);
             if (box.parent == box_tree.none and !box.style.paint_containment) break;
-            const shown = scroll.shows(tree, at) orelse continue;
+            const shown = scroll.shows(tree, at, .{ .width = box.width, .height = box.height }) orelse continue;
             const x, const y = tree.absolute(at);
             const frame = self.frameOf(document, doc);
             const by = frame.scrolledBy(tree, at);
@@ -1320,7 +1323,7 @@ pub const Layout = struct {
         if (doc.moves.stale) {
             @branchHint(.cold);
             doc.moves.clear();
-            for (doc.tree.boxes.items) |*box| box.flags.overflow_valid = false;
+            doc.tree.outdateOverflow();
         }
         var frame = doc.frame;
         // The clamp reads the scrolling area - the root's scrollable overflow,
