@@ -143,8 +143,9 @@ const Resolver = struct {
             // 2.4.3 has a replaced one whose `unicode-bidi` is `embed` or `bidi-override` as a letter "in the direction specified for the element": it is
             // a neutral character as all others are, in Chrome and Firefox too, whatever it says of what is in it (docs/deviations.md).
             .atomic => try self.append(.on),
-            // (Where a positioned one would be is asked of its place: as Blink, a picture's. A float has none on the line.)
-            .out_of_flow => if (!box.out_of_flow.isFloat()) try self.append(.on),
+            // (Where a positioned one would be is asked of its place: as Blink, a picture's. A float has none on the line, but parts what is on both
+            // sides of it, and what is empty around it is where it would be: Chrome and Firefox.)
+            .out_of_flow => try self.append(.on),
             .word_break => try self.append(.bn),
             .forced_break => try self.append(.b),
             .block => invariant.fail(@src(), "a block is in no paragraph"),
@@ -360,7 +361,8 @@ pub const Placing = struct {
             .word_break => try self.leaves.append(self.scratch, .{ .piece = i, .empty = piece.box, .trails = true }),
             .atomic => try self.leaves.append(self.scratch, .{ .piece = i, .level = piece.level, .trails = false }),
             .forced_break => try self.leaves.append(self.scratch, .{ .piece = i, .level = base, .trails = true }),
-            .out_of_flow => if (!self.ctx.tree.get(piece.box).out_of_flow.isFloat()) try self.leaves.append(self.scratch, .{ .piece = i, .level = piece.level, .trails = true }),
+            // (No white space, so that what is before it is not at the line's end.)
+            .out_of_flow => try self.leaves.append(self.scratch, .{ .piece = i, .level = piece.level, .trails = false }),
             .block => invariant.fail(@src(), "a block has a line of its own"),
         };
         var i = self.open.items.len;
