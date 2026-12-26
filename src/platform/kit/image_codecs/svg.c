@@ -1,7 +1,8 @@
 /* XML is parsed by Expat; geometry and paints by pinned NanoSVG, whose edges a
  * loop of Crane's own puts on the rows. The private NanoSVG parser entry points
- * are used to feed decoded XML names, attributes and text, avoiding its
- * permissive, non-namespace XML tokenizer.
+ * are used to feed decoded XML names and attributes, avoiding its permissive,
+ * non-namespace XML tokenizer. Styles are Crane's own (svg_styles.zig), and
+ * NanoSVG sees none.
  *
  * A drawing is a stranger's, and NanoSVG trusts one: it makes ints of any float,
  * writes to memory that it did not get, and has no end to its work. What stands
@@ -15,6 +16,7 @@
 #include <stdint.h>
 #include <expat.h>
 #include "image_codecs.h"
+#include "svg_styles.h"
 #define CRANE_CODEC_MEMORY_BY_NAME
 #include "codec_memory.h"
 
@@ -51,30 +53,16 @@ static float svg_int_range(float value) {
 static float svg_floorf(float value) { return svg_int_range(floorf(value)); }
 static float svg_ceilf(float value) { return svg_int_range(ceilf(value)); }
 
-/* The library's memory, and the XML parser's, is the decode's (svg.zig). A block
- * has a byte more than was asked for, a 0: of a style with nothing in it NanoSVG
- * reads the one behind its end. */
-static void *svg_xml_malloc(size_t size) {
-    char *block = size < SIZE_MAX ? crane_codec_malloc(size + 1) : NULL;
-    if (block) block[size] = 0;
-    return block;
-}
-static void *svg_xml_realloc(void *old, size_t size) {
-    char *block = size < SIZE_MAX ? crane_codec_realloc(old, size + 1) : NULL;
-    if (block) block[size] = 0;
-    return block;
-}
-
-/* NanoSVG does not look at whether it got what it asked for: a list that cannot
- * grow is a null pointer to it, which it writes to. So where there is no memory it
- * is left at once, for the place that called it, and what it had goes with the
- * decode's (codec_memory.zig). */
+/* The library's memory is the decode's (svg.zig). NanoSVG does not look at whether
+ * it got what it asked for: a list that cannot grow is a null pointer to it, which
+ * it writes to. So where there is no memory it is left at once, for the place that
+ * called it, and what it had goes with the decode's (codec_memory.zig). */
 static void *svg_got(void *block) {
     if (!block) longjmp(*(jmp_buf *)crane_codec_escape(), 1);
     return block;
 }
-static void *svg_malloc(size_t size) { return svg_got(svg_xml_malloc(size)); }
-static void *svg_realloc(void *old, size_t size) { return svg_got(svg_xml_realloc(old, size)); }
+static void *svg_malloc(size_t size) { return svg_got(crane_codec_malloc(size)); }
+static void *svg_realloc(void *old, size_t size) { return svg_got(crane_codec_realloc(old, size)); }
 
 #define pow svg_pow
 #define roundf svg_roundf
@@ -100,15 +88,14 @@ static void *svg_realloc(void *old, size_t size) { return svg_got(svg_xml_reallo
 
 struct crane_svg {
     NSVGparser *svg;
+    struct crane_svg_styles *styles;
     XML_Parser xml;
     NSVGrasterizer *raster;
-    int depth, skip, root, failure;
+    /* Where the reader is: how deep, in which element that is passed over, and in which `<style>`. */
+    int depth, skip, sheet, root, failure;
     double ratio;
-    char *text;
-    size_t text_length, text_room;
-    /* How many styles and gradients the library has in its lists, which it goes along from one end. */
-    double styles, gradients;
-    const NSVGstyleDeclaration *last_style;
+    /* How many gradients the library has in its list, which it goes along from one end. */
+    double gradients;
     /* What the drawing has cost until now, and may (`spend`). */
     double steps, most_steps;
     jmp_buf jump;
@@ -172,17 +159,40 @@ static void stop(struct crane_svg *self, int failure) {
     XML_StopParser(self->xml, XML_FALSE);
 }
 
-/* What the library does with an element beyond reading it once: it looks at every
- * style for each word of a `class`, and has the stops of a gradient in order. */
-static double element_steps(const struct crane_svg *self, const char *name, const char **attr) {
-    double steps = 100;
-    if (!strcmp(name, "stop") && self->svg->gradients) steps += self->svg->gradients->nstops;
+/* The style sheets, wherever they stand: they hold for what is before them too, and
+ * are read before all else. */
+static void sheet_start(void *user, const char *qualified, const char **attr) {
+    struct crane_svg *self = user;
+    const char *name = svg_name(qualified);
+    ++self->depth;
+    if (self->sheet || !name || strcmp(name, "style")) return;
     for (size_t i = 0; attr[i]; i += 2) {
-        if (strcmp(attr[i], "class")) continue;
-        for (const char *at = attr[i + 1]; *at; ++at)
-            if (!nsvg__isspace(at[0]) && nsvg__isspace(at[1])) steps += 10 * self->styles;
+        const char *is = attr[i + 1];
+        if (!strcmp(attr[i], "media") && strcmp(is, "") && strcmp(is, "all") && strcmp(is, "screen")) return;
+        if (!strcmp(attr[i], "type") && strcmp(is, "") && strcmp(is, "text/css")) return;
     }
-    return steps;
+    self->sheet = self->depth;
+}
+
+static void sheet_text(void *user, const char *data, int length) {
+    struct crane_svg *self = user;
+    if (self->sheet == self->depth && !crane_svg_sheet_text(self->styles, data, length)) stop(self, CRANE_OOM);
+}
+
+static void sheet_end(void *user, const char *qualified) {
+    struct crane_svg *self = user;
+    (void)qualified;
+    if (self->sheet == self->depth) {
+        self->sheet = 0;
+        if (!crane_svg_sheet_end(self->styles)) stop(self, CRANE_OOM);
+    }
+    --self->depth;
+}
+
+/* What the library does with an element beyond reading it once: it has the stops of
+ * a gradient in order. */
+static double element_steps(const struct crane_svg *self, const char *name) {
+    return 100 + (!strcmp(name, "stop") && self->svg->gradients ? self->svg->gradients->nstops : 0);
 }
 
 static void start(void *user, const char *qualified, const char **attr) {
@@ -194,32 +204,17 @@ static void start(void *user, const char *qualified, const char **attr) {
         if (!name || strcmp(name, "svg")) return stop(self, CRANE_CORRUPT);
         self->root = 1;
     }
-    if (!name) { self->skip = self->depth; return; }
-    if (!spend(self, element_steps(self, name, attr))) return stop(self, CRANE_CORRUPT);
+    if (!name || !strcmp(name, "style")) { self->skip = self->depth; return; }
+    if (!spend(self, element_steps(self, name))) return stop(self, CRANE_CORRUPT);
+    const char **list = crane_svg_attributes(self->styles, attr);
+    if (!list) return stop(self, CRANE_OOM);
     if (setjmp(self->jump)) return stop(self, CRANE_OOM);
     /* NanoSVG treats any svg element as the root. Preserve the outer image's
      * dimensions when it sees a nested viewport, whose common transforms and
      * inherited presentation attributes can still be applied as a group. */
-    size_t count = 0;
-    int modern_href = 0;
-    while (attr[count]) {
-        if (!strcmp(attr[count], "href")) modern_href = 1;
-        count += 2;
-    }
-    const char **normalized = svg_malloc((count + 1) * sizeof(*normalized));
-    size_t used = 0;
-    for (size_t i = 0; i < count; i += 2) {
-        const char *key = attr[i];
-        int xlink = !strcmp(key, "http://www.w3.org/1999/xlink\x1f" "href");
-        if (xlink && modern_href) continue;
-        normalized[used++] = xlink || !strcmp(key, "href") ? "xlink:href" : key;
-        normalized[used++] = attr[i + 1];
-    }
-    normalized[used] = NULL;
-    nsvg__startElement(self->svg, self->depth > 1 && !strcmp(name, "svg") ? "g" : name, normalized);
+    nsvg__startElement(self->svg, self->depth > 1 && !strcmp(name, "svg") ? "g" : name, list);
     if (self->depth == 1) self->ratio = root_size(self->svg, attr);
     if (!strcmp(name, "linearGradient") || !strcmp(name, "radialGradient")) ++self->gradients;
-    crane_codec_free(normalized);
 }
 
 static void end(void *user, const char *qualified) {
@@ -227,77 +222,66 @@ static void end(void *user, const char *qualified) {
     if (self->skip) {
         if (self->skip == self->depth) self->skip = 0;
     } else {
-        if (setjmp(self->jump)) return stop(self, CRANE_OOM);
         const char *name = svg_name(qualified);
-        if (name && !strcmp(name, "style") && self->text) {
-            nsvg__content(self->svg, self->text);
-            for (const NSVGstyleDeclaration *it = self->svg->styles; it != self->last_style; it = it->next) ++self->styles;
-            self->last_style = self->svg->styles;
-            self->text_length = 0;
-            self->text[0] = 0;
-        }
-        if (name) nsvg__endElement(self->svg, self->depth > 1 && !strcmp(name, "svg") ? "g" : name);
+        nsvg__endElement(self->svg, self->depth > 1 && !strcmp(name, "svg") ? "g" : name);
     }
     --self->depth;
 }
 
-static void characters(void *user, const char *data, int length) {
-    struct crane_svg *self = user;
-    if (self->skip || !self->svg->styleFlag || length <= 0) return;
-    if ((size_t)length > SIZE_MAX / 4 - self->text_length) return stop(self, CRANE_OOM);
-    size_t need = self->text_length + (size_t)length + 1;
-    if (need > self->text_room) {
-        char *text = svg_xml_realloc(self->text, need * 2);
-        if (!text) return stop(self, CRANE_OOM);
-        self->text = text;
-        self->text_room = need * 2;
-    }
-    memcpy(self->text + self->text_length, data, (size_t)length);
-    self->text_length += (size_t)length;
-    self->text[self->text_length] = 0;
-}
-
-/* There is nothing to close: whatever this, the library and the parser have is the
- * decode's memory, which goes as a whole. */
-struct crane_svg *crane_svg_open(const unsigned char *data, size_t length, double most_steps,
-                            double *width, double *height, double *ratio, int *result) {
-    static const XML_Memory_Handling_Suite memory = {svg_xml_malloc, svg_xml_realloc, crane_codec_free};
-    *result = CRANE_OOM;
-    struct crane_svg *self = svg_xml_malloc(sizeof(*self));
-    if (!self) return NULL;
-    memset(self, 0, sizeof(*self));
-    self->most_steps = most_steps;
-    crane_codec_escape_to(&self->jump);
-    if (setjmp(self->jump)) return NULL;
-    self->svg = nsvg__createParser();
+/* The file through the XML parser once: for its style sheets, or for its elements. */
+static int read_xml(struct crane_svg *self, const unsigned char *data, size_t length, int sheets) {
+    static const XML_Memory_Handling_Suite memory = {crane_codec_malloc, crane_codec_realloc, crane_codec_free};
     self->xml = XML_ParserCreate_MM(NULL, &memory, "\x1f");
-    if (!self->xml) return NULL;
-    self->svg->dpi = 96;
-    self->svg->attr[0].fontSize = 16;
-    self->svg->alignX = NSVG_ALIGN_MID;
-    self->svg->alignY = NSVG_ALIGN_MID;
-    self->svg->alignType = NSVG_ALIGN_MEET;
+    if (!self->xml) return CRANE_OOM;
+    self->depth = 0;
     XML_SetUserData(self->xml, self);
-    XML_SetElementHandler(self->xml, start, end);
-    XML_SetCharacterDataHandler(self->xml, characters);
+    if (sheets) XML_SetElementHandler(self->xml, sheet_start, sheet_end);
+    else XML_SetElementHandler(self->xml, start, end);
+    if (sheets) XML_SetCharacterDataHandler(self->xml, sheet_text);
     /* There is deliberately no external-entity handler: decoding an image
      * neither starts network requests nor executes script. */
     do {
         int n = length > INT_MAX ? INT_MAX : (int)length;
         int final = length == (size_t)n;
-        if (XML_Parse(self->xml, (const char *)data, n, final) == XML_STATUS_ERROR) {
-            *result = self->failure ? self->failure :
+        if (XML_Parse(self->xml, (const char *)data, n, final) == XML_STATUS_ERROR)
+            return self->failure ? self->failure :
                 XML_GetErrorCode(self->xml) == XML_ERROR_NO_MEMORY ? CRANE_OOM : CRANE_CORRUPT;
-            return NULL;
-        }
         data += n;
         length -= (size_t)n;
     } while (length);
-    if (!self->root) { *result = CRANE_CORRUPT; return NULL; }
+    XML_ParserFree(self->xml);
+    return CRANE_COMPLETE;
+}
+
+/* There is nothing to close: whatever this, the library and the parser have is the
+ * decode's memory, which goes as a whole. */
+struct crane_svg *crane_svg_open(struct crane_svg_styles *styles, int sheets, const unsigned char *data, size_t length,
+                            double most_steps, double *width, double *height, double *ratio, int *result) {
+    *result = CRANE_OOM;
+    struct crane_svg *self = crane_codec_malloc(sizeof(*self));
+    if (!self) return NULL;
+    memset(self, 0, sizeof(*self));
+    self->styles = styles;
+    self->most_steps = most_steps;
+    crane_codec_escape_to(&self->jump);
+    if (setjmp(self->jump)) return NULL;
+    self->svg = nsvg__createParser();
+    self->svg->dpi = 96;
+    self->svg->attr[0].fontSize = 16;
+    self->svg->alignX = NSVG_ALIGN_MID;
+    self->svg->alignY = NSVG_ALIGN_MID;
+    self->svg->alignType = NSVG_ALIGN_MEET;
+    if (sheets) {
+        *result = read_xml(self, data, length, 1);
+        if (*result != CRANE_COMPLETE) return NULL;
+        *result = CRANE_OOM;
+        if (!crane_svg_sheets_read(styles)) return NULL;
+    }
+    *result = read_xml(self, data, length, 0);
+    if (*result != CRANE_COMPLETE) return NULL;
     *width = self->svg->image->width;
     *height = self->svg->image->height;
     *ratio = self->ratio;
-    *result = CRANE_COMPLETE;
     return self;
 }
 

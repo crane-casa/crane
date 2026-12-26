@@ -68,6 +68,11 @@ text, filters, masks, embedded images, animation and full CSS/layout are not a
 complete SVG browser renderer. Scripts never execute and external resources
 never load. Intrinsic/default sizing follows SVG2 8.12 and CSS Images 3 4.3.
 The interface currently supplies no host viewport, so the fallback is 300x150.
+Style sheets are Crane's own (`svg_styles.zig`; GitHub #1566), and NanoSVG sees
+none: it takes any declaration for an attribute, `class` among them, and would read
+a class that names itself for ever. A rule holds for one class; of a selector with
+more in it the last part counts. An element is given one value for each property,
+the one that CSS chooses.
 NanoSVG uses signed fixed-point raster edges. Coordinates outside that
 representation return a corrupt, transparent partial image with its known
 dimensions; they never reach its float-to-int conversion.

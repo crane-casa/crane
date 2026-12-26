@@ -20,6 +20,7 @@ const std = @import("std");
 const platform = @import("platform");
 const codec_memory = @import("codec_memory.zig");
 const CodecMemory = codec_memory.CodecMemory;
+const Styles = @import("svg_styles.zig").Styles;
 // image_codecs.h, translated by build.zig (addCImport).
 const c = @import("image_codecs_c");
 
@@ -31,14 +32,17 @@ const memory_per_byte = 64;
 const most_steps = 1 << 28;
 const steps_per_pixel = 32;
 
-/// The memory of one decode, set up in place: `CodecMemory` is found by its address.
+/// The memory of one decode and what is Crane's own in it, set up in place:
+/// `CodecMemory` is found by its address.
 const Memory = struct {
     bounded: codec_memory.Bounded,
     codec: CodecMemory,
+    styles: Styles,
 
     fn begin(self: *Memory, allocator: std.mem.Allocator, len: usize) void {
         self.bounded = .{ .child = allocator, .left = most_memory +| memory_per_byte *| len };
         self.codec = .{ .allocator = self.bounded.allocator() };
+        self.styles = .{ .allocator = self.bounded.allocator() };
         self.codec.begin();
     }
 
@@ -49,7 +53,7 @@ const Memory = struct {
 
     /// Whether the machine had no memory, which is no word of the file.
     fn failed(self: *const Memory) bool {
-        return self.codec.failed and !self.bounded.exceeded;
+        return self.bounded.refused;
     }
 };
 
@@ -63,15 +67,22 @@ const Drawing = struct {
 
 /// The file read, its size held to the limits: `decode`'s first step and all of
 /// `metadata`, so that both fail at the same places.
-fn open(memory: *const Memory, bytes: []const u8, limits: platform.ImageLimits) ImageError!Drawing {
+fn open(memory: *Memory, bytes: []const u8, limits: platform.ImageLimits) ImageError!Drawing {
     var width: f64 = 0;
     var height: f64 = 0;
     var ratio: f64 = 0;
     var result: c_int = 0;
-    const codec = c.crane_svg_open(bytes.ptr, bytes.len, most_steps, &width, &height, &ratio, &result) orelse
+    const codec = c.crane_svg_open(@ptrCast(&memory.styles), @intFromBool(hasSheets(bytes)), bytes.ptr, bytes.len, most_steps, &width, &height, &ratio, &result) orelse
         return if (memory.failed()) error.OutOfMemory else error.Corrupt;
     const size = try pixels(width, height, limits);
     return .{ .codec = codec, .width = size[0], .height = size[1], .ratio = ratio };
+}
+
+/// Whether a style sheet may stand in the file, which is read once more for them:
+/// one in UTF-16 is not looked at, and has a 0 beside its first byte.
+fn hasSheets(bytes: []const u8) bool {
+    return std.mem.indexOf(u8, bytes, "<style") != null or std.mem.indexOf(u8, bytes, ":style") != null or
+        std.mem.indexOfScalar(u8, bytes[0..@min(bytes.len, 4)], 0) != null;
 }
 
 /// An SVG's size in whole pixels, checked as the rasterizer needs it.

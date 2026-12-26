@@ -127,9 +127,10 @@ export fn crane_codec_escape() callconv(.c) ?*anyopaque {
 pub const Bounded = struct {
     child: std.mem.Allocator,
     left: usize,
-    /// More was asked for than there was left: the file is at fault, and not the
-    /// machine.
+    /// More was asked for than there was left: the file is at fault.
     exceeded: bool = false,
+    /// There was no memory for what was left: the machine is.
+    refused: bool = false,
     blocks: std.DoublyLinkedList = .{},
 
     const Block = struct {
@@ -159,7 +160,10 @@ pub const Bounded = struct {
             self.exceeded = true;
             return null;
         }
-        const bytes = self.child.rawAlloc(with_block, .of(Block), return_address) orelse return null;
+        const bytes = self.child.rawAlloc(with_block, .of(Block), return_address) orelse {
+            self.refused = true;
+            return null;
+        };
         self.left -= with_block;
         const block: *Block = @ptrCast(@alignCast(bytes));
         block.* = .{ .len = with_block };
@@ -192,7 +196,7 @@ test "a bounded memory gives no more than it has, counts what comes back, and le
     const one = allocator.rawAlloc(400, .@"1", 0).?;
     try testing.expect(!bounded.exceeded);
     try testing.expectEqual(null, allocator.rawAlloc(600, .@"1", 0));
-    try testing.expect(bounded.exceeded);
+    try testing.expect(bounded.exceeded and !bounded.refused);
     const left = bounded.left;
     _ = allocator.rawAlloc(100, .@"1", 0).?;
     allocator.rawFree(one[0..400], .@"1", 0);
@@ -206,7 +210,7 @@ test "a bounded memory gives no more than it has, counts what comes back, and le
     var other: Bounded = .{ .child = none.allocator(), .left = 1000 };
     defer other.deinit();
     try testing.expectEqual(null, other.allocator().rawAlloc(10, .@"1", 0));
-    try testing.expect(!other.exceeded);
+    try testing.expect(other.refused and !other.exceeded);
 }
 
 test "a library's block comes from the decode's allocator, any size and count of them, and zeroed where that is asked" {
