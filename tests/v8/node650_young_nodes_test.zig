@@ -15,6 +15,9 @@
 //! - a walk of thousands of steps, chosen by a seed, over all that a page can do to nodes and their wrappers, through young and full
 //!   collections and the marking between them, in several agents at once.
 //!
+//! (An element of a class that the page wrote: tests/html/node650_own_classes_test.zig. No such class runs in the page of this file, whose agent has
+//! no host of HTML's behind it.)
+//!
 //! A Debug build has a weak handle of V8's beside each young wrapper, and compares V8's answer with the adapter's own at every young
 //! collection. So every test here fails, and names the place, when a V8 moves an object or lets go of one without the adapter's noticing.
 
@@ -135,8 +138,7 @@ test "node650: the wrappers of nodes that a page keeps are made in one step each
     defer queue.deinit();
     var page = try Page.makeWithQueue(.{}, &queue);
     defer page.end();
-    try ok(page.realm, "customElements.define('x-own', class XOwn extends HTMLElement {}); 'ok'");
-    for (kinds ++ .{ "document.createElement('x-own')", "new Text('t')" }) |make| {
+    for (kinds ++ .{"new Text('t')"}) |make| {
         errdefer std.debug.print("{s}\n", .{make});
         var source: [512]u8 = undefined;
         // The first of an interface in a realm is made the long way.
@@ -307,14 +309,13 @@ test "node650: what script put on a node's wrapper goes with the node in the nex
     defer queue.deinit();
     var page = try Page.makeWithQueue(.{}, &queue);
     defer page.end();
-    try ok(page.realm, "globalThis.keys = new WeakMap(); customElements.define('x-own', class extends HTMLElement { constructor() { super(); this.at = { i: 1 }; } }); 'ok'");
+    try ok(page.realm, "globalThis.keys = new WeakMap(); 'ok'");
     const changed = [_][]const u8{
         "document.createElement('div').mark = { m: 1 };",
         "document.createTextNode('t')[Symbol.for('s')] = 2;",
         "Object.setPrototypeOf(document.createElement('p'), {});",
         "keys.set(document.createElement('b'), 6);",
-        "document.createElement('x-own');",
-        "document.createElement('x-own').append('one', 'two');",
+        "Object.assign(document.createElement('i'), { mark: 1 }).append('one', 'two');",
     };
     inline for (changed) |make| {
         errdefer std.debug.print("{s}\n", .{make});
