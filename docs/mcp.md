@@ -110,6 +110,16 @@ bearer_token_env_var = "CRANE_MCP_TOKEN"
 - **`get_page_markdown`:** the selected page, or `pageId`'s, as Markdown, read from the live DOM at the moment of the call - the same Markdown `--html-dump=markdown` prints for the page and mode ([the CLI](cli.md#the-markdown)). `mode` is `content` (default: the main content, as `--html-markdown-mode=fit`) or `full` (everything a reader sees, as `raw`); `uid` (from `take_snapshot`) or `selector` scope it to one element; `maxBytes` (default 100000) cuts it with a `[truncated]` line; `includeFrames` adds the page's iframes' documents. Its result carries `structuredContent` with `url`, `title`, `bytes`, `truncated` and `mode`.
 - **`list_page_links`:** every link of the page, navigation and footers included, as the same JSON lines `--html-dump=links` prints, with the page's signals and the links as `structuredContent`; it takes `includeFrames` and `maxBytes` too.
 
+## Keeping the browser away from addresses
+
+`--blockedUrlPattern=<pattern>` refuses what matches; `--allowedUrlPattern=<pattern>` refuses everything else. Give the one or the other, as often as you need, over stdio and over HTTP. Whatever a page asks for is held to them from its first request on: its own requests and its frames', the pages that it opens, its workers and service workers, its WebSockets, its reports and its downloads.
+
+A pattern is a [URLPattern](https://developer.mozilla.org/docs/Web/API/URL_Pattern_API) with a scheme, and one for `https:` says nothing of a WebSocket's `wss:`. To keep an agent to one site, allow both:
+
+```bash
+crane --mcp --allowedUrlPattern='https://app.example/*' --allowedUrlPattern='wss://app.example/*'
+```
+
 ## What a page downloads
 
 A page may download at any moment: a click on a link to an archive, a button that makes a report, a script of its own. Crane saves it without asking, and the next tool's answer says so in a line of its own:

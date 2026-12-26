@@ -1416,10 +1416,10 @@ pub const Server = struct {
         const session = try self.allocator.create(targets.Session);
         errdefer self.allocator.destroy(session);
         // What holds is the tab's first navigation, kept on its page target:
-        // a session on the tab target waits for its page's hold. Chrome
-        // reports the TAB attached waitingForDebugger: true and its page
-        // child false (vue-e2e protocol log: Puppeteer's tab session, then
-        // its runIfWaitingForDebugger releases the tab - lane cdpr's G1).
+        // a session on the tab target waits for its page's hold (vue-e2e
+        // protocol log: Puppeteer's tab session, then its
+        // runIfWaitingForDebugger - lane cdpr's G1), and so does the page's
+        // own (TargetDomain.setAutoAttach).
         const hold = holdOf(target);
         const wait_now = waiting and hold.held;
         session.* = .{
