@@ -1,7 +1,7 @@
 # Brotli
 
 Upstream: https://github.com/google/brotli
-Version: **v1.2.0**, commit **028fb5a23661f123017c060daa546b55cf4bde29**.
+Version: **v1.2.1**, commit **db24a98aed38a16de78cc05ca15cdd8dc2a0d92d**.
 Licence: MIT (unmodified upstream text in LICENSE).
 
 Following Crane's nghttp2 vendoring, build.zig.zon pins the source package by
