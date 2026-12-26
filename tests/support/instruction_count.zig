@@ -42,6 +42,9 @@
 //!     const n = try instruction_count.of(storeOne, .{&store});
 //!     try testing.expect(n <= instruction_count.budget(if (linux) 40_000 else 60_000));
 //!
+//! What one thread does by itself, and not the threads that it starts, is `Counter.startAlone` and `ofThisThread`: for a claim that a thread leaves work to
+//! another. Linux only: macOS counts a process.
+//!
 //! A test that cannot count prints why and returns error.SkipZigTest.
 
 const std = @import("std");
@@ -78,6 +81,8 @@ pub const Refusal = enum {
     /// macOS under the many-Browsers variant: the process count would hold
     /// the busy Browser's thread.
     many_browsers,
+    /// macOS, asked for one thread's: it counts the process.
+    one_thread,
 };
 
 /// What a skip prints, naming what refused the count.
@@ -87,6 +92,7 @@ pub fn reason(refusal: Refusal) []const u8 {
         .not_permitted => "kernel.perf_event_paranoid does not let this user count its own instructions (2 or less does)",
         .no_counter => "no hardware instruction counter: a virtual machine without a PMU, or macOS reading 0 instructions",
         .many_browsers => "the many-Browsers variant's busy Browser runs in this process, and macOS counts the whole process",
+        .one_thread => "macOS counts a whole process, and this asks for one thread of it",
     };
 }
 
@@ -133,11 +139,22 @@ pub const Counter = struct {
     /// it starts from now) or this process (macOS) retires. Skips, saying
     /// why, where they cannot be counted. `deinit` is the same thread's.
     pub fn start() error{SkipZigTest}!Counter {
+        return open(true);
+    }
+
+    /// Starts counting the instructions that this thread retires, and none of the threads that it starts (Linux). Skips elsewhere, and where they cannot be
+    /// counted. `deinit` is the same thread's.
+    pub fn startAlone() error{SkipZigTest}!Counter {
+        if (builtin.os.tag == .macos) return skip(.one_thread);
+        return open(false);
+    }
+
+    fn open(with_children: bool) error{SkipZigTest}!Counter {
         Checker.lookAway();
         errdefer Checker.lookAgain();
         switch (builtin.os.tag) {
             .linux => {
-                const counter = perf_event.Counter.open(.instructions, 0, true) catch |err| return skip(switch (err) {
+                const counter = perf_event.Counter.open(.instructions, 0, with_children) catch |err| return skip(switch (err) {
                     error.NotPermitted => .not_permitted,
                     else => .no_counter,
                 });
@@ -183,7 +200,16 @@ pub const Counter = struct {
 /// The instructions `function(args...)` retires; its error, if it fails.
 /// Skips, saying why, where they cannot be counted.
 pub fn of(comptime function: anytype, args: anytype) !u64 {
-    var counter = try Counter.start();
+    return counted(try Counter.start(), function, args);
+}
+
+/// `of`, but for what the threads retire that `function` starts (`Counter.startAlone`).
+pub fn ofThisThread(comptime function: anytype, args: anytype) !u64 {
+    return counted(try Counter.startAlone(), function, args);
+}
+
+fn counted(started: Counter, comptime function: anytype, args: anytype) !u64 {
+    var counter = started;
     defer counter.deinit();
     const result = @call(.never_inline, function, args);
     if (@typeInfo(@TypeOf(result)) == .error_union) _ = try result;

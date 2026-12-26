@@ -107,12 +107,14 @@ pub fn runEngineTasks(agent: *runtime.Agent) bool {
     @import("protocol_agents.zig").payNavigationCollection(agent);
     const entered = EnteredAgent.enter(agent);
     defer entered.leave();
-    // Streaming parses released while they ran (engine.scriptStreamRelease):
-    // joined and freed once stopped - a field read when there are none.
+    // Streaming parses that have stopped (engine.scriptStream*): joined, freed
+    // where they were released, and their owners told - a field read when
+    // there are none.
+    var told = false;
     if (@import("protocol_agents.zig").fastRecordOf(entered.isolate)) |record| {
-        if (record.script_streams.count != 0) record.script_streams.reap();
+        if (record.script_streams.count != 0) told = record.script_streams.turn();
     }
-    return event_loop.pumpPlatformTasks(entered.isolate);
+    return event_loop.pumpPlatformTasks(entered.isolate) or told;
 }
 
 // ============================================================================

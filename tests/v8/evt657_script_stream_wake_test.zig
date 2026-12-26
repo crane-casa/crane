@@ -61,7 +61,7 @@ test "evt657 scriptStream: a parse that stops wakes its agent, whether it read t
         }) |case| {
             var gate: Gate = .{};
             crane_test_hold_script_streams(agent, &gate.hold());
-            const stream = try engine.scriptStreamBegin(agent);
+            const stream = try engine.scriptStreamBegin(agent, null);
             defer engine.scriptStreamRelease(agent, stream);
             try engine.scriptStreamPush(stream, case.text);
             if (case.ends) engine.scriptStreamEnd(stream);
@@ -77,7 +77,7 @@ test "evt657 scriptStream: a parse that stops wakes its agent, whether it read t
         // And one that nobody waits for any more: its slot is free for the next with the turn that the wake makes.
         var gate: Gate = .{};
         crane_test_hold_script_streams(agent, &gate.hold());
-        const dropped = try engine.scriptStreamBegin(agent);
+        const dropped = try engine.scriptStreamBegin(agent, null);
         engine.scriptStreamRelease(agent, dropped);
         while (engine.runEngineTasks(agent)) {}
         const seen = sink.wakeWord();
