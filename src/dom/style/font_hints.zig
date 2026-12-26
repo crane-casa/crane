@@ -318,4 +318,14 @@ test "rules for parsing a legacy color value" {
     // third does not start with 0, so step 14 keeps two of each.
     try std.testing.expectEqual(LegacyColor{ .r = 0, .g = 0, .b = 0xff }, parse("000000fff").?);
     try std.testing.expectEqual(@as(?LegacyColor, null), parseLegacyColor("", noNamedColors));
+    // Half of a surrogate pair, which script may write anywhere, is a character that is no digit; a whole pair is two (GitHub #1761).
+    try std.testing.expectEqual(LegacyColor{ .r = 0, .g = 0, .b = 0 }, parse("\xed\xa0\x80").?);
+    try std.testing.expectEqual(LegacyColor{ .r = 0x0a, .g = 0, .b = 0x0b }, parse("a\xed\xb0\x80b").?);
+    try std.testing.expectEqual(LegacyColor{ .r = 0x0a, .g = 0, .b = 0x0c }, parse("#a\xed\xbf\xbfc").?);
+    try std.testing.expectEqual(LegacyColor{ .r = 0x0e, .g = 0xd0, .b = 0 }, parse("red\xed\xa0\x80").?);
+    try std.testing.expectEqual(LegacyColor{ .r = 0x0a, .g = 0, .b = 0 }, parse("a\u{1F600}").?);
+    // Step 6 comes before step 7: a hundred pairs are two hundred characters, of which the first 128 count.
+    var pairs: [401]u8 = @splat('f');
+    for (0..100) |i| pairs[i * 4 ..][0..4].* = "\u{1F600}".*;
+    try std.testing.expectEqual(LegacyColor{ .r = 0, .g = 0, .b = 0 }, parse(&pairs).?);
 }
