@@ -396,7 +396,7 @@ pub const Outcome = struct { height: f64, baseline: ?f64 };
 /// kept: they are shared out.
 pub noinline fn layOut(ctx: *block.Context, scratch: Allocator, index: Index, contents: Contents) Allocator.Error!Outcome {
     var filling: Filling = undefined;
-    try filling.init(ctx.tree, scratch, index, true, ctx);
+    try filling.init(ctx.tree, scratch, index, .{ .counts_placed = true }, ctx);
     const height = try filling.all(&contents, null);
     try filling.commit(ctx.allocator, &contents);
     var baseline: Baseline = .{ .filling = &filling, .asked = contents.asked };
@@ -460,9 +460,10 @@ pub const Filling = struct {
     const Placed = struct { box: Index, holder: Index, around: u32, flow: u32, met: u32, y: f64 };
 
     /// `counts_placed`: its columns may be as high as the positioned boxes in them ask for. These have their places before, by `ctx` if this is its layout.
-    fn init(self: *Filling, tree: *Tree, scratch: Allocator, index: Index, counts_placed: bool, ctx: ?*block.Context) Allocator.Error!void {
-        self.* = .{ .tree = tree, .index = index, .shape = tree.columns.getPtr(index).?.shape, .list = try .of(tree, scratch, index), .runner = undefined, .rows = .empty };
-        if (counts_placed) try self.takePlaced(ctx);
+    /// `is_inner`: `List.is_inner`.
+    fn init(self: *Filling, tree: *Tree, scratch: Allocator, index: Index, how: struct { counts_placed: bool = false, is_inner: bool = false }, ctx: ?*block.Context) Allocator.Error!void {
+        self.* = .{ .tree = tree, .index = index, .shape = tree.columns.getPtr(index).?.shape, .list = try .of(tree, scratch, index, how.is_inner), .runner = undefined, .rows = .empty };
+        if (how.counts_placed) try self.takePlaced(ctx);
         self.runner = try .of(&self.list);
         self.runner.per_fold = self.shape.count;
         self.runner.work = &self.work;
@@ -478,7 +479,7 @@ pub const Filling = struct {
         @memcpy(all_inner[0..had], self.inner);
         // (Each runner has its list beside it, which stays where it is.)
         for (all_inner[0..had]) |*inner| inner.runner.list = &inner.list;
-        for (all_inner[had..], boxes[had..]) |*inner, box| try inner.init(self.tree, self.list.scratch, box, true, null);
+        for (all_inner[had..], boxes[had..]) |*inner, box| try inner.init(self.tree, self.list.scratch, box, .{ .counts_placed = true, .is_inner = true }, null);
         self.inner = all_inner;
         self.runner.inner = all_inner;
         self.counts(self.runner.work);
@@ -1817,7 +1818,7 @@ fn shareIn(tree: *Tree, general: Allocator, arena: *std.heap.ArenaAllocator, ind
     _ = arena.reset(.retain_capacity);
     const scratch = arena.allocator();
     var filling: Filling = undefined;
-    try filling.init(tree, scratch, index, false, null);
+    try filling.init(tree, scratch, index, .{}, null);
     _ = try filling.all(&kept.contents, kept.rows);
     try moveIn(tree, general, scratch, &filling, true);
 }

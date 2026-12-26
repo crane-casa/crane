@@ -252,7 +252,8 @@ pub const List = struct {
     tree: *Tree,
     scratch: Allocator,
     container: Index,
-    /// It is in a column of another one: what stands across its own may be parted there.
+    /// It is filled with the columns of another one, that it is in: what stands across its own may be parted there. (One that is in a box that is whole
+    /// there, or that no column of the other one parts, is filled by itself.)
     is_inner: bool,
     /// How far down the floats reach of the box around that holds them, and the unit of the last one.
     floats_end: f64 = 0,
@@ -268,8 +269,8 @@ pub const List = struct {
     mets: std.ArrayList(u32) = .empty,
 
     /// What is in `container`. The first flow is that of its contents.
-    pub fn of(tree: *Tree, scratch: Allocator, container: Index) Allocator.Error!List {
-        var self: List = .{ .tree = tree, .scratch = scratch, .container = container, .is_inner = columns.containerAround(tree, container) != box_tree.none };
+    pub fn of(tree: *Tree, scratch: Allocator, container: Index, is_inner: bool) Allocator.Error!List {
+        var self: List = .{ .tree = tree, .scratch = scratch, .container = container, .is_inner = is_inner };
         try self.flows.append(scratch, .{ .what = .contents, .box = container, .corner = .{}, .top = 0 });
         try self.fill(0);
         return self;
