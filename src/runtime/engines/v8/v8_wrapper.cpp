@@ -5119,6 +5119,15 @@ struct SpareAnchors {
         COUNT_FOR_TESTS(count, 1);
     }
 
+    /// The same, and it is taken right after `before`, which is on the list; null: first.
+    void addBehind(NodeAnchor* before, NodeAnchor* anchor, internal::CppHeapPointerHandle entry) {
+        if (!before) return add(anchor, entry);
+        anchor->slot_ = reinterpret_cast<void*>(uintptr_t{entry} << 1 | NodeAnchor::kEntryBit);
+        anchor->next_spare_ = before->next_spare_;
+        before->next_spare_ = anchor;
+        COUNT_FOR_TESTS(count, 1);
+    }
+
     void add(PlatformAnchor* anchor) {
         const void* kind;
         std::memcpy(&kind, static_cast<const void*>(anchor), sizeof kind);
@@ -11307,12 +11316,21 @@ extern "C" bool v8_Isolate_SetYoungNodes(Isolate* isolate, const CraneYoungNodeH
 /// full collection takes the list then, as ever, and those after it are the list. While V8
 /// marks, Object::Wrap marks the anchor and its place, as it does any that it links then: both
 /// live through that collection, and whoever takes them.
+///
+/// They are taken in the order in which they are made. So the registry, which has them in that
+/// order, has the nodes in theirs too, and a full collection reads both kinds of memory from
+/// one end to the other (NodeWrapperRegistry::ProcessWeak).
 [[gnu::noinline]] static void makeAnchorsAhead(Isolate* isolate, IsolateData* record, Local<Object> object) {
     constexpr int ahead = 32;
+    NodeAnchor* last = nullptr;
     for (int i = 0; i < ahead; i++) {
+        const uint32_t collection = record->collection_serial;
         NodeAnchor* anchor = newNodeAnchor(isolate, record, nullptr);
+        // (A collection may have taken the list, and the last one with it.)
+        if (record->collection_serial != collection) [[unlikely]] last = nullptr;
         Object::Wrap<kNodeAnchorTag>(isolate, object, anchor);
-        record->spare_anchors.add(anchor, tableEntryOf(addressOf(object)));
+        record->spare_anchors.addBehind(last, anchor, tableEntryOf(addressOf(object)));
+        last = anchor;
         setTableEntry(addressOf(object), 0);
     }
 }

@@ -116,8 +116,9 @@ pub const Young = struct {
     room: usize = 0,
     /// How many of them, from the first, lived through the young collection under way.
     lived: usize = 0,
-    /// How many of them the last one dropped.
+    /// How many of them the last one dropped, and whether that was less than half: the page keeps what it makes.
     last_gone: usize = 0,
+    most_lived: bool = false,
     shared: Shared = undefined,
     /// The registry's record has the hooks.
     installed: bool = false,
@@ -331,14 +332,30 @@ pub const Young = struct {
         const all = self.list();
         registry.expectDropped(@min(all.len, self.last_gone + self.last_gone / 8));
         const waiting = registry.released.items.len;
+        const gone = if (self.most_lived) self.judgeEach(registry, all, false) else self.judgeEach(registry, all, true);
+        self.last_gone = gone;
+        self.most_lived = gone < all.len / 2;
+        self.shared.dropped.* += gone;
+        if (comptime layout.compared) self.shared.spare_count.* += gone;
+        registry.dropped_in_place += gone -| (registry.released.items.len - waiting);
+        // A page's burst leaves no block behind.
+        if (self.room > least_room and all.len < self.room / 8) self.giveBack(registry.allocator);
+    }
+
+    /// Those of `all` that are dead go, and their number is the answer; the others are the first of the list, where they are now. The nodes
+    /// of the dead are read here, and not those of the living: `mostly_dead`, as the last collection found them, says whether it is worth
+    /// asking for each before it is known.
+    fn judgeEach(self: *Young, registry: *Registry, all: []*Anchor, comptime mostly_dead: bool) usize {
         const spare = self.shared.spare;
         var gone: usize = 0;
         for (all, 0..) |anchor, i| {
             // The anchors, then their nodes, and then the nodes' Instances, whose addresses the ones before say: each was last touched when
             // it was made, tens of thousands of nodes ago.
             if (all.len - i > 24) @prefetch(all[i + 24], .{ .rw = .write });
-            if (all.len - i > 16) if (slotOf(all[i + 16])) |slot| plain_node_wrap.expectNode(slot);
-            if (all.len - i > 8) if (slotOf(all[i + 8])) |slot| plain_node_wrap.expectInstance(slot);
+            if (comptime mostly_dead) {
+                if (all.len - i > 16) if (slotOf(all[i + 16])) |slot| plain_node_wrap.expectNode(slot);
+                if (all.len - i > 8) if (slotOf(all[i + 8])) |slot| plain_node_wrap.expectInstance(slot);
+            }
             const object = anchor.object;
             const slot = slotOf(anchor) orelse continue;
             const now = layout.afterYoungCollection(object);
@@ -356,12 +373,7 @@ pub const Young = struct {
             plain_node_wrap.judge(registry, slot);
             gone += 1;
         }
-        self.last_gone = gone;
-        self.shared.dropped.* += gone;
-        if (comptime layout.compared) self.shared.spare_count.* += gone;
-        registry.dropped_in_place += gone -| (registry.released.items.len - waiting);
-        // A page's burst leaves no block behind.
-        if (self.room > least_room and all.len < self.room / 8) self.giveBack(registry.allocator);
+        return gone;
     }
 
     /// The list's block is as long as what lived needs, or `least_room`; the next one is made as long as it is needed again.
