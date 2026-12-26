@@ -27,6 +27,8 @@ const test_process = @import("test_process.zig");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
+const v8 = @import("v8");
+const ffi = v8.ffi;
 
 const mb = 1024 * 1024;
 /// The limit of the agent under test: a few times what a fresh Window realm
@@ -280,6 +282,39 @@ test "an agent whose Map grows without end is killed at its limit, not the proce
 test "an agent whose script asks for one text of a gigabyte is killed at its limit, not the process" {
     // V8's largest object: 2^29 - 24 characters of two bytes each.
     try expectKilledBy("const text = '\\u0100'.repeat((1 << 29) - 24); text.charCodeAt(3); for (;;) ;");
+}
+
+/// An agent whose script keeps arrays of `length` elements without end: killed at its limit, once, with a heap that is a small multiple of it.
+///
+/// V8 raises the limit for the killed agent's last steps by room for one large piece (memory_limit.zig `piece_room`), so a script that is
+/// asked to end and does not hear it goes on to the end of the cage, and V8 ends the process there (GitHub #1612): with arrays of 100, 1,000
+/// and 4,000 elements, whose loop V8 had compiled without a point where it can be ended (#1613).
+fn expectKilledKeeping(comptime length: []const u8) !void {
+    try withRunaway(struct {
+        fn body(agent: *engine.Agent, realm: runtime.Context, heard: *Heard) !void {
+            var notes: Notes = .{};
+            var note_function: runtime.BuiltinFunction = undefined;
+            try notes.define(realm, &note_function);
+            if (evaluate(realm, "const keep = []; for (;;) keep.push(new Array(" ++ length ++ ").fill(0));")) |value| {
+                value.release();
+                return error.RunawayScriptReturnedAValue;
+            } else |_| {}
+            try std.testing.expectEqual(@as(u32, 1), heard.limit_calls.load(.monotonic));
+            var limit: usize = 0;
+            var used: usize = 0;
+            // `keep` is the realm's: what the script kept is there still.
+            ffi.v8_Isolate_HeapSizeLimit(@ptrCast(@alignCast(agent)), &limit, &used);
+            if (used > 3 * memory_limit) {
+                std.debug.print("arrays of " ++ length ++ ": {d} MiB on the heap of an agent whose limit is {d}\n", .{ used / mb, memory_limit / mb });
+                return error.TheAgentWentFarPastItsLimit;
+            }
+            try expectScriptRefused(realm, &notes);
+        }
+    }.body);
+}
+
+test "an agent whose script keeps small arrays without end is killed at its limit, whatever their size" {
+    inline for (.{ "8", "100", "1000", "4000", "8192" }) |length| try expectKilledKeeping(length);
 }
 
 test "the callback of an agent's limit comes on the agent's own thread, whatever V8 compiles beside it" {
