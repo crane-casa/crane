@@ -52,6 +52,18 @@ pub fn header(head: []const u8, name: []const u8) ?[]const u8 {
     return null;
 }
 
+/// `head`, a request as the server got it, has one line of `name`, with `value`; null: it has none.
+pub fn expectHeader(head: []const u8, name: []const u8, value: ?[]const u8) !void {
+    errdefer std.debug.print("the header {s} of\n{s}\n", .{ name, head });
+    try std.testing.expectEqualDeep(value, header(head, name));
+    var count: usize = 0;
+    var lines = std.mem.splitScalar(u8, head, '\n');
+    while (lines.next()) |line| {
+        if (line.len > name.len and line[name.len] == ':' and std.ascii.startsWithIgnoreCase(line, name)) count += 1;
+    }
+    try std.testing.expectEqual(@intFromBool(value != null), count);
+}
+
 /// A loopback server of `pages` - path, body and more header lines, each
 /// ended "\r\n", a redirect's first `Location:` - each request on a thread
 /// of its own with `Connection: close` (cdp450_site.zig's shape).
