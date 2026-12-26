@@ -68,6 +68,11 @@
 //!   These messages SHOULD relate to the originating client request"), else on
 //!   the session's GET stream; the tool's answer follows on the same channel.
 //!   With neither, nothing can reach the client and the call does not wait.
+//! - The MCP server is attached to the browser's pages while it has a client
+//!   (`clients`; GitHub #1509): from the first message of the first one until
+//!   the last one's session has ended. Those without a session are one client
+//!   together, who has gone when none of them has asked for anything for
+//!   `session_idle_timeout_ms`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -322,8 +327,8 @@ const RateWindow = struct {
 };
 
 /// One legacy (2025-11-25) HTTP session. Everything but `roots_signal` is
-/// under `HttpServer.state_mutex`; its protocol state (`proto`) is under
-/// `HttpServer.mcp_mutex`.
+/// under `HttpServer.state_mutex`; its protocol state (`proto`) is under the
+/// MCP server's lock (`McpServer.watcher`).
 const HttpSession = struct {
     allocator: Allocator,
     id: [32]u8,
@@ -447,9 +452,15 @@ pub const HttpServer = struct {
     wake: platform.DevtoolsWake,
     mcp_server: *McpServer,
 
-    mcp_mutex: std.Io.Mutex = .init,
     state_mutex: std.Io.Mutex = .init,
     token_rate: RateWindow = .{},
+    /// How many clients there are, those without a session one together. Under
+    /// the state lock, as all of this.
+    clients: u32 = 0,
+    /// When one without a session was last served, while they count, and how
+    /// many are served now.
+    stateless_used_ms: ?i64 = null,
+    stateless_running: u32 = 0,
     sessions: std.ArrayList(*HttpSession) = .empty,
     conns: std.ArrayList(*Conn) = .empty,
     /// Listed connections that have not authenticated / have. Under the
@@ -855,6 +866,11 @@ pub const HttpServer = struct {
     }
 
     fn reap(self: *HttpServer) void {
+        self.endOverdue();
+        self.letGoIfAlone();
+    }
+
+    fn endOverdue(self: *HttpServer) void {
         // The deadlines are read on the server's clock; the reaper's own
         // interval above is how the thread waits, in real time.
         const now_ns = self.nowNs();
@@ -873,6 +889,62 @@ pub const HttpServer = struct {
             const s = self.sessions.items[i];
             if (s.refs == 1 and now_ms - s.last_used_ms >= @as(i64, @intCast(idle_ms))) self.unlistAt(i);
         }
+        if (self.stateless_used_ms) |used_ms| if (self.stateless_running == 0 and now_ms - used_ms >= @as(i64, @intCast(idle_ms))) {
+            self.stateless_used_ms = null;
+            self.clients -= 1;
+        };
+    }
+
+    // ------------------------------------------------------------------
+    // Clients
+    // ------------------------------------------------------------------
+
+    fn clientComes(self: *HttpServer) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.state_mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.state_mutex);
+        self.clients += 1;
+    }
+
+    fn clientGoes(self: *HttpServer) void {
+        {
+            std.Io.Threaded.mutexLockUncancelable(&self.state_mutex);
+            defer std.Io.Threaded.mutexUnlock(&self.state_mutex);
+            self.clients -= 1;
+        }
+        self.letGoIfAlone();
+    }
+
+    /// Somebody without a session is served from here on, until `statelessServed`.
+    fn statelessComes(self: *HttpServer) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.state_mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.state_mutex);
+        if (self.stateless_used_ms == null) self.clients += 1;
+        self.stateless_used_ms = self.nowMs();
+        self.stateless_running += 1;
+    }
+
+    fn statelessServed(self: *HttpServer) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.state_mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.state_mutex);
+        self.stateless_used_ms = self.nowMs();
+        self.stateless_running -= 1;
+    }
+
+    fn isAlone(self: *HttpServer) bool {
+        std.Io.Threaded.mutexLockUncancelable(&self.state_mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.state_mutex);
+        return self.clients == 0;
+    }
+
+    /// With no client left the MCP server lets go of the pages. Without the state
+    /// lock: the MCP server's is taken before it. A client that comes meanwhile is
+    /// counted before its first message waits for that lock, so it is seen here,
+    /// or its message has the server attach again.
+    fn letGoIfAlone(self: *HttpServer) void {
+        if (!self.isAlone()) return;
+        self.mcp_server.watcher.acquire();
+        defer self.mcp_server.watcher.release();
+        if (self.isAlone()) self.mcp_server.session.clientsGone();
     }
 
     // ------------------------------------------------------------------
@@ -891,8 +963,15 @@ pub const HttpServer = struct {
         if (s.stream_conn) |conn| self.leaveLocked(conn);
         s.wakeStream();
         s.signalRoots();
-        s.refs -= 1;
-        if (s.refs == 0) s.destroy();
+        self.releaseLocked(s);
+    }
+
+    /// One reference less (under the state lock): the last one's client has gone.
+    fn releaseLocked(self: *HttpServer, session: *HttpSession) void {
+        session.refs -= 1;
+        if (session.refs != 0) return;
+        session.destroy();
+        self.clients -= 1;
     }
 
     /// List a new session; when the list is full, the session nothing holds
@@ -927,11 +1006,13 @@ pub const HttpServer = struct {
     }
 
     fn releaseSession(self: *HttpServer, session: *HttpSession) void {
-        std.Io.Threaded.mutexLockUncancelable(&self.state_mutex);
-        defer std.Io.Threaded.mutexUnlock(&self.state_mutex);
-        session.last_used_ms = self.nowMs();
-        session.refs -= 1;
-        if (session.refs == 0) session.destroy();
+        {
+            std.Io.Threaded.mutexLockUncancelable(&self.state_mutex);
+            defer std.Io.Threaded.mutexUnlock(&self.state_mutex);
+            session.last_used_ms = self.nowMs();
+            self.releaseLocked(session);
+        }
+        self.letGoIfAlone();
     }
 
     // ------------------------------------------------------------------
@@ -1304,17 +1385,19 @@ pub const HttpServer = struct {
         // Modern 2026-07-28 era: stateless, no Mcp-Session-Id minted or echoed.
         const is_modern = meta_version != null or (header_version != null and std.mem.eql(u8, header_version.?, protocol.modern_version));
         if (is_modern) {
-            std.Io.Threaded.mutexLockUncancelable(&self.mcp_mutex);
+            self.statelessComes();
+            defer self.statelessServed();
+            self.mcp_server.watcher.acquire();
             var stateless: protocol.Protocol = .{
                 .handler = self.mcp_server.protocol.handler,
                 .info = self.mcp_server.protocol.info,
                 .roots = self.mcp_server.protocol.roots,
             };
             const answer = stateless.handle(arena, body) catch {
-                std.Io.Threaded.mutexUnlock(&self.mcp_mutex);
+                self.mcp_server.watcher.release();
                 return .close;
             };
-            std.Io.Threaded.mutexUnlock(&self.mcp_mutex);
+            self.mcp_server.watcher.release();
             if (answer == null) {
                 writeEmptyResponse(io, arena, 202, "Accepted", null, close_after) catch return .close;
                 return if (close_after) .close else .keep_alive;
@@ -1328,20 +1411,26 @@ pub const HttpServer = struct {
         // route by Mcp-Session-Id.
         const is_init = method_str != null and std.mem.eql(u8, method_str.?, "initialize") and has_id;
         if (is_init) {
-            const session = HttpSession.create(self.allocator, self.mcp_server, self.nowMs()) catch return .close;
-            std.Io.Threaded.mutexLockUncancelable(&self.mcp_mutex);
-            const answer = session.proto.handle(arena, body) catch {
-                std.Io.Threaded.mutexUnlock(&self.mcp_mutex);
-                session.destroy();
+            self.clientComes();
+            const session = HttpSession.create(self.allocator, self.mcp_server, self.nowMs()) catch {
+                self.clientGoes();
                 return .close;
             };
-            std.Io.Threaded.mutexUnlock(&self.mcp_mutex);
+            self.mcp_server.watcher.acquire();
+            const answer = session.proto.handle(arena, body) catch {
+                self.mcp_server.watcher.release();
+                session.destroy();
+                self.clientGoes();
+                return .close;
+            };
+            self.mcp_server.watcher.release();
 
             // The id is copied before listing: once listed, another
             // connection may end and free the session.
             const sid_copy = session.id;
             if (!self.listSession(session)) {
                 session.destroy();
+                self.clientGoes();
                 writeResponse(io, arena, 503, "Service Unavailable", "application/json", "Retry-After: 1\r\n", "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32000,\"message\":\"Too many sessions\"}}", true) catch {};
                 return .close;
             }
@@ -1364,12 +1453,12 @@ pub const HttpServer = struct {
             else
                 false;
 
-            std.Io.Threaded.mutexLockUncancelable(&self.mcp_mutex);
+            self.mcp_server.watcher.acquire();
             const answer = session.proto.handle(arena, body) catch {
-                std.Io.Threaded.mutexUnlock(&self.mcp_mutex);
+                self.mcp_server.watcher.release();
                 return .close;
             };
-            std.Io.Threaded.mutexUnlock(&self.mcp_mutex);
+            self.mcp_server.watcher.release();
 
             // A notification or client JSON-RPC response returns 202 Accepted;
             // any server-initiated request (such as roots/list) goes onto the
@@ -1401,17 +1490,19 @@ pub const HttpServer = struct {
         }
 
         // Stateless legacy request without Mcp-Session-Id (e.g. server/discover or ping).
-        std.Io.Threaded.mutexLockUncancelable(&self.mcp_mutex);
+        self.statelessComes();
+        defer self.statelessServed();
+        self.mcp_server.watcher.acquire();
         var stateless: protocol.Protocol = .{
             .handler = self.mcp_server.protocol.handler,
             .info = self.mcp_server.protocol.info,
             .roots = self.mcp_server.protocol.roots,
         };
         const answer = stateless.handle(arena, body) catch {
-            std.Io.Threaded.mutexUnlock(&self.mcp_mutex);
+            self.mcp_server.watcher.release();
             return .close;
         };
-        std.Io.Threaded.mutexUnlock(&self.mcp_mutex);
+        self.mcp_server.watcher.release();
         if (answer == null) {
             writeEmptyResponse(io, arena, 202, "Accepted", null, close_after) catch return .close;
             return if (close_after) .close else .keep_alive;
@@ -1437,13 +1528,13 @@ pub const HttpServer = struct {
             if (!has_stream) return false;
         }
 
-        std.Io.Threaded.mutexLockUncancelable(&self.mcp_mutex);
+        self.mcp_server.watcher.acquire();
         const joining = session.proto.waitingForRoots();
         const request_text = if (joining) null else session.proto.rootsWaitRequest(arena, body) catch |err| {
-            std.Io.Threaded.mutexUnlock(&self.mcp_mutex);
+            self.mcp_server.watcher.release();
             return err;
         };
-        std.Io.Threaded.mutexUnlock(&self.mcp_mutex);
+        self.mcp_server.watcher.release();
         if (!joining and request_text == null) return false;
 
         // The timeout runs from before the request goes out, on the server's
@@ -1471,9 +1562,9 @@ pub const HttpServer = struct {
 
         while (!self.stopping.load(.acquire)) {
             const seen = session.roots_signal.load(.acquire);
-            std.Io.Threaded.mutexLockUncancelable(&self.mcp_mutex);
+            self.mcp_server.watcher.acquire();
             const waiting = session.proto.waitingForRoots();
-            std.Io.Threaded.mutexUnlock(&self.mcp_mutex);
+            self.mcp_server.watcher.release();
             if (!waiting) break;
             std.Io.Threaded.mutexLockUncancelable(&self.state_mutex);
             const ended = session.ended;
@@ -1487,9 +1578,9 @@ pub const HttpServer = struct {
             futexIo().futexWaitTimeout(u32, &session.roots_signal.raw, seen, .{ .duration = .{ .raw = .fromMilliseconds(left), .clock = .awake } }) catch {};
         }
         // Answered or not, no call waits again; calls that joined go on.
-        std.Io.Threaded.mutexLockUncancelable(&self.mcp_mutex);
+        self.mcp_server.watcher.acquire();
         session.proto.endRootsWait();
-        std.Io.Threaded.mutexUnlock(&self.mcp_mutex);
+        self.mcp_server.watcher.release();
         session.signalRoots();
         return streaming;
     }
@@ -1626,6 +1717,7 @@ pub const HttpServer = struct {
             writeJsonResponse(io, arena, 404, null, "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32000,\"message\":\"Session not found\"}}", close_after) catch return .close;
             return if (close_after) .close else .keep_alive;
         }
+        self.letGoIfAlone();
         writeEmptyResponse(io, arena, 200, "OK", null, close_after) catch return .close;
         return if (close_after) .close else .keep_alive;
     }

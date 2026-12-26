@@ -65,7 +65,8 @@ fn listConsoleMessages(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, re
         } else try groups.append(ctx.arena, .{ .message = m, .count = 1 });
     }
     const page_size = pageSize(args);
-    const shown = try paginate(ctx.arena, groups.items.len, page_size, pageIdx(args), &lines);
+    var shown = try paginate(ctx.arena, groups.items.len, page_size, pageIdx(args), &lines);
+    try sayGone(ctx.arena, target.console.goneOf(include_preserved), "message", &shown, &lines);
     var any_stack = false;
     var items: std.json.Array = .init(ctx.arena);
     for (groups.items[shown.start..shown.end]) |group| {
@@ -555,6 +556,8 @@ pub const Shown = struct {
     current_page: usize = 0,
     total_pages: usize = 1,
     invalid_page: bool = false,
+    /// `sayGone`'s.
+    gone: u32 = 0,
 
     /// #dataWithPagination's `pagination` member (src/McpResponse.ts,
     /// paginate in src/utils/pagination.ts; chrome-devtools-mcp-v1.13.0,
@@ -568,9 +571,19 @@ pub const Shown = struct {
         try o.put(arena, "startIndex", .{ .integer = @intCast(self.start) });
         try o.put(arena, "endIndex", .{ .integer = @intCast(self.end) });
         try o.put(arena, "invalidPage", .{ .bool = self.invalid_page });
+        if (self.gone != 0) try o.put(arena, "noLongerKept", .{ .integer = self.gone });
         return .{ .object = o };
     }
 };
+
+/// Crane's own line, on the first page of a list (GitHub #1509): how many of its
+/// oldest are not there any more. chrome-devtools-mcp keeps as many, and does not
+/// say it.
+pub fn sayGone(arena: Allocator, count: u32, comptime what: []const u8, shown: *Shown, lines: *std.ArrayList([]const u8)) !void {
+    shown.gone = count;
+    if (count == 0 or shown.current_page != 0) return;
+    try lines.append(arena, if (count == 1) "1 older " ++ what ++ " is no longer kept." else try std.fmt.allocPrint(arena, "{d} older " ++ what ++ "s are no longer kept.", .{count}));
+}
 
 /// paginate + #dataWithPagination's info lines (appended to `lines`).
 pub fn paginate(arena: Allocator, total: usize, page_size: ?usize, page_idx: ?i64, lines: *std.ArrayList([]const u8)) !Shown {
