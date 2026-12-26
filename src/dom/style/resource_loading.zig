@@ -597,6 +597,15 @@ pub const State = struct {
         return !self.pictured.subsetOf(before);
     }
 
+    /// What `picturedCame` will tell the next selection, once the styles are up to date with the document's sheets.
+    fn picturesCome(self: *State, style_engine: *const StyleEngine) bool {
+        const before = self.pictured;
+        if (!self.picturedCame(style_engine)) return false;
+        self.pictured = before;
+        self.pictured_of = null;
+        return true;
+    }
+
     /// Every element may.
     pub fn touchAll(self: *State) void {
         self.every_image = true;
@@ -1090,6 +1099,8 @@ pub fn waits(document: *runtime.Instance) bool {
     const state = style_engine.resourceState() orelse return false;
     if (!state.pending) return false;
     if (state.every_image or state.every_text or state.touched.items.len != 0 or state.face_rules_moved or state.set_waits or state.animated.waits or @import("engine.zig").stylesWait(document)) return true;
+    // A script brought the first rule that gives such a pseudo-element a picture, and read the page behind it: its element's own style is the one it was.
+    if (state.picturesCome(style_engine)) return true;
     state.pending = false;
     return false;
 }
