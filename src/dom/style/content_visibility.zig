@@ -88,6 +88,21 @@ pub fn isInIrrelevant(element: *runtime.Instance) bool {
     return false;
 }
 
+/// Whether `element` is in the contents of something that skips them now, a closed details too (HTML 15.5.4), by the styles that were made last: none is made for the question.
+pub fn isInSkipped(element: *runtime.Instance) bool {
+    const engine = @import("engine.zig");
+    const instance_bridge = @import("../instance_bridge.zig");
+    const details_contents = @import("../details_contents.zig");
+    var at = element;
+    while (true) {
+        if (instance_bridge.getNodeBase(at)) |node| if (node.parent_node) |parent| if (details_contents.skips(parent, node)) return true;
+        at = engine.flatTreeParentElement(at) orelse return false;
+        const state = @import("element_style.zig").existingOf(at) orelse continue;
+        const cached = state.cached orelse continue;
+        if (skipsNow(at, cached.style)) return true;
+    }
+}
+
 /// Whether `element` is a replaced one: an atomic box on a line too, so that containment has its effect on it there (CSS Contain 2 2).
 pub fn isReplaced(element: *runtime.Instance) bool {
     const names = node_creation.elementNames(element) orelse return false;

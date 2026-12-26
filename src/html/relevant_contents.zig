@@ -134,6 +134,7 @@ fn become(element: *Instance, its: *Relevance, is_relevant: bool) void {
     if (was != null and was.? == is_relevant) return;
     its.current = is_relevant;
     if ((was orelse false) != is_relevant) dom.layout_source.relevanceMoved(element);
+    if (is_relevant) if (element.ctx.hasEngine()) if (interfaces.Node.get_ownerDocument(element) catch null) |document| dom.animations.registry.mayBeSeen(document);
     if (!StateChange.queue(.{element}, .{ .skipped = !is_relevant })) return;
 }
 
