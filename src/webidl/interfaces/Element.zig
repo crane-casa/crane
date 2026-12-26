@@ -283,6 +283,7 @@ pub const Element = struct {
             .{ "releasePointerCapture", "call_releasePointerCapture", 1 },
             .{ "hasPointerCapture", "call_hasPointerCapture", 1 },
             .{ "requestPointerLock", "call_requestPointerLock", 0 },
+            .{ "scrollIntoViewIfNeeded", "call_scrollIntoViewIfNeeded", 0 },
             .{ "getRegionFlowRanges", "call_getRegionFlowRanges", 0 },
             .{ "getBoxQuads", "call_getBoxQuads", 0 },
             .{ "convertQuadFromNode", "call_convertQuadFromNode", 2 },
@@ -374,6 +375,7 @@ pub const Element = struct {
             "releasePointerCapture",
             "hasPointerCapture",
             "requestPointerLock",
+            "scrollIntoViewIfNeeded",
             "getRegionFlowRanges",
             "getBoxQuads",
             "convertQuadFromNode",
@@ -763,6 +765,7 @@ pub const Element = struct {
         .call_scroll = if (implemented.call_scroll) &call_scroll else null,
         .call_scrollBy = if (implemented.call_scrollBy) &call_scrollBy else null,
         .call_scrollIntoView = if (implemented.call_scrollIntoView) &call_scrollIntoView else null,
+        .call_scrollIntoViewIfNeeded = if (implemented.call_scrollIntoViewIfNeeded) &call_scrollIntoViewIfNeeded else null,
         .call_scrollTo = if (implemented.call_scrollTo) &call_scrollTo else null,
         .call_setAttribute = if (implemented.call_setAttribute) &call_setAttribute else null,
         .call_setAttributeNS = if (implemented.call_setAttributeNS) &call_setAttributeNS else null,
@@ -1451,6 +1454,8 @@ pub const Element = struct {
 
     pub const call_streamBeforeHTMLUnsafe = mixins.NonDocumentTypeChildNode.call_streamBeforeHTMLUnsafe;
 
+    pub const call_getAnimations = mixins.Animatable.call_getAnimations;
+
     pub const call_beforeHTMLUnsafe = mixins.NonDocumentTypeChildNode.call_beforeHTMLUnsafe;
 
     pub const call_streamAfterHTMLUnsafe = mixins.NonDocumentTypeChildNode.call_streamAfterHTMLUnsafe;
@@ -1916,7 +1921,11 @@ pub const Element = struct {
         return try ElementImpl.call_attachShadow(instance, init_data);
     }
 
-    pub const call_getAnimations = mixins.Animatable.call_getAnimations;
+    pub fn call_scrollIntoViewIfNeeded(instance: *runtime.Instance, centerIfNeeded: webidl.Opt(bool)) anyerror!void {
+        if (comptime !implemented.call_scrollIntoViewIfNeeded) @compileError("ElementImpl declares no call_scrollIntoViewIfNeeded: Element.scrollIntoViewIfNeeded is not implemented");
+
+        return try ElementImpl.call_scrollIntoViewIfNeeded(instance, centerIfNeeded);
+    }
 
     pub fn call_releasePointerCapture(instance: *runtime.Instance, pointerId: i32) anyerror!void {
         if (comptime !implemented.call_releasePointerCapture) @compileError("ElementImpl declares no call_releasePointerCapture: Element.releasePointerCapture is not implemented");
@@ -2424,6 +2433,7 @@ pub const Element = struct {
         .call_insertAdjacentText = @hasDecl(ElementImpl, "call_insertAdjacentText"),
         .call_moveBefore = mixins.ParentNode.implemented.call_moveBefore,
         .call_streamBeforeHTMLUnsafe = mixins.NonDocumentTypeChildNode.implemented.call_streamBeforeHTMLUnsafe,
+        .call_getAnimations = mixins.Animatable.implemented.call_getAnimations,
         .call_beforeHTMLUnsafe = mixins.NonDocumentTypeChildNode.implemented.call_beforeHTMLUnsafe,
         .call_streamAfterHTMLUnsafe = mixins.NonDocumentTypeChildNode.implemented.call_streamAfterHTMLUnsafe,
         .call_insertAdjacentElement = @hasDecl(ElementImpl, "call_insertAdjacentElement"),
@@ -2500,7 +2510,7 @@ pub const Element = struct {
         .call_scrollIntoView = @hasDecl(ElementImpl, "call_scrollIntoView"),
         .call_streamAfterHTML = mixins.NonDocumentTypeChildNode.implemented.call_streamAfterHTML,
         .call_attachShadow = @hasDecl(ElementImpl, "call_attachShadow"),
-        .call_getAnimations = mixins.Animatable.implemented.call_getAnimations,
+        .call_scrollIntoViewIfNeeded = @hasDecl(ElementImpl, "call_scrollIntoViewIfNeeded"),
         .call_releasePointerCapture = @hasDecl(ElementImpl, "call_releasePointerCapture"),
         .call_pseudo = false, // ElementImpl.call_pseudo is a NotImplemented stub
         .call_removeAttributeNS = @hasDecl(ElementImpl, "call_removeAttributeNS"),

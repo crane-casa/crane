@@ -412,7 +412,8 @@ pub const DocumentParser = struct {
         // navigation's document and document.open (step 16) create it so.
         self.tree_builder.allow_declarative_shadow_roots = document_internals.allowsDeclarativeShadowRoots(document);
         self.adapter.notifies_children_finished = true;
-        if (document_internals.getURL(document)) |url| self.tree_builder.iframe_srcdoc = matchesAboutSrcdoc(url);
+        // (A page that a navigation makes has its address in its realm.)
+        if (document_internals.documentURL(document)) |url| self.tree_builder.iframe_srcdoc = matchesAboutSrcdoc(url);
         // "Load a text document" steps 2-3 / "load a media document" step 2.
         self.tree_builder.parser_cannot_change_mode = options.parser_cannot_change_mode;
         self.script_context = ParserScriptContext.init(

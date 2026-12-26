@@ -344,6 +344,10 @@ pub const InternalState = struct {
         self.endDecodeJob(instance);
         self.abortPending();
         self.current.deinit(self.allocator);
+        self.forgetDecodes();
+    }
+
+    fn forgetDecodes(self: *InternalState) void {
         for (self.decodes.items) |*decode| engine.releasePromiseCapability(&decode.capability);
         self.decodes.deinit(self.allocator);
         self.decodes = .empty;
@@ -715,7 +719,7 @@ pub fn installHooks() void {
     @import("dom").attribute_change_steps.install("img", InternalState.node_steps.attribute_changed.?);
     @import("dom").document_fetches.install(.{ .discard = discardRealm, .prepare_abort = prepareDocumentAbort, .abort = abortDocument });
     // HTML 4.12.5.1.9: an img is an image source for a 2D context.
-    dom.image_sources.installImageElement(imageUsability, usableSize, updateTheImageData);
+    dom.image_sources.installImageElement(imageUsability, shownSize, insteadOfImage, updateTheImageData);
     dom.teardown_sweeps.install(.element_types, &sweepRemaining);
 }
 
@@ -781,12 +785,45 @@ fn imageUsability(instance: *runtime.Instance) dom.image_sources.Usability {
     };
 }
 
-/// `imageUsability` for one who asks for the size alone: nothing is decoded.
-fn usableSize(instance: *runtime.Instance) ?dom.image_sources.Picture {
-    return switch (usableImage(instance)) {
-        .image => |image| naturalSize(instance, image),
-        .bad, .invalid_state => null,
-    };
+/// How large the image is that the element shows, for a layout: nothing is decoded. One that its source names no more stays until the next
+/// one is there, as the standard, Chrome and Firefox have it: that it is not the element's any more is for who draws it, and for `complete`
+/// (`sourceMoved`).
+fn shownSize(instance: *runtime.Instance) ?dom.image_sources.Picture {
+    const internal = getInternal(instance) orelse return null;
+    if (internal.current.state != .completely_available) return null;
+    const image = internal.current.image orelse return null;
+    if (image.width == 0 or image.height == 0) return null;
+    return naturalSize(instance, image);
+}
+
+/// What stands in the place of the image, where the element shows none (HTML 4.8.3, what an img element represents, and 15.4.2, how that is
+/// rendered; GitHub #1505).
+fn insteadOfImage(instance: *runtime.Instance) dom.image_sources.Instead {
+    const alt = borrowedAttribute(instance, "alt");
+    // "The src attribute is not set": the text, or nothing.
+    if (!hasSource(instance)) return if (alt != null and alt.?.len != 0) .text else .nothing;
+    // "The user agent has reason to believe that the image will become available": nobody asked for it yet, or it is on its way, or waits for
+    // the page to come near.
+    const internal = getInternal(instance) orelse return .nothing;
+    if (!internal.complete or internal.pending != null or internal.source_moved or internal.lazy_fetch != null) return .nothing;
+    if (internal.current.state != .broken) return .nothing;
+    // A sign for one that nobody has a text for, as Chrome and Firefox show one, but where there was no source to ask.
+    if (alt == null) return if (internal.current.sourceless) .nothing else .sign;
+    return if (alt.?.len == 0) .nothing else .text;
+}
+
+fn borrowedAttribute(instance: *runtime.Instance, comptime name: []const u8) ?[]const u8 {
+    const data = dom.element_data.of(instance) orelse return null;
+    return (dom.element_data.getAttributeByNamespaceAndLocalName(data, null, name) orelse return null).value;
+}
+
+/// Whether something names an image for the element: a source of its own, or the `picture` that it is in.
+fn hasSource(instance: *runtime.Instance) bool {
+    if (borrowedAttribute(instance, "srcset") != null) return true;
+    if (borrowedAttribute(instance, "src")) |src| if (src.len != 0) return true;
+    const node = dom.instance_bridge.getNodeBase(instance) orelse return false;
+    const parent = dom.element_data.ofNode(node.parent_node orelse return false) orelse return false;
+    return parent.name.is(.html, "picture");
 }
 
 /// The image of "check the usability of the image argument" for an img, as far
@@ -852,14 +889,27 @@ fn discardRealm(realm: runtime.Context) void {
     var iter = Registry.iterator(realm.browserScope() orelse return) orelse return;
     while (iter.next()) |entry| {
         const instance: *runtime.Instance = @ptrCast(@alignCast(entry.instance));
-        if (instance.ctx != realm) continue;
-        entry.internal.cancelFetch();
-        settleDecodes(instance, entry.internal, .reject_all);
-        entry.internal.forgetRequests(instance);
-        entry.internal.load_generation +%= 1;
-        entry.internal.complete = true;
-        entry.internal.event_pending = false;
-        entry.internal.releaseLoad(instance);
+        const internal = entry.internal;
+        // An image is given up with the document that it is in ("in the context of document"), and not with the realm that its object was made in: one
+        // that a script took out of a frame, or made with the frame's constructor, and put into its own page has its picture there still, and what is on
+        // its way comes (Chrome 160, Firefox 162). (That a picture is given up is told nobody here: a document that goes has no layout to hear it.)
+        const home = if (interfaces.Node.get_ownerDocument(instance) catch null) |document| document.ctx else instance.ctx;
+        if (instance.ctx == realm) {
+            settleDecodes(instance, internal, .reject_all);
+            if (home != realm) internal.forgetDecodes();
+        }
+        if (home != realm) continue;
+        if (instance.ctx == realm) {
+            internal.cancelFetch();
+            internal.forgetRequests(instance);
+        } else if (internal.complete and !internal.event_pending) {
+            // Made in another realm, whose scripts may have it: it keeps its picture (Chrome).
+            continue;
+        } else internal.cancelFetch();
+        internal.load_generation +%= 1;
+        internal.complete = true;
+        internal.event_pending = false;
+        internal.releaseLoad(instance);
     }
 }
 
@@ -1882,10 +1932,12 @@ fn fireEventTaskCallback(data: ?*anyopaque) void {
     if (!ctx.fire) return;
 
     // The task runs from the event loop, not from script: it is run as a task
-    // of the element's realm, which enters it. A realm that has gone (the page
+    // of the realm of the element's document, whose element task it is, which
+    // enters it: not of the element's own, which may have gone with the frame
+    // that it was made in (GitHub #1546). A realm that has gone (the page
     // navigated away) runs nothing, and the task has no one to report to: it
     // is dropped, as a task of a document that is not fully active is.
-    engine.runTaskInRealm(instance.ctx, fireEventTaskSteps, ctx) catch {};
+    engine.runTaskInRealm(dom.element_tasks.nodeDocumentRealm(instance), fireEventTaskSteps, ctx) catch {};
 }
 fn releaseLoadHold(instance: *runtime.Instance, instance_generation: u64, load_generation: u64) void {
     if (runtime.SlabAllocator.generationOf(instance) != instance_generation) return;
@@ -1901,16 +1953,18 @@ fn dropImageEvent(context: ?*anyopaque) void {
     releaseLoadHold(task.instance, task.instance_generation, task.generation);
 }
 
-/// The task's steps, inside the element's realm: fire the event.
+/// The task's steps, inside the realm of the element's document: fire the event.
 fn fireEventTaskSteps(data: ?*anyopaque) void {
     const ctx: *FireEventTaskContext = @ptrCast(@alignCast(data.?));
     fireEventOnElement(ctx.instance, @tagName(ctx.event_type)) catch {};
 }
 
-/// DOM "fire an event" named `event_type` at the element: an Event created
-/// in the element's relevant realm with its type initialized, then
-/// dispatched. HTML's image loads fire load and error without bubbles or
-/// cancelable ("fire an event named load at the img element").
+/// DOM "fire an event" named `event_type` at the element: an Event with its
+/// type initialized, then dispatched. HTML's image loads fire load and error
+/// without bubbles or cancelable ("fire an event named load at the img
+/// element"). It is created in the realm of the element's document, as in
+/// Chrome, where the text has the element's relevant realm, which may be that
+/// of a frame that is gone.
 ///
 /// The event is made by the constructor, which gives it its internal state
 /// and its type: `Event.init` makes a bare instance that `initEvent` then
@@ -1919,7 +1973,7 @@ fn fireEventTaskSteps(data: ?*anyopaque) void {
 /// ever fired load or error.
 fn fireEventOnElement(instance: *runtime.Instance, event_type: []const u8) !void {
     const event = try Event.call_constructor(
-        instance.ctx,
+        dom.element_tasks.nodeDocumentRealm(instance),
         runtime.DOMString.initInterned(event_type),
         webidl.Opt(dictionaries.EventInit).passed(.{ .bubbles = false, .cancelable = false, .composed = false }),
     );

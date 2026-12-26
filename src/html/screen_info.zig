@@ -59,9 +59,18 @@ pub fn ofTraversable(realm: runtime.Context, top: *BrowsingContext) Screen {
     return screen;
 }
 
-/// The screen a realm with no window's tab sees: the platform's.
+/// The screen a realm with no window's tab sees: that of a window whose frame has
+/// gone has no size, as in Chrome and Firefox (WPT css/cssom-view/
+/// screen-detached-frame.html; GitHub #1405); a realm of no Browser has the
+/// platform's.
 pub fn ofRealm(realm: runtime.Context) Screen {
-    return platformScreen(realm);
+    var screen = platformScreen(realm);
+    if (dom.browser_state.navigablesOf(realm) == null) return screen;
+    screen.width = 0;
+    screen.height = 0;
+    screen.avail_width = 0;
+    screen.avail_height = 0;
+    return screen;
 }
 
 fn platformScreen(realm: runtime.Context) Screen {

@@ -654,6 +654,8 @@ pub const Loader = struct {
     handle: ?*fetch.algorithms.AsyncFetch = null,
     kept: bool = false,
     pending: bool = false,
+    /// The image that is asked for has come, or is known not to: what is left of the request is its event.
+    answered: bool = false,
     abort_marked: ?u64 = null,
     document: ?*runtime.Instance = null,
     document_generation: u64 = 0,
@@ -763,6 +765,11 @@ pub const Loader = struct {
         }
     }
 
+    /// Whether an image may still come.
+    pub fn expectsImage(self: *const Loader) bool {
+        return self.pending and !self.answered;
+    }
+
     pub fn belongsTo(self: *const Loader, document: *runtime.Instance) bool {
         return self.document == document and self.documentLive();
     }
@@ -841,6 +848,7 @@ pub const Loader = struct {
         self.document_generation = runtime.SlabAllocator.generationOf(document);
         self.document_realm = document.ctx;
         self.pending = true;
+        self.answered = false;
         // A keep the engine could not record is not taken (lane traceerr1):
         // the load still runs, and `alive` asks for the element's life
         // before each delivery.
@@ -936,6 +944,7 @@ pub const Loader = struct {
             defer if (self.current()) self.loader.finishPending();
             if (self.loader.image) |old| old.release();
             self.loader.image = if (self.image) |image| image.retain() else null;
+            self.loader.answered = true;
             if (self.loader.changed) |changed| changed(self.loader.element);
             engine.runTaskInRealm(self.loader.realm, steps, self) catch {};
         }

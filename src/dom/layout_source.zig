@@ -237,6 +237,15 @@ pub const Source = struct {
         self.steps.deinit(self.allocator);
     }
 
+    /// Whether the element of number `id`, whose style is `values`, remembers how large it is (a `contain-intrinsic-*` of it says `auto`), or did until now
+    /// (`rememberedSize`): it is laid out by more than its style.
+    fn isAskedForSize(self: *Source, id: LayoutNode, values: *const ComputedStyle) bool {
+        if (saysAuto(values.get(.contain_intrinsic_width)) or saysAuto(values.get(.contain_intrinsic_height))) return true;
+        const pass = self.openPass() orelse return true;
+        const sizes = pass.remembered orelse return false;
+        return sizes.elements.contains(id.id);
+    }
+
     /// The innermost open pass; null outside any, and in one past those kept
     /// (`passes`).
     fn openPass(self: *Source) ?*Pass {
@@ -490,6 +499,8 @@ const Pass = struct {
     /// The document's styles ask how large its size containers are, so the
     /// renderer is told which boxes are some (LayoutStyle.size_container).
     containers: bool = false,
+    /// The elements of the document that remember how large they were, once something in it asked for that (`rememberedSize`).
+    remembered: ?*const @import("style/remembered_sizes.zig").RememberedSizes = null,
 
     /// The longest list `numbered` is kept with.
     const numbered_kept = 64;
@@ -560,6 +571,7 @@ fn openPassOf(self: *Source, document: LayoutNode) void {
     pass.document_base = base;
     pass.document_key = base.keyAsDocument();
     pass.containers = style_engine.asksForContainers(resolved.node);
+    pass.remembered = style_engine.rememberedSizes(resolved.node);
 }
 
 /// A read about to read a style: the innermost pass's scope, opened now if
@@ -960,7 +972,7 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
                 return platform.Str.from(data);
             }
             noteAttributesRead(resolved);
-            return platform.Str.from(controlText(source, resolved.node) orelse buttonLabel(resolved.node) orelse optionLabels(source, resolved));
+            return platform.Str.from(controlText(source, resolved.node) orelse buttonLabel(resolved.node) orelse alternativeText(resolved.node) orelse optionLabels(source, resolved));
         },
         .backdrop => return .empty,
         .before, .after, .marker => {},
@@ -1093,8 +1105,17 @@ fn buttonLabel(node: *Instance) ?[]const u8 {
         control_labels.submit
     else if (std.ascii.eqlIgnoreCase(button_type, "reset"))
         control_labels.reset
+    else if (std.ascii.eqlIgnoreCase(button_type, "image"))
+        // HTML 4.10.5.1.19: its text is `alt`. (Chrome's where nobody said one: its title, its value, or the word for a button that sends a form.)
+        return a11y.attribute(node, "alt") orelse a11y.attribute(node, "title") orelse a11y.attribute(node, "value") orelse control_labels.submit
     else if (std.ascii.eqlIgnoreCase(button_type, "button")) "" else return "";
     return a11y.attribute(node, "value") orelse derived;
+}
+
+/// The text of an img; null for any other element.
+fn alternativeText(node: *Instance) ?[]const u8 {
+    if (node.stateAs(interfaces.HTMLImageElement.State) == null) return null;
+    return a11y.attribute(node, "alt") orelse "";
 }
 
 /// What a select shows its list by (HTML 15.5.16), a line for each option and
@@ -1228,8 +1249,89 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     out.hides_back = effects.hides_back;
     out.clip_path = effects.clips;
     if (out.content_visibility_hidden and resolved.pseudo == .none and !content_visibility.applies(resolved.node, held.style.display())) skipsNothing(out);
-    if (resolved.pseudo == .none and isForeignObject(resolved.node)) asForeign(out);
+    if (resolved.pseudo != .none) return true;
+    switch (ownDisplay(resolved.node)) {
+        .its_styles => {},
+        .foreign => asForeign(out),
+        .fieldset => asFieldset(out),
+    }
+    if (showsItsText(resolved.node)) asItsText(resolved.node, out);
+    if (out.size_containment == .none and isOnALine(out.display)) containAtomic(held.style, resolved.node, out);
+    if (source.isAskedForSize(id, held.style)) rememberedSize(id, resolved, held.style, out) catch {
+        noteOutOfMemory(source);
+        return false;
+    };
     return true;
+}
+
+/// Whether a computed `contain-intrinsic-*` is `auto` and a length, or none (`containIntrinsic`).
+fn saysAuto(value: Value) bool {
+    return value == .text_values;
+}
+
+/// CSS Sizing 4 5.1 and 5.2.1, of the element that `resolved` names, whose box `out` describes: from now on it remembers how large it is on the axes whose
+/// `contain-intrinsic-size` says `auto`, and is that large on them while it skips its contents, instead of what the property has beside that word. One without
+/// a box says nothing: what it remembers stays (dom.style.remembered_sizes).
+fn rememberedSize(id: LayoutNode, resolved: Resolved, values: *const ComputedStyle, out: *LayoutStyle) std.mem.Allocator.Error!void {
+    if (out.display.box == .none or out.display.box == .contents) return;
+    const computed: Read = .{ .style = values };
+    const width = saysAuto(computed.get(.contain_intrinsic_width));
+    const height = saysAuto(computed.get(.contain_intrinsic_height));
+    const base = resolved.nodeBase() orelse return;
+    const document = (if (base.documentIsLive()) base.documentInstance() else null) orelse return;
+    const sizes = (if (width or height) style_engine.rememberSizes(document) else style_engine.rememberedSizes(document)) orelse return;
+    const vertical = computed.keyword(.writing_mode) != .horizontal_tb;
+    // An inline box has no content box ("only elements capable of being ResizeObserver targets"), and what the element remembers stays: Blink, Gecko and WebKit.
+    // One that has size containment remembers how large it is with that, which the text has it not: "but does not have size containment". It would jump from there
+    // to the size of long ago when it begins to skip its contents, and what is around it with it. (All three, and auto-012.html: docs/deviations.md.)
+    const boxed = !isOnALine(out.display) or content_visibility.isReplaced(resolved.node);
+    const its = (try sizes.read(id.id, .{
+        .auto = if (vertical) .{ height, width } else .{ width, height },
+        .records = boxed and !out.content_visibility_hidden,
+        .vertical = vertical,
+    })) orelse return;
+    if (!out.content_visibility_hidden) return;
+    const said: [2]?f64 = .{ its.axes[@intFromBool(vertical)].size, its.axes[@intFromBool(!vertical)].size };
+    if (width) if (said[0]) |size| {
+        out.contain_intrinsic_width = size;
+    };
+    if (height) if (said[1]) |size| {
+        out.contain_intrinsic_height = size;
+    };
+}
+
+/// Whether a box of `display` is an inline box, or that of a replaced element on a line.
+fn isOnALine(display: platform.LayoutDisplay) bool {
+    return display.box == .normal and display.outer == .inline_ and display.inner == .flow;
+}
+
+/// Whether it takes the element to say which containments a box of the style `values` has: `skipsNothing`, `containAtomic`.
+fn containmentAsksWhose(values: *const ComputedStyle) bool {
+    const computed: Read = .{ .style = values };
+    if (computed.keyword(.content_visibility) == .hidden and !computed.display().canSizeContain(false)) return true;
+    const display = displayOf(computed.display());
+    return isOnALine(display) and atomicContainment(computed, display).any;
+}
+
+/// What the containments of `computed` do to a box that is on a line as one: CSS Contain 2 2 has them do nothing to "non-atomic inline-level boxes" alone.
+fn atomicContainment(computed: Read, display: platform.LayoutDisplay) Containment {
+    var atomic = display;
+    atomic.inner = .flow_root;
+    return .of(computed, atomic);
+}
+
+/// The containments of a replaced element on a line, whose box is an atomic one.
+fn containAtomic(values: *const ComputedStyle, element: *Instance, out: *LayoutStyle) void {
+    const containment = atomicContainment(.{ .style = values }, out.display);
+    if (!containment.any or showsItsText(element)) return;
+    if (!content_visibility.isReplaced(element)) {
+        const data = element_data.of(element) orelse return;
+        if (!data.name.is(.html, "object") or embedded_rendering.representsNestedContent(element)) return;
+    }
+    out.contained = true;
+    out.size_containment = containment.size;
+    out.paint_containment = containment.paint;
+    out.layout_containment = containment.layout;
 }
 
 fn isDocumentElement(element: *Instance) bool {
@@ -1341,8 +1443,24 @@ pub fn foreignObjectsBegin(document: *NodeBase) void {
 
 /// Whether `element` is a foreignObject, whose box is as the drawing has it, and not as its style says.
 fn isForeignObject(element: *Instance) bool {
-    const data = element_data.of(element) orelse return false;
-    return data.name.is(.svg, "foreignObject");
+    return ownDisplay(element) == .foreign;
+}
+
+/// Whose `display` the box of `element` has: what its style says, or another one by what the element is.
+fn ownDisplay(element: *Instance) enum { its_styles, foreign, fieldset } {
+    const data = element_data.of(element) orelse return .its_styles;
+    if (data.name.is(.svg, "foreignObject")) return .foreign;
+    return if (data.name.is(.html, "fieldset")) .fieldset else .its_styles;
+}
+
+/// HTML 15.3.12: the `display` of a fieldset acts as `inline-block` where it is an inline one, and as `flow-root` else, a part of a table too; what
+/// is in it is in a flex or a grid container where it says so (the "anonymous fieldset content box").
+fn asFieldset(out: *LayoutStyle) void {
+    const display = &out.display;
+    if (display.box == .none or display.box == .contents) return;
+    if (display.box == .normal and (display.inner == .flex or display.inner == .grid)) return;
+    const on_a_line = display.box == .normal and display.outer == .inline_;
+    display.* = .{ .outer = if (on_a_line) .inline_ else .block, .inner = .flow_root, .list_item = display.list_item, .was_inline = display.was_inline };
 }
 
 /// `out`, the style of a foreignObject, as its box has it: a block, "implicitly absolutely-positioned for the purposes of CSS layout" (12.1), which holds and
@@ -1427,7 +1545,8 @@ fn styleNumber(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
     const now = source.stateOf(id, element, held.style);
     // A filter of the document element holds nothing, and that of any other one what is in it (`Effects.of`).
     if (Effects.isFiltered(held.style) and isDocumentElement(element)) return 0;
-    if (isForeignObject(element)) return 0;
+    // (Nor has one that is laid out by more than its style: `ownDisplay`, `asItsText`, `skipsNothing`, `containAtomic`, `rememberedSize`.)
+    if (ownDisplay(element) != .its_styles or showsItsText(element) or containmentAsksWhose(held.style) or source.isAskedForSize(id, held.style)) return 0;
     const entry = pass.numbered.getOrPutAdapted(source.allocator, NumberedStyle.Asked{ .style = held.style, .state = now }, NumberedStyle.Adapted{}) catch return 0;
     if (!entry.found_existing) {
         entry.key_ptr.* = .{ .held = held_style.hold(element.ctx, held.style), .state = now };
@@ -1690,7 +1809,7 @@ fn naturalSize(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Natur
     // HTML 15.5.12: an image button whose image is there "is expected to be
     // treated as a replaced element", with that image's natural dimensions.
     if (std.mem.eql(u8, data.localName(), "input")) {
-        return (image_sources.buttonPictureSize(resolved.node) orelse return .{}).natural();
+        return (image_sources.buttonPictureSize(resolved.node) orelse return standsFor(image_sources.buttonInstead(resolved.node))).natural();
     }
     if (data.name.is(.svg, "svg")) return drawingsSize(resolved.node);
     // HTML 4.8.8: "The natural width of a video element's playback area is the natural width of the poster frame, if that is available and
@@ -1704,7 +1823,43 @@ fn naturalSize(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Natur
         return if (has_video) .{ .has_width = true, .has_height = true, .width = @floatFromInt(video.width), .height = @floatFromInt(video.height) } else .{};
     }
     if (!std.mem.eql(u8, data.localName(), "img")) return .{};
-    return (image_sources.imageSize(resolved.node) orelse return .{}).natural();
+    return (image_sources.imageSize(resolved.node) orelse return standsFor(image_sources.imageInstead(resolved.node))).natural();
+}
+
+/// What is said of the size of a picture that is not there. The sign for it is 16 by 16 px, as in Chrome and as the standard suggests, and square
+/// only where the picture's `width` and `height`, or its style, say no other ratio: Chrome 160, and Firefox 162's nsImageFrame::
+/// ComputeIntrinsicRatioForImage.
+fn standsFor(instead: image_sources.Instead) platform.NaturalSize {
+    return switch (instead) {
+        .nothing => .{},
+        .sign => .{ .has_width = true, .has_height = true, .width = 16, .height = 16, .stands_in = true },
+        .text => .{ .nested_content = true },
+    };
+}
+
+/// Whether `element`, an img or an image button, shows its text in the place of its picture (HTML 15.4.2; GitHub #1505).
+pub fn showsItsText(element: *Instance) bool {
+    const data = element_data.of(element) orelse return false;
+    if (data.name.is(.html, "img")) return image_sources.imageSize(element) == null and image_sources.imageInstead(element) == .text;
+    if (data.name.is(.html, "input")) return image_sources.buttonPictureSize(element) == null and image_sources.buttonInstead(element) == .text;
+    return false;
+}
+
+/// The style of such an element, "a non-replaced phrasing element whose content is the text": on a line it is as large as that, whatever
+/// width and height it is given (CSS 2 10.2 and 10.5: they do not apply to it), and has no ratio. In quirks mode one that has both of them
+/// is a box of that size.
+fn asItsText(element: *Instance, out: *LayoutStyle) void {
+    // (The sheet has the text of a field in the middle of it, `unsafe center`, and so that of an image button too, which computes `normal` in Chrome and
+    // Firefox: it stands at the top, unless the page says otherwise.)
+    if (out.align_content.position == .center and out.align_content.unsafe) out.align_content = .{};
+    const display = out.display;
+    if (display.box != .normal or display.outer != .inline_ or display.inner != .flow) return;
+    if (out.width.kind != .auto and out.height.kind != .auto) if (bridge.getNodeBase(element)) |node| if (node.documentBase()) |document| {
+        if (document_internals.getMode(document.instance()) == .quirks) return;
+    };
+    out.width = .{};
+    out.height = .{};
+    out.aspect_ratio = 0;
 }
 
 /// SVG 2 8.6, "Intrinsic sizing properties of SVG content", of the outermost svg element of a drawing: its `width` and `height` where they are
@@ -2261,10 +2416,12 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
     out.display = displayOf(computed.display());
     if (out.display.inner == .flex) try flexContainer(computed, calculations, out);
     try flexItem(computed, calculations, out);
-    // What a positioned child without insets is aligned by, one of any container by the first and of a grid by both.
+    // What a positioned child without insets is aligned by, one of any container by the first and of a grid by both. What is in a block is
+    // moved down as one by its `align-content` (CSS Align 3 5.1.1; a flex container has read its own).
     if (computed.hasOwn(.justify_items)) {
         out.justify_items = alignment(computed.get(.justify_items));
         if (out.display.inner == .grid) out.align_items = alignment(computed.get(.align_items));
+        if (out.display.inner != .flex) out.align_content = alignment(computed.get(.align_content));
     }
     out.position = switch (computed.keyword(.position)) {
         .relative => .relative,
@@ -2336,6 +2493,10 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         .justify => .justify,
         .match_parent => .match_parent,
         else => .start,
+    };
+    out.aligns_blocks = switch (computed.keyword(.text_align)) {
+        ._webkit_left, ._webkit_right, ._webkit_center => true,
+        else => false,
     };
     out.white_space_collapse = switch (computed.keyword(.white_space_collapse)) {
         .preserve => .preserve,
@@ -2779,42 +2940,55 @@ fn isNone(value: Value) bool {
     return value == .keyword and value.keyword == .none;
 }
 
-/// The family list's named families before its first generic one, and that
-/// generic (LayoutStyle.font_family, font_generic).
+/// The family list up to the first generic family that every system has a font
+/// for, and that one (LayoutStyle.font_family, font_generic). One that a system
+/// may have none for is a name like any other. A name that there is no room for
+/// any more is left out whole, and a shorter one behind it is not: a list that is
+/// longer than the room names fonts of its page first, one for each script, and
+/// then those that every system has.
 fn fontFamilies(value: Value, out: *LayoutStyle) void {
     out.font_family_len = 0;
     out.font_generic = .none;
     if (value != .font_family) return;
     var len: usize = 0;
-    for (value.font_family.items) |item| switch (item) {
-        .generic => |g| {
-            out.font_generic = switch (g) {
-                .serif => .serif,
-                .sans_serif => .sans_serif,
-                .cursive => .cursive,
-                .fantasy => .fantasy,
-                .monospace => .monospace,
-                .system_ui => .system_ui,
-                .math => .math,
-                .ui_serif => .ui_serif,
-                .ui_sans_serif => .ui_sans_serif,
-                .ui_monospace => .ui_monospace,
-                .ui_rounded => .ui_rounded,
-            };
-            break;
-        },
-        .named => |n| {
-            if (len > 0 and len < out.font_family.len) {
-                out.font_family[len] = ',';
-                len += 1;
-            }
-            for (n.name) |c| {
-                if (len >= out.font_family.len) break;
-                out.font_family[len] = std.ascii.toLower(c);
-                len += 1;
-            }
-        },
-    };
+    for (value.font_family.items) |item| {
+        const family = switch (item) {
+            .generic => |generic| switch (generic) {
+                .serif => {
+                    out.font_generic = .serif;
+                    break;
+                },
+                .sans_serif => {
+                    out.font_generic = .sans_serif;
+                    break;
+                },
+                .monospace => {
+                    out.font_generic = .monospace;
+                    break;
+                },
+                .system_ui => {
+                    out.font_generic = .system_ui;
+                    break;
+                },
+                .cursive => "cursive",
+                .fantasy => "fantasy",
+                .math => "math",
+                .ui_serif => "ui-serif",
+                .ui_sans_serif => "ui-sans-serif",
+                .ui_monospace => "ui-monospace",
+                .ui_rounded => "ui-rounded",
+            },
+            .named => |named| named.name,
+        };
+        const comma = @intFromBool(len > 0);
+        if (len + comma + family.len > out.font_family.len) continue;
+        if (comma != 0) out.font_family[len] = ',';
+        len += comma;
+        for (family) |c| {
+            out.font_family[len] = std.ascii.toLower(c);
+            len += 1;
+        }
+    }
     out.font_family_len = @intCast(len);
 }
 

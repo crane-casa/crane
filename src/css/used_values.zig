@@ -39,6 +39,15 @@ pub const UsedBox = struct {
     inset: [4]f64,
     /// A non-replaced inline box, to which `width` and `height` do not apply.
     inline_box: bool,
+    /// How wide and how high the reference box of an element in a drawing is (Transforms
+    /// 1 7), which is no box of the layout's.
+    reference: ?[2]f64 = null,
+
+    /// An element in a drawing that has no box: its sizes are what they are computed to.
+    pub fn drawn(reference: [2]f64) UsedBox {
+        const nan = std.math.nan(f64);
+        return .{ .width = nan, .height = nan, .margin = @splat(nan), .border = @splat(nan), .padding = @splat(nan), .inset = @splat(nan), .inline_box = false, .reference = reference };
+    }
 };
 
 /// What a physical longhand reads of a box.
@@ -100,6 +109,15 @@ pub inline fn mayAsk(property: Property) bool {
     return switch (property) {
         .longhand => |l| longhands[@backingInt(l)],
         .shorthand => |s| shorthands[@backingInt(s)],
+    };
+}
+
+/// Whether `property` is a transform or one of the two origins, which are of the
+/// reference box.
+pub fn isOfReferenceBox(property: Property) bool {
+    return property == .longhand and switch (partOf(property.longhand)) {
+        .transform, .transform_origin, .perspective_origin => true,
+        else => false,
     };
 }
 
@@ -171,7 +189,7 @@ fn isOfContainer(value: values.Value) bool {
 /// The used value in px of `l` for an element of `style` whose box is `box`;
 /// null where the computed value is its resolved one.
 pub fn valueOf(style: *const ComputedStyle, l: Longhand, box: *const UsedBox) ?f64 {
-    if (!asks(style, l)) return null;
+    if (!asks(style, l) or std.math.isNan(box.width)) return null;
     return switch (partOf(style.physical(l))) {
         .none, .transform, .transform_origin, .perspective_origin => null,
         // Of the box that `box-sizing` names, as all three browsers have it
@@ -196,12 +214,14 @@ pub fn serializeTransform(style: *const ComputedStyle, l: Longhand, box: *const 
     // An inline box is not transformable, and has a reference box of no size
     // (Chrome and Safari; Firefox measures its first fragment). A box in no SVG
     // has no other than these two (Transforms 1 7: fill-box is the content box,
-    // stroke-box and view-box the border box).
+    // stroke-box and view-box the border box). That of an element in a drawing is
+    // known by its `transform-box`, and a perspective's origin is in it as well, as in
+    // Firefox (Chrome 160 has it 0px 0px in a shape, which has no box there).
     const inner = switch (style.keyword(.transform_box)) {
         .content_box, .fill_box => true,
         else => false,
     };
-    const size: [2]f64 = if (box.inline_box) .{ 0, 0 } else if (inner) .{ box.width, box.height } else .{ box.width + around(box, 1), box.height + around(box, 0) };
+    const size: [2]f64 = if (box.reference) |own| own else if (box.inline_box) .{ 0, 0 } else if (inner) .{ box.width, box.height } else .{ box.width + around(box, 1), box.height + around(box, 0) };
     const value = style.get(l);
     // The initial value of both origins.
     if (value.isKeyword(.center)) {

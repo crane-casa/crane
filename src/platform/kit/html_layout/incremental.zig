@@ -144,6 +144,10 @@ const Pass = struct {
     /// which those are (`markLayout`).
     roots: std.ArrayList(Index) = .empty,
     rooted: std.AutoHashMapUnmanaged(Index, void) = .empty,
+    /// The boxes that are marked for a root in them alone, which waits (`markAround`), once
+    /// a climb went on while some did.
+    around: std.AutoArrayHashMapUnmanaged(Index, void) = .empty,
+    marked_around: bool = false,
     /// The elements and pseudo-element boxes whose style this pass read
     /// again, for a report or for the level they are in: once each.
     checked: std.AutoHashMapUnmanaged(u64, void) = .empty,
@@ -185,6 +189,8 @@ const Pass = struct {
     rechecks: *root_mod.Rechecks,
     /// The drawings are being read, or were (`readDrawings`).
     reads_drawings: bool = false,
+
+    const Root = struct { depth: u32, box: Index };
 
     const Remade = struct {
         // tombstones: short-lived - one pass's, in its scratch arena.
@@ -243,49 +249,64 @@ const Pass = struct {
         self.reads_drawings = true;
         const tree = self.tree;
         if (tree.drawings.count() == 0 or !self.reader.hasForeignObjects(self.document)) return;
-        for (try self.scratch.dupe(Index, tree.drawings.keys())) |index| {
-            // (One that is in another's may be gone by now.)
-            if (!tree.drawings.contains(index) or tree.get(index).more.waits or tree.skips(tree.get(index).style)) continue;
-            // (Nor one that is elsewhere by now, in another drawing it may be, whose
-            // leaving a later round reads: what is in it would have two boxes. What this
-            // round found to be another box in it, that one makes again: the source says
-            // that of a style once.)
-            if (!try self.stands(index)) {
-                var it = tree.children(index);
-                while (it.next()) |child| if (self.remade.nodes.contains(tree.get(child).node.id)) {
-                    tree.drawings.getPtr(index).?.* = true;
-                };
-                continue;
+        // What is in an element that has a box still where it came from is in no drawing yet
+        // (foreign.isReached). It may have been in another drawing, whose boxes are made again
+        // here: each is asked once more then, until none gives one up.
+        for (0..tree.drawings.count() + 1) |_| {
+            self.builder.unreached = false;
+            var made = false;
+            for (try self.scratch.dupe(Index, tree.drawings.keys())) |index| {
+                if (try self.readDrawing(index)) made = true;
             }
-            if (tree.drawings.get(index).?) {
-                tree.drawings.getPtr(index).?.* = false;
-                try self.regenerateLevel(index, false);
-                continue;
-            }
-            // They inherit from elements that have no box either: a report that says so
-            // of one of those reaches none of them (`inheritedChanged`).
-            var it = tree.children(index);
-            while (it.next()) |child| {
-                const node = tree.get(child).node;
-                // (Not of one that is elsewhere by now, whose style is that of its box there.)
-                if (self.stale(child) or !self.lists(index, child)) continue;
-                const seen = try self.checked.getOrPut(self.scratch, node.id);
-                if (!seen.found_existing and try self.check(child)) try self.remade.put(self.scratch, node);
-            }
-            var state = try foreign.stateOf(tree, self.reader, index, self.lists_moved);
-            it = tree.children(index);
-            // (Nor is a box one for its node that had another meanwhile, in a place that is gone.)
-            while (it.next()) |child| if (self.remade.nodes.contains(tree.get(child).node.id) or self.stale(child)) {
-                state = .others;
-            };
-            switch (state) {
-                .same => {},
-                .resized => try self.markLayout(index),
-                .others => try self.regenerateLevel(index, true),
-            }
-            it = tree.children(index);
-            while (it.next()) |child| self.doc.moves.forget(child);
+            if (!made or !self.builder.unreached) return;
         }
+    }
+
+    /// Whether the boxes in drawing `index` were made again.
+    fn readDrawing(self: *Pass, index: Index) Error!bool {
+        const tree = self.tree;
+        // (One that is in another's may be gone by now.)
+        if (!tree.drawings.contains(index) or tree.get(index).more.waits or tree.skips(tree.get(index).style)) return false;
+        // (Nor one that is elsewhere by now, in another drawing it may be, whose
+        // leaving a later round reads: what is in it would have two boxes. What this
+        // round found to be another box in it, that one makes again: the source says
+        // that of a style once.)
+        if (!try self.stands(index)) {
+            var it = tree.children(index);
+            while (it.next()) |child| if (self.remade.nodes.contains(tree.get(child).node.id)) {
+                tree.drawings.getPtr(index).?.* = true;
+            };
+            return false;
+        }
+        if (tree.drawings.get(index).?) {
+            tree.drawings.getPtr(index).?.* = false;
+            try self.regenerateLevel(index, false);
+            return true;
+        }
+        // They inherit from elements that have no box either: a report that says so
+        // of one of those reaches none of them (`inheritedChanged`).
+        var it = tree.children(index);
+        while (it.next()) |child| {
+            const node = tree.get(child).node;
+            // (Not of one that is elsewhere by now, whose style is that of its box there.)
+            if (self.stale(child) or !self.lists(index, child)) continue;
+            const seen = try self.checked.getOrPut(self.scratch, node.id);
+            if (!seen.found_existing and try self.check(child)) try self.remade.put(self.scratch, node);
+        }
+        var state = try foreign.stateOf(tree, self.reader, index, if (self.lists_moved) &self.builder.unreached else null);
+        it = tree.children(index);
+        // (Nor is a box one for its node that had another meanwhile, in a place that is gone.)
+        while (it.next()) |child| if (self.remade.nodes.contains(tree.get(child).node.id) or self.stale(child)) {
+            state = .others;
+        };
+        switch (state) {
+            .same => {},
+            .resized => try self.markLayout(index),
+            .others => try self.regenerateLevel(index, true),
+        }
+        it = tree.children(index);
+        while (it.next()) |child| self.doc.moves.forget(child);
+        return state == .others;
     }
 
     /// `error.Whole` once a report was not kept: the source resolved a style
@@ -1505,7 +1526,10 @@ const Pass = struct {
     /// Whether a style change changes what box the element makes, or its
     /// level's anonymous boxes: generated again, not laid out again.
     fn structural(box: *const Box, old: *const LayoutStyle, new: *const LayoutStyle) bool {
-        _ = box;
+        // The sign beside its text is made from its style (box_tree.Builder.signIn).
+        if (box.html_role == .alternative) return true;
+        // In quirks mode it has none where it has both of its sizes.
+        if (box.replaced == .image and ((old.width.kind == .auto) != (new.width.kind == .auto) or (old.height.kind == .auto) != (new.height.kind == .auto))) return true;
         if (!std.meta.eql(old.display, new.display)) return true;
         if (old.position != new.position or old.float != new.float or old.top_layer != new.top_layer) return true;
         if (old.content_visibility_hidden != new.content_visibility_hidden) return true;
@@ -1543,6 +1567,7 @@ const Pass = struct {
     fn restyle(self: *Pass, index: Index, new: *const LayoutStyle) Error!void {
         const tree = self.tree;
         const old = tree.get(index).style;
+        const on_edge = block.endsOnEdge(tree, index);
         tree.get(index).style = new;
         if (tree.get(index).replaced == .select and !style_mod.sameText(old, new)) tree.relabel(index);
         try self.restyleLevel(index, old, new);
@@ -1565,6 +1590,14 @@ const Pass = struct {
             const lines = tree.frameOf(index);
             if (lines == none) return error.Whole;
             try self.markLayout(lines);
+        }
+        // The box that a block is in reads its style too, where it asks for the last
+        // line's baseline, as an inline-block does (block.baselineGiven): one that
+        // scrolls from now on, or no longer, gives another baseline, and is as large
+        // as before with the same lines in it.
+        if (on_edge != block.endsOnEdge(tree, index)) {
+            const around = tree.frameOf(index);
+            if (around != none and tree.get(around).more.asked_inside == .last_line) try self.markLayout(around);
         }
         // A flex container reads of its items' styles how they flex, which is first
         // and where each stands on its line, and of a positioned child's its static
@@ -1675,6 +1708,63 @@ const Pass = struct {
         for (changed.items) |node| if (try self.changedKind(node)) try self.remade.put(self.scratch, node);
     }
 
+    /// The boxes of `index`'s level that are not offered to the new one, a child list having changed: those whose node is in no flat tree now,
+    /// which no level lists, and those whose node is in another element that is to be made without them.
+    ///
+    /// One that went into an element of this level may have its box there (`Builder.takeOffered`): an element that is put around what was
+    /// there. Nobody says that it has another style. That its old parent's children may have one is said of those that are there by now, and
+    /// of what comes into an element that was in no document the layout is not told (protocol 6.9 invalidateLayout): so its style is read here,
+    /// as one is that changed.
+    ///
+    /// (A question to the source for every child, so asked only where one can have left: one row hidden among a thousand paid a fifth more for it.)
+    noinline fn goneFrom(self: *Pass, index: Index) Error!std.AutoHashMapUnmanaged(Index, void) {
+        const tree = self.tree;
+        const node = tree.get(index).node;
+        const leaves_none = self.leavesNone();
+        var gone: std.AutoHashMapUnmanaged(Index, void) = .empty;
+        var moved: std.ArrayList(LayoutNode) = .empty;
+        var it = tree.children(index);
+        var inner: box_tree.ChildIterator = .{ .tree = tree, .at = box_tree.none };
+        while (inner.next() orelse it.next()) |child| {
+            const c = tree.get(child);
+            // (What is in an anonymous block is the level's too.)
+            if (c.node.id == 0 and c.node_kind == .none) {
+                inner = tree.children(child);
+                continue;
+            }
+            if (c.node_kind != .element or self.stale(child)) continue;
+            const parent = self.reader.parent(c.node);
+            if (parent.id == node.id) continue;
+            if (parent.id == 0 or (leaves_none and !self.lists(index, child))) {
+                try gone.put(self.scratch, child, {});
+            } else if (!self.checked.contains(c.node.id)) try moved.append(self.scratch, c.node);
+        }
+        // By their nodes: what one of them has to do here may make boxes. What went into one that is another box now is made with it.
+        var again = true;
+        while (again) {
+            again = false;
+            for (moved.items) |*slot| {
+                const other = slot.*;
+                if (other.id == 0 or !self.isMadeWith(index, self.reader.parent(other))) continue;
+                slot.* = .none;
+                const at = tree.of(other) orelse continue;
+                if ((try self.checked.getOrPut(self.scratch, other.id)).found_existing or !try self.check(at)) continue;
+                try self.remade.put(self.scratch, other);
+                again = true;
+            }
+        }
+        return gone;
+    }
+
+    /// Whether the children of `node` are made with the level of box `index`, and offered its old boxes: it has no box yet, or one around it there is
+    /// another one now. Any other element's level is generated by its own report, and makes a new box of what came into it.
+    fn isMadeWith(self: *Pass, index: Index, node: LayoutNode) bool {
+        const tree = self.tree;
+        var at = tree.of(node) orelse return true;
+        while (at != none and at != index) : (at = tree.get(at).parent) if (self.remade.nodes.contains(tree.get(at).node.id)) return true;
+        return false;
+    }
+
     /// Whether the node of `child`, a box of `index`'s level, is in that level
     /// still. One that the batch put elsewhere is read there, by its own
     /// report, and its box here goes with the level's old ones.
@@ -1738,6 +1828,8 @@ const Pass = struct {
         if (tree.get(index).isChildless() and !(self.reads_drawings and tree.get(index).isDrawing())) return self.relabel(index);
         const node = tree.get(index).node;
         try self.readLevel(index);
+        const can_reuse = reuse and tree.get(index).node_kind == .element and !tree.get(index).style.base_select;
+        const gone = if (can_reuse and self.lists_moved) try self.goneFrom(index) else std.AutoHashMapUnmanaged(Index, void).empty;
         // What one of its reports did gave its node another box, whose level is
         // the source's now, or none.
         if (tree.of(node) != index) return;
@@ -1763,7 +1855,6 @@ const Pass = struct {
         // parents (a box whose parent changes lays out again); the others go.
         var offered: box_tree.Offered = .{ .level = index, .has_fixed = tree.has_fixed };
         var dropped: std.ArrayList(Index) = .empty;
-        const can_reuse = reuse and box.node_kind == .element and !style.base_select;
         for (old.items) |child| {
             const c = tree.get(child);
             const kept = kept: {
@@ -1784,12 +1875,8 @@ const Pass = struct {
                 // Nor one that is another box now.
                 if (self.remade.take(c.node)) break :kept false;
                 if (!can_reuse or c.node_kind != .element) break :kept false;
-                // Nor one whose node is in no flat tree now: no level lists it.
-                // A question to the source for every child, so asked only where
-                // one can have left (one row hidden among a thousand paid a fifth
-                // more for it).
-                if (!self.lists_moved) break :kept true;
-                break :kept if (self.leavesNone()) self.lists(index, child) else self.reader.parent(c.node).id != 0;
+                // Nor one whose node is none of the level's now.
+                break :kept !gone.contains(child);
             };
             if (kept) {
                 try offered.entries.append(self.scratch, .{ .node = c.node.id, .box = child, .parent = c.parent, .around = .of(tree.get(c.parent)), .deeper = @intFromBool(c.parent != index and tree.get(c.parent).isCounted()), .held = offered.has_fixed and offered.held_before.of(tree, c.parent) });
@@ -1890,7 +1977,6 @@ const Pass = struct {
                 if (tree.get(at).flags.shrink or (has_items and flex.isMeasuredOtherwise(tree, at))) try self.markLayout(at);
             }
         }
-        const Root = struct { depth: u32, box: Index };
         var order: std.ArrayList(Root) = .empty;
         for (self.roots.items) |root| {
             var depth: u32 = 0;
@@ -1904,10 +1990,41 @@ const Pass = struct {
                 return a.box < b.box;
             }
         }.deeperFirst);
-        for (order.items) |root| {
+        for (order.items, 1..) |root, next| {
             if (!tree.get(root.box).flags.needs_layout) continue;
-            try self.climb(root.box);
+            try self.climb(root.box, order.items[next..]);
         }
+        // (Nobody asked these since, and what is in them moved nothing around it.)
+        for (self.around.keys()) |index| tree.get(index).flags.needs_layout = false;
+    }
+
+    /// A box is laid out next that is around the one that was climbed from, and some of `waiting`
+    /// may be in it, which nobody climbed from yet. The boxes around those are not as they were:
+    /// one that is asked twice would answer from its last layout first, and then lay out what is
+    /// new in it - and nobody climbs from what is laid out, so the first answer stood. Blink and
+    /// WebKit mark so for every change, up to the root (LayoutObject::MarkContainerChainForLayout,
+    /// RenderObject::markContainingBlocksForLayout). Here it is for what is still to come when a
+    /// climb goes on: what came before moved nothing around it. (Nor does what is in a
+    /// positioned box, which is placed after them all.)
+    noinline fn markAround(self: *Pass, waiting: []const Root) Error!void {
+        const tree = self.tree;
+        for (waiting) |root| {
+            if (!tree.get(root.box).flags.needs_layout) continue;
+            var at = root.box;
+            while (!tree.get(at).out_of_flow.isPositioned()) {
+                at = tree.frameOf(at);
+                // (Around one that is marked they are too, or will be: it waits itself.)
+                if (at == none or tree.get(at).flags.needs_layout or tree.get(at).out_of_flow.isPositioned()) break;
+                tree.mark(at);
+                try self.around.put(self.scratch, at, {});
+            }
+        }
+    }
+
+    /// A climb marks box `index`: where it is not laid out before this ends, that is still to come.
+    fn markClimbed(self: *Pass, index: Index) void {
+        self.tree.mark(index);
+        if (self.around.count() != 0) _ = self.around.swapRemove(index);
     }
 
     /// The viewport may have the overflow of another body than before, or of none: the
@@ -1927,13 +2044,18 @@ const Pass = struct {
     }
 
     /// The box `index` lays out again in what it was offered last; while
-    /// what it gives the box that placed it changed, that box does too.
-    fn climb(self: *Pass, start: Index) Error!void {
+    /// what it gives the box that placed it changed, that box does too. `waiting`
+    /// is climbed from after it.
+    fn climb(self: *Pass, start: Index, waiting: []const Root) Error!void {
         const tree = self.tree;
         var x = start;
         while (true) {
+            if (x != start and !self.marked_around) {
+                self.marked_around = true;
+                try self.markAround(waiting);
+            }
             const box = tree.get(x);
-            tree.mark(x);
+            self.markClimbed(x);
             // Positioned: laid out where it is placed (block.layoutPositioned);
             // its size moves nothing in the flow.
             if (box.out_of_flow.isPositioned()) {
@@ -2025,7 +2147,7 @@ const Pass = struct {
         const tree = self.tree;
         var at = from;
         while (at != none) : (at = tree.get(at).parent) {
-            tree.mark(at);
+            self.markClimbed(at);
             if (at == to) return to;
         }
         return error.Whole;
