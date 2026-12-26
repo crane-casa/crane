@@ -65,8 +65,11 @@ const TestHost = struct {
     /// Define `queueHost()` in the realm: it queues a host microtask through
     /// the worker's loop, behind whatever the script queued before.
     define_queue_host: bool = false,
+    host_calls: std.atomic.Value(u32) = .init(0),
     microtask_ran: std.atomic.Value(bool) = .init(false),
     microtask_drops: std.atomic.Value(u32) = .init(0),
+    /// `queueHost()` has queued it.
+    microtask_queued: std.atomic.Value(bool) = .init(false),
     event_loop: ?runtime.EventLoop = null,
     queue_host: runtime.BuiltinFunction = undefined,
 
@@ -114,7 +117,9 @@ const TestHost = struct {
 
     fn queueHostSteps(data: ?*anyopaque, _: []const runtime.JSValue) runtime.EngineError!runtime.JSValue {
         const self: *TestHost = @ptrCast(@alignCast(data.?));
+        _ = self.host_calls.fetchAdd(1, .acq_rel);
         self.event_loop.?.queueMicrotask(.{ .callback = markMicrotaskRan, .context = self, .drop = countMicrotaskDrop });
+        self.microtask_queued.store(true, .release);
         return runtime.JSValue.jsUndefined;
     }
 
@@ -223,6 +228,33 @@ test "the owner's terminate ends a script spinning on the worker's thread, and t
     try testing.expect(!link.hasThread());
     try testing.expect(host.thread_id != owner.thread_id);
     try testing.expectEqual(@as(u32, 0), owner_sink.sourceCount());
+}
+
+test "the owner's terminate ends a loop around an array that V8 fills with holes itself" {
+    // V8's optimizing compiler had taken the check for interrupts out of that
+    // loop, so nothing could end the worker or its thread (GitHub #1613;
+    // tests/v8/rel1613_loop_interrupt_test.zig has the kinds of loop). It has
+    // an end of its own, seconds away, and calls the host there.
+    startProcess();
+    defer runtime.deinitializeRuntime();
+    const owner_sink = try TaskSink.create(allocator);
+    defer owner_sink.release();
+    const link = try WorkerLink.create(allocator, owner_sink);
+    defer link.release();
+
+    var host: TestHost = .{
+        .script = "for (let i = 0; i < 1e8; i++) new Array(100).fill(0); queueHost();",
+        .define_queue_host = true,
+    };
+    var owner: TestOwner = .{};
+    try WorkerThread.spawn(allocator, link, host.host(), owner.owner(), null);
+    try testing.expect(waitFor(&host.started));
+    // The optimizing compiler takes the loop over meanwhile. (Where it has not
+    // yet, the test asks less, and passes all the same.)
+    @import("clock").sleep(300 * std.time.ns_per_ms);
+    try testing.expect(link.terminate());
+    try testing.expect(spinUntil(owner_sink, &owner.ended));
+    try testing.expectEqual(@as(u32, 0), host.host_calls.load(.acquire));
 }
 
 test "terminate wakes a worker blocked in Atomics.wait" {
@@ -396,17 +428,18 @@ test "a microtask a terminated worker's agent never ran is freed with the worker
         defer owner_sink.release();
         const link = try WorkerLink.create(loop_allocator, owner_sink);
         defer link.release();
-        // A script microtask spins in the checkpoint after the script, with
-        // the host microtask behind it; terminated there, V8 clears the rest
-        // of the queue unrun (MicrotaskQueue::RunMicrotasks).
+        // A script microtask queues the host microtask and spins, in the
+        // checkpoint after the script; terminated there, V8 clears the rest of
+        // the queue unrun (MicrotaskQueue::RunMicrotasks).
         var host: TestHost = .{
-            .script = "queueMicrotask(() => { for (;;) {} }); queueHost();",
+            .script = "queueMicrotask(() => { queueHost(); for (;;) {} });",
             .define_queue_host = true,
         };
         var owner: TestOwner = .{};
         try WorkerThread.spawn(loop_allocator, link, host.host(), owner.owner(), null);
-        try testing.expect(waitFor(&host.started));
-        @import("clock").sleep(50 * std.time.ns_per_ms);
+        // (Not some time after the script began: on a full host it may have
+        // queued nothing by then, and then nothing is told either.)
+        try testing.expect(waitFor(&host.microtask_queued));
         _ = link.terminate();
         try testing.expect(spinUntil(owner_sink, &owner.ended));
         try testing.expect(!host.microtask_ran.load(.acquire));

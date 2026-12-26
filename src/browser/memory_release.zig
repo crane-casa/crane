@@ -97,6 +97,13 @@ const process_start = @import("dom").process_start;
 /// How long a loop has had nothing to run before it asks: 200 ms.
 pub const idle_delay_ns: i64 = 200 * std.time.ns_per_ms;
 
+/// How long nobody has to have asked where something in a page is before the boxes
+/// of its layout go (html.platform_state.releaseLayouts; GitHub #1529): 30 seconds.
+/// The next question lays the page out again, so the rest is longer than what a
+/// person or an agent takes between two steps. No browser does so: each draws what
+/// it laid out, and has it for as long as the page is there.
+pub const layout_rest_ns: u64 = 30 * std.time.ns_per_s;
+
 /// WebKit's s_holdOffMultiplier: no release sooner than this many times the
 /// last one's duration - a twentieth of the time at most.
 pub const hold_off_multiplier: i64 = 20;

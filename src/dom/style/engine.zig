@@ -66,6 +66,7 @@ const tree_scope = @import("../tree_scope.zig");
 const navigable_container = @import("../navigable_container.zig");
 const frame_reads = @import("../frame_reads.zig");
 const container_sizes = @import("container_sizes.zig");
+const remembered_sizes = @import("remembered_sizes.zig");
 const top_layer_mod = @import("../top_layer.zig");
 const svg_use_shadow = @import("../svg_use_shadow.zig");
 const view_transition_tree = @import("../view_transitions.zig");
@@ -784,6 +785,15 @@ pub const StyleEngine = struct {
         /// user-agent sheet is matched only then (`observeFullscreen`).
         fullscreen_rules: bool = false,
         fullscreen_revision: u64 = 0,
+        /// What is known of the frame that the document is in (`observeFrame`).
+        frame: enum(u8) {
+            /// Nobody has asked: no animation is declared, or the document has no view yet.
+            unasked,
+            /// It is in none, and stays so.
+            none,
+            shown,
+            hidden,
+        } = .unasked,
         /// Used style resources, absent on documents with no resource
         /// values. Kept out of the embedded StyleEngine's size class.
         resources: ?*resource_loading.State = null,
@@ -915,6 +925,9 @@ pub const StyleEngine = struct {
         /// How large the document's size containers are, from the first style on
         /// that asked. Owned.
         containers: ?*container_sizes.Containers = null,
+        /// How large the document's elements were that remember it, from the first
+        /// declaration on that asks for it. Owned.
+        remembered: ?*remembered_sizes.RememberedSizes = null,
         /// The texts of counters, quotation marks and list items' numbers, from the
         /// first that a layout of the document asked for on (generated_text.zig).
         generated_text: ?*generated_text.GeneratedText = null,
@@ -964,6 +977,9 @@ pub const StyleEngine = struct {
         /// Debug builds (GitHub #1043): the styles that took a custom property's
         /// new value and were not resolved for it (custom_carry.zig).
         carried_styles: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
+        /// Debug builds (GitHub #1523): the resolutions of an element with `display: none` that has an effect
+        /// on its `display`, whose cascade with it says whether it is shown (`shownByEffects`).
+        displays_moved: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
         /// Debug builds (GitHub #847): the style recalculations that reads
         /// began for a script (script_timing.beginForcedStyleRecalculation) -
         /// void in every other build. A test reads it
@@ -1067,6 +1083,7 @@ pub const StyleEngine = struct {
                 allocator.destroy(kept);
             }
             if (self.containers) |containers| containers.destroy(allocator);
+            if (self.remembered) |sizes| sizes.destroy();
             if (self.generated_text) |texts| texts.destroy();
             if (self.font_figures) |*known| known.deinit(allocator);
             if (self.mentions) |*mentions| mentions.deinit();
@@ -1391,6 +1408,13 @@ pub const StyleEngine = struct {
         return self.generation +% epoch;
     }
 
+    /// What keys a hold on the places of rules among the active ones, as what a
+    /// match found has them (`KeptMatch`): each build of the active sheets moves
+    /// it, as a rule or a sheet may have come before the others by it, or gone.
+    fn buildEpoch(self: *const StyleEngine) u64 {
+        return self.rulesEpoch() +% if (self.rare) |rare| rare.rules_epoch else 0;
+    }
+
     /// What the document's @font-face rules are kept by (font_loading.zig `Set.reconcile`): a build after which they may be others moves it.
     fn faceRulesEpoch(self: *const StyleEngine) u64 {
         return self.generation +% if (self.rare) |rare| rare.face_rules_epoch else 0;
@@ -1640,7 +1664,9 @@ pub const StyleEngine = struct {
         const registry = try self.ensurePropertyRegistry();
         try registry.register(options, definition);
         self.moveGeneration(.registered_property);
-        if (self.resourceState()) |resources| resources.invalidate();
+        if (if (definition.initial_value) |text| resource_loading.namesResource(text) else false) {
+            (try self.ensureResourceState(document)).noteInterest();
+        } else if (self.resourceState()) |resources| resources.invalidate();
         self.askForUpdate(document);
     }
 
@@ -1736,8 +1762,7 @@ pub const StyleEngine = struct {
     /// an element does when it joins (`addOwner`). They have no owner to say it
     /// for them, and where nobody read a style nobody else did (GitHub #1378).
     pub fn sheetsAdopted(self: *StyleEngine, document: *runtime.Instance, records: []const *SheetRecord) void {
-        if (self.declaresAnimations()) return;
-        for (records) |record| if (record.mayAnimate()) return self.noteAnimationDeclaration(document);
+        for (records) |record| self.sheetJoins(document, record);
     }
 
     /// The sheets that the shadow root `root` of `document` adopted are others, or
@@ -2173,6 +2198,30 @@ pub const StyleEngine = struct {
         rare.fullscreen_rules = state.fullscreenElement() != null;
     }
 
+    /// Whether the frame that the document is in is shown: what is in one that has no box has none, whatever its own style says, so no CSS
+    /// animation and no transition runs there (GitHub #1158; CSS Animations 1 section 3, "setting the display property to none will terminate
+    /// any running animation applied to the element and its descendants"; CSS Transitions 2 section 3, "no longer being rendered"). The
+    /// document element's parent is one that is not rendered then (`resolvedStyleWith`), and the rest is as below any element that is not
+    /// displayed. So is Blink's: Document::DisplayNoneChangedForFrame has the root's style made again, without layout objects below a frame
+    /// that is not displayed (LayoutView::CanHaveChildren), and Element::DetachLayoutTree cancels. In Gecko the frame's end
+    /// (nsSubDocumentFrame::Destroy, nsFrameLoader::Hide) takes the document's whole style with it.
+    ///
+    /// Pulled, as the environment is, and only for a document that declares an animation: nothing else hears of it. A frame whose box is
+    /// there but not shown (`content-visibility`, a closed details) keeps what runs; it begins nothing before it was shown once (Chrome 159;
+    /// in Firefox 162 it does).
+    fn observeFrame(self: *StyleEngine, document: *runtime.Instance) void {
+        const rare = self.rare orelse return;
+        if (!rare.animations.declares or rare.frame == .none) return;
+        const window = (interfaces.Document.get_defaultView(document) catch null) orelse return;
+        if (navigable_container.of(window) == null) {
+            rare.frame = .none;
+            return;
+        }
+        const was = rare.frame;
+        rare.frame = if (documentHasBoxes(document) and (was == .shown or documentIsShown(document))) .shown else .hidden;
+        if ((was == .hidden) != (rare.frame == .hidden)) self.moveGeneration(.frame_shown);
+    }
+
     /// The document's inspector style sheet (Blink's StyleEngine::
     /// CreateInspectorStyleSheet): made now - empty, owned by the document -
     /// if it has none, and returned borrowed. DevTools' CSS.createStyleSheet.
@@ -2231,6 +2280,16 @@ pub const StyleEngine = struct {
         self.askForUpdate(document);
     }
 
+    /// The pseudo-elements beside ::before and ::after to which a rule of the
+    /// document's sheets, a shadow tree's too, may give a picture.
+    pub fn picturedPseudos(self: *const StyleEngine) resource_loading.PicturedPseudos {
+        var out: resource_loading.PicturedPseudos = .empty;
+        const active = if (self.active) |*a| a else return out;
+        for (active.sheets.items) |*s| if (s.facts.pictured) out.setUnion(s.contents.pictured());
+        for (active.scopes.values()) |*scope| for (scope.sheets.items) |*s| if (s.facts.pictured) out.setUnion(s.contents.pictured());
+        return out;
+    }
+
     /// The images and fonts that the styles name may be others, whichever style:
     /// a sheet's @font-face rules came or went too.
     fn resourcesChanged(self: *StyleEngine) void {
@@ -2247,11 +2306,24 @@ pub const StyleEngine = struct {
         @import("../update_the_rendering.zig").changed(document);
     }
 
-    /// An SVG animation's override style changed as its timeline moved
-    /// (dom.smil.document_animations): no DOM mutation moved the tree
-    /// version, so every cached style is keyed again on the generation.
+    /// The override styles of SVG's animations are others, and whose is not known
+    /// (dom.smil.document_animations: a script changed an animation): no DOM
+    /// mutation moved the tree version, so every cached style is keyed again on
+    /// the generation.
     pub fn animatedOverrideStyleChanged(self: *StyleEngine) void {
         self.moveGeneration(.svg_animation);
+    }
+
+    /// What SVG's animations declare for `node`'s element, of `document`, whose
+    /// engine this is, is something else from here on: its style is stale, and
+    /// what inherits from it, and no other (GitHub #1479). Every style where that
+    /// cannot be told, as in the middle of a style's resolution, which found that
+    /// the animated attribute has another base value.
+    pub fn animatedDeclarationsChanged(self: *StyleEngine, document: *runtime.Instance, node: *NodeBase) void {
+        if (self.active == null) return;
+        const document_node = instance_bridge.getNodeBase(document) orelse return self.animatedOverrideStyleChanged();
+        if (!invalidation.animatedDeclarationsChanged(node, document_node, self)) return self.animatedOverrideStyleChanged();
+        self.stateChangeHandled(document);
     }
 
     /// An element's dynamic pseudo-class state changed without a DOM tree
@@ -2353,6 +2425,7 @@ pub const StyleEngine = struct {
         try self.observeEnvironment(hooks.environmentRevision(document));
         try self.observeTopLayer(@import("../top_layer.zig").revisionOf(document));
         self.observeFullscreen(document);
+        self.observeFrame(document);
         const media = hooks.mediaValues(document);
         if (self.rare) |rare| rare.viewport_moved = false;
         const quirks = isQuirks(document);
@@ -2385,7 +2458,8 @@ pub const StyleEngine = struct {
         // The net for sheets that join without addOwner (adopted and
         // constructed sheets): an active sheet that declares a transition or
         // an animation opens the gate.
-        if (!self.declaresAnimations()) if (activeDeclaresAnimations(active)) self.noteAnimationDeclaration(document);
+        if (!self.declaresAnimations()) if (activeSays(active, .mayAnimate)) self.noteAnimationDeclaration(document);
+        if (!self.remembersSizes()) if (activeSays(active, .mayRemember)) self.noteRememberedSizes(document);
         return active;
     }
 
@@ -2455,7 +2529,7 @@ pub const StyleEngine = struct {
             for (changes) |*tree| {
                 // What found a rule by a name, or none, may find another now.
                 if (factsOf(tree.old).named or factsOf(tree.new).named) rules_go = true;
-                if (!self.declaresAnimations()) for (tree.new) |*s| if (s.record.mayAnimate()) self.noteAnimationDeclaration(document);
+                for (tree.new) |*s| self.sheetJoins(document, s.record);
             }
             if (scoped) self.extendFeatures(rare, active, changes) else rare.invalidation.dropFeatures(allocator);
         }
@@ -2556,6 +2630,26 @@ pub const StyleEngine = struct {
         // trace switch, read once (update_counts.UpdateTrace).
         rare.animations.trace = update_counts.traceEnabled(document);
         @import("../update_the_rendering.zig").watchStyle(document);
+    }
+
+    /// Whether an element of this document remembers how large it was (remembered_sizes.zig).
+    fn remembersSizes(self: *const StyleEngine) bool {
+        return if (self.rare) |rare| rare.remembered != null else false;
+    }
+
+    /// A declaration reached this document by which an element remembers how large it was: from now on its boxes are waited for at its rendering
+    /// opportunities.
+    fn noteRememberedSizes(self: *StyleEngine, document: *runtime.Instance) void {
+        const rare = self.ensureRare() catch return;
+        if (rare.remembered != null) return;
+        rare.remembered = remembered_sizes.RememberedSizes.create(self.allocator) catch return;
+        @import("../update_the_rendering.zig").watchStyle(document);
+    }
+
+    /// `record` is a sheet of this document, or one of its sheets with other rules: what one of them says that only an update of the rendering finds.
+    fn sheetJoins(self: *StyleEngine, document: *runtime.Instance, record: *SheetRecord) void {
+        if (!self.declaresAnimations() and record.mayAnimate()) self.noteAnimationDeclaration(document);
+        if (!self.remembersSizes() and record.mayRemember()) self.noteRememberedSizes(document);
     }
 
     fn noteAnimationNames(self: *StyleEngine, style: *const ComputedStyle) void {
@@ -3483,7 +3577,8 @@ const Resolution = struct {
     /// focus checks on ordinary elements (`isFocused`).
     focused_element: ?*runtime.Instance = null,
     root_font_size: f64 = 16,
-    root_line_height: f64 = 19.2,
+    /// Null where it is `normal`, which the font says (`rootLine`).
+    root_line_height: ?f64 = null,
     root_vertical: bool = false,
     root_upright: bool = false,
     /// The page color scheme (CSS Color Adjustment 1 2.1) and the user's
@@ -3597,7 +3692,7 @@ const Resolution = struct {
         self.root_line_height = switch (root.get(.line_height)) {
             .length => |length| length.value,
             .number => |number| number * self.root_font_size,
-            else => self.root_font_size * 1.2, // Existing normal estimate.
+            else => null,
         };
         const mode = root.keyword(.writing_mode);
         self.root_vertical = mode == .vertical_rl or mode == .vertical_lr;
@@ -4254,7 +4349,11 @@ fn provenRead(element: *runtime.Instance, comptime walk: bool) Error!?*const Com
     // The move a page makes between two reads, before the rest.
     if (state.refcounts.version.tree -% rare.invalidation.unread != stamp.dom_version) return null;
     if (!environment.holds(state, document.ctx)) return null;
-    if (environment.framed and !try frameHolds(environment.window, element, if (engine.active) |*a| a else return null)) return null;
+    if (environment.framed) {
+        // One that animates, and whose frame was not shown when that was looked at, or was not looked at yet: `observeFrame` does.
+        if (rare.animations.declares and rare.frame != .shown) return null;
+        if (!try frameHolds(environment.window, element, if (engine.active) |*a| a else return null)) return null;
+    }
     if (!engine.unmoved(rare, state, document, stamp, environment)) return null;
     const cached = if (own.cached) |*c| c else return null;
     if (cached.invalidated or cached.@"volatile") return null;
@@ -4374,6 +4473,7 @@ fn checkProvenRead(element: *runtime.Instance, style: *const ComputedStyle) Erro
         const same = if (comptime std.mem.eql(u8, name, "key")) was.key.eql(now.key) else @field(was, name) == @field(now, name);
         if (!same) invariant.fail(@src(), "a style read answered before preparing missed a move of the stamp's " ++ name);
     }
+    if (full == null) invariant.fail(@src(), "a style read answered before preparing gave the style of an element that is in no flat tree");
     if (full != style) invariant.fail(@src(), "a style read answered before preparing gave another style than the full read");
 }
 
@@ -4930,7 +5030,7 @@ const LineageState = struct {
     parent_volatile: bool,
     parent_serial: u32,
     parent_base_serial: u32,
-    parent_rendered: bool,
+    parent_rendered: element_style.Rendered,
     parent_state: ?*ElementStyle,
     /// It is a size container, or in one, where a style of the document asks how
     /// large those are: for a script's reads (`LoneRun`), a walk's have them laid
@@ -4948,7 +5048,7 @@ const LineageState = struct {
 /// The root element's metrics root-relative lengths read (Values 4 6.1.1).
 const RootMetrics = struct {
     font_size: f64 = 16,
-    line_height: f64 = 19.2,
+    line_height: ?f64 = null,
     vertical: bool = false,
     upright: bool = false,
 };
@@ -5402,7 +5502,8 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
     var parent_volatile = false;
     var parent_serial: u32 = 0;
     var parent_base_serial: u32 = 0;
-    var parent_rendered = true;
+    // (Of the root: whether its document is in a frame that is shown.)
+    var parent_rendered: element_style.Rendered = if (engine.rare) |rare| (if (rare.frame != .hidden) .yes else .no) else .yes;
     // The style state of the lineage element above (the flat-tree parent),
     // whose child_explicit_inheritance a child's `inherit` sets.
     var parent_state: ?*ElementStyle = null;
@@ -5509,7 +5610,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             // (match_sharing): not an element whose own state a rule bucket
             // reads, the focused one. Nor one that has its own of
             // before (`takeKept`), and needs no path.
-            if (reader) |r| if (engine.rare) |rare| if (!res.same_rules or !keepsMatchOf(rare, entry.node, engine.rulesEpoch())) {
+            if (reader) |r| if (engine.rare) |rare| if (!res.same_rules or !keepsMatchOf(rare, entry.node, engine.buildEpoch())) {
                 const looks = rare.paths.looks() and !is_focused_now;
                 res.sharing = if (looks) try sharingOf(r, &res, entry.node, &path, &tree_root) else null;
                 // What is kept is what a match finds that has the filter of what
@@ -5522,6 +5623,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             const event = styleChangeEvent(if (state.cached) |*c| c else null, res.key, is_focused_now, parent_base_serial, parent_volatile);
             const resolved = try resolveOne(&res, e, entry.node, state, null, parent_style, has_root and i == lineage.items.len - 1, &reads, .{
                 .event = event,
+                .was_rendered = if (state.cached) |*c| c.rendered != .no else false,
                 .parent_rendered = parent_rendered,
                 .parent_after_change = parent_after_change,
                 .generation = &generation,
@@ -5590,16 +5692,19 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             // (One that is not displayed, and was not, has no box. One that never
             // had a style never had a box, and below an element that is shown now,
             // and was not, it gets its own with that one's.)
-            const was_shown = if (state.cached) |*old| old.rendered else false;
-            const alone = told_alone and laid_out and (was_shown or resolved.rendered and !(state.cached == null and cameAbove(reader.?)));
-            came = told_alone and !was_shown and resolved.rendered;
+            const was_shown = if (state.cached) |*old| old.rendered != .no else false;
+            const alone = told_alone and laid_out and (was_shown or resolved.rendered != .no and !(state.cached == null and cameAbove(reader.?)));
+            came = told_alone and !was_shown and resolved.rendered != .no;
             const layout_was = state.layout;
-            if (laid_out and !layout_same) noteCounted(engine, entry.node, if (state.cached) |*old| old.style else null, resolved.style, if (state.cached) |*old| old.rendered != resolved.rendered or old.generated != res.generated else false);
+            if (laid_out and !layout_same) noteCounted(engine, entry.node, if (state.cached) |*old| old.style else null, resolved.style, if (state.cached) |*old| was_shown != (resolved.rendered != .no) or old.generated != res.generated else false);
             // The images and fonts that it uses are looked for at the next
             // rendering turn, unless it is the style that it was, to itself and
             // to what inherits from it. Contents that it skipped and shows now
             // are shown whatever their own styles are.
-            if (engine.resourceState()) |resources| if (resources.interested() and (serial != serial_before or if (state.cached) |*old| old.base_serial != base_serial else true)) {
+            // (Nobody makes the style of a ::first-line anew because another rule
+            // is for it: where a sheet gives such a pseudo-element a picture, its
+            // element's own style, made again, is all that says so.)
+            if (engine.resourceState()) |resources| if (resources.interested() and (resources.pictured.count() != 0 or serial != serial_before or if (state.cached) |*old| old.base_serial != base_serial else true)) {
                 const shown = resources.font_interested and if (state.cached) |*old| contentsSkipped(e, old.style) and !contentsSkipped(e, resolved.style) else false;
                 resources.touch(e, shown);
             };
@@ -5717,7 +5822,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
     if (proven_style) |proven| if (proven != own.style or resolved_any)
         invariant.fail(@src(), "a proven lone read answered a style the full read did not: the read proof misses an input");
     if (read_stamp) |*now| {
-        if (builtin.mode == .debug) if (reader != null) checkLoneRead(prepared, node);
+        if (builtin.mode == .debug) if (reader != null) checkLoneRead(prepared, node, now);
         if (resolved_any) LoneRun.note(engine, now) else proveLone(engine, now.*, state, in_container);
     }
     const p = pseudo orelse return own.style;
@@ -5737,9 +5842,12 @@ fn proveLone(engine: *StyleEngine, now: ProofStamp, state: *ElementStyle, in_con
 }
 
 /// Debug builds: every style from the root to `node`, whose own a lone read just
-/// answered from where another one left off, is the one of now.
-fn checkLoneRead(prepared: *const Prepared, node: *NodeBase) void {
+/// answered from where another one left off, is the one of now. `inputs`: those that
+/// the read began with. It may have begun an animation itself, which gives every
+/// element that has one other values: the next read finds its inputs changed.
+fn checkLoneRead(prepared: *const Prepared, node: *NodeBase, inputs: *const ProofStamp) void {
     if (prepared.counts == null) return;
+    const began = prepared.registry != null and prepared.registry.?.values_revision != inputs.values_revision;
     var at = node;
     var slotted = false;
     while (true) {
@@ -5747,7 +5855,7 @@ fn checkLoneRead(prepared: *const Prepared, node: *NodeBase) void {
         if (explainInvalid(prepared, element, at)) |check| switch (check) {
             // Such a style, and what is below it, is resolved at every read.
             .cache_volatile, .parent_volatile => {},
-            inline else => |c| invariant.fail(@src(), "a style read that began where the last one was left takes a style that fails its check " ++ @tagName(c)),
+            inline else => |c| if (c != .animations or !began) invariant.fail(@src(), "a style read that began where the last one was left takes a style that fails its check " ++ @tagName(c)),
         };
         switch (flatParent(at, &slotted)) {
             .element => |parent| at = parent,
@@ -6090,8 +6198,10 @@ fn checkReaderHit(hit: ReaderHit, r: *const TreeStyleReader, own: *const element
 /// Blink's ComputedStyle::ComputeDifferenceIgnoringInheritedFirstLineStyle
 /// below kInherited, after which ApplyComputedStyleDiff (element.cc) leaves
 /// the children alone. Every inherited value and the style's other fields
-/// (color scheme, box context, flags, registrations) must match; the
-/// inherited custom properties are the caller's to compare (`sameCustoms`).
+/// (color scheme, box context, flags, registrations, and what the font size
+/// comes from, which a monospace text asks where that is as large as before:
+/// GitHub #1490) must match; the inherited custom properties are the caller's to
+/// compare (`sameCustoms`).
 /// The non-inherited values, those of registered custom properties that say
 /// so among them, may differ, except where a child reads one:
 /// - `inherit` of a non-inherited value (`explicit`: the style's
@@ -6106,7 +6216,7 @@ fn checkReaderHit(hit: ReaderHit, r: *const TreeStyleReader, own: *const element
 /// inherited values, display, color and fonts).
 fn sameForChildren(a: *const ComputedStyle, b: *const ComputedStyle, explicit: bool) bool {
     if (a == b) return true;
-    if (!(a.inheritedEqual(b) and a.flags == b.flags and a.registered == b.registered)) return false;
+    if (!(a.inheritedEqual(b) and a.flags == b.flags and a.registered == b.registered and a.font_size_origin == b.font_size_origin)) return false;
     if (explicit and !CustomProperties.eql(a.custom_own, b.custom_own)) return false;
     if (a.nonInheritedEqual(b)) return true;
     if (explicit) return false;
@@ -6296,10 +6406,11 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
     const event = styleChangeEvent(previous, res.key, false, own.base_serial, own.@"volatile");
     // What is asked of it after the resolution, during which the list it is
     // in can grow.
-    const had: ?struct { style: *const ComputedStyle, base_serial: u32, rendered: bool } = if (previous) |c| .{ .style = c.style, .base_serial = c.base_serial, .rendered = c.rendered } else null;
+    const had: ?struct { style: *const ComputedStyle, base_serial: u32, rendered: element_style.Rendered } = if (previous) |c| .{ .style = c.style, .base_serial = c.base_serial, .rendered = c.rendered } else null;
     const resolved = try resolveOne(res, element, node, state, p, own.style, false, &reads, .{
         .event = event,
-        .parent_rendered = own.rendered and exists,
+        .was_rendered = if (had) |prev| prev.rendered != .no else false,
+        .parent_rendered = if (exists) own.rendered else .no,
         .parent_after_change = own.base orelse own.style,
         .generation = generation,
     });
@@ -6469,6 +6580,30 @@ fn isSelectButton(select: *runtime.Instance, child: *NodeBase) bool {
     return false;
 }
 
+/// Whether the picker of `select`, which is closed, is there all the same, since a
+/// transition of its `display` runs (`shownByEffects`). One that has no style yet was
+/// never shown, so that nothing in it can be leaving: none is made to know that, for
+/// each of a page's selects.
+pub fn pickerLeaves(select: *runtime.Instance) bool {
+    const state = element_style.existingOf(select) orelse return false;
+    if (state.pseudoCached("picker") == null and animations.effect_stack.component(select, "picker") == 0) return false;
+    if (selectKind(select) != .drop_down) return false;
+    _ = (resolvedStyle(select, "picker") catch null) orelse return false;
+    const picker = element_style.existingOf(select).?.pseudoCached("picker") orelse return false;
+    return picker.cached.rendered == .by_effects;
+}
+
+/// Whether `child`, whose flat-tree parent is `parent`, is in the picker of a select
+/// that is not displayed: the select popover (HTML 15.5.16), `display: none` until
+/// it is shown. (`child` inherits from the picker's style, which is as current as
+/// its own.)
+fn inHiddenPicker(parent: *runtime.Instance, child: *NodeBase) bool {
+    if (selectKind(parent) != .drop_down or isSelectButton(parent, child)) return false;
+    const state = element_style.existingOf(parent) orelse return false;
+    const picker = state.pseudoCached("picker") orelse return false;
+    return picker.cached.style.display().box == .none;
+}
+
 /// What base appearance the element or pseudo-element can have
 /// (css.cascade.AppearanceSupport): a select, and a drop-down select's
 /// ::picker(select).
@@ -6519,9 +6654,11 @@ const StyleChange = struct {
     /// animation style change (CSSAnimations::CalculateTransitionUpdate,
     /// `animation_style_recalc`).
     event: ?Event,
-    /// The flat-tree parent was being rendered (no `display: none` up the
-    /// lineage).
-    parent_rendered: bool,
+    /// It was being rendered when it was resolved last.
+    was_rendered: bool,
+    /// The flat-tree parent is being rendered (no `display: none` up the
+    /// lineage, or one that an effect shows).
+    parent_rendered: element_style.Rendered,
     /// The flat-tree parent's after-change style - its base style - which
     /// the starting style inherits from (CSS Transitions 2 3.3); null at
     /// the root.
@@ -6550,7 +6687,7 @@ fn styleChangeEvent(cached: ?*const element_style.Cached, key: Key, is_focused_n
 const Resolved = struct {
     style: *ComputedStyle,
     base: ?*ComputedStyle,
-    rendered: bool,
+    rendered: element_style.Rendered,
     /// A transition started or was canceled: the effects moved.
     transitions_changed: bool,
 };
@@ -6586,13 +6723,34 @@ fn fontFigure(raw: ?*anyopaque, font: css.font_request.View, metric: css.font_si
     return font_figures.of(res.engine, res.document, font, metric);
 }
 
-/// The same of the root element's font, whose style is there: it was resolved before any below it.
+/// The same of the root element's font.
 fn rootFontFigure(raw: ?*anyopaque, metric: css.font_size_adjust.Metric) ?f64 {
     const res: *Resolution = @ptrCast(@alignCast(raw.?));
     res.measured = true;
+    const style = rootStyle(res) orelse return null;
+    return fontFigure(raw, css.font_request.fromComputed(style) orelse return null, metric);
+}
+
+/// The root element's style, which is there: it was resolved before any below it.
+fn rootStyle(res: *const Resolution) ?*const ComputedStyle {
     const root = (interfaces.Document.get_documentElement(res.document) catch null) orelse return null;
     const cached = (element_style.existingOf(root) orelse return null).cached orelse return null;
-    return fontFigure(raw, css.font_request.fromComputed(cached.style) orelse return null, metric);
+    return cached.style;
+}
+
+/// How high a line of `font` is, `size` px large, where `line-height` is `normal` (font_figures.zig).
+fn fontLine(raw: ?*anyopaque, font: css.font_request.View, size: f64) ?f64 {
+    const res: *Resolution = @ptrCast(@alignCast(raw.?));
+    res.measured = true;
+    return font_figures.lineOf(res.engine, res.document, font, size);
+}
+
+/// The same of the root element's font.
+fn rootLine(raw: ?*anyopaque) ?f64 {
+    const res: *Resolution = @ptrCast(@alignCast(raw.?));
+    res.measured = true;
+    const style = rootStyle(res) orelse return null;
+    return fontLine(raw, css.font_request.fromComputed(style) orelse return null, style.get(.font_size).length.value);
 }
 
 /// The figure `metric`, in ems, of the first available font of `element`, or with `of_root` of its document's root element; null for one without a
@@ -6606,6 +6764,22 @@ pub fn fontFigureOf(element: *runtime.Instance, of_root: bool, metric: css.font_
     return font_figures.of(engine, document, css.font_request.fromComputed(held.style) orelse return null, metric);
 }
 
+/// How high a line of `element` is by its computed `line-height`, in px, or with `of_root` one of its document's root element: `lh` and `rlh` (CSS Values
+/// 4 6.1.1). Null for one without a style.
+pub fn lineHeightOf(element: *runtime.Instance, of_root: bool) ?f64 {
+    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return null;
+    const whose = if (of_root) (interfaces.Document.get_documentElement(document) catch null) orelse return null else element;
+    const engine = hooks.engineOf(document) orelse return null;
+    const held = (computedStyle(whose, null) catch return null) orelse return null;
+    defer held.release();
+    const size = held.style.get(.font_size).length.value;
+    return switch (held.style.get(.line_height)) {
+        .number => |count| count * size,
+        .length => |length| length.value,
+        else => font_figures.lineOf(engine, document, css.font_request.fromComputed(held.style) orelse return null, size),
+    };
+}
+
 /// The context of the cascade of `element`, or of a pseudo-element of it, below `parent`.
 inline fn contextOf(res: *Resolution, providers: *Providers, element: *runtime.Instance, pseudo: ?[]const u8, parent: ?*const ComputedStyle, is_root: bool) css.cascade.Context {
     return .{
@@ -6616,11 +6790,11 @@ inline fn contextOf(res: *Resolution, providers: *Providers, element: *runtime.I
         .tree_counts = .{ .context = providers.container.node, .get = treeCounts },
         .random_base = .{ .context = &providers.random, .get = randomBase },
         .container = .{ .context = &providers.container, .get = containerEligibility, .note = &providers.note },
-        .font_metric_ratios = .{ .context = res, .resolve = fontFigure },
+        .font_metric_ratios = .{ .context = res, .resolve = fontFigure, .line = fontLine, .rootLine = rootLine },
         .root_font_metric = rootFontFigure,
         .pseudo = pseudo,
         .root_font_size = if (is_root) 16 else res.root_font_size,
-        .root_line_height = if (is_root) 19.2 else res.root_line_height,
+        .root_line_height = if (is_root) null else res.root_line_height,
         .root_vertical = !is_root and res.root_vertical,
         .root_upright = !is_root and res.root_upright,
         .viewport_width = res.active.media.width,
@@ -6710,10 +6884,18 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
     // It is no style of the element's, and begins nothing.
     if (res.unsized) return error.Unsized;
     if (base.get(.animation_name) == .animation_list) res.engine.noteAnimationNames(base);
-    // Nothing runs in a ::before, an ::after or a ::marker that has no box (`generatedPseudosOf`).
-    const rendered = change.parent_rendered and base.display().box != .none and if (pseudo) |name| !isGeneratedPseudo(name) or hasGeneratedBox(name, base, parent) else true;
     var transitions_changed = false;
-    if (change.event) |event| {
+    const rendered: element_style.Rendered = blk: {
+        if (change.parent_rendered == .no) break :blk .no;
+        // Nothing runs in a ::before, an ::after or a ::marker that has no box (`generatedPseudosOf`).
+        if (pseudo) |name| if (isGeneratedPseudo(name) and !hasGeneratedBox(name, base, parent)) break :blk .no;
+        if (base.display().box != .none) break :blk change.parent_rendered;
+        break :blk if (try shownByEffects(res, element, node, pseudo, ctx, base, change, &transitions_changed)) .by_effects else .no;
+    };
+    // An effect on a `display`, its own or that of one above it, shows and hides it at a
+    // frame's time, which no style change says: what runs ends then, and what is shown is
+    // shown for the first time.
+    if (change.event orelse if ((rendered == .no) == change.was_rendered) StyleChange.Event{ .before = null } else null) |event| {
         // CSS Transitions 2 3.3: "If an element does not have a
         // before-change style for a given style change event, the starting
         // style is used instead of the before-change style to compare with
@@ -6721,7 +6903,7 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
         // of a container as well, and so is made before anything begins.
         var starting: ?*ComputedStyle = null;
         defer if (starting) |style| style.destroy();
-        if (event.before == null and rendered) {
+        if (event.before == null and rendered != .no) {
             starting = try startingStyle(res, element, node, state, pseudo, ctx, change.parent_after_change);
             if (res.unsized) return error.Unsized;
         }
@@ -6731,14 +6913,14 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
         var lookup: KeyframesLookup = .{ .res = res, .node = node };
         transitions_changed = animations.css_animations.styleChangeEvent(element, pseudo, .{
             .after = base,
-            .rendered = rendered,
-            .keyframes = .{ .context = &lookup, .find = KeyframesLookup.find },
+            .rendered = rendered != .no,
+            .keyframes = lookup.keyframes(),
             .generation = res.engine.rulesEpoch(),
-        });
+        }) or transitions_changed;
         transitions_changed = animations.css_transitions.styleChangeEvent(element, pseudo, .{
             .before = event.before orelse starting,
             .after = base,
-            .rendered = rendered,
+            .rendered = rendered != .no,
             .generation = change.generation,
         }) or transitions_changed;
     }
@@ -6758,6 +6940,40 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
         }
     }
     return .{ .style = base, .base = null, .rendered = rendered, .transitions_changed = transitions_changed };
+}
+
+/// Whether `element`, or its pseudo-element, whose `display` is `none` in `base`, its style without
+/// effects, is rendered all the same: an effect on its `display` shows it, a transition from
+/// what it was, which begins here if this is the event that hides it, or an animation. CSS Display 4
+/// 2.9: "during interpolation between none and any other display value, p values between 0 and 1 map
+/// to the non-none value"; and CSS Animations 2 2.1 ends what runs on an element when its `display` is
+/// `none` with its effects and without them.
+///
+/// The browsers begin all of the event's transitions, look what `display` came to and end them again
+/// (Blink's Element::RecalcOwnStyle, Gecko's AnimationUtils::ShouldTerminateAnimationsForDisplayNone,
+/// WebKit's TreeResolver::createAnimatedElementUpdate); here `display` goes first, so that nothing begins that
+/// would have to end at once. An element that is hidden with nothing on its `display`, as nearly all are,
+/// costs no cascade.
+fn shownByEffects(res: *Resolution, element: *runtime.Instance, node: *NodeBase, pseudo: ?[]const u8, ctx: css.cascade.Context, base: *const ComputedStyle, change: StyleChange, changed: *bool) ResolveError!bool {
+    if (change.event) |event| if (event.before) |before| {
+        var lookup: KeyframesLookup = .{ .res = res, .node = node };
+        const keyframes = lookup.keyframes();
+        if (animations.css_animations.movesDisplay(base, keyframes)) changed.* = animations.css_animations.styleChangeEvent(element, pseudo, .{
+            .after = base,
+            .rendered = true,
+            .keyframes = keyframes,
+            .generation = res.engine.rulesEpoch(),
+        });
+        changed.* = animations.css_transitions.displayChangeEvent(element, pseudo, .{ .before = before, .after = base, .rendered = true, .generation = change.generation }) or changed.*;
+    };
+    if (animationComponent(res, element, pseudo) == 0 or !animations.effect_stack.movesDisplay(element, pseudo, base)) return false;
+    if (builtin.mode == .debug) if (res.engine.rare) |rare| {
+        rare.displays_moved += 1;
+    };
+    const style = (try resolveAnimated(res, element, pseudo, ctx, base)) orelse return false;
+    defer style.destroy();
+    if (res.unsized) return error.Unsized;
+    return style.display().box != .none;
 }
 
 /// Which custom properties a transition moves in `style`, just made, its cascade does
@@ -7028,6 +7244,10 @@ fn missCheck(ctx: css.cascade.Context, matched: []const Matched, style: *const C
 const KeyframesLookup = struct {
     res: *Resolution,
     node: *NodeBase,
+
+    fn keyframes(self: *KeyframesLookup) animations.css_animations.Keyframes {
+        return .{ .context = self, .find = find };
+    }
 
     fn find(context: *anyopaque, declaring_scope: u64, name: []const u8) ?animations.css_animations.Keyframes.Found {
         const self: *KeyframesLookup = @ptrCast(@alignCast(context));
@@ -7452,6 +7672,15 @@ pub fn treeCounts(context: *anyopaque) css.math_values.TreeCounts {
         }
     }
     return counts;
+}
+
+/// `treeCounts` of a container for what is in it.
+fn countsForContents(context: *anyopaque) css.math_values.TreeCounts {
+    const node: *NodeBase = @ptrCast(@alignCast(context));
+    if (instanceOf(node)) |element| if (element_style.of(element)) |state| {
+        state.structure.contents_count = true;
+    };
+    return treeCounts(context);
 }
 
 /// Values 5 §9.4: borrowed only while the cascade computes this element.
@@ -7934,7 +8163,7 @@ fn generatedPseudosWith(element: *runtime.Instance, outside_markers: bool, faile
 fn generatedPseudosOf(element: *runtime.Instance, style: *const ComputedStyle, outside_markers: bool, reader: ?*TreeStyleReader, failed: ?*bool) GeneratedPseudos {
     const state = element_style.existingOf(element) orelse return .{};
     const cached = state.cached orelse return .{};
-    if (!cached.rendered) return .{};
+    if (cached.rendered == .no) return .{};
     const display = style.display();
     if (display.box == .none) return .{};
     var out: GeneratedPseudos = .{};
@@ -7982,7 +8211,7 @@ fn contentGenerates(style: *const ComputedStyle, needs_list: bool, is_marker: bo
     return !is_marker or generated_text.Marker.of(style) != .nothing;
 }
 
-fn inTopLayerOf(element: *runtime.Instance) bool {
+pub fn inTopLayerOf(element: *runtime.Instance) bool {
     const layer = (top_layer_mod.ofElement(element, false) catch null) orelse return false;
     return layer.inTopLayer(element);
 }
@@ -8136,7 +8365,7 @@ const ContainerEvaluation = struct {
     fn mathContextWith(self: *const ContainerEvaluation, of: *Units) css.math_values.Context {
         var context = self.mathContext();
         context.container = .{ .context = &of.context, .get = containerEligibility, .note = &of.note };
-        context.tree_count_provider = .{ .context = of.context.node, .get = treeCounts };
+        context.tree_count_provider = .{ .context = of.context.node, .get = countsForContents };
         return context;
     }
 
@@ -8186,7 +8415,8 @@ const ContainerEvaluation = struct {
             // parsed as one numeric value (else false), and compared.
             .range => |range| {
                 var values: [3]css.substitution.Numeric = undefined;
-                const math = self.mathContext();
+                var around = self.unitsAround();
+                const math = self.mathContextWith(&around);
                 for (range.operands, 0..) |operand, i| {
                     const text = if (std.mem.startsWith(u8, operand, "--") and css.custom_properties.isName(operand))
                         (self.container.style.customValue(operand) orelse return .false).computed().text
@@ -8269,7 +8499,7 @@ const ContainerEvaluation = struct {
             .line_height = switch (style_.get(.line_height)) {
                 .length => |length| length.value,
                 .number => |number| number * em,
-                else => em * 1.2,
+                else => null,
             },
             .root_line_height = self.res.root_line_height,
             .vertical = mode == .vertical_rl or mode == .vertical_lr,
@@ -8279,7 +8509,7 @@ const ContainerEvaluation = struct {
             .viewport_vertical = mode != .horizontal_tb,
             .viewport_width = self.res.active.media.width,
             .viewport_height = self.res.active.media.height,
-            .font = .{ .context = self, .get = figureOfContainer },
+            .font = .{ .context = self, .get = figureOfContainer, .line = lineOfContainer },
         };
     }
 
@@ -8287,6 +8517,13 @@ const ContainerEvaluation = struct {
         const self: *const ContainerEvaluation = @ptrCast(@alignCast(raw));
         if (whose == .root) return rootFontFigure(self.res, metric);
         return fontFigure(self.res, css.font_request.fromComputed(self.container.style) orelse return null, metric);
+    }
+
+    fn lineOfContainer(raw: *const anyopaque, whose: css.math_values.FontInput.Whose) ?f64 {
+        const self: *const ContainerEvaluation = @ptrCast(@alignCast(raw));
+        if (whose == .root) return rootLine(self.res);
+        const container = self.container.style;
+        return fontLine(self.res, css.font_request.fromComputed(container) orelse return null, container.get(.font_size).length.value);
     }
 };
 
@@ -8398,8 +8635,9 @@ const KeptMatch = struct {
     /// takes a freed one's address is resolved with none cached first, which
     /// lets these go.
     node: ?*const NodeBase = null,
-    /// The build of the active sheets their declarations are in.
-    rules_epoch: u64 = 0,
+    /// The build of the active sheets their declarations are in, each with its
+    /// place among all others there (`StyleEngine.buildEpoch`).
+    build: u64 = 0,
     /// In the order a match finds them, all but its style attribute's own, the
     /// last, whose place in the cascade is `own`.
     matched: std.ArrayList(Matched) = .empty,
@@ -8411,17 +8649,17 @@ const KeptMatch = struct {
     measured: bool = false,
 };
 
-/// Whether the match of `node` is the one that is kept, under the rules of
-/// `rules` (`takeKept`).
-fn keepsMatchOf(rare: *const StyleEngine.Rare, node: *const NodeBase, rules: u64) bool {
+/// Whether the match of `node` is the one that is kept, under the active sheets
+/// of `build` (`takeKept`).
+fn keepsMatchOf(rare: *const StyleEngine.Rare, node: *const NodeBase, build: u64) bool {
     const kept = rare.kept_match orelse return false;
-    return kept.node == node and kept.rules_epoch == rules;
+    return kept.node == node and kept.build == build;
 }
 
 /// `collectMatched` of the element `kept` is of: false when they are not its
 /// rules any more, and go.
 noinline fn takeKept(kept: *KeptMatch, res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, reads: *selector_matching.StateReads) Error!bool {
-    if (!res.same_rules or kept.rules_epoch != res.engine.rulesEpoch()) {
+    if (!res.same_rules or kept.build != res.engine.buildEpoch()) {
         kept.node = null;
         return false;
     }
@@ -8474,7 +8712,7 @@ noinline fn keepMatch(res: *Resolution, node: *const NodeBase, reads: *const sel
         kept.reads.easy_chains = 0;
         kept.reads.new_marks = 0;
     }
-    kept.rules_epoch = res.engine.rulesEpoch();
+    kept.build = res.engine.buildEpoch();
     kept.node = node;
 }
 
@@ -9535,11 +9773,15 @@ pub fn reparseInline(element: *runtime.Instance, state: *ElementStyle, value: []
 
 /// The net for a style attribute set while its element had no document
 /// engine to tell: a parsed inline block that declares a transition or
-/// an animation opens the gate.
+/// an animation opens the gate, and one that has a size remembered says so.
 fn noteParsedAnimations(element: *runtime.Instance, block: *const css.declarations.DeclarationBlock) void {
-    if (!blockDeclaresAnimations(block)) return;
+    const animates = blockDeclaresAnimations(block);
+    const remembers = blockRemembers(block);
+    if (!animates and !remembers) return;
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
-    if (hooks.engineOf(document)) |engine| engine.noteAnimationDeclaration(document);
+    const engine = hooks.engineOf(document) orelse return;
+    if (animates) engine.noteAnimationDeclaration(document);
+    if (remembers) engine.noteRememberedSizes(document);
 }
 
 // ============================================================================
@@ -9736,34 +9978,77 @@ fn blockDeclaresAnimations(block: *const css.declarations.DeclarationBlock) bool
     return false;
 }
 
-pub fn ruleDeclaresAnimations(rule: *style_rules.Rule) bool {
-    if (rule.blockPlace()) |block| if (if (block.kind.unread) css.block_text.mayAnimate(rule.unreadText()) else blockDeclaresAnimations(block)) return true;
-    if (rule.data == .import) if (rule.data.import.child) |child| {
-        if (sheetDeclaresAnimations(child)) return true;
-    };
-    if (rule.children()) |children| for (children.items) |child| {
-        if (ruleDeclaresAnimations(child)) return true;
-    };
+/// Whether `block` has a declaration by which an element remembers how large it was.
+fn blockRemembers(block: *const css.declarations.DeclarationBlock) bool {
+    for (block.entries.items) |*entry| if (entry.remembers()) return true;
     return false;
+}
+
+/// What is asked of the declarations of every rule: of a block, and of the text of one that nobody read yet.
+const AskedOfRules = struct {
+    block: fn (*const css.declarations.DeclarationBlock) bool,
+    text: fn ([]const u8) bool,
+
+    const animations_declared: AskedOfRules = .{ .block = blockDeclaresAnimations, .text = css.block_text.mayAnimate };
+    const sizes_remembered: AskedOfRules = .{ .block = blockRemembers, .text = css.block_text.mayRemember };
+    const scroll_sides_set: AskedOfRules = .{ .block = setsScrollSides, .text = css.block_text.mayPutScrollSides };
+
+    /// Whether `rule` says it, one in it, or one of the sheet that it imports.
+    fn ofRule(comptime asked: AskedOfRules, rule: *style_rules.Rule) bool {
+        if (rule.blockPlace()) |block| if (if (block.kind.unread) asked.text(rule.unreadText()) else asked.block(block)) return true;
+        if (rule.data == .import) if (rule.data.import.child) |child| {
+            if (asked.ofSheet(child)) return true;
+        };
+        if (rule.children()) |children| for (children.items) |child| {
+            if (asked.ofRule(child)) return true;
+        };
+        return false;
+    }
+
+    /// Every rule asked: the `SheetRecord` keeps the answer.
+    fn ofSheet(comptime asked: AskedOfRules, record: *SheetRecord) bool {
+        const list = if (record.rules) |rules| rules.items else return if (record.text) |text| asked.text(text) else false;
+        for (list) |rule| if (asked.ofRule(rule)) return true;
+        return false;
+    }
+};
+
+pub fn ruleDeclaresAnimations(rule: *style_rules.Rule) bool {
+    return AskedOfRules.animations_declared.ofRule(rule);
 }
 
 /// Every rule asked: `SheetRecord.mayAnimate` keeps the answer.
 pub fn sheetDeclaresAnimations(record: *SheetRecord) bool {
-    if (record.rules) |rules| {
-        for (rules.items) |rule| {
-            if (ruleDeclaresAnimations(rule)) return true;
-        }
-        return false;
-    }
-    if (record.text) |text| if (css.block_text.mayAnimate(text)) return true;
-    return false;
+    return AskedOfRules.animations_declared.ofSheet(record);
 }
 
-fn activeDeclaresAnimations(active: *const Active) bool {
-    for (active.sheets.items) |sheet| if (sheet.record.mayAnimate()) return true;
-    for (active.scopes.values()) |*scope| for (scope.sheets.items) |sheet| {
-        if (sheet.record.mayAnimate()) return true;
-    };
+pub fn ruleRemembers(rule: *style_rules.Rule) bool {
+    return AskedOfRules.sizes_remembered.ofRule(rule);
+}
+
+/// Every rule asked: `SheetRecord.mayRemember` keeps the answer.
+pub fn sheetRemembers(record: *SheetRecord) bool {
+    return AskedOfRules.sizes_remembered.ofSheet(record);
+}
+
+/// What the elements of `document` remember of how large they were (remembered_sizes.zig); null where nothing in it asks for it.
+pub fn rememberedSizes(document: *runtime.Instance) ?*remembered_sizes.RememberedSizes {
+    const engine = hooks.engineOf(document) orelse return null;
+    return if (engine.rare) |rare| rare.remembered else null;
+}
+
+/// `rememberedSizes` for a style of `document` that its layout reads, in which an element remembers its size. Null where the document has no engine, or there is no
+/// memory for it.
+pub fn rememberSizes(document: *runtime.Instance) ?*remembered_sizes.RememberedSizes {
+    const engine = hooks.engineOf(document) orelse return null;
+    engine.noteRememberedSizes(document);
+    return rememberedSizes(document);
+}
+
+fn activeSays(active: *const Active, comptime question: text_sheets.TextSheet.Question) bool {
+    const ask = @field(SheetRecord, @tagName(question));
+    for (active.sheets.items) |sheet| if (ask(sheet.record)) return true;
+    for (active.scopes.values()) |*scope| for (scope.sheets.items) |sheet| if (ask(sheet.record)) return true;
     return false;
 }
 
@@ -9802,21 +10087,12 @@ pub fn setsScrollSides(block: *const css.declarations.DeclarationBlock) bool {
 }
 
 pub fn ruleSetsScrollSides(rule: *style_rules.Rule) bool {
-    if (rule.blockPlace()) |block| if (if (block.kind.unread) css.block_text.mayPutScrollSides(rule.unreadText()) else setsScrollSides(block)) return true;
-    if (rule.data == .import) if (rule.data.import.child) |child| {
-        if (sheetSetsScrollSides(child)) return true;
-    };
-    if (rule.children()) |children| for (children.items) |child| {
-        if (ruleSetsScrollSides(child)) return true;
-    };
-    return false;
+    return AskedOfRules.scroll_sides_set.ofRule(rule);
 }
 
 /// Every rule asked: `SheetRecord.maySetScrollSides` keeps the answer.
 pub fn sheetSetsScrollSides(record: *SheetRecord) bool {
-    const rules = if (record.rules) |list| list.items else return if (record.text) |text| css.block_text.mayPutScrollSides(text) else false;
-    for (rules) |rule| if (ruleSetsScrollSides(rule)) return true;
-    return false;
+    return AskedOfRules.scroll_sides_set.ofSheet(record);
 }
 
 /// The document a change to `record` is reported to (animationsSheetChanged
@@ -9853,7 +10129,7 @@ pub fn animationsSheetChanged(record: *SheetRecord) void {
     // (StyleEngine.contentsFresh, GitHub #436).
     engine.contentsChanged(record);
     engine.askForUpdate(document);
-    if (!engine.declaresAnimations() and record.mayAnimate()) engine.noteAnimationDeclaration(document);
+    engine.sheetJoins(document, record);
 }
 
 /// A rule of `record` is about to come, go or be written to, the first since the
@@ -9892,14 +10168,17 @@ pub fn inlineStyleChanged(write: *const @import("../element_attributes.zig").Sty
     if (write.node.is_connected) resource_loading.inlineStyleWritten(engine, write, plain);
     const state = write.style.* orelse return;
     if (write.document.documentBits().styles_read) invalidation.inlineStyleChanged(write.node, write.document, engine, state, old);
-    if (engine.declaresAnimations()) return;
+    const animates = engine.declaresAnimations();
+    const remembers = engine.remembersSizes();
+    if (animates and remembers) return;
     const block = if (state.inline_block) |*b| b else return;
     if (!block.kind.animated) {
-        if (builtin.mode == .debug and blockDeclaresAnimations(block)) invariant.fail(@src(), "a block with a declaration that animates does not say so");
+        if (builtin.mode == .debug and (blockDeclaresAnimations(block) or blockRemembers(block))) invariant.fail(@src(), "a block with a declaration that animates, or has a size remembered, does not say so");
         return;
     }
-    if (!blockDeclaresAnimations(block)) return;
-    engine.noteAnimationDeclaration(write.document.registeredInstance() orelse return);
+    const document = write.document.registeredInstance() orelse return;
+    if (!animates and blockDeclaresAnimations(block)) engine.noteAnimationDeclaration(document);
+    if (!remembers and blockRemembers(block)) engine.noteRememberedSizes(document);
 }
 
 /// Debug: what `inlineStyleChanged` and resource_loading's read off `block`,
@@ -9907,7 +10186,8 @@ pub fn inlineStyleChanged(write: *const @import("../element_attributes.zig").Sty
 /// `text`, asked where the text is made.
 pub fn checkInlineText(element: *runtime.Instance, block: *const css.declarations.DeclarationBlock, text: []const u8) void {
     if (blockDeclaresAnimations(block) and !css.block_text.mayAnimate(text)) invariant.fail(@src(), "a style attribute's declarations animate, and its text does not say so");
-    if (resource_loading.mayHaveResources(text) and !resource_loading.inlineMayHaveResources(element)) invariant.fail(@src(), "a style attribute's text may name a resource that its declarations do not");
+    if (blockRemembers(block) and !css.block_text.mayRemember(text)) invariant.fail(@src(), "a style attribute's declarations have a size remembered, and its text does not say so");
+    if (resource_loading.namesResource(text) and !resource_loading.inlineMayHaveResources(element)) invariant.fail(@src(), "a style attribute's text names a resource that its declarations do not");
 }
 
 /// The class that selectors match on `node`'s element was `old` and is `new`,
@@ -9966,14 +10246,18 @@ pub fn textReplaced(node: *NodeBase, old: *const NodeBase, document: *NodeBase) 
 }
 
 /// A style attribute whose value mentions a transition or an animation
-/// opens its node document's gate. One scan, of style attribute values
-/// only.
+/// opens its node document's gate, and one that may have a size remembered says
+/// so. A scan for each, of style attribute values only, and the second of the
+/// long ones alone.
 fn styleAttributeChanged(element: *runtime.Instance, value: ?[]const u8) void {
     const text = value orelse return;
-    if (!css.block_text.mayAnimate(text)) return;
+    const animates = css.block_text.mayAnimate(text);
+    const remembers = css.block_text.mayRemember(text);
+    if (!animates and !remembers) return;
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
     const engine = hooks.engineOf(document) orelse return;
-    engine.noteAnimationDeclaration(document);
+    if (animates) engine.noteAnimationDeclaration(document);
+    if (remembers) engine.noteRememberedSizes(document);
 }
 
 /// The generation a style read keys its cached styles on: the engine's,
@@ -10028,12 +10312,14 @@ fn isShownForTest(node: *NodeBase) bool {
     while (true) {
         if (isSkippedContent(at)) return false;
         var slotted = false;
+        const below = at;
         at = switch (flatParent(at, &slotted)) {
             .root => return true,
             .none => return false,
             .element => |parent| parent,
         };
-        if (element_style.existingOfNode(at)) |state| if (state.cached) |cached| if (!cached.rendered) return false;
+        if (inHiddenPicker(instanceOf(at) orelse return false, below)) return false;
+        if (element_style.existingOfNode(at)) |state| if (state.cached) |cached| if (cached.rendered == .no) return false;
     }
 }
 
@@ -10111,6 +10397,7 @@ fn updateStyles(document: *runtime.Instance, engine: *StyleEngine, rare: *StyleE
     // trigger step-16 transitions even with no volatile styles.
     engine.observeEnvironment(hooks.environmentRevision(document)) catch {};
     engine.observeTopLayer(@import("../top_layer.zig").revisionOf(document)) catch {};
+    engine.observeFrame(document);
     // The active sheets first when they are missing or behind the sheets,
     // as Blink's Document::UpdateStyleAndLayoutTree updates the active
     // style before it recalculates (StyleEngine::UpdateActiveStyle): a build
@@ -10261,7 +10548,7 @@ fn isKnownRendered(element: *runtime.Instance, comptime as: enum { focus, frame 
             if (below.parent_serial != cached.serial) return false;
             if (@import("content_visibility.zig").contentsSkipped(e, cached.style)) return false;
         } else switch (as) {
-            .focus => if (!takesFocus(cached.style)) return false,
+            .focus => if (!takesFocus(e, cached.style)) return false,
             .frame => if (cached.style.display().box == .contents) return false,
         }
         if (cached.style.display().box == .none) return false;
@@ -10272,6 +10559,8 @@ fn isKnownRendered(element: *runtime.Instance, comptime as: enum { focus, frame 
             .none => return false,
             .element => |parent| {
                 if (details_contents.skips(parent, current)) return false;
+                const above = instanceOf(parent) orelse return false;
+                if (inHiddenPicker(above, current) or showsResource(above)) return false;
                 current = parent;
             },
         }
@@ -10494,7 +10783,7 @@ fn collectMarked(allocator: Allocator, from: *NodeBase, inclusive: bool, out: *s
                 try out.append(allocator, node);
                 continue;
             }
-            if (!walk.descendants or (walk.below_hidden and !state.cached.?.rendered)) continue;
+            if (!walk.descendants or (walk.below_hidden and state.cached.?.rendered == .no)) continue;
         } else if (node.node_type != NodeBase.DOCUMENT_NODE and !isShadowRoot(node)) continue;
         try pushMarked(general, &stack, node);
     }
@@ -10698,7 +10987,7 @@ const UpdateWalk = struct {
         // say that what is below it was noted.
         var noted = false;
         if (element_style.existingOf(element)) |state| {
-            noted = state.walk.below_hidden and if (state.cached) |*cached| !cached.rendered else false;
+            noted = state.walk.below_hidden and if (state.cached) |*cached| cached.rendered == .no else false;
             state.walk = state.walk.updated();
         }
         if (self.reader) |reader| reader.at = node;
@@ -10713,8 +11002,8 @@ const UpdateWalk = struct {
         if (self.generated == null) self.generated = generatedPseudoRules(node);
         const state = element_style.existingOf(element) orelse return .{};
         const cached = if (state.cached) |*cached| cached.* else return .{};
-        if (cached.rendered or !noted) try self.updatePseudos(node, element, state);
-        if (cached.rendered) return .{ .@"volatile" = cached.@"volatile" };
+        if (cached.rendered != .no or !noted) try self.updatePseudos(node, element, state);
+        if (cached.rendered != .no) return .{ .@"volatile" = cached.@"volatile" };
         if (!noted) try self.hideBelow(node);
         state.walk.below_hidden = true;
         return .{ .@"volatile" = cached.@"volatile", .below = if (noted) .still_hidden else .hidden };
@@ -11008,6 +11297,14 @@ pub fn isBeingRenderedOrDelegating(element: *runtime.Instance) Error!bool {
     return renderedInFlatTree(null, element, .{ .delegates = true });
 }
 
+/// Whether `element` is in what something skips - `content-visibility: hidden` (CSS
+/// Contain 2 4), or a closed details (dom.details_contents) -, and nothing else in its
+/// document keeps it from being rendered.
+pub fn isSkipped(element: *runtime.Instance) Error!bool {
+    return try renderedInFlatTree(null, element, .{ .delegates = true, .skipped = .boxed, .in_document = true }) and
+        !try renderedInFlatTree(null, element, .{ .delegates = true, .in_document = true });
+}
+
 /// HTML focusability and CSS UI 4 §6.3. Reuse the target's style read for
 /// CSS inertness, without changing the general rendering predicates.
 ///
@@ -11020,15 +11317,16 @@ pub fn isRenderedForFocus(element: *runtime.Instance) Error!bool {
     return renderedInFlatTree(null, element, .{ .delegates = true, .focus = true });
 }
 
-/// Whether `element` or one of its flat-tree ancestors has a computed
-/// `display: none` (AccName's hidden check: dom/accessibility.zig
-/// displayHidden; GitHub #597). One read resolves the element's lineage, and
-/// every ancestor's cached style is current after it, so the ancestors are
-/// read from their caches: a read per ancestor per check was most of the
-/// accessibility tree's reads (61 per element on a 7,251-element page).
-/// Null for an element with no computed style: not connected, not in the
+/// Whether `element` is not shown: it or one of its flat-tree ancestors has a
+/// computed `display: none`, or one of them skips what the element is in - a
+/// closed details, or `content-visibility: hidden` (AccName's hidden check:
+/// dom/accessibility.zig displayHidden; GitHub #597, #1462). One read resolves
+/// the element's lineage, and every ancestor's cached style is current after it,
+/// so the ancestors are read from their caches: a read per ancestor per check
+/// was most of the accessibility tree's reads (61 per element on a 7,251-element
+/// page). Null for an element with no computed style: not connected, not in the
 /// flat tree, no engine.
-pub fn displayNoneInFlatTree(element: *runtime.Instance) Error!?bool {
+pub fn hiddenInFlatTree(element: *runtime.Instance) Error!?bool {
     const style = (try resolvedStyle(element, null)) orelse return null;
     if (style.display().box == .none) return true;
     var current: *NodeBase = instance_bridge.getNodeBase(element) orelse return null;
@@ -11037,14 +11335,24 @@ pub fn displayNoneInFlatTree(element: *runtime.Instance) Error!?bool {
         switch (flatParent(current, &slotted)) {
             .root, .none => return false,
             .element => |p| {
+                if (details_contents.skips(p, current)) return true;
                 current = p;
                 const e = instanceOf(current) orelse return false;
                 const state = element_style.existingOf(e) orelse return false;
                 const cached = state.cached orelse return false;
-                if (cached.style.display().box == .none) return true;
+                if (cached.style.display().box == .none or contentsSkipped(e, cached.style)) return true;
             },
         }
     }
+}
+
+/// Whether `child`, which stands in `parent` in the flat tree, is of contents
+/// that `parent` skips (HTML 15.5.5; CSS Containment 2, 4): what a text, which
+/// has no style of its own, asks of the element that it is in.
+pub fn skipsChild(parent: *runtime.Instance, child: *runtime.Instance) Error!bool {
+    if (details_contents.skips(instance_bridge.getNodeBase(parent) orelse return false, instance_bridge.getNodeBase(child) orelse return false)) return true;
+    const style = (try resolvedStyle(parent, null)) orelse return false;
+    return contentsSkipped(parent, style);
 }
 
 /// Whether `element` generates a principal box, as far as computed style
@@ -11103,10 +11411,22 @@ fn renderedInFlatTree(selection: ?*ResourceSelection, element: *runtime.Instance
     return renderedInFlatTreeWith(selection, null, element, asks);
 }
 
-/// Whether `style`, a rendered element's own, lets it have the focus. (Both
-/// values are inherited, so its ancestors have no say of their own.)
-fn takesFocus(style: *const ComputedStyle) bool {
-    return style.keyword(.interactivity) != .inert and style.keyword(.visibility) == .visible;
+/// Whether `style`, which `element`, a rendered one, has, lets it have the focus. (All of
+/// this is inherited, so its ancestors have no say of their own.)
+fn takesFocus(element: *runtime.Instance, style: *const ComputedStyle) bool {
+    return !isInertByStyle(element, style) and style.keyword(.visibility) == .visible;
+}
+
+/// Whether `style`, which `element` has now, makes it inert: by its `interactivity`
+/// (CSS UI 4 6.3), or since an effect on its `display`, or on that of one above it, is all
+/// that shows it: "the element is inert as long as its display value would compute to
+/// none when ignoring the Transitions and Animations cascade origins" (CSS Display 4
+/// 2.9; Blink's StyleResolver does the same, Chrome 160). So nobody presses or reads what
+/// fades out.
+pub fn isInertByStyle(element: *runtime.Instance, style: *const ComputedStyle) bool {
+    if (style.keyword(.interactivity) == .inert) return true;
+    const state = element_style.existingOf(element) orelse return false;
+    return if (state.cached) |*cached| cached.rendered == .by_effects else false;
 }
 
 /// renderedInFlatTree, the element's style read through `reader` when one
@@ -11128,7 +11448,7 @@ fn renderedInFlatTreeWith(selection: ?*ResourceSelection, reader: ?*TreeStyleRea
     // explicit auto can restore CSS interaction, but not HTML inertness.
     // Chrome's extra propagation anticipates unmerged WHATWG/html#10956
     // (crbug.com/413291835); the current text and WPT require this rule.
-    if (asks.focus and !takesFocus(style)) return false;
+    if (asks.focus and !takesFocus(element, style)) return false;
     const rendered = if (ResourceSelection.sharing(selection)) |shared| try sharedLineage(shared, node) else try ancestorsRendered(selection, node, asks.skipped);
     return rendered and (asks.in_document or try frameRendered(view, asks.skipped));
 }
@@ -11191,9 +11511,9 @@ fn ancestorsRendered(selection: ?*ResourceSelection, node: *NodeBase, comptime s
             .none => return false,
             .element => |p| {
                 if (skipped == .hidden and details_contents.skips(p, current)) return false;
+                const e = instanceOf(p) orelse return false;
+                if (showsResource(e) or inHiddenPicker(e, current)) return false;
                 current = p;
-                const e = instanceOf(current) orelse return false;
-                if (showsResource(e)) return false;
                 ResourceSelection.noteRead(selection);
                 const st = element_style.existingOf(e) orelse return false;
                 const c = st.cached orelse return false;
@@ -11304,7 +11624,10 @@ fn sharedOrigin(selection: *ResourceSelection, node: *NodeBase) Error!bool {
         switch (flatParent(current, &slotted)) {
             .root => break true,
             .none => break false,
-            .element => |parent| current = parent,
+            .element => |parent| {
+                if (inHiddenPicker(instanceOf(parent) orelse break false, current)) break false;
+                current = parent;
+            },
         }
     };
     return selection.settle(&selection.origin, answer);
@@ -11326,7 +11649,7 @@ fn sharedLineage(selection: *ResourceSelection, node: *NodeBase) Error!bool {
             .element => |parent| {
                 if (details_contents.skips(parent, current)) break false;
                 const e = instanceOf(parent) orelse break false;
-                if (showsResource(e)) break false;
+                if (showsResource(e) or inHiddenPicker(e, current)) break false;
                 ResourceSelection.noteRead(selection);
                 const st = element_style.existingOf(e) orelse break false;
                 const c = st.cached orelse break false;
@@ -11378,7 +11701,10 @@ pub fn isCssImageResourceOriginIn(selection: ?*ResourceSelection, element: *runt
         switch (flatParent(current, &slotted)) {
             .root => return true,
             .none => return false,
-            .element => |parent| current = parent,
+            .element => |parent| {
+                if (inHiddenPicker(instanceOf(parent) orelse return false, current)) return false;
+                current = parent;
+            },
         }
     }
 }
@@ -11527,6 +11853,16 @@ pub fn slotAssignmentChanged(slot: *NodeBase, old: []const slot_helpers.NodeRef,
     if (!isAutoDirection(instance) and invalidation.slotAssignmentChanged(slot, old, new)) return engine.stateChangeHandled(document);
     engine.moveSlotVersion();
     engine.askForUpdate(document);
+}
+
+/// `host`, which has children, was given a shadow root: they are in no flat tree any more until a slot has them, and have no style. Each keeps the one it had,
+/// which the way up from it does not come to (`readStyleIn`); but a read that was proven goes no such way (`provenRead`), so that every proof ends here
+/// (GitHub #1425). Blink takes their boxes away and marks the host (Element::AttachShadowRootInternal, Element::DetachLayoutTree), Gecko destroys their frames
+/// (Element::AttachShadowWithoutNameChecks, DestroyFramesForAndRestyle).
+pub fn shadowRootAttached(host: *NodeBase) void {
+    const document = host.getNodeDocument() orelse return;
+    const engine = invalidation.engineOfNode(document) orelse return;
+    engine.stateChangeHandled(document.instance());
 }
 
 /// `slotAssignmentChanged` for a caller that knows the slot's document, and of each node that it came to the slot or went from

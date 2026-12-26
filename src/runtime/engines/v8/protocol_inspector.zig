@@ -32,10 +32,9 @@
 //!   operation of this file but the REPL's `inspectorOf` is referenced; the
 //!   C++ session machinery behind them is reached only from here, and the
 //!   linker drops it); the REPL's use of the inspector stays.
-//! - WRAP without V8's generated protocol types (the prebuilt does not ship
-//!   inspector/Runtime.h): the value is the session's inspected object, and
-//!   Runtime.evaluate of the command line API's `$0` in its context answers
-//!   its RemoteObject (v8_wrapper.cpp CraneInspectorSession::Wrap).
+//! - WRAP: a value becomes a remote object of a session as in Blink, by the
+//!   session's own wrapObject (v8_wrapper.cpp CraneInspectorSession::Wrap): no
+//!   script of the page's or of Crane's is asked for it (GitHub #1416).
 //! - CONSOLE: Crane's console is the Console Standard's namespace, not V8's,
 //!   so V8 never sees a console call. Each realm keeps V8's own console object
 //!   (interface_bindings.registerNamespacesGeneric, -Dcdp), and the Logger
@@ -168,6 +167,12 @@ pub const Inspector = struct {
         return null;
     }
 
+    /// Whether the agent is a tab's: one of the realms known here is a Window's.
+    fn hasWindows(self: *const Inspector) bool {
+        for (self.realms.items) |registered| if (registered.realm.isWindow()) return true;
+        return false;
+    }
+
     fn registeredOf(self: *Inspector, realm: Context) ?*Registered {
         for (self.realms.items) |registered| {
             if (registered.realm == realm) return registered;
@@ -281,7 +286,7 @@ fn unlinkRegistered(registered: *Registered) void {
 /// is counted (WrapperCache.inspector_lookups) - when one does, and for a
 /// realm with no wrapper cache (a context a test made by hand, one already
 /// retired), which has no count.
-fn mayBeRegistered(realm: Context) bool {
+pub fn mayBeRegistered(realm: Context) bool {
     const list = realm_finalizers.listOf(realm) orelse return true;
     const cache = cacheOfList(list);
     if (cache.inspector_registrations == 0) return false;
@@ -351,13 +356,15 @@ fn sessionOf(session: *engine.InspectorSession) *Session {
 }
 
 /// A session's message out (CraneInspectorSession's channel): to the host, as
-/// JSON. None once the agent is killed - its script reached its memory limit, or
-/// the host ended it: V8's inspector would answer the command that was running
-/// "Execution was terminated", where the renderer of a browser is gone and
-/// answers nothing. The host has the command still, for the tab's crash.
+/// JSON. None once the agent of a tab is killed - its script reached its memory
+/// limit, or the host ended it: V8's inspector would answer the command that was
+/// running "Execution was terminated", where the renderer of a browser is gone
+/// and answers nothing. The host has the command still, for the tab's crash.
+/// Nobody has a worker's, which are answered until its end, as Chrome answers
+/// what a worker was sent before it was terminated (GitHub #1587).
 fn onSend(host: ?*anyopaque, bytes: [*]const u8, length: usize) callconv(.c) void {
     const session: *Session = @ptrCast(@alignCast(host orelse return));
-    if (protocol_agents.memoryLimitExceeded(session.inspector.isolate)) return;
+    if (protocol_agents.memoryLimitExceeded(session.inspector.isolate) and session.inspector.hasWindows()) return;
     const allocator = session.inspector.allocator;
     var json: std.ArrayList(u8) = .empty;
     defer json.deinit(allocator);
@@ -634,6 +641,8 @@ pub fn inspectorResetGroup(agent: *engine.Agent, group: engine.InspectorGroup) v
 
 /// engine.inspectorContextId.
 pub fn inspectorContextId(realm: Context) ?i64 {
+    // With no lock where no registration stands (`mayBeRegistered`).
+    if (!mayBeRegistered(realm)) return null;
     const inspector = existingOfRealm(realm) orelse return null;
     const registered = inspector.registeredOf(realm) orelse return null;
     return registered.id;
@@ -663,9 +672,8 @@ const Captured = struct {
     }
 };
 
-/// engine.inspectorWrap: the value as the session's inspected object, its
-/// RemoteObject from Runtime.evaluate of `$0` in `realm`'s context - the
-/// response's `result.result`, re-serialized.
+/// engine.inspectorWrap: the value as a remote object of the session, of
+/// `realm`'s context and in `object_group`: its JSON, OWNED by `allocator`.
 pub fn inspectorWrap(opaque_session: *engine.InspectorSession, realm: Context, value: JSValue, object_group: []const u8, allocator: std.mem.Allocator) Error![]u8 {
     const session = sessionOf(opaque_session);
     const registered = session.inspector.registeredOf(realm) orelse return error.OperationFailed;
@@ -679,33 +687,15 @@ pub fn inspectorWrap(opaque_session: *engine.InspectorSession, realm: Context, v
     const native = session.native orelse return error.OperationFailed;
     var captured: Captured = .{ .allocator = allocator };
     defer if (captured.bytes) |bytes| allocator.free(bytes);
-    if (!ffi.v8_InspectorSession_Wrap(native, registered.id, held, object_group.ptr, object_group.len, Captured.sink, &captured)) return error.OperationFailed;
+    if (!ffi.v8_InspectorSession_Wrap(native, held, object_group.ptr, object_group.len, Captured.sink, &captured)) return error.OperationFailed;
     if (captured.failed) return error.OutOfMemory;
-    var response: std.ArrayList(u8) = .empty;
-    defer response.deinit(allocator);
-    inspector_json.write(allocator, &response, captured.bytes orelse return error.OperationFailed) catch |err| switch (err) {
+    var object: std.ArrayList(u8) = .empty;
+    errdefer object.deinit(allocator);
+    inspector_json.write(allocator, &object, captured.bytes orelse return error.OperationFailed) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Malformed => return error.OperationFailed,
     };
-    return remoteObjectOfResponse(allocator, response.items);
-}
-
-/// `result.result` of a Runtime.evaluate response, as JSON text OWNED by
-/// `allocator`; OperationFailed for an error response or an exception.
-fn remoteObjectOfResponse(allocator: std.mem.Allocator, response: []const u8) Error![]u8 {
-    var parsed = std.json.parseFromSlice(std.json.Value, allocator, response, .{}) catch return error.OperationFailed;
-    defer parsed.deinit();
-    const root = switch (parsed.value) {
-        .object => |o| o,
-        else => return error.OperationFailed,
-    };
-    const result = switch (root.get("result") orelse return error.OperationFailed) {
-        .object => |o| o,
-        else => return error.OperationFailed,
-    };
-    if (result.get("exceptionDetails") != null) return error.OperationFailed;
-    const remote = result.get("result") orelse return error.OperationFailed;
-    return std.json.Stringify.valueAlloc(allocator, remote, .{}) catch error.OutOfMemory;
+    return object.toOwnedSlice(allocator);
 }
 
 /// engine.inspectorUnwrap.
@@ -829,7 +819,7 @@ pub fn inspectorExceptionThrown(realm: Context, exception: JSValue, details: *co
     const detailed = details.detailed_message orelse details.message;
     // An `engine.ErrorInfo` of this adapter's is of V8's record (protocol_scripts.protocolErrorInfo).
     const thrown: ?*const ffi.V8ErrorInfo = if (details.thrown_at) |site| @ptrCast(@alignCast(site)) else null;
-    return ffi.v8_Inspector_ExceptionThrown(inspector.native, entered.context(), held, details.message.ptr, details.message.len, detailed.ptr, detailed.len, details.url.ptr, details.url.len, details.line, details.column, stack, thrown);
+    return ffi.v8_Inspector_ExceptionThrown(inspector.native, entered.context(), held, details.message.ptr, details.message.len, detailed.ptr, detailed.len, details.url.ptr, details.url.len, details.page_url.ptr, details.page_url.len, details.line, details.column, stack, thrown);
 }
 
 /// What engine.inspectorCaptureStack hands out: V8's stack (C++, freed by

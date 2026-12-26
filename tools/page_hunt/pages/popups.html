@@ -1,0 +1,13 @@
+<!doctype html><meta charset=utf-8><title>popups</title>
+<!-- Windows that open, write into, message and close one another (popped.html). -->
+<body><script>/*prelude*/
+const wins = [], popped = () => '/popped.html?' + any(1e6);
+often(() => {
+  if (any(4) === 0 && wins.length < 6) { const w = open(pick([popped(), 'about:blank', '', '/a.png', 'javascript:1']), pick(['_blank', 'n' + any(3), 'n1']), pick(['', 'popup', 'noopener', 'width=300,height=200'])); if (w) wins.push(w); return; }
+  const w = pick(wins); if (!w) return;
+  act([() => { w.close(); wins.splice(wins.indexOf(w), 1); }, () => w.document.write('<p>w<iframe src=/popped.html></iframe>'), () => { const c = new MessageChannel(); c.port1.onmessage = () => c.port1.postMessage(1); w.postMessage({ p: c.port2 }, '*', [c.port2]); },
+    () => { w.location = popped(); }, () => document.body.append(w.document.body.firstChild), () => w.focus(), () => w.eval('opener.postMessage(1, "*"); setTimeout(() => close(), 20)'), () => w.history.back(),
+    () => { const f = w.document.createElement('iframe'); document.body.append(f); f.contentWindow.open('/popped.html', 'n2'); f.remove(); }, () => w.setTimeout(() => { document.title = any(9); }, 5), () => { w.document.adoptedStyleSheets = [new w.CSSStyleSheet()]; }]);
+}, 40);
+onmessage = (e) => { if (any(3) === 0) e.source?.close?.(); };
+</script></body>

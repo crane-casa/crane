@@ -114,7 +114,7 @@ fn winnerSource(allocator: Allocator, allowed: bool) !void {
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(allocator);
     try style.serializeResolved(p.longhand, &out, allocator);
-    try testing.expectEqualStrings(if (allowed) "rgb(60, 0, 0) 3px 2px 0px 0px" else "rgb(0, 0, 0) 0px 2px 0px 0px", out.items);
+    try testing.expectEqualStrings(if (allowed) "rgb(60, 0, 0) 3px 2px 0px 0px" else "rgb(20, 0, 0) 1px 2px 0px 0px", out.items);
     try testing.expectEqual(@as(usize, if (allowed) 1 else 0), tree.calls);
 }
 

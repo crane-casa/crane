@@ -1,8 +1,9 @@
 //! What the MCP server keeps of the bodies that a page reads (GitHub #1473). A
 //! browser that a person starts has the server with it whether a client ever comes
-//! or not: until one has said a word the page's requests are listed for it, and
-//! none of their bytes are kept. With a client they are, and take what they are
-//! long, and not the room that they grew in.
+//! or not. With URL rules it is attached to the pages from the start on, for they
+//! have to hold (GitHub #1509): until a client has said a word the page's requests
+//! are listed for it, and none of their bytes are kept. With a client they are, and
+//! take what they are long, and not the room that they grew in.
 
 const std = @import("std");
 const testing = std.testing;
@@ -87,6 +88,8 @@ const Watched = struct {
         while (waiting.on("the page to read its bodies")) {
             if (std.mem.eql(u8, try self.evaluate("globalThis.all ?? 0"), want)) return;
             // What came of them reaches the server's side, as between two calls.
+            self.mcp_server.watcher.acquire();
+            defer self.mcp_server.watcher.release();
             _ = try self.mcp_server.session.client.pump(10 * std.time.ns_per_ms);
         }
         std.debug.print("{s} bytes are read\n", .{try self.evaluate("globalThis.all ?? 0")});
@@ -102,6 +105,8 @@ const Watched = struct {
 
     /// What is held once the page's garbage has gone.
     fn heldNow(self: *Watched) !usize {
+        self.mcp_server.watcher.acquire();
+        defer self.mcp_server.watcher.release();
         const session = self.mcp_server.session;
         var answer = try session.client.call("HeapProfiler.collectGarbage", "{}", session.pages.items[0].session_id, give_up.default_ms);
         answer.deinit();
@@ -118,6 +123,8 @@ const Watched = struct {
                 std.debug.print("{d} bytes are held, {d} at most were to be\n", .{ now, most });
                 return error.HoldsTooMuch;
             }
+            self.mcp_server.watcher.acquire();
+            defer self.mcp_server.watcher.release();
             _ = try self.mcp_server.session.client.pump(10 * std.time.ns_per_ms);
         }
     }
@@ -141,7 +148,7 @@ test "a page's bodies are kept once an MCP client has come, in no more than thei
     defer it.host.stop();
     it.server = try devtools.Server.start(allocator, .{ .default_host = it.host });
     defer it.server.stop();
-    it.mcp_server = try mcp.server.McpServer.createWith(allocator, it.server, .{});
+    it.mcp_server = try mcp.server.McpServer.createWith(allocator, it.server, .{ .blocked_url_patterns = &.{"*://nowhere.test:*/*"} });
     defer it.mcp_server.destroy();
     const tabs = try it.host.listTabs(it.arena.allocator());
     it.tab = tabs[0].id;

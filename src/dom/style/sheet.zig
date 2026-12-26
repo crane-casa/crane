@@ -56,6 +56,7 @@ const css = @import("css");
 const selector = @import("selector");
 const rules_mod = @import("rules.zig");
 const inspector_probes = @import("../inspector_probes.zig");
+const resource_loading = @import("resource_loading.zig");
 const KeptUrl = @import("../kept_url.zig").KeptUrl;
 
 const DeclarationBlock = css.declarations.DeclarationBlock;
@@ -154,10 +155,12 @@ pub const SheetRecord = struct {
     constructed: bool = false,
     disallow_modification: bool = false,
     /// Every rule in it was asked, and none can load a resource (`mayLoad`),
-    /// none declares a transition or an animation (`mayAnimate`), or none sets a
-    /// scroll-margin or a scroll-padding (`maySetScrollSides`).
+    /// none declares a transition or an animation (`mayAnimate`), none has a size
+    /// remembered (`mayRemember`), or none sets a scroll-margin or a scroll-padding
+    /// (`maySetScrollSides`).
     loads_nothing: bool = false,
     animates_nothing: bool = false,
+    remembers_nothing: bool = false,
     no_scroll_sides: bool = false,
     constructor_document: ?*runtime.Instance = null,
     constructor_document_generation: u64 = 0,
@@ -434,6 +437,7 @@ pub const SheetRecord = struct {
     pub fn changed(self: *SheetRecord) void {
         self.loads_nothing = false;
         self.animates_nothing = false;
+        self.remembers_nothing = false;
         self.no_scroll_sides = false;
         self.dropEdits();
         self.tellOfChange();
@@ -466,6 +470,7 @@ pub const SheetRecord = struct {
     fn askAlone(self: *SheetRecord, rule: *Rule) void {
         if (self.loads_nothing and @import("resource_loading.zig").ruleMayHaveResources(rule)) self.loads_nothing = false;
         if (self.animates_nothing and @import("engine.zig").ruleDeclaresAnimations(rule)) self.animates_nothing = false;
+        if (self.remembers_nothing and @import("engine.zig").ruleRemembers(rule)) self.remembers_nothing = false;
         if (self.no_scroll_sides and @import("engine.zig").ruleSetsScrollSides(rule)) self.no_scroll_sides = false;
     }
 
@@ -582,6 +587,7 @@ pub const SheetRecord = struct {
         self.dropCompiled();
         to.loads_nothing = self.loads_nothing;
         to.animates_nothing = self.animates_nothing;
+        to.remembers_nothing = self.remembers_nothing;
         to.no_scroll_sides = self.no_scroll_sides;
         if (self.namespaces) |map| map.release();
         self.namespaces = null;
@@ -623,6 +629,19 @@ pub const SheetRecord = struct {
         }
         if (@import("engine.zig").sheetDeclaresAnimations(self)) return true;
         self.animates_nothing = self.keepsAnswers();
+        return false;
+    }
+
+    /// Whether a rule of the sheet has an element remember how large it was
+    /// (remembered_sizes.zig), as `mayLoad`.
+    pub fn mayRemember(self: *SheetRecord) bool {
+        if (self.same) |same| return same.says(.mayRemember);
+        if (self.remembers_nothing) {
+            if (builtin.mode == .debug and self.isSmall() and @import("engine.zig").sheetRemembers(self)) invariant.fail(@src(), "a sheet that is said to have no size remembered does");
+            return false;
+        }
+        if (@import("engine.zig").sheetRemembers(self)) return true;
+        self.remembers_nothing = self.keepsAnswers();
         return false;
     }
 
@@ -1453,7 +1472,7 @@ pub const Contents = struct {
     /// What a document's sheets are asked together. A sheet's answers are kept
     /// beside it in each tree that has it (engine.zig `ActiveSheet.facts`), where
     /// they are read when it has left, and its rules may be freed.
-    pub const Facts = packed struct(u32) {
+    pub const Facts = packed struct(u64) {
         /// A rule styles ::before, ::after or ::marker.
         generated: bool = false,
         /// Another size of the viewport may choose other rules.
@@ -1479,9 +1498,13 @@ pub const Contents = struct {
         of_host: Generated = .{},
         of_slotted: Generated = .{},
         of_part: Generated = .{},
+        /// A rule may give a pseudo-element beside ::before and ::after a
+        /// picture (`Contents.pictured`).
+        pictured: bool = false,
+        _: u31 = 0,
 
         pub fn both(a: Facts, b: Facts) Facts {
-            return @bitCast(@as(u32, @bitCast(a)) | @as(u32, @bitCast(b)));
+            return @bitCast(@as(u64, @bitCast(a)) | @as(u64, @bitCast(b)));
         }
     };
 
@@ -1501,6 +1524,7 @@ pub const Contents = struct {
             .of_host = self.generatedBy(self.buckets.pseudo.items, .a_host),
             .of_slotted = self.generatedBy(self.buckets.slotted.items, .any),
             .of_part = self.generatedBy(self.buckets.part.items, .any),
+            .pictured = self.pictured().count() != 0,
         };
         self.known_facts = known;
         return known;
@@ -1513,6 +1537,23 @@ pub const Contents = struct {
             if (std.ascii.eqlIgnoreCase(p, "before") or std.ascii.eqlIgnoreCase(p, "after") or std.ascii.eqlIgnoreCase(p, "marker")) return true;
         };
         return false;
+    }
+
+    /// The pseudo-elements beside ::before and ::after to which a rule here may
+    /// give a picture.
+    pub fn pictured(self: *const Contents) resource_loading.PicturedPseudos {
+        var out: resource_loading.PicturedPseudos = .empty;
+        const b = &self.buckets;
+        for ([_][]const u32{ b.pseudo.items, b.slotted.items, b.part.items }) |indices| for (indices) |index| {
+            const rule = &self.rules.items[index];
+            const which = std.meta.stringToEnum(resource_loading.PicturedPseudo, rule.pseudo orelse continue) orelse continue;
+            if (out.contains(which)) continue;
+            // One whose declarations nobody has read yet is asked by its text first: most have nothing in them that a picture could come from.
+            if (rule.block.kind.unread) if (!(css.block_text.namesResource(self.style_rules.items[rule.position].unreadText(), true) orelse true)) continue;
+            // (Where there is no memory to read them, it may.)
+            if (resource_loading.mayBePictured(rule.declarations(self) catch return .full)) out.insert(which);
+        };
+        return out;
     }
 
     /// The pseudo-elements that the rules `indices` make a box for, of those that may match a shadow host, or of all.

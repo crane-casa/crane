@@ -418,7 +418,8 @@ test "an indent is of the first line of a block, not of one after a block in it,
     try testing.expectEqual(@as(f64, 15), (try f.rect(first)).x);
     try testing.expectEqual(@as(f64, 0), (try f.rect(after)).x);
     try testing.expectEqual(@as(f64, 55), (try f.rect(wide)).width);
-    try testing.expectEqual(@as(f64, 5), (try f.rect(narrow)).width);
+    // On one line it would be 5 wide; no box of its contents is narrower than its longest word all the same (CSS Sizing 3 2.1; Chrome 160, not Firefox 162).
+    try testing.expectEqual(@as(f64, 10), (try f.rect(narrow)).width);
 }
 
 test "an inline-block shrinks to fit and sits on the baseline; an image takes its natural size (CSS 2 10.3.9, 10.8.1)" {
@@ -571,6 +572,79 @@ test "a read lays out again only when the source's revision moved; discardLayout
     var bare: root.Layout = .init(testing.allocator);
     defer bare.deinit();
     try testing.expectEqual(@as(?platform.BoxMetrics, null), bare.layoutBox(TestTree.document, .{ .id = div }));
+}
+
+test "with a rest of 0 release gives back all boxes, and keeps how far what is in a document is scrolled" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const box = try f.tree.element(body, "div", scrolling: {
+        var style = sized(test_tree.block(), 100, 40);
+        style.overflow_y = .auto;
+        break :scrolling style;
+    });
+    const line = try f.tree.element(box, "p", sized(test_tree.block(), null, 300));
+    _ = try f.tree.text(line, "a line of text");
+    const last = try f.tree.element(body, "div", sized(test_tree.block(), 30, 5000));
+    // Nothing is laid out yet, and nothing goes.
+    f.start();
+    try testing.expectEqual(null, f.layout.release(0, 0));
+    f.layout.setScrollPosition(TestTree.document, .{ .id = box }, .{ .x = 0, .y = 25 }, .instant);
+    f.layout.setScrollPosition(TestTree.document, TestTree.document, .{ .x = 0, .y = 10 }, .instant);
+    const places: [2]platform.Rect = .{ try f.rect(line), try f.rect(last) };
+    try testing.expectEqual(@as(f64, -35), places[0].y);
+    for (0..2) |_| {
+        const number = f.layout.currentNumber(TestTree.document);
+        const passes = f.layout.passes;
+        try testing.expect(number != 0);
+        try testing.expectEqual(null, f.layout.release(0, 0));
+        const doc = f.layout.documents.get(TestTree.document.id).?;
+        try testing.expectEqual(0, doc.tree.boxes.capacity + doc.tree.fragments.capacity + doc.tree.by_node.capacity() + doc.tree.styles.set.capacity());
+        try testing.expectEqual(0, doc.reports.capacity + doc.scratch.queryCapacity() + doc.contexts.levels.capacity);
+        // Whoever keeps what it read finds no layout, not another one; how far something is scrolled asks for none.
+        try testing.expectEqual(0, f.layout.currentNumber(TestTree.document));
+        try testing.expectEqual(@as(f64, 10), f.layout.scrollPosition(TestTree.document, TestTree.document).y);
+        try testing.expectEqual(passes, f.layout.passes);
+        // Twice is as once, and a change meanwhile is kept for nobody's boxes.
+        try testing.expectEqual(null, f.layout.release(0, 0));
+        f.tree.at(last).style.width = LayoutLength.fixed(31);
+        try testing.expect(f.layout.invalidate(TestTree.document, .{ .id = last }, .style, .none));
+        try testing.expectEqual(0, doc.reports.capacity);
+        try testing.expectEqual(@as(f64, 31), (try f.rect(last)).width);
+        f.tree.at(last).style.width = LayoutLength.fixed(30);
+        _ = f.layout.invalidate(TestTree.document, .{ .id = last }, .style, .none);
+        try testing.expectEqual(places, [2]platform.Rect{ try f.rect(line), try f.rect(last) });
+        try testing.expectEqual(@as(f64, 25), f.layout.scrollPosition(TestTree.document, .{ .id = box }).y);
+        try testing.expectEqual(passes + 2, f.layout.passes);
+        try testing.expect(f.layout.currentNumber(TestTree.document) != number);
+    }
+}
+
+test "release gives back the boxes of a document that nobody has asked about for as long as it says" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const div = try f.tree.element(body, "div", sized(test_tree.block(), 30, 10));
+    f.start();
+    // No layout, no rest; and what was asked before the first call counts from there.
+    try testing.expectEqual(null, f.layout.release(100, 30));
+    _ = try f.rect(div);
+    try testing.expectEqual(30, f.layout.release(200, 30));
+    try testing.expectEqual(20, f.layout.release(210, 30));
+    // Each question begins the rest anew, from the call behind it.
+    _ = try f.rect(div);
+    try testing.expectEqual(30, f.layout.release(229, 30));
+    try testing.expectEqual(1, f.layout.release(258, 30));
+    try testing.expectEqual(1, f.layout.passes);
+    // What the page changes is no question.
+    _ = f.layout.invalidate(TestTree.document, .{ .id = div }, .style, .none);
+    try testing.expectEqual(null, f.layout.release(259, 30));
+    try testing.expectEqual(0, f.layout.documents.get(TestTree.document.id).?.tree.boxes.capacity);
+    try testing.expectEqual(null, f.layout.release(300, 30));
+    // The next question makes them again.
+    try testing.expectEqual(@as(f64, 30), (try f.rect(div)).width);
+    try testing.expectEqual(2, f.layout.passes);
+    try testing.expectEqual(30, f.layout.release(300, 30));
 }
 
 test "replaced elements and form controls: HTML's defaults where nothing sizes them (HTML 15.4, 15.5)" {
@@ -771,7 +845,8 @@ const EveryFloat = struct {
 
     fn fits(self: *const EveryFloat, y: f64, w: f64, h: f64, left_edge: f64, right_edge: f64) bool {
         const l, const r = self.band(y, y + @max(h, 0.01), left_edge, right_edge);
-        return r - l >= w - 0.001;
+        // (Nowhere is there more room than where no float is.)
+        return r - l >= w - 0.001 or (l <= left_edge and r >= right_edge);
     }
 
     fn clearance(self: *const EveryFloat, clear: platform.LayoutStyle.Clear) ?f64 {
@@ -1901,6 +1976,45 @@ test "a box's scroll size is the same whatever its overflow says, when its conte
     };
     try expectScrollSize(&f, inside, 0, 2000);
     try expectScrollSize(&f, around, 200, 100);
+}
+
+test "an empty paragraph at the end of a box, whose margins go through it and through the box's end, makes the box's scroll size no larger (CSS Overflow 3 3.3, CSS 2 8.3.1; GitHub #1676)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const plain = test_tree.block();
+    // Behind a box of 20 with a margin of 10 below it, and one above it that goes through the box's top.
+    const Case = struct { box: platform.LayoutStyle, above: f64 = 10, last: []const platform.LayoutStyle, scrolls: f64 };
+    var bordered = plain;
+    bordered.border = .{ 1, 0, 1, 0 };
+    var hides = plain;
+    hides.overflow_x = .hidden;
+    hides.overflow_y = .hidden;
+    const paragraph = withMargins(plain, .{ 10, 0, 10, 0 });
+    // (Chrome 160, Firefox 162 and Safari 27.3 have the same of all of them.)
+    const cases = [_]Case{
+        .{ .box = plain, .last = &.{paragraph}, .scrolls = 20 },
+        .{ .box = plain, .last = &.{withMargins(sized(plain, null, 0), .{ 10, 0, 0, 0 })}, .scrolls = 20 },
+        .{ .box = plain, .last = &.{ paragraph, withMargins(plain, .{ 12, 0, 12, 0 }) }, .scrolls = 20 },
+        .{ .box = sized(plain, null, 15), .last = &.{paragraph}, .scrolls = 20 },
+        // Those that it does not go through, or that scroll, have the margin in them; and what is behind the paragraph is below it.
+        .{ .box = bordered, .above = 0, .last = &.{paragraph}, .scrolls = 30 },
+        .{ .box = hides, .above = 0, .last = &.{paragraph}, .scrolls = 30 },
+        .{ .box = plain, .last = &.{ paragraph, withMargins(sized(plain, null, 20), .{ 10, 0, 10, 0 }) }, .scrolls = 50 },
+        .{ .box = plain, .last = &.{sized(plain, 0, 100)}, .scrolls = 130 },
+    };
+    var boxes: [cases.len]u64 = undefined;
+    for (cases, &boxes) |case, *box| {
+        box.* = try f.tree.element(body, "div", case.box);
+        _ = try f.tree.element(box.*, "div", withMargins(sized(plain, 30, 20), .{ case.above, 0, 10, 0 }));
+        for (case.last) |last| _ = try f.tree.element(box.*, "div", last);
+        _ = try f.tree.element(body, "div", sized(plain, null, 1));
+    }
+    f.start();
+    for (cases, boxes, 0..) |case, box, i| {
+        errdefer std.debug.print("case {d}\n", .{i});
+        try testing.expectEqual(case.scrolls, f.layout.layoutBox(TestTree.document, .{ .id = box }).?.scroll_height);
+    }
 }
 
 test "a box clips at its overflow clip edge: an edge of it, moved out, on the axes that clip; paint containment on both, whatever the viewport takes (CSS Overflow 3 3.2, CSS Contain 2 3.4; GitHub #898, #958)" {

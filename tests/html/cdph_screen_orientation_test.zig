@@ -142,8 +142,9 @@ fn emulatedDeviceWins() !void {
 
     // An emulated phone (CDP's setDeviceMetricsOverride with a
     // screenOrientation) wins over the platform's screen.
+    const without = html.screen_info.current(top);
     top.host_overrides.setScreen(1, .{ .width = 390, .height = 844, .device_pixel_ratio = 3, .orientation = .{ .type = .portrait_primary, .angle = 0 } });
-    html.screen_info.changed(top);
+    html.screen_info.changed(top, without);
     try until(browser, "changes.length === 1");
     try expectEval(page, "[screen.width, screen.availWidth, devicePixelRatio, changes.join()].join('|')", "390|390|3|portrait-primary@0:truefalse");
 
@@ -153,8 +154,9 @@ fn emulatedDeviceWins() !void {
     try expectEval(page, "[screen.width, changes.length].join()", "390,1");
 
     // Taken away: the platform's report answers, and the orientation moved.
+    const with = html.screen_info.current(top);
     top.host_overrides.clearOwnedBy(top.allocator, 1);
-    html.screen_info.changed(top);
+    html.screen_info.changed(top, with);
     try until(browser, "changes.length === 2");
     try expectEval(page, "[screen.width, devicePixelRatio, changes[1]].join('|')", "1080|2|portrait-primary@90:truefalse");
 }

@@ -283,6 +283,8 @@ pub fn afterTestBuild(b: *std.Build, test_exe: *std.Build.Step.Compile, run: *st
 /// dsymutil, as the ThreadSanitizer bundles above use it.
 pub fn installDebugInfo(b: *std.Build, exe: *std.Build.Step.Compile, install: *std.Build.Step.InstallArtifact) void {
     if (!exe.rootModuleTarget().os.tag.isDarwin() or !b.graph.host.result.os.tag.isDarwin()) return;
+    // A program without debug information (-Dstrip-programs) has none to keep.
+    if (exe.root_module.strip == true) return;
     const dsym = b.addSystemCommand(&.{"dsymutil"});
     dsym.setName(b.fmt("dsymutil {s}", .{exe.name}));
     dsym.addArtifactArg(exe);

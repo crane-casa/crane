@@ -88,11 +88,43 @@ pub const Entry = union(enum) {
             .custom => false,
         };
     }
+
+    /// A declaration of contain-intrinsic-* that says `auto`, by which an element remembers how large it was (CSS Sizing 4 5.2.1), or may say it: it has a function
+    /// in it that is replaced at computed-value time.
+    pub fn remembers(self: *const Entry) bool {
+        return switch (self.*) {
+            .typed => |d| remembering_longhands[@backingInt(d.longhand)] and switch (d.value) {
+                .value => |value| value == .text_values or value == .pending,
+                .css_wide => false,
+            },
+            .unparsed => |u| namesRemembered(u.name),
+            .custom => false,
+        };
+    }
 };
 
 fn namesAnimation(name: []const u8) bool {
     return std.ascii.startsWithIgnoreCase(name, "transition") or std.ascii.startsWithIgnoreCase(name, "animation");
 }
+
+fn namesRemembered(name: []const u8) bool {
+    return std.ascii.startsWithIgnoreCase(name, "contain-intrinsic-");
+}
+
+/// `namesRemembered` of each longhand.
+const remembering_longhands: [Longhand.count]bool = blk: {
+    @setEvalBranchQuota(100_000);
+    var out: [Longhand.count]bool = undefined;
+    for (&out, 0..) |*remembers, i| remembers.* = namesRemembered(@as(Longhand, @fromBackingInt(@intCast(i))).name());
+    break :blk out;
+};
+
+/// The longhands of which only an update of the rendering finds what a declaration does (`DeclarationBlock.Kind.animated`).
+const updated_longhands: [Longhand.count]bool = blk: {
+    var out = animation_longhands;
+    for (&out, remembering_longhands) |*updated, remembers| updated.* = updated.* or remembers;
+    break :blk out;
+};
 
 /// `namesAnimation` of each longhand.
 const animation_longhands: [Longhand.count]bool = blk: {
@@ -139,9 +171,10 @@ pub const DeclarationBlock = struct {
         /// `entries` is the room that the block's owner has beside it
         /// (`initIn`), no memory of `allocator`.
         in_place: bool = false,
-        /// Some entry since the block was empty last animates (`Entry.animates`):
-        /// asked at every write of an element's own block, few of which ever
-        /// had one.
+        /// Some entry since the block was empty last animates (`Entry.animates`),
+        /// or is of a contain-intrinsic-* and may have a size remembered
+        /// (`Entry.remembers`): asked at every write of an element's own block, few
+        /// of which ever had one.
         animated: bool = false,
         /// Some entry since then is of a logical property (`margin-inline-start`): what
         /// a change of a declaration asks of all that stand behind it, a border's
@@ -241,10 +274,10 @@ pub const DeclarationBlock = struct {
         switch (entry) {
             .typed => |d| {
                 const l = @backingInt(d.longhand);
-                if (animation_longhands[l]) self.kind.animated = true;
+                if (updated_longhands[l]) self.kind.animated = true;
                 if (logical_longhands[l]) self.kind.logical = true;
             },
-            else => if (entry.animates()) {
+            else => if (entry.animates() or entry.remembers()) {
                 self.kind.animated = true;
             },
         }
@@ -254,7 +287,7 @@ pub const DeclarationBlock = struct {
     inline fn appendTyped(self: *DeclarationBlock, l: Longhand, value: Assigned, important: bool) Allocator.Error!void {
         try self.makeRoom(1);
         self.entries.addOneAssumeCapacity().* = .{ .typed = .{ .longhand = l, .value = value, .important = important } };
-        if (animation_longhands[@backingInt(l)]) self.kind.animated = true;
+        if (updated_longhands[@backingInt(l)]) self.kind.animated = true;
         if (logical_longhands[@backingInt(l)]) self.kind.logical = true;
     }
 
@@ -1899,6 +1932,8 @@ test "a block says that a declaration of it animates, or is of a logical propert
         .{ "color: red; animation-name: a", true, false },
         .{ "transition-duration: 1s", true, false },
         .{ "all: initial", true, true },
+        .{ "contain-intrinsic-size: auto 1px", true, false },
+        .{ "contain-intrinsic-width: var(--a)", true, false },
         .{ "--transition: 1s", false, false },
         .{ "margin-inline: 1px", false, true },
         .{ "margin-left: 1px; block-size: 2px", false, true },

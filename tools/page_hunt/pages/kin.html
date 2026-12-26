@@ -1,0 +1,11 @@
+<!doctype html><meta charset=utf-8><title>kin</title><p>kin</p><script>/*prelude*/
+const again = nested(3, () => {
+  const d = parent.document, me = frameElement, all = [...d.querySelectorAll('iframe,object,embed,frame')], other = pick(all), box = pick([...d.querySelectorAll('div')]) ?? d.body;
+  act([() => me.remove(), () => other.remove(), () => box.append(me), () => box.insertBefore(other, box.firstChild), () => { me.src = '/kin.html?' + any(1e6); me.data = '/kin.html?' + any(1e6); },
+    () => { other.data = '/a.png?' + any(9); other.src = 'about:blank'; }, () => me.replaceWith(other), () => { box.innerHTML = ''; }, () => box.replaceChildren(me, other, 'x'), () => document.adoptNode(other),
+    () => { me.type = pick(['text/html', 'image/png', 'x/y']); }, () => me.setAttribute('sandbox', ''), () => box.remove(), () => d.open(), () => parent.focus(), () => box.moveBefore(other, box.firstChild)]);
+});
+for (const type of leaving) addEventListener(type, again);
+if (any(4) === 0) later(again, any(200));
+if (any(3) === 0) { const f = document.createElement(pick(['iframe', 'object', 'embed'])); f.src = f.data = '/kin.html?' + any(1e6); f.type = 'text/html'; document.body.append(f); }
+</script>

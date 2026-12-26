@@ -147,7 +147,7 @@ fn referencesOn(browser: *browser_mod.Browser, bytes: []const u8) !u32 {
     const document = page.document_instance orelse return error.NoDocument;
     const table = dom.attribute_values.tableOf(runtime.BrowserScope.ofInstance(document)) orelse return 0;
     const id = table.find(bytes) orelse return 0;
-    return table.get(id).references;
+    return table.get(id).count();
 }
 
 /// No block of the Browser names the tests' two values any more.

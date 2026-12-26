@@ -120,6 +120,37 @@ test "node650: each realm of an isolate copies its own object" {
     try testing.expectEqual(before + 4, prepared(&page));
 }
 
+test "node650: a realm prepares objects of more interfaces than one of its rooms has fields" {
+    var page = try Page.make();
+    defer page.end();
+    // What a realm keeps is in rooms of 40 fields, each with the next one behind it (v8_wrapper.cpp `keepInRealm`): here are more
+    // interfaces than two rooms have fields for.
+    const rounds =
+        \\(() => {
+        \\  const html = 'a area audio base blockquote br button canvas caption col data datalist del details dialog div dl embed fieldset font form ' +
+        \\    'frameset h1 hr iframe img input label legend li link map menu meta meter object ol optgroup option output p param picture pre ' +
+        \\    'progress script select slot source span style table tbody td template textarea time title tr track ul video';
+        \\  const svg = 'svg g rect circle ellipse line path polygon polyline text tspan textPath image use defs symbol linearGradient ' +
+        \\    'radialGradient stop clipPath mask pattern marker a desc title style script switch foreignObject view';
+        \\  const made = [...html.split(' ').map(n => document.createElement(n)),
+        \\    ...svg.split(' ').map(n => document.createElementNS('http://www.w3.org/2000/svg', n))];
+        \\  for (const e of made) {
+        \\    const its = globalThis[e.constructor.name];
+        \\    if (its !== e.constructor || Object.getPrototypeOf(e) !== its.prototype) return e.localName + ' is a ' + e.constructor.name;
+        \\  }
+        \\  return new Set(made.map(e => e.constructor)).size > 80 ? 'ok' : 'too few interfaces';
+        \\})()
+    ;
+    const before = prepared(&page);
+    try page_mod.ok(page.realm, rounds);
+    const after = prepared(&page);
+    try testing.expect(after - before > 80);
+    // Each is found again, in whichever room it is.
+    try page_mod.ok(page.realm, rounds);
+    try page_mod.ok(page.realm, rounds);
+    try testing.expectEqual(after, prepared(&page));
+}
+
 test "node650: a realm that ended is not kept by its prepared objects" {
     var page = try Page.make();
     defer page.end();

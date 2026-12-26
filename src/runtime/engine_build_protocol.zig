@@ -266,9 +266,10 @@ pub const StartupRequest = struct {
     /// `Facts.module_name`. The adapter picks them in its own order
     /// (`importsByName`).
     modules: []const std.Build.Module.Import,
-    /// How such a program links the engine: as the test executables do,
-    /// since it shares their modules (under -Dsanitize-thread, instrumented
-    /// ones).
+    /// How such a program links the engine: as the test executables do. Under
+    /// -Dsanitize-thread neither the modules nor the link have the checker:
+    /// what it is run for is a file, the same with it and without
+    /// (`thread_checked`).
     link: Link,
     /// The tests' copy (`Startup.test_import`): the options module
     /// `Engine.startupTestOptions` made, to which the adapter adds `path`.
@@ -285,18 +286,33 @@ pub const StartupRequest = struct {
     /// did not change still runs again when the startup data did, instead
     /// of replaying a result made with another (GitHub #105).
     inputs: *std.ArrayList(std.Build.LazyPath),
-    /// What every run of such a program needs for the modules it shares
-    /// with the tests (-Dsanitize-thread: their suppressions file, as an
-    /// input, from the build root); null: none.
-    prepare_run: ?*const fn (*std.Build, *std.Build.Step.Run) void = null,
-    /// Variables every run of such a program needs in its environment
-    /// (-Dsanitize-thread: TSAN_OPTIONS naming the tests' suppressions), set
-    /// over the build's environment at make time: the adapter makes each run
-    /// with `startupRun`, which runs the program through `env`. Never
-    /// `Run.setEnvironmentVariable`: it copies the whole configure-time
-    /// environment into the configuration, and a cached configuration
-    /// replays it to every later build (lane cfg1).
-    run_environment: []const [2][]const u8 = &.{},
+    /// Under -Dsanitize-thread, what the adapter makes the same programs of once
+    /// more, for one comparison; null in every other build.
+    thread_checked: ?ThreadChecked = null,
+
+    /// Such a program with the thread checker in it, as the tests have it: from
+    /// their instrumented modules. No build runs it for its file. The step
+    /// `check` does, and fails unless the file is the plain one's byte for byte
+    /// (GitHub #1751).
+    pub const ThreadChecked = struct {
+        modules: []const std.Build.Module.Import,
+        link: Link,
+        /// What every run of it needs for the modules it shares with the tests:
+        /// their suppressions file, as an input, from the build root.
+        prepare_run: *const fn (*std.Build, *std.Build.Step.Run) void,
+        /// Variables every run of it needs in its environment (TSAN_OPTIONS
+        /// naming the tests' suppressions), set over the build's environment
+        /// at make time: the adapter makes the run with `startupRun`, which runs
+        /// the program through `env`. Never `Run.setEnvironmentVariable`: it
+        /// copies the whole configure-time environment into the configuration,
+        /// and a cached configuration replays it to every later build (lane
+        /// cfg1).
+        run_environment: []const [2][]const u8,
+        /// The step that compares.
+        check: *std.Build.Step,
+        /// tools/build_probe.zig, whose `same-bytes <a> <b>` compares two files.
+        probe: *std.Build.Step.Compile,
+    };
 };
 
 /// The startup data built into every product (GitHub #211): the module
@@ -363,18 +379,17 @@ pub const ProductStartup = struct {
     }
 };
 
-/// A run of `exe`, a program an adapter builds for its startup data: plain
-/// (`addRunArtifact`) when `request` names no variables, else `env
-/// NAME=VALUE ... <exe>`, so the variables reach the program over the
-/// environment the build has when it runs, not the one it had when it was
-/// configured (`StartupRequest.run_environment`). The caller adds the
-/// program's arguments.
-pub fn startupRun(b: *std.Build, exe: *std.Build.Step.Compile, request: StartupRequest) *std.Build.Step.Run {
-    if (request.run_environment.len == 0) return b.addRunArtifact(exe);
+/// A run of `exe`, a program an adapter builds for its startup data with the
+/// thread checker: `env NAME=VALUE ... <exe>`, so the variables reach the
+/// program over the environment the build has when it runs, not the one it had
+/// when it was configured (`StartupRequest.ThreadChecked.run_environment`). The
+/// caller adds the program's arguments.
+pub fn startupRun(b: *std.Build, exe: *std.Build.Step.Compile, checked: StartupRequest.ThreadChecked) *std.Build.Step.Run {
     const run = b.addSystemCommand(&.{"env"});
-    run.setName(b.fmt("run exe {s}", .{exe.name}));
-    for (request.run_environment) |pair| run.addArg(b.fmt("{s}={s}", .{ pair[0], pair[1] }));
+    run.setName(b.fmt("run exe {s} with the thread checker", .{exe.name}));
+    for (checked.run_environment) |pair| run.addArg(b.fmt("{s}={s}", .{ pair[0], pair[1] }));
     run.addArtifactArg(exe);
+    checked.prepare_run(b, run);
     return run;
 }
 
