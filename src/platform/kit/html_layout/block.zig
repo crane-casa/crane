@@ -1455,7 +1455,7 @@ fn alignsContents(style: *const LayoutStyle) bool {
 /// container, then alignment is safe". In Chrome and Firefox it is safe in a scroll
 /// container too, whose first lines nobody could scroll to otherwise; in Safari it is not
 /// (RenderBlockFlow::shiftForAlignContent). docs/deviations.md.
-fn belowTop(style: *const LayoutStyle, free: f64) f64 {
+pub fn belowTop(style: *const LayoutStyle, free: f64) f64 {
     const is_cell = style.display.box == .internal and style.display.internal == .table_cell;
     if (!is_cell and (style.display.box != .normal or (style.display.inner != .flow and style.display.inner != .flow_root))) return 0;
     if (free < 0 and !style.align_content.unsafe) return 0;
