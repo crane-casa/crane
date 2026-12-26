@@ -1,0 +1,34 @@
+<!doctype html><meta charset=utf-8><title>things</title>
+<!-- Everything that a page can have under way at once: requests, images, fonts, keys, streams, sockets, transitions, observers, scripts, stores. -->
+<link rel=stylesheet href=/style.css><body><p id=p>text</p><img id=i src=/big.png><video id=v src=/none.mp4 controls></video><canvas id=c></canvas><dialog id=d>dialog</dialog><div id=pop popover>pop</div>
+<script src=/lib.js defer></script><script>/*prelude*/
+for (const type of leaving) addEventListener(type, () => act([() => new Worker(blob('postMessage(1)')), () => navigator.sendBeacon('/data.json', 'x'), () => fetch('/data.json', { keepalive: true }), () => { location.hash = 'z'; }, () => p.remove()]));
+const fresh = (address) => address + '?' + any(1e6);
+[
+  async () => { const r = await fetch(fresh('/lib.js')), a = r.body.getReader(); await a.read(); if (any(2)) await a.cancel(); },
+  async () => { const c = new AbortController(); later(() => c.abort(), any(5)); await fetch(fresh('/big.png'), { signal: c.signal }); },
+  async () => { const [a, b] = (await fetch('/data.json')).body.tee(); await Promise.all([new Response(a.pipeThrough(new CompressionStream('gzip'))).arrayBuffer(), new Response(b).text()]); },
+  async () => { const k = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']); await crypto.subtle.sign('RSASSA-PKCS1-v1_5', k.privateKey, new Uint8Array(100)); },
+  async () => { await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: new Uint8Array(8), iterations: 60000, hash: 'SHA-256' }, await crypto.subtle.importKey('raw', new Uint8Array(8), 'PBKDF2', false, ['deriveBits']), 256); },
+  async () => { const m = new Image(); m.src = fresh('/big.png'); await m.decode(); await createImageBitmap(m); m.src = ''; },
+  async () => { const f = new FontFace('F' + any(5), 'url(' + fresh('/font.ttf') + ')'); document.fonts.add(f); f.load().catch(() => {}); if (any(2)) document.fonts.delete(f); },
+  async () => { const x = new XMLHttpRequest(); x.open('GET', fresh('/lib.js')); x.responseType = pick(['', 'blob', 'arraybuffer', 'document']); x.onprogress = () => { if (any(2)) x.abort(); }; x.send(); },
+  async () => { const r = new FileReader(); r.readAsDataURL(new Blob([new Uint8Array(300000)])); if (any(2)) r.abort(); },
+  async () => { navigator.locks?.request('l', { mode: pick(['shared', 'exclusive']) }, () => new Promise((done) => later(done, any(200)))); },
+  async () => { await WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])); new Function('return ' + any(9))(); },
+  async () => { p.animate([{ opacity: 0 }, { opacity: 1 }], any(500)).finished.catch(() => {}); if (any(3) === 0) p.getAnimations().forEach((a) => a.cancel()); },
+  async () => { document.startViewTransition?.(() => { p.textContent = any(1e6); }).finished.catch(() => {}); },
+  async () => { if (any(2)) { d.showModal(); d.close(); } else { pop.showPopover(); pop.hidePopover(); } },
+  async () => { const e = new EventSource(fresh('/data.json')); later(() => { if (any(2)) e.close(); }, any(100)); },
+  async () => { const w = new WebSocket('ws://' + location.host + '/none'); later(() => { if (any(2)) w.close(); }, any(50)); },
+  async () => { const all = [new MutationObserver(() => {}), new ResizeObserver(() => {}), new IntersectionObserver(() => {}), new PerformanceObserver(() => {})]; all[0].observe(document, { subtree: true, childList: true, characterData: true }); all[1].observe(p); all[2].observe(i); all[3].observe({ type: 'resource' }); later(() => all.forEach((x) => { if (any(2)) x.disconnect(); }), any(100)); },
+  async () => { const s = document.createElement('script'); s.src = fresh('/lib.js'); s.async = any(2) === 0; document.head.append(s); later(() => s.remove(), any(60)); },
+  async () => { const s = document.createElement('script'); s.type = 'module'; s.textContent = "import('" + fresh('/mod.js') + "').then((m) => m.f())"; document.head.append(s); s.remove(); },
+  async () => { const l = document.createElement('link'); l.rel = pick(['stylesheet', 'preload']); l.as = 'style'; l.href = fresh('/style.css'); document.head.append(l); later(() => l.remove(), any(60)); },
+  async () => { const f = document.createElement('iframe'); f.src = fresh('/leaf.html'); document.body.append(f); later(() => f.remove(), any(120)); },
+  async () => { scheduler?.postTask(() => {}, { delay: any(30), priority: 'background' }); requestIdleCallback?.(() => {}); requestAnimationFrame(() => { p.style.width = any(500) + 'px'; p.offsetWidth; }); structuredClone(new Map([[1, new Uint8Array(1000)]])); },
+  async () => { const x = document.implementation.createHTMLDocument('x'); x.body.innerHTML = '<p>' + 'a<b>c</b>'.repeat(200) + '</p>'; document.adoptNode(x.body.firstChild); const r = document.createRange(); r.selectNodeContents(document.body); getSelection().removeAllRanges(); getSelection().addRange(r); },
+  async () => { v.play().catch(() => {}); new Audio('/none.mp3').play().catch(() => {}); },
+  async () => { history.pushState({ a: any(9) }, '', '?s=' + any(9)); localStorage.setItem('k' + any(20), 'v'.repeat(any(2000))); sessionStorage.setItem('k', any(9)); document.cookie = 'c' + any(9) + '=1'; },
+].forEach(forever);
+</script></body>

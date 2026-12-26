@@ -1,0 +1,27 @@
+<!doctype html><meta charset=utf-8><title>embeds</title>
+<!-- Frames of every kind: iframe, object and embed, in one another, whose own documents (kin.html) move, change and remove them. -->
+<link rel=stylesheet href=/style.css><body><script>/*prelude*/
+const kin = () => '/kin.html?' + any(1e6);
+const make = () => {
+  const k = any(6); let e;
+  if (k < 2) { e = document.createElement('iframe'); e.src = kin(); if (any(5) === 0) e.srcdoc = '<p>doc'; }
+  else if (k < 4) { e = document.createElement('object'); e.type = 'text/html'; e.data = kin(); if (any(2)) { const f = document.createElement('iframe'); f.src = kin(); e.append(f); } }
+  else if (k === 4) { e = document.createElement('embed'); e.type = 'text/html'; e.src = kin(); }
+  else { e = document.createElement('object'); e.data = pick(['/a.png', '/none.bin', '/data.json']); const inside = document.createElement('object'); inside.data = kin(); e.append(inside); }
+  e.onload = () => { if (any(6) === 0) e.remove(); };
+  return e;
+};
+const boxes = () => {
+  const all = [...document.querySelectorAll('div')];
+  if (all.length) return all;
+  const d = document.createElement('div'); (document.body ?? document.documentElement ?? document).append(d); return [d];
+};
+for (let i = 0; i < 8; i++) { const d = document.createElement('div'); document.body.append(d); d.append(make()); }
+often(() => {
+  const all = [...document.querySelectorAll('iframe,object,embed')], e = pick(all), box = pick(boxes());
+  if (!e || all.length < 5) return box.append(make());
+  act([() => e.remove(), () => box.append(e), () => { e.data = kin(); e.src = kin(); }, () => e.replaceWith(make()), () => { const r = document.createRange(); r.selectNodeContents(box); r.extractContents(); },
+    () => { box.innerHTML = '<object data="/kin.html"><embed src="/kin.html" type="text/html"></object>'; }, () => e.removeAttribute(pick(['data', 'src', 'type'])), () => e.contentWindow?.location.reload(),
+    () => e.contentDocument?.write('<p>w'), () => box.append(e, pick(all)), () => document.implementation.createHTMLDocument('').body.append(e), () => { if (all.length < 25) box.append(make()); }]);
+}, 25);
+</script></body>
