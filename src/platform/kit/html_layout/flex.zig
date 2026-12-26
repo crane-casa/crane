@@ -348,7 +348,7 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
         tree.itemOf(index).?.measured_in = 0;
         ctx.measuring = measuring;
         const now = &tree.itemOf(index).?.measured;
-        if (now.width != measured.width or now.height != measured.height or now.contents != measured.contents) return false;
+        if (now.width != measured.width or now.height != measured.height or now.contents != measured.contents or !box_tree.Item.same(now.baseline, measured.baseline)) return false;
     }
     offer.width = box.cache.width;
     offer.height = block.numberOrNull(box.cache.height);
