@@ -22,6 +22,7 @@ Times are US Eastern. `<sha>` is the release commit's full 40-digit SHA, `X.Y.Z`
 - **The milestone is closed:** `gh issue list --repo crane-casa/crane --milestone X.Y --state open` prints nothing.
 - **Main is green at `<sha>`:** its merge's gates (`merge_gate` for the last merge), the full worklist sweep of that commit, and the release smoke (`zig build crane-release -j2 -Dcpu=apple_m1`, then `crane --dump-dom 'data:text/html,<body><script>document.body.textContent=6*7</script>'` prints exactly `<html><head></head><body>42</body></html>`; AGENTS.md "The release crane runs before every merge").
 - **Code freeze, then the release numbers, measured at the release commit:** once the last change for the release has merged, main's head is the release commit `<sha>`, and nothing else merges until it is tagged. **Release numbers are always measured at the release commit** (the user, 2026-12-15 5:10 AM ET): a fresh WPT generation of `<sha>` (`zig build wpt-progress -j2`, `gh-pages` pushed) and a fresh performance round of `<sha>` (the performance site), after the freeze and before tagging - never an earlier generation's or round's. For 0.1.0 also the Lightpanda per-area comparison at that generation (the user's 0.1 goal, 2026-10-20). Their numbers fill the `{{GEN_*}}`, `{{LP_*}}` and `{{PERF_*}}` placeholders of README.md, CHANGELOG.md and crane-www in one final docs commit, which is the commit tagged. WPT subtests are the WPT files' alone: Crane's own tests (`tests/wpt/crane/`) are reported apart and never added to them.
+- **What is open against each library has been read** since the last release, and nothing in it that a page can reach is left as it is ([the lists](#what-is-open-against-each-library)).
 - **The nightly of `<sha>` built:** a nightly or `crane_release nightly --dry-run --commit=<sha>` passed every target and the package check.
 
 ## Versions
@@ -122,6 +123,27 @@ gh release view toolchain-zig-0.17.1 --repo crane-casa/crane --json assets -q '.
 ```
 
 **Rebuilding from tags alone** (a patch release, after an upstream is gone): download the `deps-vX.Y.Z` assets (`gh release download deps-vX.Y.Z --repo crane-casa/crane`), check them (`sha256sum -c SHA256SUMS`) and copy them unchanged into the build's global cache (`mkdir -p "$ZIG_GLOBAL_CACHE_DIR/p" && cp *.tar.gz "$ZIG_GLOBAL_CACHE_DIR/p/"`). Never `zig fetch <asset>`: Zig 0.17 stores a local tarball one directory too deep, and the build then rejects every package it holds with a hash mismatch (the 0.1.0 mirror's proof, 2026-12-15: with the copied cache and the network cut by a dead proxy, every package resolved and the build configured). Then the forks resolve by their `crane-X.Y.Z` tags' commits, V8 from `v8-prebuilt-15.7.112.43-3` (`.github/actions/setup-v8-prebuilt`), Zig from `toolchain-zig-0.17.1` (`.github/actions/setup-zig-pinned`): nothing reaches a third-party host.
+
+### What is open against each library
+
+A library that Crane ships has a public list of what is wrong with it, and whoever wants to end a browser reads it. The newest version says nothing about that: NanoSVG's was pinned, and its list had stood for four months with a drawing in it that ended Crane (GitHub #1566). So **each list is read when a library is pinned or its pin moves, and all of them before each release**, from the day of the last look on: the open issues and pull requests, and the security page. Each finding gets one line in the issue that the release has for it: whether it touches us, and why not. What a page can reach is an issue of its own at once.
+
+| Library | What is open | Security |
+| :--- | :--- | :--- |
+| V8, and what it bundles (ICU, zlib, Abseil, Highway) | [issues.chromium.org](https://issues.chromium.org/issues?q=status:open%20v8) | the V8 entries of [Chrome's release notes](https://chromereleases.googleblog.com/) since the pinned branch |
+| BoringSSL | [crbug.com/boringssl](https://crbug.com/boringssl) | the same notes |
+| curl | [curl/curl](https://github.com/curl/curl/issues) | [curl.se/docs/security.html](https://curl.se/docs/security.html), by version |
+| nghttp2 | [nghttp2/nghttp2](https://github.com/nghttp2/nghttp2/issues) | [its advisories](https://github.com/nghttp2/nghttp2/security/advisories) |
+| Mbed TLS | [Mbed-TLS/mbedtls](https://github.com/Mbed-TLS/mbedtls/issues) | [its advisories](https://mbed-tls.readthedocs.io/en/latest/security-advisories/) |
+| zlib (Chromium's) | [madler/zlib](https://github.com/madler/zlib/issues) | Chrome's release notes |
+| Brotli | [google/brotli](https://github.com/google/brotli/issues) | the same list |
+| SQLite | [its forum](https://sqlite.org/forum/forum) | [sqlite.org/cves.html](https://www.sqlite.org/cves.html) |
+| libjpeg-turbo | [libjpeg-turbo/libjpeg-turbo](https://github.com/libjpeg-turbo/libjpeg-turbo/issues) | [its advisories](https://github.com/libjpeg-turbo/libjpeg-turbo/security/advisories) |
+| libwebp | [issues.webmproject.org](https://issues.webmproject.org/issues?q=status:open%20webp), and its `git log` since the pin | Chrome's release notes |
+| dav1d | [videolan/dav1d](https://code.videolan.org/videolan/dav1d/-/work_items) | [videolan.org/security](https://www.videolan.org/security/), and its NEWS |
+| Expat, a commit of its main branch and no release: 2.11.0 has not the repair of CVE-2026-141595. **It goes to 2.12.0 when that is out** | [libexpat/libexpat](https://github.com/libexpat/libexpat/issues), and [#1160](https://github.com/libexpat/libexpat/issues/1160), which counts the faults that it does not name | its Changes, by version |
+| NanoSVG. Open there and repaired here, around the library: [#288](https://github.com/memononen/nanosvg/issues/288), [#290](https://github.com/memononen/nanosvg/issues/290), [#295](https://github.com/memononen/nanosvg/issues/295), [#296](https://github.com/memononen/nanosvg/issues/296), [#303](https://github.com/memononen/nanosvg/issues/303), [#304](https://github.com/memononen/nanosvg/issues/304) | [memononen/nanosvg](https://github.com/memononen/nanosvg/issues) | the same list |
+| Zig, whose standard library and compiler runtime are in the program | [ziglang/zig](https://codeberg.org/ziglang/zig/issues), and [the older ones](https://github.com/ziglang/zig/issues) | the same lists |
 
 ## Branches and tags
 
