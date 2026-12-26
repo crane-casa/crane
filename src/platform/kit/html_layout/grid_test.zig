@@ -3012,7 +3012,7 @@ test "a grid that is a size container is no wider for what is in it, though a li
 }
 
 test "an item whose size is `stretch` fills its area, and one in an area whose size nobody knows yet is as large as if nothing were said (CSS Sizing 4 4.2, CSS Grid 2 6.2)" {
-    // (Chrome 160; Firefox 162 knows no `stretch`.)
+    // (Chrome 160 and Safari 27.3; Firefox 162 knows no `stretch`.)
     try test_page.expectBrowser(&.{
         .{
             .what = "both sizes, in an area of a size",
@@ -3069,6 +3069,83 @@ test "an item whose size is `stretch` fills its area, and one in an area whose s
             \\<div t=g style="display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto 1fr;height:120px"><div t=a style="align-self:start;height:stretch">AA BB</div><div t=b>B</div></div>
             ,
             .browser = "g=0,0,400,120 | a=0,0,390,10 | b=390,0,10,10",
+        },
+    });
+}
+
+test "an item that is as high as its area, as far as its contents let it be, and stands by its baseline: the row has a size, and how high the contents are is asked first (Refs #512, Refs #1395)" {
+    // (Chrome 160, and Safari 27.3 but for the second, which it holds to its row, and the last, where both stand at the end of the row and the higher one
+    // sticks out of it. Firefox 162 knows no `stretch`.)
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "higher than its row, by its contents",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:50px 50px;grid-template-rows:20px"><div t=a style="align-self:baseline;height:stretch;min-height:fit-content">AA BB CC DD EE FF</div><div t=b style="align-self:baseline;padding-top:8px">B</div></div>
+            ,
+            .browser = "g=0,0,400,20 | a=0,8,50,30 | b=50,0,50,18",
+        },
+        .{
+            .what = "... that are called the least ones",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:50px 50px;grid-template-rows:20px"><div t=a style="align-self:baseline;height:stretch;min-height:min-content">AA BB CC DD EE FF</div><div t=b style="align-self:baseline;padding-top:8px">B</div></div>
+            ,
+            .browser = "g=0,0,400,20 | a=0,8,50,30 | b=50,0,50,18",
+        },
+        .{
+            .what = "no higher than its contents",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:50px 50px;grid-template-rows:80px"><div t=a style="align-self:baseline;height:stretch;max-height:max-content">AA BB CC DD EE FF</div><div t=b style="align-self:baseline;padding-top:8px">B</div></div>
+            ,
+            .browser = "g=0,0,400,80 | a=0,8,50,30 | b=50,0,50,18",
+        },
+        .{
+            .what = "by its last line, with margins, a border and a padding",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:50px 50px;grid-template-rows:80px"><div t=a style="align-self:last baseline;height:stretch;max-height:fit-content;margin:2px;padding:1px;border:1px solid">AA BB CC DD EE FF</div><div t=b style="align-self:last baseline;padding-bottom:8px">B</div></div>
+            ,
+            .browser = "g=0,0,400,80 | a=2,10,46,64 | b=50,62,50,18",
+        },
+        .{
+            .what = "a picture no lower than it is of itself",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:50px 50px;grid-template-rows:80px"><canvas t=a width=40 height=100 style="align-self:last baseline;height:stretch;min-height:fit-content"></canvas><div t=b style="align-self:last baseline;padding-bottom:8px">B</div></div>
+            ,
+            .browser = "g=0,0,400,80 | a=0,-30,40,100 | b=50,62,50,18",
+        },
+        .{
+            .what = "a picture no higher than it is of itself",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:50px 50px;grid-template-rows:80px"><canvas t=a width=40 height=20 style="align-self:last baseline;height:stretch;max-height:fit-content"></canvas><div t=b style="align-self:last baseline;padding-bottom:8px">B</div></div>
+            ,
+            .browser = "g=0,0,400,80 | a=0,50,40,20 | b=50,62,50,18",
+        },
+        .{
+            .what = "... and one that is not aligned by a line",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:50px 50px;grid-template-rows:20px"><div t=a style="align-self:start;height:stretch;min-height:fit-content">AA BB CC DD EE FF</div><div t=b style="align-self:baseline;padding-top:8px">B</div></div>
+            ,
+            .browser = "g=0,0,400,20 | a=0,0,50,30 | b=50,0,50,18",
+        },
+        .{
+            .what = "of any height",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:50px 50px;height:60px"><div t=a style="align-self:baseline;height:stretch">AA</div><div t=b style="align-self:baseline;padding-top:8px">B</div></div>
+            ,
+            .browser = "g=0,0,400,60 | a=0,8,50,60 | b=50,0,50,18",
+        },
+        .{
+            .what = "... in a row that is as high as what is in it",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:50px 50px 50px"><div t=a style="align-self:baseline;height:stretch">AA</div><div t=b style="align-self:baseline;padding-top:8px">B</div><div t=c>X<br>X<br>X</div></div>
+            ,
+            .browser = "g=0,0,400,30 | a=0,8,50,30 | b=50,0,50,18 | c=100,0,50,30",
+        },
+        .{
+            .what = "... by its last line",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:50px 50px 50px"><div t=a style="align-self:last baseline;height:stretch">AA</div><div t=b style="align-self:last baseline;padding-bottom:8px">B</div><div t=c>X<br>X<br>X</div></div>
+            ,
+            .browser = "g=0,0,400,30 | a=0,0,50,30 | b=50,0,50,18 | c=100,0,50,30",
         },
     });
 }
