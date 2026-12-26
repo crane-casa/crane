@@ -16,6 +16,9 @@
 //! What OTS checks that kit/sfnt does not is listed at tables.zig: the
 //! tables a face does not need. A collection's face is the one whose
 //! PostScript name the caller gives, else the first (protocol `decodeFont`).
+//!
+//! A font is a stranger's file, and what is wrong with it is an error of
+//! whoever asked, never the end of the process (bytes.zig).
 
 const std = @import("std");
 const platform = @import("platform");
@@ -86,9 +89,15 @@ fn decodeSfnt(allocator: std.mem.Allocator, data: []const u8, postscript_name: [
     // the PostScript name selects, else the first, is described.
     var chosen: usize = 0;
     var matched = false;
+    // The faces of a collection may share their tables, so a small file can
+    // name 65,536 of them that are each as large as the file: minutes of
+    // checks. No more is checked than 256 faces that share all they have,
+    // which is more than any collection's.
+    var left: u64 = 256 * @as(u64, data.len);
     for (offsets, 0..) |offset, i| {
         var face = try sfnt.parseFace(allocator, data, offset);
         defer face.deinit(allocator);
+        for (face.tables) |t| left = std.math.sub(u64, left, t.data.len) catch return error.Corrupt;
         const checked = try tables.check(allocator, face);
         if (!matched and postscript_name.len > 0 and describe_.hasPostScriptName(checked, postscript_name)) {
             chosen = i;

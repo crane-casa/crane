@@ -130,9 +130,21 @@ pub const WorkerLink = struct {
     /// the worker's end, or the Browser's end.
     thread: ?std.Thread = null,
 
+    /// `create` for a worker of `scope`'s Browser or Profile (null: a test's worker, with `allocator`).
+    ///
+    /// Its memory and its inbox's are the host's, which are there as long as the process, and no part of a Browser's heap, which goes back to the system in one
+    /// piece when the Browser ends. The references alone say how long they are held, and others hold them on threads that go on after that end: the thread that
+    /// writes a profile's stores, for its word that an IndexedDB transaction was written and for the answer of a Cache Storage call; whoever posts a broadcast, a
+    /// port's message or a granted lock from another Browser of the Profile; the service workers' manager; the network's thread. The end of a worker waits for
+    /// none of them (GitHub #1536). A window loop has its inbox from the host for the same reason (browser EventLoop.initWithClock).
+    pub fn createIn(scope: ?*const runtime.BrowserScope, allocator: Allocator, owner_sink: *TaskSink) Allocator.Error!*WorkerLink {
+        return create(if (scope) |s| s.host_allocator else allocator, owner_sink);
+    }
+
     /// A link for a worker whose owner's loop posts through `owner_sink`. The
     /// caller holds the one reference (the owner side's); the worker side
-    /// takes its own when its thread starts (`retain`).
+    /// takes its own when its thread starts (`retain`). `allocator` outlives
+    /// every holder (`createIn`).
     pub fn create(allocator: Allocator, owner_sink: *TaskSink) Allocator.Error!*WorkerLink {
         const worker_sink = try TaskSink.create(allocator);
         errdefer worker_sink.release();
