@@ -1594,8 +1594,9 @@ pub extern fn v8_Isolate_MemoryPressureNotification(isolate: *Isolate, level: Me
 /// finalizers the agent's queue owes to the outermost binding exit
 /// (DeferredTeardown.oweRequestedCollection). On the isolate's thread.
 pub extern fn v8_Isolate_MemoryPressureNotificationOwing(isolate: *Isolate, level: MemoryPressureLevel) void;
-/// How many times a critical notice began to end `isolate`'s background
-/// compiles; it is counted before the wait. Any thread. A diagnostic for
+/// How many times a critical notice, or a requested collection
+/// (`v8_Isolate_RequestGarbageCollection`, `...Owing`), began to end `isolate`'s
+/// background compiles; it is counted before the wait. Any thread. A diagnostic for
 /// tests: one that holds a compile job lets it go once the count moves.
 pub extern fn v8_Debug_ConcurrentCompileEnds(isolate: *Isolate) u64;
 

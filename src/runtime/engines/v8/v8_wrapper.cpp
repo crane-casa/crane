@@ -6220,9 +6220,10 @@ struct IsolateData {
     /// (kSomeDependants). Written on the isolate's thread; a diagnostic the
     /// tests read (v8_Debug_ContextDisposals).
     uint64_t context_disposals[2] = {0, 0};
-    /// How many times a critical memory-pressure notice began to end this
-    /// isolate's background optimizing compiles before collecting
-    /// (endConcurrentCompiles, GitHub #546). Counted before the wait, read
+    /// How many times a critical memory-pressure notice, or a collection that
+    /// somebody asked for, began to end this isolate's background optimizing
+    /// compiles before collecting (endConcurrentCompiles, GitHub #546, #1698).
+    /// Counted before the wait, read
     /// from any thread (v8_Debug_ConcurrentCompileEnds): a test that holds a
     /// compile job lets it go once the count moves.
     std::atomic<uint64_t> concurrent_compile_ends{0};
@@ -14186,8 +14187,9 @@ static void endConcurrentCompiles(Isolate* isolate) {
     isolate->ClearCachesForTesting();
 }
 
-/// How many times a critical notice began to end `isolate`'s background
-/// compiles (IsolateData::concurrent_compile_ends): 0 for a null isolate or one
+/// How many times a critical notice, or a collection that somebody asked for
+/// (`collectRequested`), began to end `isolate`'s background compiles
+/// (IsolateData::concurrent_compile_ends): 0 for a null isolate or one
 /// this file did not make. Any thread: tests/v8 reads it on a helper thread,
 /// which lets a compile job it holds go on once the wait has begun.
 extern "C" uint64_t v8_Debug_ConcurrentCompileEnds(Isolate* isolate) {
@@ -23875,6 +23877,12 @@ static void collectRequested(Isolate* isolate) {
         abort();
     }
 #endif
+    // No compile runs beside it, as at a critical notice (`endConcurrentCompiles`):
+    // one holds what the code that it compiles reads as a constant, so what a page let
+    // go of right behind a hot loop lived through every collection that came while
+    // another thread was at the loop (GitHub #1698). LowMemoryNotification tells the
+    // compiles to end and does not wait for them.
+    endConcurrentCompiles(isolate);
     if (CppHeap* heap = isolate->GetCppHeap()) {
         cppgc::testing::OverrideEmbedderStackStateScope precise(heap->GetHeapHandle(), cppgc::EmbedderStackState::kNoHeapPointers);
         isolate->LowMemoryNotification();
