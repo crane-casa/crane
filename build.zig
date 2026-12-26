@@ -1167,7 +1167,34 @@ fn stripTests(b: *std.Build, launch: *const TestLaunch, steps: []const *std.Buil
         test_exe.root_module.strip = true;
         run.addArg("--stripped");
     }
-    for (steps) |step| checkStripped(b, step, &imported);
+    var kept: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
+    keepDebugInformation(b, launch, &kept);
+    for (steps) |step| checkStripped(b, step, &kept);
+}
+
+/// The modules of every program that makes code and keeps its debug information:
+/// each that is no suite's and not stripped, and a suite's whose root says
+/// `.strip = false`.
+fn keepDebugInformation(b: *std.Build, launch: *const TestLaunch, kept: *std.AutoHashMapUnmanaged(*std.Build.Module, void)) void {
+    var pending: std.ArrayList(*std.Build.Module) = .empty;
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var stack: std.ArrayList(*std.Build.Step) = .empty;
+    for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
+    while (stack.pop()) |step| {
+        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
+        stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
+        const compile = step.cast(std.Build.Step.Compile) orelse continue;
+        const root = compile.root_module;
+        appendLinked(b, root, &stack);
+        // One that nothing asks for its binary makes no code (`addCompileCheck`).
+        if (root.strip == true or compile.generated_bin == .none) continue;
+        if (root.strip == null and std.mem.indexOfScalar(*std.Build.Step.Compile, launch.test_exes.items, compile) != null) continue;
+        pending.append(b.allocator, root) catch @panic("OOM");
+    }
+    while (pending.pop()) |module| {
+        if ((kept.getOrPut(b.allocator, module) catch @panic("OOM")).found_existing) continue;
+        pending.appendSlice(b.allocator, module.import_table.values()) catch @panic("OOM");
+    }
 }
 
 /// Under -Dstrip-tests, fails `step`, one that runs or makes test suites, for
@@ -1175,10 +1202,10 @@ fn stripTests(b: *std.Build, launch: *const TestLaunch, steps: []const *std.Buil
 /// debug information all the same: the suites' own have none (`stripTests`), and
 /// what they link or start is read by nobody either. The C library of tests/c_abi
 /// kept it, and where LLVM makes the code that one library took 20 GB of memory
-/// and 22 minutes in place of 11 GB and two (GitHub #1751). `imported`: the roots
-/// that another program imports, which keep theirs. A root whose debug
+/// and 22 minutes in place of 11 GB and two (GitHub #1751). `kept`: the modules
+/// of the programs that keep theirs (`keepDebugInformation`). A root whose debug
 /// information is read says so, with `.strip = false`.
-fn checkStripped(b: *std.Build, step: *std.Build.Step, imported: *const std.AutoHashMapUnmanaged(*std.Build.Module, void)) void {
+fn checkStripped(b: *std.Build, step: *std.Build.Step, kept: *const std.AutoHashMapUnmanaged(*std.Build.Module, void)) void {
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var stack: std.ArrayList(*std.Build.Step) = .empty;
     stack.append(b.allocator, step) catch @panic("OOM");
@@ -1189,7 +1216,7 @@ fn checkStripped(b: *std.Build, step: *std.Build.Step, imported: *const std.Auto
         const root = compile.root_module;
         appendLinked(b, root, &stack);
         // One that nothing asks for its binary makes no code (`addCompileCheck`).
-        if (root.strip != null or imported.contains(root) or compile.generated_bin == .none) continue;
+        if (root.strip != null or kept.contains(root) or compile.generated_bin == .none) continue;
         if (findModuleByRoot(b.allocator, root, "src/dom/root.zig") == null) continue;
         step.dependOn(&b.addFail(b.fmt("-Dstrip-tests: `{s}` makes {s} ({s}) with debug information that nobody reads: strip its root module, or say with `.strip = false` who does", .{ step.name, compile.name, moduleRootName(b, root) })).step);
     }
