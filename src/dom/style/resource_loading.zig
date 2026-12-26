@@ -166,6 +166,70 @@ pub fn backgroundHint(element: *runtime.Instance, state: *@import("element_style
     return &hint.block;
 }
 
+/// The pseudo-elements beside ::before and ::after that a sheet can give a
+/// picture, by their names: `content` for a list item's ::marker, a background
+/// for the others (CSS Pseudo-Elements 4; HTML 4.10.5.3.10, 4.11.1, 15.5.14;
+/// CSS Positioned Layout 4 for ::backdrop; GitHub #1412). Which of them a rule
+/// of the document's gives one is known before any style is read
+/// (`State.pictured`), and most pages have none.
+pub const PicturedPseudo = enum {
+    marker,
+    @"first-line",
+    @"first-letter",
+    placeholder,
+    @"file-selector-button",
+    backdrop,
+    @"details-content",
+
+    /// Whether `element`, the element of `node`, whose computed style is
+    /// `style`, has it now. ::first-line is a block container's, whose line may
+    /// be in a block inside it (CSS Pseudo-Elements 4, 2.1.1), and is asked for
+    /// with no look at what the container holds, as in Chrome 160, whose style of
+    /// it asks: Firefox 162 waits for a line of the container's own.
+    /// ::first-letter needs a letter, in both.
+    fn isOf(self: PicturedPseudo, node: *NodeBase, element: *runtime.Instance, style: *const css.computed_style.ComputedStyle) bool {
+        const engine = @import("engine.zig");
+        return switch (self) {
+            .marker => style.display().list_item,
+            .@"first-line" => style.display().isBlockContainer(),
+            .@"first-letter" => style.display().isBlockContainer() and hasLetters(node),
+            .placeholder => @import("../html_pseudo_classes.zig").matches(element, .placeholder_shown),
+            .@"file-selector-button" => isHtml(element, "input") and hasFileType(element),
+            .backdrop => engine.inTopLayerOf(element),
+            .@"details-content" => isHtml(element, "details"),
+        };
+    }
+};
+
+pub const PicturedPseudos = std.EnumSet(PicturedPseudo);
+
+fn isHtml(element: *runtime.Instance, local_name: []const u8) bool {
+    const data = element_data.of(element) orelse return false;
+    return data.name.isHtml() and std.mem.eql(u8, data.localName(), local_name);
+}
+
+fn hasFileType(element: *runtime.Instance) bool {
+    const data = element_data.of(element) orelse return false;
+    const attribute = data.findAttribute(null, "type") orelse return false;
+    return std.ascii.eqlIgnoreCase(attribute.value, "file");
+}
+
+/// Whether a text under `node` has a character that is no white space, outside
+/// of what HTML never shows. (Styles that hide one are not looked at: what comes
+/// of it is a picture that is asked for early.)
+fn hasLetters(node: *NodeBase) bool {
+    var walk: @import("../tree_helpers.zig").ShadowIncludingWalk = .init(node);
+    while (walk.next()) |at| {
+        if (at.node_type != NodeBase.TEXT_NODE) continue;
+        const text = @import("../character_data.zig").dataOf(at.registeredInstance() orelse continue) orelse continue;
+        if (std.mem.trim(u8, text, " \t\n\r\x0c").len == 0) continue;
+        const around = (at.parent_node orelse return true).registeredInstance() orelse return true;
+        if (isHtml(around, "style") or isHtml(around, "script")) continue;
+        return true;
+    }
+    return false;
+}
+
 /// Request equivalence within ONE document/security context. The use, not
 /// the URL's spelling, supplies destination/CORS/credentials. Referrer
 /// provenance remains significant even for equal absolute URLs.
@@ -433,6 +497,10 @@ pub const State = struct {
     /// The set has a face that nobody asked for, as far as is known: only then may a text or a style need one.
     font_interested: bool = false,
     pending: bool = false,
+    /// The pseudo-elements to which a rule of the document's sheets may give a
+    /// picture, as of the last selection, and the sheets' version then.
+    pictured: PicturedPseudos = .empty,
+    pictured_of: ?u64 = null,
     /// The styles the last rendering step's selection read (tests: GitHub
     /// #119, engine.ResourceSelection).
     last_selection_reads: usize = 0,
@@ -549,12 +617,42 @@ pub const State = struct {
     }
 
     /// A text in `parent` came, or has other characters, which may need another face: the element that shows it is touched, a
-    /// shadow root's host. A page with no web font looks for none.
+    /// shadow root's host. Its first letter may be that of each block around it, where a sheet gives one a picture. A page with
+    /// neither a web font nor that looks for none.
     pub fn textsChanged(self: *State, parent: *NodeBase) void {
-        if (!self.font_interested) return;
-        const shows = if (parent.node_type == NodeBase.ELEMENT_NODE) parent else @import("../refcount.zig").hostIncludingParent(parent) orelse return;
+        const lettered = self.pictured.contains(.@"first-letter");
+        if (!self.font_interested and !lettered) return;
+        const up = @import("../refcount.zig").hostIncludingParent;
+        var shows = if (parent.node_type == NodeBase.ELEMENT_NODE) parent else up(parent) orelse return;
         self.touch(shows.registeredInstance() orelse return, false);
+        if (lettered) while (up(shows)) |around| : (shows = around) {
+            if (around.node_type == NodeBase.ELEMENT_NODE) self.touch(around.registeredInstance() orelse continue, false);
+        };
         self.invalidate();
+    }
+
+    /// The value or the placeholder of a control is another one: its text may need another face, and its ::placeholder, shown now, has a picture.
+    pub fn readsControls(self: *const State) bool {
+        return self.font_interested or self.pictured.contains(.placeholder);
+    }
+
+    /// Have `pictured` say what the sheets of now give. True where they give a pseudo-element a picture that none gave one before:
+    /// the elements that have it kept their own styles, and none was touched for it.
+    fn picturedCame(self: *State, style_engine: *const StyleEngine) bool {
+        if (self.pictured_of) |version| if (version == style_engine.sheets_version and !self.every_image) return false;
+        self.pictured_of = style_engine.sheets_version;
+        const before = self.pictured;
+        self.pictured = style_engine.picturedPseudos();
+        return !self.pictured.subsetOf(before);
+    }
+
+    /// What `picturedCame` will tell the next selection, once the styles are up to date with the document's sheets.
+    fn picturesCome(self: *State, style_engine: *const StyleEngine) bool {
+        const before = self.pictured;
+        if (!self.picturedCame(style_engine)) return false;
+        self.pictured = before;
+        self.pictured_of = null;
+        return true;
     }
 
     /// Every element may.
@@ -849,24 +947,28 @@ pub fn inlineMayHaveResources(element: *runtime.Instance) bool {
 /// Whether a declaration of `block`, a rule's or a style attribute's, names a
 /// resource.
 fn blockNamesResource(block: *const css.declarations.DeclarationBlock) bool {
-    for (block.entries.items) |*entry| switch (entry.*) {
+    for (block.entries.items) |*entry| if (entryNamesResource(entry)) return true;
+    return false;
+}
+
+fn entryNamesResource(entry: *const css.declarations.Entry) bool {
+    return switch (entry.*) {
         .typed => |*declaration| switch (declaration.value) {
-            .css_wide => {},
+            .css_wide => false,
             .value => |value| switch (value) {
-                .text => |text| if (namesResource(text.bytes)) return true,
-                .content => |content| if (namesResource(content.serialization)) return true,
+                .text => |text| namesResource(text.bytes),
+                .content => |content| namesResource(content.serialization),
                 // What a var() in it falls back to. (`var(--x)` alone falls back to nothing.)
-                .pending => |pending| if (!pending.reference and namesResource(pending.text)) return true,
+                .pending => |pending| !pending.reference and namesResource(pending.text),
                 // CSS Values 4 4.5.4: a typed value keeps the addresses in it
                 // when the text is gone.
-                else => if (value.resourceUrls().len != 0) return true,
+                else => value.resourceUrls().len != 0,
             },
         },
         // What a var() stands for.
-        .custom => |*custom| if (customNamesResource(custom.value)) return true,
-        .unparsed => |*unparsed| if (namesResource(unparsed.value)) return true,
+        .custom => |*custom| customNamesResource(custom.value),
+        .unparsed => |*unparsed| namesResource(unparsed.value),
     };
-    return false;
 }
 
 fn customNamesResource(value: css.custom_properties.Specified) bool {
@@ -945,6 +1047,29 @@ pub fn ruleMayHaveResources(rule: *@import("rules.zig").Rule) bool {
     return false;
 }
 
+/// The properties whose pictures `selectElementResources` asks for, and the shorthands that they are written in.
+const picture_properties = std.StaticStringMap(void).initComptime(.{
+    .{"background"}, .{"background-image"}, .{"border-image"},  .{"border-image-source"},
+    .{"mask"},       .{"mask-image"},       .{"-webkit-mask"},  .{"-webkit-mask-image"},
+    .{"list-style"}, .{"list-style-image"}, .{"content"},       .{"cursor"},
+    .{"clip-path"},  .{"filter"},           .{"shape-outside"}, .{"all"},
+});
+
+/// Whether `block`, a rule's for a pseudo-element, may give it a picture: by a resource that it names, or by a var() that may bring one. (That
+/// a rule for ::placeholder or ::backdrop takes its color from a var() is the rule on most pages.)
+pub fn mayBePictured(block: *const css.declarations.DeclarationBlock) bool {
+    for (block.entries.items) |*entry| {
+        if (!picture_properties.has(entry.name())) continue;
+        if (entryNamesResource(entry)) return true;
+        switch (entry.*) {
+            .typed => |declaration| if (declaration.value == .value and declaration.value.value == .pending) return true,
+            .unparsed => |unparsed| if (mayHaveResources(unparsed.value)) return true,
+            .custom => {},
+        }
+    }
+    return false;
+}
+
 pub fn sheetChanged(record: *@import("sheet.zig").SheetRecord) void {
     var root = record;
     while (root.parentSheet()) |parent| root = parent;
@@ -990,7 +1115,7 @@ pub fn childrenChanged(parent: *NodeBase, _: @import("../mutation.zig").Children
 /// placeholder, and a details that is opened shows its contents.
 pub fn otherAttributeChanged(node: *NodeBase, document_node: *NodeBase, name: attribute_names.NameId) void {
     const state = (@import("invalidation.zig").engineOfNode(document_node) orelse return).resourceState() orelse return;
-    if (state.font_interested) if (node.registeredInstance()) |element| state.touch(element, name == comptime attribute_names.comptimeLocalId("open"));
+    if (state.readsControls()) if (node.registeredInstance()) |element| state.touch(element, name == comptime attribute_names.comptimeLocalId("open"));
     state.invalidate();
 }
 
@@ -1032,6 +1157,8 @@ pub fn waits(document: *runtime.Instance) bool {
     const state = style_engine.resourceState() orelse return false;
     if (!state.pending) return false;
     if (state.every_image or state.every_text or state.touched.items.len != 0 or state.face_rules_moved or state.set_waits or state.animated.waits or @import("engine.zig").stylesWait(document)) return true;
+    // A script brought the first rule that gives such a pseudo-element a picture, and read the page behind it: its element's own style is the one it was.
+    if (state.picturesCome(style_engine)) return true;
     state.pending = false;
     return false;
 }
@@ -1089,7 +1216,9 @@ fn select(state: *State, selection: *ResourceSelection) !void {
     };
     // First the faces that the sheets say now: one that came, or went, has every text looked at.
     const faces = try documentFaces(state);
-    const images: ?[]const State.Touched = if (state.every_image) null else touched.items;
+    // And the pseudo-elements that they give a picture: a new one is looked for at every element.
+    const pictured = if (hooks.engineOf(state.document)) |style_engine| state.picturedCame(style_engine) else false;
+    const images: ?[]const State.Touched = if (state.every_image or pictured) null else touched.items;
     const texts: ?[]const State.Touched = if (state.every_text) null else touched.items;
     // A change of what all are read with may come while this runs (a face that settles at once): it is the next one's.
     state.every_image = false;
@@ -1188,7 +1317,7 @@ pub fn isElementIn(node: *NodeBase, document: *runtime.Instance) bool {
     return node.node_type == NodeBase.ELEMENT_NODE and node.is_connected and node.documentInstance() == document;
 }
 
-/// The images that the styles of the element `node`, of its ::before and of its ::after use, and the documents that its SVG
+/// The images that the styles of the element `node` and of its pseudo-elements use, and the documents that their SVG
 /// references name.
 fn selectElementResources(state: *State, selection: *ResourceSelection, node: *NodeBase) Allocator.Error!void {
     const element: *runtime.Instance = @ptrCast(@alignCast(instance_bridge.getInstance(node) orelse return));
@@ -1218,6 +1347,18 @@ fn selectElementResources(state: *State, selection: *ResourceSelection, node: *N
         const content = generated.get(.content);
         if (content != .content or content.content.items.len == 0) continue;
         try selectStyleResources(state, generated, &shown);
+        try selectBoxReferences(state, generated, &shown);
+    }
+    var pictured = state.pictured.iterator();
+    while (pictured.next()) |pseudo| {
+        if (!pseudo.isOf(node, element, style)) continue;
+        if (!try shown.is()) return;
+        selection.style_reads += 1;
+        const own = (try @import("engine.zig").computedStyle(element, @tagName(pseudo))) orelse continue;
+        defer own.release();
+        if (own.style.display().box == .none) continue;
+        try selectStyleResources(state, own.style, &shown);
+        try selectBoxReferences(state, own.style, &shown);
     }
 }
 
@@ -1304,10 +1445,19 @@ fn selectSvgReferences(state: *State, element: *runtime.Instance, style: *const 
     const data = element_data.of(element) orelse return;
     const is_svg = std.mem.eql(u8, data.namespaceSlice() orelse "", svg_resources.svg_namespace);
     const shape_properties = [_]css.properties.Longhand{ .fill, .stroke, .marker_start, .marker_mid, .marker_end };
-    const box_properties = [_]css.properties.Longhand{ .clip_path, .filter, .mask_image };
     if (is_svg) for (shape_properties) |property| {
         for (style.get(property).resourceUrls()) |occurrence| try fetchSvgDocument(state, occurrence, shown);
     };
+    try selectBoxReferences(state, style, shown);
+}
+
+/// `selectSvgReferences`' part for the properties that any box has, a
+/// pseudo-element's too: an icon that a page makes with a mask on a ::before
+/// was never asked for (GitHub #1412). Chrome 160 asks for a pseudo-element's
+/// mask and leaves out the document that its clip path, its filter or its mask's
+/// element is in; Firefox 162 asks for each, as the properties apply to it.
+fn selectBoxReferences(state: *State, style: *const css.computed_style.ComputedStyle, shown: *Shown) Allocator.Error!void {
+    const box_properties = [_]css.properties.Longhand{ .clip_path, .filter, .mask_image };
     for (box_properties) |property| {
         const value = style.get(property);
         for (value.resourceUrls()) |occurrence| {

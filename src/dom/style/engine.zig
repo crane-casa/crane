@@ -2269,6 +2269,16 @@ pub const StyleEngine = struct {
         self.askForUpdate(document);
     }
 
+    /// The pseudo-elements beside ::before and ::after to which a rule of the
+    /// document's sheets, a shadow tree's too, may give a picture.
+    pub fn picturedPseudos(self: *const StyleEngine) resource_loading.PicturedPseudos {
+        var out: resource_loading.PicturedPseudos = .empty;
+        const active = if (self.active) |*a| a else return out;
+        for (active.sheets.items) |*s| if (s.facts.pictured) out.setUnion(s.contents.pictured());
+        for (active.scopes.values()) |*scope| for (scope.sheets.items) |*s| if (s.facts.pictured) out.setUnion(s.contents.pictured());
+        return out;
+    }
+
     /// The images and fonts that the styles name may be others, whichever style:
     /// a sheet's @font-face rules came or went too.
     fn resourcesChanged(self: *StyleEngine) void {
@@ -5658,7 +5668,10 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             // rendering turn, unless it is the style that it was, to itself and
             // to what inherits from it. Contents that it skipped and shows now
             // are shown whatever their own styles are.
-            if (engine.resourceState()) |resources| if (resources.interested() and (serial != serial_before or if (state.cached) |*old| old.base_serial != base_serial else true)) {
+            // (Nobody makes the style of a ::first-line anew because another rule
+            // is for it: where a sheet gives such a pseudo-element a picture, its
+            // element's own style, made again, is all that says so.)
+            if (engine.resourceState()) |resources| if (resources.interested() and (resources.pictured.count() != 0 or serial != serial_before or if (state.cached) |*old| old.base_serial != base_serial else true)) {
                 const shown = resources.font_interested and if (state.cached) |*old| contentsSkipped(e, old.style) and !contentsSkipped(e, resolved.style) else false;
                 resources.touch(e, shown);
             };
@@ -8117,7 +8130,7 @@ fn contentGenerates(style: *const ComputedStyle, needs_list: bool, is_marker: bo
     return !is_marker or generated_text.Marker.of(style) != .nothing;
 }
 
-fn inTopLayerOf(element: *runtime.Instance) bool {
+pub fn inTopLayerOf(element: *runtime.Instance) bool {
     const layer = (top_layer_mod.ofElement(element, false) catch null) orelse return false;
     return layer.inTopLayer(element);
 }
@@ -11159,15 +11172,16 @@ pub fn isRenderedForFocus(element: *runtime.Instance) Error!bool {
     return renderedInFlatTree(null, element, .{ .delegates = true, .focus = true });
 }
 
-/// Whether `element` or one of its flat-tree ancestors has a computed
-/// `display: none` (AccName's hidden check: dom/accessibility.zig
-/// displayHidden; GitHub #597). One read resolves the element's lineage, and
-/// every ancestor's cached style is current after it, so the ancestors are
-/// read from their caches: a read per ancestor per check was most of the
-/// accessibility tree's reads (61 per element on a 7,251-element page).
-/// Null for an element with no computed style: not connected, not in the
+/// Whether `element` is not shown: it or one of its flat-tree ancestors has a
+/// computed `display: none`, or one of them skips what the element is in - a
+/// closed details, or `content-visibility: hidden` (AccName's hidden check:
+/// dom/accessibility.zig displayHidden; GitHub #597, #1462). One read resolves
+/// the element's lineage, and every ancestor's cached style is current after it,
+/// so the ancestors are read from their caches: a read per ancestor per check
+/// was most of the accessibility tree's reads (61 per element on a 7,251-element
+/// page). Null for an element with no computed style: not connected, not in the
 /// flat tree, no engine.
-pub fn displayNoneInFlatTree(element: *runtime.Instance) Error!?bool {
+pub fn hiddenInFlatTree(element: *runtime.Instance) Error!?bool {
     const style = (try resolvedStyle(element, null)) orelse return null;
     if (style.display().box == .none) return true;
     var current: *NodeBase = instance_bridge.getNodeBase(element) orelse return null;
@@ -11176,14 +11190,24 @@ pub fn displayNoneInFlatTree(element: *runtime.Instance) Error!?bool {
         switch (flatParent(current, &slotted)) {
             .root, .none => return false,
             .element => |p| {
+                if (details_contents.skips(p, current)) return true;
                 current = p;
                 const e = instanceOf(current) orelse return false;
                 const state = element_style.existingOf(e) orelse return false;
                 const cached = state.cached orelse return false;
-                if (cached.style.display().box == .none) return true;
+                if (cached.style.display().box == .none or contentsSkipped(e, cached.style)) return true;
             },
         }
     }
+}
+
+/// Whether `child`, which stands in `parent` in the flat tree, is of contents
+/// that `parent` skips (HTML 15.5.5; CSS Containment 2, 4): what a text, which
+/// has no style of its own, asks of the element that it is in.
+pub fn skipsChild(parent: *runtime.Instance, child: *runtime.Instance) Error!bool {
+    if (details_contents.skips(instance_bridge.getNodeBase(parent) orelse return false, instance_bridge.getNodeBase(child) orelse return false)) return true;
+    const style = (try resolvedStyle(parent, null)) orelse return false;
+    return contentsSkipped(parent, style);
 }
 
 /// Whether `element` generates a principal box, as far as computed style

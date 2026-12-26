@@ -573,6 +573,79 @@ test "a read lays out again only when the source's revision moved; discardLayout
     try testing.expectEqual(@as(?platform.BoxMetrics, null), bare.layoutBox(TestTree.document, .{ .id = div }));
 }
 
+test "with a rest of 0 release gives back all boxes, and keeps how far what is in a document is scrolled" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const box = try f.tree.element(body, "div", scrolling: {
+        var style = sized(test_tree.block(), 100, 40);
+        style.overflow_y = .auto;
+        break :scrolling style;
+    });
+    const line = try f.tree.element(box, "p", sized(test_tree.block(), null, 300));
+    _ = try f.tree.text(line, "a line of text");
+    const last = try f.tree.element(body, "div", sized(test_tree.block(), 30, 5000));
+    // Nothing is laid out yet, and nothing goes.
+    f.start();
+    try testing.expectEqual(null, f.layout.release(0, 0));
+    f.layout.setScrollPosition(TestTree.document, .{ .id = box }, .{ .x = 0, .y = 25 }, .instant);
+    f.layout.setScrollPosition(TestTree.document, TestTree.document, .{ .x = 0, .y = 10 }, .instant);
+    const places: [2]platform.Rect = .{ try f.rect(line), try f.rect(last) };
+    try testing.expectEqual(@as(f64, -35), places[0].y);
+    for (0..2) |_| {
+        const number = f.layout.currentNumber(TestTree.document);
+        const passes = f.layout.passes;
+        try testing.expect(number != 0);
+        try testing.expectEqual(null, f.layout.release(0, 0));
+        const doc = f.layout.documents.get(TestTree.document.id).?;
+        try testing.expectEqual(0, doc.tree.boxes.capacity + doc.tree.fragments.capacity + doc.tree.by_node.capacity() + doc.tree.styles.set.capacity());
+        try testing.expectEqual(0, doc.reports.capacity + doc.scratch.queryCapacity() + doc.contexts.levels.capacity);
+        // Whoever keeps what it read finds no layout, not another one; how far something is scrolled asks for none.
+        try testing.expectEqual(0, f.layout.currentNumber(TestTree.document));
+        try testing.expectEqual(@as(f64, 10), f.layout.scrollPosition(TestTree.document, TestTree.document).y);
+        try testing.expectEqual(passes, f.layout.passes);
+        // Twice is as once, and a change meanwhile is kept for nobody's boxes.
+        try testing.expectEqual(null, f.layout.release(0, 0));
+        f.tree.at(last).style.width = LayoutLength.fixed(31);
+        try testing.expect(f.layout.invalidate(TestTree.document, .{ .id = last }, .style, .none));
+        try testing.expectEqual(0, doc.reports.capacity);
+        try testing.expectEqual(@as(f64, 31), (try f.rect(last)).width);
+        f.tree.at(last).style.width = LayoutLength.fixed(30);
+        _ = f.layout.invalidate(TestTree.document, .{ .id = last }, .style, .none);
+        try testing.expectEqual(places, [2]platform.Rect{ try f.rect(line), try f.rect(last) });
+        try testing.expectEqual(@as(f64, 25), f.layout.scrollPosition(TestTree.document, .{ .id = box }).y);
+        try testing.expectEqual(passes + 2, f.layout.passes);
+        try testing.expect(f.layout.currentNumber(TestTree.document) != number);
+    }
+}
+
+test "release gives back the boxes of a document that nobody has asked about for as long as it says" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const div = try f.tree.element(body, "div", sized(test_tree.block(), 30, 10));
+    f.start();
+    // No layout, no rest; and what was asked before the first call counts from there.
+    try testing.expectEqual(null, f.layout.release(100, 30));
+    _ = try f.rect(div);
+    try testing.expectEqual(30, f.layout.release(200, 30));
+    try testing.expectEqual(20, f.layout.release(210, 30));
+    // Each question begins the rest anew, from the call behind it.
+    _ = try f.rect(div);
+    try testing.expectEqual(30, f.layout.release(229, 30));
+    try testing.expectEqual(1, f.layout.release(258, 30));
+    try testing.expectEqual(1, f.layout.passes);
+    // What the page changes is no question.
+    _ = f.layout.invalidate(TestTree.document, .{ .id = div }, .style, .none);
+    try testing.expectEqual(null, f.layout.release(259, 30));
+    try testing.expectEqual(0, f.layout.documents.get(TestTree.document.id).?.tree.boxes.capacity);
+    try testing.expectEqual(null, f.layout.release(300, 30));
+    // The next question makes them again.
+    try testing.expectEqual(@as(f64, 30), (try f.rect(div)).width);
+    try testing.expectEqual(2, f.layout.passes);
+    try testing.expectEqual(30, f.layout.release(300, 30));
+}
+
 test "replaced elements and form controls: HTML's defaults where nothing sizes them (HTML 15.4, 15.5)" {
     var f = try Fixture.init();
     defer f.deinit();

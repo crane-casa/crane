@@ -131,8 +131,9 @@ test "conformance: the bound platform matches every operation" {
     // a part of the viewport in a box that is transformed, and back; GitHub #513);
     // 289 since textBoxes (6.9: the pieces of a text on its lines; GitHub #1191);
     // 290 since textInk (6.9: how far a text goes and what its letters cover;
-    // GitHub #1442).
-    try testing.expectEqual(@as(usize, 290), count);
+    // GitHub #1442); 291 since releaseLayouts (6.9: the boxes that nobody asks
+    // about go back; GitHub #1529).
+    try testing.expectEqual(@as(usize, 291), count);
 }
 
 test "address space (6.11): this platform reserves, commits, decommits and releases" {
@@ -710,13 +711,13 @@ fn expectDecodes(essence: []const u8, bytes: []const u8, width: u32, height: u32
     try testing.expectEqual(height, header.height);
 }
 
-test "image decoding: PNG, JPEG, GIF, BMP, WebP, AVIF and SVG decode through the bound platform, which says which types it takes" {
+test "image decoding: PNG, JPEG, GIF, BMP, ICO, WebP, AVIF and SVG decode through the bound platform, which says which types it takes" {
     if (platform.capabilities.image_decoding == .unsupported) {
         // Only compiled out may a built-in platform lack it (pinned above).
         try testing.expect(comptime compiledOut("image_decoding"));
     } else {
         const allocator = testing.allocator;
-        for ([_][]const u8{ "image/png", "image/apng", "image/jpeg", "image/gif", "image/bmp", "image/x-bmp", "image/x-ms-bmp", "image/webp", "image/avif", "image/svg+xml" }) |essence| {
+        for ([_][]const u8{ "image/png", "image/apng", "image/jpeg", "image/gif", "image/bmp", "image/x-bmp", "image/x-ms-bmp", "image/webp", "image/avif", "image/x-icon", "image/vnd.microsoft.icon", "image/svg+xml" }) |essence| {
             try testing.expect(platform.imageMimeTypeSupported(platform.Str.from(essence)));
         }
         try testing.expect(!platform.imageMimeTypeSupported(platform.Str.from("image/x-unknown")));
@@ -729,6 +730,7 @@ test "image decoding: PNG, JPEG, GIF, BMP, WebP, AVIF and SVG decode through the
             .{ .essence = "image/jpeg", .path = "tests/wpt/html/semantics/embedded-content/the-img-element/3.jpg", .width = 650, .height = 470 },
             .{ .essence = "image/gif", .path = "tests/wpt/images/anim-gr.gif", .width = 100, .height = 50 },
             .{ .essence = "image/bmp", .path = "tests/platform/fixtures/image-py-28.bmp", .width = 28, .height = 28 },
+            .{ .essence = "image/x-icon", .path = "tests/wpt/css/css-ui/support/cursors/arrows.ico", .width = 32, .height = 32 },
             .{ .essence = "image/webp", .path = "tests/platform/fixtures/webp/lossy-alpha.webp", .width = 37, .height = 23 },
             .{ .essence = "image/avif", .path = "tests/platform/fixtures/avif/turned-1.avif", .width = 23, .height = 37 },
         };
@@ -933,6 +935,20 @@ test "every built-in platform lays out through the source it is handed: the HTML
         try testing.expect(platform.adapter.invalidateLayout(browser, document, root, .removed, .{ .id = 3 }));
         try testing.expect(platform.adapter.invalidateLayout(browser, document, root, .inserted, .{ .id = 3 }));
         try testing.expect(platform.adapter.layoutBox(browser, document, root) != null);
+    }
+    // releaseLayouts: a layout that somebody asked about just now rests from the
+    // time that this call says, and goes when its rest is over; with a rest of 0
+    // it goes at once. The next read answers as the last did, from another layout.
+    try testing.expectEqual(@as(?u64, 40), platform.adapter.releaseLayouts(browser, .{ .ns = 1000 }, 40));
+    try testing.expectEqual(@as(?u64, 1), platform.adapter.releaseLayouts(browser, .{ .ns = 1039 }, 40));
+    try testing.expect(platform.adapter.currentLayout(browser, document) != 0);
+    for ([_]u64{ 40, 0 }) |rest| {
+        const kept = platform.adapter.currentLayout(browser, document);
+        try testing.expectEqual(@as(?u64, null), platform.adapter.releaseLayouts(browser, .{ .ns = 1040 }, rest));
+        try testing.expectEqual(@as(u32, 0), platform.adapter.currentLayout(browser, document));
+        try testing.expectEqual(size.offset, (platform.adapter.boxSize(browser, document, root) orelse return error.NoBox).offset);
+        const again = platform.adapter.currentLayout(browser, document);
+        try testing.expect(again != 0 and again != kept);
     }
     _ = platform.adapter.invalidateLayout(browser, document, root, .attribute, .none);
     // The document's end: its layout goes; a later read lays out afresh.
