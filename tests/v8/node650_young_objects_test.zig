@@ -15,8 +15,8 @@
 //! - what a script writes in a number is never taken for one of the names the adapter gives such objects;
 //! - an object whose realm or whose agent ends while it is young is let go of as any other: nothing leaks, and a member called on it
 //!   later ends as on a foreign object, whoever has its place by then;
-//! - an object has a wrapper of its own in an isolated world, as in every page that a DevTools client drives, and each of the two keeps the
-//!   other, with what its script put on it;
+//! - all of it in a page that has an isolated world, too, as every page has that a DevTools client drives: an object's wrapper there is made
+//!   while the page's is young, and each keeps the other, with what its script put on it;
 //! - a walk of thousands of steps, chosen by a seed, that makes, keeps, drops, changes and reads objects of many kinds through young
 //!   and full collections, in several agents at once: in a page that is navigated, in its frames, which come and go, in an isolated
 //!   world, with objects that one realm has of another, and with those that the page and the world have a wrapper of each. A Debug build
@@ -147,6 +147,16 @@ test "node650: an object that is dropped young never had an anchor, and one that
     try onlyTheLivingHaveAnchors(&page);
 }
 
+test "node650: so it is in a page that has an isolated world, as every page has that a DevTools client drives" {
+    if (!haveYoung()) return error.SkipZigTest;
+    var queue = DeferredTeardown.init(testing.allocator);
+    defer queue.deinit();
+    var page = try Page.makeWithQueue(.{}, &queue);
+    defer page.end();
+    _ = try page.world(1);
+    try onlyTheLivingHaveAnchors(&page);
+}
+
 fn onlyTheLivingHaveAnchors(page: *Page) !void {
     for (made_by_constructors) |make| {
         errdefer std.debug.print("{s}\n", .{make});
@@ -189,7 +199,7 @@ fn onlyTheLivingHaveAnchors(page: *Page) !void {
     }
 }
 
-test "node650: the page's wrapper of an object and the one in an isolated world keep each other, with what each one's script put on it" {
+test "node650: an isolated world gets its wrapper of an object while the page's is young, and each keeps the other, with what its script put on it" {
     var queue = DeferredTeardown.init(testing.allocator);
     defer queue.deinit();
     var page = try Page.makeWithQueue(.{}, &queue);
@@ -203,7 +213,9 @@ test "node650: the page's wrapper of an object and the one in an isolated world 
             // known by (plain_object_wrap.zig `Constructor.map`).
             try ok(page.realm, try std.fmt.bufPrint(&source, "for (let i = 0; i < 3; i++) {s}; 'ok'", .{make}));
             try settle(&page);
+            const anchors = try anchorsGiven();
             try ok(page.realm, try std.fmt.bufPrint(&source, "globalThis.made = {s}; made.put = 'by the page'; 'ok'", .{make}));
+            if (haveYoung()) try testing.expectEqual(anchors, try anchorsGiven());
             const instance = try instanceIn(page.realm, "made");
             try giveTo(world, "made", instance);
             try ok(world, "made.put === undefined ? (made.put = 'by the world', 'ok') : 'both have one object'");
