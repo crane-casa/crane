@@ -652,7 +652,10 @@ fn markValuesDirty(node: *runtime.Instance) void {
     state.classes_dirty = true;
     // An element that has a style of the animations' is read again: nothing
     // of its own says that they changed, and the animation may be anywhere.
-    if (state.styles.items.len != 0 or state.computed.items.len != 0) if (style_hooks.engineOf(document)) |engine| engine.animatedOverrideStyleChanged();
+    if (style_hooks.engineOf(document)) |engine| {
+        engine.drawings = .unknown;
+        if (state.styles.items.len != 0 or state.computed.items.len != 0) engine.animatedOverrideStyleChanged();
+    }
     // animVal and a style ask for the values when they are read. A selector
     // asks nobody: the next frame gives the elements their classes.
     if (state.classes.items.len != 0 or animatesClass(node)) update_the_rendering.requestFrame(document);
@@ -2172,6 +2175,19 @@ fn tellStyles(document: *runtime.Instance, state: *DocumentState, candidates: []
 fn tell(engine: *@import("../style/engine.zig").StyleEngine, document: *runtime.Instance, told: Told) void {
     if (!told.target.isLive()) return;
     engine.animatedDeclarationsChanged(document, instance_bridge.getNodeBase(told.target.instance) orelse return);
+}
+
+/// Before styles are read: the values are those of the animations as they are,
+/// and of the attributes that they add to, and what they declare has re-keyed the
+/// styles where it is another thing (`buildStyles`). Whether they declare any.
+pub fn settle(document: *runtime.Instance) bool {
+    const state = documentState(document, false) orelse return false;
+    for (state.styles.items) |style| {
+        if (state.values_dirty) break;
+        if (style.transform) |index| state.values_dirty = !state.values.items[index].isOfBase();
+    }
+    if (state.values_dirty) recomputeValues(document, state);
+    return state.styles.items.len != 0 or state.computed.items.len != 0;
 }
 
 /// The override style of `element` (an SVG element of `document`) from

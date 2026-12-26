@@ -712,6 +712,11 @@ pub const StyleEngine = struct {
     /// (`linkColorsChanged`), which are found at the same time. Set at first:
     /// nothing has run it for this document.
     page_colors_dirty: bool = true,
+    /// Whether the animations of the document's drawings declare anything
+    /// (dom.smil.document_animations `settle`), which `prepare` asks before
+    /// it takes the key of a read: `unknown` until then, and since one of them
+    /// came, went, or says another thing.
+    drawings: enum(u8) { unknown, still, animated } = .unknown,
     /// A registered sheet owner moved by DOM "move" (`movingSteps`): it ran
     /// no removing or insertion steps, so `owners` may be out of tree order
     /// until `orderOwners` sorts it - once, at the next read of the list.
@@ -2311,6 +2316,7 @@ pub const StyleEngine = struct {
     /// mutation moved the tree version, so every cached style is keyed again on
     /// the generation.
     pub fn animatedOverrideStyleChanged(self: *StyleEngine) void {
+        self.drawings = .unknown;
         self.moveGeneration(.svg_animation);
     }
 
@@ -5257,6 +5263,9 @@ fn prepare(engine: *StyleEngine, document: *runtime.Instance, into: *?Prepared) 
             engine.moveGeneration(.color_schemes);
         }
     }
+    // What the animations of its drawings declare moves the generation too: the
+    // first svg element that a walk came to found it out, in the middle of it.
+    if (engine.drawings != .still) engine.drawings = if (smil_animations.settle(document)) .animated else .still;
     const singletons = singletonState(engine, document);
     // The realm's animation registry, found once (GitHub #669): the key's
     // serial epoch reads it, and so does every direct read the reader makes
