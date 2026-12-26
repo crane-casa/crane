@@ -27,8 +27,9 @@ pub const Handlers = struct {
     pub const Security = @import("security.zig");
     pub const Accessibility = @import("accessibility.zig");
     pub const WebAuthn = @import("webauthn.zig");
-    /// Crane's private, in-process-only method for its MCP server's
-    /// get_page_markdown (GitHub #465, [ruling md1-1]).
+    /// Crane's private, in-process-only methods for its MCP server:
+    /// get_page_markdown's (GitHub #465, [ruling md1-1]), and the watch by
+    /// which a client hears that a page is another one (GitHub #1494).
     pub const Crane = @import("crane_content.zig");
 };
 
@@ -90,4 +91,5 @@ pub const States = struct {
     Security: Handlers.Security.State = .{},
     Accessibility: Handlers.Accessibility.State = .{},
     WebAuthn: Handlers.WebAuthn.State = .{},
+    Crane: Handlers.Crane.State = .{},
 };

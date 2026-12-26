@@ -20,10 +20,12 @@
 //! one message's text and writes back what `handle` returns.
 
 const std = @import("std");
+const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 const json = std.json;
 const json_value = @import("json_value.zig");
 const writeString = json_value.writeString;
+const feed = @import("feed.zig");
 
 /// Every version this server speaks, newest first. The legacy ones are the
 /// versions chrome-devtools-mcp 1.13.0's SDK (@modelcontextprotocol/core
@@ -43,6 +45,8 @@ pub const Code = enum(i32) {
     header_mismatch = -32020,
     missing_required_client_capability = -32021,
     unsupported_protocol_version = -32022,
+    /// 2025-11-25 and before: "Resource not found". 2026-07-28 has -32602 for it.
+    resource_not_found = -32002,
 };
 
 /// One item of a tool result's `content`.
@@ -63,6 +67,22 @@ pub const ToolResult = struct {
     structured: ?json.Value = null,
 };
 
+/// A client's request while it is served. A tool that waits reads it.
+pub const Request = struct {
+    id: json.Value,
+    /// The client has taken it back (notifications/cancelled): it is not answered. Under the server's lock, as the list it is in.
+    cancelled: bool = false,
+    idle: ?Idle = null,
+    next: ?*Request = null,
+
+    /// What a transport does when a call begins to rest, and now and then while it does: without the server's lock, on the call's own thread.
+    /// An error says that the client has gone.
+    pub const Idle = struct {
+        context: *anyopaque,
+        run: *const fn (context: *anyopaque) error{Gone}!void,
+    };
+};
+
 /// What runs the tools.
 pub const Handler = struct {
     context: *anyopaque,
@@ -71,13 +91,33 @@ pub const Handler = struct {
     tools_json: []const u8,
     /// Run tool `name` with `arguments` (an object); null: no such tool.
     /// Allocations in `arena` live until the answer is written.
-    call: *const fn (context: *anyopaque, arena: Allocator, name: []const u8, arguments: json.Value) anyerror!?ToolResult,
+    /// error.Cancelled: the client does not wait for it any more.
+    call: *const fn (context: *anyopaque, arena: Allocator, name: []const u8, arguments: json.Value, request: *Request) anyerror!?ToolResult,
+    /// A request was taken back: the calls that rest look at theirs.
+    cancelled: ?*const fn (context: *anyopaque) void = null,
     /// A tool the server has but does not offer (a category or a flag off):
     /// a call to it is "Tool <name> disabled", not "not found". Given
     /// `context`, which holds the server's flags.
     disabled: ?*const fn (context: *anyopaque, name: []const u8) bool = null,
     /// Told of each message of a client's before anything is done about it.
     heard: ?*const fn (context: *anyopaque) void = null,
+    /// What there is to read beside the tools. Null: nothing, and no such capability.
+    resources: ?Resources = null,
+};
+
+/// What serves the methods for resources (resources.zig, feed.zig), under the server's lock.
+pub const Resources = struct {
+    context: *anyopaque,
+    /// The arrays of resources/list and resources/templates/list, as JSON text.
+    list: *const fn (context: *anyopaque, arena: Allocator) anyerror![]const u8,
+    templates: *const fn (context: *anyopaque, arena: Allocator) anyerror![]const u8,
+    /// resources/read's `contents`. Null: there is no such resource.
+    read: *const fn (context: *anyopaque, arena: Allocator, uri: []const u8) anyerror!?[]const u8,
+    /// `subscriber` hears of `uri` - null: of the list - or no more.
+    subscribe: *const fn (context: *anyopaque, subscriber: *feed.Subscriber, uri: ?[]const u8) feed.Feed.Error!void,
+    unsubscribe: *const fn (context: *anyopaque, subscriber: *feed.Subscriber, uri: []const u8) void,
+    /// It is to be freed.
+    drop: *const fn (context: *anyopaque, subscriber: *feed.Subscriber) void,
 };
 
 pub const ServerInfo = struct {
@@ -127,11 +167,22 @@ pub const Protocol = struct {
     roots_waited: bool = false,
     /// The request that wait is for, until it is answered.
     roots_wait_id: ?i64 = null,
+    /// The tool calls that are being served, the newest first: more than one while some rest.
+    serving: ?*Request = null,
+    /// What a client of an older version has subscribed to. Null: the transport has no way to tell it anything.
+    subscriber: ?*feed.Subscriber = null,
+    /// The `subscriptions/listen` of one channel: stdio's. Over HTTP each has its own response, which the transport serves.
+    listens: ?*Listens = null,
 
     /// Answer one message (`text`, a JSON-RPC request or notification).
     /// Null: nothing to send (a notification, or a response a client sent).
     /// The answer is allocated in `arena`.
     pub fn handle(self: *Protocol, arena: Allocator, text: []const u8) Allocator.Error!?[]u8 {
+        return self.handleWith(arena, text, null);
+    }
+
+    /// `handle`, for a transport that does something while a call rests. Null as well: the client has taken the request back.
+    pub fn handleWith(self: *Protocol, arena: Allocator, text: []const u8, idle: ?Request.Idle) Allocator.Error!?[]u8 {
         if (self.handler.heard) |heard| heard(self.handler.context);
         const parsed = json.parseFromSliceLeaky(json.Value, arena, text, .{}) catch {
             return try errorMessage(arena, .null, .parse_error, "Parse error", null);
@@ -159,11 +210,25 @@ pub const Protocol = struct {
                 if (self.client_roots) return try self.rootsRequest(arena);
             }
             if (std.mem.eql(u8, method, "notifications/roots/list_changed") and self.client_roots) return try self.rootsRequest(arena);
+            if (std.mem.eql(u8, method, "notifications/cancelled")) self.cancel(params);
             return null;
         }
-        return self.request(arena, id, method, params) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
+        return self.request(arena, id, method, params, idle);
+    }
+
+    /// notifications/cancelled: a request that is taken back is worked on no longer and gets no answer, and one that nobody knows is passed
+    /// over (2025-11-25 basic/utilities/cancellation, 2026-07-28 basic/patterns/cancellation). A tool that does not wait is done before the
+    /// next message is read.
+    fn cancel(self: *Protocol, params: json.Value) void {
+        if (params != .object) return;
+        const id = params.object.get("requestId") orelse return;
+        var next = self.serving;
+        while (next) |one| : (next = one.next) if (sameId(one.id, id)) {
+            one.cancelled = true;
+            if (self.handler.cancelled) |tell| tell(self.handler.context);
+            return;
         };
+        if (self.listens) |listens| listens.end(self.handler.resources.?, id);
     }
 
     /// A roots/list request to the client (#updateRoots), its id kept.
@@ -233,25 +298,85 @@ pub const Protocol = struct {
         self.roots_wait_id = null;
     }
 
-    fn request(self: *Protocol, arena: Allocator, id: json.Value, method: []const u8, params: json.Value) Allocator.Error![]u8 {
-        if (params != .object) return errorMessage(arena, id, .invalid_params, "Invalid params", null);
+    fn request(self: *Protocol, arena: Allocator, id: json.Value, method: []const u8, params: json.Value, idle: ?Request.Idle) Allocator.Error!?[]u8 {
+        if (params != .object) return try errorMessage(arena, id, .invalid_params, "Invalid params", null);
         // The era: a modern request names its version in _meta.
         const meta: ?json.ObjectMap = if (params.object.get("_meta")) |m| (if (m == .object) m.object else null) else null;
         const modern_requested: ?[]const u8 = if (meta) |m| (if (m.get("io.modelcontextprotocol/protocolVersion")) |v| (if (v == .string) v.string else null) else null) else null;
 
-        if (std.mem.eql(u8, method, "initialize")) return self.initialize(arena, id, params.object);
+        if (std.mem.eql(u8, method, "initialize")) return try self.initialize(arena, id, params.object);
         if (modern_requested) |version| {
-            if (!isSupported(version)) return unsupportedVersion(arena, id, version);
+            if (!isSupported(version)) return try unsupportedVersion(arena, id, version);
             if (meta.?.get("io.modelcontextprotocol/clientCapabilities") == null) {
-                return errorMessage(arena, id, .invalid_params, "Missing required _meta field: io.modelcontextprotocol/clientCapabilities", null);
+                return try errorMessage(arena, id, .invalid_params, "Missing required _meta field: io.modelcontextprotocol/clientCapabilities", null);
             }
         }
         const modern = modern_requested != null;
-        if (std.mem.eql(u8, method, "server/discover")) return self.discover(arena, id);
-        if (std.mem.eql(u8, method, "ping")) return resultMessage(arena, id, if (modern) "{\"resultType\":\"complete\"}" else "{}");
-        if (std.mem.eql(u8, method, "tools/list")) return self.toolsList(arena, id, modern);
-        if (std.mem.eql(u8, method, "tools/call")) return self.toolsCall(arena, id, params.object, modern);
-        return errorMessage(arena, id, .method_not_found, "Method not found", null);
+        if (std.mem.eql(u8, method, "server/discover")) return try self.discover(arena, id);
+        if (std.mem.eql(u8, method, "ping")) return try resultMessage(arena, id, if (modern) "{\"resultType\":\"complete\"}" else "{}");
+        if (std.mem.eql(u8, method, "tools/list")) return try self.toolsList(arena, id, modern);
+        if (std.mem.eql(u8, method, "tools/call")) return self.toolsCall(arena, id, params.object, modern, idle);
+        if (self.handler.resources) |its| if (try self.resourcesRequest(arena, id, method, params.object, modern, its)) |answer| return answer;
+        return try errorMessage(arena, id, .method_not_found, "Method not found", null);
+    }
+
+    /// The methods for resources, each in the versions that have it. Null: `method` is none of them.
+    fn resourcesRequest(self: *Protocol, arena: Allocator, id: json.Value, method: []const u8, params: json.ObjectMap, modern: bool, its: Resources) Allocator.Error!?[]u8 {
+        // "MUST NOT vary per-connection", and is another one with the next page: nothing to keep.
+        const around: [2][]const u8 = if (modern) .{ "\"resultType\":\"complete\",", ",\"ttlMs\":0,\"cacheScope\":\"private\"" } else .{ "", "" };
+        const lists = [_]struct { method: []const u8, member: []const u8, get: *const fn (context: *anyopaque, arena: Allocator) anyerror![]const u8 }{
+            .{ .method = "resources/list", .member = "resources", .get = its.list },
+            .{ .method = "resources/templates/list", .member = "resourceTemplates", .get = its.templates },
+        };
+        for (lists) |list| if (std.mem.eql(u8, method, list.method)) {
+            const array = list.get(its.context, arena) catch |err| return try failure(arena, id, err);
+            // Who has asked for the list hears when it is another one.
+            if (list.get == its.list) if (self.subscriber) |subscriber| its.subscribe(its.context, subscriber, null) catch {};
+            return try resultMessage(arena, id, try std.fmt.allocPrint(arena, "{{{s}\"{s}\":{s}{s}}}", .{ around[0], list.member, array, around[1] }));
+        };
+        if (modern and std.mem.eql(u8, method, "subscriptions/listen")) {
+            const listens = self.listens orelse return null;
+            return try listens.begin(arena, id, params, its);
+        }
+        const reads = std.mem.eql(u8, method, "resources/read");
+        const subscribes = !modern and std.mem.eql(u8, method, "resources/subscribe");
+        const unsubscribes = !modern and std.mem.eql(u8, method, "resources/unsubscribe");
+        if (!reads and !subscribes and !unsubscribes) return null;
+        const uri = switch (params.get("uri") orelse .null) {
+            .string => |text| text,
+            else => return try errorMessage(arena, id, .invalid_params, "Invalid params: uri must be a string", null),
+        };
+        if (reads) {
+            const contents = (its.read(its.context, arena, uri) catch |err| return try failure(arena, id, err)) orelse return try notFound(arena, id, uri, modern);
+            return try resultMessage(arena, id, try std.fmt.allocPrint(arena, "{{{s}\"contents\":{s}{s}}}", .{ around[0], contents, around[1] }));
+        }
+        const subscriber = self.subscriber orelse return try errorMessage(arena, id, .invalid_request, "A subscription needs a session", null);
+        if (unsubscribes) its.unsubscribe(its.context, subscriber, uri) else its.subscribe(its.context, subscriber, uri) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.NoSuchResource => return try notFound(arena, id, uri, modern),
+            error.TooMany => return try errorMessage(arena, id, .invalid_params, too_many, null),
+        };
+        return try resultMessage(arena, id, "{}");
+    }
+
+    const too_many = std.fmt.comptimePrint("{d} resources are the most that one client can subscribe to", .{feed.most_resources});
+
+    fn notFound(arena: Allocator, id: json.Value, uri: []const u8, modern: bool) Allocator.Error![]u8 {
+        const data = json.Stringify.valueAlloc(arena, .{ .uri = uri }, .{}) catch return error.OutOfMemory;
+        return errorMessage(arena, id, if (modern) .invalid_params else .resource_not_found, "Resource not found", data);
+    }
+
+    /// The resource is there, and cannot be read now.
+    fn failure(arena: Allocator, id: json.Value, err: anyerror) Allocator.Error![]u8 {
+        const why = switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.DialogOpen => "A dialog holds the page: answer it with handle_dialog",
+            error.PageCrashed => "The page crashed: reload it with navigate_page",
+            error.PageClosed => "The page was closed",
+            error.Timeout => "The page did not answer",
+            else => try std.fmt.allocPrint(arena, "{t}", .{err}),
+        };
+        return errorMessage(arena, id, .internal_error, why, null);
     }
 
     /// Legacy `initialize`: the requested version when supported, else the
@@ -268,7 +393,7 @@ pub const Protocol = struct {
         const w = &out.writer;
         w.writeAll("{\"protocolVersion\":") catch return error.OutOfMemory;
         writeString(w, version) catch return error.OutOfMemory;
-        w.writeAll(",\"capabilities\":{\"tools\":{\"listChanged\":false}},\"serverInfo\":") catch return error.OutOfMemory;
+        w.print(",\"capabilities\":{s},\"serverInfo\":", .{self.capabilities()}) catch return error.OutOfMemory;
         self.writeInfo(w) catch return error.OutOfMemory;
         w.writeAll("}") catch return error.OutOfMemory;
         return resultMessage(arena, id, out.written());
@@ -283,7 +408,7 @@ pub const Protocol = struct {
             if (i != 0) w.writeAll(",") catch return error.OutOfMemory;
             writeString(w, v) catch return error.OutOfMemory;
         }
-        w.writeAll("],\"capabilities\":{\"tools\":{\"listChanged\":false}},\"_meta\":{\"io.modelcontextprotocol/serverInfo\":") catch return error.OutOfMemory;
+        w.print("],\"capabilities\":{s},\"_meta\":{{\"io.modelcontextprotocol/serverInfo\":", .{self.capabilities()}) catch return error.OutOfMemory;
         self.writeInfo(w) catch return error.OutOfMemory;
         w.writeAll("},\"ttlMs\":3600000,\"cacheScope\":\"public\"}") catch return error.OutOfMemory;
         return resultMessage(arena, id, out.written());
@@ -297,13 +422,22 @@ pub const Protocol = struct {
         return resultMessage(arena, id, body);
     }
 
-    fn toolsCall(self: *Protocol, arena: Allocator, id: json.Value, params: json.ObjectMap, modern: bool) Allocator.Error![]u8 {
-        const name_value = params.get("name") orelse return errorMessage(arena, id, .invalid_params, "Invalid params: name is required", null);
-        if (name_value != .string) return errorMessage(arena, id, .invalid_params, "Invalid params: name must be a string", null);
+    fn toolsCall(self: *Protocol, arena: Allocator, id: json.Value, params: json.ObjectMap, modern: bool, idle: ?Request.Idle) Allocator.Error!?[]u8 {
+        const name_value = params.get("name") orelse return try errorMessage(arena, id, .invalid_params, "Invalid params: name is required", null);
+        if (name_value != .string) return try errorMessage(arena, id, .invalid_params, "Invalid params: name must be a string", null);
         const arguments: json.Value = params.get("arguments") orelse .{ .object = .empty };
-        if (arguments != .object) return errorMessage(arena, id, .invalid_params, "Invalid params: arguments must be an object", null);
-        const result = self.handler.call(self.handler.context, arena, name_value.string, arguments) catch |err| switch (err) {
+        if (arguments != .object) return try errorMessage(arena, id, .invalid_params, "Invalid params: arguments must be an object", null);
+        var served: Request = .{ .id = id, .idle = idle, .next = self.serving };
+        self.serving = &served;
+        defer {
+            // Others may have come and gone since.
+            var link = &self.serving;
+            while (link.*.? != &served) link = &link.*.?.next;
+            link.* = served.next;
+        }
+        const result = self.handler.call(self.handler.context, arena, name_value.string, arguments, &served) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
+            error.Cancelled => return null,
             // A failure the tool did not turn into its own error text: an
             // execution error the model can read.
             else => ToolResult{ .content = try arena.dupe(Content, &.{.{ .text = try std.fmt.allocPrint(arena, "Error: {t}", .{err}) }}), .is_error = true },
@@ -312,11 +446,16 @@ pub const Protocol = struct {
             // (viaMcp): InvalidParams, "not found" or "disabled".
             const off = if (self.handler.disabled) |f| f(self.handler.context, name_value.string) else false;
             const message = try std.fmt.allocPrint(arena, "Tool {s} {s}", .{ name_value.string, if (off) "disabled" else "not found" });
-            return errorMessage(arena, id, .invalid_params, message, null);
+            return try errorMessage(arena, id, .invalid_params, message, null);
         };
+        if (served.cancelled) return null;
         var out: std.Io.Writer.Allocating = .init(arena);
         writeToolResult(arena, &out.writer, result, modern) catch return error.OutOfMemory;
-        return resultMessage(arena, id, out.written());
+        return try resultMessage(arena, id, out.written());
+    }
+
+    fn capabilities(self: *const Protocol) []const u8 {
+        return if (self.handler.resources == null) "{\"tools\":{\"listChanged\":false}}" else "{\"tools\":{\"listChanged\":false},\"resources\":{\"subscribe\":true,\"listChanged\":true}}";
     }
 
     fn writeInfo(self: *const Protocol, w: *std.Io.Writer) std.Io.Writer.Error!void {
@@ -327,6 +466,89 @@ pub const Protocol = struct {
         try w.writeAll("}");
     }
 };
+
+/// The `subscriptions/listen` requests that go on over one channel (2026-07-28 basic/patterns/subscriptions).
+pub const Listens = struct {
+    allocator: Allocator,
+    list: std.ArrayList(*feed.Subscriber) = .empty,
+
+    const most = 32;
+
+    /// Begin one: what is answered is `notifications/subscriptions/acknowledged`, "the first message carrying the subscription's ID", with
+    /// "the subset the server agreed to honor". The request itself is answered when the server ends it.
+    fn begin(self: *Listens, arena: Allocator, id: json.Value, params: json.ObjectMap, its: Resources) Allocator.Error![]u8 {
+        if (self.list.items.len == most) return errorMessage(arena, id, .invalid_params, std.fmt.comptimePrint("{d} subscriptions are open already", .{most}), null);
+        try self.list.ensureUnusedCapacity(self.allocator, 1);
+        const subscriber = try self.allocator.create(feed.Subscriber);
+        errdefer self.allocator.destroy(subscriber);
+        const acknowledged = try listen(self.allocator, arena, id, params, its, subscriber);
+        self.list.appendAssumeCapacity(subscriber);
+        return acknowledged;
+    }
+
+    /// The one of the request `id` is taken back, if there is one.
+    fn end(self: *Listens, its: Resources, id: json.Value) void {
+        const text = json_value.text(self.allocator, id, .compact) catch return;
+        defer self.allocator.free(text);
+        for (self.list.items, 0..) |subscriber, i| if (std.mem.eql(u8, subscriber.id.?, text)) {
+            _ = self.list.orderedRemove(i);
+            its.drop(its.context, subscriber);
+            subscriber.deinit();
+            self.allocator.destroy(subscriber);
+            return;
+        };
+    }
+
+    pub fn deinit(self: *Listens, its: ?Resources) void {
+        for (self.list.items) |subscriber| {
+            its.?.drop(its.?.context, subscriber);
+            subscriber.deinit();
+            self.allocator.destroy(subscriber);
+        }
+        self.list.deinit(self.allocator);
+    }
+};
+
+/// Make `subscriber` the listen request `id`: what it asks for that there is, and the notification that says so.
+pub fn listen(allocator: Allocator, arena: Allocator, id: json.Value, params: json.ObjectMap, its: Resources, subscriber: *feed.Subscriber) Allocator.Error![]u8 {
+    subscriber.* = .{ .allocator = allocator, .id = try json_value.text(allocator, id, .compact) };
+    errdefer {
+        its.drop(its.context, subscriber);
+        subscriber.deinit();
+    }
+    const asked: json.ObjectMap = switch (params.get("notifications") orelse .null) {
+        .object => |object| object,
+        else => .empty,
+    };
+    var honored: json.ObjectMap = .empty;
+    if (asked.get("resourcesListChanged")) |on| if (on == .bool and on.bool) {
+        its.subscribe(its.context, subscriber, null) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // (Of addresses.)
+            error.NoSuchResource, error.TooMany => invariant.unexpected(err, @src()),
+        };
+        try honored.put(arena, "resourcesListChanged", .{ .bool = true });
+    };
+    if (asked.get("resourceSubscriptions")) |uris| if (uris == .array) {
+        var there: json.Array = .init(arena);
+        for (uris.array.items) |uri| if (uri == .string) {
+            its.subscribe(its.context, subscriber, uri.string) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.NoSuchResource, error.TooMany => continue,
+            };
+            try there.append(uri);
+        };
+        try honored.put(arena, "resourceSubscriptions", .{ .array = there });
+    };
+    const notifications = json_value.text(arena, .{ .object = honored }, .compact) catch return error.OutOfMemory;
+    return std.fmt.allocPrint(arena, "{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/subscriptions/acknowledged\",\"params\":{{\"_meta\":{{\"io.modelcontextprotocol/subscriptionId\":{s}}},\"notifications\":{s}}}}}", .{ subscriber.id.?, notifications });
+}
+
+/// The answer to a listen request, by which the server says that it ends it.
+pub fn listenEnded(arena: Allocator, subscriber: *const feed.Subscriber) Allocator.Error![]u8 {
+    const id = subscriber.id.?;
+    return std.fmt.allocPrint(arena, "{{\"jsonrpc\":\"2.0\",\"id\":{s},\"result\":{{\"resultType\":\"complete\",\"_meta\":{{\"io.modelcontextprotocol/subscriptionId\":{s}}}}}}}", .{ id, id });
+}
 
 pub fn isSupported(version: []const u8) bool {
     for (supported_versions) |v| if (std.mem.eql(u8, v, version)) return true;
@@ -388,6 +610,31 @@ fn isId(id: json.Value) bool {
     };
 }
 
+/// The tools/call that `text` is, if it is one: whose, and of which version.
+pub fn toolCalled(arena: Allocator, text: []const u8) ?struct { id: json.Value, tool: []const u8, modern: bool } {
+    const parsed = json.parseFromSliceLeaky(json.Value, arena, text, .{}) catch return null;
+    if (parsed != .object) return null;
+    const method = parsed.object.get("method") orelse return null;
+    if (method != .string or !std.mem.eql(u8, method.string, "tools/call")) return null;
+    const params = parsed.object.get("params") orelse return null;
+    if (params != .object) return null;
+    const name = params.object.get("name") orelse return null;
+    if (name != .string) return null;
+    const meta: json.Value = params.object.get("_meta") orelse .null;
+    const modern = meta == .object and meta.object.get("io.modelcontextprotocol/protocolVersion") != null;
+    return .{ .id = parsed.object.get("id") orelse return null, .tool = name.string, .modern = modern };
+}
+
+/// Whether two ids are one: a String, or a Number.
+fn sameId(a: json.Value, b: json.Value) bool {
+    return switch (a) {
+        .string => |text| b == .string and std.mem.eql(u8, text, b.string),
+        .integer => |number| b == .integer and number == b.integer,
+        .float => |number| b == .float and number == b.float,
+        else => false,
+    };
+}
+
 /// A message's `id`; null for what is none (section 5: "If there was an error in
 /// detecting the id in the Request object (e.g. Parse error/Invalid Request), it
 /// MUST be Null").
@@ -430,7 +677,7 @@ pub fn errorMessage(arena: Allocator, id: json.Value, code: Code, message: []con
 const testing = std.testing;
 
 const Echo = struct {
-    fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: json.Value) anyerror!?ToolResult {
+    fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: json.Value, _: *Request) anyerror!?ToolResult {
         _ = context;
         if (!std.mem.eql(u8, name, "echo")) return null;
         const text = if (arguments.object.get("text")) |t| t.string else "";
