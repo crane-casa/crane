@@ -161,16 +161,17 @@ Any host reads the programs of all four targets, and an entry of another build i
 
 ### A crash of a stripped program
 
-`-Dstrip-programs` leaves the debug information out of the programs that run Crane: `crane`, `crane-release`, `wpt-runner`, `wpt-runner-bug-finding`, `gc-bench` and `crane-webdriver`. Much of the compiler's work on them is that information, and a program that is only run has no use for it: a cold `crane-release` on Linux x86_64 takes 13.3 trillion instructions without it in place of 22.5, and 19 GB of memory in place of 41. What ships keeps it: with the option, `crane-lib-release` and a crane made for a channel (`-Dchannel`) are refused by name, and a build with `-Dsanitize-thread` takes no notice of it, because the thread checker names what it finds.
+`-Dstrip-programs` leaves the debug information out of `crane`, `crane-release`, `wpt-runner`, `wpt-runner-bug-finding`, `gc-bench`, `crane-webdriver` and `crane-lib`. Much of the compiler's work on them is that information, and a program that is only run has no use for it: a cold `crane-release` on Linux x86_64 takes 13.3 trillion instructions without it in place of 22.5, and 19 GB of memory in place of 41. What ships keeps it: with the option, `crane-lib-release` and a crane made for a channel (`-Dchannel`) are refused by name. A build with `-Dsanitize-thread` takes no notice of it, because the thread checker names what it finds.
 
-A stripped program still says where it crashed, as offsets in itself: the CLI in its crash log, the WPT runners and `gc-bench` in the trace that they print, below a line that names the program. The crash need not happen again to be read. Build the same commit for the same target with the same options, only without `-Dstrip-programs`, and give both programs and the entry, or the trace, in a file:
+The trace of a stripped program has addresses and no names. Build the same commit without the option and run that: it names its frames.
+
+A stripped release is not quite the program that ships. The compiler gives the optimizer other code to start from when nobody will debug it, and about a hundredth of the functions come out otherwise. So a stripped program is no stand-in where the instructions of the shipped one are counted, and the addresses of the one are not the addresses of the other.
+
+A crash that does not come again can be read all the same where the two programs do have the same code, as small ones have. Give both and the trace, from its line `Program: ... loaded at 0x...` on, or the entry of the crash log, in a file. `crash-symbols` compares the code byte for byte first, and refuses a pair that differs:
 
 ```bash
-zig build wpt-runner -j2             # the commit that crashed
-zig build crash-symbols -j2 -- zig-out/bin/wpt_runner --crashed=<the stripped wpt_runner> trace.txt
+zig build crash-symbols -j2 -- <the program with names> --crashed=<the stripped one> trace.txt
 ```
-
-It works because the information changes nothing in the code of an optimized program. `crash-symbols` compares the two byte for byte first and refuses a pair whose code differs, as a Debug `crane`'s does: without debug information Zig gives a Debug program no error return traces.
 
 ## Running the Web Platform Tests
 

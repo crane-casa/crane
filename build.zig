@@ -3305,7 +3305,7 @@ pub fn build(b: *std.Build) void {
     const strip_programs_option = b.option(
         bool,
         "strip-programs",
-        "Build the programs that run Crane without debug information: crane, crane-release, wpt-runner, wpt-runner-bug-finding, gc-bench, crane-webdriver, and crane-lib. The compiler does 40 % less work in half of the memory (GitHub #1453) and writes the same machine code. A crash's trace is bare addresses, which `zig build crash-symbols` reads with a build of the same commit made without this option (docs/building.md, \"A crash of a stripped program\"). Never for what ships (default: false)",
+        "Build the programs that run Crane without debug information: crane, crane-release, wpt-runner, wpt-runner-bug-finding, gc-bench, crane-webdriver, and crane-lib. The compiler does 40 % less work in half of the memory (GitHub #1453). A crash's trace is then bare addresses: build the commit without this option to have the names (docs/building.md, \"A crash of a stripped program\"). Never for what ships, nor to count what ships with: the machine code is not quite the same (default: false)",
     ) orelse false;
     const strip_programs = strip_programs_option and !sanitize_thread_option;
     // -Dchannel: the release channel the crane CLI is built for
