@@ -65,6 +65,8 @@ pub const Rule = rules_mod.Rule;
 pub const ObjectLink = rules_mod.ObjectLink;
 const objects = @import("objects.zig");
 const text_sheets = @import("text_sheets.zig");
+const selector_matching = @import("../selector_matching.zig");
+const Generated = @import("element_style.zig").Generated;
 
 /// The style engine that has a set of rules among its document's active sheets', and in
 /// how many of the document's trees: a sheet of a component library is in each
@@ -1361,6 +1363,10 @@ pub const Contents = struct {
         self.buckets.filters = .of(&self.buckets);
         self.buckets.generated.filters = .of(&self.buckets.generated);
         self.filed = which;
+        // What was said of the sheet is of the rules that were filed then: a component's ::before may be for a narrow window alone.
+        if (self.known_facts == null) return;
+        self.known_facts = null;
+        _ = self.facts();
     }
 
     /// Have `names` say what the selectors of the rules name, whether or not the @media rules around them hold: read once, for as long
@@ -1447,7 +1453,7 @@ pub const Contents = struct {
     /// What a document's sheets are asked together. A sheet's answers are kept
     /// beside it in each tree that has it (engine.zig `ActiveSheet.facts`), where
     /// they are read when it has left, and its rules may be freed.
-    pub const Facts = packed struct(u8) {
+    pub const Facts = packed struct(u32) {
         /// A rule styles ::before, ::after or ::marker.
         generated: bool = false,
         /// Another size of the viewport may choose other rules.
@@ -1460,13 +1466,22 @@ pub const Contents = struct {
         container_styles: bool = false,
         properties: bool = false,
         fonts: bool = false,
-        /// A rule is found by a name (@keyframes, @font-face, @property,
-        /// @function), or is of a kind that no list is kept of
-        /// (`other_global_rules`).
+        /// A style may find a rule by a name (@keyframes, @property,
+        /// @function), or one is of a kind that no list is kept of
+        /// (`other_global_rules`). A face is found by the texts.
         named: bool = false,
+        /// The pseudo-elements that its rules may make of an element of another
+        /// tree: of the host of the tree that the sheet is in (`:host::before`), of
+        /// what is in a slot there (`::slotted(b)::after`), of a part of a tree in it
+        /// (`x-card::part(title)::before`). A rule counts wherever it holds, and
+        /// whichever hosts, slots and parts it asks for: what is said of an element
+        /// is more than what is matched, never less (`Cached.generated`).
+        of_host: Generated = .{},
+        of_slotted: Generated = .{},
+        of_part: Generated = .{},
 
         pub fn both(a: Facts, b: Facts) Facts {
-            return @bitCast(@as(u8, @bitCast(a)) | @as(u8, @bitCast(b)));
+            return @bitCast(@as(u32, @bitCast(a)) | @as(u32, @bitCast(b)));
         }
     };
 
@@ -1482,8 +1497,10 @@ pub const Contents = struct {
             .container_styles = container_styles,
             .properties = self.property_rules.items.len != 0,
             .fonts = self.font_rules.items.len != 0,
-            .named = self.keyframes_rules.items.len != 0 or self.font_rules.items.len != 0 or self.property_rules.items.len != 0 or
-                self.function_rules.items.len != 0 or self.other_global_rules,
+            .named = self.keyframes_rules.items.len != 0 or self.property_rules.items.len != 0 or self.function_rules.items.len != 0 or self.other_global_rules,
+            .of_host = self.generatedBy(self.buckets.pseudo.items, .a_host),
+            .of_slotted = self.generatedBy(self.buckets.slotted.items, .any),
+            .of_part = self.generatedBy(self.buckets.part.items, .any),
         };
         self.known_facts = known;
         return known;
@@ -1496,6 +1513,20 @@ pub const Contents = struct {
             if (std.ascii.eqlIgnoreCase(p, "before") or std.ascii.eqlIgnoreCase(p, "after") or std.ascii.eqlIgnoreCase(p, "marker")) return true;
         };
         return false;
+    }
+
+    /// The pseudo-elements that the rules `indices` make a box for, of those that may match a shadow host, or of all.
+    fn generatedBy(self: *const Contents, indices: []const u32, comptime of: enum { a_host, any }) Generated {
+        var found: Generated = .{};
+        for (indices) |index| {
+            const rule = &self.rules.items[index];
+            const one: Generated = .of(rule.pseudo orelse continue);
+            if (found.with(one) == found) continue;
+            if (of == .a_host and !selector_matching.featurelessAllows(&rule.complex.compound)) continue;
+            // (Where there is no memory to read its declarations, it may.)
+            if (one.marker or declaresContent(rule.declarations(self) catch return .all)) found = found.with(one);
+        }
+        return found;
     }
 
     /// Whether the condition chain ending at `condition` has an @container
@@ -2557,6 +2588,20 @@ fn namesStyleAttribute(complex: *const selector.ComplexSelector) bool {
         }
     };
     return !(eachNamed(complex, {}, Other.take) catch |err| invariant.unexpected(err, @src()));
+}
+
+/// Whether `block` declares `content` - itself, or through `all` or a var()
+/// left for computed-value time. A ::before or an ::after has a box only from a
+/// rule that does (CSS Pseudo 4 3.1: `content: normal` computes to none on them), and
+/// Blink's ElementRuleCollector::DidMatchRule notes no pseudo-element for another
+/// (`*::before { box-sizing: border-box }` would otherwise give every element both).
+pub fn declaresContent(block: *const css.declarations.DeclarationBlock) bool {
+    for (block.entries.items) |*entry| switch (entry.*) {
+        .typed => |d| if (d.longhand == .content) return true,
+        .unparsed => |u| if (std.mem.eql(u8, u.name, "content") or std.mem.eql(u8, u.name, "all")) return true,
+        .custom => {},
+    };
+    return false;
 }
 
 /// ::before, ::after and ::marker: the pseudo-elements that make a box of

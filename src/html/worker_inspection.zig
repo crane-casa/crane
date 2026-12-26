@@ -180,6 +180,10 @@ pub const Relay = struct {
         id: *const fn (ptr: *anyopaque) u64,
         /// The worker's inspector channel. BORROWED for the relay's life.
         channel: *const fn (ptr: *anyopaque) *runtime.TaskSink,
+        /// On the worker's thread: it has its realm, BORROWED until `ending`
+        /// as `name`, the worker's, and `url`, which its script runs at, are.
+        /// A session can run script in it from now on.
+        realm_made: *const fn (ptr: *anyopaque, realm: runtime.Context, name: []const u8, url: []const u8) void,
         /// On the worker's thread: its script is about to run, or its
         /// response is none that can. Whether the worker is held: a session
         /// asked to wait for the debugger, and the worker runs only its
@@ -207,6 +211,10 @@ pub const Relay = struct {
 
     pub fn channel(self: Relay) *runtime.TaskSink {
         return self.vtable.channel(self.ptr);
+    }
+
+    pub fn realmMade(self: Relay, realm: runtime.Context, name: []const u8, url: []const u8) void {
+        self.vtable.realm_made(self.ptr, realm, name, url);
     }
 
     pub fn starting(self: Relay, script: Script) bool {

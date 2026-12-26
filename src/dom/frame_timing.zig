@@ -130,6 +130,16 @@ pub const Attribution = struct {
         self.* = .{};
     }
 
+    /// A copy whose strings are `allocator`'s.
+    pub fn copy(self: *const Attribution, allocator: Allocator) Allocator.Error!Attribution {
+        var made: Attribution = .{ .source_char_position = self.source_char_position, .source_line = self.source_line, .source_column = self.source_column };
+        errdefer made.deinit(allocator);
+        inline for (.{ "invoker_name", "source_url", "source_function_name", "event_type", "event_target_element_id", "event_target_element_src_attribute" }) |field| {
+            @field(made, field) = try dupe(allocator, @field(self, field));
+        }
+        return made;
+    }
+
     /// A copy of `text` for one of the string items: "" stays unallocated.
     pub fn dupe(allocator: Allocator, text: []const u8) Allocator.Error![]const u8 {
         if (text.len == 0) return "";
@@ -158,6 +168,13 @@ pub const ScriptTimingInfo = struct {
 
     pub fn deinit(self: *ScriptTimingInfo, allocator: Allocator) void {
         self.attribution.deinit(allocator);
+    }
+
+    /// A copy whose strings are `allocator`'s.
+    pub fn copy(self: *const ScriptTimingInfo, allocator: Allocator) !ScriptTimingInfo {
+        var made = self.*;
+        made.attribution = try self.attribution.copy(allocator);
+        return made;
     }
 };
 
@@ -323,6 +340,22 @@ pub const CompletedFrame = struct {
         for (self.scripts) |*script| script.deinit(allocator);
         if (self.scripts.len > 0) allocator.free(self.scripts);
         self.scripts = &.{};
+    }
+
+    /// A copy whose scripts are `allocator`'s.
+    pub fn copy(self: *const CompletedFrame, allocator: Allocator) !CompletedFrame {
+        var made = self.*;
+        made.scripts = try allocator.alloc(ScriptTimingInfo, self.scripts.len);
+        var copied: usize = 0;
+        errdefer {
+            for (made.scripts[0..copied]) |*script| script.deinit(allocator);
+            allocator.free(made.scripts);
+        }
+        for (self.scripts, made.scripts) |*script, *into| {
+            into.* = try script.copy(allocator);
+            copied += 1;
+        }
+        return made;
     }
 };
 
@@ -894,16 +927,13 @@ fn queueLongAnimationFrameEntry(state: *State, document: *Instance, info: *Frame
     // 2. Queue a new PerformanceLongAnimationFrameTiming in document's
     //    relevant realm, whose timing info is timingInfo and whose paint
     //    timing info is paintTimingInfo (the entry copies what it reads).
-    queueTimelineEntry(document, &frame);
-    // The entry holds its own copy; the record is kept only where tests read
-    // it (completedFrames) - a production build holds no second copy of a
-    // frame's scripts (the cost pair's page.observers row).
+    // The timeline takes the record. A test reads it as well (completedFrames),
+    // so the timeline's is a copy there - a production build holds no second
+    // one of a frame's scripts (the cost pair's page.observers row).
     if (builtin.is_test) {
+        if (frame.copy(state.allocator)) |copy| queueTimelineEntry(state, document, copy) else |_| {}
         state.pushCompleted(frame);
-    } else {
-        var dropped = frame;
-        dropped.deinit(state.allocator);
-    }
+    } else queueTimelineEntry(state, document, frame);
 }
 
 /// Whether `document`'s agent is killed for good (html AgentHost.killed, set
@@ -937,18 +967,19 @@ noinline fn leftOnStackPanic(info: *const FrameTimingInfo) noreturn {
 }
 
 /// "Queue a PerformanceEntry" (Performance Timeline 5.1) a new long
-/// animation frame entry of `frame` on `document`'s relevant global's
-/// timeline. Nothing for a global with no Performance, or before the entry
-/// type's owner installed its constructor (an engine-less test).
-fn queueTimelineEntry(document: *Instance, frame: *const CompletedFrame) void {
+/// animation frame entry of `frame`, which this takes, on `document`'s
+/// relevant global's timeline. Nothing for a global with no Performance, or
+/// before the entry type's owner installed its constructor (an engine-less
+/// test).
+fn queueTimelineEntry(state: *State, document: *Instance, frame: CompletedFrame) void {
     const realm = document.ctx;
-    if (!realm.hasEngine()) return;
-    const timeline = performance_timeline.timelineOf(realm) orelse return;
-    const entry = performance_timeline.createLongAnimationFrame(realm, frame) catch return;
-    const generation = runtime.SlabAllocator.generationOf(entry);
-    // An entry no buffer and no observer kept is the caller's to free.
-    defer entry.releaseIfUnwrapped(generation);
-    performance_timeline.queueEntry(timeline, entry) catch {};
+    const timeline = if (realm.hasEngine()) performance_timeline.timelineOf(realm) else null;
+    if (timeline) |of| if (state.allocator.create(performance_timeline.LongFrame)) |record| {
+        record.* = .{ .allocator = state.allocator, .frame = frame };
+        return performance_timeline.queueRecord(of, .{ .long_frame = record });
+    } else |_| {};
+    var dropped = frame;
+    dropped.deinit(state.allocator);
 }
 
 /// Long Animation Frames §2.1, the blockingDuration getter, for a frame

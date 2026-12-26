@@ -17,7 +17,7 @@ test "a cached response's timing allow passed flag survives encode and decode" {
         };
         const bytes = try records.encode(testing.allocator, &entry);
         defer testing.allocator.free(bytes);
-        var decoded = try records.decode(testing.allocator, bytes);
+        var decoded = try records.decode(testing.allocator, bytes, .read);
         defer decoded.deinit(testing.allocator);
         try testing.expectEqual(passed, decoded.response.timing_allow_passed);
     }

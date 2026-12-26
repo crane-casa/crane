@@ -73,7 +73,7 @@ jobs:
           echo "CRANE_V8_DIR=$HOME/crane-release-assets/v8/15.7.112.43-3/linux-x86_64-static" >> "$GITHUB_ENV"
           echo "CRANE_CI_CACHE=$HOME/crane-ci-cache" >> "$GITHUB_ENV"
           got="$("$HOME/crane-bin/zig" version)"
-          [ "$got" = "0.17.1-dev+77c319a0f0" ] || { echo "::error::zig is '$got', not the pinned 0.17.1-dev+77c319a0f0"; exit 1; }
+          [ "$got" = "0.17.1" ] || { echo "::error::zig is '$got', not the pinned 0.17.1"; exit 1; }
           # A Zig cache only grows; past 60 GB it is deleted whole (a partly
           # pruned cache is trusted with files missing).
           size_gb=$(du -s --block-size=1G "$HOME/crane-ci-cache" 2>/dev/null | cut -f1 || echo 0)

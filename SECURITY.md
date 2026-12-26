@@ -16,19 +16,17 @@ command line - and what an attacker gains. A crash report's block (what the
 - An acknowledgement within 3 working days.
 - An assessment - whether we can reproduce it, how severe it is and which
   versions it affects - within 10 working days.
-- A fix released as a patch release, coordinated with you: we publish the
-  advisory, crediting you unless you prefer otherwise, when the fixed
-  release is out.
+- A fix, coordinated with you. It is in the next nightly after it lands and
+  in the next version; there are no patch releases. We publish the advisory,
+  crediting you unless you prefer otherwise, when a build with the fix is out.
 
 ## Supported versions
 
 | Version | Security fixes |
 | :--- | :--- |
-| 0.1.x | Yes: patch releases `v0.1.N`, from the `0.1` branch |
-| Nightlies (`nightly-YYYY-MM-DD`) | Fixed in the next nightly; no advisory per nightly |
+| Nightlies (`nightly-YYYY-MM-DD`) | The next one has the fix |
+| The newest version | Fixed in the next version; until then, use a nightly |
 | Anything older | No |
-
-A newer minor release (0.2) ends 0.1's support; its notes will say when.
 
 ## Scope
 

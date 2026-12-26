@@ -248,8 +248,8 @@ TARBALL_OUT="${TARBALL_OUT:-$CRANE_V8}"
 V8_BUILD=3
 INSTALL_NAME="$V8_TAG-$V8_BUILD"
 DEST="$CRANE_V8/$INSTALL_NAME"
-ZIG="${ZIG:-$HOME/crane-toolchains/zig-0.17.1-dev+77c319a0f0/bin/zig}"
-ZIG_VERSION=0.17.1-dev+77c319a0f0
+ZIG="${ZIG:-$HOME/crane-toolchains/zig-0.17.1/bin/zig}"
+ZIG_VERSION=0.17.1
 [ "$V8_THINLTO" = 0 ] || [ "$V8_LINK" = static ] || { echo "build-v8-15.7: --thinlto is for static builds" >&2; exit 2; }
 STOP="${STOP:-$V8_ROOT/STOP}"
 LLVM="$V8/third_party/llvm-build/Release+Asserts"

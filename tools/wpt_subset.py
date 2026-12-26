@@ -78,6 +78,13 @@ INCLUDE = [
     ('html/dom/',             'Document/Element interfaces, attribute reflection'),
     ('html/syntax/',          'HTML parsing'),
     ('html/the-xhtml-syntax/', 'XHTML parsing and named character references'),
+    # Of html/rendering/, whose files compare pictures or ask for a renderer's sizes, those that read the styles that a table's
+    # attributes and the user agent's sheet give it (15.3.8; #1374, #1375).
+    ('html/rendering/non-replaced-elements/tables/table-border-attributes-computed-style.html', 'computed styles of a table and its cells; no picture'),
+    ('html/rendering/non-replaced-elements/tables/table-border-color-not-inherited.html', 'computed styles of a table and its cells; no picture'),
+    ('html/rendering/non-replaced-elements/tables/table-bordercolor-default.html', 'computed styles of a table and its cells; no picture'),
+    ('html/rendering/non-replaced-elements/tables/table-rules-computed-style.html', 'computed styles of a table and its cells; no picture'),
+    ('html/rendering/non-replaced-elements/tables/table-ua-stylesheet.html', 'computed styles of a table and its cells; no picture'),
     ('html/interaction/focus/', 'focus, autofocus and sequential navigation; the tentative files that depend on a grid or a visual order are out below'),
     ('html/semantics/interactive-elements/', 'dialog, details and summary'),
 
@@ -644,6 +651,8 @@ INCLUDE = [
 
     # --- Editing and syntax quirks, without caret/box geometry. ------------
     ('editing/',              'editing commands, DOM mutations and input events'),
+    # GitHub #1342: what the user puts in, as React hears it. The rest of uievents/ presses keys and a mouse at places of a page.
+    ('uievents/textInput/',   'the textInput event, before the text that the user puts in'),
     ('quirks/classname-query-after-sibling-adoption.html', 'quirks-mode class-name matching after adoption'),
     ('quirks/hashless-hex-color/', 'quirks-mode CSS color parsing'),
     ('quirks/unitless-length/', 'quirks-mode CSS length parsing'),
@@ -672,6 +681,17 @@ INCLUDE = [
     ('html/semantics/the-button-element/', 'button'),
     ('html/semantics/links/',              'a, href'),
     ('html/semantics/embedded-content/the-iframe-element/', 'iframe, full spec minus rendering'),
+    # Lane cmds1 (GitHub #707; the integrator's ruling, 2026-12-25): a hyperlink's downloads and a frame's, which Crane has since then.
+    # The six of a sandboxed frame are tentative by name alone: the flag is HTML's ("sandboxed downloads", 7.1.5; 7.4.5 step 5.5.2), and
+    # each passes whole in one browser at least (wpt.fyi stable, the aligned runs of 2026-12-18: Chrome 159, Firefox 162, Safari 27.3).
+    ('html/semantics/embedded-content/the-area-element/area-download-click.html', "an area's download"),
+    ('html/semantics/embedded-content/the-iframe-element/iframe_sandbox_anchor_download_allow_downloads.tentative.html', "a sandboxed frame's downloads"),
+    ('html/semantics/embedded-content/the-iframe-element/iframe_sandbox_anchor_download_block_downloads.tentative.html', "a sandboxed frame's downloads"),
+    ('html/semantics/embedded-content/the-iframe-element/iframe_sandbox_navigation_download_allow_downloads.sub.tentative.html', "a sandboxed frame's downloads"),
+    ('html/semantics/embedded-content/the-iframe-element/iframe_sandbox_navigation_download_block_downloads.sub.tentative.html', "a sandboxed frame's downloads"),
+    ('html/semantics/embedded-content/the-iframe-element/iframe_sandbox_window_open_download_allow_downloads.tentative.html', "a sandboxed frame's downloads"),
+    ('html/semantics/embedded-content/the-iframe-element/iframe_sandbox_window_open_download_block_downloads.tentative.html', "a sandboxed frame's downloads"),
+    ('html/semantics/text-level-semantics/the-a-element/a-download-click', "a hyperlink's download"),
     # Media elements and text tracks (the integrator, 2026-11-23, lane vtt1's survey: 312 testharness
     # sources, 7 tentative out by the blanket rule; reftests and crashtests are not testharness). A file that
     # only waits on a video or non-WAV audio decoder is needs-decoder in tools/wpt_gate_exemptions.txt.
@@ -1774,8 +1794,6 @@ EXCLUDE = [
     ('dom/events/scrolling/wheel-event-transactions-basic.html', 'a wheel that keeps its first target from one action of the driver to the next, which only Firefox does in each case'),
     ('dom/events/scrolling/wheel-event-transactions-target-elements.html', 'a wheel that keeps its first target from one action of the driver to the next, which only Firefox does in each case'),
     ('dom/events/scrolling/wheel-event-transactions-target-resize.html', 'a wheel that keeps its first target from one action of the driver to the next, which only Firefox does in each case'),
-    ('dom/nodes/moveBefore/continue-css-transition-transform.html', 'the transforms of a box in its client rectangles (GitHub #513)'),
-    ('html/browsers/browsing-the-web/scroll-to-fragid/html-fragment-in-svg-foreign-object-scrolls-ancestors.html', 'the layout of HTML in a foreignObject (GitHub #1117)'),
     ('html/browsers/browsing-the-web/scroll-to-fragid/scroll-position-vertical-lr.html', 'the lines of a vertical writing mode, which the layout has not'),
     ('html/browsers/browsing-the-web/scroll-to-fragid/scroll-position-vertical-rl.html', 'the lines of a vertical writing mode, which the layout has not'),
     ('html/semantics/embedded-content/the-video-element/video-loading-lazy-load-when-visible.html', 'a decoder for WebM'),
@@ -1883,6 +1901,12 @@ EXCLUSION_EXCEPTIONS = {
     # The key formats raw-secret and raw-public for the algorithms of the Web Cryptography specification itself (#728):
     # Chrome and Firefox pass it whole.
     'WebCryptoAPI/modern-algos/import_export/raw_format_aliases.https.any.js': 'WebCryptoAPI/modern-algos/',
+    # What a table's attributes make of its computed styles (#1374, #1375).
+    'html/rendering/non-replaced-elements/tables/table-border-attributes-computed-style.html': 'html/rendering/',
+    'html/rendering/non-replaced-elements/tables/table-border-color-not-inherited.html': 'html/rendering/',
+    'html/rendering/non-replaced-elements/tables/table-bordercolor-default.html': 'html/rendering/',
+    'html/rendering/non-replaced-elements/tables/table-rules-computed-style.html': 'html/rendering/',
+    'html/rendering/non-replaced-elements/tables/table-ua-stylesheet.html': 'html/rendering/',
 }
 
 

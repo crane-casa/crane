@@ -1,6 +1,7 @@
 # Workflow: A Zig built for the native macOS target runs only on that macOS or newer
 
 **Date**: 2026-11-21
+**Status** (2026-12-25): Crane builds with the published Zig 0.17.1, whose program for arm64 Macs ziglang.org builds for macOS 15 and newer (`minos 15.0`); the workflow that packaged a build of our own (build-zig-toolchain.yml) is gone. The rule holds for any compiler that is built on a Mac.
 **Lesson**: A Zig compiler built with no `-Dtarget` on a Mac carries the build host's macOS as its minimum version. To run it anywhere else (GitHub's macOS runners), rebuild it with an explicit deployment target, `-Dtarget=aarch64-macos.14.0-none`, and bootstrap that build from the pinned compiler itself, not from the released 0.17.0.
 
 **Why**: When the target is native, Zig sets the deployment target to the running OS. The pool's pinned 0.17.1-dev+77c319a0f0 was built that way on macOS 27 and stamps `LC_BUILD_VERSION minos 27.0.1`. dyld will not launch that binary on macOS 14, 15 or 26. An explicit target makes it a cross-link against Zig's bundled `lib/libc/darwin/SDKSettings.json`. The pinned tree's copy is only `{"Version":"27.0"}`, and the released 0.17.0's linker, used as the bootstrap, rejects it ("failed to parse Darwin SDK settings: 'MinimalDisplayName' missing"). That is the "explicit -Dtarget failed at the link" which tmp/remote/build-zig017x.sh records. The pinned compiler's own linker reads its own lib.

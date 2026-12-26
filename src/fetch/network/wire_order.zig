@@ -54,6 +54,10 @@ pub const Initiator = enum {
     worker_script,
     /// A CORS-preflight request.
     preflight,
+    /// A request that a client of the fetch observer held and let go with a
+    /// list of its own (told_headers.zig `continued`): L1 is that list, in the
+    /// client's order, but for a referrer, which stands where L3 puts it.
+    client,
 };
 
 pub const Facts = struct {
@@ -91,7 +95,7 @@ pub fn order(allocator: std.mem.Allocator, comptime Header: type, headers: []Hea
         // The renderer's map: the request's own fields in their order, then
         // the hints, then User-Agent (header_map_order.zig says why this
         // order). A navigation has no map: the browser builds its fields.
-        if (facts.initiator != .navigation) {
+        if (facts.initiator != .navigation and facts.initiator != .client) {
             const names = try a.alloc([]const u8, headers.len);
             defer a.free(names);
             const members = try a.alloc(usize, headers.len);
@@ -258,6 +262,10 @@ fn classify(field: Field, i: usize, facts: Facts) Key {
             if (listed and !(facts.accept_language_by_fetch and field == .accept_language)) return at(1, 0, i);
             if (!listed and field == .origin) return at(2, 0, i);
             if (facts.initiator == .worker_script and field == .user_agent) return at(3, 1, i);
+        },
+        .client => {
+            if (listed and field != .referer) return at(1, 0, i);
+            if (field == .user_agent) return at(3, 1, i);
         },
         .preflight => invariant.fail(@src(), "a preflight is ordered by preflightRank, never classified"),
     }
