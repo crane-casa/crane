@@ -3,11 +3,16 @@
 //!
 //!     zig build random-pages
 //!     ./zig-out/bin/random_pages --chrome=<binary> --crane=<binary> --font=<Ahem.ttf> --out=<dir> [--firefox=<binary>]
-//!                                [--seed=<n>] [--cases=<n>] [--parts=<n>] [--shrink=<n>] [--batch=<n>]
+//!                                [--safari=<program>] [--seed=<n>] [--cases=<n>] [--parts=<n>] [--shrink=<n>] [--batch=<n>]
 //!
-//! With `--firefox` a case differs only where Chrome and Firefox agree and Crane does not (GitHub #1540). Where the two have boxes
-//! of their own a text leaves it open, or one of them is wrong; a page on which they agree has a right answer, whether a text says
-//! it or not. So it is one of the checks before a release (docs/releasing.md), and ends with 1 where a case differs.
+//! With `--firefox` and `--safari` a case differs only where all that were asked agree and Crane does not (GitHub #1540). Where they
+//! have boxes of their own a text leaves it open, or one of them is wrong; a page on which they agree has a right answer, whether a
+//! text says it or not. So it is one of the checks before a release (docs/releasing.md), and ends with 1 where a case differs. The
+//! report also says of how many cases two of the three agree against the third, and with whom Crane is there: which of them is
+//! right is for the text to say, and no reason to change anything by itself.
+//!
+//! No program starts a Safari and prints a page, as Chrome does by an option. `--safari` names one that is given the path of a page,
+//! shows it in the WebKit of the system (a WKWebView of 800 by 600 px), and prints the text of the page's `#said` once it is there.
 //!
 //! A piece ("case") is a few elements in a formatting context of its own, 320 px wide: floats, margins, `clear`, inline boxes and
 //! lists, and with `--parts=2` tables, flex containers, more inline-blocks, percentages, least and largest sizes and positioned
@@ -20,7 +25,7 @@
 //! with `--dump-dom`: nothing else is asked of either. A case that differs is taken apart (`smaller`): an element, a declaration or
 //! a word less, as long as it still differs. What is left is put with those that need the same declarations - a kind.
 //!
-//! `<out>/report.txt` has the share of the cases that differ, and by kind how many, with the smallest one and both answers;
+//! `<out>/report.txt` has the share of the cases that differ, and by kind how many, with the smallest one and each one's answer;
 //! `<out>/<n>.html` has that one as a page.
 //!
 //! Beside another job of the host its answers are the same: it measures no time.
@@ -506,12 +511,31 @@ fn same(a: []const u8, b: []const u8) bool {
     return within(a, b, 1);
 }
 
-/// Whether a case is one that Crane has to have another answer for: as Chrome answers it or, where `firefox` was asked too, as both do. That one counts in
-/// 60ths of a pixel, so what it adds up is 4 64ths away at the most.
-fn isDefect(chrome: []const u8, firefox: ?[]const u8, crane: []const u8) bool {
-    if (firefox) |other| if (!within(chrome, other, 4) or within(crane, other, 4)) return false;
+/// Whether a case is one that Crane has to have another answer for: as Chrome answers it or, where Firefox and Safari were asked too (`others`), as all of them do.
+/// Firefox counts in 60ths of a pixel, so what it adds up is 4 64ths away at the most.
+fn isDefect(chrome: []const u8, others: []const []const u8, crane: []const u8) bool {
+    for (others) |other| if (!within(chrome, other, 4) or within(crane, other, 4)) return false;
     return !same(chrome, crane);
 }
+
+/// Of the cases on which two of three browsers agree and the third does not: how many each one is alone in, and where Crane is with the two, with that one, or with
+/// nobody.
+const Alone = struct {
+    chrome: Sides = .{},
+    firefox: Sides = .{},
+    safari: Sides = .{},
+
+    const Sides = struct { count: usize = 0, with_two: usize = 0, with_one: usize = 0 };
+
+    fn add(self: *Alone, chrome: []const u8, firefox: []const u8, safari: []const u8, crane: []const u8) void {
+        const c_f = within(chrome, firefox, 4);
+        const c_s = within(chrome, safari, 4);
+        const f_s = within(firefox, safari, 4);
+        const sides, const two, const one = if (f_s and !c_f and !c_s) .{ &self.chrome, safari, chrome } else if (c_s and !c_f and !f_s) .{ &self.firefox, chrome, firefox } else if (c_f and !c_s and !f_s) .{ &self.safari, chrome, safari } else return;
+        sides.count += 1;
+        if (within(two, crane, 4)) sides.with_two += 1 else if (within(one, crane, 4)) sides.with_one += 1;
+    }
+};
 
 fn within(a: []const u8, b: []const u8, units: u64) bool {
     if (std.mem.eql(u8, a, b)) return true;
@@ -548,8 +572,9 @@ fn sameShape(a: []const u8, b: []const u8) bool {
 const Options = struct {
     chrome: []const u8 = "",
     crane: []const u8 = "",
-    /// Where it is asked too, only a case that it and Chrome agree on differs.
+    /// Where one of these is asked too, only a case that all agree on differs.
     firefox: []const u8 = "",
+    safari: []const u8 = "",
     font: []const u8 = "",
     out: []const u8 = "",
     seed: u64 = 1,
@@ -564,7 +589,7 @@ const Options = struct {
 
 const usage =
     \\usage: random_pages --chrome=<binary> --crane=<binary> --font=<Ahem.ttf> --out=<dir> [--firefox=<binary>]
-    \\                    [--seed=<n>] [--cases=<n>] [--parts=<n>] [--shrink=<n>] [--batch=<n>]
+    \\                    [--safari=<program>] [--seed=<n>] [--cases=<n>] [--parts=<n>] [--shrink=<n>] [--batch=<n>]
     \\
 ;
 
@@ -594,6 +619,7 @@ const Browsers = struct {
     chrome_said: []const []const u8 = &.{},
     crane_said: []const []const u8 = &.{},
     firefox_said: ?[]const []const u8 = null,
+    safari_said: ?[]const []const u8 = null,
 
     fn oracle(self: *Browsers) Oracle {
         return .{ .context = self, .differ = &ask };
@@ -604,6 +630,7 @@ const Browsers = struct {
         const chrome_said = try arena.alloc([]const u8, cases.len);
         const crane_said = try arena.alloc([]const u8, cases.len);
         const firefox_said: ?[][]const u8 = if (self.options.firefox.len != 0) try arena.alloc([]const u8, cases.len) else null;
+        const safari_said: ?[][]const u8 = if (self.options.safari.len != 0) try arena.alloc([]const u8, cases.len) else null;
         var at: usize = 0;
         while (at < cases.len) : (at += self.options.batch) {
             const some = cases[at..@min(cases.len, at + self.options.batch)];
@@ -619,11 +646,21 @@ const Browsers = struct {
             @memcpy(chrome_said[at..][0..some.len], try self.said("chrome", arena, by_chrome, some.len));
             @memcpy(crane_said[at..][0..some.len], try self.said("crane", arena, by_crane, some.len));
             if (firefox_said) |out_of| @memcpy(out_of[at..][0..some.len], try self.said("firefox", arena, try self.askFirefox(arena, folder, url), some.len));
+            if (safari_said) |out_of| @memcpy(out_of[at..][0..some.len], try self.said("safari", arena, try self.dump(arena, &.{ self.options.safari, real }), some.len));
         }
-        for (chrome_said, crane_said, out, 0..) |a, b, *differs, i| differs.* = isDefect(a, if (firefox_said) |said_there| said_there[i] else null, b);
+        for (chrome_said, crane_said, out, 0..) |a, b, *differs, i| {
+            var others: [2][]const u8 = undefined;
+            var count: usize = 0;
+            for ([_]?[][]const u8{ firefox_said, safari_said }) |its| if (its) |said_there| {
+                others[count] = said_there[i];
+                count += 1;
+            };
+            differs.* = isDefect(a, others[0..count], b);
+        }
         self.chrome_said = chrome_said;
         self.crane_said = crane_said;
         self.firefox_said = firefox_said;
+        self.safari_said = safari_said;
     }
 
     /// What Firefox prints of the page at `url`, with a profile in `folder` that lets a page print and close its window.
@@ -681,6 +718,10 @@ pub fn main(init: std.process.Init) !void {
     for (cases, differs) |case, yes| if (yes) try found.append(arena, case);
     const all = found.items.len;
     std.debug.print("random_pages: {d} of {d} cases differ, seed {d}\n", .{ all, cases.len, options.seed });
+    var alone: Alone = .{};
+    if (browsers.firefox_said) |by_firefox| if (browsers.safari_said) |by_safari| {
+        for (browsers.chrome_said, by_firefox, by_safari, browsers.crane_said) |a, b, c, own| alone.add(a, b, c, own);
+    };
 
     const some = found.items[0..@min(all, options.shrink)];
     try shrink(arena, browsers.oracle(), some, 60);
@@ -708,16 +749,21 @@ pub fn main(init: std.process.Init) !void {
     var report: Io.Writer.Allocating = .init(arena);
     const w = &report.writer;
     try w.print("seed {d}, parts {d}: {d} of {d} cases differ ({d:.2}%), {d} of them made smaller, on {d} pages\n", .{ options.seed, options.parts, all, cases.len, 100 * @as(f64, @floatFromInt(all)) / @as(f64, @floatFromInt(@max(1, cases.len))), some.len, browsers.pages });
+    if (options.firefox.len != 0 and options.safari.len != 0) inline for (.{ "chrome", "firefox", "safari" }, .{ "Chrome", "Firefox", "Safari" }) |field, name| {
+        const sides = @field(alone, field);
+        try w.print("{s} alone against the other two: {d}. Crane is with the two in {d} of them, with {s} in {d}, with nobody in {d}\n", .{ name, sides.count, sides.with_two, name, sides.with_one, sides.count - sides.with_two - sides.with_one });
+    };
     for (kinds.items, 1..) |kind, n| {
         const text = try markup(arena, some[kind.smallest]);
         try w.print("\n{d}. {s}: {d} of {d}\n   {s}\n   Chrome  {s}\n", .{ n, kind.name, kind.count, some.len, text, try inPixels(arena, browsers.chrome_said[kind.smallest]) });
         if (browsers.firefox_said) |said| try w.print("   Firefox {s}\n", .{try inPixels(arena, said[kind.smallest])});
+        if (browsers.safari_said) |said| try w.print("   Safari  {s}\n", .{try inPixels(arena, said[kind.smallest])});
         try w.print("   Crane   {s}\n", .{try inPixels(arena, browsers.crane_said[kind.smallest])});
         try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fmt.allocPrint(arena, "{s}/{d}.html", .{ options.out, n }), .data = try page(arena, browsers.font, &.{some[kind.smallest]}) });
     }
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fmt.allocPrint(arena, "{s}/report.txt", .{options.out}), .data = report.written() });
     std.debug.print("{s}", .{report.written()});
-    if (options.firefox.len != 0 and all != 0) std.process.exit(1);
+    if ((options.firefox.len != 0 or options.safari.len != 0) and all != 0) std.process.exit(1);
 }
 
 /// An answer for a person: pixels, an element's rectangles between bars.
@@ -821,18 +867,39 @@ test "two answers are the same but for a 64th of a pixel, and are not where one 
     try testing.expect(same("1;;", "1;;"));
 }
 
-test "with a second browser a case differs only where the two agree and Crane does not" {
+test "with a second and a third browser a case differs only where they agree and Crane does not" {
     const chrome = "1280;0,0,640,1280;";
     // Nobody else is asked.
-    try testing.expect(isDefect(chrome, null, "1280;0,2,640,1280;"));
-    try testing.expect(!isDefect(chrome, null, "1280;0,1,640,1280;"));
-    // It counts in 60ths.
-    try testing.expect(isDefect(chrome, "1280;0,3,640,1281;", "1280;0,64,640,1280;"));
-    // The two have boxes of their own, and Crane one of the two, or a third one.
-    try testing.expect(!isDefect(chrome, "1280;0,64,640,1280;", "1280;0,64,640,1280;"));
-    try testing.expect(!isDefect(chrome, "1280;0,64,640,1280;", "1280;0,32,640,1280;"));
+    try testing.expect(isDefect(chrome, &.{}, "1280;0,2,640,1280;"));
+    try testing.expect(!isDefect(chrome, &.{}, "1280;0,1,640,1280;"));
+    // Firefox counts in 60ths.
+    try testing.expect(isDefect(chrome, &.{"1280;0,3,640,1281;"}, "1280;0,64,640,1280;"));
+    try testing.expect(isDefect(chrome, &.{ "1280;0,3,640,1281;", chrome }, "1280;0,64,640,1280;"));
+    // They have boxes of their own, and Crane those of one of them, or others.
+    try testing.expect(!isDefect(chrome, &.{"1280;0,64,640,1280;"}, "1280;0,64,640,1280;"));
+    try testing.expect(!isDefect(chrome, &.{"1280;0,64,640,1280;"}, "1280;0,32,640,1280;"));
+    try testing.expect(!isDefect(chrome, &.{ chrome, "1280;0,64,640,1280;" }, "1280;0,32,640,1280;"));
     // Between the two, where they count in other units.
-    try testing.expect(!isDefect(chrome, "1280;0,3,640,1280;", "1280;0,2,640,1280;"));
+    try testing.expect(!isDefect(chrome, &.{"1280;0,3,640,1280;"}, "1280;0,2,640,1280;"));
+}
+
+test "a case on which one of three browsers is alone counts for that one, and for who Crane is with" {
+    const a = "1280;0,0,640,1280;";
+    const b = "1280;0,64,640,1280;";
+    const c = "1280;0,32,640,1280;";
+    var alone: Alone = .{};
+    // The three agree, or each has boxes of its own: nobody is alone.
+    alone.add(a, a, a, b);
+    alone.add(a, b, c, a);
+    alone.add(a, b, b, b);
+    alone.add(a, b, a, b);
+    alone.add(a, a, b, c);
+    alone.add(a, a, b, a);
+    try testing.expectEqual(Alone{
+        .chrome = .{ .count = 1, .with_two = 1 },
+        .firefox = .{ .count = 1, .with_one = 1 },
+        .safari = .{ .count = 2, .with_two = 1 },
+    }, alone);
 }
 
 test "a browser's answer is found in the page that it printed" {
