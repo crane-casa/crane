@@ -1,6 +1,7 @@
 //! engine.killAgent (GitHub #1587) that meets a callback which native code calls from a microtask, as a stream calls its source. The kill ends that call. The
 //! native code goes on, and its next call of V8 that prepares for script clears what is pending, the end that was asked for among it. The rest of the checkpoint
-//! does not run either, though it is script that queues itself for ever: a killed agent asks again after each microtask of the host's (`runHostMicrotasks`).
+//! does not run either, though it is script that queues itself for ever: a killed agent asks again after each callback that it cuts short or does not begin
+//! (`noteCutShort`), and after each microtask of the host's (`runHostMicrotasks`).
 //!
 //! The kill is asked for inside the callback, by a function of the host's, and what runs on counts itself and ends after a while: no other thread, no clock.
 const std = @import("std");
@@ -30,6 +31,7 @@ const Page = struct {
     kill: runtime.BuiltinFunction = undefined,
     tick: runtime.BuiltinFunction = undefined,
     queue: runtime.BuiltinFunction = undefined,
+    now: runtime.BuiltinFunction = undefined,
     callback: ?protocol.Owned = null,
     turns: usize = 0,
     /// The host's microtasks that called the callback, and those whose call was ended or refused.
@@ -53,7 +55,8 @@ const Page = struct {
         self.kill = .{ .steps = killSteps, .data = self };
         self.tick = .{ .steps = tickSteps, .data = self };
         self.queue = .{ .steps = queueSteps, .data = self };
-        inline for (.{ "kill", "tick", "queue" }) |name| try protocol.defineBuiltinFunction(self.realm, name, 0, &@field(self, name));
+        self.now = .{ .steps = nowSteps, .data = self };
+        inline for (.{ "kill", "tick", "queue", "now" }) |name| try protocol.defineBuiltinFunction(self.realm, name, 0, &@field(self, name));
     }
 
     fn close(self: *Page) void {
@@ -79,6 +82,12 @@ const Page = struct {
 
     fn queueSteps(data: ?*anyopaque, _: []const runtime.JSValue) runtime.EngineError!runtime.JSValue {
         protocol.queueRealmMicrotask(of(data).realm, &.{ .fulfilled = call, .dropped = dropped }, data) catch return error.OutOfMemory;
+        return .undefined;
+    }
+
+    /// The callback is called here, in the script's own microtask.
+    fn nowSteps(data: ?*anyopaque, _: []const runtime.JSValue) runtime.EngineError!runtime.JSValue {
+        call(data, .undefined);
         return .undefined;
     }
 
@@ -117,16 +126,18 @@ const Page = struct {
 
 test "bst598 kill: a checkpoint ends though the kill meets a callback that native code calls from one of its microtasks" {
     if (comptime protocol.capabilities.agent_kill == .unsupported) return error.SkipZigTest;
-    // One of the host's microtasks before the script's, and a run of three.
-    inline for (.{ "queue(); ", "queue(); queue(); queue(); " }) |begin| {
+    // One of the host's microtasks before the script's; a run of three; and a method that script calls in a microtask of its own, as a stream's iterator is
+    // called, once and again and again.
+    inline for (.{ "queue(); ", "queue(); queue(); queue(); ", "(async () => { await null; now(); })(); ", "(async () => { await null; while (tick()) now(); })(); " }) |begin| {
         var page: Page = .{};
         try page.open();
         defer page.close();
         const turns = try page.turnsOf("(() => { kill(); for (;;) {} })", begin ++ "(async () => { await null; while (tick()) await null; })(); (async () => { await null; while (tick()) await null; })();");
         // (The others of a run may go with the first.)
         try testing.expect(page.called > 0 and page.called == page.ended);
-        if (turns != 0) std.debug.print("{s}: {d} turns after the kill\n", .{ begin, turns });
-        try testing.expectEqual(@as(usize, 0), turns);
+        if (turns > 1) std.debug.print("{s}: {d} turns after the kill\n", .{ begin, turns });
+        // (One that calls the method makes its first turn before the kill.)
+        try testing.expect(turns <= 1);
     }
 }
 
