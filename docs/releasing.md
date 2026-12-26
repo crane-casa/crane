@@ -369,21 +369,23 @@ A run has nine builds: the package check, and the program and the library of eac
 - **A failure stops nothing else**: the other builds go on, and nothing is published.
 - **The log** says in each line which target it is about. What a build writes is in a file of its own while it runs, `crane-<tag>-<target>-<program|library>.build.log` among the run's assets (`~/crane-release-assets/builds/<tag>.staging/`, on the Mac `~/crane-release-assets/dist/`); a failed build's stands in the nightly's log whole and in one piece, whichever host it was on.
 
-Every target of 88c769fb5, made anew by the dry run of 2026-12-25 beside the lanes' builds, with 96 GB free on the Linux host when it began and 39 GB on the Mac:
+The nightly of 2026-12-26 (5789253c5), with 104 GB free on the Linux host when it began, 45 GB on the Mac, and no other build on the Linux host until 2:50 AM:
 
 | Build | Minutes | The most that one process held | Kept free |
 | :--- | ---: | ---: | ---: |
-| Package check | 4 | 7,970 MB | 13 GB |
-| linux-arm64, program | 32 | 31,657 MB | 35 GB |
-| linux-arm64, library | 23 | 32,500 MB | 35 GB |
-| linux-x86_64, program | 30 | 27,484 MB | 31 GB |
-| linux-x86_64, library | 24 | 20,823 MB | 23 GB |
-| macos-arm64, program | 20 | 26,738 MB | 31 GB |
-| macos-arm64, library | 19 | 18,878 MB | 21 GB |
-| macos-x86_64, program | 25 | 14,519 MB | 16 GB |
-| macos-x86_64, library | 15 | 16,360 MB | 18 GB |
+| Package check | 4 | 8,420 MB | 13 GB |
+| linux-arm64, program | 29 | 32,607 MB | 35 GB |
+| linux-arm64, library | 23 | 33,554 MB | 35 GB |
+| linux-x86_64, program | 26 | 26,281 MB | 31 GB |
+| linux-x86_64, library | 17 | 21,797 MB | 23 GB |
+| macos-arm64, program | 24 | 24,623 MB | 28 GB |
+| macos-arm64, library | 21 | 23,872 MB | 27 GB |
+| macos-x86_64, program | 24 | 13,574 MB | 16 GB |
+| macos-x86_64, library | 21 | 14,843 MB | 18 GB |
 
-It took 59 minutes from its start to its last asset, and held the Linux host for 53 of them and the Mac for 54. On the Linux host it had 67 GB in use at most. The nightly of the same commit, an hour later and still one build after another, held the Linux host for 2 hours 16 minutes and the Mac for 79; the one of the day before had held the Linux host for 3 hours 34.
+It was published after 49 minutes, and held the Linux host for 41 of them and the Mac for 46. Beside the lanes' builds the same work took 93 minutes on 2026-12-25 (a dry run of dd86baa82). One build after another, as it was until that day, the nightly held the Linux host for 2 hours 16 minutes and the Mac for 79, and the night before the Linux host for 3 hours 34.
+
+What is kept free is at least a twentieth more than the most that a build of its kind has held in any run (`tests/release/targets_test.zig` has the most of each). The same build holds more on one day than on another: the macos-x86_64 library took 13,309 MB, 16,904 MB and 14,843 MB in three runs of 2026-12-25 and 12-26.
 
 ### Dry runs keep their assets apart
 
