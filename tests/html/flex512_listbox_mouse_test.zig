@@ -211,10 +211,10 @@ fn nothingToChoose() !void {
             grouped,
             &.{
                 .{ "click a", "pd@a md@a focus@s pu@a mu@a input@s=a change@s=a click@a | a" },
-                // (As in Firefox: in Chrome and WebKit nobody hears the mouse there.)
-                .{ "click b", "pd@b md@b pu@b mu@b | a" },
+                // (As in Chrome and WebKit: in Firefox the mouse is heard there.)
+                .{ "click b", "pd@b pu@b | a" },
                 .{ "click g 10 5", "pd@g md@g pu@g mu@g click@g | a" },
-                .{ "click e", "pd@e md@e pu@e mu@e | a" },
+                .{ "click e", "pd@e pu@e | a" },
                 .{ "click s 20 145", "pd@s md@s pu@s mu@s click@s | a" },
                 .{ "click s 3 3", "pd@s md@s pu@s mu@s click@s | a" },
                 .{ "press c", "pd@c md@c | c" },
@@ -238,7 +238,7 @@ fn nothingToChoose() !void {
         },
         // The select is disabled: it scrolls all the same.
         .{ "<select id=s size=6 disabled>${list(12)}</select>", &.{
-            .{ "click o2", "pd@o2 md@o2 pu@o2 mu@o2 | none" },
+            .{ "click o2", "pd@o2 pu@o2 | none" },
             .{ "s.scrollTop = 26", "| none, from 2" },
         } },
         .{
