@@ -3159,7 +3159,7 @@ fn startSharedWorker(
     const owner_sink = if (home) |h| h.sink else creator_sink;
     const registry = if (home) |h| h.scope.of(WorkerRegistry) catch null else WorkerRegistry.of(start.owner_realm);
     start.browser_scope = if (home) |h| h.scope else null;
-    const link = try WorkerLink.create(allocator, owner_sink);
+    const link = try WorkerLink.createIn(start.browser_scope orelse start.owner_realm.browser_scope, allocator, owner_sink);
     // The registry's, the manager's and the thread's references keep it; a
     // shared worker has no object holding an owner side of its own. Its
     // `owner_realm` stays null: no realm's end terminates it - its owner
@@ -4550,7 +4550,7 @@ pub fn startDedicatedWorker(allocator: Allocator, start: *WorkerStart) !*WorkerL
     // go. A realm with none (no event loop made it) runs no worker.
     const owner_sink = start.owner_realm.task_sink orelse return error.NoEventLoop;
     const registry = WorkerRegistry.of(start.owner_realm);
-    const link = try WorkerLink.create(allocator, owner_sink);
+    const link = try WorkerLink.createIn(start.owner_realm.browser_scope, allocator, owner_sink);
     errdefer link.release();
     link.owner_realm = start.owner_realm;
     giveTab(link, start.owner_realm);
@@ -5458,7 +5458,7 @@ pub const StartedServiceWorker = struct {
 /// `start.policy_container` is taken, and the thread owns `start.owner`.
 pub fn startServiceWorker(allocator: Allocator, start: *ServiceWorkerStart) !StartedServiceWorker {
     const registry: ?*WorkerRegistry = if (start.browser_scope) |scope| scope.of(WorkerRegistry) catch null else null;
-    const link = try WorkerLink.create(allocator, start.owner_sink);
+    const link = try WorkerLink.createIn(start.browser_scope, allocator, start.owner_sink);
     errdefer link.release();
     if (registry) |r| try r.register(link);
     errdefer if (registry) |r| r.unregister(link);
