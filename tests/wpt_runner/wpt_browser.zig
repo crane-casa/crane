@@ -96,6 +96,10 @@ pub const WptBrowser = struct {
     allocator: std.mem.Allocator,
     /// Underlying browser instance (manages V8 isolate and event loop)
     browser: *Browser,
+    /// What the browser's web state is in, as that of crane's default context
+    /// (tools/browser_cli.zig defaultProfile): in memory, as with crane's
+    /// --isolated. This holds it, as the Browser does, and lets it go last.
+    profile: *browser_mod.Profile,
     /// WPT root directory for loading scripts
     wpt_root: []const u8,
     /// wptrunner's executors/test-wait.js with its class name filled in
@@ -157,7 +161,13 @@ pub const WptBrowser = struct {
         // (`deinit`) - the console's --download-path.
         // And which of WPT's servers play the local network and the public
         // web (`wpt_address_spaces`).
+        // And a Profile, which each Browser of crane's default context has: its
+        // workers' and stores' memory is another heap than the page's, and what
+        // crosses goes from one to the other (GitHub #1823).
+        const profile = try browser_mod.Profile.create(allocator, .{ .enable_test_utils = true });
+        errdefer profile.release();
         const browser_instance = try Browser.init(allocator, .{
+            .profile = profile,
             .ca_bundle_path = ca,
             .poison_freed_state = poison_freed_state,
             .enable_test_utils = true,
@@ -177,6 +187,7 @@ pub const WptBrowser = struct {
         self.* = WptBrowser{
             .allocator = allocator,
             .browser = browser_instance,
+            .profile = profile,
             .wpt_root = try allocator.dupe(u8, wpt_root),
             .tests_run = 0,
             .client = client,
@@ -357,6 +368,7 @@ pub const WptBrowser = struct {
         self.allocator.free(self.wpt_root);
         const downloads: ?[]u8 = if (self.browser.scope.existing(html.downloads.Store)) |store| if (store.temporary) |folder| self.allocator.dupe(u8, folder) catch null else null else null;
         self.browser.deinit();
+        self.profile.release();
         if (downloads) |folder| {
             host.cwd().deleteTree(host.io(), folder) catch {};
             self.allocator.free(folder);
