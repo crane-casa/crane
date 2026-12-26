@@ -99,22 +99,25 @@ test "a loop around such an array ends when it is asked to, on both sides of V8'
 }
 
 /// `function`, `(n) => ...`, called often with ten turns, then once with 3e7. A function that is called once is compiled from inside its running
-/// loop, and V8 sees nothing then of what stands before that loop, or around it.
+/// loop, and V8 sees nothing then of what stands before that loop, or around it. What it allocates it keeps in `kept`, which optimized code writes
+/// to itself. A store to a property of the global object is a call, and a call hears that the script is to end.
 fn expectWarmFunctionEnds(comptime function: []const u8) !void {
-    try expectEnds(100, "globalThis.warm = " ++ function ++ "; for (let k = 0; k < 20000; k++) warm(10);", "warm(3e7)");
+    try expectEnds(100, "let kept; const warm = " ++ function ++ "; for (let k = 0; k < 20000; k++) warm(10);", "warm(3e7)");
 }
 
 test "a loop that comes after an array that V8 fills with holes itself ends when it is asked to" {
-    try expectWarmFunctionEnds("(n) => { const first = new Array(100).fill(0); let i = 0; for (; i < n; i++) globalThis.kept = [i, first]; return i; }");
+    try expectWarmFunctionEnds("(n) => { const first = new Array(100).fill(0); let i = 0; for (; i < n; i++) kept = [i, first]; return i; }");
 }
 
 test "a loop without end inside a loop of a few turns ends when it is asked to" {
-    try expectWarmFunctionEnds("(n) => { for (let k = 0; k < 10; k++) { let i = 0; while (true) { globalThis.kept = [i, k]; if (++i > n) break; } } return 0; }");
+    // Of a loop of fewer than 80 operations V8 puts several turns into one, and a check stayed in one of those. This one is larger.
+    const twelve = "i, k, i, k, i, k, i, k, i, k, i, k, ";
+    try expectWarmFunctionEnds("(n) => { for (let k = 0; k < 10; k++) { for (let i = 0; i < n; i++) kept = [" ++ twelve ++ twelve ++ twelve ++ twelve ++ "]; } return 0; }");
 }
 
 test "a loop whose counter wraps around, and never comes to its end, ends when it is asked to" {
-    // V8 took it for 647 turns. (`turns` is its end here.)
-    try expectWarmFunctionEnds("(n) => { let turns = 0; for (let i = 2147483000; i <= 2147483647; i = (i + 1) | 0) { globalThis.kept = [i, turns]; if (++turns > n) break; } return turns; }");
+    // 0, 2^30, -2^31, -2^30, 0 again: V8 took it for one turn. (`turns` is its end here.)
+    try expectWarmFunctionEnds("(n) => { let turns = 0; for (let i = 0; i <= 0x40000000; i = (i + 0x40000000) | 0) { kept = [i, turns]; if (++turns > n) break; } return turns; }");
 }
 
 test "a loop around a loop that the script has written itself ends when it is asked to" {
