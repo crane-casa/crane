@@ -361,6 +361,8 @@ pub const Inputs = struct {
     remarks: []const Remark = &.{},
     /// The weeks on a Mac, where Safari runs.
     safari: ?*const Model = null,
+    /// What the latest of them says of itself, below the browsers that ran.
+    week_words: ?[]const u8 = null,
     /// Where the archive's page is, from this page.
     archive_href: []const u8 = "macos/",
 };
@@ -3077,6 +3079,34 @@ test "a week in which a web view stood in for Safari says so, what it lacks, and
     const text = try textOf(a, try sectionOf((try render(a, .{ .linux = &linux, .safari = &try report.build(a, recs.items) }, .{})).index_html, "safari"));
     try expectSays(text, "Safari\u{2019}s times, cycles and instructions are those of its engine in a web view of the system, with the slowing of hidden pages off; Chrome and Firefox run headless. Safari\u{2019}s memory is that of the whole browser.");
     try expectSays(text, "Over 24 tests the web view took 1.01 of Safari\u{2019}s own time, 0.99 of its instructions and 0.96 of its cycles, for Safari\u{2019}s own program is not in it.");
+}
+
+test "the week on a Mac: its own words, and the one test that makes up more than a quarter of a browser's total time (GitHub #1799)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const linux = try report.build(a, (try fiveBrowsers(a, 26, "2026-12-23T18:50:00Z")).items);
+    // Twenty tests of 100 ms, and one that takes Safari 1 s and Crane 100 ms too.
+    var recs: std.ArrayList(journal.Record) = .empty;
+    for ([_]EngineName{ .crane, .safari }) |e| for (0..21) |i| try recs.append(a, try rec(a, .{
+        .round = 1,
+        .time = "2026-12-20T10:00:00Z",
+        .name = e,
+        .version = if (e == .safari) "27.2" else "d7333c983ce",
+        .workload = if (i == 20) "style.toggle" else try std.fmt.allocPrint(a, "dom.t{d}", .{i}),
+        .ms = if (i == 20 and e == .safari) 1000 else 100,
+        .host = mac_host,
+    }));
+    const week = try report.build(a, recs.items);
+    const text = try textOf(a, try sectionOf((try render(a, .{ .linux = &linux, .safari = &week, .week_words = "The Crane here is that night's." }, .{})).index_html, "safari"));
+    try expectSays(text, "Safari 27.2 on an Apple M4 Pro. The Crane here is that night's. One test, style.toggle , is 1.00 of Safari\u{2019}s 3.00 seconds. Wall time 21 tests");
+    // A quarter of the time is not more than that.
+    for (recs.items) |*r| if (r.engine.name == .safari and std.mem.eql(u8, r.workload, "style.toggle")) {
+        r.wall_ms = &.{ 660, 660 };
+    };
+    const even = try textOf(a, try sectionOf((try render(a, .{ .linux = &linux, .safari = &try report.build(a, recs.items) }, .{})).index_html, "safari"));
+    try testing.expect(!has(even, "One test,"));
+    try testing.expect(!has(even, "that night"));
 }
 
 test "Safari, which runs only on macOS, is named at the page's top and in its head as not measured in the round, with a link to its section where there is one (GitHub #1639)" {

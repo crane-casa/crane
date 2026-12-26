@@ -1486,6 +1486,34 @@ test "what the rounds say of themselves is read from their directories, with a j
     }
 }
 
+/// What the newest week below `dir_path` that has a journal says of itself: the
+/// file `remark.txt` beside the journal.
+fn readWeekWords(arena: Allocator, io: Io, dir_path: []const u8) !?[]const u8 {
+    _ = .{ arena, io, dir_path };
+    return null;
+}
+
+test "the words of the newest week on a Mac are read from beside its journal, and none of an older one (GitHub #1799)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    try std.testing.expectEqual(null, try readWeekWords(a, io, dir));
+    for ([_][2][]const u8{ .{ "week-2026-12-13/journal.jsonl", "" }, .{ "week-2026-12-13/remark.txt", "Of the older one.\n" }, .{ "week-2026-12-20/remark.txt", "Of one without a journal.\n" } }) |f| {
+        try tmp.dir.createDirPath(io, std.fs.path.dirname(f[0]).?);
+        try tmp.dir.writeFile(io, .{ .sub_path = f[0], .data = f[1] });
+    }
+    try std.testing.expectEqualStrings("Of the older one.", (try readWeekWords(a, io, dir)).?);
+    try tmp.dir.createDirPath(io, "week-2026-12-26");
+    try tmp.dir.writeFile(io, .{ .sub_path = "week-2026-12-26/journal.jsonl", .data = "" });
+    try std.testing.expectEqual(null, try readWeekWords(a, io, dir));
+    try tmp.dir.writeFile(io, .{ .sub_path = "week-2026-12-26/remark.txt", .data = "Of the newest.\n" });
+    try std.testing.expectEqualStrings("Of the newest.", (try readWeekWords(a, io, dir)).?);
+}
+
 /// How much of its counted profile the build of `binary` could use, by the
 /// report that the build puts beside it, in percent; null where there is none.
 fn countedBeside(arena: Allocator, io: Io, binary: []const u8) !?f64 {
