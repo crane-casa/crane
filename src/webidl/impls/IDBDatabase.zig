@@ -52,6 +52,10 @@ pub const InternalState = struct {
     /// The server closed the connection by force: close is fired once what
     /// ran in it has told its end (`closeEventWhenDone`).
     owes_close_event: bool = false,
+    /// close has not been fired yet, though it may be on its way.
+    hears_close: bool = false,
+    /// Kept for what it listens for (`syncKept`).
+    keep: dom.same_object.Pin = .{},
 
     /// Event handlers (EventHandler = ?*const fn, so null = no handler)
     onabort: typedefs.EventHandler,
@@ -78,6 +82,9 @@ pub fn init(
     const state = instance.getState(StateType);
 
     state.own._internal = null;
+    // `listenersChanged`. It allocates nothing for an object whose chain ran
+    // EventTarget's steps.
+    try dom.event_listener_changes.watch(instance);
     const internal = try allocator.create(InternalState);
     errdefer allocator.destroy(internal);
     const database = try allocator.create(BackendDatabase);
@@ -242,6 +249,7 @@ pub fn call_close(instance: *runtime.Instance) anyerror!void {
     // then lets a request waiting on it go on.
     internal.database.closed = true;
     internal.database.closePending();
+    syncKept(instance, internal);
 }
 
 /// Operation: deleteObjectStore
@@ -257,7 +265,34 @@ pub fn call_deleteObjectStore(instance: *runtime.Instance, name: runtime.DOMStri
 }
 
 pub fn installHooks() void {
+    dom.event_listener_changes.installStep(&listenersChanged);
     dom.indexeddb.installDatabases(.{ .is_closing = isClosing, .set_factory = setFactory, .attach = attachDatabase, .begin_upgrade = beginUpgrade, .end_upgrade = endUpgrade, .transaction_finished = transactionFinished });
+}
+
+/// dom.event_listener_changes: the listeners of `target` are others.
+fn listenersChanged(target: *runtime.Instance) void {
+    const internal = (target.stateAs(State) orelse return).own._internal orelse return;
+    syncKept(target, internal);
+}
+
+/// 4.4: "An IDBDatabase object must not be garbage collected if its associated
+/// connection's close pending flag is false and it has one or more event
+/// listeners registers whose type is one of abort, error, or versionchange."
+/// Pages keep the connection nowhere but in the listener that closes it for a
+/// newer version of the page.
+///
+/// And one that listens for `close` alone, until that is fired: the user clears
+/// the storage, and the page hears of it. Blink keeps an open connection for any
+/// listener at all (IDBDatabase::HasPendingActivity), WebKit for the three types
+/// or a transaction (IDBDatabase::virtualHasPendingActivity), Gecko for none.
+fn syncKept(instance: *runtime.Instance, internal: *InternalState) void {
+    const types = dom.event_listener_types;
+    const wanted = (!internal.database.closed or internal.hears_close) and
+        (types.hasListenersOfType(instance, "versionchange") or types.hasListenersOfType(instance, "close") or
+            types.hasListenersOfType(instance, "abort") or types.hasListenersOfType(instance, "error"));
+    // A keep the engine could not record is not taken: the next change of the
+    // listeners tries again.
+    if (wanted) internal.keep.hold(instance) catch {} else internal.keep.release();
 }
 
 /// An upgrade transaction of this connection finished: its factory's open
@@ -308,6 +343,9 @@ const VersionChange = struct {
         }
         const internal = self.instance.getState(State).own._internal orelse return;
         if (internal.database.closed) return;
+        // Nobody hears it. One that nobody holds may have been collected, and
+        // wait for its end: it is not an event's target any more.
+        if (!dom.event_listener_types.hasListenersOfType(self.instance, "versionchange")) return;
         const event = try interfaces.IDBVersionChangeEvent.call_constructor(realm, runtime.DOMString.initInterned("versionchange"), webidl.Opt(dictionaries.IDBVersionChangeEventInit).passed(.{ .base = .{}, .oldVersion = self.old_version, .newVersion = self.new_version }));
         const root = try engine.retainValue(realm, .{ .instance = event });
         defer root.release();
@@ -334,6 +372,7 @@ fn forcedCloseHook(context: *anyopaque) void {
     const internal = (instance.stateAs(State) orelse return).own._internal orelse return;
     // A page that closed it itself hears no close (ED 2.1.1).
     internal.owes_close_event = !internal.database.closed;
+    internal.hears_close = internal.owes_close_event;
     internal.database.closed = true;
     if (internal.database.version_change_transaction) |upgrade| upgrade.abortByForce();
     for (internal.database.transactions.items) |transaction| transaction.abortByForce();
@@ -361,8 +400,8 @@ fn runsNothing(database: *const BackendDatabase) bool {
 
 const CloseEvent = struct {
     allocator: std.mem.Allocator,
-    /// Nothing holds it for the event: a connection that was collected has no
-    /// listener to hear it.
+    /// Kept for a listener of it (`syncKept`), and by nothing for the event: a
+    /// connection that was collected has none to hear it.
     instance: *runtime.Instance,
     generation: u64,
     realm: runtime.Context,
@@ -381,10 +420,20 @@ const CloseEvent = struct {
 
     fn fire(self: *CloseEvent) !void {
         if (runtime.SlabAllocator.generationOf(self.instance) != self.generation) return;
+        defer self.heard();
+        if (!dom.event_listener_types.hasListenersOfType(self.instance, "close")) return; // As in VersionChange.fire.
         const event = try interfaces.Event.call_constructor(self.realm, runtime.DOMString.initInterned("close"), webidl.Opt(dictionaries.EventInit).passed(.{}));
         const root = try engine.retainValue(self.realm, .{ .instance = event });
         defer root.release();
         _ = try dom.fire_event.dispatchTrusted(self.instance, event);
+    }
+
+    /// It has heard the last event that it can hear.
+    fn heard(self: *CloseEvent) void {
+        if (runtime.SlabAllocator.generationOf(self.instance) != self.generation) return;
+        const internal = (self.instance.stateAs(State) orelse return).own._internal orelse return;
+        internal.hears_close = false;
+        syncKept(self.instance, internal);
     }
 
     fn drop(data: ?*anyopaque) void {
