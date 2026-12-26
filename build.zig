@@ -1136,59 +1136,41 @@ fn sourceFileName(b: *std.Build, path: std.Build.LazyPath, name: []const u8) []c
     return b.pathJoin(&.{ under, own, name });
 }
 
-/// -Dstrip-tests: every test executable whose root module is its own is built
-/// without debug information, and its run is told so. A root that is also part
-/// of another program keeps its own: the graph's `interfaces` is
-/// interfaces-check's root and an import of the snapshot generator, its
-/// `platform` is src-platform's root and an import of the crash report's
-/// fixture, whose test reads symbols - and this compiler crashes in its LLVM
-/// backend on a program whose root keeps debug information that one of its
-/// modules lacks (GitHub #817). A root that says itself that it is not stripped
-/// keeps its own too: its tests read the debug information of the program that
-/// they are. Called once every program exists.
+/// -Dstrip-tests: every test executable is built without debug information, and its
+/// run is told so. A module's own suite has for its root the module that other
+/// programs import, and is stripped with it where every program that has the module
+/// in it and makes code has no debug information either: this compiler crashes in its
+/// LLVM back end on a program whose root keeps what one of its modules lacks (GitHub
+/// #817). -Dstrip-programs leaves few that keep it. A root that says itself that it
+/// is not stripped keeps its own too: its tests read the debug information of the
+/// program that they are. Called once every program exists.
 fn stripTests(b: *std.Build, launch: *const TestLaunch, steps: []const *std.Build.Step) void {
-    var imported: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
-    var pending: std.ArrayList(*std.Build.Module) = .empty;
-    for (launch.test_exes.items) |test_exe| pending.append(b.allocator, test_exe.root_module) catch @panic("OOM");
-    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
-    var stack: std.ArrayList(*std.Build.Step) = .empty;
-    for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
-    while (stack.pop()) |step| {
-        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
-        if (step.cast(std.Build.Step.Compile)) |compile| pending.append(b.allocator, compile.root_module) catch @panic("OOM");
-        stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
-    }
-    while (pending.pop()) |module| for (module.import_table.values()) |import| {
-        if ((imported.getOrPut(b.allocator, import) catch @panic("OOM")).found_existing) continue;
-        pending.append(b.allocator, import) catch @panic("OOM");
-    };
+    var kept: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
+    keepDebugInformation(b, launch, &kept);
     for (launch.test_exes.items, launch.test_runs.items) |test_exe, run| {
-        if (imported.contains(test_exe.root_module) or test_exe.root_module.strip == false) continue;
+        if (kept.contains(test_exe.root_module)) continue;
         test_exe.root_module.strip = true;
         run.addArg("--stripped");
     }
-    var kept: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
-    keepDebugInformation(b, launch, &kept);
     for (steps) |step| checkStripped(b, step, &kept);
 }
 
 /// The modules of every program that makes code and keeps its debug information:
-/// each that is no suite's and not stripped, and a suite's whose root says
-/// `.strip = false`.
+/// each that is not stripped, but for a suite and a tool whose own suite it is (one
+/// root, stripped with it), where that root does not say `.strip = false`. A program
+/// whose binary is asked for is the owner of a generated file, also one that no step
+/// names before the build runs (a fixture's path is an option of the module that
+/// reads it).
 fn keepDebugInformation(b: *std.Build, launch: *const TestLaunch, kept: *std.AutoHashMapUnmanaged(*std.Build.Module, void)) void {
+    var suites: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
+    for (launch.test_exes.items) |test_exe| suites.put(b.allocator, test_exe.root_module, {}) catch @panic("OOM");
     var pending: std.ArrayList(*std.Build.Module) = .empty;
-    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
-    var stack: std.ArrayList(*std.Build.Step) = .empty;
-    for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
-    while (stack.pop()) |step| {
-        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
-        stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
-        const compile = step.cast(std.Build.Step.Compile) orelse continue;
+    for (b.graph.generated_files.items) |owner| {
+        const compile = owner.cast(std.Build.Step.Compile) orelse continue;
         const root = compile.root_module;
-        appendLinked(b, root, &stack);
         // One that nothing asks for its binary makes no code (`addCompileCheck`).
         if (root.strip == true or compile.generated_bin == .none) continue;
-        if (root.strip == null and std.mem.indexOfScalar(*std.Build.Step.Compile, launch.test_exes.items, compile) != null) continue;
+        if (root.strip == null and suites.contains(root)) continue;
         pending.append(b.allocator, root) catch @panic("OOM");
     }
     while (pending.pop()) |module| {
@@ -3323,7 +3305,7 @@ pub fn build(b: *std.Build) void {
     const strip_programs_option = b.option(
         bool,
         "strip-programs",
-        "Build the programs that run Crane without debug information: crane, crane-release, wpt-runner, wpt-runner-bug-finding, gc-bench, crane-webdriver. The compiler does 40 % less work in half of the memory (GitHub #1453) and writes the same machine code. A crash's trace is bare addresses, which `zig build crash-symbols` reads with a build of the same commit made without this option (docs/building.md, \"A crash of a stripped program\"). Never for what ships (default: false)",
+        "Build the programs that run Crane without debug information: crane, crane-release, wpt-runner, wpt-runner-bug-finding, gc-bench, crane-webdriver, and crane-lib. The compiler does 40 % less work in half of the memory (GitHub #1453) and writes the same machine code. A crash's trace is bare addresses, which `zig build crash-symbols` reads with a build of the same commit made without this option (docs/building.md, \"A crash of a stripped program\"). Never for what ships (default: false)",
     ) orelse false;
     const strip_programs = strip_programs_option and !sanitize_thread_option;
     // -Dchannel: the release channel the crane CLI is built for
@@ -5388,6 +5370,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/lib_exports.zig"),
         .target = target,
         .optimize = optimize,
+        .strip = if (strip_programs) true else null,
     });
 
     // Add all module imports
