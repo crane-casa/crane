@@ -213,7 +213,7 @@ test "an entry's bytes read back as the same request and response" {
     entry.request.reload_navigation = true;
     const bytes = try records.encode(a, &entry);
     defer a.free(bytes);
-    var back = try records.decode(a, bytes);
+    var back = try records.decode(a, bytes, .read);
     defer back.deinit(a);
     try testing.expectEqualStrings("https://a.test/r#f", back.request.url);
     try testing.expectEqualStrings("Accept", back.request.headers[0].name);
@@ -221,7 +221,7 @@ test "an entry's bytes read back as the same request and response" {
     try testing.expectEqual(@as(u16, 404), back.response.status);
     try testing.expect(back.response.body == null);
     try testing.expectEqual(@as(usize, 2), back.response.headers.len);
-    try testing.expectError(error.Corrupt, records.decode(a, bytes[0 .. bytes.len - 1]));
+    try testing.expectError(error.Corrupt, records.decode(a, bytes[0 .. bytes.len - 1], .read));
 }
 
 test "a router rule's cache source looks in every cache of the storage key, in order, past one that has no match" {

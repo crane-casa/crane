@@ -50,6 +50,13 @@ pub const InternalState = struct {
     /// script lets go of it, as in the browsers.
     keeps_signal: bool = false,
 
+    /// The first read of the signal by a page put it into the place of the
+    /// controller's wrapper (`first_signal`). An edge that is drawn elsewhere
+    /// may be a property of the wrapper's instead (a Browser that has an
+    /// isolated world), and the place has what it had: nothing, or the reason
+    /// of an abort() that came first.
+    signal_in_place: bool = false,
+
     /// A page's abort() came before anybody asked for the signal
     /// (`direct_abort`), which has not been told of it: there is none yet, or
     /// the one read that makes it is under way (`first_signal`). Until then the
@@ -67,7 +74,7 @@ pub const InternalState = struct {
     pub fn endsPlainly(state: anytype) bool {
         comptime {
             runtime.endKnowsFields(@TypeOf(state.own), &.{});
-            runtime.endKnowsFields(InternalState, &.{ "signal", "keeps_signal", "aborted", "signal_generation" });
+            runtime.endKnowsFields(InternalState, &.{ "signal", "keeps_signal", "signal_in_place", "aborted", "signal_generation" });
         }
         const self: *const InternalState = &state._embedded;
         return self.signal == null or self.keeps_signal;
@@ -202,6 +209,12 @@ pub const first_signal = struct {
     /// Where the signal's wrapper takes over what the controller's had in that field before it, when there was something.
     pub const passed_on = abort_algorithms.reason_place;
 
+    /// Whether the controller's wrapper has the signal's in that field, where every later read finds it. By way of the signal and the
+    /// record of its wrapper a read in a loop took 179 instructions, and Chrome's 161 (GitHub #928).
+    pub inline fn inOwner(state: *const State) bool {
+        return state._embedded.signal_in_place;
+    }
+
     pub inline fn make(instance: *runtime.Instance) anyerror!*runtime.Instance {
         return madeSignal(instance, Own.get(instance) orelse return error.InvalidState);
     }
@@ -214,6 +227,7 @@ pub const first_signal = struct {
     pub inline fn name(instance: *runtime.Instance, signal: *runtime.Instance) void {
         const internal = &instance.getState(State)._embedded;
         internal.keeps_signal = true;
+        internal.signal_in_place = true;
         if (!internal.aborted) return;
         internal.aborted = false;
         abort_algorithms.signalAbortInPlace(signal);

@@ -61,6 +61,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
+const engine = @import("engine");
 const interfaces = @import("interfaces");
 const character_data = @import("character_data.zig");
 const attribute_names = @import("attribute_names.zig");
@@ -92,6 +93,8 @@ pub const PreparedElements = struct {
     /// Those of custom element definitions, in no order. A definition and a text say which is theirs, with this document's stamp
     /// beside it (Definition.prepared_stamp, CallText.found_stamp): 0 before the first.
     constructed: std.ArrayListUnmanaged(*Constructed) = .empty,
+    /// The place of the one that a construct call asked for last by its class (`definitionConstructedBy`).
+    constructed_last: usize = 0,
     /// Those of the names that no table has and nobody defined, by the name. A text says which is its own with `names_stamp` beside it
     /// (CallText.found_stamp): 0 before the first.
     own_names: std.StringArrayHashMapUnmanaged(OwnName) = .empty,
@@ -384,7 +387,12 @@ fn Like(comptime Interface: type) type {
 /// figure yet, which is the caller's to do, once for as many as it makes (`make`). Null without memory. `State` is the
 /// interface's, or another of its size: it is copied as bytes, and a node's NodeBase is at one place in every State.
 inline fn another(comptime State: type, prepared: *const Prepared, elements: *const PreparedElements, document: *const NodeBase) ?*NodeBase {
-    const storage = prepared.storage orelse storageForCopies(keeperOf(document), prepared.vtable) orelse return null;
+    return anotherIn(State, prepared, elements, document, null);
+}
+
+/// `another` for one who knows whose storage it is written into, `keeper`'s (`keeperOf`).
+inline fn anotherIn(comptime State: type, prepared: *const Prepared, elements: *const PreparedElements, document: *const NodeBase, keeper: ?*const NodeBase) ?*NodeBase {
+    const storage = prepared.storage orelse storageForCopies(keeper orelse keeperOf(document), prepared.vtable) orelse return null;
     const instance = storage.take(State) orelse prepared.fresh(storage.slab) orelse return null;
     instance.ctx = elements.realm;
     const Bytes = [@sizeOf(State)]u8;
@@ -574,7 +582,9 @@ pub fn makeContents(document: *const NodeBase) ?*NodeBase {
     const inert = inertOf(document) orelse return null;
     const elements = of(inert) orelse return null;
     const prepared = elements.fragment orelse return null;
-    const node = another(interfaces.DocumentFragment.State, prepared, elements, inert) orelse return null;
+    // Its storage is with the document that had the inert one made, a live one: this.
+    const node = anotherIn(interfaces.DocumentFragment.State, prepared, elements, inert, if (inert == document) null else document) orelse return null;
+    if (comptime builtin.mode == .debug) invariant.assert(inert == document or keeperOf(inert) == document, @src());
     node.rc_flags.foreign = false;
     instance_bridge.registerCopies(elements.bridge, elements.scope, 1, prepared.bytes);
     refcount.copiesMade(elements.counts, 1);
@@ -849,6 +859,30 @@ pub fn learnConstructed(document: *runtime.Instance, definition: *custom_element
     element_name.retain(one.name());
     definition.prepared_stamp = elements.stamp;
     definition.prepared_place = elements.constructed.items.len - 1;
+}
+
+/// The definition whose class `constructor` is, an object, of those that `document`, a live one, has made an element of before; null for any
+/// other object, and for a class that is asked for more than its identity (Definition.constructs_plainly). BORROWED of the document's registry.
+pub inline fn definitionConstructedBy(document: *const NodeBase, constructor: runtime.JSValue) ?*custom_elements.Definition {
+    const elements = of(document) orelse return null;
+    const all = elements.constructed.items;
+    if (elements.constructed_last < all.len) {
+        const definition = all[elements.constructed_last].definition;
+        if (isClassOf(definition, constructor)) return definition;
+    }
+    return findClass(fieldOf(document).*.?, constructor);
+}
+
+noinline fn findClass(elements: *PreparedElements, constructor: runtime.JSValue) ?*custom_elements.Definition {
+    for (elements.constructed.items, 0..) |one, place| if (isClassOf(one.definition, constructor)) {
+        elements.constructed_last = place;
+        return one.definition;
+    };
+    return null;
+}
+
+inline fn isClassOf(definition: *const custom_elements.Definition, constructor: runtime.JSValue) bool {
+    return definition.constructs_plainly and engine.sameObject(definition.constructorValue(), constructor);
 }
 
 /// The definition of the custom element that `document.createElement(name)` makes, when the document, a live one, has made an element of

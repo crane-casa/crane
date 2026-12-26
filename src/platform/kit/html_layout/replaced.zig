@@ -73,7 +73,7 @@ pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, 
         const all: f64 = room orelse if (style.width.has_percent) 300 else 0;
         break :around .{ all, all / r };
     };
-    return withinLimits(style_mod.bounded(w), style_mod.bounded(h), least, most);
+    return withinLimits(style_mod.bounded(w), style_mod.bounded(h), r, least, most);
 }
 
 /// What `min-content`, `max-content` and `fit-content` say of the least or the largest
@@ -171,22 +171,23 @@ fn keepsRatio(kind: box_tree.Replaced) bool {
     };
 }
 
-/// The table of CSS 2 10.4: `w` by `h`, neither of which the page says, held to
-/// the least and the largest of each with their ratio kept as far as those let
-/// it be.
-fn withinLimits(w: f64, h: f64, least: [2]f64, most: [2]f64) struct { f64, f64 } {
+/// The table of CSS 2 10.4: `w` by `h`, neither of which the page says and whose
+/// `ratio` is that of the two, held to the least and the largest of each with their
+/// ratio kept as far as those let it be. (Both are 0 where a picture that has a ratio
+/// alone asks for no width, so that the limits alone make them.)
+fn withinLimits(w: f64, h: f64, ratio: f64, least: [2]f64, most: [2]f64) struct { f64, f64 } {
     const wide = w > most[0];
     const narrow = w < least[0];
     const high = h > most[1];
     const low = h < least[1];
-    if (wide and high) return if (most[0] / w <= most[1] / h) .{ most[0], @max(least[1], most[0] * h / w) } else .{ @max(least[0], most[1] * w / h), most[1] };
-    if (narrow and low) return if (least[0] / w <= least[1] / h) .{ @min(most[0], least[1] * w / h), least[1] } else .{ least[0], @min(most[1], least[0] * h / w) };
+    if (wide and high) return if (most[0] <= most[1] * ratio) .{ most[0], @max(least[1], most[0] / ratio) } else .{ @max(least[0], most[1] * ratio), most[1] };
+    if (narrow and low) return if (least[0] <= least[1] * ratio) .{ @min(most[0], least[1] * ratio), least[1] } else .{ least[0], @min(most[1], least[0] / ratio) };
     if (narrow and high) return .{ least[0], most[1] };
     if (wide and low) return .{ most[0], least[1] };
-    if (wide) return .{ most[0], @max(most[0] * h / w, least[1]) };
-    if (narrow) return .{ least[0], @min(least[0] * h / w, most[1]) };
-    if (high) return .{ @max(most[1] * w / h, least[0]), most[1] };
-    if (low) return .{ @min(least[1] * w / h, most[0]), least[1] };
+    if (wide) return .{ most[0], @max(most[0] / ratio, least[1]) };
+    if (narrow) return .{ least[0], @min(least[0] / ratio, most[1]) };
+    if (high) return .{ @max(most[1] * ratio, least[0]), most[1] };
+    if (low) return .{ @min(least[1] * ratio, most[0]), least[1] };
     return .{ w, h };
 }
 

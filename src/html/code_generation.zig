@@ -88,7 +88,7 @@ pub fn ensureCanCompileWasmBytes(host: ?*anyopaque, realm: runtime.Context) bool
     const global = trusted_types.globalOf(realm) orelse return true;
     const list = trusted_types.cspListOf(global) orelse return true;
     // 2-4. The policies' part.
-    return csp.code_generation.ensureDoesNotBlockWasmByteCompilation(list, dom.csp_violations.reporterFor(global)) == .allowed;
+    return csp.code_generation.ensureDoesNotBlockWasmByteCompilation(list, dom.csp_violations.throwingReporterFor(global)) == .allowed;
 }
 
 /// CSP 4.4.1 EnsureCSPDoesNotBlockStringCompilation(realm, «»-or-
@@ -113,7 +113,9 @@ pub fn ensureCSPDoesNotBlockStringCompilation(global: *runtime.Instance, code_st
     }
     // 3-6. The policies, read again: the default policy ran script.
     const policies = trusted_types.cspListOf(global) orelse return .allowed;
-    return csp.code_generation.ensureDoesNotBlockStringCompilation(policies, code_string, dom.csp_violations.reporterFor(global));
+    // A timer's caller throws nothing (`timerHandlerAllowed`).
+    const reporter = if (compilation_type == .timer) dom.csp_violations.reporterFor(global) else dom.csp_violations.throwingReporterFor(global);
+    return csp.code_generation.ensureDoesNotBlockStringCompilation(policies, code_string, reporter);
 }
 
 /// CSP 4.4.1 for a timer's string handler `handler` in `global` - compilationType

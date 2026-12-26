@@ -141,7 +141,7 @@ const points = [
   ['outside the svg', '<svg id=s width=50 height=50><rect id=r width=150 height=30 /></svg><svg id=v width=50 height=50 style="overflow: visible"><rect id=q width=150 height=30 /></svg>', [20, 20, 'r s'], [100, 20, ''], [20, 70, 'q v'], [100, 70, '']],
   ['use hit', S2`<defs><rect id=o width=30 height=30 /></defs><use id=u href="#o" x=50 />`, [70, 20, 'u s']],
   ['path rules', S2`<path id=r fill-rule=evenodd d="M0 0H60V60H0zM20 20H40V40H20z" /><line id=l x1=100 y1=10 x2=150 y2=10 stroke=black stroke-width=8 /><polyline id=p points="100,50 150,50 150,90" />`, [18, 18, 'r s'], [38, 38, 's'], [130, 20, 'l s'], [130, 28, 's'], [150, 70, 'p s'], [115, 95, 's']],
-  ['text and image', S2`<image id=i width=40 height=40 /><foreignObject id=f x=60 width=40 height=40><div id=d style="height: 20px"></div></foreignObject>`, [20, 20, 'i s'], [80, 15, 'f s'], [80, 40, 'f s']],
+  ['text and image', S2`<image id=i width=40 height=40 /><foreignObject id=f x=60 width=40 height=40><div id=d style="height: 20px"></div></foreignObject>`, [20, 20, 'i s'], [80, 15, 'd f s'], [80, 40, 'f s']],
   ['html over it', '<svg id=s width=200 height=100><rect id=r width=200 height=100 /></svg><div id=over style="position: absolute; left: 20px; top: 20px; width: 30px; height: 30px"></div>', [15, 15, 'r s'], [30, 30, 'over r s']],
   ['transformed', '<svg id=s width=200 height=100 viewBox="0 0 100 50"><g transform="translate(10 10) rotate(45)"><rect id=r width=20 height=20 /></g></svg>', [28, 48, 'r s'], [48, 33, 's']],
   ['empty places', S2`<path id=r d="" /><rect id=q width=0 height=50 stroke=black />`, [8, 20, 's'], [20, 20, 's']],

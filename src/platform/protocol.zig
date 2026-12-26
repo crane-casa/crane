@@ -1433,6 +1433,8 @@ pub const WebSocketRequest = extern struct {
     url: Str,
     headers: HeaderList = .{},
     network: WebSocketNetworkOptions = .{},
+    /// `webSocketHandshakeText` will be asked for.
+    keeps_text: bool = false,
 };
 
 pub const WebSocketFrameKind = enum(u8) { text, binary, close, ping, pong };
@@ -1444,6 +1446,18 @@ pub const WebSocketHandshake = extern struct {
     head: HttpResponseHead,
     /// The transport verified its handshake (including h1's Accept key).
     verified: bool,
+};
+
+/// The opening handshake as it was on the wire, for whoever shows it to a
+/// client (CDP's Network.webSocket* events). BORROWED until releaseWebSocket.
+pub const WebSocketHandshakeText = extern struct {
+    /// The request's head, from its request line to the empty line. Empty until
+    /// it went out. Over HTTP/2, which has no such text: its fields alone.
+    request: Str = .{},
+    /// The answer's, in the same form.
+    response: Str = .{},
+    /// Why no request went out: no connection could be made.
+    outcome: TransferOutcome = .ok,
 };
 
 /// One chunk of one RFC6455 frame. Bytes refer to the caller's receive buffer.
@@ -1541,6 +1555,11 @@ pub inline fn openWebSocket(allocator: std.mem.Allocator, request: *const WebSoc
 /// above the platform, and must also be processed on a failed handshake.
 pub inline fn pollWebSocketHandshake(socket: *WebSocket) HttpError!?WebSocketHandshake {
     return impl.pollWebSocketHandshake(socket);
+}
+
+/// Of a socket whose request `keeps_text`: what there is of it so far.
+pub inline fn webSocketHandshakeText(socket: *WebSocket) WebSocketHandshakeText {
+    return impl.webSocketHandshakeText(socket);
 }
 
 /// Accept part of a frame without waiting. Retry the remainder with the same
@@ -2634,6 +2653,29 @@ pub const LayoutSource = extern struct {
     /// for a layout, and no report says that a path is another. Optional: nothing is
     /// clipped so.
     clipPathAt: ?*const fn (context: ?*anyopaque, node: LayoutNode, boxes: *const ClipBoxes, x: f64, y: f64) callconv(.c) ClipPathAt = null,
+    /// The foreignObject elements that the drawing of `svg`, an svg element with a box,
+    /// shows, in the order that it paints them in (SVG 2 12.1; GitHub #1117): the count,
+    /// as `children` has it. Each is a block container in the box of `svg`, with the
+    /// style that `style` says and what `children` lists in it: as large as its
+    /// `ForeignBox` says and no other, whatever that is, and seen where its matrix has
+    /// it. `size` is the content box of `svg`, 0 by 0 for who has none yet and asks which
+    /// there are. Of a document: whether there may be any in it, 1 or 0.
+    ///
+    /// Asked for a layout, and again in every pass after it, as no report says that one
+    /// is another: a change of anything that they are read from is reported of its
+    /// element, which has no box. Optional: what is in one has no box.
+    foreignObjects: ?*const fn (context: ?*anyopaque, svg: LayoutNode, size: Size, out: [*]ForeignBox, capacity: u32) callconv(.c) u32 = null,
+};
+
+/// A foreignObject in a drawing (LayoutSource.foreignObjects): how wide and how high its
+/// border box is, in the units of the drawing, and what takes a point from its corner to
+/// one from the corner of the svg element's content box: x to `a` x + `c` y + `e`, y to
+/// `b` x + `d` y + `f`.
+pub const ForeignBox = extern struct {
+    node: LayoutNode,
+    width: f64,
+    height: f64,
+    matrix: extern struct { a: f64, b: f64, c: f64, d: f64, e: f64, f: f64 },
 };
 
 /// The boxes of an element from the corner of its border box, which is as large as

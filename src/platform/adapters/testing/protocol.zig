@@ -578,7 +578,7 @@ pub const protocol = struct {
         // answers none chosen (kit/headless), so an input's picker is
         // dismissed with `cancel`, and only host-chosen files are selected.
         c.file_picker = .emulated;
-        // kit/image_decoding, compiled in: PNG, BMP, GIF, JPEG and SVG.
+        // kit/image_decoding, compiled in: PNG, BMP, GIF, JPEG, WebP, AVIF and SVG.
         c.image_decoding = .native;
         // kit/image_encoding, compiled in: PNG.
         if (image_encoding_built_in) c.image_encoding = .native;
@@ -837,6 +837,7 @@ pub const protocol = struct {
     pub const systemTrustAnchors = trustAnchors;
     pub const openWebSocket = curl.openWebSocket;
     pub const pollWebSocketHandshake = curl.pollWebSocketHandshake;
+    pub const webSocketHandshakeText = curl.webSocketHandshakeText;
     pub const receiveWebSocketFrame = curl.receiveWebSocketFrame;
     pub const sendWebSocketFrame = curl.sendWebSocketFrame;
     pub const closeWebSocket = curl.closeWebSocket;

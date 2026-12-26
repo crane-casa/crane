@@ -323,7 +323,8 @@ fn oneCollectionsDeadWait() !void {
     try page.run(comptime round(a_url));
     try page.run("TestUtils.gc();");
     errdefer std.debug.print("{d} wait\n", .{waiting.resting()});
-    try testing.expect(waiting.resting() >= round_size - 100 and waiting.resting() <= round_size + 100);
+    // (And the newest of the collection before, which no url could be made in yet.)
+    try testing.expect(waiting.resting() >= round_size - 100 and waiting.resting() <= round_size + runtime.DeadObjectStorage.least_age_count + 100);
 }
 
 test "what waits of dead events and URLs is one collection's, both kinds taken together" {

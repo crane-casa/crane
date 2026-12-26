@@ -117,11 +117,11 @@ pub const Load = struct {
     fn done(context: *anyopaque, outcome: fetch.algorithms.FetchError!fetch.algorithms.FetchResult) void {
         const load = of(context);
         // A redirect that the frame's policy refuses.
-        const refused = fetch.algorithms.csp_check.shouldRequestBeBlocked(load.fetch.?.job.request);
+        const by_policy = if (load.fetch.?.job.request.refusal) |refusal| refusal.rule == .csp else false;
         var result = outcome catch return load.end(failure(.failed));
         defer result.deinit();
         const response = result.response;
-        if (response.response_type == .@"error") return load.end(if (refused) .{ .success = false, .netError = -30, .netErrorName = "net::ERR_BLOCKED_BY_CSP" } else failure(response.net_error));
+        if (response.response_type == .@"error") return load.end(failure(if (by_policy) .blocked_by_csp else response.net_error));
         load.answer(response) catch load.end(failure(.failed));
     }
 
@@ -181,10 +181,16 @@ fn numberOf(why: NetError) f64 {
         .aborted => -3,
         .file_not_found => -6,
         .timed_out => -7,
+        .access_denied => -10,
         .blocked_by_client => -20,
+        .blocked_by_response => -27,
+        .blocked_by_csp => -30,
         .blocked_by_orb => -32,
+        .connection_closed => -100,
         .connection_reset => -101,
         .connection_refused => -102,
+        .connection_aborted => -103,
+        .connection_failed => -104,
         .name_not_resolved => -105,
         .internet_disconnected => -106,
         .ssl_protocol_error => -107,

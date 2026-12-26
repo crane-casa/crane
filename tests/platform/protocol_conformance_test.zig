@@ -125,11 +125,12 @@ test "conformance: the bound platform matches every operation" {
     // file is written a piece at a time (6.5: createFile, appendToFile, closeFile,
     // renameFile, makePrivateDirectory; GitHub #707); 285 since measureText (6.9:
     // how far the letters of a style go; GitHub #1167); 286 since textMetrics (6.9:
-    // the metrics of the font that a text is measured with; GitHub #1207); 287 since
-    // mapRect (6.9: a part of the viewport in a box that is transformed, and back;
-    // GitHub #513); 288 since textBoxes (6.9: the pieces of a text on its lines; GitHub
-    // #1191).
-    try testing.expectEqual(@as(usize, 288), count);
+    // the metrics of the font that a text is measured with; GitHub #1207); 287
+    // since webSocketHandshakeText (6.7: the two heads of a WebSocket's
+    // handshake as they were on the wire; GitHub #1300); 288 since mapRect (6.9:
+    // a part of the viewport in a box that is transformed, and back; GitHub #513);
+    // 289 since textBoxes (6.9: the pieces of a text on its lines; GitHub #1191).
+    try testing.expectEqual(@as(usize, 289), count);
 }
 
 test "address space (6.11): this platform reserves, commits, decommits and releases" {
@@ -707,13 +708,13 @@ fn expectDecodes(essence: []const u8, bytes: []const u8, width: u32, height: u32
     try testing.expectEqual(height, header.height);
 }
 
-test "image decoding: PNG, JPEG, GIF, BMP and SVG decode through the bound platform, which says which types it takes" {
+test "image decoding: PNG, JPEG, GIF, BMP, WebP, AVIF and SVG decode through the bound platform, which says which types it takes" {
     if (platform.capabilities.image_decoding == .unsupported) {
         // Only compiled out may a built-in platform lack it (pinned above).
         try testing.expect(comptime compiledOut("image_decoding"));
     } else {
         const allocator = testing.allocator;
-        for ([_][]const u8{ "image/png", "image/apng", "image/jpeg", "image/gif", "image/bmp", "image/x-bmp", "image/x-ms-bmp", "image/svg+xml" }) |essence| {
+        for ([_][]const u8{ "image/png", "image/apng", "image/jpeg", "image/gif", "image/bmp", "image/x-bmp", "image/x-ms-bmp", "image/webp", "image/avif", "image/svg+xml" }) |essence| {
             try testing.expect(platform.imageMimeTypeSupported(platform.Str.from(essence)));
         }
         try testing.expect(!platform.imageMimeTypeSupported(platform.Str.from("image/x-unknown")));
@@ -726,6 +727,8 @@ test "image decoding: PNG, JPEG, GIF, BMP and SVG decode through the bound platf
             .{ .essence = "image/jpeg", .path = "tests/wpt/html/semantics/embedded-content/the-img-element/3.jpg", .width = 650, .height = 470 },
             .{ .essence = "image/gif", .path = "tests/wpt/images/anim-gr.gif", .width = 100, .height = 50 },
             .{ .essence = "image/bmp", .path = "tests/platform/fixtures/image-py-28.bmp", .width = 28, .height = 28 },
+            .{ .essence = "image/webp", .path = "tests/platform/fixtures/webp/lossy-alpha.webp", .width = 37, .height = 23 },
+            .{ .essence = "image/avif", .path = "tests/platform/fixtures/avif/turned-1.avif", .width = 23, .height = 37 },
         };
         for (cases) |case| {
             const bytes = try platform.readFile(allocator, platform.Str.from(case.path), 1 << 22);

@@ -59,6 +59,8 @@ const CallFrame = @import("call_frame.zig").CallFrame;
 const dom = @import("dom");
 const layout = @import("v8_layout.zig");
 const plain_node_wrap = @import("plain_node_wrap.zig");
+const engine = @import("engine");
+const ElementConstruction = @import("protocol_callbacks.zig").ElementConstruction;
 
 // ============================================================================
 // Constructors (WebIDL 3.7.1 "interface object" [[Call]]/[[Construct]])
@@ -609,7 +611,11 @@ fn constructHTMLElement(
 /// False, with nothing done, for any other call.
 fn constructKnownElement(info: *const v8.FunctionCallbackInfo, self: *const Constructor, algorithm: dom_algorithm.Frame) bool {
     const storage = algorithm.storage orelse return false;
-    const known = storage.element_construction orelse return false;
+    if (storage.element_construction) |known| if (constructElementOf(known, info, self)) return true;
+    return constructAnotherElement(info, self, storage);
+}
+
+fn constructElementOf(known: *ElementConstruction, info: *const v8.FunctionCallbackInfo, self: *const Constructor) bool {
     // (A call without `new` has no NewTarget: V8's is undefined.)
     if (known.maker.interface != self.vtable or layout.constructed(info) == null or !layout.newTargetIs(info, known.function)) return false;
     // Step 1: NewTarget is no interface object, for a script wrote it.
@@ -644,6 +650,28 @@ fn constructKnownElement(info: *const v8.FunctionCallbackInfo, self: *const Cons
     };
     known.given = element;
     known.generation = runtime.SlabAllocator.generationOf(element);
+    protocol_agents.countReadPath(isolate, "known_element_constructions");
+    return true;
+}
+
+/// The same for a construct call that a script's own `new` leads to (GitHub #963), or its `Reflect.construct`: the one who constructs is the
+/// page, and what the steps look up the host knows from the last element of the class (engine.HTMLConstructorHooks.another). No handle is
+/// made: NewTarget is compared where the call's frame has it.
+fn constructAnotherElement(info: *const v8.FunctionCallbackInfo, self: *const Constructor, storage: *isolate_templates.IsolateTemplates) bool {
+    if (layout.constructed(info) == null) return false;
+    const record: *protocol_agents.AgentRecord = @ptrCast(@alignCast(storage.agent_record orelse return false));
+    const another = (record.hooks.htmlConstructor orelse return false).another orelse return false;
+    // V8 calls in the interface object's own realm, and the page's: an isolated world has no custom elements (`construct`).
+    const entry = context_manager.callRealm(info) orelse return false;
+    const realm = &entry.runtime_ctx;
+    if (realm.world != engine.main_world) return false;
+    const isolate = layout.isolateOf(info);
+    const table = plain_node_wrap.openedTable(isolate, realm, self.vtable) orelse return false;
+    var word: usize = undefined;
+    const new_target: runtime.JSValue = .{ .handle = .{ .ptr = @ptrCast(layout.newTargetHandle(info, &word)) } };
+    const element = another(record.host, realm, new_target, self.vtable) orelse return false;
+    // 9. A new element: the receiver is its wrapper, and the call's result.
+    if (!plain_node_wrap.takeReceiver(table, isolate, info, dom.node_base.ofState(element.state), element)) invariant.fail(@src(), "something waits for the wrapper of an element that was just made");
     protocol_agents.countReadPath(isolate, "known_element_constructions");
     return true;
 }

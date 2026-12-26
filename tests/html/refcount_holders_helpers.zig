@@ -34,7 +34,18 @@ pub const Page = struct {
     browser: *browser_mod.Browser,
 
     pub fn open() !Page {
-        const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "", .enable_test_utils = true });
+        return openOn(.machine);
+    }
+
+    /// `open` on a clock that stands while a script runs, however long the machine takes for it: for a test that counts what a
+    /// script makes. One that takes 50 ms or more is a long task, whose entry and its attribution are two objects more
+    /// (dom.long_tasks), and of one that takes 5 ms the place is kept where it is defined (dom.script_timing).
+    pub fn openStill() !Page {
+        return openOn(.still);
+    }
+
+    fn openOn(clock: enum { machine, still }) !Page {
+        const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "", .enable_test_utils = true, .platform = .{ .virtual_clock = clock == .still } });
         errdefer browser.deinit();
         try browser.navigate("about:blank", .window);
         const page = browser.current_context orelse return error.NoPage;
