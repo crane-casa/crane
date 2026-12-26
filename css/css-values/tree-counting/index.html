@@ -21,24 +21,36 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../../">Crane WPT results</a></li><li><a href="../../../css/"><code>css/</code></a></li><li><a href="../../../css/css-values/"><code>css-<wbr>values/</code></a></li><li aria-current="page"><code>tree-<wbr>counting/</code></li></ol></nav>
 <h1 class="page-title"><code>css/<wbr>css-<wbr>values/<wbr>tree-<wbr>counting/</code></h1>
 <div class="figures" role="group" aria-label="css/css-values/tree-counting/">
-<p class="figures-main"><span class="fg-pass">47</span><span class="fg-of"> / 47</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div><dt>Failed</dt><dd>0</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>1</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">105</span><span class="fg-of"> / 137</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>32</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>22</dd></div><div class="blk"><dt>Blocking files</dt><dd>1</dd></div></dl>
 </div>
-<p class="figures-ref"><span class="ref-name">Chrome</span> <b>47</b> / 47 WPT subtests passing on the same files, <span class="quiet">none blocking</span></p>
+<p class="figures-ref"><span class="ref-name">Chrome</span> <b>47</b> / 47 WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">21 without a result</span></p>
 </header>
 <div class="boxes">
 <aside class="box conf" aria-label="Conformance of css/css-values/tree-counting/">
-<div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">1 file</span></div>
+<div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">22 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="1 clean, 0 with failures, 0 blocking, 0 with no subtests, 0 not run, of 1 file"><span class="m-clean" style="width:100.000%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>1</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>0</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
+<div class="meter" role="img" aria-label="16 clean, 5 with failures, 1 blocking, 0 with no subtests, 0 not run, of 22 files"><span class="m-clean" style="width:72.727%"></span><span class="m-partial" style="width:22.727%"></span><span class="m-blocking" style="width:4.545%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>16</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>5</dd></div><div class="blk"><dt><span class="key key-blocking"></span>Blocking</dt><dd>1</dd></div><p class="kinds"><b>1</b> NONE-PASSED</p></dl>
 </div>
 </aside>
 <div class="box tests">
-<div class="box-head"><h2 class="box-title">Tests</h2><span class="box-sub">1 test file here</span></div>
+<div class="box-head"><h2 class="box-title">Tests</h2><span class="box-sub">22 test files here</span></div>
 <div class="tf-list has-ref">
 <p class="tf-hint">Each test file opens in place to its subtests, and each subtest that did not pass to its message.</p>
 <div class="tf-head"><span>Test file</span><span>Subtests passing</span><span>Chrome</span><span>Failed</span><span>Standing</span></div>
+<details class="tf" id="calc-sibling-function-in-shadow-dom.html" data-gate="clean" data-pass="3" data-of="3" data-failed="0"><summary><span class="tf-name"><code>calc-<wbr>sibling-<wbr>function-<wbr>in-<wbr>shadow-<wbr>dom.<wbr>html</code></span><span class="tf-n"><b>3</b> / 3<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-values/tree-counting/calc-sibling-function-in-shadow-dom.html"><code>css/<wbr>css-<wbr>values/<wbr>tree-<wbr>counting/<wbr>calc-<wbr>sibling-<wbr>function-<wbr>in-<wbr>shadow-<wbr>dom.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>3 passing subtests</summary><ol class="pass-list"><li>Host children have sibling-index() and sibling-count() based on the DOM tree order</li><li>Shadow children have sibling-index() and sibling-count() based on the DOM tree order</li><li>Direct shadow root children have correct sibling-index() and sibling-count()</li></ol></details>
+</div>
+</div>
+</details>
 <details class="tf" id="calc-sibling-function-parsing.html" data-gate="clean" data-pass="47" data-of="47" data-failed="0" data-ref-pass="47" data-ref-of="47"><summary><span class="tf-name"><code>calc-<wbr>sibling-<wbr>function-<wbr>parsing.<wbr>html</code></span><span class="tf-n"><b>47</b> / 47<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>47</b> / 47</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
@@ -48,6 +60,289 @@
 </dl>
 <div class="run">
 <details class="passing"><summary>47 passing subtests</summary><ol class="pass-list"><li>e.style[&#39;left&#39;] = &quot;calc(1px * sibling-index())&quot; should set the property value</li><li>e.style[&#39;left&#39;] = &quot;calc(1px * sibling-index( ))&quot; should set the property value</li><li>e.style[&#39;left&#39;] = &quot;calc(1em * sibling-index())&quot; should set the property value</li><li>e.style[&#39;left&#39;] = &quot;calc(1rem * sibling-count())&quot; should set the property value</li><li>e.style[&#39;left&#39;] = &quot;calc(1vh * sibling-index())&quot; should set the property value</li><li>e.style[&#39;left&#39;] = &quot;calc(1ch * sibling-count())&quot; should set the property value</li><li>e.style[&#39;left&#39;] = &quot;calc(1% * sibling-index())&quot; should set the property value</li><li>e.style[&#39;left&#39;] = &quot;calc(5% * sibling-count())&quot; should set the property value</li><li>e.style[&#39;left&#39;] = &quot;calc(1px * sibling-index(100px))&quot; should not set the property value</li><li>e.style[&#39;left&#39;] = &quot;calc(1px * sibling-index(1))&quot; should not set the property value</li><li>e.style[&#39;left&#39;] = &quot;calc(10 * sibling-index())&quot; should not set the property value</li><li>e.style[&#39;rotate&#39;] = &quot;calc(10deg * sibling-index())&quot; should set the property value</li><li>e.style[&#39;rotate&#39;] = &quot;calc(sibling-index() * 2rad * pi)&quot; should set the property value</li><li>e.style[&#39;rotate&#39;] = &quot;calc(1turn * sibling-count())&quot; should set the property value</li><li>e.style[&#39;rotate&#39;] = &quot;calc(sibling-count() * 1rad * pi)&quot; should set the property value</li><li>e.style[&#39;rotate&#39;] = &quot;calc(1px * sibling-index())&quot; should not set the property value</li><li>e.style[&#39;rotate&#39;] = &quot;calc(1s * sibling-index())&quot; should not set the property value</li><li>e.style[&#39;z-index&#39;] = &quot;sibling-index()&quot; should set the property value</li><li>e.style[&#39;z-index&#39;] = &quot;sibling-count()&quot; should set the property value</li><li>e.style[&#39;z-index&#39;] = &quot;calc(2 * sibling-index())&quot; should set the property value</li><li>e.style[&#39;z-index&#39;] = &quot;calc(sibling-index())&quot; should set the property value</li><li>e.style[&#39;z-index&#39;] = &quot;calc(sibling-count())&quot; should set the property value</li><li>e.style[&#39;z-index&#39;] = &quot;sibling-index(100px)&quot; should not set the property value</li><li>e.style[&#39;z-index&#39;] = &quot;sibling-count(1)&quot; should not set the property value</li><li>e.style[&#39;opacity&#39;] = &quot;calc(0.1 * sibling-index())&quot; should set the property value</li><li>e.style[&#39;opacity&#39;] = &quot;calc(0.5 * sibling-count())&quot; should set the property value</li><li>e.style[&#39;scale&#39;] = &quot;calc(2 * sibling-index())&quot; should set the property value</li><li>e.style[&#39;scale&#39;] = &quot;calc(0.5 * sibling-count())&quot; should set the property value</li><li>e.style[&#39;opacity&#39;] = &quot;calc(1ms * sibling-index())&quot; should not set the property value</li><li>e.style[&#39;opacity&#39;] = &quot;calc(1px * sibling-count())&quot; should not set the property value</li><li>e.style[&#39;animation-duration&#39;] = &quot;calc(1s * sibling-index())&quot; should set the property value</li><li>e.style[&#39;animation-duration&#39;] = &quot;calc(1s * sibling-count( ))&quot; should set the property value</li><li>e.style[&#39;animation-duration&#39;] = &quot;calc(100ms * sibling-count())&quot; should set the property value</li><li>e.style[&#39;animation-duration&#39;] = &quot;calc(0.5s * sibling-index())&quot; should set the property value</li><li>e.style[&#39;animation-duration&#39;] = &quot;calc(250ms * sibling-index())&quot; should set the property value</li><li>e.style[&#39;animation-duration&#39;] = &quot;calc(1px * sibling-index())&quot; should not set the property value</li><li>e.style[&#39;animation-duration&#39;] = &quot;calc(1deg * sibling-index())&quot; should not set the property value</li><li>e.style[&#39;color&#39;] = &quot;color(srgb calc(0.1 * sibling-index()) 0.5 0.5)&quot; should set the property value</li><li>e.style[&#39;color&#39;] = &quot;color(srgb 0 calc(0.1 * sibling-count()) 0.5)&quot; should set the property value</li><li>e.style[&#39;color&#39;] = &quot;color(srgb 0 0 calc(0.1 * sibling-index()))&quot; should set the property value</li><li>e.style[&#39;color&#39;] = &quot;color(srgb 0.5 0.5 0.5 / calc(0.1 * sibling-count()))&quot; should set the property value</li><li>e.style[&#39;color&#39;] = &quot;oklch(calc(0.1 * sibling-index()) 0.2 180)&quot; should set the property value</li><li>e.style[&#39;color&#39;] = &quot;oklch(0.5 calc(0.05 * sibling-count()) 180)&quot; should set the property value</li><li>e.style[&#39;color&#39;] = &quot;oklch(0.5 0.2 calc(30deg * sibling-index()))&quot; should set the property value</li><li>e.style[&#39;color&#39;] = &quot;oklch(0.5 0.2 180 / calc(0.1 * sibling-index()))&quot; should set the property value</li><li>e.style[&#39;color&#39;] = &quot;color(srgb calc(1px * sibling-index()) 0 0)&quot; should not set the property value</li><li>e.style[&#39;color&#39;] = &quot;oklch(calc(1px * sibling-index()) 0 0)&quot; should not set the property value</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="calc-sibling-function.html" data-gate="partial" data-pass="6" data-of="7" data-failed="1"><summary><span class="tf-name"><code>calc-<wbr>sibling-<wbr>function.<wbr>html</code></span><span class="tf-n"><b>6</b> / 7<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-values/tree-counting/calc-sibling-function.html"><code>css/<wbr>css-<wbr>values/<wbr>tree-<wbr>counting/<wbr>calc-<wbr>sibling-<wbr>function.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<ol class="subtests">
+<li class="sub s-fail" id="s-7226e07b8f62"><details><summary><span class="mark">FAIL</span><span class="sub-name">sibling-index() and sibling-count() on nested pseudo-element</span></summary><pre class="msg">assert_equals: expected &quot;4&quot; but got &quot;400&quot;</pre></details><a class="self" href="#s-7226e07b8f62" aria-label="Link to this subtest">&para;</a></li>
+</ol>
+<details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>basic sibling-index() test</li><li>basic sibling-count() test</li><li>sibling-index() in calc() with percentage</li><li>sibling-index() and sibling-count() on pseudo-element</li><li>sibling-index() on root</li><li>sibling-count() on root</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="sibling-function-container-query-invalidation.html" data-gate="partial" data-pass="4" data-of="8" data-failed="4"><summary><span class="tf-name"><code>sibling-<wbr>function-<wbr>container-<wbr>query-<wbr>invalidation.<wbr>html</code></span><span class="tf-n"><b>4</b> / 8<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">4</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-values/tree-counting/sibling-function-container-query-invalidation.html"><code>css/<wbr>css-<wbr>values/<wbr>tree-<wbr>counting/<wbr>sibling-<wbr>function-<wbr>container-<wbr>query-<wbr>invalidation.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<ol class="subtests">
+<li class="sub s-fail" id="s-56b6f9109d6a"><details><summary><span class="mark">FAIL</span><span class="sub-name">sibling-index() in @container width query matching after removal</span></summary><pre class="msg">assert_equals: expected &quot;rgb(0, 128, 0)&quot; but got &quot;rgba(0, 0, 0, 0)&quot;</pre></details><a class="self" href="#s-56b6f9109d6a" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-9ad03e6447a1"><details><summary><span class="mark">FAIL</span><span class="sub-name">sibling-count() in @container width query matching after removal</span></summary><pre class="msg">assert_equals: expected &quot;rgba(0, 0, 0, 0)&quot; but got &quot;rgb(0, 128, 0)&quot;</pre></details><a class="self" href="#s-9ad03e6447a1" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-76c23d4bec98"><details><summary><span class="mark">FAIL</span><span class="sub-name">sibling-index() in @container style() query matching after removal</span></summary><pre class="msg">assert_equals: expected &quot;yes&quot; but got &quot;no&quot;</pre></details><a class="self" href="#s-76c23d4bec98" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-8789d28fc8c0"><details><summary><span class="mark">FAIL</span><span class="sub-name">sibling-count() in @container style() query matching after removal</span></summary><pre class="msg">assert_equals: expected &quot;yes&quot; but got &quot;no&quot;</pre></details><a class="self" href="#s-8789d28fc8c0" aria-label="Link to this subtest">&para;</a></li>
+</ol>
+<details class="passing"><summary>4 passing subtests</summary><ol class="pass-list"><li>sibling-index() in @container width query initially not matching</li><li>sibling-count() in @container width query initially not matching</li><li>sibling-index() in @container style() query initially not matching</li><li>sibling-count() in @container style() query initially not matching</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="sibling-function-container-query.html" data-gate="partial" data-pass="3" data-of="6" data-failed="3"><summary><span class="tf-name"><code>sibling-<wbr>function-<wbr>container-<wbr>query.<wbr>html</code></span><span class="tf-n"><b>3</b> / 6<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">3</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-values/tree-counting/sibling-function-container-query.html"><code>css/<wbr>css-<wbr>values/<wbr>tree-<wbr>counting/<wbr>sibling-<wbr>function-<wbr>container-<wbr>query.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<ol class="subtests">
+<li class="sub s-fail" id="s-3a31eb54e612"><details><summary><span class="mark">FAIL</span><span class="sub-name">sibling-index() in @container style() query</span></summary><pre class="msg">assert_equals: expected &quot;yes&quot; but got &quot;no&quot;</pre></details><a class="self" href="#s-3a31eb54e612" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-a467acab5df8"><details><summary><span class="mark">FAIL</span><span class="sub-name">sibling-count() in @container style() query</span></summary><pre class="msg">assert_equals: expected &quot;yes&quot; but got &quot;no&quot;</pre></details><a class="self" href="#s-a467acab5df8" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-7b99155cad30"><details><summary><span class="mark">FAIL</span><span class="sub-name">sibling-count() in @container style() query range</span></summary><pre class="msg">assert_equals: expected &quot;yes&quot; but got &quot;no&quot;</pre></details><a class="self" href="#s-7b99155cad30" aria-label="Link to this subtest">&para;</a></li>
+</ol>
+<details class="passing"><summary>3 passing subtests</summary><ol class="pass-list"><li>sibling-index() in @container width query</li><li>sibling-count() in @container width query</li><li>sibling-index() in @container style() query range</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="sibling-function-if-style-query.html" data-gate="partial" data-pass="1" data-of="4" data-failed="3"><summary><span class="tf-name"><code>sibling-<wbr>function-<wbr>if-<wbr>style-<wbr>query.<wbr>html</code></span><span class="tf-n"><b>1</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">3</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-values/tree-counting/sibling-function-if-style-query.html"><code>css/<wbr>css-<wbr>values/<wbr>tree-<wbr>counting/<wbr>sibling-<wbr>function-<wbr>if-<wbr>style-<wbr>query.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<ol class="subtests">
+<li class="sub s-fail" id="s-7771856acab0"><details><summary><span class="mark">FAIL</span><span class="sub-name">sibling-index() in an if() style() comparison</span></summary><pre class="msg">assert_array_equals: expected property 1 to be &quot;yes&quot; but got &quot;no&quot; (expected array [&quot;no&quot;, &quot;yes&quot;, &quot;no&quot;] got [&quot;no&quot;, &quot;no&quot;, &quot;no&quot;])</pre></details><a class="self" href="#s-7771856acab0" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-e01fc2f4fa63"><details><summary><span class="mark">FAIL</span><span class="sub-name">sibling-index() inside mod() in an if() style() comparison</span></summary><pre class="msg">assert_array_equals: expected property 1 to be &quot;yes&quot; but got &quot;no&quot; (expected array [&quot;no&quot;, &quot;yes&quot;, &quot;no&quot;] got [&quot;no&quot;, &quot;no&quot;, &quot;no&quot;])</pre></details><a class="self" href="#s-e01fc2f4fa63" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-bba9ee22142d"><details><summary><span class="mark">FAIL</span><span class="sub-name">sibling-count() in an if() style() comparison</span></summary><pre class="msg">assert_array_equals: expected property 0 to be &quot;yes&quot; but got &quot;no&quot; (expected array [&quot;yes&quot;, &quot;yes&quot;, &quot;yes&quot;] got [&quot;no&quot;, &quot;no&quot;, &quot;no&quot;])</pre></details><a class="self" href="#s-bba9ee22142d" aria-label="Link to this subtest">&para;</a></li>
+</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>sibling-index() compared against a registered custom property</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="sibling-function-invalidation.html" data-gate="clean" data-pass="12" data-of="12" data-failed="0"><summary><span class="tf-name"><code>sibling-<wbr>function-<wbr>invalidation.<wbr>html</code></span><span class="tf-n"><b>12</b> / 12<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-values/tree-counting/sibling-function-invalidation.html"><code>css/<wbr>css-<wbr>values/<wbr>tree-<wbr>counting/<wbr>sibling-<wbr>function-<wbr>invalidation.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>12 passing subtests</summary><ol class="pass-list"><li>Initially 6th sibling</li><li>5th sibling after removal</li><li>Initially 6 siblings</li><li>5 siblings after removal</li><li>::before sibling-count() and sibling-index() initially</li><li>::before sibling-count() and sibling-index() after removal</li><li>::after sibling-count() and sibling-index() initially</li><li>::after sibling-count() and sibling-index() after removal</li><li>::first-letter sibling-count() and sibling-index() initially</li><li>::first-letter sibling-count() and sibling-index() after removal</li><li>::first-line sibling-count() and sibling-index() initially</li><li>::first-line sibling-count() and sibling-index() after removal</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="sibling-index-keyframe-font-style-dynamic.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0"><summary><span class="tf-name"><code>sibling-<wbr>index-<wbr>keyframe-<wbr>font-<wbr>style-<wbr>dynamic.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-values/tree-counting/sibling-index-keyframe-font-style-dynamic.html"><code>css/<wbr>css-<wbr>values/<wbr>tree-<wbr>counting/<wbr>sibling-<wbr>index-<wbr>keyframe-<wbr>font-<wbr>style-<wbr>dynamic.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Initially, the sibling-index() is 3 for #target</li><li>Removing a preceding sibling of #target reduces the sibling-index()</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="sibling-index-keyframe-font-variation-settings-dynamic.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0"><summary><span class="tf-name"><code>sibling-<wbr>index-<wbr>keyframe-<wbr>font-<wbr>variation-<wbr>settings-<wbr>dynamic.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-values/tree-counting/sibling-index-keyframe-font-variation-settings-dynamic.html"><code>css/<wbr>css-<wbr>values/<wbr>tree-<wbr>counting/<wbr>sibling-<wbr>index-<wbr>keyframe-<wbr>font-<wbr>variation-<wbr>settings-<wbr>dynamic.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Initially, the sibling-index() is 3 for #target</li><li>Removing a preceding sibling of #target reduces the sibling-index()</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="sibling-index-keyframe-font-weight-dynamic.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0"><summary><span class="tf-name"><code>sibling-<wbr>index-<wbr>keyframe-<wbr>font-<wbr>weight-<wbr>dynamic.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-values/tree-counting/sibling-index-keyframe-font-weight-dynamic.html"><code>css/<wbr>css-<wbr>values/<wbr>tree-<wbr>counting/<wbr>sibling-<wbr>index-<wbr>keyframe-<wbr>font-<wbr>weight-<wbr>dynamic.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Initially, the sibling-index() is 3 for #target</li><li>Removing a preceding sibling of #target reduces the sibling-index()</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="sibling-index-keyframe-length-value-dynamic.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0"><summary><span class="tf-name"><code>sibling-<wbr>index-<wbr>keyframe-<wbr>length-<wbr>value-<wbr>dynamic.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-values/tree-counting/sibling-index-keyframe-length-value-dynamic.html"><code>css/<wbr>css-<wbr>values/<wbr>tree-<wbr>counting/<wbr>sibling-<wbr>index-<wbr>keyframe-<wbr>length-<wbr>value-<wbr>dynamic.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Initially, the sibling-index() is 2 for #target</li><li>Removing a preceding sibling of #target reduces the sibling-index()</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="sibling-index-keyframe-palette-mix-dynamic.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0"><summary><span class="tf-name"><code>sibling-<wbr>index-<wbr>keyframe-<wbr>palette-<wbr>mix-<wbr>dynamic.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-values/tree-counting/sibling-index-keyframe-palette-mix-dynamic.html"><code>css/<wbr>css-<wbr>values/<wbr>tree-<wbr>counting/<wbr>sibling-<wbr>index-<wbr>keyframe-<wbr>palette-<wbr>mix-<wbr>dynamic.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Initially, the sibling-index() is 4 for #target</li><li>Removing a preceding sibling of #target reduces the sibling-index()</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="sibling-index-keyframe-percent-dynamic.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0"><summary><span class="tf-name"><code>sibling-<wbr>index-<wbr>keyframe-<wbr>percent-<wbr>dynamic.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-values/tree-counting/sibling-index-keyframe-percent-dynamic.html"><code>css/<wbr>css-<wbr>values/<wbr>tree-<wbr>counting/<wbr>sibling-<wbr>index-<wbr>keyframe-<wbr>percent-<wbr>dynamic.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Initially, the sibling-index() is 3 for #target</li><li>Removing a preceding sibling of #target reduces the sibling-index()</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="sibling-index-keyframe-registered-properties-dynamic.html" data-gate="none-passed" data-pass="0" data-of="20" data-failed="20"><summary><span class="tf-name"><code>sibling-<wbr>index-<wbr>keyframe-<wbr>registered-<wbr>properties-<wbr>dynamic.<wbr>html</code></span><span class="tf-n"><b>0</b> / 20<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">20</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-values/tree-counting/sibling-index-keyframe-registered-properties-dynamic.html"><code>css/<wbr>css-<wbr>values/<wbr>tree-<wbr>counting/<wbr>sibling-<wbr>index-<wbr>keyframe-<wbr>registered-<wbr>properties-<wbr>dynamic.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<ol class="subtests">
+<li class="sub s-fail" id="s-03ce0c0f8385"><details><summary><span class="mark">FAIL</span><span class="sub-name">Initially, the sibling-index() is 3 for --time</span></summary><pre class="msg">assert_equals: expected &quot;6s&quot; but got &quot;2s&quot;</pre></details><a class="self" href="#s-03ce0c0f8385" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-451828611145"><details><summary><span class="mark">FAIL</span><span class="sub-name">Initially, the sibling-index() is 3 for --angle</span></summary><pre class="msg">assert_equals: expected &quot;90deg&quot; but got &quot;30deg&quot;</pre></details><a class="self" href="#s-451828611145" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-18c9b0dee5aa"><details><summary><span class="mark">FAIL</span><span class="sub-name">Initially, the sibling-index() is 3 for --resolution</span></summary><pre class="msg">assert_equals: expected &quot;3dppx&quot; but got &quot;1dppx&quot;</pre></details><a class="self" href="#s-18c9b0dee5aa" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-ca84afe9b2c1"><details><summary><span class="mark">FAIL</span><span class="sub-name">Initially, the sibling-index() is 3 for --percentage</span></summary><pre class="msg">assert_equals: expected &quot;150%&quot; but got &quot;50%&quot;</pre></details><a class="self" href="#s-ca84afe9b2c1" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-508801e107bd"><details><summary><span class="mark">FAIL</span><span class="sub-name">Initially, the sibling-index() is 3 for --number</span></summary><pre class="msg">assert_equals: expected &quot;3&quot; but got &quot;1&quot;</pre></details><a class="self" href="#s-508801e107bd" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-9f9389e4793e"><details><summary><span class="mark">FAIL</span><span class="sub-name">Initially, the sibling-index() is 3 for --integer</span></summary><pre class="msg">assert_equals: expected &quot;3&quot; but got &quot;1&quot;</pre></details><a class="self" href="#s-9f9389e4793e" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-4754723e23c9"><details><summary><span class="mark">FAIL</span><span class="sub-name">Initially, the sibling-index() is 3 for --length</span></summary><pre class="msg">assert_equals: expected &quot;21px&quot; but got &quot;7px&quot;</pre></details><a class="self" href="#s-4754723e23c9" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-ee6e925ab8a1"><details><summary><span class="mark">FAIL</span><span class="sub-name">Initially, the sibling-index() is 3 for --length-percentage</span></summary><pre class="msg">assert_equals: expected &quot;calc(15% + 24px)&quot; but got &quot;calc(5% + 8px)&quot;</pre></details><a class="self" href="#s-ee6e925ab8a1" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-b50f537ca0de"><details><summary><span class="mark">FAIL</span><span class="sub-name">Initially, the sibling-index() is 3 for --color</span></summary><pre class="msg">assert_equals: expected &quot;color(srgb 0 0.6 0)&quot; but got &quot;color(srgb 0 0.2 0)&quot;</pre></details><a class="self" href="#s-b50f537ca0de" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-8d89e5448866"><details><summary><span class="mark">FAIL</span><span class="sub-name">Initially, the sibling-index() is 3 for --list</span></summary><pre class="msg">assert_equals: expected &quot;13 3&quot; but got &quot;13 1&quot;</pre></details><a class="self" href="#s-8d89e5448866" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-360738008254"><details><summary><span class="mark">FAIL</span><span class="sub-name">Removing a preceding sibling of #target reduces the sibling-index() for --time</span></summary><pre class="msg">assert_equals: expected &quot;4s&quot; but got &quot;2s&quot;</pre></details><a class="self" href="#s-360738008254" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-331cc56083b2"><details><summary><span class="mark">FAIL</span><span class="sub-name">Removing a preceding sibling of #target reduces the sibling-index() for --angle</span></summary><pre class="msg">assert_equals: expected &quot;60deg&quot; but got &quot;30deg&quot;</pre></details><a class="self" href="#s-331cc56083b2" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-fa3d354f7dfd"><details><summary><span class="mark">FAIL</span><span class="sub-name">Removing a preceding sibling of #target reduces the sibling-index() for --resolution</span></summary><pre class="msg">assert_equals: expected &quot;2dppx&quot; but got &quot;1dppx&quot;</pre></details><a class="self" href="#s-fa3d354f7dfd" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-a5e67575c688"><details><summary><span class="mark">FAIL</span><span class="sub-name">Removing a preceding sibling of #target reduces the sibling-index() for --percentage</span></summary><pre class="msg">assert_equals: expected &quot;100%&quot; but got &quot;50%&quot;</pre></details><a class="self" href="#s-a5e67575c688" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-359633f6743d"><details><summary><span class="mark">FAIL</span><span class="sub-name">Removing a preceding sibling of #target reduces the sibling-index() for --number</span></summary><pre class="msg">assert_equals: expected &quot;2&quot; but got &quot;1&quot;</pre></details><a class="self" href="#s-359633f6743d" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-85e3b3d1cec4"><details><summary><span class="mark">FAIL</span><span class="sub-name">Removing a preceding sibling of #target reduces the sibling-index() for --integer</span></summary><pre class="msg">assert_equals: expected &quot;2&quot; but got &quot;1&quot;</pre></details><a class="self" href="#s-85e3b3d1cec4" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-6cb8484815f4"><details><summary><span class="mark">FAIL</span><span class="sub-name">Removing a preceding sibling of #target reduces the sibling-index() for --length</span></summary><pre class="msg">assert_equals: expected &quot;14px&quot; but got &quot;7px&quot;</pre></details><a class="self" href="#s-6cb8484815f4" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-85518ab359de"><details><summary><span class="mark">FAIL</span><span class="sub-name">Removing a preceding sibling of #target reduces the sibling-index() for --length-percentage</span></summary><pre class="msg">assert_equals: expected &quot;calc(10% + 16px)&quot; but got &quot;calc(5% + 8px)&quot;</pre></details><a class="self" href="#s-85518ab359de" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-c63d986f9a6d"><details><summary><span class="mark">FAIL</span><span class="sub-name">Removing a preceding sibling of #target reduces the sibling-index() for --color</span></summary><pre class="msg">assert_equals: expected &quot;color(srgb 0 0.4 0)&quot; but got &quot;color(srgb 0 0.2 0)&quot;</pre></details><a class="self" href="#s-c63d986f9a6d" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-b62d715e38e6"><details><summary><span class="mark">FAIL</span><span class="sub-name">Removing a preceding sibling of #target reduces the sibling-index() for --list</span></summary><pre class="msg">assert_equals: expected &quot;13 2&quot; but got &quot;13 1&quot;</pre></details><a class="self" href="#s-b62d715e38e6" aria-label="Link to this subtest">&para;</a></li>
+</ol>
+</div>
+</div>
+</details>
+<details class="tf" id="sibling-index-keyframe-rotate-dynamic.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0"><summary><span class="tf-name"><code>sibling-<wbr>index-<wbr>keyframe-<wbr>rotate-<wbr>dynamic.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-values/tree-counting/sibling-index-keyframe-rotate-dynamic.html"><code>css/<wbr>css-<wbr>values/<wbr>tree-<wbr>counting/<wbr>sibling-<wbr>index-<wbr>keyframe-<wbr>rotate-<wbr>dynamic.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Initially, the sibling-index() is 3 for #target</li><li>Removing a preceding sibling of #target reduces the sibling-index()</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="sibling-index-keyframe-scale-dynamic.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0"><summary><span class="tf-name"><code>sibling-<wbr>index-<wbr>keyframe-<wbr>scale-<wbr>dynamic.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-values/tree-counting/sibling-index-keyframe-scale-dynamic.html"><code>css/<wbr>css-<wbr>values/<wbr>tree-<wbr>counting/<wbr>sibling-<wbr>index-<wbr>keyframe-<wbr>scale-<wbr>dynamic.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Initially, the sibling-index() is 3 for #target</li><li>Removing a preceding sibling of #target reduces the sibling-index()</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="sibling-index-keyframe-transform-dynamic.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0"><summary><span class="tf-name"><code>sibling-<wbr>index-<wbr>keyframe-<wbr>transform-<wbr>dynamic.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-values/tree-counting/sibling-index-keyframe-transform-dynamic.html"><code>css/<wbr>css-<wbr>values/<wbr>tree-<wbr>counting/<wbr>sibling-<wbr>index-<wbr>keyframe-<wbr>transform-<wbr>dynamic.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Initially, the sibling-index() is 3 for #target</li><li>Removing a preceding sibling of #target reduces the sibling-index()</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="sibling-index-keyframe-value-dynamic.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0"><summary><span class="tf-name"><code>sibling-<wbr>index-<wbr>keyframe-<wbr>value-<wbr>dynamic.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-values/tree-counting/sibling-index-keyframe-value-dynamic.html"><code>css/<wbr>css-<wbr>values/<wbr>tree-<wbr>counting/<wbr>sibling-<wbr>index-<wbr>keyframe-<wbr>value-<wbr>dynamic.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Initially, the sibling-index() is 3 for #target</li><li>Removing a preceding sibling of #target reduces the sibling-index()</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="sibling-index-linear-gradient-gcs.html" data-gate="clean" data-pass="3" data-of="3" data-failed="0"><summary><span class="tf-name"><code>sibling-<wbr>index-<wbr>linear-<wbr>gradient-<wbr>gcs.<wbr>html</code></span><span class="tf-n"><b>3</b> / 3<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-values/tree-counting/sibling-index-linear-gradient-gcs.html"><code>css/<wbr>css-<wbr>values/<wbr>tree-<wbr>counting/<wbr>sibling-<wbr>index-<wbr>linear-<wbr>gradient-<wbr>gcs.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>3 passing subtests</summary><ol class="pass-list"><li>Check that sibling-index() is resolved in serialization of computed value of linear-gradient()</li><li>Check that sibling-index() is resolved in serialization of computed value of linear-gradient() inside cross-fade()</li><li>Check that sibling-index() is resolved in serialization of computed value of linear-gradient() inside image-set()</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="tree-scoped-sibling-function.html" data-gate="partial" data-pass="1" data-of="2" data-failed="1"><summary><span class="tf-name"><code>tree-<wbr>scoped-<wbr>sibling-<wbr>function.<wbr>html</code></span><span class="tf-n"><b>1</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-values/tree-counting/tree-scoped-sibling-function.html"><code>css/<wbr>css-<wbr>values/<wbr>tree-<wbr>counting/<wbr>tree-<wbr>scoped-<wbr>sibling-<wbr>function.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<ol class="subtests">
+<li class="sub s-fail" id="s-05965f6cab6c"><details><summary><span class="mark">FAIL</span><span class="sub-name">sibling-index() and sibling-count() evaluates to 1 from outer tree with ::part</span></summary><pre class="msg">assert_equals: z-index should be 1 expected &quot;1&quot; but got &quot;0&quot;</pre></details><a class="self" href="#s-05965f6cab6c" aria-label="Link to this subtest">&para;</a></li>
+</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>sibling-index() and sibling-count() evaluate as normal from inner tree</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="trig-functions-in-gradient-position.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>trig-<wbr>functions-<wbr>in-<wbr>gradient-<wbr>position.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-values/tree-counting/trig-functions-in-gradient-position.html"><code>css/<wbr>css-<wbr>values/<wbr>tree-<wbr>counting/<wbr>trig-<wbr>functions-<wbr>in-<wbr>gradient-<wbr>position.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>cos() with a runtime-dependent angle argument resolves in a gradient position</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="trig-functions-with-runtime-angle-arguments.html" data-gate="clean" data-pass="4" data-of="4" data-failed="0"><summary><span class="tf-name"><code>trig-<wbr>functions-<wbr>with-<wbr>runtime-<wbr>angle-<wbr>arguments.<wbr>html</code></span><span class="tf-n"><b>4</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-values/tree-counting/trig-functions-with-runtime-angle-arguments.html"><code>css/<wbr>css-<wbr>values/<wbr>tree-<wbr>counting/<wbr>trig-<wbr>functions-<wbr>with-<wbr>runtime-<wbr>angle-<wbr>arguments.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>4 passing subtests</summary><ol class="pass-list"><li>rotate property: cos() with runtime angle argument converts degrees to radians</li><li>rotate property: first element gets correct cos(30deg) value</li><li>rotate property: last element gets correct cos(150deg) value</li><li>transform rotate(): cos() with runtime angle argument converts degrees to radians</li></ol></details>
 </div>
 </div>
 </details>
@@ -80,25 +375,25 @@
 <li class="toc-suite"><a href="../../../core-aam/"><span class="secno">14</span><span class="toc-name">core-aam/</span><span class="toc-count" title="1 test file">1</span></a></li>
 <li class="toc-suite"><a href="../../../cors/"><span class="secno">15</span><span class="toc-name">cors/</span><span class="toc-count" title="24 test files">24</span></a></li>
 <li class="toc-suite"><a href="../../../crane/"><span class="secno">16</span><span class="toc-name">crane/</span><span class="toc-count" title="2,580 test files">2,580</span></a></li>
-<li class="toc-suite"><a href="../../../css/" aria-current="page"><span class="secno">17</span><span class="toc-name">css/</span><span class="toc-count" title="2,672 test files">2,672</span></a></li>
+<li class="toc-suite"><a href="../../../css/" aria-current="page"><span class="secno">17</span><span class="toc-name">css/</span><span class="toc-count" title="5,442 test files">5,442</span></a></li>
 <li class="toc-suite"><a href="../../../custom-elements/"><span class="secno">18</span><span class="toc-name">custom-elements/</span><span class="toc-count" title="208 test files">208</span></a></li>
-<li class="toc-suite"><a href="../../../dom/"><span class="secno">19</span><span class="toc-name">dom/</span><span class="toc-count" title="712 test files">712</span></a></li>
+<li class="toc-suite"><a href="../../../dom/"><span class="secno">19</span><span class="toc-name">dom/</span><span class="toc-count" title="714 test files">714</span></a></li>
 <li class="toc-suite"><a href="../../../domparsing/"><span class="secno">20</span><span class="toc-name">domparsing/</span><span class="toc-count" title="97 test files">97</span></a></li>
 <li class="toc-suite"><a href="../../../domxpath/"><span class="secno">21</span><span class="toc-name">domxpath/</span><span class="toc-count" title="31 test files">31</span></a></li>
 <li class="toc-suite"><a href="../../../dpub-aam/"><span class="secno">22</span><span class="toc-name">dpub-aam/</span><span class="toc-count" title="1 test file">1</span></a></li>
 <li class="toc-suite"><a href="../../../ecmascript/"><span class="secno">23</span><span class="toc-name">ecmascript/</span><span class="toc-count" title="2 test files">2</span></a></li>
-<li class="toc-suite"><a href="../../../editing/"><span class="secno">24</span><span class="toc-name">editing/</span><span class="toc-count" title="281 test files">281</span></a></li>
+<li class="toc-suite"><a href="../../../editing/"><span class="secno">24</span><span class="toc-name">editing/</span><span class="toc-count" title="283 test files">283</span></a></li>
 <li class="toc-suite"><a href="../../../encoding/"><span class="secno">25</span><span class="toc-name">encoding/</span><span class="toc-count" title="155 test files">155</span></a></li>
 <li class="toc-suite"><a href="../../../event-timing/"><span class="secno">26</span><span class="toc-name">event-timing/</span><span class="toc-count" title="9 test files">9</span></a></li>
 <li class="toc-suite"><a href="../../../eventsource/"><span class="secno">27</span><span class="toc-name">eventsource/</span><span class="toc-count" title="67 test files">67</span></a></li>
-<li class="toc-suite"><a href="../../../fetch/"><span class="secno">28</span><span class="toc-name">fetch/</span><span class="toc-count" title="318 test files">318</span></a></li>
+<li class="toc-suite"><a href="../../../fetch/"><span class="secno">28</span><span class="toc-name">fetch/</span><span class="toc-count" title="320 test files">320</span></a></li>
 <li class="toc-suite"><a href="../../../forced-colors-mode/"><span class="secno">29</span><span class="toc-name">forced-colors-mode/</span><span class="toc-count" title="15 test files">15</span></a></li>
 <li class="toc-suite"><a href="../../../fullscreen/"><span class="secno">30</span><span class="toc-name">fullscreen/</span><span class="toc-count" title="92 test files">92</span></a></li>
 <li class="toc-suite"><a href="../../../geolocation/"><span class="secno">31</span><span class="toc-name">geolocation/</span><span class="toc-count" title="24 test files">24</span></a></li>
 <li class="toc-suite"><a href="../../../graphics-aria/"><span class="secno">32</span><span class="toc-name">graphics-aria/</span><span class="toc-count" title="1 test file">1</span></a></li>
 <li class="toc-suite"><a href="../../../hr-time/"><span class="secno">33</span><span class="toc-name">hr-time/</span><span class="toc-count" title="13 test files">13</span></a></li>
 <li class="toc-suite"><a href="../../../html-aam/"><span class="secno">34</span><span class="toc-name">html-aam/</span><span class="toc-count" title="26 test files">26</span></a></li>
-<li class="toc-suite"><a href="../../../html/"><span class="secno">35</span><span class="toc-name">html/</span><span class="toc-count" title="3,693 test files">3,693</span></a></li>
+<li class="toc-suite"><a href="../../../html/"><span class="secno">35</span><span class="toc-name">html/</span><span class="toc-count" title="3,709 test files">3,709</span></a></li>
 <li class="toc-suite"><a href="../../../intersection-observer/"><span class="secno">36</span><span class="toc-name">intersection-observer/</span><span class="toc-count" title="8 test files">8</span></a></li>
 <li class="toc-suite"><a href="../../../long-animation-frame/"><span class="secno">37</span><span class="toc-name">long-animation-frame/</span><span class="toc-count" title="40 test files">40</span></a></li>
 <li class="toc-suite"><a href="../../../longtask-timing/"><span class="secno">38</span><span class="toc-name">longtask-timing/</span><span class="toc-count" title="19 test files">19</span></a></li>
@@ -126,24 +421,25 @@
 <li class="toc-suite"><a href="../../../svg-aam/"><span class="secno">60</span><span class="toc-name">svg-aam/</span><span class="toc-count" title="5 test files">5</span></a></li>
 <li class="toc-suite"><a href="../../../svg/"><span class="secno">61</span><span class="toc-name">svg/</span><span class="toc-count" title="737 test files">737</span></a></li>
 <li class="toc-suite"><a href="../../../trusted-types/"><span class="secno">62</span><span class="toc-name">trusted-types/</span><span class="toc-count" title="225 test files">225</span></a></li>
-<li class="toc-suite"><a href="../../../upgrade-insecure-requests/"><span class="secno">63</span><span class="toc-name">upgrade-insecure-requests/</span><span class="toc-count" title="194 test files">194</span></a></li>
-<li class="toc-suite"><a href="../../../url/"><span class="secno">64</span><span class="toc-name">url/</span><span class="toc-count" title="34 test files">34</span></a></li>
-<li class="toc-suite"><a href="../../../urlpattern/"><span class="secno">65</span><span class="toc-name">urlpattern/</span><span class="toc-count" title="6 test files">6</span></a></li>
-<li class="toc-suite"><a href="../../../user-timing/"><span class="secno">66</span><span class="toc-name">user-timing/</span><span class="toc-count" title="38 test files">38</span></a></li>
-<li class="toc-suite"><a href="../../../wai-aria/"><span class="secno">67</span><span class="toc-name">wai-aria/</span><span class="toc-count" title="21 test files">21</span></a></li>
-<li class="toc-suite"><a href="../../../wasm/"><span class="secno">68</span><span class="toc-name">wasm/</span><span class="toc-count" title="340 test files">340</span></a></li>
-<li class="toc-suite"><a href="../../../web-animations/"><span class="secno">69</span><span class="toc-name">web-animations/</span><span class="toc-count" title="181 test files">181</span></a></li>
-<li class="toc-suite"><a href="../../../web-locks/"><span class="secno">70</span><span class="toc-name">web-locks/</span><span class="toc-count" title="28 test files">28</span></a></li>
-<li class="toc-suite"><a href="../../../webauthn/"><span class="secno">71</span><span class="toc-name">webauthn/</span><span class="toc-count" title="54 test files">54</span></a></li>
-<li class="toc-suite"><a href="../../../webidl/"><span class="secno">72</span><span class="toc-name">webidl/</span><span class="toc-count" title="45 test files">45</span></a></li>
-<li class="toc-suite"><a href="../../../webmessaging/"><span class="secno">73</span><span class="toc-name">webmessaging/</span><span class="toc-count" title="132 test files">132</span></a></li>
-<li class="toc-suite"><a href="../../../websockets/"><span class="secno">74</span><span class="toc-name">websockets/</span><span class="toc-count" title="202 test files">202</span></a></li>
-<li class="toc-suite"><a href="../../../webstorage/"><span class="secno">75</span><span class="toc-name">webstorage/</span><span class="toc-count" title="54 test files">54</span></a></li>
-<li class="toc-suite"><a href="../../../webvtt/"><span class="secno">76</span><span class="toc-name">webvtt/</span><span class="toc-count" title="75 test files">75</span></a></li>
-<li class="toc-suite"><a href="../../../workers/"><span class="secno">77</span><span class="toc-name">workers/</span><span class="toc-count" title="290 test files">290</span></a></li>
-<li class="toc-suite"><a href="../../../x-frame-options/"><span class="secno">78</span><span class="toc-name">x-frame-options/</span><span class="toc-count" title="6 test files">6</span></a></li>
-<li class="toc-suite"><a href="../../../xhr/"><span class="secno">79</span><span class="toc-name">xhr/</span><span class="toc-count" title="330 test files">330</span></a></li>
-<li class="toc-back"><a href="../../../#history"><span class="secno">80</span><span class="toc-name">Revision history</span></a></li>
+<li class="toc-suite"><a href="../../../uievents/"><span class="secno">63</span><span class="toc-name">uievents/</span><span class="toc-count" title="7 test files">7</span></a></li>
+<li class="toc-suite"><a href="../../../upgrade-insecure-requests/"><span class="secno">64</span><span class="toc-name">upgrade-insecure-requests/</span><span class="toc-count" title="194 test files">194</span></a></li>
+<li class="toc-suite"><a href="../../../url/"><span class="secno">65</span><span class="toc-name">url/</span><span class="toc-count" title="34 test files">34</span></a></li>
+<li class="toc-suite"><a href="../../../urlpattern/"><span class="secno">66</span><span class="toc-name">urlpattern/</span><span class="toc-count" title="6 test files">6</span></a></li>
+<li class="toc-suite"><a href="../../../user-timing/"><span class="secno">67</span><span class="toc-name">user-timing/</span><span class="toc-count" title="38 test files">38</span></a></li>
+<li class="toc-suite"><a href="../../../wai-aria/"><span class="secno">68</span><span class="toc-name">wai-aria/</span><span class="toc-count" title="21 test files">21</span></a></li>
+<li class="toc-suite"><a href="../../../wasm/"><span class="secno">69</span><span class="toc-name">wasm/</span><span class="toc-count" title="340 test files">340</span></a></li>
+<li class="toc-suite"><a href="../../../web-animations/"><span class="secno">70</span><span class="toc-name">web-animations/</span><span class="toc-count" title="181 test files">181</span></a></li>
+<li class="toc-suite"><a href="../../../web-locks/"><span class="secno">71</span><span class="toc-name">web-locks/</span><span class="toc-count" title="28 test files">28</span></a></li>
+<li class="toc-suite"><a href="../../../webauthn/"><span class="secno">72</span><span class="toc-name">webauthn/</span><span class="toc-count" title="54 test files">54</span></a></li>
+<li class="toc-suite"><a href="../../../webidl/"><span class="secno">73</span><span class="toc-name">webidl/</span><span class="toc-count" title="45 test files">45</span></a></li>
+<li class="toc-suite"><a href="../../../webmessaging/"><span class="secno">74</span><span class="toc-name">webmessaging/</span><span class="toc-count" title="132 test files">132</span></a></li>
+<li class="toc-suite"><a href="../../../websockets/"><span class="secno">75</span><span class="toc-name">websockets/</span><span class="toc-count" title="202 test files">202</span></a></li>
+<li class="toc-suite"><a href="../../../webstorage/"><span class="secno">76</span><span class="toc-name">webstorage/</span><span class="toc-count" title="54 test files">54</span></a></li>
+<li class="toc-suite"><a href="../../../webvtt/"><span class="secno">77</span><span class="toc-name">webvtt/</span><span class="toc-count" title="75 test files">75</span></a></li>
+<li class="toc-suite"><a href="../../../workers/"><span class="secno">78</span><span class="toc-name">workers/</span><span class="toc-count" title="290 test files">290</span></a></li>
+<li class="toc-suite"><a href="../../../x-frame-options/"><span class="secno">79</span><span class="toc-name">x-frame-options/</span><span class="toc-count" title="6 test files">6</span></a></li>
+<li class="toc-suite"><a href="../../../xhr/"><span class="secno">80</span><span class="toc-name">xhr/</span><span class="toc-count" title="330 test files">330</span></a></li>
+<li class="toc-back"><a href="../../../#history"><span class="secno">81</span><span class="toc-name">Revision history</span></a></li>
 </ol>
 </nav>
 </div>

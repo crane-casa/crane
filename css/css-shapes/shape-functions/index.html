@@ -21,21 +21,21 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../../">Crane WPT results</a></li><li><a href="../../../css/"><code>css/</code></a></li><li><a href="../../../css/css-shapes/"><code>css-<wbr>shapes/</code></a></li><li aria-current="page"><code>shape-<wbr>functions/</code></li></ol></nav>
 <h1 class="page-title"><code>css/<wbr>css-<wbr>shapes/<wbr>shape-<wbr>functions/</code></h1>
 <div class="figures" role="group" aria-label="css/css-shapes/shape-functions/">
-<p class="figures-main"><span class="fg-pass">104</span><span class="fg-of"> / 104</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div><dt>Failed</dt><dd>0</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>10</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">330</span><span class="fg-of"> / 330</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div><dt>Failed</dt><dd>0</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>28</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
-<p class="figures-ref"><span class="ref-name">Chrome</span> <b>95</b> / 104 WPT subtests passing on the same files, <span class="blk">1 blocking</span></p>
+<p class="figures-ref"><span class="ref-name">Chrome</span> <b>95</b> / 104 WPT subtests passing on the same files, <span class="blk">1 blocking</span>, <span class="quiet">18 without a result</span></p>
 </header>
 <div class="boxes">
 <aside class="box conf" aria-label="Conformance of css/css-shapes/shape-functions/">
-<div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">10 files</span></div>
+<div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">28 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="10 clean, 0 with failures, 0 blocking, 0 with no subtests, 0 not run, of 10 files"><span class="m-clean" style="width:100.000%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>10</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>0</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
+<div class="meter" role="img" aria-label="28 clean, 0 with failures, 0 blocking, 0 with no subtests, 0 not run, of 28 files"><span class="m-clean" style="width:100.000%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>28</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>0</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
-<div class="box-head"><h2 class="box-title">Tests</h2><span class="box-sub">10 test files here</span></div>
+<div class="box-head"><h2 class="box-title">Tests</h2><span class="box-sub">28 test files here</span></div>
 <div class="tf-list has-ref">
 <p class="tf-hint">Each test file opens in place to its subtests, and each subtest that did not pass to its message.</p>
 <div class="tf-head"><span>Test file</span><span>Subtests passing</span><span>Chrome</span><span>Failed</span><span>Standing</span></div>
@@ -51,6 +51,30 @@
 </div>
 </div>
 </details>
+<details class="tf" id="circle-function-invalid.html" data-gate="clean" data-pass="10" data-of="10" data-failed="0"><summary><span class="tf-name"><code>circle-<wbr>function-<wbr>invalid.<wbr>html</code></span><span class="tf-n"><b>10</b> / 10<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shapes/shape-functions/circle-function-invalid.html"><code>css/<wbr>css-<wbr>shapes/<wbr>shape-<wbr>functions/<wbr>circle-<wbr>function-<wbr>invalid.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>10 passing subtests</summary><ol class="pass-list"><li>e.style[&#39;shape-outside&#39;] = &quot;circle(123)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;circle(at)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;circle(4% 20%)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;circle(4% 20% at center)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;circle(4px 20px)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;circle(4px, 20px)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;circle(at 4px, 20px)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;circle(-10px at 20px 30px)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;circle(-10% at 20% 30%)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;circle(1% 2% at 0% 100%)&quot; should not set the property value</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="circle-function-valid.html" data-gate="clean" data-pass="14" data-of="14" data-failed="0"><summary><span class="tf-name"><code>circle-<wbr>function-<wbr>valid.<wbr>html</code></span><span class="tf-n"><b>14</b> / 14<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shapes/shape-functions/circle-function-valid.html"><code>css/<wbr>css-<wbr>shapes/<wbr>shape-<wbr>functions/<wbr>circle-<wbr>function-<wbr>valid.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>14 passing subtests</summary><ol class="pass-list"><li>e.style[&#39;shape-outside&#39;] = &quot;circle()&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;circle(1px)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;circle(20px at center)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;circle(at 10% 20%)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;circle(4% at top right)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;circle(calc(100% - 20px) at calc(100% - 20px) calc(100% / 4))&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;circle(closest-corner at center)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;circle(closest-corner at 20px 50px)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;circle(closest-side at center)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;circle(closest-side at 20px 30%)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;circle(farthest-corner at center top)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;circle(farthest-corner at center)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;circle(farthest-side at center top)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;circle(farthest-side at center)&quot; should set the property value</li></ol></details>
+</div>
+</div>
+</details>
 <details class="tf" id="ellipse-function-computed.html" data-gate="clean" data-pass="14" data-of="14" data-failed="0" data-ref-pass="12" data-ref-of="14"><summary><span class="tf-name"><code>ellipse-<wbr>function-<wbr>computed.<wbr>html</code></span><span class="tf-n"><b>14</b> / 14<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>12</b> / 14</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
@@ -63,6 +87,30 @@
 </div>
 </div>
 </details>
+<details class="tf" id="ellipse-function-invalid.html" data-gate="clean" data-pass="10" data-of="10" data-failed="0"><summary><span class="tf-name"><code>ellipse-<wbr>function-<wbr>invalid.<wbr>html</code></span><span class="tf-n"><b>10</b> / 10<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shapes/shape-functions/ellipse-function-invalid.html"><code>css/<wbr>css-<wbr>shapes/<wbr>shape-<wbr>functions/<wbr>ellipse-<wbr>function-<wbr>invalid.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>10 passing subtests</summary><ol class="pass-list"><li>e.style[&#39;shape-outside&#39;] = &quot;ellipse(10px)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;ellipse(10px -20px)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;ellipse(20px, 40px at center)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;ellipse(farthest-side at)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;ellipse(1% 2% top right)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;ellipse(3% at 100% 0%)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;ellipse(closest-side)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;ellipse(farthest-side at 100% 0%)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;ellipse(10% -20% at 30% 40%)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;ellipse(-50px 60px at 70% 80%)&quot; should not set the property value</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="ellipse-function-valid.html" data-gate="clean" data-pass="14" data-of="14" data-failed="0"><summary><span class="tf-name"><code>ellipse-<wbr>function-<wbr>valid.<wbr>html</code></span><span class="tf-n"><b>14</b> / 14<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shapes/shape-functions/ellipse-function-valid.html"><code>css/<wbr>css-<wbr>shapes/<wbr>shape-<wbr>functions/<wbr>ellipse-<wbr>function-<wbr>valid.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>14 passing subtests</summary><ol class="pass-list"><li>e.style[&#39;shape-outside&#39;] = &quot;ellipse()&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;ellipse(1px 2px)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;ellipse(20px 40px at center)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;ellipse(closest-side 20%)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;ellipse(farthest-side 20%)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;ellipse(closest-corner 20%)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;ellipse(farthest-corner 20%)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;ellipse(at 10% 20%)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;ellipse(at -10px -20%)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;ellipse(4% 20% at top right)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;ellipse(calc(100% - 20px) calc(80% - 10px) at calc(100% - 20px) calc(100% / 4))&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;ellipse(10px closest-side at top right)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;ellipse(farthest-side 20px at center top)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;ellipse(farthest-side farthest-side at top right)&quot; should set the property value</li></ol></details>
+</div>
+</div>
+</details>
 <details class="tf" id="inset-function-computed.html" data-gate="clean" data-pass="11" data-of="11" data-failed="0" data-ref-pass="11" data-ref-of="11"><summary><span class="tf-name"><code>inset-<wbr>function-<wbr>computed.<wbr>html</code></span><span class="tf-n"><b>11</b> / 11<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>11</b> / 11</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
@@ -72,6 +120,30 @@
 </dl>
 <div class="run">
 <details class="passing"><summary>11 passing subtests</summary><ol class="pass-list"><li>Property shape-outside value &#39;inset(100%)&#39;</li><li>Property shape-outside value &#39;inset(0 1px)&#39;</li><li>Property shape-outside value &#39;inset(0px 1px 2%)&#39;</li><li>Property shape-outside value &#39;inset(-20px -20px 2%)&#39;</li><li>Property shape-outside value &#39;inset(0px 1px 2% 3em)&#39;</li><li>Property shape-outside value &#39;inset(0px calc(100% - 20px) 2% 3em)&#39;</li><li>Property shape-outside value &#39;inset(0px round 100%)&#39;</li><li>Property shape-outside value &#39;inset(0px round 0 1px)&#39;</li><li>Property shape-outside value &#39;inset(0px round 0px 1px 2%)&#39;</li><li>Property shape-outside value &#39;inset(0px round 0px 1px 2% 3em)&#39;</li><li>Property shape-outside value &#39;inset(10px round 20% / 0px 1px 2% 3em)&#39;</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="inset-function-invalid.html" data-gate="clean" data-pass="12" data-of="12" data-failed="0"><summary><span class="tf-name"><code>inset-<wbr>function-<wbr>invalid.<wbr>html</code></span><span class="tf-n"><b>12</b> / 12<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shapes/shape-functions/inset-function-invalid.html"><code>css/<wbr>css-<wbr>shapes/<wbr>shape-<wbr>functions/<wbr>inset-<wbr>function-<wbr>invalid.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>12 passing subtests</summary><ol class="pass-list"><li>e.style[&#39;shape-outside&#39;] = &quot;inset(0px, 1px)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;inset(0px round 0px, 1px)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;inset()&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;inset(123)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;inset(1% 2% 3% 4% 5%)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;inset(round 0)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;inset(0px round)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;inset(0px round 123)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;inset(0px round 1% 2% 3% 4% 5%)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;inset(0px round / 1px)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;inset(10px round -20px)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;inset(30% round -40%)&quot; should not set the property value</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="inset-function-valid.html" data-gate="clean" data-pass="11" data-of="11" data-failed="0"><summary><span class="tf-name"><code>inset-<wbr>function-<wbr>valid.<wbr>html</code></span><span class="tf-n"><b>11</b> / 11<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shapes/shape-functions/inset-function-valid.html"><code>css/<wbr>css-<wbr>shapes/<wbr>shape-<wbr>functions/<wbr>inset-<wbr>function-<wbr>valid.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>11 passing subtests</summary><ol class="pass-list"><li>e.style[&#39;shape-outside&#39;] = &quot;inset(100%)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;inset(0 1px)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;inset(0px 1px 2%)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;inset(-20px -20px 2%)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;inset(0px 1px 2% 3em)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;inset(0px calc(100% - 20px) 2% 3em)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;inset(0px round 100%)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;inset(0px round 0 1px)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;inset(0px round 0px 1px 2%)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;inset(0px round 0px 1px 2% 3em)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;inset(10px round 20% / 0px 1px 2% 3em)&quot; should set the property value</li></ol></details>
 </div>
 </div>
 </details>
@@ -99,6 +171,30 @@
 </div>
 </div>
 </details>
+<details class="tf" id="path-function-invalid.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0"><summary><span class="tf-name"><code>path-<wbr>function-<wbr>invalid.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shapes/shape-functions/path-function-invalid.html"><code>css/<wbr>css-<wbr>shapes/<wbr>shape-<wbr>functions/<wbr>path-<wbr>function-<wbr>invalid.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>e.style[&#39;clip-path&#39;] = &quot;path(evenodd, &#39;not-a-path&#39;)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;path(badfillrule, &#39;M10,10&#39;)&quot; should not set the property value</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="path-function-valid.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0"><summary><span class="tf-name"><code>path-<wbr>function-<wbr>valid.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shapes/shape-functions/path-function-valid.html"><code>css/<wbr>css-<wbr>shapes/<wbr>shape-<wbr>functions/<wbr>path-<wbr>function-<wbr>valid.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>e.style[&#39;clip-path&#39;] = &quot;path(evenodd, &#39;M10,10h80v80h-80zM25,25h50v50h-50z&#39;)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;path(evenodd, &#39;M10,10h80v80h-80zM25,25h50v50h-50&#39;)&quot; should set the property value</li></ol></details>
+</div>
+</div>
+</details>
 <details class="tf" id="polygon-function-computed.html" data-gate="clean" data-pass="4" data-of="4" data-failed="0" data-ref-pass="4" data-ref-of="4"><summary><span class="tf-name"><code>polygon-<wbr>function-<wbr>computed.<wbr>html</code></span><span class="tf-n"><b>4</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>4</b> / 4</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
@@ -108,6 +204,18 @@
 </dl>
 <div class="run">
 <details class="passing"><summary>4 passing subtests</summary><ol class="pass-list"><li>Property shape-outside value &#39;polygon(1% 2%)&#39;</li><li>Property shape-outside value &#39;polygon(calc(100% - 20px) calc(30% + 10px))&#39;</li><li>Property shape-outside value &#39;polygon(nonzero, 1px 2px, 3em 4em)&#39;</li><li>Property shape-outside value &#39;polygon(evenodd, 1px 2px, 3em 4em, 6pt 6%)&#39;</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="polygon-function-invalid.html" data-gate="clean" data-pass="3" data-of="3" data-failed="0"><summary><span class="tf-name"><code>polygon-<wbr>function-<wbr>invalid.<wbr>html</code></span><span class="tf-n"><b>3</b> / 3<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shapes/shape-functions/polygon-function-invalid.html"><code>css/<wbr>css-<wbr>shapes/<wbr>shape-<wbr>functions/<wbr>polygon-<wbr>function-<wbr>invalid.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>3 passing subtests</summary><ol class="pass-list"><li>e.style[&#39;shape-outside&#39;] = &quot;polygon(100px)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;polygon(1%)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;polygon(evenodd, 1px, 2px, 3em 4em, 5pt 6%)&quot; should not set the property value</li></ol></details>
 </div>
 </div>
 </details>
@@ -123,6 +231,42 @@
 </div>
 </div>
 </details>
+<details class="tf" id="polygon-function-round-invalid.html" data-gate="clean" data-pass="9" data-of="9" data-failed="0"><summary><span class="tf-name"><code>polygon-<wbr>function-<wbr>round-<wbr>invalid.<wbr>html</code></span><span class="tf-n"><b>9</b> / 9<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shapes/shape-functions/polygon-function-round-invalid.html"><code>css/<wbr>css-<wbr>shapes/<wbr>shape-<wbr>functions/<wbr>polygon-<wbr>function-<wbr>round-<wbr>invalid.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>9 passing subtests</summary><ol class="pass-list"><li>e.style[&#39;shape-outside&#39;] = &quot;polygon(round, 1px 2px)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;polygon(round 1, 1px 2px)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;polygon(round -1px, 1px 2px)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;polygon(round 1%, 1px 2px)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;polygon(round 45deg, 1px 2px)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;polygon(round 1px 1px 2px)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;polygon(1px 2px, round 1px)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;polygon(round 1px round 2px, 1px 2px)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;polygon(round 1px nonzero, 1px 2px)&quot; should not set the property value</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="polygon-function-round-valid.html" data-gate="clean" data-pass="6" data-of="6" data-failed="0"><summary><span class="tf-name"><code>polygon-<wbr>function-<wbr>round-<wbr>valid.<wbr>html</code></span><span class="tf-n"><b>6</b> / 6<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shapes/shape-functions/polygon-function-round-valid.html"><code>css/<wbr>css-<wbr>shapes/<wbr>shape-<wbr>functions/<wbr>polygon-<wbr>function-<wbr>round-<wbr>valid.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>e.style[&#39;shape-outside&#39;] = &quot;polygon(round 0, 1px 2px, 3px 4px)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;polygon(round 0px, 1px 2px, 3px 4px)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;polygon(round 1px, 1% 2%)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;polygon(nonzero round 1px, 1px 2px, 3em 4em)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;polygon(evenodd round 1px, 1px 2px, 3em 4em, 5pt 6%)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;polygon(round calc(1em + 2px), 1px 2px, 3px 4px)&quot; should set the property value</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="polygon-function-valid.html" data-gate="clean" data-pass="4" data-of="4" data-failed="0"><summary><span class="tf-name"><code>polygon-<wbr>function-<wbr>valid.<wbr>html</code></span><span class="tf-n"><b>4</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shapes/shape-functions/polygon-function-valid.html"><code>css/<wbr>css-<wbr>shapes/<wbr>shape-<wbr>functions/<wbr>polygon-<wbr>function-<wbr>valid.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>4 passing subtests</summary><ol class="pass-list"><li>e.style[&#39;shape-outside&#39;] = &quot;polygon(1% 2%)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;polygon(calc(100% - 20px) calc(30% + 10px))&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;polygon(nonzero, 1px 2px, 3em 4em)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;polygon(evenodd, 1px 2px, 3em 4em, 5pt 6%)&quot; should set the property value</li></ol></details>
+</div>
+</div>
+</details>
 <details class="tf" id="rect-function-computed.html" data-gate="clean" data-pass="11" data-of="11" data-failed="0" data-ref-pass="11" data-ref-of="11"><summary><span class="tf-name"><code>rect-<wbr>function-<wbr>computed.<wbr>html</code></span><span class="tf-n"><b>11</b> / 11<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>11</b> / 11</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
@@ -132,6 +276,30 @@
 </dl>
 <div class="run">
 <details class="passing"><summary>11 passing subtests</summary><ol class="pass-list"><li>Property clip-path value &#39;rect(0 0 0 0)&#39;</li><li>Property clip-path value &#39;rect(10px auto 20px 30px)&#39;</li><li>Property clip-path value &#39;rect(auto auto auto auto)&#39;</li><li>Property clip-path value &#39;rect(10% 20% 15% 12%)&#39;</li><li>Property clip-path value &#39;rect(10% 95% 97% 12%)&#39;</li><li>Property clip-path value &#39;rect(-10% -20% -15% -12%)&#39;</li><li>Property clip-path value &#39;rect(10px 12% 20px 30px round 100%)&#39;</li><li>Property clip-path value &#39;rect(10px 12% 20px 30px round 0 1px)&#39;</li><li>Property clip-path value &#39;rect(10px 12% 20px 30px round 0px 1px 2%)&#39;</li><li>Property clip-path value &#39;rect(10px 12% 20px 30px round 0px 1px 2% 3em)&#39;</li><li>Property clip-path value &#39;rect(10px 12% 20px 30px round 20% / 0px 1px 2% 3em)&#39;</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="rect-function-invalid.html" data-gate="clean" data-pass="14" data-of="14" data-failed="0"><summary><span class="tf-name"><code>rect-<wbr>function-<wbr>invalid.<wbr>html</code></span><span class="tf-n"><b>14</b> / 14<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shapes/shape-functions/rect-function-invalid.html"><code>css/<wbr>css-<wbr>shapes/<wbr>shape-<wbr>functions/<wbr>rect-<wbr>function-<wbr>invalid.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>14 passing subtests</summary><ol class="pass-list"><li>e.style[&#39;clip-path&#39;] = &quot;rect()&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;rect(0px)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;rect(0px 1px)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;rect(0px 1px 2px)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;rect(0px, 1px, 2px, 3px)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;rect(0, 1, 2, 3)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;rect(1% 2% 3% 4% 5%)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;rect(round 0)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;rect(10px auto 20px 30px round)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;rect(10px auto 20px 30px round 123)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;rect(10px auto 20px 30px round 1% 2% 3% 4% 5%)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;rect(10px auto 20px 30px round / 1px)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;rect(10px auto 20px 30px round -20px)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;rect(10px auto 20px 30px round -40%)&quot; should not set the property value</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="rect-function-valid.html" data-gate="clean" data-pass="11" data-of="11" data-failed="0"><summary><span class="tf-name"><code>rect-<wbr>function-<wbr>valid.<wbr>html</code></span><span class="tf-n"><b>11</b> / 11<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shapes/shape-functions/rect-function-valid.html"><code>css/<wbr>css-<wbr>shapes/<wbr>shape-<wbr>functions/<wbr>rect-<wbr>function-<wbr>valid.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>11 passing subtests</summary><ol class="pass-list"><li>e.style[&#39;clip-path&#39;] = &quot;rect(0 0 0 0)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;rect(10px auto 20px 30px)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;rect(auto auto auto auto)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;rect(10% 20% 15% 12%)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;rect(10% 95% 97% 12%)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;rect(-10% -20% -15% -12%)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;rect(10px 12% 20px 30px round 100%)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;rect(10px 12% 20px 30px round 0 1px)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;rect(10px 12% 20px 30px round 0px 1px 2%)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;rect(10px 12% 20px 30px round 0px 1px 2% 3em)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;rect(10px 12% 20px 30px round 20% / 0px 1px 2% 3em)&quot; should set the property value</li></ol></details>
 </div>
 </div>
 </details>
@@ -147,6 +315,30 @@
 </div>
 </div>
 </details>
+<details class="tf" id="shape-function-invalid.html" data-gate="clean" data-pass="40" data-of="40" data-failed="0"><summary><span class="tf-name"><code>shape-<wbr>function-<wbr>invalid.<wbr>html</code></span><span class="tf-n"><b>40</b> / 40<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shapes/shape-functions/shape-function-invalid.html"><code>css/<wbr>css-<wbr>shapes/<wbr>shape-<wbr>functions/<wbr>shape-<wbr>function-<wbr>invalid.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>40 passing subtests</summary><ol class="pass-list"><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px line to 20px 30px)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px line to 20px 30px,)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px, 40px, line to 20px, 30px)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, move to 20px 30px, hline to top)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, move to 20px 30px, hline to bottom)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, move to 20px 30px, hline to y-start)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, move to 20px 30px, hline to y-end)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, move to 20px 30px, vline to left)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, move to 20px 30px, vline to right)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, move to 20px 30px, vline to x-start)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, move to 20px 30px, vline to x-end)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, move to 20px 30px, hline to top 20px)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, move to 20px 30px, hline to right, vline to bottom left, close)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, move to 20px 30px, hline by left)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, move to 20px 30px, hline by right)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, move to 20px 30px, vline by top)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, move to 20px 30px, vline by bottom)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, curve to 20px 20px, using 10px 30px)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, curve to 20px 20px using 10px 30px, 12px 32px)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, curve by 20px 20px, using 10px 30px)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, curve by 20px 20px using 10px 30px, 12px 32px)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, curve by 20px 20px via 10px 30px)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, curve by 20px 20px via 10px 30px 12px 32px)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, smooth by 20px 20px via 10px 30px / 12px 32px)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, smooth by 20px 20px using 10px 30px 12px 32px)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, curve to 20px 20px with 10px 30px 12px 32px)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, curve by 20px 20px with 10px 30px 12px 32px)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, curve by 20px 20px with 10px 30px /)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, curve by top left using 10px 30px)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, curve by 20px 30px using top right)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, curve to 20px 30px using top right / 20px from end)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, arc by top right of 10% 20%)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, arc by 10px 20px of top right small cw)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, curve by 20px 30px from start, using 23px 32px)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, curve to 20px 20px using top left from origin / 12px 32px from end)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, arc by 20px 20px of 10% 20% 12deg)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, arc by 20px 20px of 10% 20% rotate 12deg rotate 13deg)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, arc by 20px 20px of 10% 20% cw large 12deg)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, arc by 20px 20px of 10% 20% small large)&quot; should not set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, arc by 20px 20px of 10% 20% cw ccw)&quot; should not set the property value</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="shape-function-valid.html" data-gate="clean" data-pass="51" data-of="51" data-failed="0"><summary><span class="tf-name"><code>shape-<wbr>function-<wbr>valid.<wbr>html</code></span><span class="tf-n"><b>51</b> / 51<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shapes/shape-functions/shape-function-valid.html"><code>css/<wbr>css-<wbr>shapes/<wbr>shape-<wbr>functions/<wbr>shape-<wbr>function-<wbr>valid.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>51 passing subtests</summary><ol class="pass-list"><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, line to 20px 30px)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, line to 20px 30px )&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 0 0, line to 100% 100%)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, move to 20px 30px, line by 20px 30px)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, move to 20px 30px, hline to 100px)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, move to 20px 30px, hline by 100%)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, move to 20px 30px, vline to 100px)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, move to 20px 30px, vline by 100%)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, move to 20px 30px, hline to left, hline to center, hline to right)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, move to 20px 30px, hline to x-start, vline to y-start)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, move to 20px 30px, vline to top, vline to center, vline to bottom)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, move to 20px 30px, vline to y-start, vline to y-end)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, curve to 20px 20px with 10px 30px)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, curve to 20em 20pt with 10vw 30vh)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, curve to 10% 20% with 10px 30px / 12px 32px)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, curve to top left with 10px 30px / 12px 32px)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20% 40%, curve to center with center right / bottom center)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from bottom right, curve to left with center right / bottom center)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, curve to bottom left with 10px 30px from end)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, curve to right center with 10px 30px from start / 12px 32px from end)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, curve to right center with 10px 30px from start/12px 32px from end)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, curve to right center with 10px 30px from  end / 12px 32px from  origin)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, curve to right center with 10px 30px from origin / 12px 32px from start)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, curve by 20px 20px with 10px 30px)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, curve by 20px 20px with 10px 30px from origin)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, curve by 20px 20px with 10px 30px / 12px 32px)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, curve by 20% 20em with 10px 30px from start / 12px 32px from end)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, curve by 20% 20em with 10.3% 30px from origin / 12pt 5.4% from start)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from top left, smooth to top right)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, smooth to center 20%)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, smooth by 20px 20px)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from right bottom, smooth by 20px 20px with 12px 32px)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, smooth by 20pt 20px with 12px 32px from start)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from center 40px, smooth by 20% 20% with 12px 32px from end)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from center, smooth by 20px 20px with 12px 32px from origin)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, arc to top right of 10%)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, arc by 20px 20px of 10%)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, arc by 20px 20px of 0)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, arc by 20px 20px of 10% 0)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, arc by 20% 20pt of 10% rotate 0deg)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, arc by 20px 20px of 10% 20%)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, arc by 20px 20px of 10% 20% cw)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, arc by 20px 20px of 10% 20% large)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, arc by 20px 20px of -10% -20% large)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, arc by 20px 20px of 10% rotate 1deg)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, arc by 20px 20px of 10% 20% cw rotate 12deg)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, arc by 20px 20px of 10px 20px cw rotate 0.52rad)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, arc by 20px 20px of 10% 20% large rotate 12deg)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, arc by 20px 20px of 10% 20% cw large)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, arc by 20px 20px of 10% 20% large cw)&quot; should set the property value</li><li>e.style[&#39;clip-path&#39;] = &quot;shape(from 20px 40px, arc by 20px 20px of 10% 20% rotate 12deg large)&quot; should set the property value</li></ol></details>
+</div>
+</div>
+</details>
 <details class="tf" id="xywh-function-computed.html" data-gate="clean" data-pass="7" data-of="7" data-failed="0" data-ref-pass="7" data-ref-of="7"><summary><span class="tf-name"><code>xywh-<wbr>function-<wbr>computed.<wbr>html</code></span><span class="tf-n"><b>7</b> / 7<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>7</b> / 7</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
@@ -156,6 +348,30 @@
 </dl>
 <div class="run">
 <details class="passing"><summary>7 passing subtests</summary><ol class="pass-list"><li>Property shape-outside value &#39;xywh(0px 1px 2% 3em)&#39;</li><li>Property shape-outside value &#39;xywh(0px calc(100% - 20px) 2% 3em)&#39;</li><li>Property shape-outside value &#39;xywh(10px 20px 30px 25px round 100%)&#39;</li><li>Property shape-outside value &#39;xywh(10px 20px 30px 25px round 0 1px)&#39;</li><li>Property shape-outside value &#39;xywh(10px 20px 30px 25px round 0px 1px 2%)&#39;</li><li>Property shape-outside value &#39;xywh(10px 20px 30px 25px round 0px 1px 2% 3em)&#39;</li><li>Property shape-outside value &#39;xywh(10px 20px 30px 25px round 20% / 0px 1px 2% 3em)&#39;</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="xywh-function-invalid.html" data-gate="clean" data-pass="6" data-of="6" data-failed="0"><summary><span class="tf-name"><code>xywh-<wbr>function-<wbr>invalid.<wbr>html</code></span><span class="tf-n"><b>6</b> / 6<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shapes/shape-functions/xywh-function-invalid.html"><code>css/<wbr>css-<wbr>shapes/<wbr>shape-<wbr>functions/<wbr>xywh-<wbr>function-<wbr>invalid.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>e.style[&#39;shape-outside&#39;] = &quot;xywh(0px 1px -2% 3em)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;xywh(0px 1px 2% -3em)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;xywh(10px 20px)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;xywh(10px 20px 30px)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;xywh(10px 20px, 30px 25px)&quot; should not set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;xywh(10px 20px 30px 25px round 0px -1px 2%)&quot; should not set the property value</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="xywh-function-valid.html" data-gate="clean" data-pass="7" data-of="7" data-failed="0"><summary><span class="tf-name"><code>xywh-<wbr>function-<wbr>valid.<wbr>html</code></span><span class="tf-n"><b>7</b> / 7<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shapes/shape-functions/xywh-function-valid.html"><code>css/<wbr>css-<wbr>shapes/<wbr>shape-<wbr>functions/<wbr>xywh-<wbr>function-<wbr>valid.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>7 passing subtests</summary><ol class="pass-list"><li>e.style[&#39;shape-outside&#39;] = &quot;xywh(0px 1px 2% 3em)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;xywh(0px calc(100% - 20px) 2% 3em)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;xywh(10px 20px 30px 25px round 100%)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;xywh(10px 20px 30px 25px round 0 1px)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;xywh(10px 20px 30px 25px round 0px 1px 2%)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;xywh(10px 20px 30px 25px round 0px 1px 2% 3em)&quot; should set the property value</li><li>e.style[&#39;shape-outside&#39;] = &quot;xywh(10px 20px 30px 25px round 20% / 0px 1px 2% 3em)&quot; should set the property value</li></ol></details>
 </div>
 </div>
 </details>
@@ -188,25 +404,25 @@
 <li class="toc-suite"><a href="../../../core-aam/"><span class="secno">14</span><span class="toc-name">core-aam/</span><span class="toc-count" title="1 test file">1</span></a></li>
 <li class="toc-suite"><a href="../../../cors/"><span class="secno">15</span><span class="toc-name">cors/</span><span class="toc-count" title="24 test files">24</span></a></li>
 <li class="toc-suite"><a href="../../../crane/"><span class="secno">16</span><span class="toc-name">crane/</span><span class="toc-count" title="2,580 test files">2,580</span></a></li>
-<li class="toc-suite"><a href="../../../css/" aria-current="page"><span class="secno">17</span><span class="toc-name">css/</span><span class="toc-count" title="2,672 test files">2,672</span></a></li>
+<li class="toc-suite"><a href="../../../css/" aria-current="page"><span class="secno">17</span><span class="toc-name">css/</span><span class="toc-count" title="5,442 test files">5,442</span></a></li>
 <li class="toc-suite"><a href="../../../custom-elements/"><span class="secno">18</span><span class="toc-name">custom-elements/</span><span class="toc-count" title="208 test files">208</span></a></li>
-<li class="toc-suite"><a href="../../../dom/"><span class="secno">19</span><span class="toc-name">dom/</span><span class="toc-count" title="712 test files">712</span></a></li>
+<li class="toc-suite"><a href="../../../dom/"><span class="secno">19</span><span class="toc-name">dom/</span><span class="toc-count" title="714 test files">714</span></a></li>
 <li class="toc-suite"><a href="../../../domparsing/"><span class="secno">20</span><span class="toc-name">domparsing/</span><span class="toc-count" title="97 test files">97</span></a></li>
 <li class="toc-suite"><a href="../../../domxpath/"><span class="secno">21</span><span class="toc-name">domxpath/</span><span class="toc-count" title="31 test files">31</span></a></li>
 <li class="toc-suite"><a href="../../../dpub-aam/"><span class="secno">22</span><span class="toc-name">dpub-aam/</span><span class="toc-count" title="1 test file">1</span></a></li>
 <li class="toc-suite"><a href="../../../ecmascript/"><span class="secno">23</span><span class="toc-name">ecmascript/</span><span class="toc-count" title="2 test files">2</span></a></li>
-<li class="toc-suite"><a href="../../../editing/"><span class="secno">24</span><span class="toc-name">editing/</span><span class="toc-count" title="281 test files">281</span></a></li>
+<li class="toc-suite"><a href="../../../editing/"><span class="secno">24</span><span class="toc-name">editing/</span><span class="toc-count" title="283 test files">283</span></a></li>
 <li class="toc-suite"><a href="../../../encoding/"><span class="secno">25</span><span class="toc-name">encoding/</span><span class="toc-count" title="155 test files">155</span></a></li>
 <li class="toc-suite"><a href="../../../event-timing/"><span class="secno">26</span><span class="toc-name">event-timing/</span><span class="toc-count" title="9 test files">9</span></a></li>
 <li class="toc-suite"><a href="../../../eventsource/"><span class="secno">27</span><span class="toc-name">eventsource/</span><span class="toc-count" title="67 test files">67</span></a></li>
-<li class="toc-suite"><a href="../../../fetch/"><span class="secno">28</span><span class="toc-name">fetch/</span><span class="toc-count" title="318 test files">318</span></a></li>
+<li class="toc-suite"><a href="../../../fetch/"><span class="secno">28</span><span class="toc-name">fetch/</span><span class="toc-count" title="320 test files">320</span></a></li>
 <li class="toc-suite"><a href="../../../forced-colors-mode/"><span class="secno">29</span><span class="toc-name">forced-colors-mode/</span><span class="toc-count" title="15 test files">15</span></a></li>
 <li class="toc-suite"><a href="../../../fullscreen/"><span class="secno">30</span><span class="toc-name">fullscreen/</span><span class="toc-count" title="92 test files">92</span></a></li>
 <li class="toc-suite"><a href="../../../geolocation/"><span class="secno">31</span><span class="toc-name">geolocation/</span><span class="toc-count" title="24 test files">24</span></a></li>
 <li class="toc-suite"><a href="../../../graphics-aria/"><span class="secno">32</span><span class="toc-name">graphics-aria/</span><span class="toc-count" title="1 test file">1</span></a></li>
 <li class="toc-suite"><a href="../../../hr-time/"><span class="secno">33</span><span class="toc-name">hr-time/</span><span class="toc-count" title="13 test files">13</span></a></li>
 <li class="toc-suite"><a href="../../../html-aam/"><span class="secno">34</span><span class="toc-name">html-aam/</span><span class="toc-count" title="26 test files">26</span></a></li>
-<li class="toc-suite"><a href="../../../html/"><span class="secno">35</span><span class="toc-name">html/</span><span class="toc-count" title="3,693 test files">3,693</span></a></li>
+<li class="toc-suite"><a href="../../../html/"><span class="secno">35</span><span class="toc-name">html/</span><span class="toc-count" title="3,709 test files">3,709</span></a></li>
 <li class="toc-suite"><a href="../../../intersection-observer/"><span class="secno">36</span><span class="toc-name">intersection-observer/</span><span class="toc-count" title="8 test files">8</span></a></li>
 <li class="toc-suite"><a href="../../../long-animation-frame/"><span class="secno">37</span><span class="toc-name">long-animation-frame/</span><span class="toc-count" title="40 test files">40</span></a></li>
 <li class="toc-suite"><a href="../../../longtask-timing/"><span class="secno">38</span><span class="toc-name">longtask-timing/</span><span class="toc-count" title="19 test files">19</span></a></li>
@@ -234,24 +450,25 @@
 <li class="toc-suite"><a href="../../../svg-aam/"><span class="secno">60</span><span class="toc-name">svg-aam/</span><span class="toc-count" title="5 test files">5</span></a></li>
 <li class="toc-suite"><a href="../../../svg/"><span class="secno">61</span><span class="toc-name">svg/</span><span class="toc-count" title="737 test files">737</span></a></li>
 <li class="toc-suite"><a href="../../../trusted-types/"><span class="secno">62</span><span class="toc-name">trusted-types/</span><span class="toc-count" title="225 test files">225</span></a></li>
-<li class="toc-suite"><a href="../../../upgrade-insecure-requests/"><span class="secno">63</span><span class="toc-name">upgrade-insecure-requests/</span><span class="toc-count" title="194 test files">194</span></a></li>
-<li class="toc-suite"><a href="../../../url/"><span class="secno">64</span><span class="toc-name">url/</span><span class="toc-count" title="34 test files">34</span></a></li>
-<li class="toc-suite"><a href="../../../urlpattern/"><span class="secno">65</span><span class="toc-name">urlpattern/</span><span class="toc-count" title="6 test files">6</span></a></li>
-<li class="toc-suite"><a href="../../../user-timing/"><span class="secno">66</span><span class="toc-name">user-timing/</span><span class="toc-count" title="38 test files">38</span></a></li>
-<li class="toc-suite"><a href="../../../wai-aria/"><span class="secno">67</span><span class="toc-name">wai-aria/</span><span class="toc-count" title="21 test files">21</span></a></li>
-<li class="toc-suite"><a href="../../../wasm/"><span class="secno">68</span><span class="toc-name">wasm/</span><span class="toc-count" title="340 test files">340</span></a></li>
-<li class="toc-suite"><a href="../../../web-animations/"><span class="secno">69</span><span class="toc-name">web-animations/</span><span class="toc-count" title="181 test files">181</span></a></li>
-<li class="toc-suite"><a href="../../../web-locks/"><span class="secno">70</span><span class="toc-name">web-locks/</span><span class="toc-count" title="28 test files">28</span></a></li>
-<li class="toc-suite"><a href="../../../webauthn/"><span class="secno">71</span><span class="toc-name">webauthn/</span><span class="toc-count" title="54 test files">54</span></a></li>
-<li class="toc-suite"><a href="../../../webidl/"><span class="secno">72</span><span class="toc-name">webidl/</span><span class="toc-count" title="45 test files">45</span></a></li>
-<li class="toc-suite"><a href="../../../webmessaging/"><span class="secno">73</span><span class="toc-name">webmessaging/</span><span class="toc-count" title="132 test files">132</span></a></li>
-<li class="toc-suite"><a href="../../../websockets/"><span class="secno">74</span><span class="toc-name">websockets/</span><span class="toc-count" title="202 test files">202</span></a></li>
-<li class="toc-suite"><a href="../../../webstorage/"><span class="secno">75</span><span class="toc-name">webstorage/</span><span class="toc-count" title="54 test files">54</span></a></li>
-<li class="toc-suite"><a href="../../../webvtt/"><span class="secno">76</span><span class="toc-name">webvtt/</span><span class="toc-count" title="75 test files">75</span></a></li>
-<li class="toc-suite"><a href="../../../workers/"><span class="secno">77</span><span class="toc-name">workers/</span><span class="toc-count" title="290 test files">290</span></a></li>
-<li class="toc-suite"><a href="../../../x-frame-options/"><span class="secno">78</span><span class="toc-name">x-frame-options/</span><span class="toc-count" title="6 test files">6</span></a></li>
-<li class="toc-suite"><a href="../../../xhr/"><span class="secno">79</span><span class="toc-name">xhr/</span><span class="toc-count" title="330 test files">330</span></a></li>
-<li class="toc-back"><a href="../../../#history"><span class="secno">80</span><span class="toc-name">Revision history</span></a></li>
+<li class="toc-suite"><a href="../../../uievents/"><span class="secno">63</span><span class="toc-name">uievents/</span><span class="toc-count" title="7 test files">7</span></a></li>
+<li class="toc-suite"><a href="../../../upgrade-insecure-requests/"><span class="secno">64</span><span class="toc-name">upgrade-insecure-requests/</span><span class="toc-count" title="194 test files">194</span></a></li>
+<li class="toc-suite"><a href="../../../url/"><span class="secno">65</span><span class="toc-name">url/</span><span class="toc-count" title="34 test files">34</span></a></li>
+<li class="toc-suite"><a href="../../../urlpattern/"><span class="secno">66</span><span class="toc-name">urlpattern/</span><span class="toc-count" title="6 test files">6</span></a></li>
+<li class="toc-suite"><a href="../../../user-timing/"><span class="secno">67</span><span class="toc-name">user-timing/</span><span class="toc-count" title="38 test files">38</span></a></li>
+<li class="toc-suite"><a href="../../../wai-aria/"><span class="secno">68</span><span class="toc-name">wai-aria/</span><span class="toc-count" title="21 test files">21</span></a></li>
+<li class="toc-suite"><a href="../../../wasm/"><span class="secno">69</span><span class="toc-name">wasm/</span><span class="toc-count" title="340 test files">340</span></a></li>
+<li class="toc-suite"><a href="../../../web-animations/"><span class="secno">70</span><span class="toc-name">web-animations/</span><span class="toc-count" title="181 test files">181</span></a></li>
+<li class="toc-suite"><a href="../../../web-locks/"><span class="secno">71</span><span class="toc-name">web-locks/</span><span class="toc-count" title="28 test files">28</span></a></li>
+<li class="toc-suite"><a href="../../../webauthn/"><span class="secno">72</span><span class="toc-name">webauthn/</span><span class="toc-count" title="54 test files">54</span></a></li>
+<li class="toc-suite"><a href="../../../webidl/"><span class="secno">73</span><span class="toc-name">webidl/</span><span class="toc-count" title="45 test files">45</span></a></li>
+<li class="toc-suite"><a href="../../../webmessaging/"><span class="secno">74</span><span class="toc-name">webmessaging/</span><span class="toc-count" title="132 test files">132</span></a></li>
+<li class="toc-suite"><a href="../../../websockets/"><span class="secno">75</span><span class="toc-name">websockets/</span><span class="toc-count" title="202 test files">202</span></a></li>
+<li class="toc-suite"><a href="../../../webstorage/"><span class="secno">76</span><span class="toc-name">webstorage/</span><span class="toc-count" title="54 test files">54</span></a></li>
+<li class="toc-suite"><a href="../../../webvtt/"><span class="secno">77</span><span class="toc-name">webvtt/</span><span class="toc-count" title="75 test files">75</span></a></li>
+<li class="toc-suite"><a href="../../../workers/"><span class="secno">78</span><span class="toc-name">workers/</span><span class="toc-count" title="290 test files">290</span></a></li>
+<li class="toc-suite"><a href="../../../x-frame-options/"><span class="secno">79</span><span class="toc-name">x-frame-options/</span><span class="toc-count" title="6 test files">6</span></a></li>
+<li class="toc-suite"><a href="../../../xhr/"><span class="secno">80</span><span class="toc-name">xhr/</span><span class="toc-count" title="330 test files">330</span></a></li>
+<li class="toc-back"><a href="../../../#history"><span class="secno">81</span><span class="toc-name">Revision history</span></a></li>
 </ol>
 </nav>
 </div>

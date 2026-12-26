@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../../../">Crane WPT results</a></li><li><a href="../../../../html/"><code>html/</code></a></li><li><a href="../../../../html/semantics/"><code>semantics/</code></a></li><li><a href="../../../../html/semantics/embedded-content/"><code>embedded-<wbr>content/</code></a></li><li aria-current="page"><code>the-<wbr>video-<wbr>element/</code></li></ol></nav>
 <h1 class="page-title"><code>html/<wbr>semantics/<wbr>embedded-<wbr>content/<wbr>the-<wbr>video-<wbr>element/</code></h1>
 <div class="figures" role="group" aria-label="html/semantics/embedded-content/the-video-element/">
-<p class="figures-main"><span class="fg-pass">19</span><span class="fg-of"> / 33</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>8</dd></div><div><dt>Timed out</dt><dd>6</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>25</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">22</span><span class="fg-of"> / 33</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>5</dd></div><div><dt>Timed out</dt><dd>6</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>25</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <span class="quiet">none reported</span> WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">25 without a result</span></p>
 </header>
@@ -39,7 +39,7 @@
 <div class="tf-list has-ref">
 <p class="tf-hint">Each test file opens in place to its subtests, and each subtest that did not pass to its message.</p>
 <div class="tf-head"><span>Test file</span><span>Subtests passing</span><span>Chrome</span><span>Failed</span><span>Standing</span></div>
-<details class="tf" id="intrinsic_sizes.htm" data-gate="partial" data-pass="1" data-of="5" data-failed="4"><summary><span class="tf-name"><code>intrinsic_<wbr>sizes.<wbr>htm</code></span><span class="tf-n"><b>1</b> / 5<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">4</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="intrinsic_sizes.htm" data-gate="partial" data-pass="4" data-of="5" data-failed="1"><summary><span class="tf-name"><code>intrinsic_<wbr>sizes.<wbr>htm</code></span><span class="tf-n"><b>4</b> / 5<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
 <div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
@@ -48,12 +48,9 @@
 </dl>
 <div class="run">
 <ol class="subtests">
-<li class="sub s-fail" id="s-3bcb9e29926f"><details><summary><span class="mark">FAIL</span><span class="sub-name">default height is still 150</span></summary><pre class="msg">assert_equals: expected &quot;150px&quot; but got &quot;200px&quot;</pre></details><a class="self" href="#s-3bcb9e29926f" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-aa788c7aabb0"><details><summary><span class="mark">FAIL</span><span class="sub-name">default width is still 300</span></summary><pre class="msg">assert_equals: expected &quot;300px&quot; but got &quot;200px&quot;</pre></details><a class="self" href="#s-aa788c7aabb0" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-94f37e3d7927"><details><summary><span class="mark">FAIL</span><span class="sub-name">default object size after src is removed</span></summary><pre class="msg">assert_unreached: Reached unreachable code</pre></details><a class="self" href="#s-94f37e3d7927" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-9806944321d3"><details><summary><span class="mark">FAIL</span><span class="sub-name">default object size after poster is removed</span></summary><pre class="msg">assert_equals: expected &quot;102px&quot; but got &quot;300px&quot;</pre></details><a class="self" href="#s-9806944321d3" aria-label="Link to this subtest">&para;</a></li>
 </ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>default object size is 300x150</li></ol></details>
+<details class="passing"><summary>4 passing subtests</summary><ol class="pass-list"><li>default object size is 300x150</li><li>default height is still 150</li><li>default width is still 300</li><li>default object size after poster is removed</li></ol></details>
 </div>
 </div>
 </details>
@@ -429,25 +426,25 @@
 <li class="toc-suite"><a href="../../../../core-aam/"><span class="secno">14</span><span class="toc-name">core-aam/</span><span class="toc-count" title="1 test file">1</span></a></li>
 <li class="toc-suite"><a href="../../../../cors/"><span class="secno">15</span><span class="toc-name">cors/</span><span class="toc-count" title="24 test files">24</span></a></li>
 <li class="toc-suite"><a href="../../../../crane/"><span class="secno">16</span><span class="toc-name">crane/</span><span class="toc-count" title="2,580 test files">2,580</span></a></li>
-<li class="toc-suite"><a href="../../../../css/"><span class="secno">17</span><span class="toc-name">css/</span><span class="toc-count" title="2,672 test files">2,672</span></a></li>
+<li class="toc-suite"><a href="../../../../css/"><span class="secno">17</span><span class="toc-name">css/</span><span class="toc-count" title="5,442 test files">5,442</span></a></li>
 <li class="toc-suite"><a href="../../../../custom-elements/"><span class="secno">18</span><span class="toc-name">custom-elements/</span><span class="toc-count" title="208 test files">208</span></a></li>
-<li class="toc-suite"><a href="../../../../dom/"><span class="secno">19</span><span class="toc-name">dom/</span><span class="toc-count" title="712 test files">712</span></a></li>
+<li class="toc-suite"><a href="../../../../dom/"><span class="secno">19</span><span class="toc-name">dom/</span><span class="toc-count" title="714 test files">714</span></a></li>
 <li class="toc-suite"><a href="../../../../domparsing/"><span class="secno">20</span><span class="toc-name">domparsing/</span><span class="toc-count" title="97 test files">97</span></a></li>
 <li class="toc-suite"><a href="../../../../domxpath/"><span class="secno">21</span><span class="toc-name">domxpath/</span><span class="toc-count" title="31 test files">31</span></a></li>
 <li class="toc-suite"><a href="../../../../dpub-aam/"><span class="secno">22</span><span class="toc-name">dpub-aam/</span><span class="toc-count" title="1 test file">1</span></a></li>
 <li class="toc-suite"><a href="../../../../ecmascript/"><span class="secno">23</span><span class="toc-name">ecmascript/</span><span class="toc-count" title="2 test files">2</span></a></li>
-<li class="toc-suite"><a href="../../../../editing/"><span class="secno">24</span><span class="toc-name">editing/</span><span class="toc-count" title="281 test files">281</span></a></li>
+<li class="toc-suite"><a href="../../../../editing/"><span class="secno">24</span><span class="toc-name">editing/</span><span class="toc-count" title="283 test files">283</span></a></li>
 <li class="toc-suite"><a href="../../../../encoding/"><span class="secno">25</span><span class="toc-name">encoding/</span><span class="toc-count" title="155 test files">155</span></a></li>
 <li class="toc-suite"><a href="../../../../event-timing/"><span class="secno">26</span><span class="toc-name">event-timing/</span><span class="toc-count" title="9 test files">9</span></a></li>
 <li class="toc-suite"><a href="../../../../eventsource/"><span class="secno">27</span><span class="toc-name">eventsource/</span><span class="toc-count" title="67 test files">67</span></a></li>
-<li class="toc-suite"><a href="../../../../fetch/"><span class="secno">28</span><span class="toc-name">fetch/</span><span class="toc-count" title="318 test files">318</span></a></li>
+<li class="toc-suite"><a href="../../../../fetch/"><span class="secno">28</span><span class="toc-name">fetch/</span><span class="toc-count" title="320 test files">320</span></a></li>
 <li class="toc-suite"><a href="../../../../forced-colors-mode/"><span class="secno">29</span><span class="toc-name">forced-colors-mode/</span><span class="toc-count" title="15 test files">15</span></a></li>
 <li class="toc-suite"><a href="../../../../fullscreen/"><span class="secno">30</span><span class="toc-name">fullscreen/</span><span class="toc-count" title="92 test files">92</span></a></li>
 <li class="toc-suite"><a href="../../../../geolocation/"><span class="secno">31</span><span class="toc-name">geolocation/</span><span class="toc-count" title="24 test files">24</span></a></li>
 <li class="toc-suite"><a href="../../../../graphics-aria/"><span class="secno">32</span><span class="toc-name">graphics-aria/</span><span class="toc-count" title="1 test file">1</span></a></li>
 <li class="toc-suite"><a href="../../../../hr-time/"><span class="secno">33</span><span class="toc-name">hr-time/</span><span class="toc-count" title="13 test files">13</span></a></li>
 <li class="toc-suite"><a href="../../../../html-aam/"><span class="secno">34</span><span class="toc-name">html-aam/</span><span class="toc-count" title="26 test files">26</span></a></li>
-<li class="toc-suite"><a href="../../../../html/" aria-current="page"><span class="secno">35</span><span class="toc-name">html/</span><span class="toc-count" title="3,693 test files">3,693</span></a></li>
+<li class="toc-suite"><a href="../../../../html/" aria-current="page"><span class="secno">35</span><span class="toc-name">html/</span><span class="toc-count" title="3,709 test files">3,709</span></a></li>
 <li class="toc-suite"><a href="../../../../intersection-observer/"><span class="secno">36</span><span class="toc-name">intersection-observer/</span><span class="toc-count" title="8 test files">8</span></a></li>
 <li class="toc-suite"><a href="../../../../long-animation-frame/"><span class="secno">37</span><span class="toc-name">long-animation-frame/</span><span class="toc-count" title="40 test files">40</span></a></li>
 <li class="toc-suite"><a href="../../../../longtask-timing/"><span class="secno">38</span><span class="toc-name">longtask-timing/</span><span class="toc-count" title="19 test files">19</span></a></li>
@@ -475,24 +472,25 @@
 <li class="toc-suite"><a href="../../../../svg-aam/"><span class="secno">60</span><span class="toc-name">svg-aam/</span><span class="toc-count" title="5 test files">5</span></a></li>
 <li class="toc-suite"><a href="../../../../svg/"><span class="secno">61</span><span class="toc-name">svg/</span><span class="toc-count" title="737 test files">737</span></a></li>
 <li class="toc-suite"><a href="../../../../trusted-types/"><span class="secno">62</span><span class="toc-name">trusted-types/</span><span class="toc-count" title="225 test files">225</span></a></li>
-<li class="toc-suite"><a href="../../../../upgrade-insecure-requests/"><span class="secno">63</span><span class="toc-name">upgrade-insecure-requests/</span><span class="toc-count" title="194 test files">194</span></a></li>
-<li class="toc-suite"><a href="../../../../url/"><span class="secno">64</span><span class="toc-name">url/</span><span class="toc-count" title="34 test files">34</span></a></li>
-<li class="toc-suite"><a href="../../../../urlpattern/"><span class="secno">65</span><span class="toc-name">urlpattern/</span><span class="toc-count" title="6 test files">6</span></a></li>
-<li class="toc-suite"><a href="../../../../user-timing/"><span class="secno">66</span><span class="toc-name">user-timing/</span><span class="toc-count" title="38 test files">38</span></a></li>
-<li class="toc-suite"><a href="../../../../wai-aria/"><span class="secno">67</span><span class="toc-name">wai-aria/</span><span class="toc-count" title="21 test files">21</span></a></li>
-<li class="toc-suite"><a href="../../../../wasm/"><span class="secno">68</span><span class="toc-name">wasm/</span><span class="toc-count" title="340 test files">340</span></a></li>
-<li class="toc-suite"><a href="../../../../web-animations/"><span class="secno">69</span><span class="toc-name">web-animations/</span><span class="toc-count" title="181 test files">181</span></a></li>
-<li class="toc-suite"><a href="../../../../web-locks/"><span class="secno">70</span><span class="toc-name">web-locks/</span><span class="toc-count" title="28 test files">28</span></a></li>
-<li class="toc-suite"><a href="../../../../webauthn/"><span class="secno">71</span><span class="toc-name">webauthn/</span><span class="toc-count" title="54 test files">54</span></a></li>
-<li class="toc-suite"><a href="../../../../webidl/"><span class="secno">72</span><span class="toc-name">webidl/</span><span class="toc-count" title="45 test files">45</span></a></li>
-<li class="toc-suite"><a href="../../../../webmessaging/"><span class="secno">73</span><span class="toc-name">webmessaging/</span><span class="toc-count" title="132 test files">132</span></a></li>
-<li class="toc-suite"><a href="../../../../websockets/"><span class="secno">74</span><span class="toc-name">websockets/</span><span class="toc-count" title="202 test files">202</span></a></li>
-<li class="toc-suite"><a href="../../../../webstorage/"><span class="secno">75</span><span class="toc-name">webstorage/</span><span class="toc-count" title="54 test files">54</span></a></li>
-<li class="toc-suite"><a href="../../../../webvtt/"><span class="secno">76</span><span class="toc-name">webvtt/</span><span class="toc-count" title="75 test files">75</span></a></li>
-<li class="toc-suite"><a href="../../../../workers/"><span class="secno">77</span><span class="toc-name">workers/</span><span class="toc-count" title="290 test files">290</span></a></li>
-<li class="toc-suite"><a href="../../../../x-frame-options/"><span class="secno">78</span><span class="toc-name">x-frame-options/</span><span class="toc-count" title="6 test files">6</span></a></li>
-<li class="toc-suite"><a href="../../../../xhr/"><span class="secno">79</span><span class="toc-name">xhr/</span><span class="toc-count" title="330 test files">330</span></a></li>
-<li class="toc-back"><a href="../../../../#history"><span class="secno">80</span><span class="toc-name">Revision history</span></a></li>
+<li class="toc-suite"><a href="../../../../uievents/"><span class="secno">63</span><span class="toc-name">uievents/</span><span class="toc-count" title="7 test files">7</span></a></li>
+<li class="toc-suite"><a href="../../../../upgrade-insecure-requests/"><span class="secno">64</span><span class="toc-name">upgrade-insecure-requests/</span><span class="toc-count" title="194 test files">194</span></a></li>
+<li class="toc-suite"><a href="../../../../url/"><span class="secno">65</span><span class="toc-name">url/</span><span class="toc-count" title="34 test files">34</span></a></li>
+<li class="toc-suite"><a href="../../../../urlpattern/"><span class="secno">66</span><span class="toc-name">urlpattern/</span><span class="toc-count" title="6 test files">6</span></a></li>
+<li class="toc-suite"><a href="../../../../user-timing/"><span class="secno">67</span><span class="toc-name">user-timing/</span><span class="toc-count" title="38 test files">38</span></a></li>
+<li class="toc-suite"><a href="../../../../wai-aria/"><span class="secno">68</span><span class="toc-name">wai-aria/</span><span class="toc-count" title="21 test files">21</span></a></li>
+<li class="toc-suite"><a href="../../../../wasm/"><span class="secno">69</span><span class="toc-name">wasm/</span><span class="toc-count" title="340 test files">340</span></a></li>
+<li class="toc-suite"><a href="../../../../web-animations/"><span class="secno">70</span><span class="toc-name">web-animations/</span><span class="toc-count" title="181 test files">181</span></a></li>
+<li class="toc-suite"><a href="../../../../web-locks/"><span class="secno">71</span><span class="toc-name">web-locks/</span><span class="toc-count" title="28 test files">28</span></a></li>
+<li class="toc-suite"><a href="../../../../webauthn/"><span class="secno">72</span><span class="toc-name">webauthn/</span><span class="toc-count" title="54 test files">54</span></a></li>
+<li class="toc-suite"><a href="../../../../webidl/"><span class="secno">73</span><span class="toc-name">webidl/</span><span class="toc-count" title="45 test files">45</span></a></li>
+<li class="toc-suite"><a href="../../../../webmessaging/"><span class="secno">74</span><span class="toc-name">webmessaging/</span><span class="toc-count" title="132 test files">132</span></a></li>
+<li class="toc-suite"><a href="../../../../websockets/"><span class="secno">75</span><span class="toc-name">websockets/</span><span class="toc-count" title="202 test files">202</span></a></li>
+<li class="toc-suite"><a href="../../../../webstorage/"><span class="secno">76</span><span class="toc-name">webstorage/</span><span class="toc-count" title="54 test files">54</span></a></li>
+<li class="toc-suite"><a href="../../../../webvtt/"><span class="secno">77</span><span class="toc-name">webvtt/</span><span class="toc-count" title="75 test files">75</span></a></li>
+<li class="toc-suite"><a href="../../../../workers/"><span class="secno">78</span><span class="toc-name">workers/</span><span class="toc-count" title="290 test files">290</span></a></li>
+<li class="toc-suite"><a href="../../../../x-frame-options/"><span class="secno">79</span><span class="toc-name">x-frame-options/</span><span class="toc-count" title="6 test files">6</span></a></li>
+<li class="toc-suite"><a href="../../../../xhr/"><span class="secno">80</span><span class="toc-name">xhr/</span><span class="toc-count" title="330 test files">330</span></a></li>
+<li class="toc-back"><a href="../../../../#history"><span class="secno">81</span><span class="toc-name">Revision history</span></a></li>
 </ol>
 </nav>
 </div>
