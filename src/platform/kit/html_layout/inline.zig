@@ -688,8 +688,8 @@ fn indentOf(tree: *const Tree, index: Index, width: f64) f64 {
     const box = tree.get(index);
     const indent = style_mod.resolveOr(box.style, box.style.text_indent, width, 0);
     if (indent == 0 or box.kind != .anonymous_block or tree.isFirstInFlow(index)) return indent;
-    // (Around the text of a flex container it is an item, whose first line this is.)
-    return if (box.parent != box_tree.none and tree.get(box.parent).isFlexContainer()) indent else 0;
+    // (Around the text of a flex container or a grid it is an item, whose first line this is.)
+    return if (box.parent != box_tree.none and tree.get(box.parent).isItemContainer()) indent else 0;
 }
 
 /// A line of a text, for who asks where in it something is

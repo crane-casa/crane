@@ -828,7 +828,7 @@ const Pass = struct {
             const data = reader.text(child);
             if (data.len == 0) return;
             // An item of its own, or a part of the one beside it.
-            if (parent_box.isFlexContainer()) return self.regenerateLevel(p, true);
+            if (parent_box.isItemContainer()) return self.regenerateLevel(p, true);
             // White space alone between blocks: no box (CSS 2 9.2.1.1, CSS
             // Text 3 4.1.1; box_tree.wrapInlineRuns drops the run).
             if (level_block and !level_inline and collapsible(parent_box.style, data)) return;
@@ -845,7 +845,7 @@ const Pass = struct {
             }
             // (An inline-level one is on a line whatever it is.)
             const what = if (style.display.outer == .block) self.builder.breakIn(child) else .other;
-            const box_kind, const out_of_flow = box_tree.Builder.kindOf(style, .no, what, !parent_box.isFlexContainer());
+            const box_kind, const out_of_flow = box_tree.Builder.kindOf(style, .no, what, !parent_box.isItemContainer());
             in_flow = out_of_flow == .no;
             block_level = box_kind == .block;
         }
@@ -855,7 +855,7 @@ const Pass = struct {
             if (block_level) {
                 // Its inline content would be wrapped.
                 if (level_inline) return self.regenerateLevel(p, true);
-            } else if (level_block or parent_box.isFlexContainer()) {
+            } else if (level_block or parent_box.isItemContainer()) {
                 // An anonymous block around it, and the white space beside it.
                 return self.regenerateLevel(p, true);
             }
@@ -960,7 +960,7 @@ const Pass = struct {
             return self.regenerateLevel(up, true);
         const box = tree.get(index);
         // Between two texts of a flex container, which are one item then.
-        if (!box.inFlow() and parent_box.isFlexContainer() and parent_box.flags.level_inline) return self.regenerateLevel(up, true);
+        if (!box.inFlow() and parent_box.isItemContainer() and parent_box.flags.level_inline) return self.regenerateLevel(up, true);
         if (box.inFlow() and box.isBlockLevel() and parent_box.kind != .inline_box) {
             // Between anonymous blocks, which merge; or the last block,
             // whose going gives the white space beside it boxes.
@@ -1605,7 +1605,7 @@ const Pass = struct {
         // and where each stands on its line, and of a positioned child's its static
         // position.
         const up = tree.get(index).parent;
-        if (up != none and tree.get(up).isFlexContainer()) try self.markLayout(up);
+        if (up != none and tree.get(up).isItemContainer()) try self.markLayout(up);
         if (tree.get(index).isFrame()) self.layOutBlocksOf(index);
     }
 
@@ -2077,7 +2077,7 @@ const Pass = struct {
             // An item: its container is laid out again where it answers one of the
             // container's questions in another way, and else it is as it was. (Its
             // container has heard the new answers when it asks.)
-            if (tree.get(box.parent).isFlexContainer()) {
+            if (tree.get(box.parent).isItemContainer()) {
                 const container = box.parent;
                 if (try flex.answersAsBefore(&self.ctx, x)) {
                     tree.invalidateOverflow(container);

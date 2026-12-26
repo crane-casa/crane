@@ -251,6 +251,7 @@ INCLUDE = [
     ('css/css-content/', 'the content of pseudo-elements'),
     ('css/css-display/', 'display and what it makes of a box, its focus and its text'),
     ('css/css-flexbox/', 'flex layout: where the items are'),
+    ('css/css-grid/', 'grid layout: where the items and the tracks are, and what getComputedStyle() says of the tracks'),
     ('css/css-inline/', 'lines: baselines, initial letters and the trim of a text box'),
     ('css/css-lists/', 'counters and markers'),
     ('css/css-masking/', 'masks and clip paths: their animations, and what is under a pointer'),
@@ -1165,11 +1166,7 @@ EXCLUDE = [
     # geometry. Its tentative files stay out by the blanket rule.
     ('css/cssom/caretRangeFromPoint', 'asserts caret ranges from hit-tested viewport coordinates'),
     ('css/cssom/getComputedStyle-insets-relpos-inline.html', 'asserts inset pixels resolved against inline containing-block width'),
-    ('css/cssom/getComputedStyle-insets-grid.html', 'asserts auto inset pixels resolved against grid-area edges'),
     ('fetch/metadata/generated/element-img-environment-change.', 'every case waits for srcset selection after changing the laid-out iframe viewport width'),
-    ('css/css-grid/parsing/grid-template-columns-computed-implicit-track.html', 'all resolved track lists assert a leading implicit track sized from grid item width'),
-    ('css/css-grid/parsing/grid-template-rows-computed-implicit-track.html', 'all resolved track lists assert a leading implicit track sized from grid item height'),
-    ('css/css-grid/parsing/grid-template-repeat-auto-computed-withcontent-', 'all resolved track lists assert auto-fit track collapse and auto-fill counts from grid placement and size'),
     ('css/css-grid/parsing/grid-template-columns-intrinsic-auto-repeat-computed.tentative.html', 'all resolved track sizes require intrinsic grid-lanes layout'),
     ('css/css-grid/parsing/grid-template-columns-intrinsic-auto-repeat-computed-withcontent.tentative.html', 'all resolved track counts/sizes require intrinsic grid-lanes layout'),
     ('css/css-grid/parsing/grid-template-columns-intrinsic-auto-repeat-computed-implicit-track.tentative.html', 'all resolved track lists assert a leading implicit track sized from grid item width'),
@@ -1785,7 +1782,6 @@ EXCLUDE = [
 
     # Files that ask where something is, and that Crane cannot answer yet: each with what it needs. The others of
     # their kind joined in December 2026 (GitHub #53, #1167, #1246): a layout answers them.
-    ('css/css-grid/placement/grid-auto-flow-sparse-001.html', 'the layout of a grid (GitHub #512)'),
     ('css/css-images/image-orientation/image-orientation-none-computed-style.html', 'the turn that a picture says of itself (EXIF)'),
     ('css/css-rhythm/computedstyle/block-level-replaced-elements-affected-by-block-step-size.html', 'no browser passes it: 0 of 14'),
     ('css/css-ruby/parsing/ruby-merge-valid.html', 'no browser passes it: 0 of 3'),
@@ -1875,6 +1871,10 @@ EXCLUDE = [
     ('css/cssom-view/scrollParent.html', 'no browser passes it: 0 of 12: scrollParent()'),
     ('css/mediaqueries/at-custom-media-cssom.html', 'no browser passes it: 0 of 10: the CSSOM of @custom-media'),
     ('css/css-text/wrap-inside/wrap-inside-computed.html', 'wrap-inside (CSS Text 4), which no browser ships'),
+    ('css/css-grid/grid-definition/grid-auto-repeat-rows-dynamic-height-001.html', 'no browser passes it: 0 of 3'),
+    # wpt.fyi's stable runs of 2026-12-25 at 2d7e1d078d: Safari 27.3 passes 2,488 of its 2,832 subtests, Chrome 159 and Firefox 162
+    # those that are about something else.
+    ('css/css-grid/grid-lanes/', 'grid lanes (CSS Grid 3, a working draft), which only Safari ships and the layout has not'),
     ('css/css-ui/accent-color-keyword-resolution.html', 'asks the pixels of a canvas'),
     # A choice of Crane's: its scroll bars take no room, as those of a phone and of macOS.
     ('css/css-overflow/scrollbar-gutter-propagation-001.html', 'a scroll bar that takes room, and Crane\'s take none'),
@@ -1912,6 +1912,8 @@ EXCLUSION_EXCEPTIONS = {
     'html/rendering/non-replaced-elements/tables/table-ua-stylesheet.html': 'html/rendering/',
     # How high a picture is that did not load (#1505).
     'html/rendering/replaced-elements/attributes-for-embedded-content-and-images/img-empty-alt-replaced.html': 'html/rendering/',
+    # The tracks of a grid beside those of grid lanes, which are out: every browser passes it.
+    'css/css-grid/grid-lanes/grid-lanes-grid-template-columns-computed-withcontent.html': 'css/css-grid/grid-lanes/',
 }
 
 
