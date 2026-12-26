@@ -200,10 +200,20 @@ fn openTransforms(count: usize) anyerror!Text {
     return text;
 }
 
+/// Symbols, and as many names that the file refers to, half of them none of a symbol's.
+fn manyNames(count: usize) anyerror!Text {
+    var text = try begin(10, 10);
+    errdefer text.deinit(testing.allocator);
+    for (0..count) |i| try text.print(testing.allocator, "<symbol id=\"s{d}\"/><use href=\"#s{d}\"/>", .{ i, 2 * i });
+    try text.appendSlice(testing.allocator, seen);
+    return text;
+}
+
 test "what a drawing says is read once, however often its parts name each other" {
     try expectNoSquare(manyClasses, 1_000);
     try expectNoSquare(longStyle, 1_000);
     try expectNoSquare(openTransforms, 3_000);
+    try expectNoSquare(manyNames, 2_000);
 }
 
 test "gradients that are looked for too often are not drawn, and are looked for no more" {
@@ -271,6 +281,29 @@ test "what the XML parser does for each tag is the drawing's work, whether the t
         many.shrinkRetainingCapacity(many.items.len - "</svg>".len);
         try append(&many, "<style/></svg>", 1);
         try testing.expectError(error.Corrupt, svg.metadata(many.items, checks.limits));
+    }
+}
+
+test "the names in a file are gathered as a part of the drawing's work" {
+    // They are gathered for a symbol that has a name itself. The tags of this file take nearly all that it may, 2^28 steps and 64 for each of its bytes, for the
+    // document type declares 4,000 attributes for each; a megabyte of names is more than is left.
+    var declared: Text = .empty;
+    defer declared.deinit(testing.allocator);
+    try append(&declared, "<!ATTLIST x", 1);
+    for (0..4_000) |i| try declared.print(testing.allocator, " a{d} CDATA #IMPLIED", .{i});
+    try append(&declared, ">", 1);
+    for ([_][]const u8{ "<symbol/>", "<symbol id=\"a\"/>" }, [_]bool{ true, false }) |symbol, whole| {
+        errdefer std.debug.print("{s}\n", .{symbol});
+        var text = try unseen(declared.items, "u", "<x/>", 21_000);
+        defer text.deinit(testing.allocator);
+        text.shrinkRetainingCapacity(text.items.len - "</svg>".len);
+        try append(&text, "#b ", 350_000);
+        try text.appendSlice(testing.allocator, symbol);
+        try append(&text, "</svg>", 1);
+        const allowed = (1 << 28) + 64 * text.items.len;
+        const tags = 21_000 * (20 + 4 * 4_000);
+        try testing.expect(tags < allowed and tags + 16 * text.items.len > allowed);
+        if (whole) try expectWhole(text.items) else try testing.expectError(error.Corrupt, draw(text.items));
     }
 }
 
