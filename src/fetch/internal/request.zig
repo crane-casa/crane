@@ -311,6 +311,20 @@ pub const PolicyContainer = @import("policy_container.zig").PolicyContainer;
 pub const ExtraHeader = struct {
     name: []const u8,
     value: []const u8,
+    /// Who gave it, a key alone; 0 is nobody. Several clients may give one
+    /// tab's requests headers, each its own.
+    owner: usize = 0,
+
+    pub fn clone(self: ExtraHeader, allocator: Allocator) Allocator.Error!ExtraHeader {
+        const name = try allocator.dupe(u8, self.name);
+        errdefer allocator.free(name);
+        return .{ .name = name, .value = try allocator.dupe(u8, self.value), .owner = self.owner };
+    }
+    /// Free what `clone` made.
+    pub fn free(self: ExtraHeader, allocator: Allocator) void {
+        allocator.free(self.name);
+        allocator.free(self.value);
+    }
 };
 
 /// A tab's user agent override - a host's emulation (CDP's
@@ -333,6 +347,21 @@ pub const NetworkConditions = struct {
 
     pub fn isDefault(self: NetworkConditions) bool {
         return !self.offline and self.latency_ms == 0 and self.download_bps == 0 and self.upload_bps == 0;
+    }
+
+    /// What two of them come to where both hold: the slower of each.
+    fn both(a: NetworkConditions, b: NetworkConditions) NetworkConditions {
+        return .{
+            .offline = a.offline or b.offline,
+            .latency_ms = @max(a.latency_ms, b.latency_ms),
+            .download_bps = slower(a.download_bps, b.download_bps),
+            .upload_bps = slower(a.upload_bps, b.upload_bps),
+        };
+    }
+
+    /// Zero has no limit.
+    fn slower(a: u64, b: u64) u64 {
+        return if (a == 0 or b == 0) a | b else @min(a, b);
     }
 };
 
@@ -378,25 +407,55 @@ pub const NetworkRule = struct {
     /// The compiled `url_pattern`; null for the empty one.
     matcher: ?UrlMatcher = null,
     conditions: NetworkConditions = .{},
+    /// Who set it, a key alone; 0 is nobody. The rules of one stand together
+    /// in a list (`resolveNetworkConditions`).
+    owner: usize = 0,
 
     pub fn matches(self: NetworkRule, allocator: Allocator, url: []const u8) Allocator.Error!bool {
         const m = self.matcher orelse return true;
         return m.matches(allocator, url);
     }
+
+    pub fn clone(self: NetworkRule, allocator: Allocator) Allocator.Error!NetworkRule {
+        const url_pattern = try allocator.dupe(u8, self.url_pattern);
+        errdefer allocator.free(url_pattern);
+        const matcher = if (self.matcher) |m| try m.clone(allocator) else null;
+        return .{ .url_pattern = url_pattern, .matcher = matcher, .conditions = self.conditions, .owner = self.owner };
+    }
+    /// Free what `clone` made.
+    pub fn free(self: NetworkRule, allocator: Allocator) void {
+        allocator.free(self.url_pattern);
+        if (self.matcher) |m| m.destroy(allocator);
+    }
 };
 
 /// The emulated network conditions for `url`: the first rule whose pattern
-/// matches it, or none. Chrome's ThrottlingProfile::FindInterceptor walks
+/// matches it, or none; where several clients set rules, the first of each,
+/// and all of these hold (GitHub #1780). So it is offline where one client has
+/// it so, as in Chrome 160, whatever another one says, and else has the longest
+/// latency and the smallest throughput that one asked for ([ruling cmds1-53]).
+/// Chrome has the first session's of these, and the other client's command,
+/// which it answers with success, does nothing. Firefox and Safari have no such
+/// command.
+///
+/// Of one client's: Chrome's ThrottlingProfile::FindInterceptor walks
 /// its matchers in the rules' order, one per rule (each rule's conditions
 /// carry their own rule_id, so no two compare equal and none merge:
 /// throttling_controller.cc FindConditions, network_conditions.h
 /// operator==): the first entry wins. Measured on Chrome 157 (lane mcp4
 /// probe, step B8).
 pub fn resolveNetworkConditions(allocator: Allocator, rules: []const NetworkRule, url: []const u8) Allocator.Error!NetworkConditions {
+    var conditions: NetworkConditions = .{};
+    // Whose rule has matched: the others of the same client are not asked.
+    var answered: ?usize = null;
     for (rules) |rule| {
-        if (try rule.matches(allocator, url)) return rule.conditions;
+        if (answered == rule.owner) continue;
+        if (!try rule.matches(allocator, url)) continue;
+        answered = rule.owner;
+        conditions = conditions.both(rule.conditions);
+        if (conditions.offline) break;
     }
-    return .{};
+    return conditions;
 }
 
 /// ApplyNetworkRequestOverrides, called from NavigationRequest), and to a
@@ -436,20 +495,13 @@ pub const OverrideSnapshot = struct {
             // copied when a later copy fails.
             @memset(headers, .{ .name = "", .value = "" });
             self.extra_headers = headers;
-            for (extra_headers, headers) |from, *to| {
-                to.name = try allocator.dupe(u8, from.name);
-                to.value = try allocator.dupe(u8, from.value);
-            }
+            for (extra_headers, headers) |from, *to| to.* = try from.clone(allocator);
         }
         if (network_rules.len > 0) {
             const rules = try allocator.alloc(NetworkRule, network_rules.len);
             @memset(rules, .{});
             self.network_rules = rules;
-            for (network_rules, rules) |from, *to| {
-                to.url_pattern = if (from.url_pattern.len > 0) try allocator.dupe(u8, from.url_pattern) else "";
-                if (from.matcher) |m| to.matcher = try m.clone(allocator);
-                to.conditions = from.conditions;
-            }
+            for (network_rules, rules) |from, *to| to.* = try from.clone(allocator);
         }
         return self;
     }
@@ -473,15 +525,9 @@ pub const OverrideSnapshot = struct {
         if (self.user_agent_metadata) |metadata| metadata.destroy(allocator);
         if (self.user_agent) |ua| allocator.free(ua);
         if (self.accept_language) |al| allocator.free(al);
-        for (self.extra_headers) |header| {
-            allocator.free(header.name);
-            allocator.free(header.value);
-        }
+        for (self.extra_headers) |header| header.free(allocator);
         if (self.extra_headers.len > 0) allocator.free(self.extra_headers);
-        for (self.network_rules) |rule| {
-            if (rule.url_pattern.len > 0) allocator.free(rule.url_pattern);
-            if (rule.matcher) |m| m.destroy(allocator);
-        }
+        for (self.network_rules) |rule| rule.free(allocator);
         if (self.network_rules.len > 0) allocator.free(self.network_rules);
         allocator.destroy(self);
     }
@@ -1907,6 +1953,29 @@ test "network rules: the first match wins, an empty pattern matches all, and a s
     try std.testing.expect(try cloned.override_snapshot.?.network_rules[0].matches(allocator, "http://b.test/api/y"));
     cloned.deinit();
     try std.testing.expectEqual(@as(usize, 2), live);
+}
+
+test "network rules: of several clients' the first match of each holds, whatever their order" {
+    const allocator = std.testing.allocator;
+    var live: usize = 0;
+    const api = try ContainsMatcher.make(allocator, "/api/", &live);
+    defer api.destroy(allocator);
+    const rules = [_]NetworkRule{
+        .{ .conditions = .{ .latency_ms = 100 }, .owner = 1 },
+        // Never come to: the one above is for every address.
+        .{ .conditions = .{ .offline = true }, .owner = 1 },
+        .{ .matcher = api, .conditions = .{ .offline = true }, .owner = 2 },
+        .{ .conditions = .{ .latency_ms = 50, .download_bps = 9000 }, .owner = 3 },
+        .{ .conditions = .{ .latency_ms = 70, .download_bps = 8000, .upload_bps = 5 }, .owner = 4 },
+    };
+    try std.testing.expect((try resolveNetworkConditions(allocator, &rules, "http://a.test/api/x")).offline);
+    try std.testing.expectEqual(NetworkConditions{ .latency_ms = 100, .download_bps = 8000, .upload_bps = 5 }, try resolveNetworkConditions(allocator, &rules, "http://a.test/other"));
+    try std.testing.expectEqual(NetworkConditions{ .latency_ms = 100 }, try resolveNetworkConditions(allocator, rules[0..3], "http://a.test/other"));
+    // A request's copy still says whose each is.
+    const req = try InternalRequest.init(allocator, "http://a.test/api/x");
+    defer req.deinit();
+    try req.setOverrideSnapshotWithNetwork(null, null, &.{}, &rules);
+    try std.testing.expect((try resolveNetworkConditions(allocator, req.override_snapshot.?.network_rules, "http://a.test/api/x")).offline);
 }
 
 test "network rules: with none installed, resolving a request's conditions allocates nothing" {
