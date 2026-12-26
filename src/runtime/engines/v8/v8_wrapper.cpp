@@ -15836,11 +15836,13 @@ V8_INLINE static DictionaryShape& shapeAt(DictionaryType* type, uint32_t map) {
 
 /// shapeOf for a map that is not known, or not since the last collection.
 static const DictionaryShape* learnShape(Isolate* isolate, Local<Context> context, IsolateData* record, DictionaryType* type, const Dictionary* dictionary, Local<Object> object) {
-    const internal::Address map = mapOf(taggedAddress(object));
     // V8's JS_OBJECT_TYPE: a literal's object, or an instance of a class of the page's own.
     if (dictionary->count > 64 || internal::Internals::GetInstanceType(taggedAddress(object)) != internal::Internals::kJSObjectType) return nullptr;
     NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
     if (!readsMapFacts(isolate, context, record)) return nullptr;
+    // Read after that, which makes objects to ask V8 by, the first time in an agent: a full collection there may move
+    // the map, whose address is no handle (GitHub #1645).
+    const internal::Address map = mapOf(taggedAddress(object));
     const MapFacts facts = MapFacts::of(map);
     if (facts.inDictionary() || facts.ownNames() > kMostNames) return nullptr;
     if (dictionary->count <= kFewMembers && (type->seen != static_cast<uint32_t>(map) || type->seen_collection != record->collection_serial)) {
