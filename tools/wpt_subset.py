@@ -85,6 +85,7 @@ INCLUDE = [
     ('html/rendering/non-replaced-elements/tables/table-bordercolor-default.html', 'computed styles of a table and its cells; no picture'),
     ('html/rendering/non-replaced-elements/tables/table-rules-computed-style.html', 'computed styles of a table and its cells; no picture'),
     ('html/rendering/non-replaced-elements/tables/table-ua-stylesheet.html', 'computed styles of a table and its cells; no picture'),
+    ('html/rendering/replaced-elements/attributes-for-embedded-content-and-images/img-empty-alt-replaced.html', 'the height of pictures that did not load: nothing with an empty alternative text, and else its text (#1505)'),
     ('html/interaction/focus/', 'focus, autofocus and sequential navigation; the tentative files that depend on a grid or a visual order are out below'),
     ('html/semantics/interactive-elements/', 'dialog, details and summary'),
 
@@ -112,6 +113,7 @@ INCLUDE = [
      'display: contents keeps an element\'s role and label (computed role and label, no box)'),
     ('html/semantics/popovers/popover-minimum-role.html',
      'a popover\'s minimum role (HTML-AAM): computed role only; the rest of html/semantics/popovers/ stays out'),
+    ('html/canvas/', 'how wide a text is in a canvas\'s font: the files that EXCLUSION_EXCEPTIONS names (#1442)'),
     ('mathml/relations/html5-tree/', 'MathML DOM integration, focus, hyperlinks and attributes; no MathML layout'),
     ('svg/struct/scripted/autofocus-attribute.svg', 'autofocus on an SVG element (row 111)'),
     # SVG 2 (#1096, #721; [ruling parse2-88]): every file that two of the three browsers pass whole, those that block
@@ -250,6 +252,7 @@ INCLUDE = [
     ('css/css-content/', 'the content of pseudo-elements'),
     ('css/css-display/', 'display and what it makes of a box, its focus and its text'),
     ('css/css-flexbox/', 'flex layout: where the items are'),
+    ('css/css-grid/', 'grid layout: where the items and the tracks are, and what getComputedStyle() says of the tracks'),
     ('css/css-inline/', 'lines: baselines, initial letters and the trim of a text box'),
     ('css/css-lists/', 'counters and markers'),
     ('css/css-masking/', 'masks and clip paths: their animations, and what is under a pointer'),
@@ -654,6 +657,8 @@ INCLUDE = [
     # GitHub #1342: what the user puts in, as React hears it. The rest of uievents/ presses keys and a mouse at places of a page.
     ('uievents/textInput/',   'the textInput event, before the text that the user puts in'),
     ('quirks/classname-query-after-sibling-adoption.html', 'quirks-mode class-name matching after adoption'),
+    ('quirks/blocks-ignore-line-height.html', 'how high a line without text is in quirks mode and in limited quirks mode (#1434)'),
+    ('quirks/table-cell-nowrap-minimum-width-calculation.html', 'how wide a cell with nowrap and a width is in quirks mode (#512)'),
     ('quirks/hashless-hex-color/', 'quirks-mode CSS color parsing'),
     ('quirks/unitless-length/', 'quirks-mode CSS length parsing'),
     ('quirks/supports.html',   'quirks-mode CSS.supports and conditional declaration parsing'),
@@ -675,12 +680,14 @@ INCLUDE = [
     # --- Element interfaces. -----------------------------------------------
     ('html/semantics/forms/',              'form controls: value, checkedness, validation, submission'),
     ('html/semantics/scripting-1/',        '<script> loading and execution'),
+    ('import-maps/',                       'import maps: what a module\'s name stands for, by folders, scopes, several maps and with integrity'),
     ('html/semantics/document-metadata/',  'title, link, style, meta, base'),
     ('html/semantics/selectors/',          'querySelector / matches'),
     ('html/semantics/tabular-data/',       'table element parsing quirks'),
     ('html/semantics/the-button-element/', 'button'),
     ('html/semantics/links/',              'a, href'),
     ('html/semantics/embedded-content/the-iframe-element/', 'iframe, full spec minus rendering'),
+    ('html/semantics/embedded-content/the-img-element/current-pixel-density/error.html', 'the size of a picture that did not load, whatever the density of its source (#1505)'),
     # Lane cmds1 (GitHub #707; the integrator's ruling, 2026-12-25): a hyperlink's downloads and a frame's, which Crane has since then.
     # The six of a sandboxed frame are tentative by name alone: the flag is HTML's ("sandboxed downloads", 7.1.5; 7.4.5 step 5.5.2), and
     # each passes whole in one browser at least (wpt.fyi stable, the aligned runs of 2026-12-18: Chrome 159, Firefox 162, Safari 27.3).
@@ -776,6 +783,7 @@ INCLUDE = [
     # Authentication Level 3 against virtual authenticators (testdriver's WebAuthn WebDriver extension
     # commands); the two .tentative files stay out by the blanket tentative exclusion.
     ('webauthn/',      'Web Authentication L3: navigator.credentials, PublicKeyCredential, virtual authenticators'),
+    ('credential-management/', 'Credential Management 1: the container, a password and an account of a provider that a page made (#223)'),
     ('webstorage/',    'localStorage / sessionStorage and storage events'),
     ('domxpath/',      'document.evaluate / XPath'),
     ('domparsing/',    'DOMParser, XMLSerializer, innerHTML/outerHTML, insertAdjacentHTML'),
@@ -887,6 +895,7 @@ INCLUDE = [
     ('intersection-observer/observer-callback-arguments.html', 'IntersectionObserver callback this and arguments (no geometry)'),
     ('intersection-observer/callback-cross-realm-report-exception.html', 'IntersectionObserver cross-realm exception reporting (no geometry)'),
     ('intersection-observer/thresholds-frozen-array.html', 'IntersectionObserver.thresholds FrozenArray (no geometry)'),
+    ('intersection-observer/root-is-table-with-overflow-scroll.html', 'an IntersectionObserver whose root is a table (#512)'),
     ('intersection-observer/root-margin-scroll-margin-units.html', 'IntersectionObserver rootMargin/scrollMargin unit serialization (no geometry)'),
     # Lane smalls2 io2 (2026-11-28, main's approval 12:10 AM ET 11-29): run the
     # update intersection observations steps 5-6 (another document; outside the
@@ -1095,6 +1104,12 @@ INCLUDE = [
 # Substring or prefix -> why it is out. Only the two tentative rules below
 # allow an exact-path INCLUDE exception; every other exclusion wins.
 EXCLUDE = [
+    # Credential Management 1 (#223, [ruling parse2-120]): the files that pass whole are in.
+    ('credential-management/otpcredential-', 'the code of a text message (WebOTP): only Chrome has it, and the files bring a telephone for Chrome alone'),
+    ('credential-management/credentialscontainer-create-basics.https.html',
+     'no browser passes it whole: 16 of 17 in Chrome and in Crane; the last wants the reason of an abort() that comes after the promise is rejected'),
+    ('credential-management/credentialscontainer-get-basics.https.html',
+     'no browser passes it whole: 1 of 7 in Chrome, 3 of 6 in Firefox, 4 of 6 in Safari and in Crane; two want a rejection that no specification has'),
     # Lane evt657 (GitHub #58; [ruling evt657-67], 2026-12-24): two files of longtask-timing/ that no browser passes at this pin.
     ('longtask-timing/idlharness.window.js', 'fetches /interfaces/longtasks.idl, which upstream took out of interfaces/ before the pin of 2026-11-14'),
     ('longtask-timing/longtask-in-childiframe-crossorigin.html', "asks for an empty container of a frame of another origin, where Long Tasks 4.1 step 6.4.6 gives the frame's own (Chrome 159 times out on it)"),
@@ -1162,11 +1177,7 @@ EXCLUDE = [
     # geometry. Its tentative files stay out by the blanket rule.
     ('css/cssom/caretRangeFromPoint', 'asserts caret ranges from hit-tested viewport coordinates'),
     ('css/cssom/getComputedStyle-insets-relpos-inline.html', 'asserts inset pixels resolved against inline containing-block width'),
-    ('css/cssom/getComputedStyle-insets-grid.html', 'asserts auto inset pixels resolved against grid-area edges'),
     ('fetch/metadata/generated/element-img-environment-change.', 'every case waits for srcset selection after changing the laid-out iframe viewport width'),
-    ('css/css-grid/parsing/grid-template-columns-computed-implicit-track.html', 'all resolved track lists assert a leading implicit track sized from grid item width'),
-    ('css/css-grid/parsing/grid-template-rows-computed-implicit-track.html', 'all resolved track lists assert a leading implicit track sized from grid item height'),
-    ('css/css-grid/parsing/grid-template-repeat-auto-computed-withcontent-', 'all resolved track lists assert auto-fit track collapse and auto-fill counts from grid placement and size'),
     ('css/css-grid/parsing/grid-template-columns-intrinsic-auto-repeat-computed.tentative.html', 'all resolved track sizes require intrinsic grid-lanes layout'),
     ('css/css-grid/parsing/grid-template-columns-intrinsic-auto-repeat-computed-withcontent.tentative.html', 'all resolved track counts/sizes require intrinsic grid-lanes layout'),
     ('css/css-grid/parsing/grid-template-columns-intrinsic-auto-repeat-computed-implicit-track.tentative.html', 'all resolved track lists assert a leading implicit track sized from grid item width'),
@@ -1782,7 +1793,6 @@ EXCLUDE = [
 
     # Files that ask where something is, and that Crane cannot answer yet: each with what it needs. The others of
     # their kind joined in December 2026 (GitHub #53, #1167, #1246): a layout answers them.
-    ('css/css-grid/placement/grid-auto-flow-sparse-001.html', 'the layout of a grid (GitHub #512)'),
     ('css/css-images/image-orientation/image-orientation-none-computed-style.html', 'the turn that a picture says of itself (EXIF)'),
     ('css/css-rhythm/computedstyle/block-level-replaced-elements-affected-by-block-step-size.html', 'no browser passes it: 0 of 14'),
     ('css/css-ruby/parsing/ruby-merge-valid.html', 'no browser passes it: 0 of 3'),
@@ -1872,6 +1882,10 @@ EXCLUDE = [
     ('css/cssom-view/scrollParent.html', 'no browser passes it: 0 of 12: scrollParent()'),
     ('css/mediaqueries/at-custom-media-cssom.html', 'no browser passes it: 0 of 10: the CSSOM of @custom-media'),
     ('css/css-text/wrap-inside/wrap-inside-computed.html', 'wrap-inside (CSS Text 4), which no browser ships'),
+    ('css/css-grid/grid-definition/grid-auto-repeat-rows-dynamic-height-001.html', 'no browser passes it: 0 of 3'),
+    # wpt.fyi's stable runs of 2026-12-25 at 2d7e1d078d: Safari 27.3 passes 2,488 of its 2,832 subtests, Chrome 159 and Firefox 162
+    # those that are about something else.
+    ('css/css-grid/grid-lanes/', 'grid lanes (CSS Grid 3, a working draft), which only Safari ships and the layout has not'),
     ('css/css-ui/accent-color-keyword-resolution.html', 'asks the pixels of a canvas'),
     # A choice of Crane's: its scroll bars take no room, as those of a phone and of macOS.
     ('css/css-overflow/scrollbar-gutter-propagation-001.html', 'a scroll bar that takes room, and Crane\'s take none'),
@@ -1880,6 +1894,225 @@ EXCLUDE = [
     ('css/css-overflow/scrollbar-gutter-propagation-007.html', 'a scroll bar that takes room, and Crane\'s take none'),
     ('css/css-values/viewport-units-scrollbars-compute.html', 'a scroll bar that takes room, and Crane\'s take none'),
 ]
+
+
+# Every other top folder of the web tests: left out whole, each with why. Together with INCLUDE and crane/ it names them all, so that a folder
+# which an update of the web tests brings is looked at once: main() ends for one that is named nowhere, and so does a test of
+# tests/wpt_runner/config.zig for a checked-out tree. import-maps/ was in no list and in no figure until somebody met it by chance (GitHub #1517).
+OUT_FOLDERS = {
+    # In a standard, passed by at least one browser, and nothing is missing but the work: they come in with 0.3.
+    'acid': "Acid3's numbered tests of DOM, HTML and CSS",
+    'apng': 'PNG 3: whether a <source> of type image/apng is taken',
+    'audio-session': 'navigator.audioSession; Safari alone',
+    'autoplay-policy-detection': 'navigator.getAutoplayPolicy(); Firefox alone',
+    'badging': 'navigator.setAppBadge()',
+    'close-watcher': 'HTML: close requests and CloseWatcher',
+    'compat': 'the Compatibility standard: -webkit- names, window.event, the root scroller',
+    'contenteditable': 'HTML: contenteditable="plaintext-only", designMode',
+    'cssom': 'CSSOM: two crashtests, no others',
+    'density-size-correction': "HTML: a picture's size by its EXIF resolution",
+    'device-bound-session-credentials': 'a session bound to a key of the device; Chrome alone',
+    'encoding-detection': 'HTML: the encoding of a page that says none; 70 of the 75 files are tentative',
+    'fedcm': 'Federated Credential Management; Chrome alone',
+    'focus': 'HTML: the focus across frames',
+    'fs': "the File System standard: the origin's own file system",
+    'gpc': 'navigator.globalPrivacyControl and Sec-GPC',
+    'imagebitmap-renderingcontext': "HTML: a canvas's bitmaprenderer context",
+    'inert': 'HTML: the attribute inert',
+    'input-events': 'beforeinput and input as a page is edited',
+    'js': 'ECMAScript as a page has it',
+    'largest-contentful-paint': 'Largest Contentful Paint',
+    'loading': 'HTML: loading="lazy" of pictures and frames',
+    'media-capabilities': 'navigator.mediaCapabilities',
+    'mediasession': 'navigator.mediaSession',
+    'network-error-logging': 'Network Error Logging; Chrome alone',
+    'notifications': 'the Notifications standard',
+    'old-tests': 'HTML, DOM and the selection: older tests that all three pass',
+    'paint-timing': 'Paint Timing',
+    'permissions-policy': 'Permissions Policy; Chrome has most of it',
+    'png': "PNG 3: a picture's chunks",
+    'pointerevents': 'Pointer Events',
+    'preload': 'HTML and Fetch: preload, modulepreload, Early Hints',
+    'print': 'HTML: a page that is printed; one crashtest',
+    'push-api': 'the Push API, which needs a push service for most',
+    'reporting': 'the Reporting API',
+    'requestidlecallback': 'requestIdleCallback(); Chrome and Firefox',
+    'screen-wake-lock': 'the Screen Wake Lock API',
+    'scroll-animations': 'animations that the scrolling drives',
+    'secure-contexts': 'Secure Contexts',
+    'server-timing': 'Server Timing',
+    'speculation-rules': 'HTML: speculation rules; Chrome, and Safari in part',
+    'storage': 'the Storage standard; 14 of the 27 files are tentative',
+    'timing-entrytypes-registry': 'PerformanceObserver.supportedEntryTypes',
+    'touch-events': 'Touch Events, on a computer without the four handlers (#145)',
+    'visual-viewport': 'CSSOM View: window.visualViewport',
+    'webdriver': 'navigator.webdriver; one file',
+    'xml': 'XML and XSLT in a page; 11 crashtests',
+    # The same, and the work of a later version.
+    'speech-api': '0.5: the Web Speech API',
+    'webaudio': '0.5: Web Audio (#41)',
+    'webgl': '0.5: WebGL',
+    'webmcp': '0.5: WebMCP (#55)',
+    'webrtc': '0.5: WebRTC',
+    'webrtc-encoded-transform': '0.5: WebRTC',
+    'webrtc-extensions': '0.5: WebRTC',
+    'webrtc-ice': '0.5: WebRTC',
+    'webrtc-identity': '0.5: WebRTC',
+    'webrtc-priority': '0.5: WebRTC',
+    'webrtc-stats': '0.5: WebRTC',
+    'webrtc-svc': '0.5: WebRTC',
+    'webtransport': '0.5: WebTransport',
+    'worklets': "0.5: the worklets come with Web Audio; the paint and the layout worklet are nobody's",
+    # All three browsers have them, and no working group has published the standard yet: the user's word.
+    'entries-api': 'webkitGetAsEntry(), webkitdirectory',
+    'media-playback-quality': 'getVideoPlaybackQuality(); one file',
+    'scroll-to-text-fragment': 'text fragments: #:~:text=',
+    'storage-access-api': 'document.requestStorageAccess()',
+    'video-rvfc': 'requestVideoFrameCallback(), of a playing video',
+    # Need a decoder, an encoder or a playing video.
+    'encrypted-media': 'a content decryption module',
+    'jpegxl': 'a decoder of JPEG XL',
+    'media-source': 'Media Source Extensions: decoders',
+    'mediacapture-fromelement': 'the pictures and the sound of a playing element',
+    'mediacapture-record': 'encoders',
+    'picture-in-picture': 'the frames of a playing video',
+    'webcodecs': 'encoders and decoders',
+    # Need a device, or an app of the system that shows itself.
+    'accelerometer': 'a motion sensor',
+    'ambient-light': 'a light sensor',
+    'audio-output': 'loudspeakers, and a prompt that chooses one',
+    'battery-status': 'a battery; Chrome alone',
+    'bluetooth': 'Bluetooth',
+    'compute-pressure': "the processor's load; Chrome alone",
+    'contacts': "a phone's contacts",
+    'device-posture': 'a folding screen; Chrome alone',
+    'digital-credentials': 'a wallet of the system',
+    'gamepad': 'a gamepad',
+    'generic-sensor': 'sensors',
+    'gyroscope': 'a gyroscope',
+    'html-media-capture': "a phone's camera: the attribute capture",
+    'magnetometer': 'a magnetometer',
+    'mediacapture-extensions': 'a camera and a microphone',
+    'mediacapture-handle': 'a captured tab',
+    'mediacapture-image': 'a camera',
+    'mediacapture-insertable-streams': 'a camera',
+    'mediacapture-region': 'a captured tab',
+    'mediacapture-streams': 'a camera and a microphone',
+    'mst-content-hint': 'the tracks of a camera',
+    'orientation-event': 'a motion sensor',
+    'orientation-sensor': 'a motion sensor',
+    'payment-method-id': 'an app that pays',
+    'payment-method-manifest': 'an app that pays',
+    'payment-request': 'an app that pays',
+    'presentation-api': 'a second screen; Chrome alone',
+    'proximity': 'a proximity sensor',
+    'remote-playback': 'a television',
+    'screen-capture': 'a screen to capture',
+    'secure-payment-confirmation': 'an app that pays; Chrome alone',
+    'serial': 'a serial port',
+    'vibration': "a phone's vibration",
+    'viewport': 'a folding screen',
+    'viewport-segments': 'a folding screen',
+    'virtual-keyboard': "a phone's keyboard",
+    'web-based-payment-handler': 'an app that pays',
+    'web-nfc': "a phone's NFC",
+    'web-otp': "a phone's text messages",
+    'web-share': "the system's share sheet",
+    'webhid': 'devices of the system',
+    'webmidi': 'an instrument',
+    'webnn': "a neural network's processor; Chrome alone",
+    'webusb': 'devices of the system',
+    'webxr': 'a headset',
+    # In a community group's draft, or in one that was never published.
+    'ai': 'a language model of the browser (Prompt, Summarizer, Translator)',
+    'background-fetch': 'Background Fetch; Chrome alone',
+    'background-sync': 'Background Sync; Chrome alone',
+    'captured-mouse-events': 'the mouse of a captured screen',
+    'client-hints': 'which client hints a request has; Chrome alone',
+    'content-index': 'Content Index',
+    'cpu-performance': 'navigator.cpuPerformance; Chrome alone',
+    'delegated-ink': 'the Ink API; Chrome alone',
+    'deprecation-reporting': 'reports of deprecated features',
+    'device-memory': 'navigator.deviceMemory; Chrome alone',
+    'direct-sockets': 'sockets of an isolated app',
+    'document-picture-in-picture': 'Document Picture-in-Picture; Chrome and Firefox',
+    'document-policy': 'Document Policy',
+    'element-timing': 'Element Timing; Chrome alone',
+    'eyedropper': 'EyeDropper; Chrome alone',
+    'fenced-frame': 'fenced frames, which Chrome has given up',
+    'file-system-access': 'showOpenFilePicker() and its kin; Chrome alone',
+    'font-access': 'queryLocalFonts(); Chrome alone',
+    'idle-detection': 'IdleDetector; Chrome alone',
+    'input-device-capabilities': 'InputDeviceCapabilities; Chrome alone',
+    'installedapp': 'getInstalledRelatedApps(); Chrome alone',
+    'intervention-reporting': "reports of the browser's interventions",
+    'is-input-pending': 'scheduling.isInputPending(); Chrome alone',
+    'js-self-profiling': 'Profiler; Chrome alone',
+    'keyboard-lock': 'keyboard.lock(); Chrome alone',
+    'keyboard-map': 'keyboard.getLayoutMap(); Chrome alone',
+    'layout-instability': 'Layout Instability; Chrome alone',
+    'managed': "navigator.managed; a company's policy",
+    'measure-memory': 'performance.measureUserAgentSpecificMemory(); Chrome alone',
+    'nav-tracking-mitigations': 'bounce tracking; Chrome alone',
+    'netinfo': 'navigator.connection; Chrome alone',
+    'page-lifecycle': 'freeze and resume; Chrome alone',
+    'periodic-background-sync': 'Periodic Background Sync; Chrome alone',
+    'private-click-measurement': 'Private Click Measurement; Safari alone',
+    'savedata': 'navigator.connection.saveData; Chrome alone',
+    'ua-client-hints': 'navigator.userAgentData; Chrome alone',
+    'web-extensions': 'extensions of the browser',
+    # Every file is tentative, so the exclusions above have them already.
+    'connection-allowlist': 'Connection Allowlists',
+    'container-timing': 'Container Timing',
+    'hsts': 'HSTS in the frames of another site',
+    'https-upgrades': 'HTTPS upgrades',
+    'scroll-performance-timing': 'Scroll Performance Timing',
+    'signed-exchange': 'signed exchanges',
+    'soft-navigation-heuristics': 'soft navigations',
+    'subapps': 'apps of an app',
+    'trust-tokens': 'Private State Tokens',
+    'web-bundle': 'web bundles',
+    'web-install': 'the <install> element',
+    'web-monetization': 'Web Monetization',
+    'window-management': 'a second screen',
+    # No browser has them.
+    'animation-worklet': 'CSS Animation Worklet',
+    'permissions-request': 'permissions.request()',
+    'permissions-revoke': 'permissions.revoke()',
+    'shape-detection': 'Shape Detection',
+    # Withdrawn, or renamed.
+    'content-dpr': 'the Content-DPR header; Chrome alone',
+    'geolocation-sensor': 'GeolocationSensor',
+    'merchant-validation': 'MerchantValidationEvent',
+    'payment-method-basic-card': 'the payment method basic-card',
+    'screen-details': 'the former name of window-management/',
+    # The web tests' own harness.
+    'infrastructure': "the web tests' own harness",
+    # No test of a kind that the runner runs.
+    'annotation-model': 'manual tests alone',
+    'annotation-protocol': 'manual tests alone',
+    'annotation-vocab': 'manual tests alone',
+    'appmanifest': 'manual tests alone',
+    'aria': "tests of the accessibility tree's API, another kind",
+    'avif': 'reftests of the decoder alone',
+    'common': 'what other tests load',
+    'conformance-checkers': 'pages for validators',
+    'docs': 'the documentation',
+    'dpub-aria': 'manual tests alone',
+    'fonts': 'fonts that other tests load',
+    'gif': 'a reftest of the decoder alone',
+    'graphics-aam': 'manual tests alone',
+    'html-longdesc': 'manual tests alone',
+    'html-ruby-extensions': 'reftests alone',
+    'images': 'pictures that other tests load',
+    'interfaces': 'the IDL that idlharness reads',
+    'mathml-aam': "tests of the accessibility tree's API, another kind",
+    'media': 'media that other tests load',
+    'resources': 'the harness',
+    'third_party': 'test262 and libraries',
+    'tools': 'the server and the tools',
+    'webgpu': 'its tests are a suite of their own, which is built (0.5)',
+}
 
 
 def walk(node, prefix=()):
@@ -1901,12 +2134,23 @@ EXCLUSION_EXCEPTIONS = {
     # The key formats raw-secret and raw-public for the algorithms of the Web Cryptography specification itself (#728):
     # Chrome and Firefox pass it whole.
     'WebCryptoAPI/modern-algos/import_export/raw_format_aliases.https.any.js': 'WebCryptoAPI/modern-algos/',
+    # measureText() and the letters' and the words' spacing in it (#1442). The others of html/canvas/ read pixels, or a font file of the page's (#1448).
+    **{f'html/canvas/{canvas}/text/2d.text.{name}.{kind}': '/canvas/'
+       for canvas, kinds in (('element', ('html',)), ('offscreen', ('html', 'worker.js')))
+       for kind in kinds
+       for name in ('drawing.style.letterSpacing.change.font', 'drawing.style.letterSpacing.measure', 'drawing.style.measure.direction',
+                    'drawing.style.measure.rtl.text', 'drawing.style.measure.textAlign', 'drawing.style.wordSpacing.change.font',
+                    'drawing.style.wordSpacing.measure', 'measure.fontBoundingBox.ahem', 'measure.width.empty', 'measure.width.nullCharacter')},
     # What a table's attributes make of its computed styles (#1374, #1375).
     'html/rendering/non-replaced-elements/tables/table-border-attributes-computed-style.html': 'html/rendering/',
     'html/rendering/non-replaced-elements/tables/table-border-color-not-inherited.html': 'html/rendering/',
     'html/rendering/non-replaced-elements/tables/table-bordercolor-default.html': 'html/rendering/',
     'html/rendering/non-replaced-elements/tables/table-rules-computed-style.html': 'html/rendering/',
     'html/rendering/non-replaced-elements/tables/table-ua-stylesheet.html': 'html/rendering/',
+    # How high a picture is that did not load (#1505).
+    'html/rendering/replaced-elements/attributes-for-embedded-content-and-images/img-empty-alt-replaced.html': 'html/rendering/',
+    # The tracks of a grid beside those of grid lanes, which are out: every browser passes it.
+    'css/css-grid/grid-lanes/grid-lanes-grid-template-columns-computed-withcontent.html': 'css/css-grid/grid-lanes/',
 }
 
 
@@ -2037,6 +2281,20 @@ def choose(manifest_items, kind):
     return chosen, sources, urls, len(items)
 
 
+def check_folders(manifest_items):
+    """End the script unless each top folder with a test that the runner runs is in INCLUDE or in OUT_FOLDERS, and none in both."""
+    folders = {path.split('/')[0] for kind in ('testharness', 'crashtest')
+               for path, _ in walk(manifest_items.get(kind, {})) if '/' in path}
+    included = {prefix.split('/')[0] for prefix, _ in INCLUDE + CRASHTEST_INCLUDE_EXTRA} | {CRANE_DIR.rstrip('/')}
+    there = {path.split('/')[0] for kind in manifest_items for path in manifest_items[kind]}
+    for folders_of, what in (
+            (folders - included - set(OUT_FOLDERS), 'named nowhere: give each a row of INCLUDE or of OUT_FOLDERS, with the reason'),
+            (included & set(OUT_FOLDERS), 'in INCLUDE and in OUT_FOLDERS'),
+            (set(OUT_FOLDERS) - there, 'in OUT_FOLDERS and no longer in the web tests')):
+        if folders_of:
+            sys.exit(f"{len(folders_of)} folders of the web tests are {what}: {', '.join(sorted(folders_of))}")
+
+
 def main():
     # Both default to this checkout. --manifest lets the worklist be generated
     # against a WPT tree that is not tests/wpt yet (a rebuilt snapshot before
@@ -2070,6 +2328,7 @@ def main():
                  "The tests/wpt submodule may not be checked out.")
 
     manifest_items = json.load(open(manifest))['items']
+    check_folders(manifest_items)
     harness, h_sources, h_urls, h_corpus = choose(manifest_items, 'testharness')
     crash, c_sources, c_urls, c_corpus = choose(manifest_items, 'crashtest')
     # Crane's own tests: from the committed tree, never from the manifest's copy of crane/.

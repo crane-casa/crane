@@ -194,6 +194,7 @@ pub const HTMLMetaElement = struct {
             "releasePointerCapture",
             "hasPointerCapture",
             "requestPointerLock",
+            "scrollIntoViewIfNeeded",
             "getRegionFlowRanges",
             "getBoxQuads",
             "convertQuadFromNode",
@@ -229,6 +230,7 @@ pub const HTMLMetaElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };

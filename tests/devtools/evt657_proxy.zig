@@ -7,6 +7,7 @@ const testing = std.testing;
 const platform = @import("platform");
 const cdp = @import("cdp_client.zig");
 const fixture = @import("f3_worker_fixture.zig");
+const header = @import("page_events.zig").header;
 
 const Fixture = fixture.Fixture;
 
@@ -174,7 +175,8 @@ pub const Proxy = struct {
         var buffer: [8192]u8 = undefined;
         while (wire.head(&buffer, self.wake)) |head| {
             self.note(&self.of_sites, head);
-            if (std.mem.startsWith(u8, head, "GET /socket ")) return self.serveSocket(wire, head);
+            if (std.mem.startsWith(u8, head, "GET /socket ")) return self.serveSocket(wire, head, "hello");
+            if (std.mem.startsWith(u8, head, "GET /socket-site ")) return self.serveSocket(wire, head, header(head, "Sec-Fetch-Site") orelse "none given");
             const answered = if (std.mem.startsWith(u8, head, "GET /read "))
                 wire.answer("200 OK", "Content-Type: text/plain\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: X-One\r\nX-One: one\r\n", "read")
             else
@@ -183,14 +185,10 @@ pub const Proxy = struct {
         }
     }
 
-    /// RFC 6455 4.2.2 and one text frame, "hello"; then what the client says,
-    /// until it ends.
-    fn serveSocket(self: *Proxy, wire: Wire, head: []const u8) void {
-        var lines = std.mem.splitSequence(u8, head, "\r\n");
-        const key = while (lines.next()) |line| {
-            const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
-            if (std.ascii.eqlIgnoreCase(line[0..colon], "Sec-WebSocket-Key")) break std.mem.trim(u8, line[colon + 1 ..], " \t");
-        } else return;
+    /// RFC 6455 4.2.2 and one text frame, `says` of fewer than 126 bytes; then
+    /// what the client says, until it ends.
+    fn serveSocket(self: *Proxy, wire: Wire, head: []const u8, says: []const u8) void {
+        const key = header(head, "Sec-WebSocket-Key") orelse return;
         var hash = std.crypto.hash.Sha1.init(.{});
         hash.update(key);
         hash.update("258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
@@ -198,7 +196,7 @@ pub const Proxy = struct {
         hash.final(&digest);
         var encoded: [28]u8 = undefined;
         var buffer: [256]u8 = undefined;
-        const reply = std.fmt.bufPrint(&buffer, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {s}\r\n\r\n\x81\x05hello", .{std.base64.standard.Encoder.encode(&encoded, &digest)}) catch return;
+        const reply = std.fmt.bufPrint(&buffer, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {s}\r\n\r\n\x81{c}{s}", .{ std.base64.standard.Encoder.encode(&encoded, &digest), @as(u8, @intCast(says.len)), says }) catch return;
         if (!wire.write(reply)) return;
         while (wire.read(&buffer, self.wake)) |_| {}
     }

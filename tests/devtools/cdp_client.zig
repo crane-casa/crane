@@ -22,9 +22,15 @@ pub const HttpResponse = struct {
     }
 };
 
+/// What is written goes at once, as from Puppeteer (ws sets it on its socket) and from the server (devtools_transport.zig). Without that the system keeps a second
+/// small write back until the first has been acknowledged, up to 40 ms: a command that was sent was not there yet when the test went on to end what it was for
+/// (GitHub #1587).
 fn connect(port: u16) !std.Io.net.Stream {
     const address: std.Io.net.IpAddress = .{ .ip4 = std.Io.net.Ip4Address.loopback(port) };
-    return address.connect(io, .{ .mode = .stream });
+    const stream = try address.connect(io, .{ .mode = .stream });
+    const one: c_int = 1;
+    if (std.c.setsockopt(stream.socket.handle, std.c.IPPROTO.TCP, std.c.TCP.NODELAY, &one, @sizeOf(c_int)) != 0) return error.Unexpected;
+    return stream;
 }
 
 /// One HTTP/1.1 request, read until the server closes the connection or

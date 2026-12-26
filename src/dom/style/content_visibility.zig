@@ -48,6 +48,12 @@ pub fn contentsSkipped(element: *runtime.Instance, style: *const ComputedStyle) 
     return style.keyword(.content_visibility) == .hidden and applies(element, style.display());
 }
 
+/// Whether `element` is a replaced one: an atomic box on a line too, so that containment has its effect on it there (CSS Contain 2 2).
+pub fn isReplaced(element: *runtime.Instance) bool {
+    const names = node_creation.elementNames(element) orelse return false;
+    return replaced(element, names.local_name, names.namespace orelse "");
+}
+
 fn replaced(element: *runtime.Instance, local_name: []const u8, namespace: []const u8) bool {
     if (std.mem.eql(u8, namespace, html_namespace)) {
         // HTML Rendering 15.4.1/.2: img (an HTML img is always the image

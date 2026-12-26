@@ -4426,6 +4426,17 @@ pub const WrapperCache = struct {
         }
         if (entry.bits.boxed) entry.wrapper = @ptrCast(wrapper);
 
+        // What the instance holds, for the collector's schedule (the one
+        // call: v8_wrapper.cpp, "What the instances behind non-node wrappers
+        // hold") - in an agent's realm; a cache of no agent's isolate
+        // reports nothing. Here, before anything below allocates: the record
+        // is listed, and a full collection that found it with nothing noted
+        // would count it by itself (`heldAgain`), so that it was counted twice
+        // (GitHub #1645).
+        // (A node's own memory is counted by its Browser - dom_memory - not
+        // here: an isolated world's node wrapper adds nothing to the figure.)
+        if (self.registered and !counted) noteWrapped(isolate, entry, facts);
+
         // Pending-activity keeps placed before the wrapper existed. When
         // wrapping an instance of another realm in its group (e.g. an isolated
         // world wrapping a main-realm object), inherit the canonical count from
@@ -4465,14 +4476,6 @@ pub const WrapperCache = struct {
             if (entry.bits.boxed) armWeak(entry);
             if (self.detached_holder != null) syncEntry(entry);
         }
-
-        // What the instance holds, for the collector's schedule (the one
-        // call: v8_wrapper.cpp, "What the instances behind non-node wrappers
-        // hold") - in an agent's realm; a cache of no agent's isolate
-        // reports nothing.
-        // (A node's own memory is counted by its Browser - dom_memory - not
-        // here: an isolated world's node wrapper adds nothing to the figure.)
-        if (self.registered and !counted) noteWrapped(isolate, entry, facts);
 
         if (entry.bits.boxed) return wrapper;
         if (!self.world and !counted) entry.bits.lone = plainFactsOf(instance).isLone(instance);

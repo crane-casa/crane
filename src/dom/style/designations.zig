@@ -225,7 +225,8 @@ pub fn focused(document: *Instance, was: ?*Instance, is: ?*Instance) void {
 }
 
 /// The focus has left the frame that shows the document of `its`, or has come to it. What is
-/// designated there is what it was, and is :focus now, or is no more.
+/// designated there is what it was, and is :focus now, or is no more; what comes to be designated
+/// there next is :focus too, or is not, so this is told of a frame that has nothing as well.
 fn crossed(its: Inner, was: ?*Instance, is: ?*Instance) void {
     @import("html").focus.focusCrossed(its.document);
     focused(its.document, was, is);
@@ -285,7 +286,8 @@ fn elementOf(node: *NodeBase) ?*Instance {
     return if (retarget.isShadowRoot(node)) (retarget.hostOf(node) orelse return null).registeredInstance() else null;
 }
 
-const Inner = struct { document: *Instance, area: *Instance };
+/// `area`: null for its viewport.
+const Inner = struct { document: *Instance, area: ?*Instance };
 
 /// The document that is shown in `container`, and what is designated there.
 fn inner(container: *Instance) ?Inner {
@@ -297,8 +299,8 @@ fn inner(container: *Instance) ?Inner {
         if (@as(*Instance, @ptrCast(@alignCast(owner))) != container) continue;
         break @ptrCast(@alignCast(context.getActiveDocument() orelse return null));
     } else return null;
-    const area = focused_area.get(document) orelse return null;
-    return if (area.isLive()) .{ .document = document, .area = area.element } else null;
+    const area = focused_area.get(document);
+    return .{ .document = document, .area = if (area != null and area.?.isLive()) area.?.element else null };
 }
 
 /// What :focus-visible asks besides the focus has moved for `element`, which has it in

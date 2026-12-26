@@ -53,6 +53,7 @@ const interfaces = @import("interfaces");
 /// The fields an interface's wrappers have for their edges, folded too.
 const lifetime = @import("runtime").lifetime;
 const host = @import("host");
+const heap_growth = @import("heap_growth.zig");
 const memory_pool = @import("memory_pool.zig");
 /// The platform protocol: its preferred languages, for ICU's default locale.
 const platform = @import("platform");
@@ -119,11 +120,20 @@ const snapshot_only_flags = "--hash-seed=0 --predictable";
 /// killed; interpreter-only is the only way to run at all. It is a build-time
 /// decision rather than runtime because it must be set before V8 initializes.
 ///
-/// `--no-compilation-cache`: Crane starts V8 without its compilation cache
-/// (the user's ruling, 2026-11-11; build.zig has the evidence): V8 15.7's
-/// eval cache answers `new Function(...)` by source text alone, with the
-/// first caller's base URL and nonce. -Dv8-compilation-cache leaves the flag
-/// out, for measurement only.
+/// V8's compilation cache is on, as Chrome's is. Crane started V8 without it
+/// (`--no-compilation-cache`) from 2026-11-11, the user's ruling, until 16.0: V8
+/// answered `new Function(text)` and an indirect eval by the text alone, so that a
+/// second script's import() went by the first one's base URL and nonce (WPT
+/// dynamic-import/code-cache-base-url.html and code-cache-nonce.html, which Chrome
+/// 157 failed). V8 goes by the function that asks as well since 636f0ae0213, and
+/// that ruling had the cache back on for the day when it would. Pinned by
+/// tests/v8/page_realm_operations_test.zig, "what two scripts make of one text".
+/// Two scripts of one text meet in the cache only where import() would go the same
+/// way from both: their host-defined options are the address of their record, and
+/// scripts share a record when they are of one document and agree on the base URL
+/// and on every fetch option that import() reads (html/script_execution.zig,
+/// classicScriptRecord). `-Dv8-extra-flags=--no-compilation-cache` measures V8
+/// without it.
 ///
 /// `--no-handle-weak-ref-weakly-in-minor-gc`: a FinalizationRegistry callback
 /// must not run for a node that is still in its document (the integrator's
@@ -236,10 +246,23 @@ const snapshot_only_flags = "--hash-seed=0 --predictable";
 /// the instructions over its 389 rows, seven launches each); a page that loads takes
 /// up to 1.5 percent more on its own thread, and fewer in all.
 ///
+/// `--scavenger-fast-growth`: a young generation that its objects live in grows at once, and by twice as much ([ruling node650-94]; GitHub
+/// #1354). When most of a semispace lived through a young collection, V8 16.0 moves all that the next finds alive into the old generation
+/// at once (16.0.141.32 src/heap/scavenger.cc ShouldPromoteAllYoungObjects). What lives is counted once then, and not twice, toward the
+/// growth of the young generation (src/heap/heap.cc ShouldResizeNewSpace), and that comes later, or never for a page whose objects live no
+/// more once it has begun. A search through 22,000 elements by their text, whose wrappers fill 4 MB, took 157 to 165 million instructions
+/// in place of 136 in four launches of ten: a collection in the middle of each search. With the flag it takes 136 in every one, as it did on
+/// V8 15.7.
+/// - Chrome: off in V8, on in its field trial configuration (V8ScavengerFastGrowth, "Enabled_20261118", testing/variations/
+///   fieldtrial_testing_config.json at 160.0.8195.19; Chrome 160 prints it with --js-flags=--print-flag-values).
+/// What it costs is 2 MB of 90 in a tab that is busy with objects it keeps, at a young generation of 24 MB (and 36 of 128 at 96). Pinned by
+/// its effect, tests/v8/node650_fast_growth_test.zig.
+///
 /// `measurement_v8_flags` come last: nothing in a default build.
 pub const RUNTIME_V8_FLAGS = "--harmony-shadow-realm" ++
-    (if (compilation_cache_measurement) "" else " --no-compilation-cache") ++
     " --no-handle-weak-ref-weakly-in-minor-gc" ++
+    heap_growth.flag ++ // -Dv8-heap-growth-ceiling (heap_growth.zig), before a flag whose effect a test sees
+    " --scavenger-fast-growth" ++
     " --max-valid-polymorphic-map-count=10" ++
     " --no-parallel-reclaim-unmodified-wrappers" ++
     " --no-maglev-build-code-on-background --no-maglev-deopt-data-on-background --no-concurrent-sparkplug" ++
@@ -257,9 +280,11 @@ pub const RUNTIME_V8_FLAGS = "--harmony-shadow-realm" ++
 /// the first flag it does not know, so they come after the product's.
 pub const measurement_v8_flags: []const u8 = adapter_options.v8_extra_flags;
 
-/// Whether this is a measurement build that starts V8 WITH its compilation
-/// cache (-Dv8-compilation-cache; off by default).
-pub const compilation_cache_measurement = adapter_options.v8_compilation_cache;
+/// Whether this build collects where the adapter asks V8 for memory
+/// (`-Dv8-collect-young`, `-Dv8-collect-full`: collects.h). It finds bugs, and
+/// is no build to time or to publish; false in every other
+/// (tests/v8/v8_flags_test.zig).
+pub const collects_where_it_allocates: bool = adapter_options.collects;
 
 /// Room for ICU's default locale tag at V8's start, NUL-terminated. A BCP 47
 /// tag a browser offers as its language ("en-US", "zh-Hant-TW",

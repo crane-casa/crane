@@ -405,16 +405,15 @@ const AttributeEntry = struct {
     }
 };
 
-/// Per (namespace, attribute) steps: nine at lane quick1 (2026-11-12: the
-/// nonce step for each of the three namespaces whose elements include
-/// HTMLOrSVGOrMathMLElement), ten with the SVG style element's media step
-/// (quick1 b4), eleven with the SVG script element's href step (lane blk2);
-/// past the bound, the process start panics. Two owners may install steps
+/// Per (namespace, attribute) steps: sixteen with those of SVG's conditional
+/// processing attributes (dom.smil.document_animations; GitHub #1195), among
+/// them the nonce step for each of the three namespaces whose elements include
+/// HTMLOrSVGOrMathMLElement; past the bound, the process start panics. Two owners may install steps
 /// for one (namespace, attribute) - SVG's href is a resource reference
 /// (style/svg_resources.zig) and an SVG script's URL - and each runs.
-const max_attribute_entries = 16;
+const max_attribute_entries = 32;
 /// A bit per entry of `Tables.attributes`.
-const EntryMask = u16;
+const EntryMask = u32;
 comptime {
     if (@bitSizeOf(EntryMask) < max_attribute_entries) @compileError("attribute_change_steps: an EntryMask has a bit per entry");
 }

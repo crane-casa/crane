@@ -1192,8 +1192,8 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
             navigables.forgetWindow(@ptrCast(instance), if (associated_document) |d| @ptrCast(d) else null);
         }
 
-        // Its realm lets its tab go (`carryTab`).
-        dropTab(instance);
+        // Its realm lets its navigable and its tab go (`carryNavigable`).
+        dropNavigable(instance);
         // And its window agent's state (`carryWindowAgent`).
         dropWindowAgent(instance, internal);
 
@@ -1342,6 +1342,7 @@ pub fn replaceBrowsingContext(instance: *runtime.Instance, bc_ptr: *anyopaque) v
     // Deinitialize the auto-created browsing context (created by Window.init)
     // Note: We must deinit it because it was allocated during init and we own it
     // - or let go of the one it held.
+    instance.ctx.navigable = null;
     if (internal.owns_browsing_context) {
         internal.browsing_context.deinit();
     } else {
@@ -1354,8 +1355,8 @@ pub fn replaceBrowsingContext(instance: *runtime.Instance, bc_ptr: *anyopaque) v
     const existing_bc: *BrowsingContext = @ptrCast(@alignCast(bc_ptr));
     internal.browsing_context = existing_bc;
     existing_bc.holdForWindow();
-    // Its realm is of the tab this browsing context is of, from now on.
-    carryTab(instance, existing_bc);
+    // Its realm names it, and is of the tab that it is of, from now on.
+    carryNavigable(instance, existing_bc);
 
     // Mark that we DON'T own this browsing context - iframe cleanup will free it
     // This prevents double-free when both Window.deinit and HTMLIFrameElement.deinit run
@@ -1401,19 +1402,21 @@ fn releaseBrowsingContext(instance: *runtime.Instance) ?*anyopaque {
     // Still read by this Window until its end: held, as any Window holds the
     // context it shows and does not own (BrowsingContext.window_holds).
     internal.browsing_context.holdForWindow();
-    // Its realm is of the tab this top-level context is the record of.
-    carryTab(instance, internal.browsing_context);
+    // Its realm names it, and is of the tab that it is the record of.
+    carryNavigable(instance, internal.browsing_context);
     return @ptrCast(internal.browsing_context);
 }
 
-/// The Window's realm carries the tab of `bc`, the browsing context the
-/// Window shows from now on (runtime.ContextData.tab_scope; docs/instances.md
-/// rule 2: "a realm will carry its Browser's scope and its Tab's scope") - a
-/// counted reference, given back at the Window's end (`dropTab`). Called
-/// where a Window's browsing context becomes final: a frame's and a popup's
-/// as they replace the one Window.init made, a page's as its host takes it.
-fn carryTab(instance: *runtime.Instance, bc: *BrowsingContext) void {
+/// The Window's realm names `bc`, the browsing context the Window shows and
+/// holds from now on (runtime.ContextData.navigable), and carries its tab
+/// (runtime.ContextData.tab_scope; docs/instances.md rule 2: "a realm will
+/// carry its Browser's scope and its Tab's scope") - a counted reference, given
+/// back at the Window's end (`dropNavigable`). Called where a Window's browsing
+/// context becomes final: a frame's and a popup's as they replace the one
+/// Window.init made, a page's as its host takes it.
+fn carryNavigable(instance: *runtime.Instance, bc: *BrowsingContext) void {
     const realm = instance.ctx;
+    realm.navigable = @ptrCast(bc);
     const tab = bc.tabScope() orelse return;
     if (realm.tab_scope) |held| {
         if (held == tab) return;
@@ -1422,11 +1425,12 @@ fn carryTab(instance: *runtime.Instance, bc: *BrowsingContext) void {
     realm.tab_scope = tab.retain();
 }
 
-/// The Window ends: its realm is of no tab from here on - the engine keeps a
-/// realm's record past its end (an inert one), which must name no tab that
-/// may be freed.
-fn dropTab(instance: *runtime.Instance) void {
+/// The Window ends: its realm names no navigable and is of no tab from here on
+/// - the engine keeps a realm's record past its end (an inert one), which must
+/// name neither when they may be freed.
+fn dropNavigable(instance: *runtime.Instance) void {
     const realm = instance.ctx;
+    realm.navigable = null;
     const held = realm.tab_scope orelse return;
     realm.tab_scope = null;
     held.release();
@@ -2194,10 +2198,10 @@ fn locationOf(instance: *runtime.Instance) ?*runtime.Instance {
     return internal.location;
 }
 
-/// Getter for orientation
+/// Compatibility 4.2, the `orientation` getter: "Return document's current window.orientation angle." On the window of a page whose tab emulates a
+/// phone alone (codegen unshipped_members.zig, GitHub #1310).
 pub fn get_orientation(instance: *runtime.Instance) anyerror!i16 {
-    _ = instance;
-    return error.NotImplemented;
+    return @import("html").screen_orientation.windowOrientation(instance);
 }
 
 /// HTML 16.3.3: return an External object. The generated [SameObject] getter
@@ -2683,6 +2687,11 @@ pub fn get_portalHost(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     return null;
 }
 
+/// "Obtain a storage key" fails for a document of an opaque origin.
+fn noStorage() error{SecurityError} {
+    return runtime.exception_text.fail(error.SecurityError, "A document of an opaque origin has no storage.");
+}
+
 /// Getter for sessionStorage
 /// HTML Standard § 12.2.2
 /// Returns the Storage object for this browsing context's session storage area.
@@ -2707,7 +2716,7 @@ fn sessionStorageOf(instance: *runtime.Instance) anyerror!*runtime.Instance {
     // with the environment - failure, a SecurityError, for an opaque origin;
     // a file: document's key is the browsers' (dom.global_settings
     // storageKeyOf).
-    const key = (try @import("dom").global_settings.storageKeyOf(instance)) orelse return error.SecurityError;
+    const key = (try @import("dom").global_settings.storageKeyOf(instance)) orelse return noStorage();
 
     // The traversable's shed is its tab's (Storage 4.3: "A traversable
     // navigable holds a storage shed"; runtime.TabScope), which the
@@ -2778,7 +2787,7 @@ fn localStorageOf(instance: *runtime.Instance) anyerror!*runtime.Instance {
     // the environment - failure, a SecurityError, for an opaque origin; a
     // file: document's key is the browsers' (dom.global_settings
     // storageKeyOf).
-    const key = (try @import("dom").global_settings.storageKeyOf(instance)) orelse return error.SecurityError;
+    const key = (try @import("dom").global_settings.storageKeyOf(instance)) orelse return noStorage();
 
     // Create the backend storage for this storage key
     const backend = internal.allocator.create(WebStorage) catch return error.OutOfMemory;
@@ -3071,6 +3080,10 @@ pub fn call_postMessage__1(instance: *runtime.Instance, message: runtime.JSValue
     return windowPostMessageSteps(instance, message, target_origin, transfer);
 }
 
+fn notAnOrigin(text: []const u8) error{SyntaxError} {
+    return runtime.exception_text.failWith(error.SyntaxError, "{f} is not the origin of a target: it must be '*', '/' or a URL.", .{runtime.exception_text.quoted(text)});
+}
+
 /// What `targetOrigin` names: steps 3-5 of the window post message steps.
 const TargetOrigin = union(enum) {
     /// "*": any origin.
@@ -3099,7 +3112,7 @@ const TargetOrigin = union(enum) {
         // Step 5: parse it as a URL and keep only its origin. Failure is a
         // SyntaxError - thrown, where a mismatch below is silent.
         const url = (interfaces.URL.call_static_parse(target_window, target_origin, webidl.Opt(runtime.USVString).notPassed()) catch
-            return error.SyntaxError) orelse return error.SyntaxError;
+            return notAnOrigin(target_origin)) orelse return notAnOrigin(target_origin);
         defer runtime.Instance.deinit(url);
         // The getter clones into the URL's context allocator; this frees it.
         const serialized = try interfaces.URL.get_origin(url);
@@ -3518,6 +3531,12 @@ fn performViewportScroll(window: *runtime.Instance, x: f64, y: f64, by: @import(
     if (setViewportScroll(internal, normalizeNonFinite(x), normalizeNonFinite(y))) scrolled(internal, by);
 }
 
+/// The least that a script makes a window wide or high, in px (CSSOM View, resizeTo() step 5:
+/// "Optionally, clamp width and height in a user-agent-defined manner so that the window does
+/// not get too small"): Chrome's (Blink's kMinimumWindowSize) and Firefox's
+/// (nsGlobalWindowOuter::CheckSecurityWidthAndHeight). GitHub #1405.
+const least_window_side = 100;
+
 /// Operation: resizeTo
 /// Per CSSOM View: Resizes the window to the specified dimensions.
 pub fn call_resizeTo(instance: *runtime.Instance, width: i32, height: i32) anyerror!void {
@@ -3530,8 +3549,8 @@ pub fn call_resizeTo(instance: *runtime.Instance, width: i32, height: i32) anyer
 
     // Update outer dimensions: the tab's window when it has a rect.
     var rect = currentWindowRect(internal);
-    rect.width = width;
-    rect.height = height;
+    rect.width = @max(width, least_window_side);
+    rect.height = @max(height, least_window_side);
     moveOrResize(instance, internal, rect);
 }
 
@@ -4371,15 +4390,9 @@ pub fn call_stop(instance: *runtime.Instance) anyerror!void {
     // navigation. The top-level page has no navigation of Crane's to end:
     // its navigation API is informed directly (an intercepted navigation's
     // navigate event is aborted either way). The same owner hook performs
-    // step 3, aborting the document and its descendants.
-    if (get_document(instance)) |document| {
-        @import("dom").content_navigables.stopLoading(document);
-        // The abort ends the document's load if its load event has not run:
-        // "complete" now, no load, and its container no longer waits on it -
-        // Blink's StopAllLoaders -> Document::CancelParsing (the deviation
-        // and its evidence: Document's lifecycleStopLoad).
-        @import("dom").document_lifecycle.stopLoad(document);
-    } else |_| {}
+    // step 3, aborting the document and its descendants, whose loads end with
+    // it (the deviations and their evidence: Document's lifecycleStop).
+    if (get_document(instance)) |document| @import("dom").content_navigables.stopLoading(document, .stop) else |_| {}
     @import("dom").navigation_api.informAboutAbortingNavigation(instance);
 }
 
@@ -4395,8 +4408,8 @@ pub fn call_resizeBy(instance: *runtime.Instance, x: i32, y: i32) anyerror!void 
 
     // Apply delta to outer dimensions: the tab's window when it has a rect.
     var rect = currentWindowRect(internal);
-    rect.width +%= x;
-    rect.height +%= y;
+    rect.width = @max(rect.width +| x, least_window_side);
+    rect.height = @max(rect.height +| y, least_window_side);
     moveOrResize(instance, internal, rect);
 }
 
@@ -4437,7 +4450,7 @@ pub fn call_open(this: *runtime.Instance, url: webidl.Opt(runtime.USVString), ta
     // query-encoding/windows-1252.html?include=window-open (wpt.fyi
     // 2358bd4835).
     const url_str: []const u8 = if (url.wasPassed()) url.getValue() else "";
-    const url_record: ?[]const u8 = if (url_str.len == 0) null else (try @import("dom").encoding_parse.encodingParseAndSerializeWithAllocator(allocator, source_document, url_str)) orelse return error.SyntaxError;
+    const url_record: ?[]const u8 = if (url_str.len == 0) null else (try @import("dom").encoding_parse.encodingParseAndSerializeWithAllocator(allocator, source_document, url_str)) orelse return runtime.exception_text.invalidURL(error.SyntaxError, url_str);
     defer if (url_record) |u| allocator.free(u);
 
     // Step 5: "If target is the empty string, then set target to "_blank"."

@@ -176,6 +176,8 @@ fn releaseValue(allocator: std.mem.Allocator, listener: Listener, engine_alive: 
             .none => {},
             .compiled => if (engine_alive) releaseObject(listener.object, listener.bits.traced),
             .raw => listener.rawHandler().?.destroy(allocator),
+            // Its maker's.
+            .native => {},
         },
     }
 }
@@ -652,6 +654,8 @@ pub fn installHooks() void {
         .erase = eraseAllEventListenersAndHandlers,
         .has_listeners = hasListeners,
         .release_node_listeners = releaseNodeListeners,
+        .listen = listenNatively,
+        .unlisten = unlistenNatively,
     });
     dom_module.event_listener_types.install(.{
         .has_listeners_of_type = hasListenersOfType,
@@ -1695,6 +1699,7 @@ fn currentHandler(target: *runtime.Instance, event_type: []const u8, world: Hand
     const listener = listeners.at(index);
     switch (listener.bits.value) {
         .none => return null,
+        .native => invariant.fail(@src(), "the platform's own listener is no event handler's (Listener.isHandler)"),
         .compiled => return listener,
         .raw => {
             // Step 3.7.1: null before compilation can report an error and
@@ -2001,8 +2006,35 @@ fn dispatchTrustedLegacyTargetOverride(window: *runtime.Instance, event: *runtim
     return dispatchEventWithTrust(window, event, true, null, document, dom_module.event_dispatch.DispatchPath.any_world, .no);
 }
 
+/// The dispatch of an event for steps that go by whether a listener threw: DOM's
+/// "legacyOutputDidListenersThrowFlag", which inner invoke sets as it reports
+/// what one threw. IndexedDB alone has it: a transaction is aborted when a
+/// listener of its event threw, and committed otherwise when it has no request
+/// left (5.7 step 10.6, 5.9 step 8, 5.10 step 8).
+///
+/// Departure, golden rule 2 [ruling cmds1-29]: a listener that did not run to
+/// its end because its host ended it, or did not let it begin, sets the flag as
+/// one that threw, and the microtasks behind it do. "Abort a running script"
+/// (HTML 8.1.4.5) throws nothing: by the letter such a listener has returned,
+/// and what it had asked for by then is all of the transaction. A page that is
+/// closed in the middle of an upgrade, or a worker that is terminated there,
+/// would leave a version with half of its stores to every page after it
+/// (GitHub #1581). Of a listener that was ended, Chrome 160 and Firefox 162
+/// keep nothing (Blink's JSBasedEventListener::Invoke sets the flag for all that
+/// its TryCatch caught, a termination too; Gecko's EventListenerManager::
+/// HandleEventSingleListener for a call that failed). Of a microtask behind it
+/// they do keep what it had asked for: Firefox always, Chrome where the page
+/// goes on. An upgrade that awaits its requests, as one does with any of the
+/// libraries, runs in those microtasks, so half of it is as wrong there.
 fn dispatchTrustedWithThrows(target: *runtime.Instance, event: *runtime.Instance, did_throw: *bool) anyerror!bool {
-    return dispatchEventWithTrust(target, event, true, did_throw, null, dom_module.event_dispatch.DispatchPath.any_world, .no);
+    // The agent's, for the target may be gone after its listeners ran.
+    const agent = target.ctx.agent;
+    const cut_short = if (agent) |own| engine.scriptsCutShort(own) else 0;
+    const not_canceled = try dispatchEventWithTrust(target, event, true, did_throw, null, dom_module.event_dispatch.DispatchPath.any_world, .no);
+    if (agent) |own| if (engine.scriptsCutShort(own) != cut_short) {
+        did_throw.* = true;
+    };
+    return not_canceled;
 }
 
 /// dispatchEvent()'s steps with isTrusted given: false for script (DOM 2.8
@@ -2033,7 +2065,8 @@ fn dispatchEventWithTrust(instance: *runtime.Instance, event: *runtime.Instance,
     // hands back an event with the flag UNSET, and dispatching it must throw
     // until `initEvent` runs. Skipping the check made 8 subtests of
     // EventTarget-dispatchEvent.html report "did not throw".
-    if (state.dispatch_flag or !state.initialized_flag) return error.InvalidStateError;
+    if (state.dispatch_flag or !state.initialized_flag)
+        return if (state.dispatch_flag) runtime.exception_text.fail(error.InvalidStateError, "This event is being dispatched already.") else runtime.exception_text.fail(error.InvalidStateError, "This event is not initialized.");
 
     // Step 2: Initialize event's isTrusted attribute to false - or, for an
     // event the user agent fires, true.
@@ -2815,7 +2848,8 @@ fn skippedForWorld(only_world: u32, listener_realm: runtime.Context) bool {
     return engine.worldOf(listener_realm) != only_world;
 }
 
-/// The listener of an event handler, reached by inner invoke: the event handler
+/// The listener of an event handler - or the platform's own, which has the place
+/// of one (dom.event_listener_list.Native) - reached by inner invoke: the event handler
 /// processing algorithm (HTML §8.1.8.1) step 1, "Let callback be the result of
 /// getting the current value of the event handler given eventTarget and name",
 /// and `callListener` with it. The value is the listener's own
@@ -2824,6 +2858,10 @@ fn skippedForWorld(only_world: u32, listener_realm: runtime.Context) bool {
 fn callHandler(active: *const ActiveDispatch, item: *const dom_module.event_dispatch.PathItem, listener: Listener, place: listener_list.Cursor, listeners: Listeners, event: *runtime.Instance, did_throw: ?*bool) void {
     switch (listener.bits.value) {
         .none => {},
+        .native => {
+            const native: *const listener_list.Native = @ptrCast(@alignCast(listener.object.?));
+            native.heard(native, event);
+        },
         .compiled => callListener(.handler, active, item, listener, place, listeners, event, did_throw),
         .raw => {
             const target = item.invocation_target;
@@ -3203,10 +3241,47 @@ fn hasListenersOfType(instance: *runtime.Instance, event_type: *const EventTypeK
     return listeners.current().holdsType(event_type.*);
 }
 
-/// dom.event_listener_types: how many listeners `instance` has.
+/// dom.event_listener_types: how many listeners `instance` has, the platform's
+/// own left out.
 fn countListeners(instance: *runtime.Instance) usize {
     if (nodeOf(instance) == null and !instance.implements(EventTarget.State)) return 0;
-    return (listenersOf(instance) orelse return 0).len();
+    const listeners = listenersOf(instance) orelse return 0;
+    var count = listeners.len();
+    for (listeners.view()) |listener| if (listener.isNative()) {
+        count -= 1;
+    };
+    return count;
+}
+
+/// dom.event_handlers.listen: `native` hears the events of type `event_type`
+/// at `target` from here on, in the bubbling pass, after the listeners that are
+/// there now. What it is called there, for `unlistenNatively`.
+fn listenNatively(target: *runtime.Instance, event_type: []const u8, native: *const listener_list.Native) anyerror!ListenerId {
+    const listeners = try ensureListeners(target);
+    const allocator = runtime.allocatorOf(target);
+    const key: EventTypeKey = .of(event_type);
+    const numbers: CallbackNumbers = .{ .realm = target.ctx };
+    const kept_type = try listener_list.EventType.initKeyed(allocator, key);
+    listeners.ensureUnusedCapacity(allocator, 1, numbers) catch |err| {
+        kept_type.deinit(allocator);
+        return err;
+    };
+    const id = nextListenerId();
+    listeners.appendAssumeCapacity(.{
+        .type = kept_type,
+        .object = @constCast(native),
+        .context = null,
+        // (It prevents nothing, so nothing waits for it as for one that may.)
+        .bits = .{ .id = id, .tag = key.tag, .passive = true, .kind = .handler, .value = .native },
+    }, numbers);
+    listenersChanged(listeners, target);
+    return id;
+}
+
+/// dom.event_handlers.unlisten: the platform's listener `id` leaves `target`,
+/// if it is still there: a dispatch that has not come to it does not call it.
+fn unlistenNatively(target: *runtime.Instance, id: ListenerId) void {
+    _ = detachListener(listenersOf(target) orelse return, target, id);
 }
 
 /// dom.event_listener_types: whether one of them is not passive.
@@ -3251,7 +3326,8 @@ fn snapshotListeners(instance: *runtime.Instance, allocator: std.mem.Allocator) 
                 val = valueOf(listener.object, listener.bits.traced);
             },
             .handler => switch (listener.bits.value) {
-                .none => {
+                // (The platform's own is nothing that a page did.)
+                .none, .native => {
                     allocator.free(event_type);
                     continue;
                 },

@@ -125,8 +125,9 @@ test "whatever is put together, the marks of a block say what its tokens do" {
     try testing.expect(said > 20_000 and ended > 5_000);
 }
 
-/// What the style engine asks of a value's tokens (dom/style/resource_loading.zig `tokensMayHaveResources`).
-fn tokensNameResource(text: []const u8) bool {
+/// What the style engine asks of a value's tokens (dom/style/resource_loading.zig `tokensSay`): whether they name a resource, or, `given`, whether a
+/// function of theirs may be given one too.
+fn tokensNameResource(text: []const u8, given: bool) bool {
     var tokens = css.Tokenizer.init(text);
     while (true) {
         const token = tokens.next();
@@ -135,7 +136,7 @@ fn tokensNameResource(text: []const u8) bool {
             .url => return true,
             .function => for ([_][]const u8{ "url", "src", "image-set", "-webkit-image-set" }) |name| {
                 if (css.tokenizer.nameEql(token.value, name)) return true;
-            } else if (css.substitution.functionId(token.value) != null) return true,
+            } else if (given and css.substitution.functionId(token.value) != null) return true,
             .at_keyword => if (css.tokenizer.nameEql(token.value, "font-face")) return true,
             else => {},
         }
@@ -152,12 +153,16 @@ test "whatever is put together, a sheet's text says of the resources in it what 
         text.clearRetainingCapacity();
         for (0..random.random().uintLessThan(usize, 14)) |_| try text.appendSlice(testing.allocator, pieces[random.random().uintLessThan(usize, pieces.len)]);
         errdefer std.debug.print("{f}\n", .{std.json.fmt(text.items, .{})});
-        const known = css.block_text.namesResource(text.items) orelse continue;
-        said += 1;
-        try testing.expectEqual(tokensNameResource(text.items), known);
+        // (A value that is not read for one names none.)
+        if (!css.block_text.mayNameResource(text.items)) try testing.expect(!tokensNameResource(text.items, false));
+        for ([_]bool{ false, true }) |given| {
+            const known = css.block_text.namesResource(text.items, given) orelse continue;
+            said += 1;
+            try testing.expectEqual(tokensNameResource(text.items, given), known);
+        }
     }
     // Most of them are said with no token made.
-    try testing.expect(said > 5_000);
+    try testing.expect(said > 10_000);
 }
 
 test "the declarations of a block read in one go are those that are read one by one, and those of its tokens" {

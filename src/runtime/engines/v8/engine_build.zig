@@ -54,15 +54,13 @@ pub const Options = struct {
     build: archives.Build,
     /// `-Dv8`: which V8 to link (archives.Version).
     version: archives.Version,
-    /// `-Dv8-dir`: override the default V8 archive root directory (`jsengines/v8/15.7.112.43-3`),
+    /// `-Dv8-dir`: override the default V8 archive root directory (`jsengines/v8/16.0.141.32-2`),
     /// accepting either an absolute path or a path relative to the caller's working directory.
     dir: ?[]const u8,
     /// `-Dv8-link`: whether to link V8 statically (`static`, default) or dynamically (`dynamic`).
     link_mode: archives.LinkMode,
     /// `-Djitless`: V8 without its JIT compilers.
     jitless: bool,
-    /// `-Dv8-compilation-cache`: start V8 WITH its compilation cache.
-    compilation_cache: bool,
     /// `-Dv8-extra-flags`: V8 flags appended to the set V8 starts with.
     extra_flags: []const u8,
     /// `-Dv8-young-generation-mb`: megabytes of the WHOLE young generation of
@@ -90,19 +88,32 @@ pub const Options = struct {
     /// moves the pin makes the default no, until it is read again. Off is also
     /// for telling a fault of it from another's.
     young_objects: bool,
+    /// `-Dv8-collect-young`, `-Dv8-collect-full`: the adapter collects, the
+    /// young generation or everything, at one in so many of the places where
+    /// it asks V8 for memory (collects.h, GitHub #1645). A bug-finding
+    /// build's: it is slower by far, and what it crashes at a page can meet.
+    /// Not given, 0: nothing of it is compiled.
+    collect_young: u32,
+    collect_full: u32,
     /// `-Dv8-memory-pool-timeout-s`: how many seconds V8's page pool keeps a
     /// page a collection freed before the operating system gets it back; 0
     /// is no pool; null, not given, is the adapter's default - V8's own pool
     /// and no flag (memory_pool.zig, which has the values and what each
     /// measured).
     memory_pool_timeout_s: ?u32,
+    /// `-Dv8-heap-growth-ceiling`: to how many percent of what lived after a
+    /// full collection a heap may grow until the next; null, not given, is
+    /// the adapter's default (heap_growth.zig, which has V8's rule, the paper
+    /// it is from, and what each value measured).
+    heap_growth_ceiling: ?u16,
     /// `-Dsnapshot-generator-optimize`: the snapshot generator's mode, for a
     /// diagnosis; null, not given, is its fixed mode
     /// (build/snapshot_generator_mode.zig, `addStartupData`).
     snapshot_generator_optimize: ?std.builtin.OptimizeMode,
     /// `-Dsnapshot-generator-strip`: the snapshot generator without debug
-    /// information, or with it; null, not given, is without, but in a
-    /// thread-checked build (build/snapshot_generator_mode.zig `strips`).
+    /// information, or with it; null, not given, is without, but in the one
+    /// that `check-startup-data` compiles with the thread checker
+    /// (build/snapshot_generator_mode.zig `strips`).
     snapshot_generator_strip: ?bool,
     /// The identity of the V8 build this build links (`engineBuildId`): the
     /// snapshot generator writes it into every blob's stamp and the loader
@@ -118,7 +129,7 @@ pub fn declareOptions(b: *std.Build, target: std.Build.ResolvedTarget) Options {
         //
         // -Dv8-build picks between builds of the same V8: `static` (the default)
         // and `official`, the build with Chrome's official ThinLTO and PGO - which
-        // 15.7 does not have (out/official was 13.1.203's and is retired until
+        // V8 has had none of since 13.1.203 (out/official is retired until
         // roadmap item v8-pgo), so `resolve` answers that it is unavailable.
         // build/archives.zig holds the paths and pins them. An iOS target has
         // none: iOS is JavaScriptCore's (the user, 2026-11-10, ruling R4 - no V8
@@ -130,27 +141,26 @@ pub fn declareOptions(b: *std.Build, target: std.Build.ResolvedTarget) Options {
         .build = b.option(
             archives.Build,
             "v8-build",
-            "Which build of the V8 to link: static (default: the release build, <the V8's directory>/out/static) or official (ThinLTO + PGO as Chrome's official build; V8 15.7 has none yet - roadmap item v8-pgo)",
+            "Which build of the V8 to link: static (default: the release build, <the V8's directory>/out/static) or official (ThinLTO + PGO as Chrome's official build; there is none yet - roadmap item v8-pgo)",
         ) orelse archives.Build.default,
-        // -Dv8: the V8 version (build/archives.zig Version). One value: 15.7
-        // is 15.7.112.43, Chrome 157's (the user, 2026-11-10;
-        // tmp/plans/v8-update-plan.md), built with ICU (the user,
-        // 2026-11-22), from jsengines/v8/15.7.112.43-3/. 13.1,
+        // -Dv8: the V8 version (build/archives.zig Version). One value: 16.0
+        // is 16.0.141.32, Chrome 160's (GitHub #1354), built with ICU (the
+        // user, 2026-11-22), from jsengines/v8/16.0.141.32-2/. 15.7,
         // which the adapter no longer compiles against, is not a value any more
         // (the integrator's ruling Q5 on the build migration: dead pieces are
-        // deleted): `zig build` itself refuses -Dv8=13.1 as it refuses any
+        // deleted): `zig build` itself refuses -Dv8=15.7 as it refuses any
         // value an option does not list.
-        .version = b.option(archives.Version, "v8", "The V8 to link: 15.7 (15.7.112.43, Chrome 157's, with ICU - jsengines/v8/15.7.112.43-3, scripts/build-v8-15.7.sh)") orelse archives.Version.default,
-        // -Dv8-dir: override the default jsengines/v8/15.7.112.43-3 root so CI,
+        .version = b.option(archives.Version, "v8", "The V8 to link: 16.0 (16.0.141.32, Chrome 160's, with ICU - jsengines/v8/16.0.141.32-2, scripts/build-v8.sh)") orelse archives.Version.default,
+        // -Dv8-dir: override the default jsengines/v8/16.0.141.32-2 root so CI,
         // release builds, and downstream Zig packages can point directly at an
         // extracted V8 archive tarball anywhere on disk (absolute or CWD-relative).
         .dir = b.option(
             []const u8,
             "v8-dir",
-            "Path to extracted V8 archive directory (default: jsengines/v8/15.7.112.43-3)",
+            "Path to extracted V8 archive directory (default: jsengines/v8/16.0.141.32-2)",
         ),
         // -Dv8-link: static monolith (default) or dynamic component shared libraries
-        // (scripts/build-v8-15.7.sh --dynamic, under <v8-dir>/out/dynamic/).
+        // (scripts/build-v8.sh --dynamic, under <v8-dir>/out/dynamic/).
         .link_mode = b.option(
             archives.LinkMode,
             "v8-link",
@@ -166,32 +176,6 @@ pub fn declareOptions(b: *std.Build, target: std.Build.ResolvedTarget) Options {
             "jitless",
             "Run V8 without JIT (required on iOS; large JS slowdown elsewhere)",
         ) orelse (target.result.os.tag == .ios),
-        // Crane starts V8 WITHOUT its compilation cache (the user's ruling, 2026-11-11 16:12 UTC; lane v8up b4).
-        // V8 15.7's eval cache serves `new Function(...)` and eval by source text alone (EvalCacheKey: source, outer
-        // function, language mode, position - no host-defined options; compiler.cc LookupEval) and stores a compile
-        // on its FIRST sighting (13.1: on its second, behind a dummy entry), so a Function built from the same text
-        // by a second script imports with the FIRST script's base URL and nonce. WPT
-        // html/semantics/scripting-1/the-script-element/module/dynamic-import/code-cache-base-url.html ("beta -
-        // Function", "gamma - Function") and code-cache-nonce.html ("Second" and "Third dynamic import should use
-        // nonce=...") fail that way in Chrome 157 and pass in Firefox 160 and Safari 27.2 (wpt.fyi stable runs of
-        // 2026-11-11): golden rule 2, the majority and the spec. V8 15.7's public API has nothing narrower than the
-        // flag (ScriptCompiler::CompileOptions has no cache bypass; Isolate::ClearCachesForTesting is test-only;
-        // compilation-cache.h IsEnabledScriptAndEval reads v8_flags.compilation_cache), and the flag turns off the
-        // script cache too. Measured before the ruling, flag against no flag at 7ebd08c5001: all 9 subtests of the
-        // two files pass x3; the perf suite x5 on chat.local: time 0.9998, memory 0.9987; WPT dom/nodes + html/dom,
-        // 522 files x3 on server1: summed per-file time 0.997. Its cost is confined to the adapter's own internal
-        // compiles: a page's scripts each carry their own host-defined options, so V8's script cache never hit across
-        // them in Crane, but a script the adapter itself compiles more than once is now a real compile every time -
-        // which is why the adapter may evaluate a script of its own only where the adapter's script-compiles check,
-        // tests/infra/v8up_adapter_script_compiles_test.zig, lists it (lane v8up b8, 2026-11-13: the per-call
-        // compile behind ReadableStream's values() cost 21% of that row before it was removed).
-        // -Dv8-compilation-cache turns the cache back on, for measurement only (tmp/plans/feature-queue.md says
-        // when to re-measure).
-        .compilation_cache = b.option(
-            bool,
-            "v8-compilation-cache",
-            "Start V8 WITH its compilation cache (a measurement switch; default off: the cache answers Function() with another script's base URL and nonce)",
-        ) orelse false,
         // -Dv8-extra-flags="<flags>": V8 flags a MEASUREMENT build starts V8 with, after the product's (lane v8up
         // b5: the collector's cadence and the young generation's size cannot be read or changed any other way -
         // V8 freezes its flags when it starts). Empty by default, pinned by tests/v8/v8_flags_test.zig; never an
@@ -221,10 +205,21 @@ pub fn declareOptions(b: *std.Build, target: std.Build.ResolvedTarget) Options {
             "v8-young-objects",
             "V8: give a platform object's wrapper its anchor and its handle when the first collection finds it alive, not when it is made (default: true; it compiles only for the V8 that it was read from, src/runtime/engines/v8/young_objects.zig: whoever moves the pin makes this false until it is read again)",
         ) orelse true,
+        .collect_young = b.option(
+            u32,
+            "v8-collect-young",
+            "V8: a young collection at one in this many of the places where the adapter asks V8 for memory (default: 0, none), to find what does not survive one there: a bug-finding build, slow (src/runtime/engines/v8/collects.h, docs/wpt.md)",
+        ) orelse 0,
+        .collect_full = b.option(u32, "v8-collect-full", "V8: the same with a full collection; 80 finds much in few pages, and is slower still") orelse 0,
         .memory_pool_timeout_s = b.option(
             u32,
             "v8-memory-pool-timeout-s",
             "V8: how many seconds its page pool keeps a page a collection freed before the operating system gets it back (default: not given = V8's own pool, 8 s, as Chrome ships - src/runtime/engines/v8/memory_pool.zig default_timeout_s); 0 = no pool: memory back at once, for a host of many short-lived pages",
+        ),
+        .heap_growth_ceiling = b.option(
+            u16,
+            "v8-heap-growth-ceiling",
+            "V8: to how many percent of what lived after a full collection a heap may grow until the next (default: 200, src/runtime/engines/v8/heap_growth.zig default_ceiling; V8 16.0's own, and Chrome's, is 400): less holds less memory and collects more often",
         ),
         .snapshot_generator_optimize = b.option(
             std.builtin.OptimizeMode,
@@ -234,7 +229,7 @@ pub fn declareOptions(b: *std.Build, target: std.Build.ResolvedTarget) Options {
         .snapshot_generator_strip = b.option(
             bool,
             "snapshot-generator-strip",
-            "Build the V8 snapshot generator without debug information, which costs most of its compile and changes nothing it writes (default: true; false under -Dsanitize-thread, whose race reports name lines); false: a generator that fails names its lines",
+            "Build the V8 snapshot generator without debug information, which costs most of its compile and changes nothing it writes (default: true; false for the thread-checked one of check-startup-data, whose race reports name lines); false: a generator that fails names its lines",
         ),
     };
     options.build_id = engineBuildId(b, target, options);
@@ -243,7 +238,7 @@ pub fn declareOptions(b: *std.Build, target: std.Build.ResolvedTarget) Options {
 
 /// The identity of the V8 build `options` select for `target`: the first 16
 /// bytes, in hex, of the SHA-256 of the archive set's SHA256SUMS - the file
-/// scripts/build-v8-15.7.sh writes over every archive, header and flag file
+/// scripts/build-v8.sh writes over every archive, header and flag file
 /// it installs (a static install's at its root, a dynamic one's in
 /// out/dynamic/) - read at configure time as a tracked input. Two V8 builds
 /// of one version (a static monolith and a component build; a build against
@@ -292,9 +287,10 @@ pub fn apply(options: Options, adapter_options: *std.Build.Step.Options) void {
     adapter_options.addOption(?u32, "navigation_collection_mb", options.navigation_collection_mb);
     adapter_options.addOption(bool, "wrapper_trace_check", options.wrapper_trace_check);
     adapter_options.addOption(bool, "young_objects", options.young_objects);
+    adapter_options.addOption(bool, "collects", options.collect_young != 0 or options.collect_full != 0);
     adapter_options.addOption(?u32, "memory_pool_timeout_s", options.memory_pool_timeout_s);
+    adapter_options.addOption(?u16, "heap_growth_ceiling", options.heap_growth_ceiling);
     adapter_options.addOption(bool, "jitless", options.jitless);
-    adapter_options.addOption(bool, "v8_compilation_cache", options.compilation_cache);
     adapter_options.addOption([]const u8, "v8_extra_flags", std.mem.trim(u8, options.extra_flags, " "));
     // The V8 build's identity, which every snapshot stamp carries
     // (snapshot_loader.zig): the generator and every program that restores
@@ -327,11 +323,14 @@ pub const Resolved = struct {
     frameworks: []const []const u8,
     /// system-libs.txt's `-lX` entries.
     system_libs: []const []const u8,
+    /// What -Dv8-collect-young and -Dv8-collect-full define for v8_wrapper.cpp
+    /// (collects.h); nothing where neither is given.
+    collects: []const []const u8,
 };
 
 /// Which V8 this build links, or why it can link none: the archives the
 /// options and the target's OS select, and the facts the archive keeps
-/// beside itself (scripts/build-v8-15.7.sh writes them from GN's own compile
+/// beside itself (scripts/build-v8.sh writes them from GN's own compile
 /// and d8's own link). A host without the archive gets the reason and how
 /// to get it as this build's answer.
 ///
@@ -353,7 +352,7 @@ pub fn resolve(b: *std.Build, target: std.Build.ResolvedTarget, options: Options
         .os = target.result.os.tag,
     }) catch |err| return .{
         .unavailable = switch (err) {
-            error.NoOfficialBuild => "-Dv8=15.7 has no official build: out/official is retired until roadmap item v8-pgo (the user, 2026-11-10); drop -Dv8-build",
+            error.NoOfficialBuild => "V8 has no official build: out/official is retired until roadmap item v8-pgo (the user, 2026-11-10); drop -Dv8-build",
             error.NoV8ForIos => "an iOS target builds nothing yet: iOS uses JavaScriptCore, never V8 (the user, 2026-11-10), and iOS builds wait for the JavaScriptCore adapter (src/runtime/engines/jsc/)",
             error.OutOfMemory => @panic("OOM"),
         },
@@ -382,7 +381,11 @@ pub fn resolve(b: *std.Build, target: std.Build.ResolvedTarget, options: Options
             system_libs.append(b.allocator, line[2..]) catch @panic("OOM");
         }
     }
-    return .{ .ready = .{ .archives = selected, .libcxx_flags = flags.items, .icu_flags = icu_flags.items, .frameworks = frameworks.items, .system_libs = system_libs.items } };
+    const collects: []const []const u8 = if (options.collect_young == 0 and options.collect_full == 0) &.{} else b.allocator.dupe([]const u8, &.{
+        b.fmt("-DCRANE_COLLECT_YOUNG={d}", .{options.collect_young}),
+        b.fmt("-DCRANE_COLLECT_FULL={d}", .{options.collect_full}),
+    }) catch @panic("OOM");
+    return .{ .ready = .{ .archives = selected, .libcxx_flags = flags.items, .icu_flags = icu_flags.items, .frameworks = frameworks.items, .system_libs = system_libs.items, .collects = collects } };
 }
 
 fn archiveLazyPath(b: *std.Build, path: []const u8, cwd_relative: bool) std.Build.LazyPath {
@@ -432,7 +435,7 @@ fn dependOnAbsence(b: *std.Build, path: []const u8, cwd_relative: bool) void {
 /// Why a host that lacks `path`, a file the archive keeps beside itself, can
 /// link no V8, and how to get the archive.
 fn noArchive(b: *std.Build, path: []const u8, err: anyerror) []const u8 {
-    return b.fmt("-Dv8=15.7 needs {s} ({s}) on this host: pass -Dv8-dir=<path> to an extracted V8 archive, build with scripts/build-v8-15.7.sh (or --dynamic for -Dv8-link=dynamic), or copy jsengines/v8/15.7.112.43-3 from a host of the same OS and check it with its SHA256SUMS", .{ path, @errorName(err) });
+    return b.fmt("-Dv8=16.0 needs {s} ({s}) on this host: pass -Dv8-dir=<path> to an extracted V8 archive, build with scripts/build-v8.sh (or --dynamic for -Dv8-link=dynamic), or copy jsengines/v8/16.0.141.32-2 from a host of the same OS and check it with its SHA256SUMS", .{ path, @errorName(err) });
 }
 
 /// The adapter's V8-facing C++, relative to the build root.
@@ -460,7 +463,7 @@ const wrapper_source = "src/runtime/engines/v8/v8_wrapper.cpp";
 /// `extra`: flags of the artifact's own (`requestFlags`).
 fn wrapperFlags(b: *std.Build, resolved: *const Resolved, extra: []const []const u8) []const []const u8 {
     const from_archive = [_][]const u8{ "-std=c++20", "-fno-exceptions", "-fno-rtti", "-DV8_GN_HEADER" };
-    return std.mem.concat(b.allocator, []const u8, &.{ &from_archive, resolved.libcxx_flags, resolved.icu_flags, extra }) catch @panic("OOM");
+    return std.mem.concat(b.allocator, []const u8, &.{ &from_archive, resolved.libcxx_flags, resolved.icu_flags, resolved.collects, extra }) catch @panic("OOM");
 }
 
 /// V8's own header code, by its paths: the list clang reads under
@@ -567,7 +570,7 @@ const Apart = enum {
 /// (addIncludePath): Zig puts its own -isystem directories (clang's builtins,
 /// the C library's) before any a module adds, so as -isystem they would follow
 /// the C library's and <cstdio> would find its <stdio.h> instead of libc++'s
-/// (scripts/build-v8-15.7.sh, step_smoke). Then V8's include/, then ICU's
+/// (scripts/build-v8.sh, step_smoke). Then V8's include/, then ICU's
 /// headers (icu/include, for unicode/uloc.h). Zig's own libc++ is not
 /// linked: the binary holds Chromium's, alone.
 ///
@@ -722,7 +725,7 @@ pub fn cxxLibrary(b: *std.Build, resolved: *const Resolved) ?engine_build.CxxLib
 }
 
 /// The list of the places where a CHECK of V8's ends the process: beside the
-/// archives, whose build makes it (scripts/build-v8-15.7.sh, "THE CHECKS").
+/// archives, whose build makes it (scripts/build-v8.sh, "THE CHECKS").
 /// V8's shared libraries are compiled otherwise and say what failed.
 pub fn failedChecks(b: *std.Build, resolved: *const Resolved) ?[]const u8 {
     if (resolved.archives.link_inputs == .dynamic) return null;
@@ -751,9 +754,10 @@ pub fn addStartupData(b: *std.Build, options: Options, request: engine_build.Sta
     // -Dsnapshot-generator-optimize builds another for a diagnosis.
     const snapshot_generator_optimize = snapshot_generator_mode.snapshotGeneratorMode(options.snapshot_generator_optimize);
     // And it has no debug information: it runs once per build and is thrown
-    // away. Under -Dsanitize-thread, where its runs are prepared
-    // (`request.prepare_run`), a race report needs it.
-    const snapshot_generator_strip = snapshot_generator_mode.strips(options.snapshot_generator_strip, request.prepare_run != null);
+    // away.
+    const snapshot_generator_strip = snapshot_generator_mode.strips(options.snapshot_generator_strip, false);
+    // Nor the thread checker, under -Dsanitize-thread too: it is run for its file.
+    const plain: GeneratorParts = .{ .modules = request.modules, .link = request.link };
 
     // Snapshot Generator tool for creating V8 heap snapshots with WebIDL
     // interfaces. Build-time tool: this one runs on the HOST - the manual
@@ -761,7 +765,7 @@ pub fn addStartupData(b: *std.Build, options: Options, request: engine_build.Sta
     // build for an aarch64-ios target would produce a phone binary and then
     // try to run it here (the same fix landed for codegen, the IDL scanner
     // and the three cldr tools).
-    const snapshot_gen_exe = snapshotGenerator(b, b.graph.host, snapshot_generator_optimize, snapshot_generator_strip, request);
+    const snapshot_gen_exe = snapshotGenerator(b, b.graph.host, snapshot_generator_optimize, snapshot_generator_strip, plain);
 
     // The generator every run here uses (queue 243): the products' one -
     // `snapshot_gen_exe` itself in a native build, the target's under Rosetta
@@ -781,7 +785,7 @@ pub fn addStartupData(b: *std.Build, options: Options, request: engine_build.Sta
     const runs_gen_exe = product_gen_exe orelse snapshot_gen_exe;
 
     // Add run step for Snapshot Generator (manual use)
-    const run_snapshot_gen = engine_build.startupRun(b, runs_gen_exe, request);
+    const run_snapshot_gen = b.addRunArtifact(runs_gen_exe);
     run_snapshot_gen.addPassthruArgs();
 
     const snapshot_gen_step = b.step("snapshot-generator", "Run snapshot generator (use -- to pass output path)");
@@ -813,7 +817,7 @@ pub fn addStartupData(b: *std.Build, options: Options, request: engine_build.Sta
     // of another OS (an iOS phone) runs nothing here: its products carry no
     // startup data, say so (`request.products.none`), and start V8 without
     // one (build/product_startup.zig).
-    const gen_snapshot = engine_build.startupRun(b, runs_gen_exe, request);
+    const gen_snapshot = b.addRunArtifact(runs_gen_exe);
     expectQuietSuccess(gen_snapshot);
     const product_blob = gen_snapshot.addOutputFileArg("crane_snapshot.bin");
     const install_snapshot = b.addInstallBinFile(product_blob, "crane_snapshot.bin");
@@ -826,18 +830,11 @@ pub fn addStartupData(b: *std.Build, options: Options, request: engine_build.Sta
     // file argument, so the run is cached on the generator's hash), passed
     // to tests/v8 by path (`request.test_options`, which tests/v8 imports as
     // `facts.startup.test_import`).
-    const gen_test_snapshot = engine_build.startupRun(b, runs_gen_exe, request);
+    const gen_test_snapshot = b.addRunArtifact(runs_gen_exe);
     expectQuietSuccess(gen_test_snapshot);
-    // Under -Dsanitize-thread the generator shares instrumented modules with
-    // the tests: it runs with their suppressions (`request.prepare_run`, and
-    // TSAN_OPTIONS through `startupRun`).
-    if (request.prepare_run) |prepare_run| {
-        prepare_run(b, gen_test_snapshot);
-        prepare_run(b, gen_snapshot);
-        prepare_run(b, run_snapshot_gen);
-    }
     const test_blob = gen_test_snapshot.addOutputFileArg("crane_snapshot.bin");
     request.test_options.addOptionPath("path", test_blob);
+    if (request.thread_checked) |checked| compareThreadChecked(b, options, runs_gen_exe, test_blob, checked);
     // What every program that runs the engine may read when it starts - the
     // tests' copy (tests/v8 by path, and every test build's Browsers by
     // default: browser process.zig) and the products' installed one: the
@@ -855,9 +852,40 @@ pub fn addStartupData(b: *std.Build, options: Options, request: engine_build.Sta
     return &install_snapshot.step;
 }
 
+/// Under -Dsanitize-thread, `check-startup-data`: the generator compiled with the
+/// thread checker, from the modules that it shares with the tests, writes the bytes of
+/// `blob`, the file of `plain`, which every build runs. V8 names a callback by its place in the table of
+/// references, and the checker moves none. It is compared, not assumed, because a
+/// thread-checked program that started from another table's snapshot would call one
+/// callback for another; and compared by this step alone, part of the whole run of
+/// the tests, because the compile takes 19 GB and 20 minutes (GitHub #1751).
+fn compareThreadChecked(b: *std.Build, options: Options, plain: *std.Build.Step.Compile, blob: std.Build.LazyPath, checked: engine_build.StartupRequest.ThreadChecked) void {
+    const root = plain.root_module;
+    // With debug information: a race report names lines.
+    const strip = snapshot_generator_mode.strips(options.snapshot_generator_strip, true);
+    const exe = snapshotGenerator(b, root.resolved_target.?, root.optimize.?, strip, .{ .modules = checked.modules, .link = checked.link });
+    const run = engine_build.startupRun(b, exe, checked);
+    expectQuietSuccess(run);
+    const compare = b.addRunArtifact(checked.probe);
+    compare.setName("compare the snapshots of the thread-checked and the plain generator");
+    compare.addArg("same-bytes");
+    compare.addFileArg(run.addOutputFileArg("crane_snapshot.bin"));
+    compare.addFileArg(blob);
+    compare.expectExitCode(0);
+    checked.check.dependOn(&compare.step);
+}
+
+/// What a snapshot generator is made of.
+const GeneratorParts = struct {
+    /// What it may import, by name.
+    modules: []const std.Build.Module.Import,
+    /// How it links the engine.
+    link: engine_build.Link,
+};
+
 /// The snapshot generator, built for `target`, linking the engine as the
-/// test executables do (it shares their modules).
-fn snapshotGenerator(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, strip: bool, request: engine_build.StartupRequest) *std.Build.Step.Compile {
+/// test executables do.
+fn snapshotGenerator(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, strip: bool, parts: GeneratorParts) *std.Build.Step.Compile {
     const exe = b.addExecutable(.{
         .name = "snapshot_generator",
         .root_module = b.createModule(.{
@@ -867,11 +895,11 @@ fn snapshotGenerator(b: *std.Build, target: std.Build.ResolvedTarget, optimize: 
             .target = target,
             .optimize = optimize,
             .strip = strip,
-            .imports = engine_build.importsByName(b, &.{ "runtime", facts.module_name, "interfaces", "namespaces" }, request.modules, "the V8 snapshot generator's module (engine_build.zig addStartupData)"),
+            .imports = engine_build.importsByName(b, &.{ "runtime", facts.module_name, "interfaces", "namespaces" }, parts.modules, "the V8 snapshot generator's module (engine_build.zig addStartupData)"),
         }),
     });
     // The engine, linked as the test executables link it.
-    request.link.into(b, exe.root_module);
+    parts.link.into(b, exe.root_module);
     // A ReleaseSafe generator (-Dsnapshot-generator-optimize) over the
     // Debug-built C libraries links the full UBSan runtime they call into.
     if (snapshot_generator_mode.sanitizeC(optimize)) |sanitizer| exe.root_module.sanitize_c = sanitizer;
@@ -887,7 +915,7 @@ fn productGenerator(b: *std.Build, host_exe: *std.Build.Step.Compile, optimize: 
     const target = productTarget(request) orelse return host_exe;
     return switch (product_startup.productGenerator(target.query.isNative(), target.result.os.tag, b.graph.host.result.os.tag)) {
         .host => host_exe,
-        .target => snapshotGenerator(b, target, optimize, strip, request),
+        .target => snapshotGenerator(b, target, optimize, strip, .{ .modules = request.modules, .link = request.link }),
         .none => null,
     };
 }

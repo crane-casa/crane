@@ -40,10 +40,13 @@ const platform = @import("platform");
 pub const box_tree = @import("box_tree.zig");
 pub const block = @import("block.zig");
 pub const flex = @import("flex.zig");
+pub const table = @import("table.zig");
+const table_borders = @import("table_borders.zig");
 pub const inline_layout = @import("inline.zig");
 pub const text_metrics = @import("text_metrics.zig");
 pub const replaced = @import("replaced.zig");
 pub const fragments = @import("fragments.zig");
+const grid = @import("grid.zig");
 pub const hit_test = @import("hit_test.zig");
 pub const scroll = @import("scroll.zig");
 pub const source = @import("source.zig");
@@ -200,6 +203,10 @@ pub const DocumentLayout = struct {
     clean: bool = false,
     /// `pulledInputs` when `clean` was set.
     pulled: u64 = 0,
+    /// Somebody has asked about the document since `Layout.release` was told the
+    /// time last, and the time that it was told behind the last question.
+    asked: bool = false,
+    asked_at: u64 = 0,
 
     fn init(allocator: Allocator) DocumentLayout {
         return .{ .scratch = .init(allocator), .contexts = .init(allocator) };
@@ -215,6 +222,31 @@ pub const DocumentLayout = struct {
         self.moves.deinit(allocator);
         self.scratch.deinit();
         self.contexts.deinit();
+    }
+
+    /// Whether there is anything for `giveBack`: boxes, or the room of those of a
+    /// pass that failed.
+    fn holdsBoxes(self: *const DocumentLayout) bool {
+        return self.revision != null or self.tree.boxes.capacity != 0;
+    }
+
+    /// Gives back what the next layout, the whole document's, makes again. What
+    /// none makes stays: how far the page and its elements are scrolled, and the
+    /// sizes that the source was told of the size containers.
+    fn giveBack(self: *DocumentLayout, allocator: Allocator) void {
+        self.tree.deinit(allocator);
+        self.tree = .{};
+        self.control.deinit(allocator);
+        self.control = .{};
+        self.moves.deinit(allocator);
+        self.moves = .{};
+        Layout.forgetReports(self);
+        self.reports.clearAndFree(allocator);
+        self.postponed.clearAndFree(allocator);
+        _ = self.scratch.reset(.free_all);
+        self.contexts.deinit();
+        self.revision = null;
+        self.clean = false;
     }
 
     /// The reports past which the next layout is the whole document's.
@@ -238,7 +270,7 @@ pub const DocumentLayout = struct {
                     // Its labels, once they were measured.
                     if (self.tree.naturals.get(@intCast(index))) |own| own.has_width else false
                 else
-                    !box.isChildless() and !box.more.waits and !self.tree.skips(box.style),
+                    !box.holdsNoBox() and !box.more.waits and !self.tree.skips(box.style),
                 else => continue,
             };
             if (reads and ask(src.context, box.node, is_select)) return box.node;
@@ -396,6 +428,8 @@ pub const Layout = struct {
         // any pass of it (GitHub #585).
         self.inputsMoved();
         if (reason == .removed and doc.positions.count() != 0) self.forgetIn(doc, child);
+        // Its boxes went back (`giveBack`): as for a document not laid out yet.
+        if (doc.revision == null and !doc.in_pass) return true;
         const read_again = switch (reason) {
             .tree, .inserted, .removed, .text => true,
             .style, .attribute, .inherited, .adopted, .transform => false,
@@ -529,6 +563,27 @@ pub const Layout = struct {
         self.allocator.destroy(entry.value);
     }
 
+    /// Protocol 6.9 releaseLayouts: the boxes of each document that nobody has
+    /// asked about for `rest` go, and its next read lays it out again. How long it
+    /// is until the next document's go; null where none is kept.
+    ///
+    /// The rest begins at the first call behind the last question: a question
+    /// reads no clock, which would cost it more than its answer does (`ensure`).
+    /// One about a frame is one about the page around it too, whose box is the
+    /// frame's viewport. Not in a pass, which reads the boxes that it makes.
+    pub fn release(self: *Layout, now: u64, rest: u64) ?u64 {
+        var left: ?u64 = null;
+        for (self.documents.values()) |doc| if (doc.in_pass) return rest;
+        for (self.documents.values()) |doc| {
+            if (doc.asked) doc.asked_at = now;
+            doc.asked = false;
+            if (!doc.holdsBoxes()) continue;
+            const rested = now -| doc.asked_at;
+            if (rested >= rest) doc.giveBack(self.allocator) else left = @min(left orelse rest, rest - rested);
+        }
+        return left;
+    }
+
     /// `document`'s layout, laid out again first if its input moved; null
     /// with no source, or when it cannot be made (out of memory: the
     /// document then reads as having no boxes).
@@ -547,6 +602,7 @@ pub const Layout = struct {
             if (builtin.mode == .debug) std.debug.panic("html_layout: a layout pass of document {d} re-entered while one is running for it", .{document.id});
             return null;
         }
+        doc.asked = true;
         // Current, and the inputs no report moves did not move: the kept
         // layout, with no revision read (GitHub #585). Those inputs are read
         // first: reading an iframe's viewport reads its container's box,
@@ -556,6 +612,11 @@ pub const Layout = struct {
             if (!doc.clean or pulled != doc.pulled) break :clean;
             if (self.check_clean != .off and !self.cleanHolds(doc, src, document)) break :clean;
             self.clean_reads += 1;
+            return doc;
+        }
+        // One of its boxes is being read, and the source reads the layout to say something about it: that has it as it stands (moved.zig `Moves.ask`).
+        if (doc.moves.asking) {
+            @branchHint(.cold);
             return doc;
         }
         doc.clean = false;
@@ -930,6 +991,11 @@ pub const Layout = struct {
             }
         };
         if (!skipped) return null;
+        return self.boxOfAll(document, doc, node);
+    }
+
+    /// `node`'s box once what is skipped in `doc` is laid out too.
+    noinline fn boxOfAll(self: *Layout, document: LayoutNode, doc: *DocumentLayout, node: LayoutNode) ?struct { *DocumentLayout, box_tree.Index } {
         doc.tree.lays_out_skipped = true;
         doc.revision = null;
         doc.clean = false;
@@ -937,8 +1003,23 @@ pub const Layout = struct {
         return .{ again, again.tree.of(node) orelse return null };
     }
 
-    pub fn layoutBox(self: *Layout, document: LayoutNode, node: LayoutNode) ?platform.BoxMetrics {
+    /// `boxOf` for who asks what there is to scroll in the box, or scrolls it: a scroll container that skips its own contents
+    /// (`content-visibility: hidden`) has them laid out for that. So a page may put a panel that it hides so to a place, and finds it there when it
+    /// shows it (Firefox 162; WPT css/css-contain/content-visibility/content-visibility-090.html. In Chrome 160 it has nothing to scroll while it
+    /// is hidden, but keeps the place that it had: docs/deviations.md; GitHub #1405).
+    fn scrollerOf(self: *Layout, document: LayoutNode, node: LayoutNode) ?struct { *DocumentLayout, box_tree.Index } {
         const doc, const index = self.boxOf(document, node) orelse return null;
+        if (!isUnread(&doc.tree, index)) return .{ doc, index };
+        return self.boxOfAll(document, doc, node);
+    }
+
+    /// Whether nobody has laid out what `index`'s box, a scroll container, skips.
+    fn isUnread(tree: *const box_tree.Tree, index: box_tree.Index) bool {
+        return tree.get(index).style.content_visibility_hidden and !tree.lays_out_skipped and fragments.hasScrollPosition(tree, index);
+    }
+
+    pub fn layoutBox(self: *Layout, document: LayoutNode, node: LayoutNode) ?platform.BoxMetrics {
+        const doc, const index = self.scrollerOf(document, node) orelse return null;
         self.metrics_reads += 1;
         const frame = self.frameOf(document, doc);
         self.measureText(doc, index);
@@ -1087,6 +1168,13 @@ pub const Layout = struct {
         return fragments.usedBox(&doc.tree, self.frameOf(document, doc), index);
     }
 
+    /// Protocol 6.9 gridTracks (grid.tracksOf).
+    pub fn gridTracks(self: *Layout, document: LayoutNode, node: LayoutNode, axis: platform.GridAxis, allocator: Allocator) platform.Error!?platform.GridTracks {
+        const doc, const index = self.boxOf(document, node) orelse return null;
+        self.size_reads += 1;
+        return grid.tracksOf(&doc.tree, index, axis, allocator) catch error.OutOfMemory;
+    }
+
     pub fn clientRects(self: *Layout, document: LayoutNode, node: LayoutNode, allocator: Allocator) platform.Error![]platform.Rect {
         const doc, const index = self.boxOf(document, node) orelse return allocator.alloc(platform.Rect, 0);
         return fragments.clientRects(&doc.tree, self.frameOf(document, doc), index, allocator) catch error.OutOfMemory;
@@ -1143,7 +1231,7 @@ pub const Layout = struct {
     }
 
     fn scrollElement(self: *Layout, document: LayoutNode, node: LayoutNode, point: platform.Point) void {
-        const doc, const index = self.boxOf(document, node) orelse return;
+        const doc, const index = self.scrollerOf(document, node) orelse return;
         if (!fragments.hasScrollPosition(&doc.tree, index)) return;
         const frame = self.frameOf(document, doc);
         self.measureText(doc, index);
@@ -1283,7 +1371,8 @@ pub const Layout = struct {
                 if (src.kind(src.context, node) == .none) doc.positions.swapRemoveAt(i);
                 continue;
             };
-            if (fragments.hasScrollPosition(&doc.tree, index)) self.clampOne(document, doc, i, index);
+            // (Nor is it known how far one scrolls whose contents nobody has laid out.)
+            if (fragments.hasScrollPosition(&doc.tree, index) and !isUnread(&doc.tree, index)) self.clampOne(document, doc, i, index);
         }
     }
 
@@ -1348,6 +1437,7 @@ fn layOut(doc: *DocumentLayout, allocator: Allocator, src: platform.LayoutSource
     var builder: box_tree.Builder = .{ .allocator = allocator, .reader = reader, .tree = &doc.tree, .quirks = quirks, .read = &read };
     try builder.build(document);
     reader.boxesMade(document);
+    _ = try table_borders.resolveAll(&doc.tree, allocator, reader.scratch);
     doc.tree.passes +%= 1;
     var ctx: block.Context = .{ .tree = &doc.tree, .reader = reader, .allocator = allocator, .scratch = &doc.contexts, .viewport = viewport, .quirks = quirks };
     try block.layoutDocument(&ctx);
@@ -1375,6 +1465,10 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
 
         pub fn usedBox(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ?platform.UsedBox {
             return layoutOf(browser).usedBox(document, node);
+        }
+
+        pub fn gridTracks(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, axis: platform.GridAxis, allocator: Allocator) platform.Error!?platform.GridTracks {
+            return layoutOf(browser).gridTracks(document, node, axis, allocator);
         }
 
         pub fn clientRects(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, allocator: Allocator) platform.Error![]platform.Rect {
@@ -1420,6 +1514,12 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
             return letters.measure(text_style, text, advances);
         }
 
+        /// Of no document either, and of no layout's state: a worker asks it too.
+        pub fn textInk(browser: *BrowserPlatform, text_style: *const platform.LayoutStyle, text: []const u8) ?platform.TextInk {
+            _ = browser;
+            return letters.ink(text_style, text);
+        }
+
         pub fn hitTest(browser: *BrowserPlatform, document: LayoutNode, point: platform.Point, targets: platform.HitTargets, allocator: Allocator) platform.Error![]LayoutNode {
             return layoutOf(browser).hitTest(document, point, targets, allocator);
         }
@@ -1451,6 +1551,10 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
         pub fn discardLayout(browser: *BrowserPlatform, document: LayoutNode) void {
             layoutOf(browser).discard(document);
         }
+
+        pub fn releaseLayouts(browser: *BrowserPlatform, now: platform.Instant, rest_ns: u64) ?u64 {
+            return layoutOf(browser).release(now.ns, rest_ns);
+        }
     };
 }
 
@@ -1475,9 +1579,13 @@ test {
     _ = @import("inv1_pass_hooks_test.zig");
     _ = @import("lazy635_oom_pass_test.zig");
     _ = @import("flex_test.zig");
+    _ = @import("table_test.zig");
+    _ = @import("grid_test.zig");
     _ = @import("frames.zig");
     _ = @import("foreign.zig");
     _ = @import("ratio_test.zig");
+    _ = @import("alternative_test.zig");
     _ = @import("floats_test.zig");
     _ = @import("heights_test.zig");
+    _ = @import("breaks_test.zig");
 }

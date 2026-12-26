@@ -77,7 +77,8 @@ inline fn isNamed(ids: u32, id: ValueId) bool {
 /// as most changes go: a page adds and takes away text, and builds what it shows in no document.
 pub inline fn linkMatters(parent: *const NodeBase, child: *const NodeBase, watch: Watch) Effect {
     if (child.node_type != NodeBase.ELEMENT_NODE) return .none;
-    if (!parent.is_connected and !watch.elsewhere) return .none;
+    // (A Document is not `is_connected` itself, and its root element is in it: GitHub #1756.)
+    if (!parent.is_connected and parent.node_type != NodeBase.DOCUMENT_NODE and !watch.elsewhere) return .none;
     return subtreeMatters(child, watch);
 }
 

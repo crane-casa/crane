@@ -28,6 +28,7 @@ const std = @import("std");
 const runtime = @import("runtime");
 const same_object = @import("same_object.zig");
 const SpeculationEagerness = @import("document_scripts.zig").SpeculationEagerness;
+const import_map = @import("import_map.zig");
 
 pub const DocumentRareData = struct {
     /// The DOM memory this block is counted in (its document's Browser's),
@@ -41,14 +42,9 @@ pub const DocumentRareData = struct {
 
     // === Import maps (HTML 8.1.5.2) ===
 
-    /// The import map's imports: bare specifier -> resolved URL. Keys and
-    /// values owned.
-    import_map_imports: std.StringHashMap([]const u8),
-    /// HTML import map's integrity: URL -> metadata. Keys and values owned.
-    import_map_integrity: std.StringHashMap([]const u8),
-    /// The import map's scopes: scope prefix -> (specifier -> resolved URL).
-    /// Every key and value owned.
-    import_map_scopes: std.StringHashMap(std.StringHashMap([]const u8)),
+    import_map: import_map.ImportMap = .{},
+    /// The names that the page's modules have resolved, which no later import map changes.
+    resolved_names: import_map.Resolved = .{},
 
     /// Speculation rules: prefetch URL hints (HTML 7.6). Keys owned.
     prefetch_hints: std.StringHashMap(SpeculationEagerness),
@@ -165,9 +161,6 @@ pub const DocumentRareData = struct {
 
     fn init(allocator: std.mem.Allocator) DocumentRareData {
         return .{
-            .import_map_imports = .init(allocator),
-            .import_map_integrity = .init(allocator),
-            .import_map_scopes = .init(allocator),
             .prefetch_hints = .init(allocator),
         };
     }
@@ -191,16 +184,8 @@ pub const DocumentRareData = struct {
             resources.deinit();
             allocator.destroy(resources);
         }
-        freeStringMap(allocator, &self.import_map_imports);
-        freeStringMap(allocator, &self.import_map_integrity);
-        {
-            var scope_it = self.import_map_scopes.iterator();
-            while (scope_it.next()) |entry| {
-                allocator.free(entry.key_ptr.*);
-                freeStringMap(allocator, entry.value_ptr);
-            }
-            self.import_map_scopes.deinit();
-        }
+        self.import_map.deinit(allocator);
+        self.resolved_names.deinit(allocator);
         {
             var hint_it = self.prefetch_hints.keyIterator();
             while (hint_it.next()) |key_ptr| allocator.free(key_ptr.*);
@@ -219,15 +204,6 @@ pub const DocumentRareData = struct {
         self.drawing.deinit();
         if (self.counted_in) |memory| memory.sub(@sizeOf(DocumentRareData));
         allocator.destroy(self);
-    }
-
-    fn freeStringMap(allocator: std.mem.Allocator, map: *std.StringHashMap([]const u8)) void {
-        var it = map.iterator();
-        while (it.next()) |entry| {
-            allocator.free(entry.key_ptr.*);
-            allocator.free(entry.value_ptr.*);
-        }
-        map.deinit();
     }
 };
 

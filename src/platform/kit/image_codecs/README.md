@@ -12,7 +12,7 @@ unmodified; this directory contains only Crane's adapters and licence texts.
 | dav1d | 1.5.5, its release archive | BSD-2-Clause, and a patent licence; licenses/dav1d-COPYING.txt and licenses/dav1d-PATENTS.txt |
 | NASM, for the build alone | 2.16.03, its release archive | BSD-2-Clause; in no program that is shipped |
 | NanoSVG | 239e102ec2c691f2902e20ace2ed36ee4a35cfe6 | zlib; licenses/nanosvg-LICENSE.txt |
-| Expat | 2.9.0 / a76b1174c1ea52abb639a4c69d52b630a8a106a2 | MIT; licenses/expat-LICENSE.txt |
+| Expat | 2.11.0 and later, 13360303a0044aa017ea16c2b2fe1db621f15dba | MIT; licenses/expat-LICENSE.txt |
 
 This software is based in part on the work of the Independent JPEG Group.
 
@@ -56,31 +56,59 @@ checks for undefined behaviour, which stay on, cost its C alone. The build
 (`av1_build.zig`) makes NASM from its pinned source for the machine that builds
 and asks nothing of the host; NASM is in no program that is shipped.
 
-Neither libwebp nor dav1d takes an allocator, so their malloc is Crane's
+libwebp, dav1d and NanoSVG take no allocator, so their malloc is Crane's
 (`codec_memory.h`, `codec_memory.zig`): each block comes from the allocator of the
-decode that runs on the thread, and says whose it is. A failed allocation is
-OutOfMemory.
+decode that runs on the thread, and says whose it is. Expat is given the same one.
+A failed allocation is OutOfMemory.
 
 SVG uses Expat's namespace-aware parser to feed NanoSVG's pinned private parser
 entry points, followed by its rasterizer. Malformed XML and a non-SVG root fail.
-It supports NanoSVG's paths, shapes, fills, strokes, transforms and gradients;
-text, filters, masks, embedded images, animation and full CSS/layout are not a
-complete SVG browser renderer. Scripts never execute and external resources
-never load. Intrinsic/default sizing follows SVG2 8.12 and CSS Images 3 4.3.
+It supports NanoSVG's paths, shapes, fills, strokes, transforms and gradients.
+Shapes are drawn where they stand in `svg`, `g`, `a` and `switch`, and in nothing
+else (GitHub #1574); of a `switch` each child is. There is no `use` and no pattern, so
+a `symbol` and a `pattern` that something in the file names are drawn where they
+stand, which is often where browsers show them, and one that nobody names is not. An
+`svg` in a `foreignObject` is drawn. Text, `use`, embedded images, masks,
+clips, filters and animation are not drawn, nor is what a selector without a class
+says: this is no complete SVG renderer. Scripts never execute and external resources never load. Intrinsic/default sizing follows SVG2 8.12 and CSS Images 3 4.3.
 The interface currently supplies no host viewport, so the fallback is 300x150.
-NanoSVG uses signed fixed-point raster edges. Coordinates or flattened edge
-slopes outside that representation return a corrupt, transparent partial
-image with its known dimensions; they never reach its float-to-int conversion.
+Style sheets are Crane's own (`svg_styles.zig`; GitHub #1566), and NanoSVG sees
+none: it takes any declaration for an attribute, `class` among them, and would read
+a class that names itself for ever. Which rules an element has, and which of two
+values, is still the library's choice and not CSS's: a rule goes to every class that
+its selector names, and the first of a class counts. An element is given one value
+for each property, and a color in six digits, whatever way it was written in
+(`svg_colors.zig`; GitHub #1575): the library takes `currentColor`, `transparent` or
+`hsl()` for gray. The color behind a `url()` that names nothing is not used.
+Whoever changes which shapes are drawn, or in which color, counts first what that
+loses: every real drawing at hand, through the program as it ships and the new one
+(`damaged_pictures --say=2`), beside Chrome, Firefox and Safari. A drawing that is
+right today is right after it
+([lesson](../../../../../docs/lessons/testing-count-what-a-change-loses-not-only-what-it-wins.md)).
+NanoSVG uses signed fixed-point raster edges. Coordinates outside that
+representation return a corrupt, transparent partial image with its known
+dimensions; they never reach its float-to-int conversion.
 Its other conversions take what pow, roundf, fabsf, floorf and ceilf give, and
 `svg.c` has forms of its own of those five for it, whose results an int holds: a
 color is at most 255, an arc whose radii are too large is a straight line
 (GitHub #1535). A line in dashes too small to be seen, or too many, is drawn
 whole; the library would go along it for ever.
 
-The native contexts of libjpeg-turbo, Expat and NanoSVG use their own malloc/free
-and are destroyed on every return; the returned RGBA8 storage uses the platform
-caller's allocator. Tests
-check size limits before pixel allocation and cleanup when that allocation
+A drawing's size says nothing of what it asks for, so its memory and its work have
+a bound of their own (`svg.zig`; GitHub #1541), ten times what the largest of 2,157
+real ones takes. The work is counted in steps before it is done: for each byte that
+says something, each element, each dash, each look for a gradient, each edge and the
+lines that it crosses, each pixel. NanoSVG's own rasterizer does not allow that: it
+sorts the edges of a row by exchanging neighbours. So the rows are drawn by a loop
+of `svg.c`, in the same arithmetic and to the same pixels. A curve of no length, which
+the library would halve two thousand times, is taken out first. NanoSVG goes on after
+a failed allocation with a null pointer; its malloc does not return then, and it is
+left by a jump. Whoever gives the library something new to do asks first what it costs
+for the longest file that can be written, and counts it.
+
+The native context of libjpeg-turbo uses its own malloc/free and is destroyed on
+every return; the returned RGBA8 storage uses the platform caller's allocator.
+Tests check size limits before pixel allocation and cleanup when that allocation
 fails. Native allocations additionally require `leaks --atExit` verification.
 
 kit/image_decoding selects these decoders for every built-in platform -

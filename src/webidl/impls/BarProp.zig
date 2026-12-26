@@ -49,8 +49,7 @@ pub fn deinit(instance: *runtime.Instance) void {
 pub fn get_visible(instance: *runtime.Instance) anyerror!bool {
     const record = instance.ctx.getRealm() orelse return false;
     const global = record.global_object orelse return false;
-    const navigables = @import("dom").browser_state.navigablesOf(instance.ctx) orelse return false;
-    const browsing_context = navigables.ofWindow(global) orelse return false;
+    const browsing_context = @import("dom").browser_state.navigableShowing(instance.ctx, @ptrCast(@alignCast(global))) orelse return false;
     if (browsing_context.is_closed) return false;
     return !browsing_context.getTop().is_popup;
 }
