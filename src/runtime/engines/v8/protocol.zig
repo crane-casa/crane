@@ -1960,11 +1960,12 @@ pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 /// - `node_anchors_registered`: the current isolate's node anchors that name
 ///   a node - those whose wrapper may still live - now;
 /// - `node_anchors_dropped_waiting`: anchors whose wrapper a scavenge
-///   dropped, a node's or any other platform object's, and that wait for
-///   the next wrap of their kind now (v8_wrapper.cpp SpareAnchors);
+///   dropped, a node's or any other platform object's, or that were made
+///   ahead for nodes, and that wait for the next wrap of their kind now
+///   (v8_wrapper.cpp SpareAnchors);
 /// - `node_anchors_made`, `node_anchors_reused`: the current isolate's
 ///   anchors made on the C++ heap so far, of nodes and of other platform
-///   objects, and the wraps that took a dropped wrapper's instead;
+///   objects, and the wraps that took one that waited;
 /// - `young_wrappers`: 1 in a build whose wrappers have no handle of V8's until a
 ///   collection finds them alive, 0 with -Dv8-young-objects=false
 ///   (engine_build.zig);

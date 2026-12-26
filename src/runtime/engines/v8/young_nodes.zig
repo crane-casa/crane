@@ -10,7 +10,8 @@
 //!
 //! - ITS ANCHOR, as any wrapper of a node: whoever asks the wrapper for its node does it as ever, and no wrapper has a word more. It is
 //!   that of a wrapper that died before (v8_wrapper.cpp SpareAnchors), with the place that it has in V8's table: a new wrapper gets the
-//!   number of the place in one store, where V8 looked for a free one, wrote it, and had it swept by the next full collection.
+//!   number of the place in one store, where V8 looked for a free one, wrote it, and had it swept by the next full collection. Where none
+//!   has died, as in a page that keeps its nodes, anchors are made ahead, many at once (makeAnchorsAhead).
 //! - NO HANDLE. The node's slot leads to a word of the anchor, and that has the object's address. A handle is a word that has an object's
 //!   address, so whoever borrows the node's wrapper reads it as ever (node_wrappers.wrapperOf). What a handle of V8's can do beside that -
 //!   a root, a trace, its end - has the wrapper settled first: it gets its handle then (`settle`).
@@ -295,17 +296,26 @@ pub const Young = struct {
         if (all.len == 0) return;
         var known: Known = .{};
         var kept: usize = 0;
+        // Those that get their handle, many at once.
+        var changed: [64]*Anchor = undefined;
+        var count: usize = 0;
         for (all, 0..) |anchor, i| {
             if (all.len - i > 16) @prefetch(all[i + 16], .{ .rw = .write });
             // (It was settled since, or its node has gone from under it.)
             const slot = slotOf(anchor) orelse continue;
             if (!known.has(anchor.object) and !known.learn(registry, anchor.object, slot) and !dom.refcount.onlyItsWrapperHolds(slot)) {
-                ffi.v8_NodeWrappers_Settle(registry.isolate, &.{anchor}, 1);
+                changed[count] = anchor;
+                count += 1;
+                if (count == changed.len) {
+                    ffi.v8_NodeWrappers_Settle(registry.isolate, &changed, count);
+                    count = 0;
+                }
                 continue;
             }
             if (kept != i) self.move(kept, i);
             kept += 1;
         }
+        if (count != 0) ffi.v8_NodeWrappers_Settle(registry.isolate, &changed, count);
         self.keep(kept);
     }
 
@@ -445,11 +455,15 @@ inline fn slotOf(anchor: *const Anchor) ?*NodeWrapperSlot {
     return if (anchor.isYoung()) @ptrFromInt(anchor.slot) else null;
 }
 
-/// What the wrappers of the interfaces look like that a collection has come to, by their maps: four or five in most pages.
+/// What the wrappers look like that a collection has come to, by their maps: four or five in most pages.
 const Known = struct {
     /// What stands for the properties and the elements of an object that has none.
     rest: u64 = 0,
+    /// Those of the interfaces' prepared objects.
     maps: [places]u32 = @splat(0),
+    /// Those that are no interface's: of a class that the page wrote, and of objects that it has put something on. V8 gives a map to one
+    /// interface of one realm, or to what became of its objects.
+    others: [places]u32 = @splat(0),
 
     const places = 64;
 
@@ -467,11 +481,13 @@ const Known = struct {
     /// Whether the wrapper at `object`, `slot`'s node's, is as the prepared object of its interface is in its realm, which is known from
     /// here.
     noinline fn learn(self: *Known, registry: *Registry, object: layout.Tagged, slot: *NodeWrapperSlot) bool {
+        const shape = layout.shapeOf(object);
+        if (self.others[placeOf(shape.map)] == shape.map) return false;
         const instance = node_wrappers.instanceOfSlot(@ptrCast(slot)) orelse return false;
         const table = plain_node_wrap.openTable(registry.isolate, instance.ctx) orelse return false;
         const interface = table.objects.find(instance.vtable) orelse return false;
-        const shape = layout.shapeOf(object);
         const same = layout.shapeOf(layout.objectOfHandle(interface.prepared));
+        if (shape.map != same.map) self.others[placeOf(shape.map)] = shape.map;
         if (shape.map != same.map or shape.rest != same.rest) return false;
         self.rest = same.rest;
         self.maps[placeOf(shape.map)] = shape.map;
