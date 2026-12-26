@@ -47,6 +47,8 @@ pub const Node = struct {
     width_given: ?f64 = null,
     /// What moves its box where it is seen (LayoutSource.transform), of a style that says so.
     moves: platform.BoxTransforms = .{},
+    /// ... or half a turn about its middle, however large it is.
+    half_turn: bool = false,
     /// Its round corners (LayoutSource.corners), whatever its style.
     corners: ?platform.BoxCorners = null,
     /// What its clip path leaves (LayoutSource.clipPathAt), of a style that has one, from the corner of its border box.
@@ -409,7 +411,8 @@ pub const TestTree = struct {
         const self = of(context);
         self.transforms_asked += 1;
         self.transform_size = .{ .width = box.width, .height = box.height };
-        out.* = (self.nodeOf(node) orelse return false).moves;
+        const n = self.nodeOf(node) orelse return false;
+        out.* = if (n.half_turn) .{ .own = .{ -1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0, box.width, box.height, 0, 1 } } else n.moves;
         return true;
     }
 
