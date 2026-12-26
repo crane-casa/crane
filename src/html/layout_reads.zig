@@ -743,12 +743,15 @@ pub const TextTarget = enum {
     /// The element that it is a child of, or the host of the shadow root: elementFromPoint() (Blink's TreeScope::HitTestPointInternal,
     /// ParentOrShadowHostElement).
     child_of,
+    /// `child_of`, in its place among the others: elementsFromPoint(). A text that a slot shows is a child of the component and shown in what has the slot,
+    /// a button: the component is around that, and comes after it (GitHub #1677).
+    child_of_in_order,
 
     fn of(self: TextTarget, text: *runtime.Instance) ?*runtime.Instance {
         return switch (self) {
             .of_the_box => null,
             .shown_in => dom.style.engine.flatTreeParentElement(text),
-            .child_of => dom.retarget.parentElementOrHost(text),
+            .child_of, .child_of_in_order => dom.retarget.parentElementOrHost(text),
         };
     }
 };
@@ -782,12 +785,27 @@ pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.
         // Those that a text of theirs was named for, before the box that it is in: that stands for their own boxes too.
         var of_texts: std.ArrayList(*runtime.Instance) = .empty;
         defer of_texts.deinit(allocator);
+        // The components whose slotted texts are there, and which have no box there themselves: each comes once nothing of what is in it is left.
+        var components: std.ArrayList(*runtime.Instance) = .empty;
+        defer components.deinit(allocator);
         var drawings: Drawings = .{ .document = document, .x = x, .y = y, .targets = targets, .allocator = allocator };
         defer drawings.deinit();
         for (nodes, 1..) |id, count| {
             const found = dom.layout_source.nodeOf(document, id) orelse continue;
+            while (components.getLastOrNull()) |component| : (_ = components.pop()) {
+                if (isIn(found, component)) break;
+                if (targets != .pointer or !inert.isInert(component)) try out.append(allocator, component);
+            }
             const is_text = if (dom.instance_bridge.getNodeBase(found)) |base| base.node_type == dom.NodeBase.TEXT_NODE else false;
             const node = if (is_text) text_target.of(found) orelse continue else found;
+            if (is_text and text_target == .child_of_in_order and dom.style.engine.flatTreeParentElement(found) != node) {
+                const own = dom.layout_source.nodeId(node);
+                const has_box = for (nodes) |other| {
+                    if (other.id == own.id) break true;
+                } else false;
+                if (!has_box and std.mem.indexOfScalar(*runtime.Instance, components.items, node) == null) try components.append(allocator, node);
+                continue;
+            }
             if (out.items.len != 0 and out.items[out.items.len - 1] == node) continue;
             if (std.mem.indexOfScalar(*runtime.Instance, of_texts.items, node) != null) continue;
             if (isDrawn(node)) continue;
@@ -799,6 +817,12 @@ pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.
         }
         return out.toOwnedSlice(allocator);
     }
+}
+
+/// Whether `node` is below `component`, in its shadow tree or in a slot of that.
+fn isIn(node: *runtime.Instance, component: *runtime.Instance) bool {
+    if (node == component) return false;
+    return dom.pointer_states.isShadowIncludingInclusiveDescendant(dom.instance_bridge.getNodeBase(node) orelse return false, dom.instance_bridge.getNodeBase(component) orelse return false);
 }
 
 /// What the drawings of a page have at a point, for what the layout found there from the top down.

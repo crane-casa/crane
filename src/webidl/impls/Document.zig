@@ -3749,7 +3749,7 @@ pub fn call_getElementsByTagNameNS(instance: *runtime.Instance, namespace: ?runt
 /// Spec: https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint
 pub fn call_elementsFromPoint(instance: *runtime.Instance, x: f64, y: f64) anyerror!runtime.JSValue {
     const allocator = instance.ctx.allocator;
-    const hits = try @import("html").layout_reads.hitTestOf(instance, x, y, .pointer, .child_of, allocator);
+    const hits = try @import("html").layout_reads.hitTestOf(instance, x, y, .pointer, .child_of_in_order, allocator);
     defer allocator.free(hits);
     var count: usize = 0;
     for (hits) |hit| {
