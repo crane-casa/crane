@@ -180,6 +180,11 @@ pub const NetworkContext = struct {
     /// for every Browser of it - fixed after, so read on any thread without
     /// a lock. Null: nothing is cleared (a context a test makes).
     site_data: ?SiteDataClearer = null,
+    /// `Options.memory`, fixed by `configure`.
+    memory: ?MemoryReleaser = null,
+    /// A transfer has ended since the memory that the network used was last
+    /// given back. Under `mutex`.
+    memory_due: bool = false,
     /// Whether a Profile's Browsers share this context (`shareIn`), and so
     /// configure it with `configureShared`.
     shared: bool = false,
@@ -215,6 +220,15 @@ pub const NetworkContext = struct {
     observers: std.atomic.Value(?*ObserverSlot) = .init(null),
 
     pub const SiteDataClearer = @import("../algorithms/clear_site_data.zig").Clearer;
+
+    /// Who gives the allocator's free memory back to the system.
+    pub const MemoryReleaser = struct {
+        context: ?*anyopaque = null,
+        /// Start it, on another thread. False: not now, so soon after the
+        /// last time; it is asked again.
+        release: *const fn (context: ?*anyopaque) bool,
+    };
+
     const Observer = @import("observer.zig").Observer;
 
     /// One thread's observer (`observers`).
@@ -346,6 +360,12 @@ pub const NetworkContext = struct {
         /// An operator's words on the IP address spaces of addresses, a list
         /// that address_space.Override.valid takes. Copied.
         address_space_overrides: []const u8 = "",
+        /// Who gives the memory of the Browser's connections back to the
+        /// system once it is at rest and has none (`tidy`); any thread's. An
+        /// event loop does it as it falls idle, which is two minutes too
+        /// early, and a parked tab's does not work again. Null (a context a
+        /// test makes): nobody.
+        memory: ?MemoryReleaser = null,
     };
 
     pub const LocalNetworkPolicy = enum {
@@ -527,6 +547,7 @@ pub const NetworkContext = struct {
             self.tls.verify_host = false;
         }
         self.local_network = options.local_network;
+        self.memory = options.memory;
         const address_overrides = address_space.Override.parseList(self.allocator, options.address_space_overrides) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.InvalidAddressSpaceOverrides => invariant.fail(@src(), "a Browser was made with address space overrides that are none"),

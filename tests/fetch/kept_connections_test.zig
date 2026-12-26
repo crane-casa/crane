@@ -8,8 +8,8 @@
 //! again.
 //!
 //! What a Browser keeps has its limits: a number, and a time, after which a
-//! Browser at rest has none. The tests give it small ones, and wait for what
-//! the server sees.
+//! Browser at rest has none, nor their memory. The tests give it small ones,
+//! and wait for what the server sees.
 
 const std = @import("std");
 const testing = std.testing;
@@ -75,6 +75,25 @@ const Browser = struct {
         }
         try self.until("the answers", @as([]const Outcome, outcomes[0..servers.len]), Outcome.allArrived);
         for (outcomes[0..servers.len]) |*outcome| try outcome.expectOk();
+    }
+
+    /// The network thread has nothing to wake for: one turn and no more after
+    /// a call.
+    fn expectAsleep(self: *Browser) !void {
+        const thread = self.context.networkThread().?;
+        const deadline = give_up.Deadline.default();
+        var asleep: usize = 0;
+        while (asleep < 3) {
+            try deadline.check("the network thread to sleep");
+            const before = thread.turns.load(.acquire);
+            thread.poke();
+            while (thread.turns.load(.acquire) == before) {
+                try deadline.check("the network thread's turn");
+                clock.sleep(std.time.ns_per_ms);
+            }
+            clock.sleep(20 * std.time.ns_per_ms);
+            asleep = if (thread.turns.load(.acquire) == before + 1) asleep + 1 else 0;
+        }
     }
 
     const max_servers = 16;
@@ -238,24 +257,60 @@ test "a Browser at rest keeps no connection, and its network thread sleeps" {
             return context.connectionPoolCount() == 0;
         }
     }.gone);
-    // It has nothing to wake for: one turn and no more after a call.
-    const thread = browser.context.networkThread().?;
-    const deadline = give_up.Deadline.default();
-    var asleep: usize = 0;
-    while (asleep < 3) {
-        try deadline.check("the network thread to sleep");
-        const before = thread.turns.load(.acquire);
-        thread.poke();
-        while (thread.turns.load(.acquire) == before) {
-            try deadline.check("the network thread's turn");
-            clock.sleep(std.time.ns_per_ms);
-        }
-        clock.sleep(20 * std.time.ns_per_ms);
-        asleep = if (thread.turns.load(.acquire) == before + 1) asleep + 1 else 0;
-    }
+    try browser.expectAsleep();
     // And it makes new ones when they are wanted.
     try browser.askEach(servers.all());
     try testing.expectEqual(@as(u32, 16), servers.sum("accepted"));
+}
+
+/// Who is asked to give memory back: how often, and what the Browser still had
+/// then. The first time it is too soon.
+const Memory = struct {
+    context: *network.NetworkContext,
+    asked: std.atomic.Value(u32) = .init(0),
+    pools: std.atomic.Value(usize) = .init(0),
+
+    /// The network thread's.
+    fn release(context: ?*anyopaque) bool {
+        const self: *Memory = @ptrCast(@alignCast(context.?));
+        _ = self.pools.fetchAdd(self.context.connectionPoolCount(), .acq_rel);
+        return self.asked.fetchAdd(1, .acq_rel) != 0;
+    }
+
+    fn askedTwice(self: *Memory) bool {
+        return self.asked.load(.acquire) >= 2;
+    }
+
+    fn askedThreeTimes(self: *Memory) bool {
+        return self.asked.load(.acquire) >= 3;
+    }
+};
+
+test "a Browser that has come to rest gives back the memory of its connections, once" {
+    if (!kit.trust.enabled) return error.SkipZigTest;
+    // It answers six together, so that the Browser is not at rest before all
+    // of them have ended.
+    const server = try KeepAliveServer.start(testing.allocator, 6);
+    defer server.stop();
+    var browser: Browser = undefined;
+    try browser.init(.{ .idle_ns = 50 * std.time.ns_per_ms, .look_ns = std.time.ns_per_ms });
+    defer browser.deinit();
+    var memory: Memory = .{ .context = &browser.context };
+    browser.context.memory = .{ .context = &memory, .release = Memory.release };
+    var buffer: [64]u8 = undefined;
+    const url = try server.url(&buffer, "/");
+    // Asked again because it was too soon; then once for each time.
+    inline for (.{ Memory.askedTwice, Memory.askedThreeTimes }, 2..) |reached, times| {
+        var outcomes: [6]Outcome = @splat(.{});
+        for (&outcomes) |*outcome| try browser.ask(url, .http_1_1, outcome);
+        try browser.until("the answers", @as([]const Outcome, &outcomes), Outcome.allArrived);
+        for (&outcomes) |*outcome| try outcome.expectOk();
+        try browser.until("the memory to be given back", &memory, reached);
+        try browser.expectAsleep();
+        try testing.expectEqual(@as(u32, times), memory.asked.load(.acquire));
+    }
+    // Each time after the last of them had gone.
+    try testing.expectEqual(@as(usize, 0), memory.pools.load(.acquire));
 }
 
 test "a connection that nobody uses ends while another request of its pool still waits" {

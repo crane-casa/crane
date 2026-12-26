@@ -725,7 +725,14 @@ pub const Browser = struct {
             .local_network = config.local_network,
             .address_space_overrides = config.address_space_overrides,
             .http_cache = config.http_cache,
+            .memory = .{ .release = releaseIdleMemory },
         };
+    }
+
+    /// As a window's event loop asks once it is idle, through the process's
+    /// gate (memory_release.zig).
+    fn releaseIdleMemory(_: ?*anyopaque) bool {
+        return @import("memory_release.zig").processGate().release(.idle);
     }
 
     /// Complete browser initialization with its agent.
