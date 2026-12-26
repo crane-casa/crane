@@ -395,6 +395,51 @@ pub fn holdsFile(dir_path: []const u8, file: []const u8) bool {
     return std.mem.startsWith(u8, file, dir) and file.len > dir.len + 1 and file[dir.len] == '/';
 }
 
+/// A test suite as build.zig runs it.
+pub const Suite = struct {
+    /// What build.zig calls it (`addSuiteRun`): "tests-html", "src-html",
+    /// "tools-merge_gate".
+    name: []const u8,
+    /// Its program's root file from the repository's root; null for a root that
+    /// the build writes.
+    root: ?[]const u8,
+};
+
+/// Whether `zig build test-launch` makes and runs `suite` when -Dtest-file names
+/// `file` or -Dspec names `spec`.
+///
+/// A file has one program, the one that is rooted at it. A spec has the suites
+/// that build.zig adds for it. It adds some whatever the spec is, for
+/// `zig build test` runs them beside its lints: the tests of the build's own
+/// tools and files and of the WPT runner's parts. Those answer to a spec of their
+/// own name alone: -Dspec=release has tools/release's, -Dspec=wpt_runner the
+/// runner's.
+///
+/// Before the build asked, -Dtest-file made 165 programs where one was wanted,
+/// four of them with the whole engine in it, and -Dspec=html made 102 where
+/// three were (GitHub #1751).
+pub fn launched(suite: Suite, file: ?[]const u8, spec: ?[]const u8) bool {
+    if (file) |named| return if (suite.root) |root| std.mem.eql(u8, root, named) else false;
+    const named = spec orelse return true;
+    if (std.mem.eql(u8, named, "all") or !isOfTheBuild(suite.name)) return true;
+    // Its own name: "wpt_runner-ab" is wpt_runner's.
+    if (std.mem.startsWith(u8, suite.name, named) and suite.name.len > named.len and suite.name[named.len] == '-') return true;
+    // Or its directory's: tools/release/linkage.zig is release's.
+    var parts = std.mem.splitScalar(u8, std.fs.path.dirname(suite.root orelse return false) orelse return false, '/');
+    while (parts.next()) |part| if (std.mem.eql(u8, part, named)) return true;
+    return false;
+}
+
+/// Whether the suite called `name` tests a tool, a part of the test or the WPT
+/// runner, or a file of the build: what build.zig adds whatever the spec is.
+fn isOfTheBuild(name: []const u8) bool {
+    for ([_][]const u8{ "tools-", "test_runner-", "wpt_runner-", "platform-kit-build", "platform-build-protocol" }) |start| {
+        if (std.mem.startsWith(u8, name, start)) return true;
+    }
+    // An engine adapter's build files: "<engine>-build-<file>".
+    return std.mem.find(u8, name, "-build-") != null;
+}
+
 /// The step a suite belongs to, seen from a step that runs suites.
 pub const Holder = struct {
     /// The name of the step whose suite holds the file.
@@ -768,6 +813,57 @@ test "-Dtest-file with a file of another step's suite fails the step, and names 
 test "-Dtest-file with a file the step's own suites hold is no problem, nor is one of a step it runs" {
     try testing.expectEqual(@as(?[]u8, null), try testFileProblem(testing.allocator, "tests/dom/foo_test.zig", "dom", "test", .{ .step = "test", .runs = true }));
     try testing.expectEqual(@as(?[]u8, null), try testFileProblem(testing.allocator, "tests/c_abi/foo_test.zig", null, "test-browser", .{ .step = "test-c-abi", .runs = true }));
+}
+
+test "a file named by -Dtest-file is launched as its own program, and no other is" {
+    const file = "tests/html/reload_test.zig";
+    try testing.expect(launched(.{ .name = "reload_test", .root = file }, file, null));
+    try testing.expect(launched(.{ .name = "reload_test", .root = file }, file, "html"));
+    for ([_]Suite{
+        .{ .name = "tests-html", .root = "tests/html/.all_tests.zig" },
+        .{ .name = "src-devtools", .root = "src/devtools/root.zig" },
+        .{ .name = "tools-merge_gate", .root = "tools/merge_gate.zig" },
+        .{ .name = "reload_test", .root = "tests/dom/reload_test.zig" },
+        .{ .name = "written", .root = null },
+    }) |other| {
+        try testing.expect(!launched(other, file, null));
+        try testing.expect(!launched(other, file, "html"));
+    }
+}
+
+test "a spec's suites are launched without the build's own" {
+    for ([_]Suite{
+        .{ .name = "tests-html", .root = "tests/html/.all_tests.zig" },
+        .{ .name = "src-html_core", .root = "src/html/root.zig" },
+        .{ .name = "written", .root = null },
+    }) |suite| try testing.expect(launched(suite, null, "html"));
+    for ([_]Suite{
+        .{ .name = "tools-merge_gate", .root = "tools/merge_gate.zig" },
+        .{ .name = "test_runner-poisoning", .root = "tests/test_runner/poisoning.zig" },
+        .{ .name = "wpt_runner-ab", .root = "tests/wpt_runner/ab.zig" },
+        // One of the runner's parts lies in src/.
+        .{ .name = "wpt_runner-memory", .root = "src/platform/memory.zig" },
+        .{ .name = "platform-kit-build", .root = "src/platform/kit/kit_build.zig" },
+        .{ .name = "platform-build-protocol", .root = "src/platform/platform_build_protocol.zig" },
+        .{ .name = "v8-build-archives", .root = "src/runtime/engines/v8/build/archives.zig" },
+        .{ .name = "v8-build-snapshot_generator_log", .root = "src/runtime/engines/v8/snapshot_generator_log.zig" },
+    }) |suite| {
+        try testing.expect(!launched(suite, null, "html"));
+        // Without a spec, and with all of them, everything is.
+        try testing.expect(launched(suite, null, null));
+        try testing.expect(launched(suite, null, "all"));
+    }
+}
+
+test "a suite of the build's own is launched for the spec of its name or its directory" {
+    try testing.expect(launched(.{ .name = "wpt_runner-memory", .root = "src/platform/memory.zig" }, null, "wpt_runner"));
+    try testing.expect(launched(.{ .name = "tools-linkage", .root = "tools/release/linkage.zig" }, null, "release"));
+    try testing.expect(launched(.{ .name = "platform-kit-build", .root = "src/platform/kit/kit_build.zig" }, null, "platform"));
+    try testing.expect(launched(.{ .name = "v8-build-archives", .root = "src/runtime/engines/v8/build/archives.zig" }, null, "v8"));
+    try testing.expect(!launched(.{ .name = "tools-linkage", .root = "tools/release/linkage.zig" }, null, "wpt_runner"));
+    // The start of its name, a longer directory and the file's own name are others.
+    try testing.expect(!launched(.{ .name = "wpt_runner-ab", .root = "tests/wpt_runner/ab.zig" }, null, "wpt"));
+    try testing.expect(!launched(.{ .name = "tools-html", .root = "tools/html5/html" }, null, "html"));
 }
 
 test "testFileProblem frees what it made when an allocation fails" {

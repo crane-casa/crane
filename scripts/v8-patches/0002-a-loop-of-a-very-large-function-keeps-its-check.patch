@@ -1,0 +1,30 @@
+V8 dff12c080321287af32766e512aa40bb7522d74a (December 21, 2026, Darius Mercadier; Reviewed-on:
+https://chromium-review.googlesource.com/c/v8/v8/+/9024441), its change of src/ as it is, without its tests of V8's own.
+
+LoopUnrollingReducer::PartiallyUnrollLoop takes the check for interrupts out of each copy of a loop's body but the last. In a function of
+more than a million operations (kMaxFunctionSizeForPartialUnrolling) there is one copy, the first, and it lost its check (GitHub #1613).
+
+Goes with the first V8 that has the commit: 16.2, or a 16.0 or 16.1 that takes it over.
+Crane has no test of it: the function would have to be that large. V8's own is test/mjsunit/regress/wasm/regress-599329119.js.
+Copyright 2026 the V8 project authors, BSD-3-Clause (V8's LICENSE).
+
+diff --git a/src/compiler/turboshaft/loop-unrolling-reducer.h b/src/compiler/turboshaft/loop-unrolling-reducer.h
+index 19cd2d5f276d..23f0a7512c63 100644
+--- a/src/compiler/turboshaft/loop-unrolling-reducer.h
++++ b/src/compiler/turboshaft/loop-unrolling-reducer.h
+@@ -536,10 +536,12 @@ bool LoopUnrollingReducer<Next>::PartiallyUnrollLoop(const Block* header) {
+   ScopedModification<bool> set_true(__ turn_loop_without_backedge_into_merge(),
+                                     false);
+ 
+-  // We remove the stack check of all iterations but the last one.
+   // Emitting the 1st iteration of the loop (with a proper loop header). We
+-  // remove the stack check of all iterations except the last one.
+-  ScopedModification<bool> skip_stack_checks(&skip_next_stack_check_, true);
++  // remove the stack check of all iterations except the last one, so keep it
++  // when `unroll_count == 1` (LoopStackCheckElisionReducer still drops it if
++  // the loop is in `stack_checks_to_remove_`).
++  ScopedModification<bool> skip_stack_checks(&skip_next_stack_check_,
++                                             unroll_count > 1);
+   TRACE("> Emitting first iteraton (with header)");
+   Block* output_graph_header =
+       __ CloneSubGraph(loop_body, /* keep_loop_kinds */ true);

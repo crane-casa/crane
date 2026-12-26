@@ -1,0 +1,22 @@
+<!doctype html><meta charset=utf-8><title>frames</title>
+<!-- Frames that come, go, move and load again, and whose documents do the same to their parent as they leave. -->
+<style>iframe { width: 40%; height: 120px }</style><link rel=stylesheet href=/style.css><body><p>text</p><script>/*prelude*/
+const add = () => {
+  const f = document.createElement('iframe'), k = any(6);
+  if (k < 3) f.src = '/inner.html?' + any(1e6);
+  else if (k === 3) f.srcdoc = '<p>doc</p><iframe src="/inner.html?d"></iframe><script>parent.postMessage(1, "*")<\/script>';
+  else if (k === 4) f.src = 'javascript:"<p>js</p>"';
+  f.onload = () => { if (any(5) === 0) f.remove(); };
+  if (any(4) === 0) f.sandbox = 'allow-scripts';
+  document.body.append(f);
+  if (k === 5) { f.contentDocument.write('<p>written</p><iframe src="/inner.html?w"></iframe>'); if (any(2)) f.contentDocument.close(); }
+};
+for (let i = 0; i < 6; i++) add();
+often(() => {
+  const all = document.querySelectorAll('iframe'), f = pick(all);
+  if (!f) return add();
+  act([() => f.remove(), () => { f.src = '/inner.html?' + any(1e6); }, () => f.contentWindow.location.reload(), () => f.contentWindow.history.back(), () => document.body.insertBefore(f, document.body.firstChild),
+    () => f.contentWindow.stop(), () => { if (all.length < 25) add(); }]);
+}, 60);
+onmessage = (e) => quietly(() => e.source?.postMessage(2, '*'));
+</script></body>

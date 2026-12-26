@@ -20,6 +20,7 @@ const dom_names = @import("dom").names;
 const dom = @import("dom");
 const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
+const exception_text = runtime.exception_text;
 const engine = @import("engine");
 const interfaces = @import("interfaces");
 const typedefs = @import("typedefs");
@@ -271,23 +272,23 @@ pub fn call_define(instance: *runtime.Instance, name: runtime.DOMString, constru
 
     // Step 1: "If IsConstructor(constructor) is false, then throw a
     // TypeError." The binding checked only that it is callable.
-    if (!engine.isConstructor(realm, constructor_value)) return error.TypeError;
+    if (!engine.isConstructor(realm, constructor_value)) return exception_text.fail(error.TypeError, "parameter 2 is not a constructor.");
 
     // Step 2: If name is not a valid custom element name, throw SyntaxError
     if (!dom_names.isValidCustomElementName(name_str)) {
-        return error.SyntaxError;
+        return exception_text.failWith(error.SyntaxError, "{f} is not a valid custom element name.", .{exception_text.quoted(name_str)});
     }
 
     // Step 3: If registry already has a definition with this name, throw NotSupportedError
     if (internal.hasDefinition(name_str)) {
-        return error.NotSupportedError;
+        return exception_text.failWith(error.NotSupportedError, "The name {f} is defined in this registry already.", .{exception_text.quoted(name_str)});
     }
 
     // Step 4: "If this's custom element definition set contains an item with
     // constructor constructor, then throw a "NotSupportedError"
     // DOMException." SameValue: each call converts the argument afresh.
     if (internal.getDefinitionByConstructor(realm, constructor_value) != null) {
-        return error.NotSupportedError;
+        return exception_text.fail(error.NotSupportedError, "The constructor has a definition in this registry already.");
     }
 
     // Step 5: Let localName be name
@@ -350,8 +351,14 @@ pub fn call_define(instance: *runtime.Instance, name: runtime.DOMString, constru
     // attributes observedAttributes, lifecycle callbacks lifecycleCallbacks,
     // form-associated formAssociated, disable internals disableInternals,
     // and disable shadow disableShadow."
+    // Asked before the holds below are made, since it allocates.
+    const constructs_plainly = engine.constructsPlainly(realm, constructor_value);
     // Convert the strong step-14 holds to TracedCallbacks now that no more
     // user getters run before step 16 attaches the definition to the registry.
+    // Nothing traces one before that, so nothing between may ask the engine
+    // for memory: a full collection there empties each hold, whoever else has
+    // its function, and the page's element is made by nobody from then on
+    // (GitHub #1652).
     const traced_constructor = toTracedCallback(constructor);
     var def_owns_constructor = false;
     defer if (!def_owns_constructor) traced_constructor.release();
@@ -372,7 +379,7 @@ pub fn call_define(instance: *runtime.Instance, name: runtime.DOMString, constru
     def.form_associated = collected.form_associated;
     def.disable_internals = collected.disable_internals;
     def.disable_shadow = collected.disable_shadow;
-    def.constructs_plainly = engine.constructsPlainly(realm, constructor_value);
+    def.constructs_plainly = constructs_plainly;
     var registered = false;
     errdefer if (!registered) def.deinit();
 

@@ -1,6 +1,6 @@
 //! Which line `text-indent` moves, and what it adds to the width of a box from its text (CSS Text 3 8.1; GitHub #1091). The values are those of Chrome 159,
-//! Firefox 161 and Safari 27.3; the static position after a block is that of Firefox, and the least width under a long negative
-//! indent that of Chrome, which are the text's.
+//! Firefox 161 and Safari 27.3; the static position after a block is that of Firefox, and the widths under a long negative indent
+//! are those of Chrome 160, which are the text's: no box of its contents is narrower than its longest word (CSS Sizing 3 2.1).
 const std = @import("std");
 const testing = std.testing;
 const platform = @import("platform");
@@ -55,7 +55,7 @@ test "an indent is of the first line of a block, not of the text after a block i
 
 fn widths() !void {
     try check(&.{
-        .{ "['0', '30px', '-20px', '-99px', '10%', 'calc(10% + 7px)', 'max(10%, 7px)'].map(v => size('width:max-content;text-indent:' + v, t + t + t)).join(' ')", "30x20 60x20 10x20 0x20 30x40 37x40 37x20" },
+        .{ "['0', '30px', '-20px', '-99px', '10%', 'calc(10% + 7px)', 'max(10%, 7px)'].map(v => size('width:max-content;text-indent:' + v, t + t + t)).join(' ')", "30x20 60x20 10x20 10x20 30x40 37x40 37x20" },
         .{ "['0', '30px', '-20px', '-99px', '10%', 'calc(10% + 7px)'].map(v => size('width:min-content;text-indent:' + v, t + t + t)).join(' ')", "10x60 40x40 10x20 10x20 10x60 17x60" },
         // The first line's alone.
         .{ "[t + '<br>' + t + t + t + t + t, t + t + '<br>' + t].map((m, k) => size('width:max-content;text-indent:' + [30, -5][k] + 'px', m)).join(' ')", "50x40 15x40" },

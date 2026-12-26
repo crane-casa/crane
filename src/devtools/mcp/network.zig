@@ -42,6 +42,12 @@ pub const Headers = struct {
         self.list.deinit(allocator);
     }
 
+    fn size(self: *const Headers) usize {
+        var all = self.list.capacity * @sizeOf(Header);
+        for (self.list.items) |h| all += h.name.len + h.value.len;
+        return all;
+    }
+
     /// updateHeaders / the response's header loop: each entry of the
     /// protocol's Headers object, its name lower-cased; with `normalize`,
     /// normalizeHeaderValue.
@@ -111,6 +117,8 @@ pub const ExtraInfo = struct {
 
 pub const Request = struct {
     id: u32 = 0,
+    /// The collector's (collectors.zig).
+    counted: usize = 0,
     request_id: []u8,
     url: []u8,
     method: []u8,
@@ -150,6 +158,17 @@ pub const Request = struct {
         self.response.headers.deinit(allocator);
         if (self.extra) |*e| e.headers.deinit(allocator);
         if (self.failure) |f| allocator.free(f);
+    }
+
+    /// What it takes. (An image that a page has in its URL is all there.)
+    pub fn size(self: *const Request) usize {
+        var all: usize = @sizeOf(Request) + self.request_id.len + self.url.len + self.method.len + self.resource_type.len + self.frame_id.len + self.loader_id.len;
+        all += self.headers.size() + self.response.headers.size();
+        if (self.extra) |*e| all += e.headers.size();
+        if (self.post_data) |d| all += d.len;
+        if (self.failure) |f| all += f.len;
+        for (self.chain) |hop| all += @sizeOf(Hop) + hop.method.len + hop.url.len + hop.status.len;
+        return all;
     }
 
     /// Puppeteer has the response: it came, and its ExtraInfo too when it
@@ -314,7 +333,9 @@ pub const Collector = struct {
                 const method = try allocator.dupe(u8, previous.method);
                 errdefer allocator.free(method);
                 const url = try allocator.dupe(u8, previous.url);
+                errdefer allocator.free(url);
                 try chain.append(allocator, .{ .id = previous.id, .method = method, .url = url, .status = status_text });
+                self.requests.resized(allocator, previous);
             }
         };
         const r = try newRequest(allocator, params, payload, &chain);
@@ -365,6 +386,7 @@ pub const Collector = struct {
 
     pub fn requestWillBeSentExtraInfo(self: *Collector, allocator: Allocator, params: std.json.ObjectMap) !void {
         const r = self.byRequestId(str(params.get("requestId"))) orelse return;
+        defer self.requests.resized(allocator, r);
         if (params.get("headers")) |h| if (h == .object) try r.headers.update(allocator, h.object, false);
     }
 
@@ -372,6 +394,7 @@ pub const Collector = struct {
         const r = self.byRequestId(str(params.get("requestId"))) orelse return;
         const response = params.get("response") orelse return;
         if (response != .object) return;
+        defer self.requests.resized(allocator, r);
         try setResponse(allocator, r, response.object);
         r.response.has_extra_info = if (params.get("hasExtraInfo")) |h| (h == .bool and h.bool) else false;
     }
@@ -383,6 +406,7 @@ pub const Collector = struct {
         if (params.get("headers")) |h| if (h == .object) try extra.headers.update(allocator, h.object, true);
         if (r.extra) |*old| old.headers.deinit(allocator);
         r.extra = extra;
+        self.requests.resized(allocator, r);
     }
 
     pub fn loadingFinished(self: *Collector, params: std.json.ObjectMap) void {
@@ -407,6 +431,7 @@ pub const Collector = struct {
         if (r.failure) |f| allocator.free(f);
         r.failure = copy;
         r.finished = true;
+        self.requests.resized(allocator, r);
     }
 };
 

@@ -1,9 +1,8 @@
 //! Implementation for CanvasText interface
 //!
 //! HTML 4.12.5.1.12: fillText, strokeText and measureText for whichever 2D
-//! context includes this mixin (dom.canvas_2d holds its state). Text is
-//! laid out and painted by a renderer, which Crane 0.1 does not have (the
-//! user's ruling on GitHub #221).
+//! context includes this mixin (dom.canvas_2d holds its state). The layout
+//! measures a text; nothing paints one (the user's ruling on GitHub #221).
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -83,14 +82,8 @@ pub fn call_fillText(instance: *runtime.Instance, text: runtime.DOMString, x: f6
 
 /// Operation: measureText(text): "run the text preparation algorithm,
 /// passing it text and the object implementing the CanvasText interface,
-/// and then using the returned inline box return a new TextMetrics object".
-/// The inline box is layout's: with no layout in Crane 0.1 (GitHub #221's
-/// ruling, until 0.2's approximate geometry), the TextMetrics is the
-/// no-layout answer - every width, box and baseline 0 - as Crane's
-/// getBoundingClientRect() is a zero rectangle. Made in this's relevant
-/// realm.
+/// and then using the returned inline box return a new TextMetrics object"
+/// (html.canvas_text), in this's relevant realm.
 pub fn call_measureText(instance: *runtime.Instance, text: runtime.DOMString) anyerror!*runtime.Instance {
-    _ = text;
-    _ = try stateOf(instance);
-    return interfaces.TextMetrics.init(instance.ctx.allocator, instance.ctx);
+    return @import("html").canvas_text.measureText(instance, try stateOf(instance), text.asSlice());
 }

@@ -10,11 +10,15 @@ struct crane_jpeg *crane_jpeg_open(const unsigned char *, size_t, uint32_t *, ui
 int crane_jpeg_decode(struct crane_jpeg *, unsigned char *, uint32_t *);
 unsigned char crane_jpeg_orientation(struct crane_jpeg *);
 void crane_jpeg_close(struct crane_jpeg *);
+/* A drawing, whose memory is that of the decode which runs on this thread (codec_memory.h), and goes with it. */
 struct crane_svg;
-/* The size, and the ratio of a drawing that gives none: 0 with no viewBox, and less than 0 for one that gives a size. */
-struct crane_svg *crane_svg_open(const unsigned char *, size_t, double *, double *, double *, int *);
-int crane_svg_render(struct crane_svg *, unsigned char *, int, int);
-void crane_svg_close(struct crane_svg *);
+struct crane_svg_styles;
+/* Read with its styles (svg_styles.h), of which there may be sheets, and in no more than so many steps. The size, and the ratio of a drawing that gives none: 0 with
+ * no viewBox, and less than 0 for one that gives a size. */
+struct crane_svg *crane_svg_open(struct crane_svg_styles *, int, const unsigned char *, size_t, double, double *, double *, double *, int *);
+/* Onto width x height x 4 bytes that are 0, and in no more than so many steps, those of the reading among them. What is there is no picture unless the answer is
+ * CRANE_COMPLETE. */
+int crane_svg_render(struct crane_svg *, unsigned char *, int, int, double);
 /* A WebP's canvas, and its picture or the first frame of its animation: where
  * that stands on the canvas, and its bytes, which are the file's own. A file
  * that ends before the picture's own header has no `frame`. */

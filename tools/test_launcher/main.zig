@@ -130,6 +130,10 @@ const Args = struct {
     /// budget is fixed to wait on its condition instead (build.zig
     /// suite_configs `tsan_skip`).
     tsan_skip: []const Declared = &.{},
+    /// The held-loop variant (-Dheld-loop=MS; `--held-loop=MS`): each call
+    /// that turns a Browser's event loop loses its own time before its first
+    /// turn, this many milliseconds at most (child.zig `held_loop_variable`).
+    held_loop: ?u32 = null,
     /// Report every non-pass without failing (server.Session.report_only).
     report_only: bool = false,
     /// Verify mode (verify.zig): the tests whose names start with any of
@@ -228,6 +232,9 @@ const Args = struct {
             } else if (value(arg, "--alone-reason=")) |v| {
                 if (alone.items.len == 0) return error.AloneReasonWithoutAlone;
                 alone.items[alone.items.len - 1].reason = v;
+            } else if (value(arg, "--held-loop=")) |v| {
+                a.held_loop = try std.fmt.parseUnsigned(u32, v, 10);
+                if (a.held_loop == 0) return error.HeldLoopWithoutTime;
             } else if (value(arg, "--tsan-skip=")) |v| {
                 try tsan_skip.append(arena, .{ .name = v });
             } else if (value(arg, "--tsan-skip-reason=")) |v| {
@@ -393,6 +400,8 @@ const usage =
     \\  --tsan-skip=NAME  with --sanitize-thread: a test (full name) whose subject is real time is not run, and
     \\                    the run names it; each needs the
     \\  --tsan-skip-reason=R  that follows it: why (printed with it)
+    \\  --held-loop=MS    the held-loop variant: each call that turns a Browser's event loop loses its own
+    \\                    time before its first turn, MS milliseconds at most (CRANE_TEST_HELD_LOOP)
     \\  --verify=PREFIX   verify mode: the tests whose names start with PREFIX (repeatable; build.zig's
     \\                    test-verify passes one per changed file, "<file>.test."), each run
     \\                    --verify-batched times in one process and --verify-alone times alone;
@@ -543,6 +552,16 @@ test "args: a test declared alone carries its reason, and one without a reason i
     try std.testing.expectError(error.TsanSkipReasonWithoutTsanSkip, Args.parse(arena, &.{ "x", "--tsan-skip-reason=why" }));
 }
 
+test "args: how long the held loop holds a call at most, and that a hold of no time is refused (GitHub #1447)" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try std.testing.expectEqual(@as(?u32, null), (try Args.parse(arena, &.{"x"})).held_loop);
+    try std.testing.expectEqual(@as(?u32, 500), (try Args.parse(arena, &.{ "x", "--held-loop=500" })).held_loop);
+    // A hold of no time is none: it is asked for by mistake.
+    try std.testing.expectError(error.HeldLoopWithoutTime, Args.parse(arena, &.{ "x", "--held-loop=0" }));
+}
+
 test "args: groups keep their own batch size, and plain prefixes are listed" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
@@ -640,11 +659,13 @@ const Printer = struct {
     names: []const []const u8,
     seed: u64,
     step: u32,
+    /// The run's result file (--out), whose `.log` keeps the failures' output.
+    results: ?[]const u8,
 
     fn onVerdict(ctx: ?*anyopaque, t: u32, rec: *const sched.TestRecord) void {
         const p: *Printer = @ptrCast(@alignCast(ctx.?));
         if (rec.verdict.ok()) return;
-        report.writeVerdictBlock(p.out, p.names[t], rec, p.seed) catch {};
+        report.writeVerdictBlock(p.out, p.names[t], rec, p.seed, p.results) catch {};
         p.out.flush() catch {};
     }
 
@@ -856,6 +877,7 @@ pub fn main(init: std.process.Init) !void {
     var test_environ = try child_mod.testEnvironment(gpa, init.environ_map, .{
         .sanitize_thread = if (args.sanitize_thread) .{ .suppressions = args.tsan_suppressions, .symbolizer = args.tsan_symbolizer } else null,
         .many_browsers = args.many_browsers,
+        .held_loop_ms = args.held_loop,
         .child_env = args.child_env,
     });
     defer test_environ.deinit();
@@ -865,6 +887,7 @@ pub fn main(init: std.process.Init) !void {
     var alone_environ = try child_mod.testEnvironment(gpa, init.environ_map, .{
         .sanitize_thread = if (args.sanitize_thread) .{ .suppressions = args.tsan_suppressions, .symbolizer = args.tsan_symbolizer } else null,
         .many_browsers = false,
+        .held_loop_ms = args.held_loop,
         .child_env = args.child_env,
     });
     defer alone_environ.deinit();
@@ -893,9 +916,10 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
 
-    // A replay runs the same variants: the race or the busy Browser is part
-    // of what failed.
+    // A replay runs the same variants: the race, the busy Browser or the hold
+    // is part of what failed.
     var replay_groups: Io.Writer.Allocating = .init(arena);
+    if (args.held_loop) |ms| try replay_groups.writer.print(" --held-loop={d}", .{ms});
     for (args.groups) |g| try replay_groups.writer.print(" --group={s}={d}", .{ g.prefix, g.batch });
     for (args.plain) |p| try replay_groups.writer.print(" --plain={s}", .{p});
     // The same selection: the plan's batches are made from the selected tests.
@@ -910,6 +934,7 @@ pub fn main(init: std.process.Init) !void {
         .names = md.names,
         .seed = seed,
         .step = @max(@as(u32, @intCast(plan.batches.len / 10)), 1),
+        .results = args.out,
     };
     var session: server_mod.Session = undefined;
     var run = try sched.Run.init(gpa, io, &plan, md.names.len, executor.executor(), .{
@@ -926,6 +951,7 @@ pub fn main(init: std.process.Init) !void {
     if (args.listen) {
         session = try server_mod.Session.init(gpa, io, md.names, md.expects_panic, is_selected, &run, seed);
         session.report_only = args.report_only;
+        session.results = args.out;
         if (filter.active()) session.listed = listed.items;
         defer session.deinit(gpa);
         var stdin_buf: [4096]u8 = undefined;
@@ -953,9 +979,10 @@ pub fn main(init: std.process.Init) !void {
     const rss_mb = executor.peak_rss.load(.monotonic) / (1 << 20);
     // The variants the suite ran under, after its name: a nightly greps the
     // line, and a report-only suite's failures must not read as a gate's.
-    const variants = try std.fmt.allocPrint(arena, "{s}{s}{s}", .{
+    const variants = try std.fmt.allocPrint(arena, "{s}{s}{s}{s}", .{
         if (args.sanitize_thread) " [ThreadSanitizer]" else "",
         if (args.many_browsers) " [many Browsers]" else "",
+        if (args.held_loop != null) " [held loop]" else "",
         if (args.report_only) " [REPORT-ONLY]" else "",
     });
     // A filtered run says in its line what it took ("filter P: 12 of 642
@@ -1057,10 +1084,10 @@ fn runVerify(gpa: std.mem.Allocator, io: Io, arena: std.mem.Allocator, out: *Io.
         }
     }
     const options: verify_mod.Options = .{ .batched = args.verify_batched, .alone = args.verify_alone, .jobs = jobs };
-    try out.print("test_launcher: {s}{s}: verify {d} tests from {d} files: each file's {d} times in one process, {d} times each alone\n", .{
-        name,            if (args.sanitize_thread) " [ThreadSanitizer]" else "",
-        tests.items.len, args.verify.len,
-        options.batched, options.alone,
+    try out.print("test_launcher: {s}{s}{s}: verify {d} tests from {d} files: each file's {d} times in one process, {d} times each alone\n", .{
+        name,            if (args.sanitize_thread) " [ThreadSanitizer]" else "", if (args.held_loop != null) " [held loop]" else "",
+        tests.items.len, args.verify.len,                                        options.batched,
+        options.alone,
     });
     try out.flush();
     if (tests.items.len == 0) return verifyStatus(.{ .failed = 0, .verified = 0, .unmatched = unmatched, .may_miss = args.verify_may_miss });

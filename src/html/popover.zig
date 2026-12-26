@@ -41,16 +41,18 @@ pub const showing = layer.showing;
 /// Check popover validity, steps 1–4. A select picker is the select's
 /// anonymous Auto popover, represented by the host plus a distinct entry.
 fn valid(element: *Instance, expected_showing: bool, expected_document: ?*Instance, picker: bool) !bool {
-    if (!picker and mode(element) == null) return error.NotSupportedError;
+    if (!picker and mode(element) == null) return runtime.exception_text.fail(error.NotSupportedError, "This element is no popover: it has no popover attribute.");
     if (showingKind(element, picker) != expected_showing) return false;
     const document = try nodeDocument(element);
     if ((!expected_showing and (!(try interfaces.Node.get_isConnected(element)) or
         !dom.document_activity.fullyActive(document, runtime.SlabAllocator.generationOf(document)))) or
-        (expected_document != null and expected_document != document)) return error.InvalidStateError;
+        (expected_document != null and expected_document != document))
+        return runtime.exception_text.fail(error.InvalidStateError, "This popover is not in a document that is active.");
     // TODO(dialog/CloseWatcher row after row 61): the modal owner will
     // supply this existing hook; until then no dialog can become modal.
     if (dom.html_pseudo_classes.matches(element, .modal) or
-        (try interfaces.Document.get_fullscreenElement(document)) == element) return error.InvalidStateError;
+        (try interfaces.Document.get_fullscreenElement(document)) == element)
+        return runtime.exception_text.fail(error.InvalidStateError, "This popover is shown already, as a modal dialog or in fullscreen.");
     return true;
 }
 

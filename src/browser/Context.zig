@@ -486,12 +486,11 @@ pub fn realmWindow(realm: runtime.Context) ?*runtime.Instance {
     return @ptrCast(@alignCast(global));
 }
 
-/// The browsing context whose active window is `window`, `realm`'s global,
-/// on the list of `realm`'s Browser - asked of the realm, which stays a
-/// readable record after it retires, never of a Window that may be gone.
+/// The browsing context whose active window is `window`, `realm`'s global -
+/// asked of the realm, which stays a readable record after it retires, never
+/// of a Window that may be gone.
 pub fn realmNavigable(realm: runtime.Context, window: *runtime.Instance) ?*html_mod.BrowsingContext {
-    const navigables = dom_mod.browser_state.navigablesOf(realm) orelse return null;
-    return navigables.ofWindow(@ptrCast(window));
+    return dom_mod.browser_state.navigableShowing(realm, window);
 }
 
 /// HTML "report an exception" for the Window `host`, with the error
@@ -2000,6 +1999,7 @@ pub const Context = struct {
             // keeps this creation answer; the Window's isSecureContext asks
             // its document each time.
             .secure_context = html_mod.secure_context.ofDocument(self.allocator, .{ .url = document_url, .parent = null, .creator = null }) catch false,
+            .emulates = if (self.browsing_context) |bc| .{ .touch = bc.emulatesTouch(), .phone = bc.emulatesPhone() } else .{},
             // HTML "create a new realm" step 5: the agent cluster's
             // cross-origin isolation mode, its browsing context group's
             // ("obtain a similar-origin window agent" step 6.2). The page's
@@ -2635,7 +2635,8 @@ test "a browser started without a snapshot builds its realm afresh and runs a pa
         \\  }, 0);
         \\</script>
     , .{ .base_url = "https://example.test/page.html" });
-    try browser.runEventLoop(500);
+    // Until the loop has nothing left to do; the limit only gives up.
+    _ = try browser.runEventLoopUntilIdle(60_000);
     // The parser, a timer and an animation frame ran in the page's realm.
     const result = try ctx.evaluateScriptToString("globalThis.result", allocator);
     defer allocator.free(result);

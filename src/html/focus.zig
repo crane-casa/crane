@@ -233,15 +233,15 @@ pub fn isInertNode(node: *Instance) bool {
     return isInert(node);
 }
 
-/// CSS UI 4 §6.3 adds target computed inertness after HTML's own rule.
+/// CSS UI 4 §6.3 adds target computed inertness after HTML's own rule, and CSS
+/// Display 4 §2.9 that of an element which only an effect shows any more.
 /// A modal's authoritative host escape does not bypass its own CSS value.
 fn isInert(node: *Instance) bool {
     if (isHostInert(node)) return true;
     if (!isElement(node)) return false;
     const style_hold = (dom.style.engine.computedStyle(node, null) catch null) orelse return false;
     defer style_hold.release();
-    const style = style_hold.style;
-    return style.keyword(.interactivity) == .inert;
+    return dom.style.engine.isInertByStyle(node, style_hold.style);
 }
 
 /// Which of the elements at one point are inert, asked one after the other from
@@ -258,7 +258,7 @@ pub const InertWalk = struct {
         self.clear = element;
         const style_hold = (dom.style.engine.computedStyle(element, null) catch null) orelse return false;
         defer style_hold.release();
-        return style_hold.style.keyword(.interactivity) == .inert;
+        return dom.style.engine.isInertByStyle(element, style_hold.style);
     }
 
     fn reached(self: *const InertWalk, element: *Instance) bool {
@@ -276,7 +276,12 @@ fn isBeingRendered(element: *Instance) bool {
     // A document with no browsing context (`new Document()`) renders nothing.
     const document = nodeDocument(element) orelse return false;
     if (windowOf(document) == null) return false;
-    return dom.style.engine.isRenderedForFocus(element) catch false;
+    if (!(dom.style.engine.isRenderedForFocus(element) catch false)) return false;
+    // SVG 2 15.7: "A non-rendered element can never receive focus, regardless of the value of the 'tabindex' attribute" (GitHub #1198). An element of SVG
+    // that is `display: contents` has no box to show the focus with, and neither Chrome nor Firefox gives it.
+    if ((dom.element_data.of(element) orelse return false).name.namespace == .svg and !dom.style.engine.generatesPrincipalBox(element)) return false;
+    // Of an element that is in no drawing this is a look at its document.
+    return dom.svg_geometry.isDrawable(dom.instance_bridge.getNodeBase(element) orelse return false);
 }
 
 /// Whether `element` is a focusable area: one of 6.6.2's first row
@@ -485,7 +490,8 @@ pub fn fixupWaits(document: *Instance) bool {
     if (form_associated.isSelect(element) and @import("forms/select_picker.zig").isListbox(element)) return true;
     if (tabindexValue(element) == null and !isFocusableByDefault(element)) return true;
     if (delegatingShadowRoot(element) != null or isActuallyDisabled(element) or isHostInert(element)) return true;
-    return !dom.style.engine.isKnownRenderedForFocus(element);
+    if (!dom.style.engine.isKnownRenderedForFocus(element)) return true;
+    return !dom.svg_geometry.isDrawable(dom.instance_bridge.getNodeBase(element) orelse return true);
 }
 
 /// `fixupWaits` of what takes the focus from an element while no style of its document moves: a frame around the document is
@@ -1019,7 +1025,7 @@ fn imageShowsArea(area: *Instance, image: *Instance, map: *Instance) bool {
     const style_hold = (dom.style.engine.computedStyle(image, null) catch null) orelse return false;
     defer style_hold.release();
     const style = style_hold.style;
-    return style.keyword(.visibility) == .visible and style.keyword(.interactivity) != .inert;
+    return style.keyword(.visibility) == .visible and !dom.style.engine.isInertByStyle(image, style);
 }
 
 /// HTML "get the focusable area" for `focus_target`, an element that is not

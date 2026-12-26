@@ -15,7 +15,7 @@ zig fetch --save git+https://github.com/crane-casa/crane#v0.1.0     # or #main f
 const crane = b.dependency("crane", .{
     .target = target,
     .optimize = optimize,
-    .@"v8-dir" = b.option([]const u8, "v8-dir", "An unpacked V8 15.7.112.43 archive") orelse "",
+    .@"v8-dir" = b.option([]const u8, "v8-dir", "An unpacked V8 16.0.141.32 archive") orelse "",
 });
 exe.root_module.addImport("crane", crane.module("crane"));          // the Zig API
 // or the C ABI: exe.root_module.addImport("crane_c", crane.module("crane-c"));

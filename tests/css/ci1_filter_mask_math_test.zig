@@ -225,9 +225,9 @@ fn inherited(allocator: Allocator, name: []const u8, input: []const u8, allowed:
 
 test "filter and mask border math capture the winning source and computed inheritance" {
     for ([_]bool{ false, true }) |allowed| {
-        try sweep("ci1_filter_mask_math_test", inherited, .{ "filter", "brightness(calc(sibling-index() + sign(1em - 10px)))", allowed, if (allowed) "brightness(4)" else "brightness(1)" });
+        try sweep("ci1_filter_mask_math_test", inherited, .{ "filter", "brightness(calc(sibling-index() + sign(1em - 10px)))", allowed, if (allowed) "brightness(4)" else "brightness(2)" });
         for ([_][]const u8{ "mask-border-slice", "mask-border-width", "mask-border-outset" }) |name|
-            try sweep("ci1_filter_mask_math_test", inherited, .{ name, "calc(sibling-index() + sign(1em - 10px))", allowed, if (allowed) "4" else "1" });
+            try sweep("ci1_filter_mask_math_test", inherited, .{ name, "calc(sibling-index() + sign(1em - 10px))", allowed, if (allowed) "4" else "2" });
     }
 }
 

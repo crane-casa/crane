@@ -32,6 +32,7 @@
 const std = @import("std");
 const platform = @import("platform");
 const font_advances = @import("font_advances.zig");
+const font_ink = @import("font_ink.zig");
 const font_kerning = @import("font_kerning.zig");
 const line_breaks = @import("line_breaks.zig");
 
@@ -59,6 +60,8 @@ pub const Face = struct {
     instead: *const font_advances.Advances = &.{},
     /// What stands between two letters beside their advances.
     kerning: *const font_kerning.Kerning = &.{},
+    /// What each letter covers.
+    ink: ?*const font_ink.Ink = null,
     /// Every glyph is 1 em wide (Ahem).
     square: bool = false,
     /// The advances of the letters and the digits of ASCII, by their bytes, and 0 for any other byte (`Reading.addWord`).
@@ -73,6 +76,17 @@ pub const Face = struct {
     }
 };
 
+/// The families that `Font.characterWidths` counts zeros for: each asked of Chrome 160.
+/// (It goes by the capitals of the name too, and pages write these as they are.)
+const without_average: std.StaticStringMap(void) = .initComptime(.{
+    .{"helvetica"},           .{"times"},          .{"courier"},        .{"lucida grande"}, .{"geneva"},
+    .{"monaco"},              .{"gill sans"},      .{"symbol"},         .{"hoefler text"},  .{"osaka"},
+    .{"american typewriter"}, .{"cochin"},         .{"chalkboard"},     .{"marker felt"},   .{"arial hebrew"},
+    .{"corsiva hebrew"},      .{"raanana"},        .{"new peninim mt"}, .{"euphemia ucas"}, .{"inaimathi"},
+    .{"mshtakan"},            .{"hei"},            .{"kai"},            .{"stheiti"},       .{"applegothic"},
+    .{"applemyungjo"},        .{"apple ligothic"}, .{"apple lisung"},   .{"apple symbols"}, .{"apple braille"},
+});
+
 /// A face at a size: what a run is measured with.
 pub const Font = struct {
     face: *const Face,
@@ -82,14 +96,32 @@ pub const Font = struct {
 
     /// The face for `style`'s family list, weight and size (the family list
     /// is LayoutStyle.font_family: its names, lowercased, comma-separated):
-    /// the first name a table knows, else the generic family.
+    /// the first name a table knows, else the generic family. A style that the
+    /// source gave has the first already (`settleFamilies`).
     pub fn of(style: *const platform.LayoutStyle) Font {
+        const families = style.family();
+        const bold = style.font_weight >= 600;
+        const settled: ?u8 = if (families.len > 0 and families.len <= 2 and families[0] -% 1 < names.len) families[0] - 1 else null;
+        const face = if (settled) |number| names[number].face(bold) else faceFor(families, style.font_generic, bold);
         return .{
-            .face = faceFor(style.family(), style.font_generic, style.font_weight >= 600),
-            .size = style.font_size,
+            .face = face,
+            .size = if (style.font_size_adjust < 0) style.font_size else adjusted(style, face),
             .letter_spacing = style.letter_spacing,
             .word_spacing = style.word_spacing,
         };
+    }
+
+    /// CSS Fonts 5 3.4: "the adjusted font size to use u is calculated as u = ( m / m′ ) s", m what `font-size-adjust` says and m′ what `face` has. The faces
+    /// have no measure of 水: it is an em, as for the unit `ic` (CSS Values 4 6.1.1). The size is one that an f32 has, as the figure of the font is that
+    /// `from-font` was made of (platform.FontMetrics): so that is the size that the font has without it.
+    noinline fn adjusted(style: *const platform.LayoutStyle, face: *const Face) f64 {
+        const own: f64 = switch (style.font_size_adjust_by) {
+            .ex_height => face.x_height,
+            .cap_height => face.cap_height,
+            .ch_width => @floatFromInt(face.advances['0' - 0x20]),
+            .ic_width, .ic_height => units_per_em,
+        };
+        return @as(f32, @floatCast(@min(style.font_size * style.font_size_adjust * units_per_em / own, platform.max_layout_length)));
     }
 
     pub fn ascent(self: Font) f64 {
@@ -98,6 +130,15 @@ pub const Font = struct {
 
     pub fn descent(self: Font) f64 {
         return @round(@as(f64, @floatFromInt(self.face.descent)) * self.size / units_per_em);
+    }
+
+    /// How much of the em is over the baseline (CSS Inline 3 A.1): "the ascent and descent are both proportionally augmented or reduced to add up to
+    /// exactly 1em". Of the face's own, before they are rounded for a line.
+    pub fn emAscent(self: Font) f64 {
+        // (Ahem's em is 1,000 units of its own.)
+        if (self.face.square) return 0.8 * self.size;
+        const over: f64 = @floatFromInt(self.face.ascent);
+        return self.size * over / (over + @as(f64, @floatFromInt(self.face.descent)));
     }
 
     /// The x-height (CSS Values 4's ex).
@@ -111,14 +152,21 @@ pub const Font = struct {
         return self.ascent() + self.descent() + gap;
     }
 
-    /// An average character's advance and the widest one's, in whole px as Blink
-    /// has them (GetAvgCharWidth, SimpleFontData::MaxCharWidth).
-    pub fn averageAdvance(self: Font) f64 {
-        return @round(@as(f64, @floatFromInt(self.face.average)) * self.size / units_per_em);
+    /// How wide an average character is, in whole px where that is more, and the
+    /// widest one, in whole px: what a text field and a text area are as wide as, as
+    /// Chrome 160 answers. In `style` the list may begin with the name of a font whose
+    /// files on a Mac do not say the first: it is a zero's advance then, and nothing is
+    /// known of the widest, whatever font the list comes to (LayoutTextControl::
+    /// HasValidAvgCharWidth; so does WebKit).
+    pub fn characterWidths(self: Font, style: *const platform.LayoutStyle) [2]f64 {
+        if (countsZeros(style.family())) return .{ self.ofFace(self.face.advances['0' - 0x20]), 0 };
+        const exact = self.ofFace(self.face.average);
+        return .{ @max(exact, @round(exact)), @round(self.ofFace(self.face.widest)) };
     }
 
-    pub fn widestAdvance(self: Font) f64 {
-        return @round(@as(f64, @floatFromInt(self.face.widest)) * self.size / units_per_em);
+    /// `units` of the face at the size that FreeType gives it, in 64ths of a px: 13.3333 px is 13.328.
+    fn ofFace(self: Font, units: u16) f64 {
+        return @as(f64, @floatFromInt(units)) * (@floor(self.size * 64) / 64) / units_per_em;
     }
 
     /// The advance of one code point, before letter- and word-spacing.
@@ -347,6 +395,28 @@ fn isZeroWidth(cp: u21) bool {
     };
 }
 
+/// What the letter `cp` covers, from its origin on the baseline to the right and up, in 1/2048 em: its left, its lowest, its right and its highest edge
+/// (font_ink.zig). Null for a space. A character past the tables is as wide as its advance and as high as a capital, and an ideograph, a kana or a syllable of
+/// Korean fills nine tenths of its em, as most do (APPROXIMATION).
+pub fn coveredBy(face: *const Face, cp: u21) ?[4]f64 {
+    switch (cp) {
+        ' ', 0xA0, 0x1680, 0x2000...0x200A, 0x202F, 0x205F, 0x3000 => return null,
+        else => {},
+    }
+    if (face.square) return switch (cp) {
+        // Two of Ahem's letters are a part of the square.
+        'p' => .{ 0, -0.2 * units_per_em, units_per_em, 0 },
+        0xC9 => .{ 0, 0, units_per_em, 0.8 * units_per_em },
+        else => .{ 0, -0.2 * units_per_em, units_per_em, 0.8 * units_per_em },
+    };
+    if (face.ink) |known| if (known.of(cp)) |box| {
+        if (box[0] == box[2]) return null;
+        return .{ @floatFromInt(box[0]), @floatFromInt(box[1]), @floatFromInt(box[2]), @floatFromInt(box[3]) };
+    };
+    const own: f64 = @floatFromInt(unitsOf(face, cp));
+    return if (isWide(cp)) .{ 0.05 * own, -0.08 * own, 0.95 * own, 0.84 * own } else .{ 0, 0, own, face.cap_height };
+}
+
 /// CJK and full-width forms (East Asian Wide/Fullwidth's main blocks): 1 em.
 fn isWide(cp: u21) bool {
     return (cp >= 0x1100 and cp <= 0x115F) or (cp >= 0x2E80 and cp <= 0xA4CF) or (cp >= 0xAC00 and cp <= 0xD7A3) or
@@ -357,22 +427,58 @@ fn isWide(cp: u21) bool {
 /// The face Chrome on Linux would use: the first family in `families` a
 /// table knows, else `generic`'s default, else Times New Roman's.
 pub fn faceFor(families: []const u8, generic: platform.LayoutGenericFamily, bold: bool) *const Face {
+    if (families.len != 0) if (firstNamed(families)) |known| return known.face(bold);
+    return ofGeneric(generic, bold) orelse if (bold) &liberation_serif_bold else &liberation_serif;
+}
+
+/// The style that a source gave just now, `style`, with a list of families that is taken apart here, once for as long as it stands: the number in `names` of the first family
+/// that a table knows, or nothing, and whether the list begins with one that has no average (`characterWidths`). Nearly every page's list begins with names that none does, and each text, line and strut asked for its face by all of them
+/// (GitHub #1367). Blink keeps the font with the computed style (Font, FontFallbackList), Gecko its gfxFontGroup and WebKit its FontCascade; read for the design.
+pub fn settleFamilies(style: *platform.LayoutStyle) void {
+    if (style.font_family_len == 0) return;
+    const known = firstNamed(style.family());
+    const by_zeros = countsZeros(style.family());
+    style.font_family = @splat(0);
+    style.font_family_len = 0;
+    if (known == null and !by_zeros) return;
+    style.font_family[0] = if (known) |one| @intCast(one - &names[0] + 1) else no_name;
+    if (by_zeros) style.font_family[1] = zeros;
+    style.font_family_len = if (by_zeros) 2 else 1;
+}
+
+/// Where a settled list has no name of `names`, but `zeros` behind it.
+const no_name = 0x1f;
+/// The second byte of a settled list that began with a family of `without_average`.
+const zeros = 0x1e;
+
+fn countsZeros(families: []const u8) bool {
+    if (families.len == 2 and families[1] == zeros) return true;
+    var all = std.mem.splitScalar(u8, families, ',');
+    return without_average.has(all.first());
+}
+
+fn firstNamed(families: []const u8) ?*const Name {
     var it = std.mem.splitScalar(u8, families, ',');
-    while (it.next()) |raw| {
-        const name = std.mem.trim(u8, raw, " \"'");
-        if (named(name, bold)) |face| return face;
-    }
+    while (it.next()) |raw| if (named(std.mem.trim(u8, raw, " \"'"))) |known| return known;
+    return null;
+}
+
+/// The face of `generic`, null where Chrome has none on Linux: such a family "must be treated as not matching anything" (CSS Fonts 4 2.1.3). (Not a fault on
+/// another system: this kit measures as on Linux on each. A browser on a Mac has `system-ui` and `ui-*` in San Francisco, and one on Windows the first in Segoe
+/// UI. On Linux `system-ui` is what the system falls back to for a font that it has not, DejaVu Sans, in Chrome and in Firefox.)
+fn ofGeneric(generic: platform.LayoutGenericFamily, bold: bool) ?*const Face {
     return switch (generic) {
-        .sans_serif, .ui_sans_serif, .system_ui, .ui_rounded => if (bold) &liberation_sans_bold else &liberation_sans,
-        .monospace, .ui_monospace => &dejavu_sans_mono,
-        .cursive, .fantasy, .emoji, .fangsong => if (bold) &dejavu_sans_bold else &dejavu_sans,
-        .none, .serif, .ui_serif, .math => if (bold) &liberation_serif_bold else &liberation_serif,
+        .none, .serif => if (bold) &liberation_serif_bold else &liberation_serif,
+        .sans_serif => if (bold) &liberation_sans_bold else &liberation_sans,
+        .monospace => &dejavu_sans_mono,
+        .system_ui => if (bold) &dejavu_sans_bold else &dejavu_sans,
+        .cursive, .fantasy, .emoji, .fangsong, .math, .ui_serif, .ui_sans_serif, .ui_monospace, .ui_rounded => null,
     };
 }
 
-/// The metrics of the face for `family`, or of `generic`'s where it is empty (platform.textMetrics): null for a family that no table knows.
+/// The metrics of the face for `family`, or of `generic`'s where it is empty (platform.textMetrics): null for one that there is no face for.
 pub fn metricsOf(family: []const u8, generic: platform.LayoutGenericFamily, bold: bool) ?platform.FontMetrics {
-    const face = if (family.len != 0) named(family, bold) orelse return null else faceFor("", generic, bold);
+    const face = if (family.len != 0) (named(family) orelse return null).face(bold) else ofGeneric(generic, bold) orelse return null;
     return .{
         .units_per_em = 2048,
         .ascent = @floatFromInt(face.ascent),
@@ -387,27 +493,44 @@ pub fn metricsOf(family: []const u8, generic: platform.LayoutGenericFamily, bold
     };
 }
 
-fn named(name: []const u8, bold: bool) ?*const Face {
-    const Entry = struct { []const u8, *const Face, *const Face };
-    const table = [_]Entry{
-        .{ "ahem", &ahem, &ahem },
-        .{ "times new roman", &liberation_serif, &liberation_serif_bold },
-        .{ "times", &liberation_serif, &liberation_serif_bold },
-        .{ "liberation serif", &liberation_serif, &liberation_serif_bold },
-        .{ "arial", &liberation_sans, &liberation_sans_bold },
-        .{ "helvetica", &liberation_sans, &liberation_sans_bold },
-        .{ "liberation sans", &liberation_sans, &liberation_sans_bold },
-        .{ "courier new", &liberation_mono, &liberation_mono },
-        .{ "courier", &liberation_mono, &liberation_mono },
-        .{ "liberation mono", &liberation_mono, &liberation_mono },
-        .{ "dejavu serif", &dejavu_serif, &dejavu_serif_bold },
-        .{ "dejavu sans", &dejavu_sans, &dejavu_sans_bold },
-        .{ "dejavu sans mono", &dejavu_sans_mono, &dejavu_sans_mono },
-        .{ "verdana", &dejavu_sans, &dejavu_sans_bold },
-    };
-    for (table) |entry| {
-        if (std.ascii.eqlIgnoreCase(entry[0], name)) return if (bold) entry[2] else entry[1];
+/// A family that a table knows.
+const Name = struct {
+    name: []const u8,
+    regular: *const Face,
+    bold: *const Face,
+
+    fn face(self: *const Name, bold: bool) *const Face {
+        return if (bold) self.bold else self.regular;
     }
+};
+
+const names = [_]Name{
+    .{ .name = "ahem", .regular = &ahem, .bold = &ahem },
+    .{ .name = "times new roman", .regular = &liberation_serif, .bold = &liberation_serif_bold },
+    .{ .name = "times", .regular = &liberation_serif, .bold = &liberation_serif_bold },
+    .{ .name = "liberation serif", .regular = &liberation_serif, .bold = &liberation_serif_bold },
+    // (These three are as wide as Liberation's, which fontconfig has for them.)
+    .{ .name = "tinos", .regular = &liberation_serif, .bold = &liberation_serif_bold },
+    .{ .name = "arimo", .regular = &liberation_sans, .bold = &liberation_sans_bold },
+    .{ .name = "cousine", .regular = &liberation_mono, .bold = &liberation_mono },
+    .{ .name = "arial", .regular = &liberation_sans, .bold = &liberation_sans_bold },
+    .{ .name = "helvetica", .regular = &liberation_sans, .bold = &liberation_sans_bold },
+    .{ .name = "liberation sans", .regular = &liberation_sans, .bold = &liberation_sans_bold },
+    .{ .name = "courier new", .regular = &liberation_mono, .bold = &liberation_mono },
+    .{ .name = "courier", .regular = &liberation_mono, .bold = &liberation_mono },
+    .{ .name = "liberation mono", .regular = &liberation_mono, .bold = &liberation_mono },
+    .{ .name = "dejavu serif", .regular = &dejavu_serif, .bold = &dejavu_serif_bold },
+    .{ .name = "dejavu sans", .regular = &dejavu_sans, .bold = &dejavu_sans_bold },
+    .{ .name = "dejavu sans mono", .regular = &dejavu_sans_mono, .bold = &dejavu_sans_mono },
+};
+
+// A settled list is a byte or two: a number of `names`, and none that a name could begin with.
+comptime {
+    if (names.len >= zeros) @compileError("the number of a name in a settled list of families could be a letter");
+}
+
+fn named(name: []const u8) ?*const Name {
+    for (&names) |*known| if (std.ascii.eqlIgnoreCase(known.name, name)) return known;
     return null;
 }
 
@@ -431,6 +554,7 @@ pub const ahem: Face = .of(.{
 });
 
 pub const liberation_serif: Face = .of(.{
+    .ink = &font_ink.liberation_serif,
     .ascent = 1825,
     .descent = 443,
     .line_gap = 87,
@@ -460,6 +584,7 @@ pub const liberation_serif: Face = .of(.{
 });
 
 pub const liberation_serif_bold: Face = .of(.{
+    .ink = &font_ink.liberation_serif_bold,
     .ascent = 1825,
     .descent = 443,
     .line_gap = 87,
@@ -489,6 +614,7 @@ pub const liberation_serif_bold: Face = .of(.{
 });
 
 pub const liberation_sans: Face = .of(.{
+    .ink = &font_ink.liberation_sans,
     .ascent = 1854,
     .descent = 434,
     .line_gap = 67,
@@ -518,6 +644,7 @@ pub const liberation_sans: Face = .of(.{
 });
 
 pub const liberation_sans_bold: Face = .of(.{
+    .ink = &font_ink.liberation_sans_bold,
     .ascent = 1854,
     .descent = 434,
     .line_gap = 67,
@@ -547,6 +674,7 @@ pub const liberation_sans_bold: Face = .of(.{
 });
 
 pub const liberation_mono: Face = .of(.{
+    .ink = &font_ink.liberation_mono,
     .ascent = 1705,
     .descent = 615,
     .line_gap = 0,
@@ -575,6 +703,7 @@ pub const liberation_mono: Face = .of(.{
 });
 
 pub const dejavu_serif: Face = .of(.{
+    .ink = &font_ink.dejavu_serif,
     .ascent = 1901,
     .descent = 483,
     .line_gap = 0,
@@ -604,6 +733,7 @@ pub const dejavu_serif: Face = .of(.{
 });
 
 pub const dejavu_serif_bold: Face = .of(.{
+    .ink = &font_ink.dejavu_serif_bold,
     .ascent = 1923,
     .descent = 483,
     .line_gap = 0,
@@ -633,6 +763,7 @@ pub const dejavu_serif_bold: Face = .of(.{
 });
 
 pub const dejavu_sans: Face = .of(.{
+    .ink = &font_ink.dejavu_sans,
     .ascent = 1901,
     .descent = 483,
     .line_gap = 0,
@@ -662,6 +793,7 @@ pub const dejavu_sans: Face = .of(.{
 });
 
 pub const dejavu_sans_bold: Face = .of(.{
+    .ink = &font_ink.dejavu_sans_bold,
     .ascent = 1901,
     .descent = 483,
     .line_gap = 0,
@@ -691,6 +823,7 @@ pub const dejavu_sans_bold: Face = .of(.{
 });
 
 pub const dejavu_sans_mono: Face = .of(.{
+    .ink = &font_ink.dejavu_sans_mono,
     .ascent = 1901,
     .descent = 483,
     .line_gap = 0,
@@ -878,4 +1011,23 @@ test "the family list picks the first face a table knows, else the generic famil
     try testing.expectEqual(&dejavu_sans_mono, faceFor("", .monospace, false));
     try testing.expectEqual(&liberation_serif_bold, faceFor("", .none, true));
     try testing.expectEqual(&ahem, faceFor("ahem", .none, false));
+}
+
+test "a style whose families are settled has the face that its list means" {
+    const lists = [_][]const u8{ "", "arial", "nobody", "nobody,arial", "helvetica neue,\"dejavu sans\",arial", "x", "x,verdana", "\x01", "\x05,courier", "ahem", "times,arial", ",,", "nobody, times new roman", "helvetica,arial", "lucida grande,nobody", "geneva", "geneva,tahoma,arial" };
+    for (lists) |list| for (std.enums.values(platform.LayoutGenericFamily)) |generic| for ([_]f32{ 400, 599, 600, 900 }) |weight| {
+        var style: platform.LayoutStyle = .{ .font_generic = generic, .font_weight = weight };
+        @memcpy(style.font_family[0..list.len], list);
+        style.font_family_len = @intCast(list.len);
+        const want = faceFor(list, generic, weight >= 600);
+        const widths = (Font{ .face = want, .size = style.font_size }).characterWidths(&style);
+        settleFamilies(&style);
+        try testing.expectEqual(want, Font.of(&style).face);
+        // A text field is as wide as before: its list may begin with a font that says no average.
+        try testing.expectEqual(widths, Font.of(&style).characterWidths(&style));
+        try testing.expect(style.font_family_len <= 2);
+        // A copy of another weight has that family's.
+        style.font_weight = 700;
+        try testing.expectEqual(faceFor(list, generic, true), Font.of(&style).face);
+    };
 }

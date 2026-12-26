@@ -19,6 +19,7 @@ const std = @import("std");
 const log = std.log.scoped(.document_impl);
 const refcount_log = std.log.scoped(.refcount);
 const runtime = @import("runtime");
+const exception_text = runtime.exception_text;
 const infra = @import("infra");
 const engine = @import("engine");
 const dom_creation = @import("dom").node_creation;
@@ -421,7 +422,7 @@ pub fn installHooks() void {
         .abort = &lifecycleAbort,
         .abort_for_navigation = &lifecycleAbortForNavigation,
         .end_load = &lifecycleEndLoad,
-        .stop_load = &lifecycleStopLoad,
+        .stop = &lifecycleStop,
         .ended_load_is_over = &lifecycleEndedLoadIsOver,
         .propagate_abort = &lifecyclePropagateAbort,
         .destroy = &lifecycleDestroy,
@@ -1506,7 +1507,7 @@ fn cookieTarget(document: *runtime.Instance) !?CookieTarget {
         allocator.free(url);
         return null;
     }
-    const origin = (try serializedOrigin(document, internal, allocator)) orelse return error.SecurityError;
+    const origin = (try serializedOrigin(document, internal, allocator)) orelse return exception_text.fail(error.SecurityError, "A document of an opaque origin has no cookies.");
     allocator.free(origin);
     const jar = @import("dom").global_settings.cookieJarOf(window) orelse {
         allocator.free(url);
@@ -2965,7 +2966,7 @@ pub fn call_createElement(instance: *runtime.Instance, localName: runtime.DOMStr
 
     // DOM 4.5 createElement step 1: "If localName is not a valid element local
     // name, then throw an "InvalidCharacterError" DOMException."
-    if (!names.isValidElementLocalName(localName.asSlice())) return error.InvalidCharacterError;
+    try names.checkElementLocalName(localName.asSlice());
 
     // Step 2: "If this is an HTML document, then set localName to localName in
     // ASCII lowercase."
@@ -3158,7 +3159,7 @@ pub fn call_open(instance: *runtime.Instance, unused1: webidl.Opt(runtime.DOMStr
     if (zeroTimeRefreshAwaitingNavigation(instance, internal)) |refresh| {
         internal.declarative_refresh = null;
         refresh.cancel();
-        @import("dom").content_navigables.stopLoading(instance);
+        @import("dom").content_navigables.stopLoading(instance, .open);
     } else {
         @import("dom").content_navigables.stopLoadingIfNavigating(instance);
     }
@@ -3643,7 +3644,7 @@ pub fn call_createAttribute(instance: *runtime.Instance, localName: runtime.DOMS
 
     // Step 1: "If localName is not a valid attribute local name, then throw
     // an "InvalidCharacterError" DOMException."
-    if (!names.isValidAttributeLocalName(localName.asSlice())) return error.InvalidCharacterError;
+    try names.checkAttributeLocalName(localName.asSlice());
 
     // Step 2: "If this is an HTML document, then set localName to localName
     // in ASCII lowercase."
@@ -3749,7 +3750,7 @@ pub fn call_getElementsByTagNameNS(instance: *runtime.Instance, namespace: ?runt
 /// Spec: https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint
 pub fn call_elementsFromPoint(instance: *runtime.Instance, x: f64, y: f64) anyerror!runtime.JSValue {
     const allocator = instance.ctx.allocator;
-    const hits = try @import("html").layout_reads.hitTestOf(instance, x, y, .pointer, .child_of, allocator);
+    const hits = try @import("html").layout_reads.hitTestOf(instance, x, y, .pointer, .child_of_in_order, allocator);
     defer allocator.free(hits);
     var count: usize = 0;
     for (hits) |hit| {
@@ -3771,8 +3772,7 @@ pub fn call_createProcessingInstruction(instance: *runtime.Instance, target: run
 
     // Create/initialize a processing instruction, steps 1-2: validate XML
     // Name and forbid ?> in data (the constructor shares these conditions).
-    if (!@import("dom").pi_attributes.isXmlName(target.asSlice()) or std.mem.indexOf(u8, data.asSlice(), "?>") != null)
-        return error.InvalidCharacterError;
+    try @import("dom").pi_attributes.check(target.asSlice(), data.asSlice());
     const pi = try interfaces.ProcessingInstruction.initWith(internal.allocator, instance.ctx, .{
         .target = target.asSlice(),
         .data = data.asSlice(),
@@ -3797,9 +3797,12 @@ pub fn call_createEvent(instance: *runtime.Instance, interface: runtime.DOMStrin
 
     // Step 4: "If the interface indicated by constructor is not exposed on the
     // relevant global object of this, then throw a NotSupportedError." Every
-    // interface in the table is exposed on Window here - TouchEvent too, since
-    // this engine exposes the legacy touch event APIs (`ontouchstart` is in
-    // document) - and a document's relevant global is a Window.
+    // interface in the table is exposed on Window here, and a document's
+    // relevant global is a Window. A page without the legacy touch event APIs
+    // (`ontouchstart` is not in document) has no TouchEvent to make this way
+    // either (dom/nodes/Document-createEvent-touchevent.window.js). Chrome 160,
+    // Firefox 162 and Safari 27.3 throw so on a computer.
+    if (constructor == .TouchEvent and !@import("dom").event_handlers.touchIsExposed(instance.ctx)) return error.NotSupportedError;
 
     // Step 5: "Let event be the result of creating an event given
     // constructor": its constructor with the dictionary undefined converts
@@ -4002,8 +4005,8 @@ pub fn call_importNode(instance: *runtime.Instance, node: *runtime.Instance, opt
     // call_createElement's guard.
     if (instance.ctx.engineGone()) return error.InvalidStateError;
     // Step 1: neither documents nor shadow roots can be imported.
-    if (try interfaces.Node.get_nodeType(node) == interfaces.Node.get_DOCUMENT_NODE() or
-        node.stateAs(interfaces.ShadowRoot.State) != null) return error.NotSupportedError;
+    if (try interfaces.Node.get_nodeType(node) == interfaces.Node.get_DOCUMENT_NODE()) return exception_text.fail(error.NotSupportedError, "A document cannot be imported.");
+    if (node.stateAs(interfaces.ShadowRoot.State) != null) return exception_text.fail(error.NotSupportedError, "A shadow root cannot be imported.");
 
     // Steps 2–5.1: `optional (boolean or ImportNodeOptions) options = false`,
     // converted by the binding (WebIDL 3.2.25: null and any Object are the
@@ -4044,11 +4047,11 @@ pub fn call_createCDATASection(instance: *runtime.Instance, data: runtime.DOMStr
 
     // Per spec: If this is an HTML document, throw NotSupportedError
     if (internal.doc_type == .html) {
-        return error.NotSupportedError;
+        return exception_text.fail(error.NotSupportedError, "An HTML document has no CDATA sections.");
     }
 
     // DOM createCDATASection step 2 follows the HTML-document check.
-    if (std.mem.indexOf(u8, data.asSlice(), "]]>") != null) return error.InvalidCharacterError;
+    if (std.mem.indexOf(u8, data.asSlice(), "]]>") != null) return exception_text.fail(error.InvalidCharacterError, "The data has ']]>' in it, which ends a CDATA section.");
 
     // Step 3: create the node with this as its node document.
     const cdata = try interfaces.CDATASection.init(internal.allocator, instance.ctx);
@@ -4248,11 +4251,11 @@ pub fn call_exitFullscreen(instance: *runtime.Instance) anyerror!runtime.JSValue
 pub fn call_adoptNode(instance: *runtime.Instance, node: *runtime.Instance) anyerror!*runtime.Instance {
     // Step 1: Document nodes cannot be adopted
     if (try interfaces.Node.get_nodeType(node) == interfaces.Node.get_DOCUMENT_NODE()) {
-        return error.NotSupportedError;
+        return exception_text.fail(error.NotSupportedError, "A document cannot be adopted.");
     }
 
     // Step 2: Shadow roots cannot be adopted
-    if (node.stateAs(interfaces.ShadowRoot.State) != null) return error.HierarchyRequestError;
+    if (node.stateAs(interfaces.ShadowRoot.State) != null) return exception_text.fail(error.HierarchyRequestError, "A shadow root cannot be adopted: its host can.");
 
     // Step 3: the shared adoption algorithm removes the old parent, updates
     // shadow-including descendants and live ranges, and enqueues reactions.
@@ -4738,11 +4741,51 @@ fn lifecycleEndLoad(document: *runtime.Instance) void {
     if (internal.ready_state != ._complete_) internal.load_aborted = true;
 }
 
-/// dom.document_lifecycle: window.stop() aborted `document` (HTML "stop
-/// loading" step 3) before its load event: its load ends now. Its readiness
-/// becomes "complete", it fires no load, pageshow or container load
-/// (completeLoading's load_aborted branch), and it is ready for post-load
-/// tasks, so its container stops delaying the container's document.
+/// dom.document_lifecycle: window.stop() reached `document` (HTML "stop loading"
+/// step 3), after its frames (HTMLIFrameElement's stopLoadingDocument): it is
+/// aborted, and its load is over. Script may run, and end the document.
+///
+/// One that waited for nothing but those frames has its load now, `load` and
+/// pageshow and all: Blink's FrameLoader::DidFinishNavigation has the document
+/// around a frame check whether it is complete as the frame stops, and so does
+/// Gecko's nsDocLoader::DocLoaderIsEmpty. One that waits for something of its own,
+/// or is still parsed, has not loaded (`endLoadWithoutEvent`). It is called off
+/// before the abort, which cancels what the load waits for: the last of these
+/// would queue it otherwise, and it came after stop() had returned (GitHub #1444).
+///
+/// Then the document around this one looks whether it waits for anything else, in
+/// this call too: Chrome 160 and Firefox 162 fire its load before a frame's own
+/// stop() returns.
+fn lifecycleStop(document: *runtime.Instance) void {
+    const realm = document.ctx;
+    const had_engine = realm.hasEngine();
+    const generation = runtime.SlabAllocator.generationOf(document);
+    const internal = getInternal(document) orelse return;
+    const loads = !internal.ready_for_post_load_tasks;
+    if (loads) {
+        internal.load_aborted = true;
+        internal.load_waiting_on_delay = false;
+    } else if (takeQueuedLoad(document)) {
+        completeLoading(document);
+        if ((had_engine and !realm.hasEngine()) or runtime.SlabAllocator.generationOf(document) != generation) return;
+    }
+    abortDocument(document, false);
+    if ((had_engine and !realm.hasEngine()) or runtime.SlabAllocator.generationOf(document) != generation) return;
+    if (loads) {
+        endLoadWithoutEvent(document);
+        if ((had_engine and !realm.hasEngine()) or runtime.SlabAllocator.generationOf(document) != generation) return;
+        if (get_defaultView(document) catch null) |window| if (!@import("dom").content_navigables.isNavigating(document)) reportLifecycle(document, window, .stopped_loading);
+    }
+    const window = (get_defaultView(document) catch null) orelse return;
+    completeLoadingWithChild(@import("dom").navigable_container.of(window) orelse return);
+}
+
+/// The load of `document` ended before its load event, for good: window.stop()
+/// called it off, or a navigation that made no document (lifecycleStop,
+/// lifecycleEndedLoadIsOver). Its readiness becomes "complete", it fires no load,
+/// pageshow or container load (completeLoading's load_aborted branch), and it is
+/// ready for post-load tasks, so its container stops delaying the container's
+/// document.
 ///
 /// Stated deviation, golden rule 2 mechanism by mechanism (no newer spec;
 /// the three browsers differ, html/browsers/browsing-the-web/
@@ -4763,7 +4806,7 @@ fn lifecycleEndLoad(document: *runtime.Instance) void {
 ///   4.8.5's first delay predicate - an aborted parser's document never
 ///   reaches "the end" step 11, ready for post-load tasks.
 /// Each majority is Chrome's behaviour, so Crane does what Chrome does.
-fn lifecycleStopLoad(document: *runtime.Instance) void {
+fn endLoadWithoutEvent(document: *runtime.Instance) void {
     const internal = getInternal(document) orelse return;
     // Its load already ran, or ended: nothing is left to stop.
     if (internal.ready_for_post_load_tasks) return;
@@ -4804,7 +4847,7 @@ fn lifecycleStopLoad(document: *runtime.Instance) void {
 fn lifecycleEndedLoadIsOver(document: *runtime.Instance) void {
     const internal = getInternal(document) orelse return;
     // Ended in its parse, which "abort a parser" leaves complete, or after it.
-    if (internal.active_parser_was_aborted or internal.load_aborted) lifecycleStopLoad(document);
+    if (internal.active_parser_was_aborted or internal.load_aborted) endLoadWithoutEvent(document);
 }
 
 /// Only fetch-owner policy distinguishes provisional navigation here;
@@ -5144,7 +5187,7 @@ fn domContentLoadedSteps(data: ?*anyopaque) void {
 fn completeLoadUnlessDelayed(document: *runtime.Instance) void {
     const internal = getInternal(document) orelse return;
     const scripts_pending = internal.scripts.scripts_to_execute_asap.items.len > 0 or internal.scripts.scripts_to_execute_in_order_asap.items.len > 0;
-    if (scripts_pending or lifecycleDelaysLoadEvent(document)) {
+    if (scripts_pending or lifecycleDelaysLoadEvent(document) or stylesHoldLoad(document)) {
         internal.load_waiting_on_delay = true;
         traceLoadDelay(document, "the end waits at the parse's end (step 8)");
         return;
@@ -6446,6 +6489,7 @@ fn lifecycleTaskSteps(data: ?*anyopaque) void {
                 }
                 if (internal.pending_load_token == task.load_token) internal.pending_load_token = 0;
             }
+            if (stylesHoldLoad(task.target)) return;
             completeLoading(task.target);
         },
 
@@ -6469,6 +6513,33 @@ fn isShownByItsWindow(document: *runtime.Instance) bool {
     const window = (get_defaultView(document) catch null) orelse return true;
     const shown = interfaces.Window.get_document(window) catch return true;
     return shown == document;
+}
+
+/// Nothing delayed the load event of `document` any more ("the end" step 8), and
+/// it is about to come. Its styles are made, and what they use is asked for
+/// (dom.update_the_rendering.styleAsItLoads): an image or a font that is on its
+/// way then holds the load back again, whether it was asked for now or by a frame
+/// that came between. True then: the load is asked for anew as the last of them
+/// ends (`lifecycleLoadDelayMayHaveEnded`). Nothing else holds it, whatever a task
+/// between has put into the page (`QueuedLoad`).
+///
+/// Asked at the end of the parser and in the load's own task, and not where a
+/// delay ends (`queueLoadUnlessDelayed`): that is inside whatever ended it, a
+/// fetch's completion or a walk through the document's fetches.
+fn stylesHoldLoad(document: *runtime.Instance) bool {
+    const internal = getInternal(document) orelse return false;
+    // A navigation of the page's ended it: no load event is to come (`completeLoading`).
+    if (internal.load_aborted) return false;
+    // Until it is decided the load is under way, and a fetch delays it (`resource_loading.LoadDelay`).
+    internal.ready_for_post_load_tasks = false;
+    styleAsItLoads(document);
+    if (@import("dom").style.engine.resource_loading.holdsLoad(document)) {
+        internal.load_waiting_on_delay = true;
+        traceLoadDelay(document, "the end waits for what the styles use (step 8)");
+        return true;
+    }
+    internal.ready_for_post_load_tasks = true;
+    return false;
 }
 
 /// The styles of `document` as it loads, where a window shows it
@@ -6504,12 +6575,18 @@ fn styleAsItLoads(document: *runtime.Instance) void {
 /// which dispatched both).
 fn completeLoadingWithChild(container: *runtime.Instance) void {
     const document = (interfaces.Node.get_ownerDocument(container) catch null) orelse return;
-    const internal = getInternal(document) orelse return;
-    if (internal.pending_load_token == 0) return;
-    if (!isShownByItsWindow(document)) return;
+    if (!takeQueuedLoad(document) or stylesHoldLoad(document)) return;
+    completeLoading(document);
+}
+
+/// Whether "the end" has queued the load of `document`: it is the caller's then,
+/// to complete in its own task, and the queued one finds nothing to do.
+fn takeQueuedLoad(document: *runtime.Instance) bool {
+    const internal = getInternal(document) orelse return false;
+    if (internal.pending_load_token == 0 or !isShownByItsWindow(document)) return false;
     internal.early_load_token = internal.pending_load_token;
     internal.pending_load_token = 0;
-    completeLoading(document);
+    return true;
 }
 
 /// "The end" step 9's task: readiness "complete", load at the window, the
@@ -6553,9 +6630,6 @@ fn completeLoading(document: *runtime.Instance) void {
         return;
     };
     traceLoadDelay(document, "load (step 9)");
-    // What was loaded since the parser ended has its part in the page's styles
-    // before the page hears of it.
-    styleAsItLoads(document);
     @import("dom").long_tasks.another(document);
     // Step 9.1: "Update the current document readiness to "complete"."
     updateReadiness(document, ._complete_);
@@ -6966,6 +7040,7 @@ pub fn setContentType(instance: *runtime.Instance, content_type: []const u8) !vo
 
 const dom_document_scripts = @import("dom").document_scripts;
 const dom_document_modules = @import("dom").document_modules;
+const dom_import_map = @import("dom").import_map;
 const dom_document_browsing_context = @import("dom").document_browsing_context;
 
 /// Install the hooks html's script processing model reaches a Document's
@@ -6987,12 +7062,9 @@ fn installScriptHooks() void {
         .get_module = &getModule,
         .set_module = &setModuleStep,
         .set_module_dispose_function = &setModuleDisposeFunction,
-        .import_map_acquired = &hasImportMapAcquired,
-        .acquire_import_map = &setImportMapAcquired,
-        .add_import_mapping = &addImportMappingStep,
-        .add_scoped_import_mapping = &addScopedImportMappingStep,
-        .resolve_import_specifier = &resolveImportSpecifier,
-        .add_integrity_mapping = &addIntegrityMappingStep,
+        .merge_import_map = &mergeImportMapStep,
+        .find_import = &findImportStep,
+        .note_resolved = &noteResolvedStep,
         .resolve_module_integrity = &resolveModuleIntegrityStep,
         .get_loader = &moduleLoaderOf,
         .set_loader = &setModuleLoader,
@@ -7051,31 +7123,31 @@ fn visitRealmModuleLoaders(realm: runtime.Context, visit: dom_document_modules.V
     }
 }
 
-fn addImportMappingStep(instance: *runtime.Instance, specifier: []const u8, resolved_url: []const u8) dom_document_modules.Error!void {
-    return addImportMapping(instance, specifier, resolved_url);
-}
-
-/// HTML merge existing and new import maps step 5. A later map never
-/// replaces an entry, including one whose integrity is the empty string.
-fn addIntegrityMappingStep(instance: *runtime.Instance, url: []const u8, integrity: []const u8) dom_document_modules.Error!void {
+/// dom.document_modules: "merge existing and new import maps".
+fn mergeImportMapStep(instance: *runtime.Instance, map: *dom_import_map.ImportMap) dom_document_modules.Error!void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     const rare = try internal.ensureRareData(instance);
-    if (rare.import_map_integrity.contains(url)) return;
-    const owned_url = try internal.allocator.dupe(u8, url);
-    errdefer internal.allocator.free(owned_url);
-    const owned_integrity = try internal.allocator.dupe(u8, integrity);
-    errdefer internal.allocator.free(owned_integrity);
-    try rare.import_map_integrity.put(owned_url, owned_integrity);
+    return rare.import_map.merge(internal.allocator, map, &rare.resolved_names);
+}
+
+/// dom.document_modules: what the import map says of `name`. No map was ever added, and no module resolved a name: nothing.
+fn findImportStep(instance: *runtime.Instance, name: []const u8, base: []const u8, in_folders: bool) ?dom_import_map.Match {
+    const internal = getInternal(instance) orelse return null;
+    const rare = internal.rareData() orelse return null;
+    return rare.import_map.find(name, base, in_folders);
+}
+
+/// dom.document_modules: "add module to resolved module set".
+fn noteResolvedStep(instance: *runtime.Instance, base: []const u8, name: []const u8, in_folders: bool) dom_document_modules.Error!void {
+    const internal = getInternal(instance) orelse return error.InvalidStateError;
+    const rare = try internal.ensureRareData(instance);
+    return rare.resolved_names.add(internal.allocator, base, name, in_folders);
 }
 
 fn resolveModuleIntegrityStep(instance: *runtime.Instance, url: []const u8) ?[]const u8 {
     const internal = getInternal(instance) orelse return null;
     const rare = internal.rareData() orelse return null;
-    return rare.import_map_integrity.get(url);
-}
-
-fn addScopedImportMappingStep(instance: *runtime.Instance, scope_prefix: []const u8, specifier: []const u8, resolved_url: []const u8) dom_document_modules.Error!void {
-    return addScopedImportMapping(instance, scope_prefix, specifier, resolved_url);
+    return rare.import_map.integrity.get(url);
 }
 
 // =============================================================================
@@ -7260,124 +7332,6 @@ pub fn setModuleDisposeFunction(instance: *runtime.Instance, dispose_fn: ?dom_do
     if (getInternal(instance)) |internal| {
         internal.dispose_module_fn = dispose_fn;
     }
-}
-
-// =============================================================================
-// Import Map Management (HTML Standard §8.1.6)
-// =============================================================================
-
-/// Check if import map has been acquired
-/// Spec: https://html.spec.whatwg.org/multipage/webappapis.html#import-map
-///
-/// Once an import map is acquired, subsequent import maps are ignored.
-pub fn hasImportMapAcquired(instance: *runtime.Instance) bool {
-    const internal = getInternal(instance) orelse return false;
-    return internal.import_map_acquired;
-}
-
-/// Mark import map as acquired
-pub fn setImportMapAcquired(instance: *runtime.Instance) void {
-    if (getInternal(instance)) |internal| {
-        internal.import_map_acquired = true;
-    }
-}
-
-/// Add an import mapping
-/// Spec: https://html.spec.whatwg.org/multipage/webappapis.html#import-map
-///
-/// Maps a bare specifier to a resolved URL.
-pub fn addImportMapping(instance: *runtime.Instance, specifier: []const u8, resolved_url: []const u8) !void {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const rare = try internal.ensureRareData(instance);
-
-    // Clone strings for storage
-    const owned_specifier = try internal.allocator.dupe(u8, specifier);
-    errdefer internal.allocator.free(owned_specifier);
-
-    const owned_url = try internal.allocator.dupe(u8, resolved_url);
-    errdefer internal.allocator.free(owned_url);
-
-    // An existing mapping is replaced in its slot - the new key is equal to
-    // the old one, so it hashes the same - rather than removed and put
-    // again: nothing is ever removed from the map, so it leaves no
-    // tombstone (tools/lint_tombstones.zig).
-    if (rare.import_map_imports.getEntry(specifier)) |entry| {
-        internal.allocator.free(entry.value_ptr.*);
-        internal.allocator.free(entry.key_ptr.*);
-        entry.key_ptr.* = owned_specifier;
-        entry.value_ptr.* = owned_url;
-        return;
-    }
-
-    try rare.import_map_imports.put(owned_specifier, owned_url);
-}
-
-/// Resolve an import specifier using the import map
-/// Spec: https://html.spec.whatwg.org/multipage/webappapis.html#resolve-a-module-specifier
-///
-/// Returns the resolved URL if found in the import map, null otherwise.
-pub fn resolveImportSpecifier(instance: *runtime.Instance, specifier: []const u8, referrer_url: []const u8) ?[]const u8 {
-    const internal = getInternal(instance) orelse return null;
-    // No mapping was ever added: no import map to resolve with.
-    const rare = internal.rareData() orelse return null;
-
-    // Step 1: Check scopes (more specific takes precedence)
-    // Find the longest matching scope prefix
-    var best_scope: ?[]const u8 = null;
-    var best_scope_len: usize = 0;
-
-    var scope_it = rare.import_map_scopes.keyIterator();
-    while (scope_it.next()) |scope_key| {
-        if (std.mem.startsWith(u8, referrer_url, scope_key.*)) {
-            if (scope_key.len > best_scope_len) {
-                best_scope = scope_key.*;
-                best_scope_len = scope_key.len;
-            }
-        }
-    }
-
-    // Check the matching scope's mappings
-    if (best_scope) |scope| {
-        if (rare.import_map_scopes.get(scope)) |scope_map| {
-            if (scope_map.get(specifier)) |resolved| {
-                return resolved;
-            }
-        }
-    }
-
-    // Step 2: Check top-level imports
-    return rare.import_map_imports.get(specifier);
-}
-
-/// Add a scoped import mapping
-/// Spec: https://html.spec.whatwg.org/multipage/webappapis.html#import-map
-pub fn addScopedImportMapping(
-    instance: *runtime.Instance,
-    scope_prefix: []const u8,
-    specifier: []const u8,
-    resolved_url: []const u8,
-) !void {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const rare = try internal.ensureRareData(instance);
-
-    // Get or create the scope map
-    const scope_map_ptr = rare.import_map_scopes.getPtr(scope_prefix) orelse blk: {
-        const owned_scope = try internal.allocator.dupe(u8, scope_prefix);
-        errdefer internal.allocator.free(owned_scope);
-
-        const new_map = std.StringHashMap([]const u8).init(internal.allocator);
-        try rare.import_map_scopes.put(owned_scope, new_map);
-        break :blk rare.import_map_scopes.getPtr(scope_prefix).?;
-    };
-
-    // Clone strings for storage
-    const owned_specifier = try internal.allocator.dupe(u8, specifier);
-    errdefer internal.allocator.free(owned_specifier);
-
-    const owned_url = try internal.allocator.dupe(u8, resolved_url);
-    errdefer internal.allocator.free(owned_url);
-
-    try scope_map_ptr.put(owned_specifier, owned_url);
 }
 
 // =============================================================================

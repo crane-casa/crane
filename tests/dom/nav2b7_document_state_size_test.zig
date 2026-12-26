@@ -39,8 +39,8 @@ test "Document's state stays inside the arena's exact classes, its block within 
 /// nothing set (gone).
 const rare_or_gone = .{
     "string_pool",                "csp_self_origin",
-    "import_map_imports",         "import_map_integrity",
-    "import_map_scopes",          "prefetch_hints",
+    "import_map",                 "import_map_acquired",
+    "resolved_names",             "prefetch_hints",
     "frozen_base_url",            "pragma_language",
     "target_element",             "hovered_element",
     "pointed_element",            "activated_element",
