@@ -5454,6 +5454,37 @@ test "a container of columns is parted in those around it or not by how many the
     try testing.expectEqual(Rect{ .x = 0, .y = 0, .width = 50, .height = 40 }, try f.rect(last));
 }
 
+test "a foreignObject stands across no columns, whatever its style says: a box that its drawing is in is as high as all that is in it, however often it was asked (GitHub #1372)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    f.tree.draws = true;
+    _, const body = try test_tree.page(&f.tree);
+    var columns = sized(test_tree.block(), 200, null);
+    columns.column_count = 2;
+    columns.column_gap = LayoutLength.fixed(0);
+    const container = try f.tree.element(body, "div", columns);
+    const parted = try f.tree.element(container, "div", sized(test_tree.block(), null, 100));
+    const drawing = try f.tree.element(parted, "svg", sized(test_tree.block(), 50, 30));
+    f.tree.at(drawing).namespace = .svg;
+    var across = test_tree.block();
+    across.column_span = true;
+    const shown = try f.tree.element(drawing, "foreignObject", across);
+    f.tree.at(shown).foreign = .{ .width = 40, .height = 20, .matrix = .{ .a = 1, .b = 0, .c = 0, .d = 1, .e = 0, .f = 0 } };
+    _ = try f.tree.element(parted, "div", sized(test_tree.block(), 10, 90));
+    try f.start();
+    const read = struct {
+        fn high(of: *Fixture, id: u64) f64 {
+            return of.layout.layoutBox(TestTree.document, .{ .id = id }).?.scroll_height;
+        }
+    };
+    try testing.expectEqual(@as(f64, 120), read.high(&f, parted));
+    // Something is laid out, and nothing in the container.
+    const beside = try f.tree.element(body, "div", sized(test_tree.block(), null, 10));
+    f.inserted(body, beside);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 120), read.high(&f, parted));
+}
+
 test "fuzz (version 34): columns in one another, in floats, items and positioned boxes, whose contents come, go, grow and ask for breaks: every box has its pieces where the whole layout has them, and is hit there (GitHub #1372)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1372);
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 34, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
