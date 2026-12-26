@@ -755,6 +755,9 @@ fn applyEffect(allocator: Allocator, effect: *model.Effect, base: *const Compute
             const l = style.physical(entry.typed.longhand);
             if (interpolation.animationType(l) == .not_animatable) continue;
             if (isEarly(l) != (round == .early)) continue;
+            // What is on top is the user agent's to say, by an important rule for every element (CSS Position 4 3.4), which stands before every effect
+            // (GitHub #1775); a transition of the property itself is what the same section allows.
+            if (l == .overlay and !@import("css_transitions.zig").isOwnTransitionOf(effect, l)) continue;
             const v = style.get(l);
             v.retain();
             computed_values.append(allocator, .{ .frame = frame_index, .longhand = l, .value = v }) catch |err| {

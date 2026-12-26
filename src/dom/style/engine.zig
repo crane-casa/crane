@@ -7505,8 +7505,8 @@ fn sizeOf(res: *Resolution, container: *runtime.Instance) ?*container_sizes.Reco
 ///
 /// `base` is the caller's (borrowed). The CSS transitions with an owning
 /// element composite into a block of their own at the transitions level,
-/// above every important declaration (CSS Transitions 2 4.2; Blink's
-/// active_interpolations_for_transitions beside those for animations).
+/// above every important declaration but the user agent's (CSS Transitions 2 4.2;
+/// Blink's active_interpolations_for_transitions beside those for animations).
 fn resolveAnimated(res: *Resolution, element: *runtime.Instance, pseudo: ?[]const u8, ctx: css.cascade.Context, base: *const ComputedStyle) Error!?*ComputedStyle {
     var above: AboveCascade = .{ .ctx = ctx, .matched = res.matched.items, .inherits = &res.parent_non_inherited };
     const cascader: animations.effect_stack.Cascader = .{ .context = &above, .cascadeAbove = AboveCascade.run };
@@ -7596,7 +7596,7 @@ const AboveCascade = struct {
         }
         // GH #609: the keyframe block's declarations resolve tree-scoped
         // names in its @keyframes rule's tree (CSS Scoping 3).
-        extended[len] = .{ .block = block, .source = .{ .origin = .transition, .tree_scope = .{ .serial = block_scope } } };
+        extended[len] = .{ .block = block, .source = .{ .origin = .keyframe, .tree_scope = .{ .serial = block_scope } } };
         var deps: css.cascade.Dependencies = .{};
         var recording = self.ctx;
         recording.dependencies = &deps;
