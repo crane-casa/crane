@@ -186,3 +186,105 @@ test "a box that begins to hold and to stack is laid out again for what is posit
     try f.expectWhole();
     try expectRect(&f, held, 4, 3, 5, 5);
 }
+
+/// What the source does for an answer, as Crane's may (GitHub #1646): a style that it reads makes the layout an old one, and wants to know then how large a
+/// size container is (dom.style.engine `readUnsized`).
+const Reads = struct {
+    f: *Fixture,
+    other: u64,
+    count: usize = 0,
+
+    fn first(context: *anyopaque) void {
+        const self: *Reads = @ptrCast(@alignCast(context));
+        const layout = &self.f.layout;
+        if (self.f.doc().in_pass) return;
+        self.count += 1;
+        const style = &self.f.tree.at(self.other).style;
+        style.height = LayoutLength.fixed(style.height.px + 1);
+        self.f.restyled(self.other);
+        // Nobody says what else may be another one: the document is laid out whole.
+        self.f.tree.touchDocument();
+        layout.makeCurrent(TestTree.document);
+        _ = layout.layoutBox(TestTree.document, .{ .id = self.other });
+    }
+};
+
+const Asks = enum { transform, corners, clip_path, foreign_object };
+
+/// A box that the source is asked about, with one in it, and one behind them whose style is the one that changes.
+fn asked(f: *Fixture, asks: Asks) !struct { box: u64, inner: u64, reads: Reads } {
+    _, const body = try test_tree.page(&f.tree);
+    var style = sized(100, 60);
+    if (asks == .transform) style = transformed(style);
+    style.clip_path = asks == .clip_path;
+    const box = if (asks == .foreign_object) drawing: {
+        f.tree.draws = true;
+        const svg = try f.tree.element(body, "svg", style);
+        f.tree.at(svg).namespace = .svg;
+        const shown = try f.tree.element(svg, "foreignObject", test_tree.block());
+        f.tree.at(shown).foreign = .{ .width = 100, .height = 60, .matrix = .{ .a = 1, .b = 0, .c = 0, .d = 1, .e = 0, .f = 0 } };
+        break :drawing shown;
+    } else try f.tree.element(body, "div", style);
+    f.tree.at(box).clip = .{ .width = 100, .height = 60 };
+    if (asks == .corners) f.tree.at(box).corners = .{ .radii = @splat(.{ 10, 10 }) };
+    const inner = try f.tree.element(box, "div", sized(100, 60));
+    const other = try f.tree.element(body, "div", sized(10, 10));
+    try f.start();
+    return .{ .box = box, .inner = inner, .reads = .{ .f = f, .other = other } };
+}
+
+/// Nothing was laid out for the answers, and the next read has what they changed.
+fn expectStood(f: *Fixture, reads: *const Reads, passes: u64) !void {
+    f.tree.answers = null;
+    try testing.expect(reads.count > 0);
+    try testing.expectEqual(passes, f.layout.passes);
+    try testing.expectEqual(@as(f64, @floatFromInt(10 + reads.count)), (try f.rect(reads.other)).height);
+    try testing.expectEqual(passes + 1, f.layout.passes);
+}
+
+fn expectHitStands(asks: Asks) !void {
+    var f = try Fixture.init();
+    defer f.deinit();
+    var page = try asked(&f, asks);
+    f.tree.answers = .{ .context = &page.reads, .reads = Reads.first };
+    const passes = f.layout.passes;
+    try expectHit(&f, 50, 30, page.inner);
+    try expectStood(&f, &page.reads, passes);
+}
+
+test "a hit test has the boxes that it began with, whatever the source reads to say what moves one" {
+    try expectHitStands(.transform);
+}
+
+test "a hit test has the boxes that it began with, whatever the source reads to say how round one is" {
+    try expectHitStands(.corners);
+}
+
+test "a hit test has the boxes that it began with, whatever the source reads to say what a clip path leaves" {
+    try expectHitStands(.clip_path);
+}
+
+test "a hit test has the boxes that it began with, whatever the source reads to say where a drawing has one" {
+    try expectHitStands(.foreign_object);
+}
+
+test "a read of a moved box has the boxes that it began with, whatever the source reads to say what moves it" {
+    for ([_]Asks{ .transform, .foreign_object }) |asks| {
+        for (0..4) |read| {
+            var f = try Fixture.init();
+            defer f.deinit();
+            var page = try asked(&f, asks);
+            f.tree.answers = .{ .context = &page.reads, .reads = Reads.first };
+            const passes = f.layout.passes;
+            const document = TestTree.document;
+            const inner: platform.LayoutNode = .{ .id = page.inner };
+            switch (read) {
+                0 => try expectRect(&f, page.inner, 0, 0, 100, 60),
+                1 => _ = f.layout.layoutBox(document, .{ .id = f.tree.at(page.box).parent }).?,
+                2 => try testing.expectEqual(Rect{ .x = 1, .y = 2 }, f.layout.mapRect(document, inner, .{ .x = 1, .y = 2 }, .into).?),
+                else => try testing.expectEqual(Rect{ .x = 1, .y = 2 }, f.layout.mapRect(document, inner, .{ .x = 1, .y = 2 }, .out_of).?),
+            }
+            try expectStood(&f, &page.reads, passes);
+        }
+    }
+}
