@@ -3114,6 +3114,48 @@ test "a size of `stretch` across a line is the line's (CSS Sizing 4 `stretch`; C
             .browser = "c=0,0,100,20 | a=0,0,100,10 | b=0,10,100,10",
         },
         .{
+            .what = "a least height of it goes through the ratio of a picture (all three)",
+            .page =
+            \\<div t=c style="display:flex;height:42px"><canvas t=d width=20 height=10 style="min-height:stretch;max-height:fit-content"></canvas></div>
+            ,
+            .browser = "c=0,0,400,42 | d=0,0,84,42",
+        },
+        .{
+            .what = "... and through that of a box, whatever height that says (Chrome 160 and Safari 27.3)",
+            .page =
+            \\<div t=c style="display:flex;height:42px"><div t=d style="aspect-ratio:2;height:20px;min-height:stretch"></div></div>
+            ,
+            .browser = "c=0,0,400,42 | d=0,0,84,42",
+        },
+        .{
+            .what = "... of a picture that is not stretched",
+            .page =
+            \\<div t=c style="display:flex;height:42px"><canvas t=d width=20 height=10 style="align-self:start;min-height:stretch"></canvas></div>
+            ,
+            .browser = "c=0,0,400,42 | d=0,0,84,42",
+        },
+        .{
+            .what = "... of a box that is not",
+            .page =
+            \\<div t=c style="display:flex;height:42px"><div t=d style="aspect-ratio:2;align-self:start;min-height:stretch;max-height:10px"></div></div>
+            ,
+            .browser = "c=0,0,400,42 | d=0,0,84,42",
+        },
+        .{
+            .what = "... and a least width, in a column",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;width:100px"><canvas t=d width=20 height=10 style="width:stretch;min-width:stretch;max-width:10px"></canvas></div>
+            ,
+            .browser = "c=0,0,100,50 | d=0,0,100,50",
+        },
+        .{
+            .what = "... of a box",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;width:100px"><div t=d style="aspect-ratio:2;min-width:stretch;max-width:10px"></div></div>
+            ,
+            .browser = "c=0,0,100,50 | d=0,0,100,50",
+        },
+        .{
             .what = "along the line it is the container's, and the item shrinks",
             .page =
             \\<div t=c style="display:flex;flex-direction:column;height:50px"><div t=a style="height:stretch">A</div><div t=b>B</div></div>

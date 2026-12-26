@@ -8324,6 +8324,79 @@ test "what stands at the very end of a column, where the lengths above it add up
     });
 }
 
+test "a positioned box that was met in a container in the columns, and that this holds or a box around it, counts for how high they are (CSS Fragmentation 3 2.2, 5.5; CSS Multicol 1 7.1)" {
+    // (Chrome 160. Firefox 162 has the box that holds it in each column that it goes on in; Safari 27.3 has some lines half a pixel or one lower.)
+    try test_page.expectPieces(&.{
+        .{
+            .what = "a height",
+            .page =
+            \\<div t=m style="columns:2;column-gap:0;width:200px"><div t=c style="columns:1;column-gap:0;position:relative"><i t=p style="position:absolute;top:0;left:0;width:10px;height:40px"></i></div></div>
+            ,
+            .browser = "m=0,0,200,20 | c=0,0,100,0 | p=0,0,10,20 + 100,0,10,20",
+        },
+        .{
+            .what = "a break in it that is asked for",
+            .page =
+            \\<div t=m style="columns:2;column-gap:0;width:200px"><div t=c style="columns:1;column-gap:0;position:relative"><div t=p style="position:absolute;width:30px"><div t=a style="break-after:column">AA</div><div t=b>BB</div></div></div></div>
+            ,
+            .browser = "m=0,0,200,10 | c=0,0,100,0 | p=0,0,30,10 + 100,0,30,10 | a=0,0,30,10 | b=100,0,30,10",
+        },
+        .{
+            .what = "lines, below another one",
+            .page =
+            \\<div t=m style="columns:2;column-gap:0;width:200px"><div t=c style="columns:2;column-gap:0;position:relative">x<div t=p style="position:absolute;width:30px"><div t=a>AA</div><div t=b>BB</div></div></div></div>
+            ,
+            .browser = "m=0,0,200,20 | c=0,0,100,10 | p=0,10,30,10 + 100,0,30,10 | a=0,10,30,10 | b=100,0,30,10",
+        },
+        .{
+            .what = "... in the second one that begins below a line",
+            .page =
+            \\<div t=m style="columns:2;column-gap:0;width:200px">x<div t=c style="columns:2;column-gap:0;position:relative"><div t=p style="position:absolute;width:30px"><div t=a>AA</div><div t=b>BB</div></div></div></div>
+            ,
+            .browser = "m=0,0,200,20 | c=0,10,100,0 | p=0,10,30,10 + 100,0,30,10 | a=0,10,30,10 | b=100,0,30,10",
+        },
+        .{
+            .what = "higher than what is beside it",
+            .page =
+            \\<div t=m style="columns:2;column-gap:0;width:200px"><div t=z style="height:20px"></div><div t=c style="columns:2;column-gap:0;position:relative"><div t=y style="height:20px"></div><i t=p style="position:absolute;top:0;left:0;width:10px;height:60px"></i></div></div>
+            ,
+            .browser = "m=0,0,200,40 | z=0,0,100,20 | c=0,20,100,10 | y=0,20,50,10 + 50,20,50,10 | p=0,20,10,20 + 100,0,10,40",
+        },
+        .{
+            .what = "a menu below it",
+            .page =
+            \\<div t=m style="columns:3;column-gap:0;width:300px"><div t=c style="columns:1;column-gap:0;position:relative"><div t=y style="height:30px"></div><i t=p style="position:absolute;top:100%;left:0;width:10px;height:30px"></i></div></div>
+            ,
+            .browser = "m=0,0,300,20 | c=0,0,100,20 + 100,0,100,10 | y=0,0,100,20 + 100,0,100,10 | p=100,10,10,10 + 200,0,10,20",
+        },
+        .{
+            .what = "a box around the container holds it",
+            .page =
+            \\<div style="columns:2;column-gap:0;width:300px"><div t=h style="position:relative;width:100px"><div t=c style="columns:2;column-gap:0;width:100px">x<div t=p style="position:absolute;width:30px"><div t=a>AA</div><div t=b>BB</div></div></div></div></div>
+            ,
+            .browser = "h=0,0,100,10 | c=0,0,100,10 | p=0,10,30,10 + 150,0,30,10 | a=0,10,30,10 | b=150,0,30,10",
+        },
+        .{
+            .what = "one in it, which that holds",
+            .page =
+            \\<div t=m style="columns:2;column-gap:0;width:200px"><div t=c style="columns:2;column-gap:0;position:relative"><div t=p style="position:absolute;width:30px"><div t=a style="position:relative">AA<div t=q style="position:absolute;top:0;left:30px;width:10px;height:50px"></div></div></div></div></div>
+            ,
+            .browser = "m=0,0,200,25 | c=0,0,100,0 | p=0,0,30,10 | a=0,0,30,10 | q=30,0,10,25 + 130,0,10,25",
+        },
+    });
+}
+
+test "a break that is asked for in a positioned box, where nothing in the columns has a height: what is above it has none either (CSS Fragmentation 3 3.1)" {
+    // (Chrome 160 has a break there too, below a column that is 1px high; in Firefox 162 and Safari 27.3 the box is in one column.)
+    try test_page.expectPieces(&.{.{
+        .what = "two boxes with nothing in them",
+        .page =
+        \\<div t=m style="columns:2;column-gap:0;width:200px"><div style="position:relative"><div t=p style="position:absolute;width:30px"><div t=a style="break-after:column"></div><div t=b></div></div></div></div>
+        ,
+        .browser = "m=0,0,200,0 | p=0,0,30,0 + 100,0,30,0 | a=0,0,30,0 | b=100,0,30,0",
+    }});
+}
+
 test "how large a box in columns says that it is, and how far it can be scrolled: what is in it counts one below the other (CSSOM View 1 6, 7; GitHub #1372)" {
     // scrollWidth, scrollHeight, clientWidth, clientHeight, offsetLeft, offsetTop, offsetWidth and offsetHeight of each box. Chrome 160 has these but where a
     // row says it. Firefox 162 has the same offsets, and how large the first piece of a box is for the first four. Safari 27.3 has the same first four, and
