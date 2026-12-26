@@ -563,7 +563,7 @@ fn fillLikeAnImage(random: std.Random, out: []u8, kind: u8) void {
         },
         // Few values, some of them much rarer than others: codes of every length.
         2 => for (out) |*byte| {
-            byte.* = @ctz(random.int(u64) | 1 << 40) * 5;
+            byte.* = @as(u8, @ctz(random.int(u64) | 1 << 40)) * 5;
         },
         // A gradient's filtered rows, with noise now and then.
         else => for (out, 0..) |*byte, i| {
