@@ -2594,6 +2594,37 @@ test "a pseudo-element's content change lays out its line; one that appears gene
     try testing.expectEqual(full, f.layout.full_passes);
 }
 
+test "what is written in a pseudo-element that is a table, a flex or a grid container is what it was, and has a box or none as white space has (GitHub #1825)" {
+    for ([_]platform.LayoutDisplay.Inner{ .table, .flex, .grid, .flow }) |inner| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        const p = try f.tree.element(body, "div", test_tree.block());
+        var style = test_tree.block();
+        style.display.inner = inner;
+        const before = try f.tree.pseudo(p, .before, " ", style);
+        _ = try f.tree.text(p, "XX");
+        try f.start();
+        for ([_][]const u8{ " ", "XX", "XX XXX", "  ", "", " ", "X" }) |written| {
+            f.tree.at(before).text = written;
+            f.restyled(p);
+            try f.expectWhole();
+            // Another color for all: nothing is laid out again, and no box is made again.
+            const layouts = f.doc().tree.layouts;
+            const visits = f.visits();
+            f.mutated(body, .inherited);
+            try f.expectWhole();
+            try testing.expectEqual(layouts, f.doc().tree.layouts);
+            try testing.expectEqual(visits, f.visits());
+            // And another style of its own that is none to a layout.
+            f.restyled(p);
+            try f.expectWhole();
+            try testing.expectEqual(layouts, f.doc().tree.layouts);
+            try testing.expectEqual(visits, f.visits());
+        }
+    }
+}
+
 test "compacting the fragment list leaves no box pointing past its end: a box with no fragments keeps no place in it" {
     var tree: root.box_tree.Tree = .{};
     defer tree.deinit(testing.allocator);
