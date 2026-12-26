@@ -82,18 +82,20 @@ test "a client's headers are its last ones, without those that the handshake is 
         .extra_headers = &.{
             .{ .name = "x-test", .value = "worker" },
             .{ .name = "Host", .value = "other.test" },
-            .{ .name = "Cookie", .value = "a=1" },
-            .{ .name = "Sec-WebSocket-Protocol", .value = "chat" },
+            .{ .name = "connection", .value = "close" },
+            .{ .name = "Upgrade", .value = "h2c" },
+            .{ .name = "Content-Length", .value = "3" },
+            .{ .name = "Transfer-Encoding", .value = "chunked" },
+            .{ .name = "sec-websocket-protocol", .value = "chat" },
             .{ .name = "user-agent", .value = "Extra/1" },
+            .{ .name = "Cookie", .value = "a=1" },
         },
     });
     defer said.deinit(allocator);
     try std.testing.expectEqualStrings("Extra/1", said.user_agent.?);
     try std.testing.expectEqualStrings("pt-BR,pt;q=0.9", said.accept_language.?);
-    try std.testing.expectEqual(2, said.others.items.len);
-    try std.testing.expectEqualStrings("X-Test", said.others.items[0].name);
-    try std.testing.expectEqualStrings("worker", said.others.items[0].value);
-    try std.testing.expectEqualStrings("X-Tab", said.others.items[1].name);
+    const expected = [_]Header{ .{ .name = "X-Test", .value = "worker" }, .{ .name = "X-Tab", .value = "1" }, .{ .name = "Host", .value = "other.test" }, .{ .name = "Cookie", .value = "a=1" } };
+    try std.testing.expectEqualDeep(&expected, said.others.items);
 }
 
 test "a failed allocation leaves nothing of a client's headers" {

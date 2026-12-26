@@ -4,7 +4,8 @@
 //! socket refused it, and heard of another user agent than from the page.
 //!
 //! What Chrome for Testing 160.0.8195.19 sends for each of these is in wpt-results/lanes/cmds1/evidence/websocket/chrome160.txt; Firefox
-//! 162 and WebKit 27.2 send all of it for a page's socket (evidence/names/websocket-head-all.txt).
+//! 162 and WebKit 27.2 send all of it for a page's socket (evidence/names/websocket-head-all.txt). Of the headers that a page's script
+//! may not set, each of the three has its own (evidence/websocket/forbidden-all.txt); here a socket has what a fetch() has.
 
 const std = @import("std");
 const testing = std.testing;
@@ -16,6 +17,7 @@ const LoopbackListener = @import("loopback_listener").LoopbackListener;
 
 const pages = [_]events.Page{
     .{ "/page", "<!doctype html><title>page</title>", "" },
+    .{ "/said", events.echo, "" },
     // A worker opens the socket itself, or has a worker of its own do it.
     .{ "/worker.js", "onmessage = e => { const [address, nested] = e.data; if (nested) { const w = new Worker('/worker.js'); w.onmessage = m => postMessage(m.data); w.postMessage([address]) } else new WebSocket(address).onmessage = m => postMessage(m.data) }", "Content-Type: text/javascript\r\n" },
     .{ "/shared.js", "onconnect = e => { const port = e.ports[0]; port.onmessage = m => new WebSocket(m.data).onmessage = said => port.postMessage(said.data) }", "Content-Type: text/javascript\r\n" },
@@ -116,21 +118,18 @@ const Scene = struct {
         };
     }
 
-    /// `opener`'s handshake has each header of `expected` with that value, and only that one; null: it has none.
-    fn expect(self: *Scene, opener: Opener, expected: []const struct { []const u8, ?[]const u8 }) !void {
-        const head = try self.heard(opener);
-        for (expected) |row| {
-            errdefer std.debug.print("{t}, {s}:\n{s}\n", .{ opener, row[0], head });
-            try testing.expectEqualDeep(row[1], events.header(head, row[0]));
-            var count: usize = 0;
-            var lines = std.mem.splitSequence(u8, head, "\r\n");
-            while (lines.next()) |line| {
-                if (line.len > row[0].len and line[row[0].len] == ':' and std.ascii.startsWithIgnoreCase(line, row[0])) count += 1;
-            }
-            try testing.expectEqual(@intFromBool(row[1] != null), count);
-        }
+    fn expect(self: *Scene, opener: Opener, expected: []const Row) !void {
+        try expectIn(@tagName(opener), try self.heard(opener), expected);
     }
 };
+
+const Row = struct { []const u8, ?[]const u8 };
+
+/// The request `head`, `whose`, has each header of `expected` once; null: none of that name.
+fn expectIn(whose: []const u8, head: []const u8, expected: []const Row) !void {
+    errdefer std.debug.print("{s}\n", .{whose});
+    for (expected) |row| try events.expectHeader(head, row[0], row[1]);
+}
 
 const headers = "Network.setExtraHTTPHeaders";
 const user_agent = "Emulation.setUserAgentOverride";
@@ -158,46 +157,88 @@ test "a WebSocket of a page, of its frame and of its workers opens with the head
     try scene.expect(.page, &.{ .{ "X-Test", null }, .{ "Authorization", null }, .{ "User-Agent", own }, .{ "Accept-Language", "en-US,en;q=0.9" } });
 }
 
-test "a client's headers take the place of the browser's own in a handshake, but for those that the handshake is made of" {
+test "a client's headers are in a WebSocket's handshake as they are in a fetch() of the page's, the server's address, the origin and the cookies too" {
     var scene: Scene = .{};
     try scene.start();
     defer scene.stop();
     _ = try scene.page.says("document.cookie = 'jar=1'");
-    const before = try scene.heard(.page);
+    try scene.expect(.page, &.{ .{ "Cookie", "jar=1" }, .{ "Origin", scene.fx.origin }, .{ "Referer", null } });
     _ = try scene.page.ok(headers, .{
         .headers = .{
             .@"User-Agent" = "Extra/1",
             .@"accept-language" = "xx",
             .@"Cache-Control" = "max-age=0",
             .Accept = "text/x",
-            // Chrome 160 leaves the first six out, and opens no socket at all with one of the others.
+            .Host = "other.test",
             .Origin = "http://other.test",
             .Cookie = "mine=2",
-            .Connection = "close",
-            .Referer = "http://other.test/",
-            .@"Sec-WebSocket-Version" = "8",
-            .@"Sec-WebSocket-Protocol" = "chat",
-            .Host = "other.test",
-            .Upgrade = "h2c",
-            .@"Sec-WebSocket-Key" = "AAAAAAAAAAAAAAAAAAAAAA==",
+            .Referer = "http://other.test/page",
+            .@"Sec-Test" = "a",
+            .@"Proxy-Test" = "b",
+            .@"Sec-Fetch-Mode" = "navigate",
+            .@"Sec-Fetch-Dest" = "document",
             .@"Proxy-Authorization" = "Basic x",
         },
     });
-    try scene.expect(.page, &.{
+    const given = [_]Row{
         .{ "User-Agent", "Extra/1" },
         .{ "Accept-Language", "xx" },
         .{ "Cache-Control", "max-age=0" },
         .{ "Accept", "text/x" },
-        .{ "Origin", events.header(before, "Origin") },
-        .{ "Cookie", events.header(before, "Cookie") },
+        .{ "Host", "other.test" },
+        .{ "Origin", "http://other.test" },
+        // In the place of the jar's, not beside them.
+        .{ "Cookie", "mine=2" },
+        .{ "Referer", "http://other.test/page" },
+        .{ "Sec-Test", "a" },
+        .{ "Proxy-Test", "b" },
+        // What the browser says of each request, and what is for a proxy alone (RFC 9110 11.7.2).
+        .{ "Sec-Fetch-Dest", "empty" },
+        .{ "Proxy-Authorization", null },
+    };
+    try expectIn("a fetch()", try scene.page.says("fetch('/said').then(answer => answer.text())"), &(given ++ [_]Row{.{ "Sec-Fetch-Mode", "cors" }}));
+    for ([_]Opener{ .page, .worker }) |opener| try scene.expect(opener, &(given ++ [_]Row{.{ "Sec-Fetch-Mode", "websocket" }}));
+}
+
+test "what a WebSocket's handshake is made of is not a client's to say, and the page's console names what was left out" {
+    var scene: Scene = .{};
+    try scene.start();
+    defer scene.stop();
+    _ = try scene.page.ok("Log.enable", .{});
+    _ = try scene.page.ok(headers, .{ .headers = .{ .@"X-Test" = "yes" } });
+    const before = scene.fx.rec.log.items.len;
+    try scene.expect(.page, &.{.{ "X-Test", "yes" }});
+    _ = try scene.page.ok(headers, .{
+        .headers = .{
+            .@"X-Test" = "yes",
+            .connection = "close",
+            .Upgrade = "h2c",
+            .@"Content-Length" = "3",
+            .@"Transfer-Encoding" = "chunked",
+            // The server answers with the key that it has heard, and the browser asks for its own.
+            .@"Sec-WebSocket-Key" = "AAAAAAAAAAAAAAAAAAAAAA==",
+            .@"Sec-WebSocket-Version" = "8",
+            .@"Sec-WebSocket-Protocol" = "chat",
+        },
+    });
+    for (0..2) |_| try scene.expect(.page, &.{
+        .{ "X-Test", "yes" },
         .{ "Connection", "Upgrade" },
-        .{ "Referer", null },
+        .{ "Upgrade", "websocket" },
+        .{ "Content-Length", null },
+        .{ "Transfer-Encoding", null },
         .{ "Sec-WebSocket-Version", "13" },
         .{ "Sec-WebSocket-Protocol", null },
-        .{ "Host", events.header(before, "Host") },
-        .{ "Upgrade", "websocket" },
-        .{ "Proxy-Authorization", null },
     });
+    // Once for each socket that lost some, and not a word of the first one, which lost none.
+    var from = before;
+    for (0..2) |_| {
+        from = try scene.page.hears("Log.entryAdded", from, &.{}) + 1;
+        const entry = cdp.at(scene.fx.rec.at(from - 1), "params.entry").?;
+        try testing.expectEqualStrings("warning", cdp.stringAt(entry, "level").?);
+        try testing.expectEqualStrings(try scene.page.format("WebSocket connection to 'ws://127.0.0.1:{d}/': a handshake has its own connection, Upgrade, Content-Length, Transfer-Encoding, Sec-WebSocket-Key, Sec-WebSocket-Version, Sec-WebSocket-Protocol. The client's were left out.", .{scene.peer.listener.port()}), cdp.stringAt(entry, "text").?);
+    }
+    try testing.expectEqual(2, scene.fx.rec.countEvents("Log.entryAdded", scene.page.session, before, &.{}));
 }
 
 test "a client is told of its own headers in the handshake as they were sent" {

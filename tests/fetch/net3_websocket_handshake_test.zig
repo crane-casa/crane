@@ -56,6 +56,16 @@ test "what a DevTools client adds is after User-Agent, as in Chrome 160, and its
     try testing.expectEqualStrings("GET / HTTP/1.1\r\nHost: a.test\r\nConnection: Upgrade\r\nUser-Agent: UA\r\nX-A: 1\r\naccept: text/x\r\nX-B: \r\nUpgrade: websocket\r\nOrigin: https://a.test\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: k\r\n\r\n", out.items);
 }
 
+test "the server's address is the caller's own Host where it gives one" {
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(testing.allocator);
+    try handshake.writeRequest(testing.allocator, &out, .{ .host = "a.test", .port = 8666, .resource = "/" }, "k", "UA", null, &.{
+        .{ .name = "Origin", .value = "https://a.test" },
+        .{ .name = "host", .value = "other.test" },
+    });
+    try testing.expectEqualStrings("GET / HTTP/1.1\r\nHost: other.test\r\nConnection: Upgrade\r\nUser-Agent: UA\r\nAccept: */*\r\nUpgrade: websocket\r\nOrigin: https://a.test\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: k\r\n\r\n", out.items);
+}
+
 test "every field the caller gives takes Chrome's place, whatever order it came in" {
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(testing.allocator);
