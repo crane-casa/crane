@@ -24,6 +24,29 @@ fn answerTo(messages: []const std.json.Parsed(std.json.Value), id: i64) !Answer 
     return error.NeverAnswered;
 }
 
+/// `Runtime.evaluate` with `params` and `Runtime.enable` go to `session`, and the server has read both: the ids of the two.
+///
+/// In one write. After the first of two the system keeps the second back until the first has been acknowledged (RFC 1122 4.2.3.4), which may take 40 ms, and a
+/// worker that ended meanwhile has no session that could be asked.
+fn sendBoth(fx: *Fixture, session: []const u8, params: []const u8) ![2]i64 {
+    const client = fx.client.?;
+    const ids = [2]i64{ client.next_id, client.next_id + 1 };
+    client.next_id += ids.len;
+    var bytes: std.ArrayList(u8) = .empty;
+    defer bytes.deinit(testing.allocator);
+    for (ids, [_][]const u8{ "evaluate", "enable" }, [_][]const u8{ params, "{}" }) |id, method, given| {
+        const text = try std.fmt.allocPrint(testing.allocator, "{{\"id\":{d},\"method\":\"Runtime.{s}\",\"params\":{s},\"sessionId\":\"{s}\"}}", .{ id, method, given, session });
+        defer testing.allocator.free(text);
+        const frame = try cdp.maskedFrame(testing.allocator, 0x81, text);
+        defer testing.allocator.free(frame);
+        try bytes.appendSlice(testing.allocator, frame);
+    }
+    try client.sendRaw(bytes.items);
+    // It answers what it has read in turn.
+    (try fx.call("Browser.getVersion", "{}", "")).deinit();
+    return ids;
+}
+
 /// A worker runs `expression` for its client while `Runtime.enable` waits behind it; `end`, evaluated in the page once the worker says "in", ends it, or the
 /// expression does so by itself.
 fn endsWhileAsked(options: Fixture.Options, expression: []const u8, end: ?[]const u8) !void {
@@ -36,8 +59,7 @@ fn endsWhileAsked(options: Fixture.Options, expression: []const u8, end: ?[]cons
     const session = fixture.sessionOf(attached.value, &session_buffer);
     try fx.expectLog(1, "started");
 
-    const running = try fx.sendOnly("Runtime.evaluate", expression, session);
-    const waiting = try fx.sendOnly("Runtime.enable", "{}", session);
+    const running, const waiting = try sendBoth(&fx, session, expression);
     if (end) |source| {
         try fx.expectLog(2, "started,in");
         testing.allocator.free(try fx.evaluate(source));
