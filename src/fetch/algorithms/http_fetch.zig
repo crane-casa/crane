@@ -18,6 +18,7 @@ const Allocator = std.mem.Allocator;
 const internal_response = @import("../internal/response.zig");
 const origins = @import("../internal/origins.zig");
 const validation = @import("../internal/validation.zig");
+const HeaderList = @import("../internal/header_list.zig").HeaderList;
 const referrer_policy = @import("referrer_policy");
 const content_coding = @import("../content_coding/root.zig");
 const csp_check = @import("csp_check.zig");
@@ -1514,13 +1515,13 @@ fn appendBasicNamed(allocator: Allocator, added: *std.ArrayListUnmanaged(Network
 
 /// RFC 9110 challenge lists: commas inside quoted strings are not separators.
 /// Only Basic with a valid realm is supported; other schemes never prompt.
-fn basicChallengeRealm(allocator: Allocator, headers: *const @import("../internal/header_list.zig").HeaderList) !?[]u8 {
+fn basicChallengeRealm(allocator: Allocator, headers: *const HeaderList) !?[]u8 {
     return basicChallengeRealmOf(allocator, headers, "WWW-Authenticate");
 }
 
 /// The realm of the first Basic challenge of the `header_name` headers
 /// (`WWW-Authenticate`, or a proxy's `Proxy-Authenticate`).
-fn basicChallengeRealmOf(allocator: Allocator, headers: *const @import("../internal/header_list.zig").HeaderList, header_name: []const u8) !?[]u8 {
+fn basicChallengeRealmOf(allocator: Allocator, headers: *const HeaderList, header_name: []const u8) !?[]u8 {
     for (headers.iterator()) |header| {
         if (!std.ascii.eqlIgnoreCase(header.name, header_name)) continue;
         if (try basicRealmOfValue(allocator, header.value)) |realm| return realm;
@@ -1649,6 +1650,7 @@ fn basicRealmOfValue(allocator: Allocator, header_value: []const u8) !?[]u8 {
 /// a DevTools-changed body again.)
 fn httpRequestHeaders(allocator: Allocator, request: *InternalRequest, added: *std.ArrayListUnmanaged(NetworkRequest.Header)) !void {
     const list = &request.header_list;
+    const given = clientHeaders(request);
     // Whether this hop's URL is potentially trustworthy, decided once: the
     // Fetch Metadata headers (8.13), the codings Accept-Encoding offers (8.20)
     // and the client hints all depend on it.
@@ -1683,12 +1685,12 @@ fn httpRequestHeaders(allocator: Allocator, request: *InternalRequest, added: *s
     //       serialized and isomorphic encoded).
     if (request.referrer == .url) try addHeader(allocator, added, "Referer", request.referrer.url);
     // 8.12. Append a request `Origin` header for httpRequest.
-    if (try requestOriginHeader(allocator, request, request.referrer_policy)) |origin_value| {
+    if (!has(given, "Origin")) if (try requestOriginHeader(allocator, request, request.referrer_policy)) |origin_value| {
         added.append(allocator, .{ .name = "Origin", .value = origin_value }) catch |err| {
             allocator.free(origin_value);
             return err;
         };
-    }
+    };
     // 8.13. Append the Fetch metadata headers for httpRequest - to the
     //       request sent, as the headers above: each hop's own.
     var metadata_input = fetch_metadata.Input.of(request);
@@ -1745,17 +1747,31 @@ fn httpRequestHeaders(allocator: Allocator, request: *InternalRequest, added: *s
     // 8.21. If includeCredentials is true, then:
     if (httpNetworkFetchUsesCookies(request)) {
         // 8.21.1. Append a request `Cookie` header for httpRequest.
-        if (try cookies.requestCookieHeader(allocator, request)) |value| {
+        if (!has(given, "Cookie")) if (try cookies.requestCookieHeader(allocator, request)) |value| {
             added.append(allocator, .{ .name = "Cookie", .value = value }) catch |err| {
                 allocator.free(value);
                 return err;
             };
-        }
+        };
         // 8.21.2 follows in Start, using its authentication-fetch option.
     }
     // Client Hints Infrastructure 6: "within step 8, after substep 23, run
     // append client hints to request".
     try appendClientHints(allocator, request, added, trustworthy);
+}
+
+/// The headers that a DevTools client gave `request`, among its own, or null
+/// for the request that has none, of which nothing more is asked. A page can
+/// set none of the names that step 8 looks for here. The client's is sent in
+/// the place of the browser's own: one line, not two (GitHub #1752, [ruling
+/// cmds1-49]: Firefox 162 the same; of two cookies Chrome 160 and WebKit 27.2
+/// send the jar's).
+fn clientHeaders(request: *const InternalRequest) ?*const HeaderList {
+    return if (request.has_client_headers) &request.header_list else null;
+}
+
+fn has(given: ?*const HeaderList, name: []const u8) bool {
+    return if (given) |headers| headers.contains(name) else false;
 }
 
 /// Client Hints Infrastructure 5 "append client hints to request", for the
@@ -1795,18 +1811,19 @@ pub fn appendClientHints(allocator: Allocator, request: *const InternalRequest, 
     // Emulation.setUserAgentOverride: "`userAgentMetadata` must be set for
     // Client Hint headers to be sent" (GH #501).
     const override = userAgentOverrideOf(request);
+    const given = clientHeaders(request);
     if (override.user_agent != null) {
         const metadata = override.user_agent_metadata orelse return;
         // 6.3-6.5. Append each hint's value.
-        try addOwnedHeader(allocator, added, "sec-ch-ua", try user_agent.serializeBrandList(allocator, metadata.brands));
-        try addHeader(allocator, added, "sec-ch-ua-mobile", if (metadata.mobile) "?1" else "?0");
-        try addOwnedHeader(allocator, added, "sec-ch-ua-platform", try user_agent.serializeString(allocator, metadata.platform));
+        if (!has(given, "sec-ch-ua")) try addOwnedHeader(allocator, added, "sec-ch-ua", try user_agent.serializeBrandList(allocator, metadata.brands));
+        if (!has(given, "sec-ch-ua-mobile")) try addHeader(allocator, added, "sec-ch-ua-mobile", if (metadata.mobile) "?1" else "?0");
+        if (!has(given, "sec-ch-ua-platform")) try addOwnedHeader(allocator, added, "sec-ch-ua-platform", try user_agent.serializeString(allocator, metadata.platform));
         return;
     }
     // 6.3-6.5. Append each hint's value.
-    try addHeader(allocator, added, "sec-ch-ua", user_agent.sec_ch_ua);
-    try addHeader(allocator, added, "sec-ch-ua-mobile", user_agent.sec_ch_ua_mobile);
-    try addHeader(allocator, added, "sec-ch-ua-platform", user_agent.sec_ch_ua_platform);
+    if (!has(given, "sec-ch-ua")) try addHeader(allocator, added, "sec-ch-ua", user_agent.sec_ch_ua);
+    if (!has(given, "sec-ch-ua-mobile")) try addHeader(allocator, added, "sec-ch-ua-mobile", user_agent.sec_ch_ua_mobile);
+    if (!has(given, "sec-ch-ua-platform")) try addHeader(allocator, added, "sec-ch-ua-platform", user_agent.sec_ch_ua_platform);
 }
 
 /// `value` (OWNED by `allocator`) appended as a header `added` then owns.
@@ -2368,6 +2385,7 @@ fn buildNetworkRequest(allocator: Allocator, request: *InternalRequest, added: [
         },
         .verbose = false,
         .owned_values = owned_values,
+        .cookie_given = has(clientHeaders(request), "Cookie"),
     };
 }
 
@@ -2539,7 +2557,7 @@ pub fn getCurrentTimeMs() f64 {
 /// unexpired entry for this partition, requesting origin and URL.
 pub fn corsPreflightNeeded(allocator: Allocator, request: *const InternalRequest) !bool {
     const method: ?[]const u8 = if (request.use_cors_preflight or !isCorsSafelistedMethod(request.method)) request.method else null;
-    const unsafe_names = try validation.getCORSUnsafeRequestHeaderNames(allocator, &request.header_list);
+    const unsafe_names = try request.corsUnsafeHeaderNames(allocator);
     defer freeNames(allocator, unsafe_names);
     if (method == null and unsafe_names.len == 0) return false;
     const context = request.network orelse return true;
@@ -2592,7 +2610,7 @@ fn buildPreflightRequest(allocator: Allocator, request: *InternalRequest) !Netwo
     try headers.append(allocator, .{ .name = "Access-Control-Request-Method", .value = request.method });
     // 4-5. The CORS-unsafe request-header names with request's header list,
     //      if any, separated by `,` - not combined: no 0x20 after 0x2C.
-    const unsafe_names = try validation.getCORSUnsafeRequestHeaderNames(allocator, &request.header_list);
+    const unsafe_names = try request.corsUnsafeHeaderNames(allocator);
     defer freeNames(allocator, unsafe_names);
     if (unsafe_names.len > 0) {
         const value = try std.mem.join(allocator, ",", unsafe_names);
@@ -2835,7 +2853,7 @@ fn preflightAllows(allocator: Allocator, request: *InternalRequest, network_resp
     // 7. Each CORS-unsafe request-header name must be in headerNames, or
     //    headerNames contain `*` and request's credentials mode not be
     //    "include".
-    const unsafe_names = try validation.getCORSUnsafeRequestHeaderNames(allocator, &request.header_list);
+    const unsafe_names = try request.corsUnsafeHeaderNames(allocator);
     defer freeNames(allocator, unsafe_names);
     for (unsafe_names) |name| {
         if (!header_names.containsIgnoreCase(name) and (include or !header_names.containsExact("*"))) {
@@ -3549,6 +3567,56 @@ test "HTTP-network-or-cache fetch step 8.21: includeCredentials sends the jar's 
     request.credentials_mode = .omit;
     try httpRequestHeaders(allocator, request, &added);
     for (added.items) |h| try std.testing.expect(!std.ascii.eqlIgnoreCase(h.name, "Cookie"));
+}
+
+test "a DevTools client's header takes the place of the one that step 8 makes, and asks no server for leave" {
+    const allocator = std.testing.allocator;
+    var jar = @import("cookiestore").CookieJar.init(allocator);
+    defer jar.deinit();
+    try @import("cookiestore").http_integration.processSetCookieHeaders(allocator, &jar, &.{"sid=1; Path=/"}, "/", .{ .is_secure = true, .host = "b.test", .http_only_allowed = true });
+    const request = try InternalRequest.init(allocator, "https://b.test/x");
+    defer request.deinit();
+    request.cookie_jar = &jar;
+    request.credentials_mode = .include;
+    request.mode = .cors;
+    try request.setOrigin("https://a.test");
+    try request.setMethod("POST");
+    const own = [_][2][]const u8{ .{ "cookie", "mine=2" }, .{ "Origin", "https://c.test" }, .{ "sec-ch-ua", "x" }, .{ "sec-ch-ua-mobile", "x" }, .{ "sec-ch-ua-platform", "x" } };
+
+    var added: std.ArrayListUnmanaged(NetworkRequest.Header) = .empty;
+    defer {
+        for (added.items) |header| allocator.free(header.value);
+        added.deinit(allocator);
+    }
+    for ([_]usize{ own.len, 0 }) |count| {
+        for (added.items) |header| allocator.free(header.value);
+        added.clearRetainingCapacity();
+        try httpRequestHeaders(allocator, request, &added);
+        var made: usize = 0;
+        for (added.items) |header| {
+            for (own) |mine| made += @intFromBool(std.ascii.eqlIgnoreCase(header.name, mine[0]));
+        }
+        try std.testing.expectEqual(count, made);
+        if (count == 0) break;
+        try std.testing.expect(!try corsPreflightNeeded(allocator, request));
+        for (own) |mine| try request.header_list.append(mine[0], mine[1]);
+        request.has_client_headers = true;
+    }
+
+    try std.testing.expect(!try corsPreflightNeeded(allocator, request));
+    try request.header_list.append("X-Test", "1");
+    try std.testing.expect(try corsPreflightNeeded(allocator, request));
+    const preflight = try corsPreflightFetchStart(allocator, request);
+    defer freeNetworkRequest(allocator, preflight);
+    const asked = for (preflight.headers) |header| {
+        if (std.mem.eql(u8, header.name, "Access-Control-Request-Headers")) break header.value;
+    } else "";
+    try std.testing.expectEqualStrings("x-test", asked);
+
+    // A service worker's copy of it is one as well.
+    const copy = try request.clone();
+    defer copy.deinit();
+    try std.testing.expect(copy.has_client_headers);
 }
 
 test "HTTP-network fetch step 16: includeCredentials stores the response's Set-Cookie" {
