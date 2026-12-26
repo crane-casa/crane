@@ -4944,6 +4944,46 @@ test "a measure leaves nothing behind it: what stands, is scrolled and is placed
     try testing.expectEqual(was[2], f.layout.layoutBox(test_tree.TestTree.document, .{ .id = scroller }).?.scroll_height);
 }
 
+test "in quirks mode a float and an inline-block that are stretched down in the body have the room that the body fills, whatever the html element and the body come to say of their heights (Quirks Mode 3.6, 3.7; GitHub #1746)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    f.tree.quirks = .quirks;
+    const html, const body = try test_tree.page(&f.tree);
+    // (Which is as much as a percentage in it is of, or not.)
+    f.tree.at(body).style.margin[0] = LayoutLength.fixed(30);
+    f.tree.at(body).style.margin[2] = LayoutLength.fixed(20);
+    var stretched = sized(test_tree.block(), 20, null);
+    stretched.height = .{ .kind = .stretch };
+    stretched.float = .left;
+    const floated = try f.tree.element(body, "div", stretched);
+    _ = try f.tree.text(floated, "XX");
+    stretched.float = .none;
+    stretched.display = test_tree.inlineBlock().display;
+    const on_line = try f.tree.element(body, "b", stretched);
+    _ = try f.tree.text(on_line, "XX");
+    try f.start();
+    const Step = struct { node: u64, height: LayoutLength = .{}, min: LayoutLength = .{}, max: LayoutLength = .{ .kind = .none }, high: f64 };
+    // (Chrome 160 and Safari 27.3.)
+    for ([_]Step{
+        .{ .node = html, .high = 550 },
+        .{ .node = html, .height = LayoutLength.percentage(100), .high = 550 },
+        .{ .node = html, .height = LayoutLength.fixed(300), .high = 250 },
+        .{ .node = html, .height = LayoutLength.fixed(300), .min = LayoutLength.fixed(400), .high = 350 },
+        .{ .node = html, .min = LayoutLength.fixed(700), .high = 650 },
+        .{ .node = html, .max = LayoutLength.fixed(100), .high = 50 },
+        .{ .node = body, .max = LayoutLength.fixed(20), .high = 20 },
+        .{ .node = html, .high = 20 },
+        .{ .node = body, .min = LayoutLength.fixed(800), .high = 800 },
+        .{ .node = body, .high = 550 },
+    }) |step| {
+        const style = &f.tree.at(step.node).style;
+        style.height, style.min_height, style.max_height = .{ step.height, step.min, step.max };
+        f.restyled(step.node);
+        try f.expectWhole();
+        for ([_]u64{ floated, on_line }) |node| try testing.expectEqual(step.high, (try f.rect(node)).height);
+    }
+}
+
 test "in quirks mode a percentage is of an item's height past a block between them, and the item is measured again when what has it changes (Quirks Mode 3.5; GitHub #512)" {
     var f = try Fixture.init();
     defer f.deinit();

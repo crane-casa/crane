@@ -58,9 +58,9 @@ test "what comes beside a paragraph or into it gives it the margins at once that
 }
 
 fn heights() !void {
-    try expectAnswer("quirksHeights()", "284 260 250 247 147 50 147 184 284");
+    try expectAnswer("quirksHeights()", "284/284 260/260 250/250 247/247 147/147 50/50 147/147 184/184 284/284");
 }
 
-test "a box of all the page's height is another one when the body, the html element or the frame changes" {
+test "a box of all the page's height, and one that is stretched, are others when the body, the html element or the frame changes" {
     try helpers.onFreshThread(heights);
 }

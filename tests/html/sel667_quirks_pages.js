@@ -28,6 +28,7 @@ const BODIES = [
   ['a negative margin below', '<div id=x style="margin-bottom:-20px;height:30px"></div>', '8+30, body 8+304, page 312', 'CS'], ['a float', '<div id=x style="float:left;margin:20px;height:10px">a</div>', '28+10, body 8+284, page 300', 'CS'], ['more than the window', '<div id=x style="margin:20px 0;height:400px"></div>', '20+400, body 20+400, page 440'], ['nearly as high as the window', '<div id=x style="margin:20px 0;height:270px"></div>', '20+270, body 20+270, page 310'],
   ['a least height', '<body style="min-height:100px">' + block, '20+10, body 20+260, page 300', 'CS'], ['a larger least height', '<body style="min-height:400px">' + block, '20+10, body 20+400, page 428'], ['a largest height', '<body style="max-height:100px">' + block, '20+10, body 20+260, page 300', 'S'], ['a height', '<body style="height:100px">' + block, '20+10, body 20+100, page 300'], ['margins of the html element', '<html style="margin:10px 0"><body>' + block, '30+10, body 30+240, page 300', 'CS'],
   ['padding of the html element', '<html style="padding:10px 0"><body>' + block, '30+10, body 30+240, page 300', 'CS'], ['a height of the html element', '<html style="height:150px"><body>' + block, '20+10, body 20+110, page 300', 'C'], ['blocks in one another', '<div style="margin-top:12px"><div style="margin-top:25px">' + block + '</div></div>', '25+10, body 25+255, page 300', 'CS'], ['it floats', '<body style="float:left">' + block, '28+10, body 8+50, page 300'],
+  ['a least height of the html element', '<html style="min-height:400px"><body>' + block, '20+10, body 20+360, page 400', 'C'], ['a largest one', '<html style="max-height:100px"><body>' + block, '20+10, body 20+60, page 300', 'C'], ['its height and a larger least one', '<html style="height:150px;min-height:200px"><body>' + block, '20+10, body 20+160, page 300', 'C'],
   ['it is positioned', '<body style="position:absolute">' + block, '28+10, body 8+50, page 300'], ['nothing in it', '<div id=x></div>', '8+0, body 8+284, page 300', 'CS'],
 ];
 // How high a box is whose height is a percentage of nothing nearer than the window (3.5).
@@ -41,6 +42,19 @@ const PERCENT = [
   ['an inline-block', '<span id=x style="display:inline-block;height:100%">a</span>', '284'], ['a text area', '<textarea id=x style="height:100%"></textarea>', '284'], ['a frame', '<iframe id=x style="height:100%;border:0"></iframe>', '284', 'CF'], ['a canvas', '<canvas id=x style="height:50%"></canvas>', '142', 'CF'], ['its border box', '<div id=x style="height:100%;box-sizing:border-box;border:5px solid"></div>', '284'],
   ['in a flex container', '<div style="display:flex"><div id=x style="height:100%">a</div></div>', '20'], ['positioned', '<div id=x style="position:absolute;height:100%"></div>', '300'], ['in a scroller', '<div style="overflow:auto">' + full + '</div>', '284'], ['in a fieldset', '<fieldset style="padding:0;margin:0;border:0">' + full + '</fieldset>', '284', 'CS'],
   ['a calculation', '<div id=x style="height:calc(100% - 10px)"></div>', '274', 'CS'], ['a least height', '<div id=x style="min-height:100%"></div>', '0', 'F'], ['a largest height', '<div id=x style="height:200px;max-height:50%"></div>', '200', 'F'],
+];
+// How high a box is that is stretched down (CSS Sizing 4 4.2) in a body that fills the window or the html element. Firefox has no such height: it is `auto` there.
+const up = '<div id=x style="height:stretch"></div>', floats = '<div id=x style="height:stretch;float:left">a</div>', onLine = '<b id=x style="height:stretch;display:inline-block">a</b>';
+const STRETCHED = [
+  ['a block', up, '284', 'CS'], ['a float', floats, '284', 'CS'], ['an inline-block', onLine, '284', 'CS'], ['a flex container', '<div id=x style="height:stretch;display:flex">a</div>', '284', 'CS'], ['a table', '<table id=x style="height:stretch"><tr><td>a</table>', '284', 'CS'],
+  ['a block in an html element with a height', st('html{height:150px}', up), '134', 'CS'], ['a float there', st('html{height:150px}', floats), '134', 'CS'], ['an inline-block there', st('html{height:150px}', onLine), '134', 'CS'],
+  ['an html element of 100% with margins', st('html{height:100%;margin:10px}', up), '284', 'CS'], ['one with padding and a border', st('html{padding:10px;border:5px solid}', up), '254', 'CS'], ['with a height and padding', st('html{height:150px;padding:10px}', up), '134', 'CS'],
+  ['with a least height', st('html{min-height:400px}', up), '384', 'CS'], ['with a largest one', st('html{max-height:100px}', up), '84', 'CS'], ['with a height and a larger least one', st('html{height:150px;min-height:200px}', up), '184', 'CS'],
+  ['with a least height of twice the window', st('html{min-height:200%}', up), '584', 'CS'], ['margins, padding and a border of the body', st('body{margin:20px;padding:10px;border:1px solid}', up), '238', 'CS'], ['half a height of the body', st('body{height:50%}', up), '150', 'CS'],
+  ['a least height of the body', st('body{min-height:400px}', up), '400', 'CS'], ['of its border box', st('body{min-height:400px;box-sizing:border-box;padding:10px}', up), '380', 'CS'], ['a largest height of the body', st('body{max-height:100px}', up), '100', 'CS'],
+  ['a body that floats', st('body{float:left}', up), '0'], ['a positioned body', st('body{position:absolute}', up), '0'], ['a body that is a flow-root', st('body{display:flow-root}', up), '284', 'CS'], ['a flex body', st('body{display:flex}', up), '284', 'CS'],
+  ['its own margins', '<div id=x style="height:stretch;margin:10px 0"></div>', '284', 'CS'], ['those of a float', '<div id=x style="height:stretch;float:left;margin:10px 0">a</div>', '264', 'CS'], ['in a block in the body', '<div>' + up + '</div>', '0'], ['a float in one', '<div>' + floats + '</div>', '20'],
+  ['on a line in a span', '<span>' + onLine + '</span>', '284', 'CS'], ['a least height', '<div id=x style="min-height:stretch"></div>', '284', 'CS'], ['a largest height', '<div id=x style="height:1000px;max-height:stretch"></div>', '284', 'CS'], ['no room is left', st('body{margin:200px 0}', up), '0'],
 ];
 // What a body and an html element say of the window and of the page (CSSOM View 6): clientWidth, clientHeight, scrollWidth, scrollHeight.
 const high = '<div id=x style="height:400px"></div>';
@@ -63,12 +77,13 @@ const quirksKinds = {
   margins: (d) => { const x = d.getElementById('x') ?? d.getElementById('host').shadowRoot.getElementById('x'), s = d.defaultView.getComputedStyle(x), c = x.closest('td, th'); return `${from(x)}${c ? ` in ${from(c)}` : ''}, ${px(parseFloat(s.marginTop))} ${px(parseFloat(s.marginBottom))}`; },
   bodies: (d) => `${from(d.getElementById('x'))}, body ${from(d.body)}, page ${d.scrollingElement.scrollHeight}`,
   percent: (d) => `${px(d.getElementById('x').getBoundingClientRect().height)}`,
+  stretched: (d) => quirksKinds.percent(d),
   window: (d) => `body ${sizes(d.body)}, html ${sizes(d.documentElement)}`,
 };
 
 globalThis.quirksRows = () => {
   let wrong = '';
-  for (const [kind, rows] of Object.entries({ margins: MARGINS, bodies: BODIES, percent: PERCENT, window: WINDOW })) for (const [name, html, expected] of rows) {
+  for (const [kind, rows] of Object.entries({ margins: MARGINS, bodies: BODIES, percent: PERCENT, stretched: STRETCHED, window: WINDOW })) for (const [name, html, expected] of rows) {
     let said; try { said = quirksKinds[kind](quirksPage(html)); } catch (e) { said = String(e); }
     if (said !== expected) wrong += `${kind}, ${name}: ${said}, expected ${expected}\n`;
   }
@@ -130,9 +145,9 @@ globalThis.quirksSteps = () => {
   return wrong || 'ok';
 };
 
-// A box of 100% in a page whose frame, body and html element change: at once as high as in a page that was made so.
+// A box of 100% and a float that is stretched, in a page whose frame, body and html element change: at once as high as in a page that was made so.
 globalThis.quirksHeights = () => {
-  const d = quirksPage('<div><div id=x style="height:100%"></div></div>'), h = () => px(d.getElementById('x').getBoundingClientRect().height), frame = d.defaultView.frameElement, root = d.documentElement, said = [h()];
+  const d = quirksPage('<div><div id=x style="height:100%"></div></div><b id=y style="float:left;height:stretch">a</b>'), h = () => ['x', 'y'].map((id) => px(d.getElementById(id).getBoundingClientRect().height)).join('/'), frame = d.defaultView.frameElement, root = d.documentElement, said = [h()];
   for (const step of [() => { d.body.style.margin = '20px'; }, () => { d.body.style.padding = '5px 0'; }, () => { root.style.borderTop = '3px solid'; }, () => { frame.style.height = '200px'; }, () => { root.style.height = '100px'; }, () => { root.style.height = ''; d.body.style.position = 'relative'; },
     () => { d.body.style.cssText = ''; root.style.cssText = ''; }, () => { frame.style.height = '300px'; }]) { step(); said.push(h()); }
   return said.join(' ');
