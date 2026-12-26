@@ -299,6 +299,120 @@ globalThis.partsRows = [
   ['an empty one', '<div style="width: 40px"><b></b><i style="float: left; width: 35px; height: 5px"></i>aaaa</div>', 'b 35,0 0x0'],
 ];
 
+// Lines that floats, positioned boxes, line breaks and edges meet at their end, with all rectangles of each element: Chrome's answers, which are Firefox's too but for half a px
+// here and there. What is behind too wide a word or picture begins the next line if that may begin there; a line that nothing is on has the room of its top alone; where floats leave
+// no room, the side stays that a line begins at; a float has a place in the order of mixed text; and a canvas may have no width.
+globalThis.lineRows = [
+  ['too long a word, space, positioned', '<div style="width: 38px">aaaaaa <b style="position: absolute"></b></div>', 'div 0,0 38x20 | b 0,20 0x0 | all 20'],
+  ['too long a word, space, positioned, a word', '<div style="width: 38px">aaaaaa <b style="position: absolute"></b>bb</div>', 'div 0,0 38x40 | b 0,20 0x0 | all 40'],
+  ['too long a word, space, positioned in a box', '<div style="width: 38px">aaaaaa <u><b style="position: absolute"></b></u></div>', 'div 0,0 38x20 | u 0,20 0x0 | b 0,20 0x0 | all 20'],
+  ['too wide a canvas, space, positioned', '<div style="width: 38px"><canvas width=60 height=10></canvas> <b style="position: absolute"></b></div>', 'div 0,0 38x20 | canvas 0,5 60x10 | b 0,20 0x0 | all 20'],
+  ['a word that fits, space, positioned', '<div style="width: 38px">aaa <b style="position: absolute"></b></div>', 'div 0,0 38x20 | b 28.9,0 0x0 | all 20'],
+  ['a word that fits, a space that does not, positioned', '<div style="width: 33px">aaa <b style="position: absolute"></b></div>', 'div 0,0 33x20 | b 28.9,0 0x0 | all 20'],
+  ['too long a word, nowrap', '<div style="width: 38px; white-space: nowrap">aaaaaa <b style="position: absolute"></b></div>', 'div 0,0 38x20 | b 57.8,0 0x0 | all 20'],
+  ['a block positioned behind too long a word', '<div style="width: 38px">aaaaaa <div style="position: absolute; width: 5px; height: 5px"></div></div>', 'div 0,0 38x20 | div 0,20 5x5 | all 20'],
+  ['too long a word, space, a box with a float and a positioned one', '<div style="width: 37px">iiiii <span><b style="position: absolute"></b><i style="float: right; width: 17px; height: 5px"></i></span></div>', 'div 0,0 37x20 | span 0,20 0x0 | b 0,20 0x0 | i 20,20 17x5 | all 25'],
+  ['a wide canvas, space, br', '<div style="width: 47px"><canvas width=75 height=10></canvas> <br>x</div>', 'div 0,0 47x40 | canvas 0,5 75x10 | br 75,0 0x19 | all 40'],
+  ['a wide canvas, br', '<div style="width: 47px"><canvas width=75 height=10></canvas><br>x</div>', 'div 0,0 47x40 | canvas 0,5 75x10 | br 75,0 0x19 | all 40'],
+  ['a wide canvas, space, a box with a br', '<div style="width: 47px"><canvas width=75 height=10></canvas> <u><br></u>x</div>', 'div 0,0 47x60 | canvas 0,5 75x10 | u 0,20 0x19 | br 0,20 0x19 | all 60'],
+  ['too long a word, space, br', '<div style="width: 38px">aaaaaa <br>x</div>', 'div 0,0 38x40 | br 57.8,0 0x19 | all 40'],
+  ['too long a word, space, a box with a br', '<div style="width: 38px">aaaaaa <u><br></u>x</div>', 'div 0,0 38x40 | u 57.8,0 0x19 | br 57.8,0 0x19 | all 40'],
+  ['a canvas that fits, space, br', '<div style="width: 80px"><canvas width=75 height=10></canvas> <br>x</div>', 'div 0,0 80x40 | canvas 0,5 75x10 | br 75,0 0x19 | all 40'],
+  ['a word and a wide canvas, space, br', '<div style="width: 47px">a <canvas width=75 height=10></canvas> <br>x</div>', 'div 0,0 47x60 | canvas 0,25 75x10 | br 75,20 0x19 | all 60'],
+  ['a wide inline-block, space, br', '<div style="width: 47px"><i style="display: inline-block; width: 75px">y</i> <br>x</div>', 'div 0,0 47x40 | i 0,0 75x20 | br 75,0 0x19 | all 40'],
+  ['a wide canvas, space, a kept line break', '<div style="width: 47px; white-space: pre-line"><canvas width=75 height=10></canvas> &#10;x</div>', 'div 0,0 47x40 | canvas 0,5 75x10 | all 40'],
+  ['a canvas as wide as the room, space, an edge with a positioned one', '<div style="width: 60px"><canvas width=60 height=10></canvas> <span style="padding: 0 5px"><b style="position: absolute"></b></span></div>', 'div 0,0 60x40 | canvas 0,5 60x10 | span 0,20 10x19 | b 5,20 0x0 | all 40'],
+  ['a word as wide as the room, space, an edge with a positioned one', '<div style="width: 60px">aaaaaa <span style="padding: 0 5px"><b style="position: absolute"></b></span></div>', 'div 0,0 60x40 | span 0,20 10x19 | b 5,20 0x0 | all 40'],
+  ['a float in an empty box, an indent', '<div style="position: absolute; text-indent: 10px"><u><i style="float: left; width: 41px; height: 25px"></i></u></div>', 'div 0,0 51x25 | u 51,0 0x0 | i 0,0 41x25 | all 0'],
+  ['a float, a word, a negative indent', '<div style="position: absolute; text-indent: -10px"><i style="float: left; width: 41px; height: 25px"></i>aaa</div>', 'div 0,0 59.9x25 | i 0,0 41x25 | all 0'],
+  ['rtl, a box with a float, words', '<div style="width: 111px; direction: rtl"><u><i style="float: left; width: 31px; height: 5px"></i></u>jjjj eee</div>', 'div 0,0 111x20 | u 111,0 0x19 | i 0,0 31x5 | all 20'],
+  ['rtl, an empty box, a float, words', '<div style="width: 111px; direction: rtl"><u></u><i style="float: left; width: 31px; height: 5px"></i>jjjj eee</div>', 'div 0,0 111x20 | u 111,0 0x19 | i 0,0 31x5 | all 20'],
+  ['rtl, words, an empty box with a float, words', '<div style="width: 200px; direction: rtl">jjjj <u><i style="float: left; width: 31px; height: 5px"></i></u>eee</div>', 'div 0,0 200x20 | u 171.1,0 0x19 | i 0,0 31x5 | all 20'],
+  ['rtl, words, an empty box with a float in a word', '<div style="width: 200px; direction: rtl">jjjj<u><i style="float: left; width: 31px; height: 5px"></i></u>eee</div>', 'div 0,0 200x20 | u 171.1,0 0x19 | i 0,0 31x5 | all 20'],
+  ['rtl, numbers with a float between', '<div style="width: 200px; direction: rtl"><b>12</b><i style="float: left; width: 31px; height: 5px"></i><s>34</s></div>', 'div 0,0 200x20 | b 180.7,0 19.3x19 | i 0,0 31x5 | s 161.5,0 19.3x19 | all 20'],
+  ['rtl, numbers with a positioned one between', '<div style="width: 200px; direction: rtl"><b>12</b><i style="position: absolute"></i><s>34</s></div>', 'div 0,0 200x20 | b 180.7,0 19.3x19 | i 180.7,0 0x0 | s 161.5,0 19.3x19 | all 20'],
+  ['rtl, a word and a number with a float between', '<div style="width: 200px; direction: rtl"><b>aa</b><i style="float: left; width: 31px; height: 5px"></i><s>34</s></div>', 'div 0,0 200x20 | b 161.5,0 19.3x19 | i 0,0 31x5 | s 180.7,0 19.3x19 | all 20'],
+  ['rtl, words, a float at the end in a box', '<div style="width: 200px; direction: rtl">jjjj <u><i style="float: left; width: 31px; height: 5px"></i></u></div>', 'div 0,0 200x20 | u 161.5,0 0x19 | i 0,0 31x5 | all 20'],
+  ['rtl, a wide left float before a positioned one', '<div style="width: 59px; direction: rtl"><i style="float: left; width: 62px; height: 9px"></i><b style="position: absolute; width: 59px; height: 5px"></b></div>', 'div 0,0 59x0 | i 0,0 62x9 | b 0,0 59x5 | all 9'],
+  ['rtl, a wide right float, an empty box', '<div style="width: 30px; direction: rtl"><u><i style="float: right; width: 72px; height: 40px"></i></u></div>', 'div 0,0 30x0 | u -42,0 0x0 | i -42,0 72x40 | all 40'],
+  ['rtl, a wide right float, a word', '<div style="width: 30px; direction: rtl"><u><i style="float: right; width: 72px; height: 40px"></i></u>aa</div>', 'div 0,0 30x60 | u -42,0 0x0 | i -42,0 72x40 | all 60'],
+  ['rtl, a wide right float, centred', '<div style="width: 30px; direction: rtl; text-align: center"><u><i style="float: right; width: 72px; height: 40px"></i></u></div>', 'div 0,0 30x0 | u -42,0 0x0 | i -42,0 72x40 | all 40'],
+  ['ltr, a wide right float, an empty box', '<div style="width: 30px"><u><i style="float: right; width: 72px; height: 40px"></i></u></div>', 'div 0,0 30x0 | u 0,0 0x0 | i -42,0 72x40 | all 40'],
+  ['rtl, nowrap beside a wide right float', '<div style="width: 30px; direction: rtl; white-space: nowrap"><i style="float: right; width: 72px; height: 40px"></i><u>aa</u></div>', 'div 0,0 30x20 | i -42,0 72x40 | u -61.3,0 19.3x19 | all 40'],
+  ['rtl, nowrap beside a wide left float', '<div style="width: 30px; direction: rtl; white-space: nowrap"><i style="float: left; width: 72px; height: 40px"></i><u>aa</u></div>', 'div 0,0 30x20 | i 0,0 72x40 | u 10.7,0 19.3x19 | all 40'],
+  ['a float behind a space, a padding behind it', '<div style="width: 84px"><span style="padding-right: 2px">ccccccc <i style="float: left; width: 15px; height: 5px"></i></span></div>', 'div 0,0 84x20 | span 0,0 69.4x19 | i 0,20 15x5 | all 25'],
+  ['the same, a word behind', '<div style="width: 84px"><span style="padding-right: 2px">ccccccc <i style="float: left; width: 15px; height: 5px"></i></span>bb</div>', 'div 0,0 84x40 | span 0,0 69.4x19 | i 0,20 15x5 | all 40'],
+  ['a float behind a space, a wide padding behind it', '<div style="width: 84px"><span style="padding-right: 9px">cccccc <i style="float: left; width: 20px; height: 5px"></i></span></div>', 'div 0,0 84x20 | span 0,0 66.8x19 | i 0,20 20x5 | all 25'],
+  ['the same, a space and a word behind', '<div style="width: 84px"><span style="padding-right: 9px">cccccc <i style="float: left; width: 20px; height: 5px"></i></span> bb</div>', 'div 0,0 84x40 | span 0,0 66.8x19 | i 0,20 20x5 | all 40'],
+  ['the same, a positioned one behind', '<div style="width: 84px"><span style="padding-right: 9px">cccccc <i style="float: left; width: 20px; height: 5px"></i><b style="position: absolute"></b></span></div>', 'div 0,0 84x20 | span 0,0 66.8x19 | i 0,20 20x5 | b 57.8,0 0x0 | all 25'],
+  ['a box with a float, another below it, words below', '<div style="width: 34px"><u><i style="float: left; width: 34px; height: 5px"></i></u><i style="float: left; width: 43px; height: 6px"></i> iii</div>', 'div 0,0 34x31 | u 34,0 0x0 | i 0,0 34x5 | i 0,5 43x6 | all 31'],
+  ['nothing but floats and boxes', '<div style="width: 100px"><u></u><i style="float: left; width: 7px; height: 11px"></i><i style="float: left; width: 95px; height: 5px"></i></div>', 'div 0,0 100x0 | u 7,0 0x0 | i 0,0 7x11 | i 0,11 95x5 | all 16'],
+  ['the same with a strut height', '<div style="width: 100px"><u></u><i style="float: left; width: 7px; height: 31px"></i><i style="float: left; width: 95px; height: 5px"></i></div>', 'div 0,0 100x0 | u 7,0 0x0 | i 0,0 7x31 | i 0,31 95x5 | all 36'],
+  ['wide canvas in a box, space, a box with a br', '<div style="width: 47px"><s><canvas width=75 height=10></canvas></s> <u><br></u>x</div>', 'div 0,0 47x60 | s 0,0 75x19 | canvas 0,5 75x10 | u 0,20 0x19 | br 0,20 0x19 | all 60'],
+  ['wide inline-block, space, a box with a br', '<div style="width: 47px"><i style="display: inline-block; width: 75px">y</i> <u><br></u>x</div>', 'div 0,0 47x60 | i 0,0 75x20 | u 0,20 0x19 | br 0,20 0x19 | all 60'],
+  ['wide canvas, space, a box with a space and a br', '<div style="width: 47px"><canvas width=75 height=10></canvas> <u> <br></u>x</div>', 'div 0,0 47x60 | canvas 0,5 75x10 | u 0,20 0x19 | br 0,20 0x19 | all 60'],
+  ['wide canvas, space, two boxes with a br', '<div style="width: 47px"><canvas width=75 height=10></canvas> <s><u><br></u></s>x</div>', 'div 0,0 47x60 | canvas 0,5 75x10 | s 0,20 0x19 | u 0,20 0x19 | br 0,20 0x19 | all 60'],
+  ['wide canvas, nowrap, space, a box with a br', '<div style="width: 47px; white-space: nowrap"><canvas width=75 height=10></canvas> <u><br></u>x</div>', 'div 0,0 47x40 | canvas 0,5 75x10 | u 75,0 0x19 | br 75,0 0x19 | all 40'],
+  ['a canvas beside a float, space, a box with a br', '<div style="width: 80px"><i style="float: left; width: 20px; height: 50px"></i><canvas width=75 height=10></canvas> <u><br></u>x</div>', 'div 0,0 80x90 | i 0,0 20x50 | canvas 0,55 75x10 | u 75,50 0x19 | br 75,50 0x19 | all 90'],
+  ['a word, a wide canvas, space, a box with a br', '<div style="width: 47px">a<canvas width=75 height=10></canvas> <u><br></u>x</div>', 'div 0,0 47x80 | canvas 0,25 75x10 | u 0,40 0x19 | br 0,40 0x19 | all 80'],
+  ['a wide canvas, a word, space, a box with a br', '<div style="width: 47px"><canvas width=75 height=10></canvas>a <u><br></u>x</div>', 'div 0,0 47x60 | canvas 0,5 75x10 | u 9.6,20 0x19 | br 9.6,20 0x19 | all 60'],
+  ['a wide canvas, space, a box with a float and a br', '<div style="width: 47px"><canvas width=75 height=10></canvas> <u><i style="float: left; width: 5px; height: 5px"></i><br></u>x</div>', 'div 0,0 47x60 | canvas 0,5 75x10 | u 5,20 0x19 | i 0,20 5x5 | br 5,20 0x19 | all 60'],
+  ['a canvas, space, edges with a positioned one, room for the first', '<div style="width: 78px"><canvas width=60 height=10></canvas> <span style="padding: 0 5px"><b style="position: absolute"></b></span></div>', 'div 0,0 78x20 | canvas 0,5 60x10 | span 60,0 10x19 | b 65,0 0x0 | all 20'],
+  ['room for both', '<div style="width: 80px"><canvas width=60 height=10></canvas> <span style="padding: 0 5px"><b style="position: absolute"></b></span></div>', 'div 0,0 80x20 | canvas 0,5 60x10 | span 60,0 10x19 | b 65,0 0x0 | all 20'],
+  ['room for none, a word behind', '<div style="width: 60px"><canvas width=60 height=10></canvas> <span style="padding: 0 5px"><b style="position: absolute"></b></span>a</div>', 'div 0,0 60x40 | canvas 0,5 60x10 | span 0,20 10x19 | b 5,20 0x0 | all 40'],
+  ['the edge without a space before it', '<div style="width: 60px"><canvas width=60 height=10></canvas><span style="padding: 0 5px"><b style="position: absolute"></b></span></div>', 'div 0,0 60x40 | canvas 0,5 60x10 | span 0,20 10x19 | b 5,20 0x0 | all 40'],
+  ['two words, an edge with a positioned one', '<div style="width: 60px">aa aaa <span style="padding: 0 5px"><b style="position: absolute"></b></span></div>', 'div 0,0 60x40 | span 0,20 10x19 | b 5,20 0x0 | all 40'],
+  ['too long a word, space, positioned, space, word', '<div style="width: 38px">aaaaaa <b style="position: absolute"></b> bb</div>', 'div 0,0 38x40 | b 0,20 0x0 | all 40'],
+  ['too long a word in a box, space, positioned', '<div style="width: 38px"><u>aaaaaa </u><b style="position: absolute"></b></div>', 'div 0,0 38x20 | u 0,0 57.8x19 | b 0,20 0x0 | all 20'],
+  ['too long a word, space and positioned in a box with edges', '<div style="width: 38px"><u style="padding: 0 3px">aaaaaa <b style="position: absolute"></b></u></div>', 'div 0,0 38x40 | u 0,0 60.8x19 + 0,20 3x19 | b 0,20 0x0 | all 40'],
+  ['the same with margins of less than nothing', '<div style="width: 54px"><u style="margin: 0 -4px"><s style="margin: 0 6px">aaaaaa <b style="position: absolute"></b> </s> </u></div>', 'div 0,0 54x40 | u -4,0 63.8x19 + 0,20 6x19 | s 2,0 57.8x19 + 0,20 0x19 | b 0,20 0x0 | all 40'],
+  ['two positioned ones', '<div style="width: 38px">aaaaaa <b style="position: absolute"></b><s style="position: absolute"></s></div>', 'div 0,0 38x20 | b 0,20 0x0 | s 0,20 0x0 | all 20'],
+  ['a kept space', '<div style="width: 38px; white-space: pre-wrap">aaaaaa <b style="position: absolute"></b></div>', 'div 0,0 38x20 | b 0,20 0x0 | all 20'],
+  ['beside a float', '<div style="width: 60px"><i style="float: left; width: 30px; height: 50px"></i>aaaa <b style="position: absolute"></b></div>', 'div 0,0 60x70 | i 0,0 30x50 | b 38.5,50 0x0 | all 70'],
+  ['too long a word that is parted', '<div style="width: 38px; word-break: break-all">aaaaaa <b style="position: absolute"></b></div>', 'div 0,0 38x40 | b 28.9,20 0x0 | all 40'],
+  ['a word that just fits, positioned', '<div style="width: 58px">aaaaaa <b style="position: absolute"></b></div>', 'div 0,0 58x20 | b 57.8,0 0x0 | all 20'],
+  ['to the right', '<div style="width: 38px; text-align: right">aaaaaa <b style="position: absolute"></b></div>', 'div 0,0 38x20 | b 38,20 0x0 | all 20'],
+  ['centred', '<div style="width: 38px; text-align: center">aaaaaa <b style="position: absolute"></b></div>', 'div 0,0 38x20 | b 19,20 0x0 | all 20'],
+  ['with an indent', '<div style="width: 38px; text-indent: 5px">aaaaaa <b style="position: absolute"></b></div>', 'div 0,0 38x20 | b 0,20 0x0 | all 20'],
+  ['rtl', '<div style="width: 38px; direction: rtl">aaaaaa <b style="position: absolute"></b></div>', 'div 0,0 38x20 | b 38,20 0x0 | all 20'],
+  ['the same without the margin', '<div style="width: 84px"><span>ccccccc <i style="float: left; width: 20px; height: 5px"></i></span></div>', 'div 0,0 84x20 | span 0,0 67.4x19 | i 0,20 20x5 | all 25'],
+  ['a float behind a space, a box with an edge and a word', '<div style="width: 84px">ccccccc <i style="float: left; width: 15px; height: 5px"></i><u style="padding-left: 5px">a</u></div>', 'div 0,0 84x40 | i 0,0 15x5 | u 0,20 14.6x19 | all 40'],
+  ['a float behind a space, a space, a padding', '<div style="width: 84px"><span style="padding-right: 5px">ccccccc <i style="float: left; width: 15px; height: 5px"></i> </span></div>', 'div 0,0 84x20 | span 0,0 72.4x19 | i 0,20 15x5 | all 25'],
+  ['two floats behind a space, a padding', '<div style="width: 84px"><span style="padding-right: 5px">cccccc <i style="float: left; width: 10px; height: 5px"></i><i style="float: left; width: 10px; height: 5px"></i></span></div>', 'div 0,0 84x20 | span 20,0 62.8x19 | i 0,0 10x5 | i 10,0 10x5 | all 20'],
+  ['a float to the right', '<div style="width: 84px"><span style="padding-right: 5px">ccccccc <i style="float: right; width: 15px; height: 5px"></i></span></div>', 'div 0,0 84x20 | span 0,0 72.4x19 | i 69,20 15x5 | all 25'],
+  ['a float behind a canvas and a space, a padding', '<div style="width: 84px"><span style="padding-right: 5px"><canvas width=67 height=5></canvas> <i style="float: left; width: 15px; height: 5px"></i></span></div>', 'div 0,0 84x20 | span 0,0 72x19 | canvas 0,10 67x5 | i 0,20 15x5 | all 25'],
+  ['an inline-block with max-width fit-content', '<div style="width: 165px"><i style="display: inline-block; width: 294px; max-width: fit-content; text-indent: -10px"><u><i style="float: left; width: 41px; height: 25px"></i></u><s></s> </i></div>', 'div 0,0 165x30 | i 0,0 41x25 | u 31,0 0x0 | i 0,0 41x25 | s 31,0 0x0 | all 30'],
+  ['rtl, a word, positioned, a word that goes to the next line', '<div style="width: 83px; direction: rtl">iiiiiii <b style="position: absolute"></b> aaa</div>', 'div 0,0 83x40 | b 83,0 0x0 | all 40'],
+  ['rtl, the same in a box', '<div style="width: 83px; direction: rtl"><s>iiiiiii <b style="position: absolute"></b> aaa</s></div>', 'div 0,0 83x40 | s 15.6,0 67.4x19 + 54.1,20 28.9x19 | b 83,0 0x0 | all 40'],
+  ['rtl, a word, a float in a box, a word on the next line', '<div style="width: 83px; direction: rtl">iiiiiii <u><i style="float: left; width: 5px; height: 5px"></i></u> aaa</div>', 'div 0,0 83x40 | u 83,0 0x19 | i 0,0 5x5 | all 40'],
+  ['rtl, a word and a positioned one at the end', '<div style="width: 83px; direction: rtl">iii <b style="position: absolute"></b></div>', 'div 0,0 83x20 | b 54.1,0 0x0 | all 20'],
+  ['rtl, a word, directly a positioned one, a word on the next line', '<div style="width: 83px; direction: rtl">iiiiiii<b style="position: absolute"></b> aaa</div>', 'div 0,0 83x40 | b 83,0 0x0 | all 40'],
+  ['rtl, a word, a positioned one, a space at the end', '<div style="width: 83px; direction: rtl">iii<b style="position: absolute"></b> </div>', 'div 0,0 83x20 | b 54.1,0 0x0 | all 20'],
+  ['ltr Hebrew, a positioned one, a Hebrew word on the next line', '<div style="width: 60px">&#1488;&#1489;&#1490;&#1491; <b style="position: absolute"></b> &#1488;&#1489;&#1490;&#1491;</div>', 'div 0,0 60x40 | b 0,0 0x0 | all 40'],
+  ['rtl, a float first, then words', '<div style="width: 200px; direction: rtl"><i style="float: right; width: 5px; height: 5px"></i><s>aaa</s> bb</div>', 'div 0,0 200x20 | i 195,0 5x5 | s 137.2,0 28.9x19 | all 20'],
+  ['rtl, an empty box, then a float, then a word', '<div style="width: 200px; direction: rtl"><s>aaa</s> <u></u><i style="float: right; width: 5px; height: 5px"></i>bb</div>', 'div 0,0 200x20 | s 137.2,0 28.9x19 | u 175.7,0 0x19 | i 195,0 5x5 | all 20'],
+  ['rtl, an empty box behind a float', '<div style="width: 200px; direction: rtl"><s>aaa</s> <i style="float: right; width: 5px; height: 5px"></i><u></u></div>', 'div 0,0 200x20 | s 166.1,0 28.9x19 | i 195,0 5x5 | u 166.1,0 0x19 | all 20'],
+  ['a wide right float in ltr, words that do not wrap', '<div style="width: 30px; white-space: nowrap"><i style="float: right; width: 72px; height: 40px"></i><u>aa</u></div>', 'div 0,0 30x20 | i -42,0 72x40 | u 0,0 19.3x19 | all 40'],
+  ['rtl, two floats that leave no room', '<div style="width: 60px; direction: rtl; white-space: nowrap"><i style="float: left; width: 50px; height: 40px"></i><i style="float: right; width: 5px; height: 40px"></i><u>aa</u></div>', 'div 0,0 60x20 | i 0,0 50x40 | i 55,0 5x40 | u 35.7,0 19.3x19 | all 40'],
+  ['rtl, centred, a wide left float', '<div style="width: 30px; direction: rtl; text-align: center; white-space: nowrap"><i style="float: left; width: 72px; height: 40px"></i><u>aa</u></div>', 'div 0,0 30x20 | i 0,0 72x40 | u 10.7,0 19.3x19 | all 40'],
+  ['rtl, to the left, a wide left float', '<div style="width: 30px; direction: rtl; text-align: left; white-space: nowrap"><i style="float: left; width: 72px; height: 40px"></i><u>aa</u></div>', 'div 0,0 30x20 | i 0,0 72x40 | u 10.7,0 19.3x19 | all 40'],
+  ['ltr, to the right, a wide right float', '<div style="width: 30px; text-align: right; white-space: nowrap"><i style="float: right; width: 72px; height: 40px"></i><u>aa</u></div>', 'div 0,0 30x20 | i -42,0 72x40 | u 0,0 19.3x19 | all 40'],
+  ['rtl, a wide left float from before, an inline-block', '<div style="width: 30px; direction: rtl"><div style="float: left; width: 72px; height: 40px"></div><p style="margin: 0"><canvas width=0 height=5></canvas></p></div>', 'div 0,0 30x20 | div 0,0 72x40 | p 0,0 30x20 | canvas 30,10 0x5 | all 40'],
+  ['text-top with a taller line', '<div style="line-height: 40px">x<span style="vertical-align: text-top"><canvas width=10 height=23></canvas> aa</span></div>', 'div 0,0 600x50 | span 9.6,20 38.9x19 | canvas 9.6,12 10x23 | all 50'],
+  ['the canvas alone in it', '<div style="line-height: 40px">x<span style="vertical-align: text-top"><canvas width=10 height=23></canvas></span></div>', 'div 0,0 600x50 | span 9.6,20 10x19 | canvas 9.6,12 10x23 | all 50'],
+  ['text-bottom', '<div style="line-height: 40px">x<span style="vertical-align: text-bottom"><canvas width=10 height=23></canvas> aa</span></div>', 'div 0,0 600x51 | span 9.6,10 38.9x19 | canvas 9.6,2 10x23 | all 51'],
+  ['a canvas of width 0', '<div><canvas width=0 height=5></canvas></div>', 'div 0,0 600x20 | canvas 0,10 0x5 | all 20'],
+  ['a canvas of width 0 alone', '<div><canvas width=0></canvas></div>', 'div 0,0 600x155 | canvas 0,0 0x150 | all 155'],
+  ['a canvas of height 0', '<div><canvas width=5 height=0></canvas></div>', 'div 0,0 600x20 | canvas 0,15 5x0 | all 20'],
+  ['a canvas of nothing', '<div><canvas width=0 height=0></canvas></div>', 'div 0,0 600x20 | canvas 0,15 0x0 | all 20'],
+  ['a canvas of width 0 as a block', '<div><canvas width=0 height=5 style="display: block"></canvas></div>', 'div 0,0 600x5 | canvas 0,0 0x5 | all 5'],
+  ['a canvas of width 0 with a height', '<div><canvas width=0 height=5 style="height: 10px"></canvas></div>', 'div 0,0 600x20 | canvas 0,5 0x10 | all 20'],
+  ['a canvas of width 0 with a width', '<div><canvas width=0 height=5 style="width: 10px"></canvas></div>', 'div 0,0 600x20 | canvas 0,10 10x5 | all 20'],
+  ['a canvas of a bad width', '<div><canvas width=x height=5></canvas></div>', 'div 0,0 600x20 | canvas 0,10 300x5 | all 20'],
+  ['a canvas of width 0 that floats', '<div><canvas width=0 height=5 style="float: left"></canvas></div>', 'div 0,0 600x0 | canvas 0,0 0x5 | all 5'],
+  ['a canvas of width 0 in a flex container', '<div style="display: flex"><canvas width=0 height=5></canvas></div>', 'div 0,0 600x5 | canvas 0,0 0x5 | all 5'],
+];
+
 globalThis.boxesOf = (html) => {
   let at = document.getElementById('place');
   if (!at) { at = document.createElement('div'); at.id = 'place'; at.style.cssText = 'position: absolute; left: 0; top: 0; width: 600px; font: 16px/20px monospace'; document.body.append(at); }
@@ -314,10 +428,15 @@ globalThis.partsOf = (html) => {
   return 'b ' + [...at.querySelector('b').getClientRects()].map((r) => `${n(r.left - o.left)},${n(r.top - o.top)} ${n(r.width)}x${n(r.height)}`).join(' + ');
 };
 
+globalThis.rectsOf = (html) => {
+  boxesOf(html); const at = document.getElementById('place'), o = at.getBoundingClientRect(), n = (v) => Math.round(v * 10) / 10;
+  return [...at.querySelectorAll('*')].map((e) => `${e.localName} ${e.localName === 'wbr' ? '' : [...e.getClientRects()].map((r) => `${n(r.left - o.left)},${n(r.top - o.top)} ${n(r.width)}x${n(r.height)}`).join(' + ')}`).join(' | ') + ` | all ${n(o.height)}`;
+};
+
 // Every row that is another one here, with what it is; "ok" where none is. (A font's x-height is a tenth of a px less without hinting.)
 globalThis.sharedRules = () => {
   const numbers = (s) => (s.match(/-?\d+(\.\d+)?/g) ?? []).map(Number), said = (s) => s.replace(/-?\d+(\.\d+)?/g, '#');
   const same = (a, b) => { const x = numbers(a), y = numbers(b); return said(a) === said(b) && x.every((v, i) => Math.abs(v - y[i]) < 0.15); };
   const wrong = (rows, of) => rows.map(([name, html, answer]) => { const found = of(html); return same(found, answer) ? '' : `${name}: ${found} (and not ${answer})\n`; }).join('');
-  return wrong(sharedRows, boxesOf) + wrong(partsRows, partsOf) || 'ok';
+  return wrong(sharedRows, boxesOf) + wrong(partsRows, partsOf) + wrong(lineRows, rectsOf) || 'ok';
 };
