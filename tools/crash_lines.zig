@@ -51,11 +51,15 @@ pub const Entry = struct {
 };
 
 /// The entry in `text`, which may have anything before and after it
-/// (tools/crash_handler.zig `writeModuleSections` writes it).
+/// (tools/crash_handler.zig `writeModuleSections` writes it). Or the trace of a
+/// program that keeps std's, as the WPT runners and gc_bench do: its frames are
+/// addresses in memory, and a line before them says where the program was loaded
+/// (`writeLoadedAt`).
 pub fn parseEntry(arena: Allocator, text: []const u8) !Entry {
     var entry: Entry = .{ .build_id = "", .arch = null, .frames = &.{} };
     var frames: std.ArrayList(Entry.Frame) = .empty;
     var crane_image: ?[]const u8 = null;
+    var loaded_at: ?u64 = null;
     var section: enum { none, images, frames } = .none;
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |raw| {
@@ -77,7 +81,24 @@ pub fn parseEntry(arena: Allocator, text: []const u8) !Entry {
         var words = std.mem.tokenizeScalar(u8, line, ' ');
         const index = words.next() orelse continue;
         switch (section) {
-            .none => continue,
+            .none => {
+                // Program: <elf|macho> <arch> <build ID> loaded at 0x<start>
+                if (std.mem.eql(u8, index, "Program:") and std.mem.indexOf(u8, line, " loaded at 0x") != null) {
+                    if (loaded_at != null) break; // Another crash.
+                    _ = words.next();
+                    entry.arch = std.meta.stringToEnum(std.Target.Cpu.Arch, words.next() orelse return error.BadImage);
+                    const build_id = words.next() orelse return error.BadImage;
+                    if (!std.mem.eql(u8, build_id, "-")) entry.build_id = build_id;
+                    loaded_at = std.fmt.parseInt(u64, line[std.mem.lastIndexOf(u8, line, "0x").? + 2 ..], 16) catch return error.BadImage;
+                    continue;
+                }
+                // <file>:<line>:<column>: 0x<address> in <function> (<unit>)
+                const start = loaded_at orelse continue;
+                const at = std.mem.indexOf(u8, line, ": 0x") orelse continue;
+                const end = std.mem.indexOfPos(u8, line, at, " in ") orelse continue;
+                const address = std.fmt.parseInt(u64, line[at + 4 .. end], 16) catch continue;
+                try frames.append(arena, if (address < start) .{ .elsewhere = "in no module" } else .{ .crane = address - start });
+            },
             .images => {
                 // <i> <elf|macho> <arch> <build ID> 0x<span> <crane|system>
                 _ = words.next() orelse return error.BadImage;
