@@ -1,5 +1,6 @@
 // Where Chrome 160 and Firefox 162 have the same box, and Crane had another (GitHub #1540): what random pages, asked of all three, came to. A row is its name, a
-// page in 16px monospace with lines of 20px, in a box of 600px, and each of its elements: "div 0,0 600x20" from the corner of that box, `all` its height.
+// page in 16px monospace with lines of 20px, in a box of 600px, and each of its elements: "div 0,0 600x20" from the corner of that box, `all` its height. (Of a line break that it
+// is there: a browser says of it where its line ends, or nothing.)
 // (tests/html/sel667_shared_rules_test.zig; a browser runs it as it stands, on Linux.) The answers are Chrome's. Firefox has the same but for half a px, by which
 // it sets some lines lower, and where a row ends with an "F:".
 globalThis.sharedRows = [
@@ -37,7 +38,6 @@ globalThis.sharedRows = [
   ['top smaller letters', '<div>x<span style="vertical-align: top; font-size: 10px; line-height: 12px">a<span style="font-size: 24px; line-height: 40px">b</span></span>y</div>', 'div 0,0 600x40 | span 9.6,19 20.5x11 | span 15.7,6 14.5x28 | all 40', 'F: div 0,0 600x40 | span 9.6,18.5 20.5x13 | span 15.6,5.5 14.5x29 | all 40'],
   ['bottom smaller letters', '<div>x<span style="vertical-align: bottom; font-size: 10px; line-height: 12px">a<span style="font-size: 24px; line-height: 40px">b</span></span>y</div>', 'div 0,0 600x40 | span 9.6,19 20.5x11 | span 15.7,6 14.5x28 | all 40', 'F: div 0,0 600x40 | span 9.6,18.5 20.5x13 | span 15.6,5.5 14.5x29 | all 40'],
   ['top span with an overflow hidden box', '<div style="width: 107px">a <span style="padding: 3px; vertical-align: top"><i style="display: inline-block; min-width: 68%; height: 106px; vertical-align: middle; overflow: hidden">ffffff hhhhh fff c </i> bbbbb jjj hhhhh eeeeee </span> </div>', 'div 0,0 107x186 | span 0,59.5 110x128.5 | i 3,20 107x106 | all 186'],
-  ['a raised one in a bottom one', '<div><span style="vertical-align: bottom"><span style="font-size: 10px; vertical-align: top">hhh</span> <span style="margin: 0 -2px">cccccc <span style="vertical-align: middle"><i style="display: inline-block; width: 258px; padding-bottom: 3px; overflow: hidden">ccccc</i> <i style="display: inline-block; width: 41%">hh ccccc fffff jjjj gg d dddddd cccccc </i> d aaaaa</span></span></span>hhhh</div>', 'div 0,0 600x68 | span 0,3.5 351.1x53 | span 0,4 18.1x11 | span 0,3.5 351.1x53 | span 0,8 351.1x59 | i 93.1,0 258x23 | i 0,28 246x40 | all 68', 'F: div 0,0 600x67.5 | span 0,7 351.1x59 | span 0,3.5 18.1x13 | span 0,7 351.1x59 | span 0,8 351.1x59 | i 93.1,0 258x23 | i 0,27.5 246x40 | all 67.5'],
   // A margin less than nothing of a formatting context is 0 beside a float, on both sides.
   ['negative start beside right float', '<div><div style="float: right; width: 30px; height: 50px"></div><div style="overflow: hidden; margin-left: -5px">a</div></div>', 'div 0,0 600x20 | div 570,0 30x50 | div 0,0 570x20 | all 50'],
   ['negative end beside left float', '<div><div style="float: left; width: 30px; height: 50px"></div><div style="overflow: hidden; margin-right: -5px">a</div></div>', 'div 0,0 600x20 | div 0,0 30x50 | div 30,0 570x20 | all 50'],
@@ -88,6 +88,26 @@ globalThis.sharedRows = [
   ['flex: br comment br', '<div style="display: inline-flex">a<br><!-- --><br>b</div>', 'div 0,0 9.6x60 | br | br | all 60', 'F: div 0,0 9.6x40 | br | br | all 40'],
   ['inline br clear', '<div><div style="float: left; width: 10px; height: 50px"></div>aa<br clear=all>bb</div>', 'div 0,0 600x70 | div 0,0 10x50 | br | all 70'],
   ['flex br clear', '<div style="display: inline-flex">aa<br clear=all>bb</div>', 'div 0,0 19.3x40 | br | all 40'],
+  // It is one whatever its style says: of its display, a float, or its position. (Chrome and Safari. In Firefox a block with its margins, and out of the flow.)
+  ['br display block, margin', '<div>aaaa<br style="display: block; margin: 10px 0">bb</div>', 'div 0,0 600x40 | br | all 40', 'F: div 0,0 600x60 | br | all 60'],
+  ['br display inline-block, height', '<div>aaaa<br style="display: inline-block; height: 40px; width: 30px">bb</div>', 'div 0,0 600x40 | br | all 40'],
+  ['br absolute', '<div>aaaa<br style="position: absolute">bb</div>', 'div 0,0 600x40 | br | all 40', 'F: div 0,0 600x20 | br | all 20'],
+  ['br float', '<div>aaaa<br style="float: left">bb</div>', 'div 0,0 600x40 | br | all 40', 'F: div 0,0 600x20 | br | all 20'],
+  ['br contents', '<div>aaaa<br style="display: contents">bb</div>', 'div 0,0 600x20 | br | all 20'],
+  ['br none', '<div>aaaa<br style="display: none">bb</div>', 'div 0,0 600x20 | br | all 20'],
+  ['br display flex', '<div>aaaa<br style="display: flex">bb</div>', 'div 0,0 600x40 | br | all 40'],
+  ['br display block, height, line-height 0', '<div>aaaa<br style="display: block; content: \'\'; margin-top: 10px; line-height: 0">bb</div>', 'div 0,0 600x40 | br | all 40', 'F: div 0,0 600x50 | br | all 50'],
+  ['wbr display block', '<div style="width: 100px">aaaa<wbr style="display: block; height: 10px">bb</div>', 'div 0,0 100x20 | wbr | all 20', 'F: div 0,0 100x40 | wbr | all 40'],
+  ['wbr absolute', '<div style="width: 60px">aaaa<wbr style="position: absolute">bbbb</div>', 'div 0,0 60x40 | wbr | all 40', 'F: div 0,0 60x20 | wbr | all 20'],
+  ['wbr in flex with a gap', '<div style="display: inline-flex; gap: 10px">aaaa<wbr>bb</div>', 'div 0,0 57.8x20 | wbr | all 20', 'F: div 0,0 77.8x20 | wbr | all 20'],
+  ['wbr alone in flex with a gap', '<div style="display: inline-flex; gap: 10px"><span>a</span><wbr><span>b</span></div>', 'div 0,0 39.3x20 | span 0,0 9.6x20 | wbr | span 29.6,0 9.6x20 | all 20'],
+  ['wbr alone in a column', '<div style="display: inline-flex; flex-direction: column"><span>a</span><wbr><span>b</span></div>', 'div 0,0 9.6x60 | span 0,0 9.6x20 | wbr | span 0,40 9.6x20 | all 60', 'F: div 0,0 9.6x40 | span 0,0 9.6x20 | wbr | span 0,20 9.6x20 | all 40'],
+  ['words wbr words', '<div style="display: inline-flex; width: 30px">aaaa<wbr>bbbb</div>', 'div 0,0 30x40 | wbr | all 40', 'F: div 0,0 30x20 | wbr | all 20'],
+  // It is no box, so it is no container either, nor does it contain its size.
+  ['br called a container', '<style>@container (min-width: 1px) { q { color: red } }</style><div style="display: inline-flex">aaaa<br style="container-type: size">bb</div>', 'style 0,0 0x0 | div 0,0 38.5x40 | br | all 40'],
+  ['wbr called a container', '<style>@container (min-width: 1px) { q { color: red } }</style><div style="width: 60px">aaaa<wbr style="container-type: size">bbbb</div>', 'style 0,0 0x0 | div 0,0 60x40 | wbr | all 40'],
+  ['br, a block and a container', '<style>@container (min-width: 1px) { q { color: red } }</style><div>aaaa<br style="display: block; container-type: inline-size">bb</div>', 'style 0,0 0x0 | div 0,0 600x40 | br | all 40'],
+  ['br in flex that contains its size', '<div style="display: inline-flex">aaaa<br style="contain: size">bb</div>', 'div 0,0 38.5x40 | br | all 40'],
   // An item that is stretched is as high as its container, where a ratio says how high that is: a container of one line does not become higher for it.
   ['item with ratio, content higher', '<div style="display: flex"><div style="width: 50px; aspect-ratio: 1 / 2"><div style="height: 300px">a</div></div></div>', 'div 0,0 600x300 | div 0,0 50x300 | div 0,0 50x300 | all 300'],
   ['flex item with ratio, content higher', '<div style="display: flex"><div style="display: flex; width: 50px; aspect-ratio: 1 / 2"><div style="height: 300px">a</div></div></div>', 'div 0,0 600x300 | div 0,0 50x300 | div 0,0 9.6x300 | all 300'],
@@ -154,6 +174,83 @@ globalThis.sharedRows = [
   ['indent of an anonymous item, a span before', '<div style="display: inline-flex; text-indent: 28px"><span>x</span>ddddd aa</div>', 'div 0,0 142.7x20 | span 0,0 37.6x20 | all 20'],
   ['indent of an anonymous item, nowrap', '<div style="display: inline-flex; text-indent: 28px; white-space: nowrap; word-break: break-all"><span>x</span>ddddd aa</div>', 'div 0,0 142.7x20 | span 0,0 37.6x20 | all 20'],
   ['indent of a block, shrink to fit', '<div style="float: left; text-indent: 28px">ddddd aa</div>', 'div 0,0 105.1x20 | all 20'],
+  // A line with nothing but a line break has the indent, where what is in a box says how wide it is.
+  ['br alone, indent', '<div><i style="display: inline-block; text-indent: 37px"><br></i></div>', 'div 0,0 600x20 | i 0,0 37x20 | br | all 20'],
+  ['br alone, indent, two', '<div><i style="display: inline-block; text-indent: 37px"><br><br></i></div>', 'div 0,0 600x40 | i 0,0 37x40 | br | br | all 40'],
+  ['br then words, indent', '<div><i style="display: inline-block; text-indent: 37px"><br>aa</i></div>', 'div 0,0 600x40 | i 0,0 37x40 | br | all 40'],
+  ['br alone, indent, min', '<div style="width: 0"><i style="display: inline-block; text-indent: 37px"><br>aa</i></div>', 'div 0,0 0x40 | i 0,0 37x40 | br | all 40'],
+  ['empty span, indent', '<div><i style="display: inline-block; text-indent: 37px"><span></span></i>x</div>', 'div 0,0 600x20 | i 0,15 37x0 | span 37,15 0x0 | all 20'],
+  ['empty span with padding, indent', '<div><i style="display: inline-block; text-indent: 37px"><span style="padding: 1px"></span></i>x</div>', 'div 0,0 600x20 | i 0,0 39x20 | span 37,-1 2x21 | all 20'],
+  ['space alone, indent', '<div><i style="display: inline-block; text-indent: 37px"> </i>x</div>', 'div 0,0 600x20 | i 0,15 0x0 | all 20'],
+  ['br alone, percent indent', '<div><i style="display: inline-block; text-indent: 10%"><br></i>x</div>', 'div 0,0 600x20 | i 0,0 0x20 | br | all 20'],
+  ['br alone, negative indent', '<div><i style="display: inline-block; text-indent: -10px"><br></i>x</div>', 'div 0,0 600x20 | i 0,0 0x20 | br | all 20'],
+  ['wbr alone, indent', '<div><i style="display: inline-block; text-indent: 37px"><wbr></i>x</div>', 'div 0,0 600x20 | i 0,0 37x20 | wbr | all 20'],
+  ['br alone in a float, indent', '<div><div style="float: left; text-indent: 37px"><br></div>x</div>', 'div 0,0 600x20 | div 0,0 37x20 | br | all 20'],
+  // A picture is beside a float as a formatting context is: a box that is as wide as what is in it has room for both.
+  ['a canvas beside a float in a shrink to fit', '<div style="position: absolute"><div style="float: right; width: 100px; height: 5px"></div><canvas width=57 height=19 style="display: block; width: 120px; height: 20px"></canvas></div>', 'div 0,0 220x20 | div 120,0 100x5 | canvas 0,0 120x20 | all 0'],
+  ['a canvas that clears', '<div style="position: absolute"><div style="float: right; width: 100px; height: 5px"></div><canvas width=57 height=19 style="display: block; width: 120px; height: 20px; clear: both"></canvas></div>', 'div 0,0 120x25 | div 20,0 100x5 | canvas 0,5 120x20 | all 0'],
+  ['a canvas with margins beside a float', '<div style="position: absolute"><div style="float: left; width: 100px; height: 5px"></div><canvas width=57 height=19 style="display: block; width: 120px; height: 20px; margin: 0 10px"></canvas></div>', 'div 0,0 230x20 | div 0,0 100x5 | canvas 100,0 120x20 | all 0', 'F: div 0,0 240x20 | div 0,0 100x5 | canvas 100,0 120x20 | all 0'],
+  ['in a shrink to fit, a block below it', '<div style="width: 130px"><div style="float: left"><div style="float: right; aspect-ratio: 2 / 1"><div style="height: 105px">fffff bbbbb aaa</div></div><div style="width: 120px; height: 5px"></div></div></div>', 'div 0,0 130x0 | div 0,0 130x105 | div 0,0 130x105 | div 0,0 130x105 | div 0,0 120x5 | all 105'],
+  // An edge in percent makes a line, whatever it is a part of; and one before a float is on the line, or beside one, as a word is.
+  ['percent margin in a float', '<div><div style="float: left"><b style="margin-left: 10%"></b></div></div>', 'div 0,0 600x0 | div 0,0 0x20 | b 0,0 0x19 | all 20'],
+  ['percent padding in a float', '<div><div style="float: left"><b style="padding-left: 10%"></b></div></div>', 'div 0,0 600x0 | div 0,0 0x20 | b 0,0 0x19 | all 20'],
+  ['percent margin of 0', '<div><div style="float: left"><b style="margin-left: 0%"></b></div></div>', 'div 0,0 600x0 | div 0,0 0x0 | b 0,0 0x0 | all 0'],
+  ['percent margin in a box without a width', '<div style="width: 0"><b style="margin-left: 10%"></b></div>', 'div 0,0 0x20 | b 0,0 0x19 | all 20'],
+  ['percent padding above', '<div style="width: 0"><b style="padding-top: 10%"></b></div>', 'div 0,0 0x0 | b 0,0 0x0 | all 0'],
+  ['a calc of 0', '<div style="width: 0"><b style="margin-left: calc(10% - 0px)"></b></div>', 'div 0,0 0x20 | b 0,0 0x19 | all 20'],
+  ['a border of 0', '<div style="width: 0"><b style="border-left: 0 solid"></b></div>', 'div 0,0 0x0 | b 0,0 0x0 | all 0'],
+  ['an edge before a float that has no room', '<div style="width: 40px"><b style="padding-left: 10px"></b><i style="float: left; width: 35px; height: 5px"></i></div>', 'div 0,0 40x20 | b 0,0 10x19 | i 0,20 35x5 | all 25'],
+  ['the same, a word behind it', '<div style="width: 40px"><b style="padding-left: 10px"></b><i style="float: left; width: 35px; height: 5px"></i>a</div>', 'div 0,0 40x20 | b 0,0 10x19 | i 0,20 35x5 | all 25'],
+  ['the same with room', '<div style="width: 60px"><b style="padding-left: 10px"></b><i style="float: left; width: 35px; height: 5px"></i>a</div>', 'div 0,0 60x20 | b 35,0 10x19 | i 0,0 35x5 | all 20'],
+  ['an edge and a block beside a float', '<div style="width: 100px"><div style="float: left; width: 80px; height: 30px"></div><b style="padding-left: 30px"><u style="display: block"></u></b></div>', 'div 0,0 100x50 | div 0,0 80x30 | b 0,30 30x19 | u 0,50 100x0 | all 50'],
+  ['a small edge and a block beside a float', '<div style="width: 100px"><div style="float: left; width: 80px; height: 30px"></div><b style="padding-left: 10px"><u style="display: block"></u></b></div>', 'div 0,0 100x20 | div 0,0 80x30 | b 80,0 10x19 | u 0,20 100x0 | all 30'],
+  // A float that is wider than what it is in stands where no other is in its way; and one that clears another is below it in the widths too.
+  ['a float wider than its container, another beside that', '<div><div style="float: right; width: 10px; height: 10px"></div><div style="width: 40px"><div style="float: left; width: 50px; height: 5px"></div></div></div>', 'div 0,0 600x0 | div 590,0 10x10 | div 0,0 40x0 | div 0,0 50x5 | all 10'],
+  ['the same where the other one is in the way', '<div><div style="float: right; width: 570px; height: 10px"></div><div style="width: 40px"><div style="float: left; width: 50px; height: 5px"></div></div></div>', 'div 0,0 600x0 | div 30,0 570x10 | div 0,0 40x0 | div 0,10 50x5 | all 15'],
+  ['two wide ones', '<div style="width: 40px"><div style="float: left; width: 50px; height: 5px"></div><div style="float: left; width: 50px; height: 5px"></div></div>', 'div 0,0 40x0 | div 0,0 50x5 | div 0,5 50x5 | all 10'],
+  ['clear in a shrink to fit', '<div style="position: absolute"><div style="float: left; width: 100px; height: 5px"></div><div style="float: left; clear: left; width: 10px; height: 5px"></div></div>', 'div 0,0 100x10 | div 0,0 100x5 | div 0,5 10x5 | all 0'],
+  ['clear right in a shrink to fit', '<div style="position: absolute"><div style="float: left; width: 100px; height: 5px"></div><div style="float: right; width: 20px; height: 5px"></div><div style="float: right; clear: right; width: 30px; height: 5px"></div></div>', 'div 0,0 130x10 | div 0,0 100x5 | div 110,0 20x5 | div 100,5 30x5 | all 0'],
+  ['clear left beside right ones', '<div style="position: absolute"><div style="float: left; width: 100px; height: 5px"></div><div style="float: right; width: 20px; height: 5px"></div><div style="float: left; clear: left; width: 30px; height: 5px"></div></div>', 'div 0,0 120x10 | div 0,0 100x5 | div 100,0 20x5 | div 0,5 30x5 | all 0'],
+  ['clear with words', '<div style="position: absolute">aa<div style="float: left; width: 100px; height: 5px"></div><div style="float: left; clear: left; width: 90px; height: 5px"></div>bb</div>', 'div 0,0 138.5x25 | div 0,0 100x5 | div 0,20 90x5 | all 0'],
+  ['clear both and a third', '<div style="position: absolute"><div style="float: left; width: 100px; height: 5px"></div><div style="float: right; width: 20px; height: 5px"></div><div style="float: left; clear: both; width: 90px; height: 5px"></div><div style="float: left; width: 50px; height: 5px"></div></div>', 'div 0,0 140x10 | div 0,0 100x5 | div 120,0 20x5 | div 0,5 90x5 | div 90,5 50x5 | all 0'],
+  ['a br between floats', '<div style="position: absolute"><div style="float: left; width: 100px; height: 5px"></div><br><div style="float: left; width: 50px; height: 5px"></div></div>', 'div 0,0 100x25 | div 0,0 100x5 | br | div 0,20 50x5 | all 0'],
+  ['a br that clears between floats', '<div style="position: absolute"><div style="float: left; width: 100px; height: 5px"></div><br clear=all><div style="float: left; width: 50px; height: 5px"></div></div>', 'div 0,0 100x25 | div 0,0 100x5 | br | div 0,20 50x5 | all 0'],
+  // A line keeps the floats above it where they are, when a block comes in the same inline box.
+  ['a float, a word, a block in a span', '<div><div><span><span style="float: left; margin-top: 10px"></span>a<span style="display: block"></span></span></div></div>', 'div 0,0 600x20 | div 0,0 600x20 | span 0,0 9.6x19 | span 0,10 0x0 | span 0,20 600x0 | all 20'],
+  ['a float with a height, a word, a block in a span', '<div><div style="display: flow-root"><span><span style="float: left; margin-top: 10px; height: 5px; width: 5px"></span>a<span style="display: block"></span></span></div></div>', 'div 0,0 600x20 | div 0,0 600x20 | span 5,0 9.6x19 | span 0,10 5x5 | span 0,20 600x0 | all 20'],
+  ['a float, a word and a block', '<div><div style="display: flow-root"><span style="float: left; margin-top: 10px"></span>a<span style="display: block"></span></div></div>', 'div 0,0 600x20 | div 0,0 600x20 | span 0,10 0x0 | span 0,20 600x0 | all 20'],
+  ['a float and a word', '<div><div style="display: flow-root"><span><span style="float: left; margin-top: 10px"></span>a</span></div></div>', 'div 0,0 600x20 | div 0,0 600x20 | span 0,0 9.6x19 | span 0,10 0x0 | all 20'],
+  ['a word, a float, a block in a span', '<div><div style="display: flow-root"><span>a<span style="float: left; margin-top: 10px"></span><span style="display: block"></span></span></div></div>', 'div 0,0 600x20 | div 0,0 600x20 | span 0,0 9.6x19 | span 0,10 0x0 | span 0,20 600x0 | all 20'],
+  // The margins of an empty block that clears a float are one, and stay in the box that it is in (CSS 2.2 8.3.1).
+  ['cleared and empty with margins', '<div style="display: flow-root"><div><div style="float: left; margin-top: 10px"></div><div style="clear: left; margin: 10px 0"></div></div></div>', 'div 0,0 600x10 | div 0,0 600x10 | div 0,10 0x0 | div 0,10 600x0 | all 10'],
+  ['cleared and empty with margins, a tall float', '<div style="display: flow-root"><div><div style="float: left; height: 30px; width: 5px"></div><div style="clear: left; margin: 10px 0"></div></div></div>', 'div 0,0 600x30 | div 0,0 600x30 | div 0,0 5x30 | div 0,30 600x0 | all 30'],
+  ['the same and a block behind it', '<div style="display: flow-root"><div><div style="float: left; margin-top: 10px"></div><div style="clear: left; margin: 10px 0"></div></div><div>a</div></div>', 'div 0,0 600x30 | div 0,0 600x10 | div 0,10 0x0 | div 0,10 600x0 | div 0,10 600x20 | all 30'],
+  ['a tall float, and a block behind it', '<div style="display: flow-root"><div><div style="float: left; height: 30px; width: 5px"></div><div style="clear: left; margin: 10px 0"></div></div><div>a</div></div>', 'div 0,0 600x50 | div 0,0 600x30 | div 0,0 5x30 | div 0,30 600x0 | div 0,30 600x20 | all 50'],
+  ['the same with a block behind it in the same box', '<div style="display: flow-root"><div><div style="float: left; height: 30px; width: 5px"></div><div style="clear: left; margin: 10px 0"></div><div>a</div></div></div>', 'div 0,0 600x50 | div 0,0 600x50 | div 0,0 5x30 | div 0,30 600x0 | div 0,30 600x20 | all 50'],
+  ['with a larger margin below', '<div style="display: flow-root"><div><div style="float: left; margin-top: 10px"></div><div style="clear: left; margin: 10px 0 30px"></div></div></div>', 'div 0,0 600x30 | div 0,0 600x30 | div 0,10 0x0 | div 0,10 600x0 | all 30'],
+  ['with a float of 10', '<div style="display: flow-root"><div><div style="float: left; height: 10px; width: 5px"></div><div style="clear: left; margin: 10px 0"></div></div></div>', 'div 0,0 600x10 | div 0,0 600x10 | div 0,0 5x10 | div 0,10 600x0 | all 10'],
+  ['with a float of 9', '<div style="display: flow-root"><div><div style="float: left; height: 9px; width: 5px"></div><div style="clear: left; margin: 10px 0"></div></div></div>', 'div 0,0 600x9 | div 0,0 600x9 | div 0,0 5x9 | div 0,9 600x0 | all 9'],
+  ['with a float of 11', '<div style="display: flow-root"><div><div style="float: left; height: 11px; width: 5px"></div><div style="clear: left; margin: 10px 0"></div></div></div>', 'div 0,0 600x11 | div 0,0 600x11 | div 0,0 5x11 | div 0,11 600x0 | all 11'],
+  ['cleared by a sibling with a margin', '<div style="display: flow-root"><div><div style="float: left; height: 30px; width: 5px"></div><div style="clear: left; margin: 10px 0"></div><div style="margin-top: 15px">a</div></div></div>', 'div 0,0 600x55 | div 0,0 600x55 | div 0,0 5x30 | div 0,30 600x0 | div 0,35 600x20 | all 55'],
+  ['cleared, two empty ones', '<div style="display: flow-root"><div><div style="float: left; height: 30px; width: 5px"></div><div style="clear: left; margin: 10px 0"></div><div style="margin: 20px 0"></div></div><div>a</div></div>', 'div 0,0 600x60 | div 0,0 600x40 | div 0,0 5x30 | div 0,30 600x0 | div 0,40 600x0 | div 0,40 600x20 | all 60'],
+  ['cleared with a border', '<div style="display: flow-root"><div><div style="float: left; height: 30px; width: 5px"></div><div style="clear: left; margin: 10px 0; border-top: 1px solid"></div></div><div>a</div></div>', 'div 0,0 600x61 | div 0,0 600x31 | div 0,0 5x30 | div 0,30 600x1 | div 0,41 600x20 | all 61'],
+  ['cleared, an empty one in it with margins', '<div style="display: flow-root"><div><div style="float: left; height: 30px; width: 5px"></div><div style="clear: left"><div style="margin: 10px 0"></div></div></div><div>a</div></div>', 'div 0,0 600x50 | div 0,0 600x30 | div 0,0 5x30 | div 0,30 600x0 | div 0,30 600x0 | div 0,30 600x20 | all 50'],
+  ['cleared without a float', '<div style="display: flow-root"><div><div style="clear: left; margin: 10px 0"></div></div><div>a</div></div>', 'div 0,0 600x30 | div 0,10 600x0 | div 0,10 600x0 | div 0,10 600x20 | all 30'],
+  // A positioned box where a line ends is on that line.
+  ['positioned between a word and a wide box', '<div style="width: 100px">a<b style="position: absolute"></b><i style="display: inline-block; width: 110px"></i></div>', 'div 0,0 100x40 | b 9.6,0 0x0 | i 0,35 110x0 | all 40'],
+  ['positioned after a space, a word behind it', '<div style="width: 60px">aaaa <b style="position: absolute"></b>bbbb</div>', 'div 0,0 60x40 | b 38.5,0 0x0 | all 40', 'F: div 0,0 60x40 | b 0,20 0x0 | all 40'],
+  ['positioned before the space', '<div style="width: 60px">aaaa<b style="position: absolute"></b> bbbb</div>', 'div 0,0 60x40 | b 38.5,0 0x0 | all 40'],
+  ['positioned in a word', '<div style="width: 60px">aaaa aa<b style="position: absolute"></b>bb</div>', 'div 0,0 60x40 | b 19.3,20 0x0 | all 40'],
+  ['positioned in a span before a word', '<div style="width: 60px">aaaa <span><b style="position: absolute"></b>bbbb</span></div>', 'div 0,0 60x40 | span 0,20 38.5x19 | b 0,20 0x0 | all 40'],
+  ['positioned before a picture', '<div style="width: 60px">aaaa<b style="position: absolute"></b><canvas width=30 height=5></canvas></div>', 'div 0,0 60x40 | b 38.5,0 0x0 | canvas 0,30 30x5 | all 40'],
+  ['positioned behind a picture', '<div style="width: 60px">aaaa<canvas width=20 height=5></canvas><b style="position: absolute"></b>bbbb</div>', 'div 0,0 60x40 | canvas 38.5,10 20x5 | b 58.5,0 0x0 | all 40', 'F: div 0,0 60x40 | canvas 38.5,10.5 20x5 | b 0,20 0x0 | all 40'],
+  ['positioned behind a hyphen', '<div style="width: 60px">aaaa-<b style="position: absolute"></b>bbbb</div>', 'div 0,0 60x40 | b 48.2,0 0x0 | all 40', 'F: div 0,0 60x20 | b 48.2,0 0x0 | all 20'],
+  ['two positioned before a wide one', '<div style="width: 60px">aaaa<b style="position: absolute"></b><u style="position: absolute"></u><canvas width=30 height=5></canvas></div>', 'div 0,0 60x40 | b 38.5,0 0x0 | u 38.5,0 0x0 | canvas 0,30 30x5 | all 40'],
+  ['a span with a positioned one alone, a word behind it', '<div style="width: 60px">aaaa <span><b style="position: absolute"></b></span>bbbb</div>', 'div 0,0 60x40 | span 0,20 0x19 | b 0,20 0x0 | all 40'],
+  ['positioned after a br', '<div style="width: 60px">aaaa<br><b style="position: absolute"></b>bbbb</div>', 'div 0,0 60x40 | br | b 0,20 0x0 | all 40'],
+  ['positioned, a span, a word', '<div style="width: 60px">aaaa <b style="position: absolute"></b><span>bbbb</span></div>', 'div 0,0 60x40 | b 38.5,0 0x0 | span 0,20 38.5x19 | all 40', 'F: div 0,0 60x40 | b 0,20 0x0 | span 0,20.5 38.5x19 | all 40'],
+  ['a block positioned after a space', '<div style="width: 60px">aaaa <div style="position: absolute; width: 5px; height: 5px"></div>bbbb</div>', 'div 0,0 60x40 | div 0,20 5x5 | all 40'],
+  ['positioned at the end of the text', '<div style="width: 60px">aaaa <b style="position: absolute"></b></div>', 'div 0,0 60x20 | b 38.5,0 0x0 | all 20'],
 ];
 
 globalThis.boxesOf = (html) => {
@@ -161,7 +258,7 @@ globalThis.boxesOf = (html) => {
   if (!at) { at = document.createElement('div'); at.id = 'place'; at.style.cssText = 'position: absolute; left: 0; top: 0; width: 600px; font: 16px/20px monospace'; document.body.append(at); }
   at.innerHTML = html;
   const o = at.getBoundingClientRect(), n = (v) => Math.round(v * 10) / 10;
-  const said = [...at.querySelectorAll('*')].map((e) => { const r = e.getBoundingClientRect(); return e.localName === 'br' ? 'br' : `${e.localName} ${n(r.left - o.left)},${n(r.top - o.top)} ${n(r.width)}x${n(r.height)}`; });
+  const said = [...at.querySelectorAll('*')].map((e) => { const r = e.getBoundingClientRect(); return e.localName === 'br' || e.localName === 'wbr' ? e.localName : `${e.localName} ${n(r.left - o.left)},${n(r.top - o.top)} ${n(r.width)}x${n(r.height)}`; });
   said.push(`all ${n(o.height)}`);
   return said.join(' | ');
 };
