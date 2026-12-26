@@ -637,6 +637,7 @@ pub const Line = struct {
     /// In one that runs from right to left: how wide the spaces are to its left, which
     /// `width` does not have.
     behind: f64 = 0,
+    at_edges: AtEdges = .empty,
 };
 
 /// Lay out block container `index`'s inline content in `available`: its line
@@ -687,7 +688,8 @@ fn indentOf(tree: *const Tree, index: Index, width: f64) f64 {
     const box = tree.get(index);
     const indent = style_mod.resolveOr(box.style, box.style.text_indent, width, 0);
     if (indent == 0 or box.kind != .anonymous_block or tree.isFirstInFlow(index)) return indent;
-    return 0;
+    // (Around the text of a flex container it is an item, whose first line this is.)
+    return if (box.parent != box_tree.none and tree.get(box.parent).isFlexContainer()) indent else 0;
 }
 
 /// A line of a text, for who asks where in it something is
@@ -747,8 +749,24 @@ fn metricsOf(style: *const LayoutStyle, font: Font) Metrics {
 }
 
 /// Where vertical-align puts a box on its line: how far its baseline is below
-/// the line's, or below the line's top or bottom edge.
-const Align = struct { from: enum { baseline, top, bottom } = .baseline, shift: f64 = 0 };
+/// the line's, or below that of `edge`, the box itself or one around it that is
+/// at the line's top or its bottom with all that is in it. `extent` is that one's
+/// own.
+const Align = struct {
+    from: enum { baseline, top, bottom } = .baseline,
+    shift: f64 = 0,
+    edge: Index = box_tree.none,
+    extent: Whole = .{},
+};
+
+/// How far something goes above a baseline and below it.
+const Whole = struct { above: f64 = 0, below: f64 = 0 };
+
+/// The inline boxes that are at the top of a line or at its bottom, and how far
+/// what is on that line of each goes from its baseline: the "aligned subtree" is
+/// placed as one (CSS 2 10.8.1), so that a picture in a link with
+/// `vertical-align: top` is at the line's top, and not the link's letters.
+const AtEdges = std.AutoHashMapUnmanaged(Index, Whole);
 
 /// Where vertical-align puts box `index` (CSS 2 10.8.1), given its extent
 /// above and below its own baseline (an inline box's line-height box, an
@@ -786,8 +804,7 @@ fn alignOf(tree: *const box_tree.Tree, index: Index, above: f64, below: f64) Ali
             .text_top => out.shift += over - Font.of(parent.style).ascent(),
             .text_bottom => out.shift += Font.of(parent.style).descent() - under,
             .middle => out.shift += (over - under - Font.of(parent.style).xHeight()) / 2,
-            .top => return .{ .from = .top, .shift = out.shift + over },
-            .bottom => return .{ .from = .bottom, .shift = out.shift - under },
+            .top, .bottom => |edge| return .{ .from = if (edge == .top) .top else .bottom, .shift = out.shift, .edge = at, .extent = .{ .above = over, .below = under } },
         }
         if (parent.kind != .inline_box) return out;
         at = b.parent;
@@ -806,31 +823,38 @@ const Extent = struct {
     below: f64,
     tall_top: f64 = 0,
     tall_bottom: f64 = 0,
+    at_edges: AtEdges = .empty,
 
     /// Of a line that nothing stands on yet, and that has no strut.
     const nothing: Extent = .{ .above = -std.math.inf(f64), .below = -std.math.inf(f64) };
 
-    fn add(self: *Extent, alignment: Align, above: f64, below: f64) void {
+    /// Box `index` stands on the line, as `alignment` says and as high as `above`
+    /// and `below` have it.
+    fn add(self: *Extent, allocator: Allocator, tree: *const Tree, index: Index, alignment: Align, above: f64, below: f64) Allocator.Error!void {
         const over = above - alignment.shift;
         const under = below + alignment.shift;
-        switch (alignment.from) {
-            .baseline => {
-                self.above = @max(self.above, over);
-                self.below = @max(self.below, under);
-            },
-            .top => self.tall_top = @max(self.tall_top, under),
-            .bottom => self.tall_bottom = @max(self.tall_bottom, over),
+        if (alignment.from == .baseline) {
+            self.above = @max(self.above, over);
+            self.below = @max(self.below, under);
+            return;
         }
+        var whole: Whole = .{ .above = over, .below = under };
+        // (Nothing on this line is in an atomic inline.)
+        if (index != alignment.edge or tree.get(index).kind == .inline_box) {
+            const kept = try self.at_edges.getOrPut(allocator, alignment.edge);
+            if (kept.found_existing) whole = .{ .above = @max(over, kept.value_ptr.above), .below = @max(under, kept.value_ptr.below) };
+            kept.value_ptr.* = whole;
+        }
+        const tall = if (alignment.from == .top) &self.tall_top else &self.tall_bottom;
+        tall.* = @max(tall.*, whole.above + whole.below);
     }
 };
 
 /// The baseline of a box aligned by `alignment` on `line`.
 fn baselineOn(line: *const Line, alignment: Align) f64 {
-    return alignment.shift + switch (alignment.from) {
-        .baseline => line.top + line.baseline,
-        .top => line.top,
-        .bottom => line.top + line.height,
-    };
+    if (alignment.from == .baseline) return line.top + line.baseline + alignment.shift;
+    const whole = line.at_edges.get(alignment.edge) orelse alignment.extent;
+    return alignment.shift + if (alignment.from == .top) line.top + whole.above else line.top + line.height - whole.below;
 }
 
 /// An atomic inline's baseline from its top margin edge: its own
@@ -1054,6 +1078,7 @@ const Breaker = struct {
     /// How wide the edges are that a word or an atomic inline at `at` has behind it, of the boxes that end there and of the empty ones between
     /// them (`endOfBoxes`): the line needs room for them too, or the word goes to the next one with them. Behind a space they may be out of the
     /// line, as the space is, but where nothing comes after it: what ends a paragraph is no space (CSS Text 3 4.1.2). So have it Chrome and Firefox.
+    /// (An empty box behind that space takes no word with it, though: it is out of the line in Chrome, and on one of its own in Firefox.)
     fn edgesAfter(pieces: []const Piece, at: usize) f64 {
         const rest = pieces[at + 1 ..];
         // Nearly every word is followed by a space and another one.
@@ -1064,6 +1089,8 @@ const Breaker = struct {
         var all: f64 = 0;
         var begun: usize = 0;
         var spaced = false;
+        // A box has begun behind the space.
+        var apart = false;
         for (rest) |*p| {
             switch (p.kind) {
                 .word, .atomic => return @max(0, before),
@@ -1073,6 +1100,7 @@ const Breaker = struct {
                     spaced = true;
                 },
                 .open => {
+                    if (spaced and begun == 0) apart = true;
                     begun += 1;
                     x += p.width;
                 },
@@ -1083,7 +1111,7 @@ const Breaker = struct {
                 .word_break, .out_of_flow => {},
             }
             if (begun != 0) continue;
-            all = x;
+            if (!apart) all = x;
             if (!spaced) before = x;
         }
         return @max(0, all);
@@ -1171,6 +1199,10 @@ const Breaker = struct {
                             if (opened.wide and x - opened.spaces > band_right + grain) if (opened.beforeBreak(self.ctx.tree, pieces, last_break) orelse last_split orelse last_hyphen) |at| {
                                 end = at + 1;
                                 break;
+                            } else if (!has_content and !stays and self.wraps and band_right - band_left < self.width - 0.001) if (self.below(y)) |lower| {
+                                // Nothing but an edge, which is as a word is beside floats.
+                                y = lower;
+                                continue :line;
                             };
                             p.x = x;
                             end = if (p.kind == .block) i else i + 1;
@@ -1208,7 +1240,8 @@ const Breaker = struct {
                             p.x = x;
                             if (!self.isWaitingFloat(p)) continue;
                             const width = try self.floatWidth(p.box);
-                            var fits = !has_content or (!floats_wait and x - spaces + width <= band_right + 0.001);
+                            // (An edge is on the line before the float as a letter is.)
+                            var fits = !(has_content or opened.wide) or (!floats_wait and x - spaces + width <= band_right + 0.001);
                             // In a word that goes to the next line, the float
                             // goes with it. One behind its last letter goes below
                             // the line where there is no room for it and the edges
@@ -1223,7 +1256,7 @@ const Breaker = struct {
                                 }
                             };
                             if (fits) {
-                                if (has_content) stays = true;
+                                if (has_content or opened.wide) stays = true;
                                 try self.placeFloat(p, y);
                                 continue :line;
                             }
@@ -1316,8 +1349,14 @@ const Breaker = struct {
             // contain them.
             y = @max(y, self.cleared(last));
             if (line.visible or y > self.stack.next()) {
+                // No margin of a block behind it moves what is above it.
+                if (self.stack.at_top and self.has_block) if (self.available.floats) |floats| {
+                    try floats.moveTop(self.ctx.tree, self.ctx.allocator, self.available.bfc_y);
+                    floats.settle();
+                };
                 self.stack.cursor = y;
                 self.stack.pending = .{};
+                self.stack.held = false;
                 self.stack.at_top = false;
                 self.stack.collapses_through = false;
             }
@@ -1354,7 +1393,8 @@ const Breaker = struct {
     /// the edges between them are: the three browsers have them on the line
     /// before it, but for an empty box after a forced break. An inline box that
     /// begins there and has content begins on the next line. A float is no content,
-    /// but a positioned box is.
+    /// but a positioned box is; one that stands there alone is on the line before it
+    /// as an empty box is, in Chrome, and in Firefox where no letter follows.
     fn endOfBoxes(self: *const Breaker, pieces: []const Piece, at: usize) usize {
         const forced = pieces[at - 1].kind == .forced_break;
         var end = at;
@@ -1367,7 +1407,10 @@ const Breaker = struct {
                 begun -|= 1;
                 if (begun == 0) end = i + 1;
             },
-            .out_of_flow => if (!self.ctx.tree.get(p.box).out_of_flow.isFloat()) break,
+            .out_of_flow => if (!self.ctx.tree.get(p.box).out_of_flow.isFloat()) {
+                if (forced or begun != 0) break;
+                end = i + 1;
+            },
             else => break,
         };
         return end;
@@ -1461,12 +1504,12 @@ const Breaker = struct {
     /// that this is in says. Blink counts a side on the line where it is, not on each that
     /// the box is on (inline_layout_algorithm.cc, HandleOpenTag); the specification, Gecko
     /// (nsLineLayout::VerticalAlignFrames) and WebKit (InlineQuirks) ask the box.
-    noinline fn countQuirky(self: *const Breaker, on_line: []const Piece) Extent {
+    noinline fn countQuirky(self: *const Breaker, on_line: []const Piece) Allocator.Error!Extent {
         const tree = self.ctx.tree;
         var extent: Extent = .nothing;
         const container = tree.get(self.index);
-        if (container.kind != .anonymous_block and container.style.display.list_item) self.countText(&extent, self.index);
-        for (self.open.items) |b| if (hasSides(tree.get(b))) countBox(tree, &extent, b);
+        if (container.kind != .anonymous_block and container.style.display.list_item) try self.countText(&extent, self.index);
+        for (self.open.items) |b| if (hasSides(tree.get(b))) try self.countBox(&extent, b);
         // Texts of one box stand one behind the other mostly.
         var last: Index = box_tree.none;
         var break_in: Index = box_tree.none;
@@ -1479,11 +1522,11 @@ const Breaker = struct {
                     const holder = tree.get(p.box).parent;
                     if (holder == last) continue;
                     last = holder;
-                    self.countText(&extent, holder);
+                    try self.countText(&extent, holder);
                 },
                 .open => if (hasSides(tree.get(p.box))) {
                     alone = false;
-                    countBox(tree, &extent, p.box);
+                    try self.countBox(&extent, p.box);
                 },
                 .atomic => alone = false,
                 .forced_break, .word_break => if (break_in == box_tree.none) {
@@ -1492,15 +1535,22 @@ const Breaker = struct {
                 .close, .out_of_flow, .block => {},
             }
         }
-        if (alone and break_in != box_tree.none) self.countText(&extent, break_in);
+        if (alone and break_in != box_tree.none) try self.countText(&extent, break_in);
         return extent;
     }
 
     /// A text that is in `holder`, an inline box or the block container, stands on the line.
-    fn countText(self: *const Breaker, extent: *Extent, holder: Index) void {
+    fn countText(self: *const Breaker, extent: *Extent, holder: Index) Allocator.Error!void {
+        if (self.ctx.tree.get(holder).kind == .inline_box) return self.countBox(extent, holder);
+        try extent.add(self.allocator, self.ctx.tree, holder, .{}, self.strut.above, self.strut.below);
+    }
+
+    /// What inline box `index`, with its line height, adds to a line.
+    fn countBox(self: *const Breaker, extent: *Extent, index: Index) Allocator.Error!void {
         const tree = self.ctx.tree;
-        if (tree.get(holder).kind == .inline_box) return countBox(tree, extent, holder);
-        extent.add(.{}, self.strut.above, self.strut.below);
+        const style = tree.get(index).style;
+        const m = metricsOf(style, Font.of(style));
+        try extent.add(self.allocator, tree, index, alignOf(tree, index, m.above, m.below), m.above, m.below);
     }
 
     /// The line's height and baseline, from what stands on it (CSS 2 10.8), and
@@ -1509,10 +1559,10 @@ const Breaker = struct {
         const tree = self.ctx.tree;
         const quirky = self.ctx.quirks != .no_quirks;
         var extent: Extent = undefined;
-        if (quirky) extent = self.countQuirky(on_line) else {
+        if (quirky) extent = try self.countQuirky(on_line) else {
             extent = .{ .above = self.strut.above, .below = self.strut.below };
             // Inline boxes still open from earlier lines are on this one too.
-            for (self.open.items) |b| countBox(tree, &extent, b);
+            for (self.open.items) |b| try self.countBox(&extent, b);
         }
         var visible = self.marked and self.lines.items.len == 0;
         for (on_line) |*p| {
@@ -1526,12 +1576,12 @@ const Breaker = struct {
             if (p.skipped) continue;
             if (!visible) visible = shows(tree, p);
             switch (p.kind) {
-                .open => if (!quirky) countBox(tree, &extent, p.box),
+                .open => if (!quirky) try self.countBox(&extent, p.box),
                 .atomic => {
                     const a = tree.get(p.box);
                     const outer_height = a.height + a.margin[top] + a.margin[bottom];
                     const base = atomicBaseline(tree, p.box);
-                    extent.add(alignOf(tree, p.box, base, outer_height - base), base, outer_height - base);
+                    try extent.add(self.allocator, tree, p.box, alignOf(tree, p.box, base, outer_height - base), base, outer_height - base);
                 },
                 .word, .space, .forced_break, .close, .out_of_flow, .block, .word_break => {},
             }
@@ -1546,6 +1596,7 @@ const Breaker = struct {
         line.visible = true;
         line.height = @max(0, extent.above + extent.below);
         line.baseline = extent.above;
+        line.at_edges = extent.at_edges;
         self.result.has_lines = true;
         self.result.lines_end = line.top + line.height;
         if (cut_off) return;
@@ -1620,22 +1671,17 @@ pub fn aligned(style: *const LayoutStyle, rtl: bool, slack: f64) f64 {
     };
 }
 
-/// What inline box `index`, with its line height, adds to a line.
-fn countBox(tree: *const Tree, extent: *Extent, index: Index) void {
-    const style = tree.get(index).style;
-    const m = metricsOf(style, Font.of(style));
-    extent.add(alignOf(tree, index, m.above, m.below), m.above, m.below);
-}
-
 /// Whether inline box `b` has a border or a padding at its left or its right side.
 fn hasSides(b: *const Box) bool {
     const border = b.border();
     return border[left] != 0 or border[right] != 0 or b.padding[left] != 0 or b.padding[right] != 0;
 }
 
-/// Whether inline box `b` has a margin, a border or a padding on `side`.
+/// Whether inline box `b` has a margin, a border or a padding on `side`. A
+/// percentage is one whatever it is of, as in Chrome and Firefox: of nothing, where
+/// the container is as wide as what is in it.
 fn hasEdge(b: *const Box, side: usize) bool {
-    return b.margin[side] != 0 or b.border()[side] != 0 or b.padding[side] != 0;
+    return b.margin[side] != 0 or b.border()[side] != 0 or b.padding[side] != 0 or b.style.margin[side].percent != 0 or b.style.padding[side].percent != 0;
 }
 
 /// Whether `pieces` are more than boxes out of the flow and the white space between
@@ -1947,6 +1993,7 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
     // before it (`Breaker.endOfBoxes`), as in Chrome and Firefox. (Behind a hyphen or an image each has the edges with the next word.)
     var before_space: ?f64 = null;
     var begun: usize = 0;
+    var floats: FloatsOfLine = .{};
     for (collector.pieces.items) |*p| {
         if (taken_apart and p.kind != .close) {
             if (p.kind != .space) {
@@ -1957,8 +2004,14 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
         }
         switch (p.kind) {
             .forced_break, .block => {
+                // (A line with nothing but a line break is one, and has the indent.)
+                if (p.kind == .forced_break) {
+                    line += indent;
+                    run += indent;
+                }
                 indent = 0;
-                out.max = @max(out.max, line - trailing_space);
+                out.max = @max(out.max, line - trailing_space + floats.most);
+                floats = .{};
                 line = 0;
                 trailing_space = 0;
                 out.min = @max(out.min, run - run_space);
@@ -2042,16 +2095,32 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
             },
             // A float stands beside the line, and alone where there is no room.
             .out_of_flow => {
-                if (!collector.ctx.tree.get(p.box).out_of_flow.isFloat()) before_space = null;
-                line += p.width;
+                const box = collector.ctx.tree.get(p.box);
+                if (box.out_of_flow.isFloat()) floats.add(box, p.width) else before_space = null;
                 out.min = @max(out.min, p.x);
             },
         }
     }
-    out.max = @max(out.max, line - trailing_space);
+    out.max = @max(out.max, line - trailing_space + floats.most);
     out.min = @max(out.min, run - run_space);
     return out;
 }
+
+/// How wide the floats of a line are at the most beside one another: one that
+/// clears those before it is below them (Chrome and Firefox).
+const FloatsOfLine = struct {
+    at_left: f64 = 0,
+    at_right: f64 = 0,
+    most: f64 = 0,
+
+    fn add(self: *FloatsOfLine, box: *const Box, width: f64) void {
+        const clear = box.style.clear;
+        if (clear == .left or clear == .both) self.at_left = 0;
+        if (clear == .right or clear == .both) self.at_right = 0;
+        if (box.out_of_flow == .float_left) self.at_left += width else self.at_right += width;
+        self.most = @max(self.most, self.at_left + self.at_right);
+    }
+};
 
 /// The pieces of `parent`'s inline content, for `intrinsic`. (On the stack once for
 /// each box around, as `Collector.collect` is.)
