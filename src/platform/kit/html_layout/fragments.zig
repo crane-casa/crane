@@ -1161,7 +1161,9 @@ noinline fn reachAroundBlocks(tree: *const Tree, index: Index, contents: Reach) 
 /// of its own border box where the layout has it. Of no area, `unseen`.
 ///
 /// APPROXIMATION: what reaches out of the box itself to its left, or up, counts from
-/// the box's corner, so that a turned one may reach farther than this says. Those are
+/// the box's corner, so that a turned one may reach farther than this says. (Where the
+/// box has no size and nothing in it reaches past its corner, from a px before where
+/// that ends: it has an area, and how far it goes is not known.) Those are
 /// kept in a tree alone in which something is scrolled there (`Tree.lefts`, `tops`),
 /// for that: read here they would have two layouts of one page say two things, after
 /// such a box was in one of them.
@@ -1174,8 +1176,9 @@ noinline fn seenFrom(tree: *const Tree, origin: Reach, index: Index, comptime ne
     const c = tree.get(index);
     const own_right, const own_bottom = reach(tree, index, .{ c.extent_right, c.extent_bottom });
     if (own_right == nothing) return unseen;
-    const own_left = if (near == .left) @min(0, ownNear(.left, tree, index, Near.left.contentsOf(tree, index))) else 0;
-    const own_top = if (near == .up) @min(0, ownNear(.up, tree, index, Near.up.contentsOf(tree, index))) else 0;
+    const before: f64 = if (hasArea(c)) 0 else 1;
+    const own_left = @min(0, if (near == .left) ownNear(.left, tree, index, Near.left.contentsOf(tree, index)) else own_right - before);
+    const own_top = @min(0, if (near == .up) ownNear(.up, tree, index, Near.up.contentsOf(tree, index)) else own_bottom - before);
     const moved = tree.relativeOffsetOf(index);
     const rect = moved_mod.reachOf(tree, index, origin[0] + c.x + moved.x, origin[1] + c.y + moved.y, .{ .x = own_left, .y = own_top, .width = own_right - own_left, .height = own_bottom - own_top });
     return if (rect.width > 0 and rect.height > 0) rect else unseen;
