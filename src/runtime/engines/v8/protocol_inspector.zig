@@ -168,6 +168,12 @@ pub const Inspector = struct {
         return null;
     }
 
+    /// Whether the agent is a tab's: one of the realms known here is a Window's.
+    fn hasWindows(self: *const Inspector) bool {
+        for (self.realms.items) |registered| if (registered.realm.isWindow()) return true;
+        return false;
+    }
+
     fn registeredOf(self: *Inspector, realm: Context) ?*Registered {
         for (self.realms.items) |registered| {
             if (registered.realm == realm) return registered;
@@ -351,13 +357,15 @@ fn sessionOf(session: *engine.InspectorSession) *Session {
 }
 
 /// A session's message out (CraneInspectorSession's channel): to the host, as
-/// JSON. None once the agent is killed - its script reached its memory limit, or
-/// the host ended it: V8's inspector would answer the command that was running
-/// "Execution was terminated", where the renderer of a browser is gone and
-/// answers nothing. The host has the command still, for the tab's crash.
+/// JSON. None once the agent of a tab is killed - its script reached its memory
+/// limit, or the host ended it: V8's inspector would answer the command that was
+/// running "Execution was terminated", where the renderer of a browser is gone
+/// and answers nothing. The host has the command still, for the tab's crash.
+/// Nobody has a worker's, which are answered until its end, as Chrome answers
+/// what a worker was sent before it was terminated (GitHub #1587).
 fn onSend(host: ?*anyopaque, bytes: [*]const u8, length: usize) callconv(.c) void {
     const session: *Session = @ptrCast(@alignCast(host orelse return));
-    if (protocol_agents.memoryLimitExceeded(session.inspector.isolate)) return;
+    if (protocol_agents.memoryLimitExceeded(session.inspector.isolate) and session.inspector.hasWindows()) return;
     const allocator = session.inspector.allocator;
     var json: std.ArrayList(u8) = .empty;
     defer json.deinit(allocator);
