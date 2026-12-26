@@ -360,15 +360,15 @@ test "a program is at rest when it neither runs nor waits for a processor" {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();
     const arena = state.allocator();
-    // This process is as good as another one: it ran, or it would not be here.
+    // This process is as good as another one. The kernel adds up what a thread
+    // ran at its clock's ticks: of one that has just begun it may say 0.
     const watched: Watched = .{ .pid = linux.getpid(), .functions = &.{} };
     const before = watched.busy();
-    try testing.expect(before > 0);
     var sum: u64 = 0;
     const began = now();
     while (now() - began < 30 * std.time.ns_per_ms) sum +%= began *% sum +% 1;
     std.mem.doNotOptimizeAway(sum);
-    try testing.expect(watched.busy() - before > 10 * std.time.ns_per_ms);
+    try testing.expect(watched.busy() -| before > 10 * std.time.ns_per_ms);
     try testing.expectEqual(0, (Watched{ .pid = std.math.maxInt(i32), .functions = &.{} }).busy());
     // A shell that computes for longer than the quiet time, with no function of
     // it that is new, is seen to its end.

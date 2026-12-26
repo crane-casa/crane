@@ -462,15 +462,15 @@ test "what the four targets really take: the Linux host makes one program after 
     try linux_host.expectUnderWay(&.{ 2, 3 });
     try testing.expectEqual(@as(usize, 0), linux_host.finished());
 
-    // With 104 GB, as on 2026-12-26, that library starts at once, and the other
-    // program as soon as it is over.
+    // With 104 GB, as on 2026-12-26, the larger library starts at once, and the
+    // other program as soon as that is over.
     var roomier: Stage = .{ .builds = here, .free_mb = 104 << 10 };
     defer roomier.deinit();
     try roomier.begin();
-    try roomier.expectUnderWay(&.{ 0, 1, 4 });
+    try roomier.expectUnderWay(&.{ 0, 1, 3 });
     roomier.end(0, true);
-    try roomier.expectUnderWay(&.{ 1, 4 });
-    roomier.end(4, true);
+    try roomier.expectUnderWay(&.{ 1, 3 });
+    roomier.end(3, true);
     try roomier.expectUnderWay(&.{ 1, 2 });
 
     // A 64 GB Mac, less the 8 GB that the pool keeps free there.
