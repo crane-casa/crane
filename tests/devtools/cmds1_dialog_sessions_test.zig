@@ -1,4 +1,4 @@
-//! Who is told that somebody else can answer a page's dialog: `hasBrowserHandler` of Page.javascriptDialogOpening (GitHub #1680; "True iff
+//! Who is told that somebody else can answer a page's dialog: `hasBrowserHandler` of Page.javascriptDialogOpening (GitHub #1686; "True iff
 //! browser is capable showing or acting on the given dialog"). DevTools' own code dismisses a dialog that comes without it, for a page that
 //! nobody can answer stands still. chrome-devtools-mcp has that code in a session of its own beside Puppeteer's: each question of a page was
 //! answered no before the agent could.
