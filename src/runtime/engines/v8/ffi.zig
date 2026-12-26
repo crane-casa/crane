@@ -156,7 +156,8 @@ pub extern fn v8_FunctionCallbackInfo_ReturnHeldInRealm(info: *const FunctionCal
 /// The call returns a copy of `prepared` that keeps its `this`, held for that node by the traced hold `cell`, empty now,
 /// or by a new one: the hold, the node's; null, and nothing returned, without memory.
 pub extern fn v8_FunctionCallbackInfo_ReturnKept(info: *const FunctionCallbackInfo, prepared: *Object, cell: ?*anyopaque, kind: u32) ?*anyopaque;
-/// A new held object of `prepared`'s kind, of the platform object whose wrapper `wrapper` is. OWNED.
+/// A new held object of `prepared`'s kind, of the platform object whose wrapper `wrapper` is (BORROWED: read before
+/// anything is allocated). OWNED; null for an empty one.
 pub extern fn v8_Object_NewHeld(isolate: *Isolate, prepared: *Object, wrapper: *Object) ?*Object;
 /// The instance of the node that `object`, a held object, is of; null for any other object.
 pub extern fn v8_Object_HeldInstance(isolate: *Isolate, object: *Object) ?*anyopaque;
@@ -4507,6 +4508,11 @@ pub extern fn v8_test_NodeWrapper_DropAsYoung(isolate: *Isolate, slot: *anyopaqu
 /// tests/v8: at least `n` young-generation collections of `isolate`
 /// (entered), by filling its young generation with unreachable arrays.
 pub extern fn v8_test_Isolate_MinorGC(isolate: *Isolate, n: u32) void;
+/// tests/v8/every_allocation.zig: `isolate`'s young generation (entered)
+/// emptied, and filled again but for its last `room` bytes: the first
+/// allocation they are too few for begins a young collection. Whole words;
+/// false when `room` cannot be reached.
+pub extern fn v8_test_Isolate_LeaveYoung(isolate: *Isolate, room: u32) bool;
 /// tests/v8/wr8_anchor_free_test.zig: a full collection V8 does not force
 /// (critical memory pressure), after which the C++ heap sweeps lazily; whether
 /// the C++ heap is still collecting when it returns.

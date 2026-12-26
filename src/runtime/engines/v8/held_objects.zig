@@ -334,13 +334,17 @@ pub inline fn returned(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackI
 /// OWNED; null without memory.
 pub noinline fn make(isolate: *ffi.Isolate, prepared: *ffi.Object, of: *runtime.Instance) ?*ffi.Object {
     @branchHint(.cold);
-    if (node_wrappers.wrapperOfInstance(of) == null) {
+    const wrapper = node_wrappers.wrapperOfInstance(of) orelse made: {
         // One the page never reached: a world's script made it.
         const wrapper = @import("conversions.zig").instanceToV8InWorld(isolate, of, engine.main_world) catch return null;
-        // An undefined is the conversion's own (no wrapper there).
-        if (ffi.v8_Value_IsUndefined(wrapper)) ffi.v8_Global_Dispose(wrapper);
-    }
-    return ffi.v8_Object_NewHeld(isolate, prepared, node_wrappers.wrapperOfInstance(of) orelse return null);
+        if (!ffi.v8_Value_IsUndefined(wrapper)) break :made @as(*ffi.Object, @ptrCast(wrapper));
+        // The conversion's own: no wrapper there.
+        ffi.v8_Global_Dispose(wrapper);
+        return null;
+    };
+    // BORROWED: the node's slot, which keeps nothing. Nothing may allocate on V8's heap between here and the call, which
+    // reads it first (GitHub #1632).
+    return ffi.v8_Object_NewHeld(isolate, prepared, wrapper);
 }
 
 /// One row of an interface's `kept_objects` (codegen's held_results.zig).
