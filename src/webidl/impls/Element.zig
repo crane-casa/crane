@@ -1486,14 +1486,38 @@ pub fn get_clientHeight(instance: *runtime.Instance) anyerror!i32 {
 /// A length of the element's client box, the renderer's; 0 with no box. Its
 /// sizes alone: no position or scroll extent (GitHub #585).
 fn clientLength(instance: *runtime.Instance, comptime length: enum { x, y, width, height }) i32 {
-    const size = @import("html").layout_reads.boxSize(instance) orelse return 0;
+    const size = @import("html").layout_reads.boxSize(instance) orelse return switch (length) {
+        .x, .y => 0,
+        .width => lengthOfWindow(instance, .width, .client),
+        .height => lengthOfWindow(instance, .height, .client),
+    };
     return roundedLength(@field(size.client, @tagName(length)));
 }
 
 /// A length of the element's scrolling area, the renderer's; 0 with no box.
 fn scrollLength(instance: *runtime.Instance, comptime length: enum { width, height }) i32 {
-    const box = @import("html").layout_reads.layoutBox(instance) orelse return 0;
+    const box = @import("html").layout_reads.layoutBox(instance) orelse return lengthOfWindow(instance, if (length == .width) .width else .height, .scroll);
     return roundedLength(@field(box, "scroll_" ++ @tagName(length)));
+}
+
+/// What an element without a box says where it stands for the window: the root element, or in quirks
+/// mode the body. scrollWidth and scrollHeight have the page's size there (CSSOM View 6, steps 4 and
+/// 5), before step 6 has 0 for no box. clientWidth and clientHeight ask for the box first, and
+/// Chrome 160, Firefox 162 and Safari 27.3 have the window's all the same (GitHub #1747). 0 for any
+/// other element.
+noinline fn lengthOfWindow(instance: *runtime.Instance, comptime length: enum { width, height }, comptime of: enum { client, scroll }) i32 {
+    const node = dom.instance_bridge.getNodeBase(instance) orelse return 0;
+    const parent = node.parent_node orelse return 0;
+    const root = if (parent.node_type == dom.NodeBase.DOCUMENT_NODE) node else parent;
+    if (root != node and (root.parent_node orelse return 0).node_type != dom.NodeBase.DOCUMENT_NODE) return 0;
+    const window = viewportWindowOf(instance) orelse return 0;
+    const own = switch (length) {
+        .width => interfaces.Window.get_innerWidth(window),
+        .height => interfaces.Window.get_innerHeight(window),
+    } catch return 0;
+    if (of == .client or root == node) return own;
+    // (A body that is not shown is in a page that may be larger than the window without it.)
+    return @max(own, scrollLength(root.registeredInstance() orelse return own, if (length == .width) .width else .height));
 }
 
 // The same as direct members (codegen/direct_members.zig).
