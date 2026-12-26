@@ -7,7 +7,7 @@
 //!
 //! An observer's callback is such a hold, too, before the observer has its object. The adapter makes an object of its own with the first young
 //! object after each collection (young_objects.zig `Names.arm`), and it was between the two: a page's second observer after a collection was
-//! never called.
+//! never called (GitHub #1671).
 
 const std = @import("std");
 const testing = std.testing;

@@ -234,8 +234,8 @@ pub const Names = struct {
     ///
     /// It makes an object of V8's, and that may collect. `instance`, whose wrapper is made next, may hold values for script by then which
     /// only its wrapper is to trace: an observer has had its callback since the first step of its constructor. So its realm's list of the
-    /// unwrapped has it until it is wrapped (`WrapperCache.tracedByWrapper`), and a full collection empties no hold of its. Once a
-    /// collection, where every constructor of such an object would have had to do it for itself.
+    /// unwrapped has it until it is wrapped (`WrapperCache.tracedByWrapper`), and a full collection empties no hold of its
+    /// (GitHub #1671). Once a collection, where every constructor of such an object would have had to do it for itself.
     noinline fn arm(self: *Names, cache: *WrapperCache, realm: runtime.Context, instance: *runtime.Instance) bool {
         if (protocol_worlds.realmMayHaveWorlds(realm)) return false;
         cache.unwrapped_traced_owners.note(cache.allocator, instance, cache.walks != 0) catch return false;
