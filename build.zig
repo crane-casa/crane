@@ -1213,7 +1213,8 @@ fn checkThreadChecked(b: *std.Build, launch: *const TestLaunch, step: *std.Build
         const compile = reached.cast(std.Build.Step.Compile) orelse continue;
         const root = compile.root_module;
         appendLinked(b, root, &stack);
-        if (compile.kind != .exe or std.mem.indexOfScalar(*std.Build.Step.Compile, launch.test_exes.items, compile) != null) continue;
+        // One that nothing asks for its binary makes no code (`addCompileCheck`).
+        if (compile.kind != .exe or compile.generated_bin == .none or std.mem.indexOfScalar(*std.Build.Step.Compile, launch.test_exes.items, compile) != null) continue;
         if (findModuleByRoot(b.allocator, root, "src/dom/root.zig") == null) continue;
         const checked = threadCheckedModule(b.allocator, root) orelse continue;
         step.dependOn(&b.addFail(b.fmt("-Dsanitize-thread: `{s}` makes {s} ({s}) with the thread checker, which its module {s} has, and it is no test's program: make it from modules that the tests do not share", .{ step.name, compile.name, moduleRootName(b, root), moduleRootName(b, checked) })).step);
