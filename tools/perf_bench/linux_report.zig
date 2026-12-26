@@ -2779,14 +2779,14 @@ test "no heading, sentence, label or text of the head names Chrome without Firef
     };
     const linux = try report.build(a, recs.items);
     var week: std.ArrayList(journal.Record) = .empty;
-    for ([_]EngineName{ .crane, .safari }, 1..) |e, times| try addEngine(a, &week, 1, "2026-12-20T10:00:00Z", .{ e, "27.2" }, times, &three);
+    for ([_]EngineName{ .crane, .chrome, .firefox, .safari }, 1..) |e, times| try addEngine(a, &week, 1, "2026-12-20T10:00:00Z", .{ e, "27.2" }, times, &three);
     for (week.items) |*r| r.host = mac_host;
     const safari = try report.build(a, week.items);
     const remarks = [_]Remark{ .{ .round = 28, .day = easternDay("2026-12-25T17:00:00Z").?, .text = "Other tests ran on the same machine." }, .{ .round = 24, .day = easternDay("2026-12-20T17:00:00Z").?, .text = "The machine was off." } };
     const page = (try render(a, .{ .linux = &linux, .safari = &safari, .remarks = &remarks }, .{})).index_html;
     // Each of its sentences that is not always there is.
     const text = try textOf(a, page);
-    for ([_][]const u8{ "Before round 26L the machine changed", "From round 27L on, each repeat", "From round 28L on, Crane is built with a counted profile", "round 28L: Other tests ran", "round 24L is not shown", "What changed since", "Beside Safari, on a Mac", "Another browser runs a test again", "Chrome runs with --no-sandbox", "Tests that a browser did not finish" }) |sentence| try expectSays(text, sentence);
+    for ([_][]const u8{ "Before round 26L the machine changed", "From round 27L on, each repeat", "From round 28L on, Crane is built with a counted profile", "round 28L: Other tests ran", "round 24L is not shown", "What changed since", "On a Mac, with Safari", "Another browser runs a test again", "Chrome runs with --no-sandbox", "Tests that a browser did not finish" }) |sentence| try expectSays(text, sentence);
     for (measures) |m| try testing.expect(std.mem.count(u8, try panelOfMeasure(try sectionOf(page, "behind"), m), "<figure class=\"pair\">") > 0);
     if (try chromeAlone(a, page)) |piece| {
         std.debug.print("Chrome without Firefox: {s}\n", .{piece[0..@min(piece.len, 400)]});
@@ -2832,31 +2832,41 @@ test "what changed since the build before: one call's instructions before and no
     try testing.expect(!has((try render(a, .{ .linux = &copy }, .{})).index_html, "id=\"this-round\""));
 }
 
-test "Safari's latest week in plain numbers beside that day's Crane, over the tests both finished" {
+test "the week on a Mac, where Safari runs: the browsers that ran there in totals over the tests that all of them finished, and beside each total how often each is behind another (GitHub #1639)" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const linux = try report.build(a, (try fiveBrowsers(a, 26, "2026-12-23T18:50:00Z")).items);
+    // Two weeks of Crane and Safari, which costs three Cranes and does not finish the last test.
     var recs: std.ArrayList(journal.Record) = .empty;
-    for ([_]struct { u32, []const u8, u64 }{ .{ 1, "2026-12-13T10:00:00Z", 1 }, .{ 2, "2026-12-20T10:00:00Z", 2 } }) |week| for ([_]struct { EngineName, []const u8, u64 }{ .{ .crane, "83955295f67", 1 }, .{ .safari, "27.2", 3 } }) |e| {
-        for (three) |c| {
-            // Safari does not finish the last test.
-            if (e[0] == .safari and std.mem.eql(u8, c[0], "query.c")) continue;
-            const times = week[2] * e[2];
-            try recs.append(a, try rec(a, .{ .round = week[0], .time = week[1], .host = mac_host, .name = e[0], .version = e[1], .workload = c[0], .ms = c[1] * @as(f64, @floatFromInt(times)), .instr = 2 * c[2] * times, .cycles = 2 * c[3] * times, .steady = c[4] * times, .peak = c[4] * times }));
-        }
+    for ([_]struct { u32, []const u8, u64 }{ .{ 1, "2026-12-13T10:00:00Z", 1 }, .{ 2, "2026-12-20T10:00:00Z", 2 } }) |week| {
+        try addEngine(a, &recs, week[0], week[1], .{ .crane, "83955295f67" }, week[2], &three);
+        try addEngine(a, &recs, week[0], week[1], .{ .safari, "27.2" }, 3 * week[2], three[0..2]);
+    }
+    for (recs.items) |*r| r.host = mac_host;
+    const pair = try report.build(a, recs.items);
+    const text = try textOf(a, try sectionOf((try render(a, .{ .linux = &linux, .safari = &pair }, .{})).index_html, "safari"));
+    try expectSays(text, "On a Mac, with Safari Safari runs only on macOS, so a Mac runs the tests once a week: December 20, 2026, Crane 83955295f67 and Safari 27.2 on an Apple M4 Pro. Crane has changed since December 20. Wall time 2 tests Crane 10.00 s Safari 30.00 s Slower than the other in how many of 2 tests Crane 0 Safari 2 Memory used middle of 2 pages Crane 40.0 MB Safari 120 MB More memory than the other in how many of 2 tests Crane 0 Safari 2 Instructions 2 tests Crane 6.00 billion Safari 18.0 billion More instructions than the other in how many of 2 tests Crane 0 Safari 2 CPU cycles 2 tests Crane 2.40 billion Safari 7.20 billion More CPU cycles than the other in how many of 2 tests Crane 0 Safari 2");
+    // Chrome and Firefox on the same Mac on the same day: all four alike. Safari is ahead of Crane on dom.a. The count has
+    // the test that Safari did not finish, in which the others are behind Crane or not; the totals do not.
+    try addEngine(a, &recs, 2, "2026-12-20T10:00:00Z", .{ .chrome, "160.0.8195.19" }, 4, &three);
+    try addEngine(a, &recs, 2, "2026-12-20T10:00:00Z", .{ .firefox, "162.0" }, 8, &three);
+    for (recs.items) |*r| {
+        r.host = mac_host;
+        if (r.round == 2 and r.engine.name == .safari and std.mem.eql(u8, r.workload, "dom.a")) r.wall_ms = &.{ 1000, 1000 };
+    }
+    const four = try report.build(a, recs.items);
+    const page = (try render(a, .{ .linux = &linux, .safari = &four }, .{})).index_html;
+    const all = try textOf(a, try sectionOf(page, "safari"));
+    try expectSays(all, "December 20, 2026, Crane 83955295f67 , Chrome 160.0.8195.19, Firefox 162.0 and Safari 27.2 on an Apple M4 Pro.");
+    try expectSays(all, "Wall time 2 tests Crane 10.00 s Chrome 20.00 s Firefox 40.00 s Safari 19.00 s Slower than one of the other three in how many of 3 tests Crane 1 Chrome 3 Firefox 3 Safari 1 Memory used");
+    try expectSays(try textOf(a, page[std.mem.indexOf(u8, page, "<header").?..std.mem.indexOf(u8, page, "<section id=\"headline\"").?]), "Safari beside Crane, Chrome and Firefox on a Mac, December 20, 2026");
+    // The Crane that the round measured too: nothing has changed since.
+    for (recs.items) |*r| if (r.engine.name == .crane) {
+        r.engine.version = "d7333c983ce";
     };
-    const safari = try report.build(a, recs.items);
-    const text = try textOf(a, try sectionOf((try render(a, .{ .linux = &linux, .safari = &safari }, .{})).index_html, "safari"));
-    try expectSays(text, "Safari runs only on macOS, so it is measured on a Mac once a week: December 20, 2026, Safari 27.2 beside that day’s Crane ( 83955295f67 ) on an Apple M4 Pro.");
-    try expectSays(text, "Wall time 2 tests Crane 10.00 s Safari 30.00 s Memory used middle of 2 pages Crane 40.0 MB Safari 120 MB Instructions 2 tests Crane 6.00 billion Safari 18.0 billion CPU cycles 2 tests Crane 2.40 billion Safari 7.20 billion");
-    try expectSays(text, "Crane is slower than Safari in 0 of 2 tests, uses more memory in 0 of 2, runs more instructions in 0 of 2 and takes more CPU cycles in 0 of 2.");
-    // Another week, in which Crane takes three times what Safari takes, but on dom.a.
-    for (recs.items) |*r| if (r.round == 2 and !std.mem.eql(u8, r.workload, "dom.a")) {
-        r.engine.name = if (r.engine.name == .crane) .safari else .crane;
-    };
-    const slower = try report.build(a, recs.items);
-    try expectSays(try textOf(a, try sectionOf((try render(a, .{ .linux = &linux, .safari = &slower }, .{})).index_html, "safari")), "Crane is slower than Safari in 1 of 2 tests, uses more memory in 1 of 2, runs more instructions in 1 of 2 and takes more CPU cycles in 1 of 2.");
+    const same = try report.build(a, recs.items);
+    try testing.expect(!has((try render(a, .{ .linux = &linux, .safari = &same }, .{})).index_html, "has changed since"));
 }
 
 test "Safari, which runs only on macOS, is named at the page's top and in its head as not measured in the round, with a link to its section where there is one (GitHub #1639)" {
