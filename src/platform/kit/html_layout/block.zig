@@ -915,7 +915,8 @@ noinline fn layoutInside(ctx: *Context, index: Index, level: *Midway, available:
     switch (level.contents) {
         .items => if (ctx.tree.get(index).isFlexContainer()) try flex.layout(ctx, index, level, available) else try grid.layout(ctx, index, level, available),
         .table => try table.layout(ctx, index, level, available),
-        .foreign => try foreign.layout(ctx, index, width, height),
+        // (As high as the drawing will be: a container may give it another height than its own style does.)
+        .foreign => try foreign.layout(ctx, index, width, level.usedHeight(ctx, index, available, level.content_height)),
         .frames => {
             level.content_height = height;
             try frames.layout(ctx, index, width, height);
