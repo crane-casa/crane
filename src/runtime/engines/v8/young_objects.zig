@@ -102,7 +102,7 @@ pub const compared = enabled and layout.compared;
 pub fn fieldsFor(comptime Interface: type) u8 {
     if (!enabled) return 0;
     // hasdecl: codegen writes the vtable pub into every interface; a test's own probe has none (tests/v8)
-    return if (@hasDecl(Interface, "vtable") and Interface.vtable.counted == null) 1 else 0;
+    return if (@hasDecl(Interface, "vtable") and runtime.lifetime.countedOf(Interface.State) == null) 1 else 0;
 }
 
 /// v8_wrapper.cpp's CraneYoungHooks, field for field.

@@ -20,6 +20,7 @@
 const std = @import("std");
 const v8 = @import("ffi.zig");
 const interface_bindings = @import("interface_bindings.zig");
+const external_references = @import("external_references.zig");
 
 fn nameToNative(name: *v8.Name, buf: []u8) ?[]const u8 {
     if (!v8.v8_Name_IsString(name)) return null;
@@ -42,6 +43,7 @@ pub fn lazyConstructGetter(
     property: *v8.Name,
     info: *const v8.PropertyCallbackInfo,
 ) callconv(.c) void {
+    if (comptime external_references.names_only) external_references.called(@src());
     const isolate = info.getIsolate();
     // The realm that owns the global, not the current one: a parent reading
     // `iframe.contentWindow.DOMParser` first would otherwise build ITS OWN
@@ -75,5 +77,5 @@ pub fn lazyConstructGetter(
 /// (external_references.zig): Window's template has one lazy data property for
 /// each construct.
 pub fn registerExternalReferences() void {
-    @import("external_references.zig").register("global_constructor_handler.lazyConstructGetter", @intFromPtr(&lazyConstructGetter));
+    external_references.register("global_constructor_handler.lazyConstructGetter", @intFromPtr(&lazyConstructGetter));
 }

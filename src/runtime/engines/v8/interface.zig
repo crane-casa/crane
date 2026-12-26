@@ -4891,6 +4891,7 @@ pub fn V8Interface(comptime Interface: type) type {
         fn MethodCallback(comptime zig_name: []const u8) type {
             return struct {
                 fn callback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+                    if (comptime external_references.names_only) external_references.called(@src());
                     // Lane lean1 (GitHub #621): a simple node operation on a
                     // node's own wrapper (binding_plumbing, "The lean member
                     // path"); any other receiver runs the generic callback.
@@ -5023,9 +5024,29 @@ pub fn V8Interface(comptime Interface: type) type {
                 const of_global = stepless and is_global_interface;
 
                 /// None of the generic callback's own steps, but what it asks of a global.
+                /// It asks nothing of `plumbing`, which has the operation's functions in it:
+                /// whether a function is `signed` is asked where there are none
+                /// (external_references.names_only).
                 const stepless = !std.mem.startsWith(u8, zig_name, "call_static_") and
-                    !plumbing.returns_promise and !plumbing.checks_receiver and
-                    plumbing.forward_overload == null and plumbing.window_access == null and !runs_default_to_json;
+                    !returns_promise and !checks_receiver and
+                    overloadSetFor(zig_name) == null and window_access == null and !runs_default_to_json;
+
+                const returns_promise = returnsPromise(Interface, zig_name);
+                const window_access = windowAccessOfOperation(zig_name);
+
+                /// WebIDL operation 2.1.2.2 / HTML 7.2.1.1. Location's
+                /// Proxy needs an explicit check; promise-returning
+                /// members keep this inside rejectOnThrow. Cross-origin
+                /// replace is allowed by the same table that configures
+                /// V8's checks.
+                const checks_receiver = bindingChecksReceiver(zig_name) or location_checks_receiver: {
+                    if (!std.mem.eql(u8, interface_name, "Location")) break :location_checks_receiver false;
+                    for (methods) |method| {
+                        if (std.mem.eql(u8, method[1], zig_name))
+                            break :location_checks_receiver !acceptsAnyReceiver(method[0], .operation);
+                    }
+                    break :location_checks_receiver true;
+                };
 
                 /// Whether the operation takes a variadic argument (`isVariadicParam`).
                 const has_variadic_param = blk: {
@@ -5043,21 +5064,9 @@ pub fn V8Interface(comptime Interface: type) type {
                     .operation_name = for ([_][]const u8{ "call_static_", "get_static_", "set_static_", "call_" }) |prefix| {
                         if (std.mem.startsWith(u8, zig_name, prefix)) break zig_name[prefix.len..];
                     } else zig_name,
-                    .returns_promise = returnsPromise(Interface, zig_name),
+                    .returns_promise = returns_promise,
                     .ce_reactions = dispatchRunsCEReactions(Interface, zig_name),
-                    // WebIDL operation 2.1.2.2 / HTML 7.2.1.1. Location's
-                    // Proxy needs an explicit check; promise-returning
-                    // members keep this inside rejectOnThrow. Cross-origin
-                    // replace is allowed by the same table that configures
-                    // V8's checks.
-                    .checks_receiver = bindingChecksReceiver(zig_name) or location_checks_receiver: {
-                        if (!std.mem.eql(u8, interface_name, "Location")) break :location_checks_receiver false;
-                        for (methods) |method| {
-                            if (std.mem.eql(u8, method[1], zig_name))
-                                break :location_checks_receiver !acceptsAnyReceiver(method[0], .operation);
-                        }
-                        break :location_checks_receiver true;
-                    },
+                    .checks_receiver = checks_receiver,
                     .forward_overload = if (overloadSetFor(zig_name) != null) forward else null,
                     // Whether converting an argument may make the engine
                     // keep the context (`typeRetainsContext`, an ALLOWLIST:
@@ -5075,7 +5084,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     .required_arguments = requiredArguments(zig_name),
                     .implements = implementsOperationInterface,
                     .invoke = if (runs_default_to_json) defaultToJson else invoke,
-                    .window_access = windowAccessOfOperation(zig_name),
+                    .window_access = window_access,
                 };
 
                 /// A [Default] toJSON this interface declares: WebIDL
@@ -5701,6 +5710,7 @@ pub fn V8Interface(comptime Interface: type) type {
         /// Uses comptime reflection to parse constructor arguments and call
         /// the appropriate Interface.call_constructor() with converted arguments.
         fn constructorCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+            if (comptime external_references.names_only) external_references.called(@src());
             if (comptime stateless_number != 0) if (stateless_objects.construct(Interface, info)) return;
             if (comptime of_numbers) if (number_objects.construct(Interface, info)) return;
             if (comptime has_direct_constructor) if (direct_members.construct(Interface, Interface.direct_constructor, info)) return;
@@ -5838,6 +5848,7 @@ pub fn V8Interface(comptime Interface: type) type {
         /// Per WebIDL spec §3.12 (Legacy callback interface objects):
         /// - Must throw TypeError, NOT a generic Error
         fn nonConstructorCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+            if (comptime external_references.names_only) external_references.called(@src());
             binding_plumbing.notConstructible(info, name);
         }
 
@@ -5973,6 +5984,7 @@ pub fn V8Interface(comptime Interface: type) type {
             index: u32,
             info: *const v8.PropertyCallbackInfo,
         ) callconv(.c) v8.Intercepted {
+            if (comptime external_references.names_only) external_references.called(@src());
             // Only compile this function body if Interface has an indexed getter
             if (comptime !has_indexed_getter) {
                 // No indexed getter - just return to let V8 handle lookup
@@ -6157,6 +6169,7 @@ pub fn V8Interface(comptime Interface: type) type {
         fn indexedPropertyEnumerator(
             info: *const v8.PropertyCallbackInfo,
         ) callconv(.c) void {
+            if (comptime external_references.names_only) external_references.called(@src());
             // Only compile this function body if Interface has get_length
             if (comptime !exposes(Interface, "get_length")) {
                 // No length property - can't enumerate
@@ -6244,6 +6257,7 @@ pub fn V8Interface(comptime Interface: type) type {
             index: u32,
             info: *const v8.PropertyCallbackInfo,
         ) callconv(.c) v8.Intercepted {
+            if (comptime external_references.names_only) external_references.called(@src());
             // Only compile if Interface has an indexed getter and get_length
             if (comptime !has_indexed_getter or !exposes(Interface, "get_length")) {
                 return .kNo;
@@ -6303,6 +6317,7 @@ pub fn V8Interface(comptime Interface: type) type {
             index: u32,
             info: *const v8.PropertyCallbackInfo,
         ) callconv(.c) v8.Intercepted {
+            if (comptime external_references.names_only) external_references.called(@src());
             // Only compile if Interface has an indexed getter and get_length
             if (comptime !has_indexed_getter or !exposes(Interface, "get_length")) {
                 return .kNo;
@@ -6445,6 +6460,7 @@ pub fn V8Interface(comptime Interface: type) type {
             index: u32,
             info: *const v8.PropertyCallbackInfo,
         ) callconv(.c) v8.Intercepted {
+            if (comptime external_references.names_only) external_references.called(@src());
             if (comptime !has_indexed_getter or !exposes(Interface, "get_length")) return .kNo;
             const instance = instanceOf(holderPointer(info)) orelse return .kNo;
             const length = Interface.get_length(instance) catch return .kNo;
@@ -6468,6 +6484,7 @@ pub fn V8Interface(comptime Interface: type) type {
             value: *v8.Value,
             info: *const v8.PropertyCallbackInfo,
         ) callconv(.c) v8.Intercepted {
+            if (comptime external_references.names_only) external_references.called(@src());
             _ = value;
 
             // Only compile if Interface has an indexed getter
@@ -6537,6 +6554,7 @@ pub fn V8Interface(comptime Interface: type) type {
             value: *v8.Value,
             info: *const v8.PropertyCallbackInfo,
         ) callconv(.c) v8.Intercepted {
+            if (comptime external_references.names_only) external_references.called(@src());
             // Only compile if Interface has indexed setter
             if (comptime !has_indexed_setter) {
                 return .kNo;
@@ -6643,6 +6661,7 @@ pub fn V8Interface(comptime Interface: type) type {
             desc: *const v8.PropertyDescriptor,
             info: *const v8.PropertyCallbackInfoBoolean,
         ) callconv(.c) v8.Intercepted {
+            if (comptime external_references.names_only) external_references.called(@src());
             const isolate = info.getIsolate();
             // The current context is acquired below, only where a value is
             // converted: it is a fresh Global of the callee's realm per call,

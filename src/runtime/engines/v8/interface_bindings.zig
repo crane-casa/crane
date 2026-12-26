@@ -41,6 +41,7 @@ const helpers = webidl.helpers;
 // Import generated interfaces
 const interfaces = @import("interfaces");
 const global_constructor_handler = @import("global_constructor_handler.zig");
+const external_references = @import("external_references.zig");
 
 // ============================================================================
 // Centralized Skip List
@@ -496,6 +497,7 @@ fn noInterfaceObjectAnywhere(comptime T: type) bool {
 fn interfaceObjectMaker(comptime T: type) *const fn (*v8.Isolate, *v8.Context) ?*v8.Function {
     return struct {
         fn make(isolate: *v8.Isolate, context: *v8.Context) ?*v8.Function {
+            if (comptime external_references.names_only) external_references.called(@src());
             return V8Interface(T).materializeInterfaceObject(isolate, context, T.Meta.name);
         }
     }.make;
@@ -504,6 +506,7 @@ fn interfaceObjectMaker(comptime T: type) *const fn (*v8.Isolate, *v8.Context) ?
 fn factoryMaker(comptime factory_name: []const u8, comptime T: type) *const fn (*v8.Isolate, *v8.Context) ?*v8.Function {
     return struct {
         fn make(isolate: *v8.Isolate, context: *v8.Context) ?*v8.Function {
+            if (comptime external_references.names_only) external_references.called(@src());
             const interface_object = V8Interface(T).materializeInterfaceObject(isolate, context, T.Meta.name) orelse return null;
             defer v8.v8_Function_Dispose(interface_object);
             return @import("legacy_factory_functions.zig").make(factory_name, isolate, context, interface_object);

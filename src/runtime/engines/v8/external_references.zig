@@ -75,6 +75,25 @@ pub const Registration = struct {
     }
 };
 
+/// Whether this program is the snapshot generator, which gives V8 the address of
+/// each callback that the snapshot names and runs none of them. There such a
+/// callback has no steps: its first statement is
+///
+///     if (comptime external_references.names_only) external_references.called(@src());
+///
+/// and the compiler reads no further. So no interface comes into that program, and
+/// it is compiled in seconds. With the steps it was the whole browser, compiled a
+/// second time beside every test program and every release (GitHub #1816). One
+/// that has not the line brings its steps with it, and the compiler says so
+/// (snapshot_generator.zig `has_no_interfaces`).
+// hasdecl: the generator's root declares it, pub, and no other program's.
+pub const names_only = @hasDecl(@import("root"), "has_no_interfaces");
+
+/// What such a callback does if V8 calls it while the snapshot is made.
+pub fn called(comptime callback: std.builtin.SourceLocation) noreturn {
+    @panic("the snapshot generator called " ++ callback.fn_name ++ " of " ++ callback.file ++ ", which has no steps there (external_references.zig names_only)");
+}
+
 /// The callback at `address` takes the table's next place, by its `name`:
 /// "Owner.function". One whose address the table has already takes a place all the
 /// same: which callbacks share an address is the optimizer's doing, and the table
