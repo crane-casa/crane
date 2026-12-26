@@ -6,10 +6,9 @@
 //! script it wrote itself: no origin, no host-defined options. Two things are
 //! wrong with reaching for it where a value is needed again and again:
 //!
-//! - It costs a compile every time. Crane starts V8 15.7 without its
-//!   compilation cache (build.zig: the cache answers `new Function()` with
-//!   another script's base URL and nonce), so an internal script that used to
-//!   be a cache hit is parsed and compiled on each call.
+//! - It costs a compile, or a look into V8's compilation cache, every time, and
+//!   from 2026-11-11 until V8 16.0 Crane ran V8 without that cache: an internal
+//!   script was parsed and compiled on each call.
 //!   `engine.createAsyncIterator` did that to reach %AsyncIteratorPrototype%:
 //!   21% of `new ReadableStream(...).values()`, and gc_bench's stream-values
 //!   row at 1.128 of main's time after the port (protocol_support.zig's
