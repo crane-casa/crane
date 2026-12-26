@@ -3573,7 +3573,8 @@ test "a DevTools client's header takes the place of the one that step 8 makes, a
     const allocator = std.testing.allocator;
     var jar = @import("cookiestore").CookieJar.init(allocator);
     defer jar.deinit();
-    try @import("cookiestore").http_integration.processSetCookieHeaders(allocator, &jar, &.{"sid=1; Path=/"}, "/", .{ .is_secure = true, .host = "b.test", .http_only_allowed = true });
+    // One that goes to another site's request.
+    try @import("cookiestore").http_integration.processSetCookieHeaders(allocator, &jar, &.{"sid=1; Path=/; SameSite=None; Secure"}, "/", .{ .is_secure = true, .host = "b.test", .http_only_allowed = true });
     const request = try InternalRequest.init(allocator, "https://b.test/x");
     defer request.deinit();
     request.cookie_jar = &jar;

@@ -63,9 +63,10 @@ test "a header that a client gives a page's requests is sent once, in the place 
     } });
     try scene.page.go("/said");
     const post = "{ method: 'POST', body: 'x' }";
+    // (The scripts run as by a user's act, which a navigation says.)
     for ([_]struct { []const u8, []const u8, []const u8, []const u8, ?[]const u8 }{
         .{ "document.documentElement.textContent", "none", "navigate", "document", "?1" },
-        .{ "new Promise(done => { const f = document.createElement('iframe'); f.onload = () => done(f.contentDocument.documentElement.textContent); f.src = '/said'; document.body.append(f) })", "same-origin", "navigate", "iframe", null },
+        .{ "new Promise(done => { const f = document.createElement('iframe'); f.onload = () => done(f.contentDocument.documentElement.textContent); f.src = '/said'; document.body.append(f) })", "same-origin", "navigate", "iframe", "?1" },
         .{ fetched, "same-origin", "cors", "empty", null },
         .{ "fetch('/said', " ++ post ++ ").then(answer => answer.text())", "same-origin", "cors", "empty", null },
         .{ "fetch('/moved', " ++ post ++ ").then(answer => answer.text())", "same-origin", "cors", "empty", null },
