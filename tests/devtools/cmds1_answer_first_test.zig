@@ -1,7 +1,7 @@
 //! The client of `Target.attachToTarget` has the answer that names its session before the session says anything by itself, as in Chrome, whose
 //! browser process answers and whose renderer speaks later. A worker that has started already says `Inspector.workerScriptLoaded` at once, on
 //! its own thread; Puppeteer makes its object for the session when it has the answer, and before its first call on the worker it waits for that
-//! event, which had come and gone.
+//! event, which had come and gone (GitHub #1569).
 
 const std = @import("std");
 const testing = std.testing;
