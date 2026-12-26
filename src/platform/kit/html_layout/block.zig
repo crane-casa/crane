@@ -1218,7 +1218,7 @@ pub const Midway = struct {
             known_height
         else if (specified_height orelse ratio_height) |h| style_mod.clamp(style, h, style.min_height, style.max_height, height_basis, extra_v) else null;
         level.child_available = .{
-            .width = if (columns.asksFor(style)) try columns.begin(tree, ctx.allocator, index, content_width) else content_width,
+            .width = if (columns.asksFor(style)) try columns.begin(tree, ctx.allocator, index, content_width, definite_height) else content_width,
             .height = if (ignored) available.height else definite_height,
             .floats = if (shares) available.floats else &level.own_floats,
             .bfc_x = if (shares) available.bfc_x + box.margin[left] + border[left] + box.padding[left] else 0,
@@ -1982,12 +1982,12 @@ const Children = struct {
         stack.collapses_through = false;
         const container = tree.get(around);
         const border = container.border();
-        const asks_height = c.style.height.has_percent or c.style.min_height.has_percent or c.style.max_height.has_percent;
         ctx.beside.box = box_tree.none;
         self.offer = .{
             .available = .{
                 .width = container.width - border[left] - border[right] - container.padding[left] - container.padding[right],
-                .height = if (asks_height) definiteHeight(ctx, around) else null,
+                // (One that is a container since now is laid out later, and has this one laid out again: `columns.begin`.)
+                .height = if (tree.columns.getPtr(around)) |kept| kept.height else null,
                 .quirk_height = available.quirk_height,
                 .baseline = available.baseline,
             },

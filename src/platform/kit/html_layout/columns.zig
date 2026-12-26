@@ -151,6 +151,8 @@ pub const Row = struct {
 /// What a container's layout keeps for `share`.
 pub const Kept = struct {
     shape: Shape,
+    /// How high its content box is, where that is definite: a percentage of the height of a box across the columns is of that.
+    height: ?f64,
     rows: []Row = &.{},
     /// Everything stands where the one column has it: there is no more than one, at the left, with room for all. `holds_placed`: but for a positioned box,
     /// it may be (`holdsPositioned`); null until that is asked.
@@ -359,13 +361,13 @@ fn setRect(box: *Box, rect: Rect) void {
 // ----------------------------------------------------------------------------
 
 /// Box `index`, whose style asks for columns, is laid out, and its content box is `room` wide:
-/// how wide its contents are laid out, which is one column's if it is a container.
-pub noinline fn begin(tree: *Tree, general: Allocator, index: Index, room: f64) Allocator.Error!f64 {
+/// how wide its contents are laid out, which is one column's if it is a container. `height`: `Kept.height`.
+pub noinline fn begin(tree: *Tree, general: Allocator, index: Index, room: f64, height: ?f64) Allocator.Error!f64 {
     const box = tree.get(index);
     if (!isContainer(box)) return room;
     invariant.assert(tree.has_columns, @src());
     const shape: Shape = .of(box.style, room);
-    try tree.columns.put(general, index, .{ .shape = shape, .around = countAround(tree, index) });
+    try tree.columns.put(general, index, .{ .shape = shape, .height = height, .around = countAround(tree, index) });
     // A box that stands across them is as wide as all, and may be so high as a part of the container is: the boxes between would not ask it again, for whom
     // the columns are as before.
     for (tree.across.keys(), tree.across.values()) |spanner, around| if (around == index) {
