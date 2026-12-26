@@ -2584,6 +2584,30 @@ test "how often a test ran, where a round has fewer runs of some tests than of o
     try expectSays(try textOf(a, try sectionOf((try render(a, .{ .linux = &next }, .{})).index_html, "method")), "Crane runs every test five times, the other browsers two to three times, on one idle machine: AMD");
 }
 
+test "how often a test ran: one that a browser does not have ran no times in it, however often the round says so (GitHub #1639)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // Three runs of a round of all; the next day five of Crane alone, in which the others have a row each for a test that
+    // is Crane's own.
+    var recs: std.ArrayList(journal.Record) = .empty;
+    for (0..3) |run| for (five[0..4]) |b| try recs.append(a, try rec(a, .{ .round = 28, .name = b[0], .version = b[1], .run = @intCast(run) }));
+    for (0..5) |run| {
+        const day = "2026-12-26T10:00:00Z";
+        for ([_][]const u8{ "dom.a", "dump.links-docs" }) |workload| try recs.append(a, try rec(a, .{ .round = 29, .name = .crane, .version = "0123456789a", .workload = workload, .run = @intCast(run), .time = day }));
+        for (five[1..4]) |b| try recs.append(a, try rec(a, .{ .round = 29, .name = b[0], .version = b[1], .workload = "dump.links-docs", .run = @intCast(run), .time = day, .status = .unsupported, .samples = &.{}, .instr = null }));
+    }
+    const m = try report.build(a, recs.items);
+    const method = try textOf(a, try sectionOf((try render(a, .{ .linux = &m }, .{})).index_html, "method"));
+    try expectSays(method, "Crane runs every test five times, the other browsers three times, on one idle machine: AMD");
+    // One that failed did run.
+    for (recs.items) |*r| if (r.engine.name == .firefox and r.round == 28 and r.run > 0) {
+        r.status = .timeout;
+    };
+    const failed = try report.build(a, recs.items);
+    try expectSays(try textOf(a, try sectionOf((try render(a, .{ .linux = &failed }, .{})).index_html, "method")), "Crane runs every test five times, the other browsers three times, on one idle machine: AMD");
+}
+
 test "what a bar shows: the middle run, and of an even number of runs the value half way between the middle two (GitHub #1503)" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
