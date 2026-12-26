@@ -1514,7 +1514,6 @@ pub const Window = struct {
     }
 
     pub fn get_orientation(instance: *runtime.Instance) anyerror!i16 {
-        if (comptime !implemented.get_orientation) @compileError("WindowImpl declares no get_orientation: Window.orientation is not implemented");
         return try WindowImpl.get_orientation(instance);
     }
 
@@ -3024,7 +3023,7 @@ pub const Window = struct {
         .set_clientInformation = @hasDecl(WindowImpl, "get_clientInformation"),
         .get_originAgentCluster = @hasDecl(WindowImpl, "get_originAgentCluster"),
         .get_credentialless = false, // WindowImpl.get_credentialless is a NotImplemented stub
-        .get_orientation = false, // WindowImpl.get_orientation is a NotImplemented stub
+        .get_orientation = false, // off the objects (GitHub #145): phone
         .get_onorientationchange = false, // off the objects (GitHub #145): phone
         .set_onorientationchange = false, // off the objects (GitHub #145): phone
         .get_cookieStore = @hasDecl(WindowImpl, "get_cookieStore"),
@@ -3404,7 +3403,7 @@ pub const Window = struct {
 
     /// GitHub #145: on the object of a page whose tab emulates it alone (codegen
     /// unshipped_members.zig). Rows as Meta.properties', and what is emulated.
-    pub const emulated_properties = .{ .{ "onorientationchange", "get_onorientationchange", "set_onorientationchange", .phone }, .{ "ontouchstart", "get_ontouchstart", "set_ontouchstart", .touch }, .{ "ontouchend", "get_ontouchend", "set_ontouchend", .touch }, .{ "ontouchmove", "get_ontouchmove", "set_ontouchmove", .touch }, .{ "ontouchcancel", "get_ontouchcancel", "set_ontouchcancel", .touch } };
+    pub const emulated_properties = .{ .{ "orientation", "get_orientation", null, .phone }, .{ "onorientationchange", "get_onorientationchange", "set_onorientationchange", .phone }, .{ "ontouchstart", "get_ontouchstart", "set_ontouchstart", .touch }, .{ "ontouchend", "get_ontouchend", "set_ontouchend", .touch }, .{ "ontouchmove", "get_ontouchmove", "set_ontouchmove", .touch }, .{ "ontouchcancel", "get_ontouchcancel", "set_ontouchcancel", .touch } };
 
     /// Get supported property names for named property enumeration (Reflect.ownKeys, etc.)
     /// Per WebIDL spec §3.9.3, returns names in list order for proper enumeration

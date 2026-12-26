@@ -1370,7 +1370,7 @@ pub const WindowRealmOptions = struct {
     /// records it (ContextData.emulates); its objects have the members that
     /// codegen keeps off every other page's (`emulated_properties`; GitHub
     /// #145): with touch the touch events' handlers (Touch Events, "expose
-    /// legacy touch event APIs"), on a phone `onorientationchange`.
+    /// legacy touch event APIs"), on a phone `orientation` and its handler.
     emulates: runtime.Emulates = .{},
     /// HTML "create a new realm" step 5: whether the agent cluster of the
     /// agent the realm is made in has a cross-origin isolation mode other

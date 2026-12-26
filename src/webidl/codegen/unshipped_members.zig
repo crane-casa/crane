@@ -86,6 +86,7 @@ pub const table = [_]Member{
     .{ .interface = "GlobalEventHandlers", .member = "ontouchend", .family = .touch, .why = touch, .back = .touch },
     .{ .interface = "GlobalEventHandlers", .member = "ontouchmove", .family = .touch, .why = touch, .back = .touch },
     .{ .interface = "GlobalEventHandlers", .member = "ontouchcancel", .family = .touch, .why = touch, .back = .touch },
+    .{ .interface = "Window", .member = "orientation", .family = .phone, .why = orientation, .back = .phone },
     .{ .interface = "Window", .member = "onorientationchange", .family = .phone, .why = orientation, .back = .phone },
     .{ .interface = "HTMLBodyElement", .member = "onorientationchange", .family = .phone, .why = orientation, .back = .phone },
     .{ .interface = "ServiceWorkerGlobalScope", .member = "oncontentdelete", .family = .phone, .why = "Content Index: Chrome on Android" },

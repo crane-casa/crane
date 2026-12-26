@@ -125,15 +125,16 @@ pub fn current(traversable: *BrowsingContext) ?Screen {
 /// The screen of top-level traversable `traversable` may have changed from
 /// `before` (`current`, asked before the change) - the platform reported, or
 /// a host's emulation was set or cleared: its active document asks for a
-/// rendering opportunity (the media queries), and the screen orientation
-/// change steps run with it ("when a user-agent determines that the screen's
-/// orientation has changed for a top-level traversable": they compare each
-/// document's last known type and angle, so a change of size alone fires
-/// nothing).
+/// rendering opportunity (the media queries), the windows of a phone hear of
+/// another angle (html.screen_orientation.turned), and the screen
+/// orientation change steps run with it ("when a user-agent determines that
+/// the screen's orientation has changed for a top-level traversable": they
+/// compare each document's last known type and angle, so a change of size
+/// alone fires nothing).
 pub fn changed(traversable: *BrowsingContext, before: ?Screen) void {
     const document: *runtime.Instance = @ptrCast(@alignCast(traversable.getActiveDocument() orelse return));
     dom.update_the_rendering.requestFrame(document);
-    _ = before;
+    if (before) |was| if (was.orientation_angle != ofTraversable(document.ctx, traversable).orientation_angle) screen_orientation.turned(document, traversable.phone != null);
     screen_orientation.changeSteps(document);
 }
 

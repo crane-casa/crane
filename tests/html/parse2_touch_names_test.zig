@@ -116,7 +116,8 @@ test "parse2_touch_names: the handlers of touch and of a phone that is turned ar
 /// What a page hears while its tab is turned: `orientationchange` at the window, then `change` at screen.orientation, each with the new angles.
 const turning_page =
     \\<!doctype html><body><iframe srcdoc="<script>addEventListener('orientationchange', () => top.heard.push('frame ' + window.orientation))</script>"></iframe><script>
-    \\const heard = [], angles = () => window.orientation + ' ' + screen.orientation.angle;
+    \\globalThis.heard = [];
+    \\const angles = () => window.orientation + ' ' + screen.orientation.angle;
     \\addEventListener('orientationchange', (e) => heard.push(['window', e.target === window, e.isTrusted, e.bubbles, e.cancelable, angles()].join(' ')));
     \\document.body.onorientationchange = () => heard.push('handler');
     \\screen.orientation.onchange = () => heard.push('change ' + angles());

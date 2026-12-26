@@ -3705,15 +3705,15 @@ pub fn V8Interface(comptime Interface: type) type {
         }
 
         /// What a page has while its tab emulates a phone or touch (GitHub #145; codegen unshipped_members.zig, `Member.back`), put on `object` -
-        /// this interface's prototype, or the global object of a Window. No template has them, so another page does nothing for them. Blink:
-        /// [RuntimeEnabled=TouchEventFeatureDetection] and [RuntimeEnabled=OrientationEvent], installed as the context is made.
+        /// this interface's prototype, or the global object of a Window. No template has them, so another page does nothing for them.
         pub fn installEmulatedProperties(context: *v8.Context, object: *v8.Object) void {
             // hasdecl: codegen writes `emulated_properties` pub into the interfaces that have such a member, while its family is off the objects.
             if (comptime !@hasDecl(Interface, "emulated_properties")) return;
             const emulates = realmEmulates(context);
             inline for (Interface.emulated_properties) |row| if (@field(emulates, @tagName(row[3]))) {
                 const getter = v8.MemberFunction.of(.{ .kind = .getter, .name = row[0], .callback = PropertyGetterCallback(interface_name, row[1]).callback });
-                const setter = v8.MemberFunction.of(.{ .kind = .setter, .name = row[0], .callback = makeSetterCallback(interface_name, row[2]), .length = 1 });
+                const setter_name: ?[]const u8 = row[2];
+                const setter: ?*const v8.MemberFunction = if (comptime setter_name) |setter_fn| v8.MemberFunction.of(.{ .kind = .setter, .name = row[0], .callback = makeSetterCallback(interface_name, setter_fn), .length = 1 }) else null;
                 _ = v8.v8_Object_DefineAccessor(object, context, getter, setter, v8.PropertyAttribute.None);
             };
         }

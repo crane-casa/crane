@@ -2198,10 +2198,10 @@ fn locationOf(instance: *runtime.Instance) ?*runtime.Instance {
     return internal.location;
 }
 
-/// Getter for orientation
+/// Compatibility 4.2, the `orientation` getter: "Return document's current window.orientation angle." On the window of a page whose tab emulates a
+/// phone alone (codegen unshipped_members.zig, GitHub #1310).
 pub fn get_orientation(instance: *runtime.Instance) anyerror!i16 {
-    _ = instance;
-    return error.NotImplemented;
+    return @import("html").screen_orientation.windowOrientation(instance);
 }
 
 /// HTML 16.3.3: return an External object. The generated [SameObject] getter

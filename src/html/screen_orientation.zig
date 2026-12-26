@@ -211,13 +211,51 @@ fn rejected(realm: runtime.Context, name: []const u8, message: []const u8) !runt
     return (try engine.createRejectedPromise(realm, exception.value)).take();
 }
 
+/// Compatibility 4.2.1, "determine the current window.orientation angle" of `window`: the screen's angle, and past half a turn a quarter turn the other
+/// way.
+pub fn windowOrientation(window: *runtime.Instance) i16 {
+    // 1. "Let orientationAngle be the current orientation angle."
+    return fromAngle(screen_info.ofWindow(window).orientation_angle);
+}
+
+fn fromAngle(angle: u16) i16 {
+    // 1.1 "If orientationAngle is less than 180, return orientationAngle."
+    // 1.2 "If orientationAngle is 180, and the user agent supports that value, return orientationAngle, else return 0." Crane supports it, as
+    //     Chrome and Safari do.
+    if (angle <= 180) return @intCast(angle);
+    // 1.3 "If orientationAngle is greater than 180, return orientationAngle - 360."
+    return @intCast(@as(i32, angle) - 360);
+}
+
+test "window.orientation is between a quarter turn back and half a turn" {
+    for ([_][2]i32{ .{ 0, 0 }, .{ 90, 90 }, .{ 180, 180 }, .{ 270, -90 }, .{ 359, -1 }, .{ 45, 45 } }) |row| try std.testing.expectEqual(row[1], fromAngle(@intCast(row[0])));
+}
+
 /// The "screen orientation change steps" for `document`.
 pub fn changeSteps(document: *runtime.Instance) void {
+    tell(document, .none);
+}
+
+/// `changeSteps` where the screen of the tab whose active document is `document` has another angle than before. The windows of a phone hear of that
+/// too: "Whenever the viewport is drawn at a different angle compared to the device's natural orientation, the user agent must [...] fire an event
+/// named orientationchange at the Window object of the active document", and user agents "must not expose [it] on non-Mobile platforms"
+/// (Compatibility 4.2). A page that was opened while its tab emulated a phone hears of it afterwards as well: it has `window.orientation`, and that
+/// has moved.
+///
+/// Golden rule 2: the text has the active document's window hear it, which is the top page's. The windows of its frames do too, for each has an
+/// `orientation` of its own. All three browsers tell them: Chrome 160 and Firefox 162 (asked), WebKit (page/LocalFrame.cpp orientationChanged, read).
+pub fn turned(document: *runtime.Instance, is_phone: bool) void {
+    tell(document, if (is_phone) .of_phone else .of_computer);
+}
+
+const Turn = enum { none, of_phone, of_computer };
+
+fn tell(document: *runtime.Instance, turn: Turn) void {
     const scope = runtime.BrowserScope.ofInstance(document);
+    const registry = scope.existing(Registry);
     // Nothing to update in a Browser whose script never read
     // screen.orientation.
-    const registry = scope.existing(Registry) orelse return;
-    if (registry.entries.items.len == 0) return;
+    if (turn == .none and (registry orelse return).entries.items.len == 0) return;
     // 1. "Let documents be an ordered set consisting of document followed
     //    by document's descendant navigables's active documents, if any, in
     //    tree order."
@@ -226,69 +264,101 @@ pub fn changeSteps(document: *runtime.Instance) void {
     // 2. "For each doc in documents, update the screen orientation of doc."
     for (documents.items) |entry| {
         if (runtime.SlabAllocator.generationOf(entry.document) != entry.generation) continue;
-        update(registry, entry.document);
+        update(scope.allocator, registry, entry.document, switch (turn) {
+            .none => false,
+            .of_phone => true,
+            .of_computer => entry.document.ctx.emulates.phone,
+        });
     }
 }
 
-/// "Update the screen orientation" of `document`.
-fn update(registry: *Registry, document: *runtime.Instance) void {
-    // 1. "If document is not a fully active descendant of a top-level
-    //    traversable with user attention, abort these steps."
-    if (!hasUserAttention(document)) return;
+/// "Update the screen orientation" of `document`, whose window hears of the turn itself where `window_hears`.
+fn update(allocator: std.mem.Allocator, registry: ?*Registry, document: *runtime.Instance, window_hears: bool) void {
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return;
     // 2. "Let type and angle be the screen's current orientation type and
     //    current orientation angle."
     const screen = screen_info.ofWindow(window);
-    // 3. "Let screenOrientation be document's relevant global object's
-    //    associated ScreenOrientation" - none made yet: when it is, it takes
-    //    the current type and angle (`register`).
-    const slots = registry.ofWindow(window) orelse return;
-    // 4. "If type is equal to screenOrientation's [[type]] and angle is
-    //    equal to screenOrientation's [[angle]], abort these steps."
-    if (slots.type == screen.orientation and slots.angle == screen.orientation_angle) return;
+    const moved: ?*const Slots = blk: {
+        // 1. "If document is not a fully active descendant of a top-level
+        //    traversable with user attention, abort these steps."
+        if (!hasUserAttention(document)) break :blk null;
+        // 3. "Let screenOrientation be document's relevant global object's
+        //    associated ScreenOrientation" - none made yet: when it is, it takes
+        //    the current type and angle (`register`).
+        const slots = (registry orelse break :blk null).ofWindow(window) orelse break :blk null;
+        // 4. "If type is equal to screenOrientation's [[type]] and angle is
+        //    equal to screenOrientation's [[angle]], abort these steps."
+        if (slots.type == screen.orientation and slots.angle == screen.orientation_angle) break :blk null;
+        break :blk slots;
+    };
+    if (moved == null and !window_hears) return;
     // 5. "Queue a global task on the user interaction task source with
     //    document's relevant global object to perform the following steps."
     const loop = document.ctx.getOptionalEventLoop() orelse return;
-    const task = registry.allocator.create(ChangeTask) catch return;
+    const task = allocator.create(ChangeTask) catch return;
+    const generation = runtime.SlabAllocator.generationOf(document);
     task.* = .{
-        .allocator = registry.allocator,
-        .orientation = slots.orientation,
-        .generation = slots.generation,
+        .allocator = allocator,
+        .document = document,
+        .document_generation = generation,
+        .orientation = if (moved) |slots| slots.orientation else null,
+        .generation = if (moved) |slots| slots.generation else 0,
         .type = screen.orientation,
         .angle = screen.orientation_angle,
+        .window_hears = window_hears,
     };
     // Named by identity and slab generation, as the loop reads a task's
     // document (HTML 8.1.7.1, runnable while fully active): a generation
     // left at 0 reads "gone", and the task was dropped unrun (lane tpg).
-    loop.queueTask(.{ .callback = ChangeTask.run, .context = task, .drop = ChangeTask.drop, .document = @ptrCast(document), .document_generation = runtime.SlabAllocator.generationOf(document), .source = .user_interaction });
+    loop.queueTask(.{ .callback = ChangeTask.run, .context = task, .drop = ChangeTask.drop, .document = @ptrCast(document), .document_generation = generation, .source = .user_interaction });
 }
 
-/// "Update the screen orientation" step 5's task.
+/// "Update the screen orientation" step 5's task, and what the window of a phone hears with it.
 const ChangeTask = struct {
     allocator: std.mem.Allocator,
-    orientation: *runtime.Instance,
+    document: *runtime.Instance,
+    document_generation: u64,
+    /// The ScreenOrientation whose type or angle was not the screen's, or none.
+    orientation: ?*runtime.Instance,
     generation: u64,
     type: OrientationType,
     angle: u16,
+    window_hears: bool,
+
+    /// Its orientation's slots, while there is one.
+    fn slotsNow(self: *const ChangeTask) ?*Slots {
+        const orientation = self.orientation orelse return null;
+        if (runtime.SlabAllocator.generationOf(orientation) != self.generation) return null;
+        const registry = runtime.BrowserScope.ofInstance(orientation).existing(Registry) orelse return null;
+        return registry.ofOrientation(orientation);
+    }
 
     fn run(context: ?*anyopaque) void {
         const self: *ChangeTask = @ptrCast(@alignCast(context orelse return));
         defer self.allocator.destroy(self);
-        if (runtime.SlabAllocator.generationOf(self.orientation) != self.generation) return;
-        const registry = runtime.BrowserScope.ofInstance(self.orientation).existing(Registry) orelse return;
-        const slots = registry.ofOrientation(self.orientation) orelse return;
-        // Already there: an earlier task of the same change set it (the
-        // change steps run for a document and again for each descendant
-        // whose visibility state is updated with it). Chrome fires one
-        // change per orientation change (ScreenOrientation::
-        // OnOrientationChange compares with what it last told the page).
-        if (slots.type == self.type and slots.angle == self.angle) return;
-        // 5.1 "Set screenOrientation's [[angle]] to angle."
-        slots.angle = self.angle;
-        // 5.2 "Set screenOrientation's [[type]] to type."
-        slots.type = self.type;
+        const moved = if (self.slotsNow()) |slots| moved: {
+            // Already there: an earlier task of the same change set it (the
+            // change steps run for a document and again for each descendant
+            // whose visibility state is updated with it). A page hears one
+            // `change` for one change.
+            if (slots.type == self.type and slots.angle == self.angle) break :moved false;
+            // 5.1 "Set screenOrientation's [[angle]] to angle."
+            slots.angle = self.angle;
+            // 5.2 "Set screenOrientation's [[type]] to type."
+            slots.type = self.type;
+            break :moved true;
+        } else false;
+        // Between the values and `change`: a page that reads screen.orientation in its `orientationchange` handler reads the new angle, as in Chrome
+        // 160 and Firefox 162, and `change` comes after, as in both.
+        if (self.window_hears) self.tellWindow();
         // 5.3 "Fire an event named "change" at screenOrientation."
-        dom.navigables.fireSimpleEvent(self.orientation, "change");
+        if (moved and self.slotsNow() != null) dom.navigables.fireSimpleEvent(self.orientation.?, "change");
+    }
+
+    fn tellWindow(self: *const ChangeTask) void {
+        if (runtime.SlabAllocator.generationOf(self.document) != self.document_generation) return;
+        const window = (interfaces.Document.get_defaultView(self.document) catch null) orelse return;
+        dom.navigables.fireSimpleEvent(window, "orientationchange");
     }
 
     fn drop(context: ?*anyopaque) void {
