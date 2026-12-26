@@ -78,6 +78,9 @@ public:
 
 using namespace v8;
 
+// (Behind V8's own headers, whose names it takes.)
+#include "collects.h"
+
 #if defined(CRANE_V8_WRAPPER_APART_FOR_TSAN) && defined(__linux__)
 // -Dsanitize-thread on Linux (build.zig addV8Source, V8Link.wrapper_apart): the test executable links Zig's
 // static ThreadSanitizer runtime, whose interceptors DEFINE __cxa_guard_acquire/release/abort
@@ -5229,7 +5232,7 @@ static PlatformAnchor* platformAnchorAt(Isolate* isolate, uintptr_t address) {
 uintptr_t v8_Debug_ArrayItem(Isolate* isolate, uintptr_t address, uint32_t index, uint32_t* length) {
     HandleScope handle_scope(isolate);
     uintptr_t* slot = &address;
-    Local<Value> object = Local<Value>::New(isolate, *reinterpret_cast<const Local<Value>*>(&slot));
+    Local<Value> object = (Local<Value>::New)(isolate, *reinterpret_cast<const Local<Value>*>(&slot));
     if (!object->IsArray()) return 0;
     *length = object.As<Array>()->Length();
     Local<Context> context;
@@ -5850,6 +5853,19 @@ struct SameObjectKeyHash {
 };
 
 struct IsolateData {
+#if CRANE_COLLECTS
+    /// What `collects` goes by (collects.h).
+    struct {
+        /// How many places are left to the one where a test wants a collection: 1 is the next one, 0 none.
+        uint32_t left = 0;
+        /// Whether that is a full one.
+        bool full = false;
+        /// What a collection does here is no place.
+        bool within = false;
+        /// The last number that a build drew which collects by itself: the same ones in each run.
+        uint64_t drawn = 0x9E3779B97F4A7C15;
+    } collects;
+#endif
     /// The adapter's microtask suppression scopes open on the isolate's
     /// stack (SuppressHostMicrotasks): while not 0, the host performs no
     /// checkpoint of any of the isolate's queues - the default and each
@@ -15849,7 +15865,7 @@ static bool readsMapFacts(Isolate* isolate, Local<Context> context, IsolateData*
     const auto smiAt = [](Local<Value> array, uint32_t i) { return internal::Internals::SmiValue(elementAt(taggedAddress(array), i)); };
     Local<Value> smis;
     if (!JSON::Parse(context, String::NewFromUtf8Literal(isolate, "[5, 6]")).ToLocal(&smis)) return false;
-    Local<Value> hole = Local<Value>::New(isolate, Array::New(isolate, 3));
+    Local<Value> hole = (Local<Value>::New)(isolate, Array::New(isolate, 3));
     const internal::Address nothing = elementAt(taggedAddress(hole), 1);
     right = right && elementsKindOf(taggedAddress(packed)) == kPacked && elementAt(taggedAddress(packed), 0) == taggedAddress(a) && smiAt(packed, 1) == -7 &&
             elementsKindOf(taggedAddress(smis)) == kPackedSmis && smiAt(smis, 0) == 5 && smiAt(smis, 1) == 6 && elementsKindOf(taggedAddress(hole)) == kHoley &&
@@ -15919,11 +15935,13 @@ V8_INLINE static DictionaryShape& shapeAt(DictionaryType* type, uint32_t map) {
 
 /// shapeOf for a map that is not known, or not since the last collection.
 static const DictionaryShape* learnShape(Isolate* isolate, Local<Context> context, IsolateData* record, DictionaryType* type, const Dictionary* dictionary, Local<Object> object) {
-    const internal::Address map = mapOf(taggedAddress(object));
     // V8's JS_OBJECT_TYPE: a literal's object, or an instance of a class of the page's own.
     if (dictionary->count > 64 || internal::Internals::GetInstanceType(taggedAddress(object)) != internal::Internals::kJSObjectType) return nullptr;
     NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
     if (!readsMapFacts(isolate, context, record)) return nullptr;
+    // Read after that, which makes objects to ask V8 by, the first time in an agent: a full collection there may move
+    // the map, whose address is no handle (GitHub #1645).
+    const internal::Address map = mapOf(taggedAddress(object));
     const MapFacts facts = MapFacts::of(map);
     if (facts.inDictionary() || facts.ownNames() > kMostNames) return nullptr;
     if (dictionary->count <= kFewMembers && (type->seen != static_cast<uint32_t>(map) || type->seen_collection != record->collection_serial)) {
@@ -16030,7 +16048,7 @@ static int readGiven(Isolate* isolate, Local<Context> context, const DictionaryT
             const internal::Address field = place ? fieldOf(taggedAddress(object), place) : 0;
             // The box of a number is the object's: V8 gives a copy of it.
             if (place && !(internal::Internals::HasHeapObjectTag(field) && lookAt(&field)->IsNumber())) {
-                got = Local<Value>::New(isolate, lookAt(&field));
+                got = (Local<Value>::New)(isolate, lookAt(&field));
                 COUNT_FOR_TESTS(isolateData(isolate)->dictionary_members_in_place, 1);
             } else if (!object->Get(context, type.keys[static_cast<size_t>(i)].Get(isolate)).ToLocal(&got)) {
                 // A data property: only an agent that is ending has no answer.
@@ -16302,7 +16320,7 @@ struct TextRoom {
             // Its characters are in the object, a byte each.
             memcpy(to, reinterpret_cast<const char*>(value - internal::kHeapObjectTag + internal::Internals::kStringResourceOffset), count);
         } else {
-            Local<String> text = Local<Value>::New(isolate, lookAt(&value)).As<String>();
+            Local<String> text = (Local<Value>::New)(isolate, lookAt(&value)).As<String>();
             if (!text->IsOneByte()) return false;
             text->WriteOneByte(isolate, 0, count, reinterpret_cast<uint8_t*>(to));
         }
@@ -16380,7 +16398,7 @@ static int readListedPairs(Isolate* isolate, Local<Context> context, IsolateData
         // One that iterates as the list does, of the same realm.
         if (!internal::Internals::HasHeapObjectTag(item) || !lookAt(&item)->IsArray() || prototypeOf(mapOf(item)) != prototypeOf(mapOf(taggedAddress(list)))) return kNotPlain;
         if (elementsKindOf(item) > kHoley) return kNotPlain;
-        Local<Array> pair = Local<Value>::New(isolate, lookAt(&item)).As<Array>();
+        Local<Array> pair = (Local<Value>::New)(isolate, lookAt(&item)).As<Array>();
         if (pair->Length() != 2) return kNotPlain;
         if (!room->take(isolate, elementAt(taggedAddress(pair), 0), &pairs[i].name, &pairs[i].name_length) ||
             !room->take(isolate, elementAt(taggedAddress(pair), 1), &pairs[i].value, &pairs[i].value_length)) return kNotPlain;
@@ -16551,7 +16569,7 @@ bool v8_FunctionCallbackInfo_ReadPlainDictionary(const FunctionCallbackInfo<Valu
             read.number = got.As<Number>()->Value();
             read.state = kMemberNumber;
         } else if (member.kind == kDictionaryAny || member.kind == kDictionaryValue) {
-            read.lent = reinterpret_cast<uintptr_t>(*(place ? Local<Value>::New(isolate, got) : got));
+            read.lent = reinterpret_cast<uintptr_t>(*(place ? (Local<Value>::New)(isolate, got) : got));
             read.state = kMemberLent;
         } else {
             return false;
@@ -25873,7 +25891,7 @@ void v8_ObservableArray_KeepItems(Global<Object>* handler, uint32_t had, Global<
         for (uint32_t i = 0; i < count; i++) {
             const uintptr_t word = cage + items[i];
             const uintptr_t* slot = &word;
-            kept[i] = Local<Value>::New(isolate, ObservableArrayValueAt(slot));
+            kept[i] = (Local<Value>::New)(isolate, ObservableArrayValueAt(slot));
         }
         return ObservableArrayKeepArray(isolate, keeper, had, kept);
     }
@@ -35503,3 +35521,55 @@ void v8_PropertyCallbackInfo_ReturnPrototypeChainValue(const PropertyCallbackInf
 
 } // extern "C"
 // ---- end lane: docfast1 ----
+
+#if CRANE_COLLECTS
+/// A collection of `isolate`, of everything or of its young generation, as one comes where an allocation finds no room.
+static void collectHere(Isolate* isolate, IsolateData* record, bool full) {
+    record->collects.within = true;
+    if (full) {
+        // V8's answer to a system that has no memory: it empties each page that it can, so what has moved is gone from where it was.
+        isolate->MemoryPressureNotification(MemoryPressureLevel::kCritical);
+    } else {
+        static const uint8_t text[16384] = {};
+        const uint64_t last = record->gc_pauses.minor_count;
+        for (int i = 0; i < 1 << 14 && record->gc_pauses.minor_count == last; i++) {
+            HandleScope scope(isolate);
+            (void)String::NewFromOneByte(isolate, text, NewStringType::kNormal, static_cast<int>(sizeof text));
+        }
+    }
+    record->collects.within = false;
+}
+
+/// `isolate`, once it has collected or not: collects.h.
+static Isolate* collects(Isolate* isolate) {
+    IsolateData* record = isolate && isolate == Isolate::TryGetCurrent() && !g_snapshot_mode ? isolateData(isolate) : nullptr;
+    if (!record || record->collects.within) return isolate;
+    if (record->collects.left != 0 && --record->collects.left == 0) collectHere(isolate, record, record->collects.full);
+#if CRANE_COLLECT_YOUNG || CRANE_COLLECT_FULL
+    uint64_t& drawn = record->collects.drawn;
+    drawn ^= drawn << 13;
+    drawn ^= drawn >> 7;
+    drawn ^= drawn << 17;
+    const auto isOneIn = [drawn](uint64_t rate) { return rate != 0 && drawn % rate == 0; };
+    if (isOneIn(CRANE_COLLECT_FULL)) {
+        collectHere(isolate, record, true);
+    } else if (isOneIn(CRANE_COLLECT_YOUNG)) {
+        collectHere(isolate, record, false);
+    }
+#endif
+    return isolate;
+}
+#endif
+
+/// Tests alone: `isolate`, the current one, collects at the `place`th place from here on where this file asks V8 for
+/// memory (collects.h) - everything, or its young generation - and with 0 at none. How many places were left to the one
+/// that it was told before: 0 when that one has come.
+extern "C" uint32_t v8_test_Isolate_CollectAt(Isolate* isolate, uint32_t place, bool full) {
+#if CRANE_COLLECTS
+    auto& told = isolateData(isolate)->collects;
+    told.full = full;
+    return std::exchange(told.left, place);
+#else
+    return 0;
+#endif
+}
