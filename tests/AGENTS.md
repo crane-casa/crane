@@ -396,6 +396,13 @@ runner crashing k of N single-process runs of the list that preceded the crash, 
 Otherwise it is unproven and stays open (2026-09-30: the WebSocket pump-token use-after-free was real, fixed,
 and not the sweep crash - main 1/6, the fixed tip 4/6).
 
+**The trace of a runner or a crane built with `-Dstrip-programs` has no names** (the pool's builds leave the debug
+information out: the user, 2026-12-26). Keep the program and the trace, from its line `Program: ... loaded at 0x...`
+on. Then build the same commit with `-Dstrip-programs=false` and let it name the frames; the crash need not come
+again:
+`zig build crash-symbols -j2 -- <the program with names> --crashed=<the stripped one> <the trace>` (docs/building.md,
+"A crash of a stripped program").
+
 ## Verify mode (part of "Before every commit")
 
 **A branch that adds or changes tests also passes verify mode, and its merge

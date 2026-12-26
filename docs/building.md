@@ -119,6 +119,7 @@ zig build crane-release crane-smoke -j2  # and starts it as its users do: a page
 zig build crane-release -j2 -Dcounted-profile=none  # without the count of how often each block of Crane runs: either side of a comparison of two builds (docs/releasing.md, "The counted profile")
 zig build crane-release -j2 -Dcounting-console  # zig-out/counting/crane, to count a change of your own with: never a release (docs/performance.md, "Counting a change of your own")
 zig build check-release-linkage -j2  # the release CLI loads only the system's libraries (with -Dtarget=<arch>-linux-gnu.2.31: and needs no newer glibc)
+zig build crane-release -j2 -Dstrip-programs  # without debug information, for a machine that only runs it ("A crash of a stripped program", below)
 zig build crane-lib-release -j2      # libcrane.a + include/crane.h
 zig build crane-webdriver -j2        # the WebDriver browser (zig-out/bin/crane-webdriver)
 zig build test -j2                   # unit and integration tests, codegen-check, every boundary lint
@@ -157,6 +158,19 @@ It names every frame, Crane's own with their lines, and a failed check with its 
 ```
 
 Any host reads the programs of all four targets, and an entry of another build is refused. For a program of your own the list is `checks.tsv` in the V8 directory that it was linked from: `--checks=<v8-dir>/checks.tsv`. The V8 build makes the list, and its last step makes a check fail in a small program and has this reader find it, for each target.
+
+### A crash of a stripped program
+
+`-Dstrip-programs` leaves the debug information out of the programs that run Crane: `crane`, `crane-release`, `wpt-runner`, `wpt-runner-bug-finding`, `gc-bench` and `crane-webdriver`. Much of the compiler's work on them is that information: on Linux x86_64, Zig's own part of a release is 7.0 trillion instructions with it and 0.5 without. A program that is only run has no use for it. What ships keeps it: with the option, `crane-lib-release` and a crane made for a channel (`-Dchannel`) are refused by name, and a build with `-Dsanitize-thread` takes no notice of it, because the thread checker names what it finds.
+
+A stripped program still says where it crashed, as offsets in itself: the CLI in its crash log, the WPT runners and `gc-bench` in the trace that they print, below a line that names the program. The crash need not happen again to be read. Build the same commit for the same target with the same options, only without `-Dstrip-programs`, and give both programs and the entry, or the trace, in a file:
+
+```bash
+zig build wpt-runner -j2             # the commit that crashed
+zig build crash-symbols -j2 -- zig-out/bin/wpt_runner --crashed=<the stripped wpt_runner> trace.txt
+```
+
+It works because the information changes nothing in the code of an optimized program. `crash-symbols` compares the two byte for byte first and refuses a pair whose code differs, as a Debug `crane`'s does: without debug information Zig gives a Debug program no error return traces.
 
 ## Running the Web Platform Tests
 
