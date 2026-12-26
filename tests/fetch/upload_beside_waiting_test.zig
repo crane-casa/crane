@@ -47,14 +47,21 @@ fn openConnection(setup: *Setup) !void {
     try first.expectOk();
 }
 
-/// The turns the network thread takes in at least 300 ms from now: a sleep
-/// never ends early, and a thread that does not sleep turns in any slice of
-/// it that it is given.
-fn turnsMeanwhile(setup: *Setup) u64 {
+/// The network thread sleeps: in one of a few looks it takes at most `most`
+/// turns, one for each wait. A look is at least 300 ms, and a thread that does
+/// not sleep turns in any slice of it that it is given. What was still on its
+/// way as a look began may wake it, so there is a second look and a third.
+fn expectAsleep(setup: *Setup, most: u64, when: []const u8) !void {
     const thread = setup.context.networkThread().?;
-    const before = thread.turns.load(.acquire);
-    clock.sleep(300 * std.time.ns_per_ms);
-    return thread.turns.load(.acquire) - before;
+    var turns: [3]u64 = undefined;
+    for (&turns) |*taken| {
+        const before = thread.turns.load(.acquire);
+        clock.sleep(300 * std.time.ns_per_ms);
+        taken.* = thread.turns.load(.acquire) - before;
+        if (taken.* <= most) return;
+    }
+    std.debug.print("the network thread turned {any} times in three looks {s}\n", .{ turns, when });
+    return error.TheNetworkThreadDoesNotSleep;
 }
 
 /// Uploads of these lengths, begun in this order, and after them a request
@@ -134,11 +141,7 @@ test "an upload that may send nothing leaves the network thread asleep, and goes
             return s.server.asked(server_file.upload_prefix ++ "/1") == 1 and s.server.asked(server_file.held_prefix) == 1;
         }
     }.come);
-    // What was still on its way to the thread has come after a first look.
-    _ = turnsMeanwhile(&setup);
-    const turns = turnsMeanwhile(&setup);
-    if (turns > 2) std.debug.print("the network thread turned {d} times while the upload had no window\n", .{turns});
-    try testing.expect(turns <= 2);
+    try expectAsleep(&setup, 2, "while the upload had no window");
 
     var two: Outcome = .{};
     _ = try setup.upload(&setup.page, server_file.upload_prefix ++ "/2", body, &two);
@@ -167,11 +170,8 @@ test "an upload whose handshake waits for the server leaves the network thread a
             return s.server.accepted.load(.acquire) != 0;
         }
     }.made);
-    _ = turnsMeanwhile(&setup);
-    const turns = turnsMeanwhile(&setup);
-    // curl's own look at a connection that is being made: once a second at most.
-    if (turns > 4) std.debug.print("the network thread turned {d} times while the handshake waited\n", .{turns});
-    try testing.expect(turns <= 4);
+    // curl looks at a connection that is being made now and then.
+    try expectAsleep(&setup, 4, "while the handshake waited");
     setup.server.release();
     try setup.until("the upload's answer", &uploaded, Outcome.arrived);
     try uploaded.expectOk();
@@ -219,9 +219,11 @@ test "an upload over HTTP/1.1 goes on while a request that was made after it wai
     try setup.finish();
 }
 
-/// A TLS 1.3 server for one HTTP/1.1 upload, over BoringSSL: in the middle
-/// of the body it changes its keys and asks the client to do so too
-/// (RFC 8446 4.6.3), with an interim answer that carries the message.
+/// A server for one upload over HTTP/2 and TLS 1.3, over BoringSSL. It has
+/// room for half of the body. Once that half has come it changes its keys and
+/// asks the client to do so too (RFC 8446 4.6.3), and then makes room for the
+/// rest: so the client has read the message before it may send again, and
+/// changes its own keys before the next byte of the body.
 const KeyUpdateServer = struct {
     listener: libc.fd_t,
     port: u16,
@@ -233,12 +235,24 @@ const KeyUpdateServer = struct {
     hash: std.hash.Wyhash = .init(0),
     thread: ?platform.Thread = null,
 
+    const half = upload_len / 2;
+
+    /// The frames that it reads or writes, and their flags (RFC 9113 6).
+    const data = 0x00;
+    const headers = 0x01;
+    const settings = 0x04;
+    const window_update = 0x08;
+    const end_stream = 0x01;
+    const ack = 0x01;
+    const end_headers = 0x04;
+
     fn start(self: *KeyUpdateServer) !void {
         const ctx = tls.SSL_CTX_new(tls.TLS_method()) orelse return error.NoContext;
         errdefer tls.SSL_CTX_free(ctx);
         if (tls.SSL_CTX_use_certificate_chain_file(ctx, net2.leaf_pem) != 1) return error.BadCertificate;
         if (tls.SSL_CTX_use_PrivateKey_file(ctx, net2.leaf_key, tls.SSL_FILETYPE_PEM) != 1) return error.BadKey;
         if (tls.SSL_CTX_set_min_proto_version(ctx, tls.TLS1_3_VERSION) != 1) return error.BadVersion;
+        tls.SSL_CTX_set_alpn_select_cb(ctx, selectHttp2, null);
         const fd = libc.socket(libc.AF.INET, libc.SOCK.STREAM, 0);
         if (fd < 0) return error.SocketFailed;
         errdefer _ = libc.close(fd);
@@ -260,6 +274,18 @@ const KeyUpdateServer = struct {
         tls.SSL_CTX_free(self.ctx);
     }
 
+    /// Of the protocols that the client offers, HTTP/2.
+    fn selectHttp2(_: ?*tls.SSL, out: [*c][*c]const u8, out_len: [*c]u8, in: [*c]const u8, in_len: c_uint, _: ?*anyopaque) callconv(.c) c_int {
+        var at: usize = 0;
+        while (at < in_len) : (at += 1 + in[at]) {
+            if (!std.mem.eql(u8, in[at + 1 ..][0..in[at]], "h2")) continue;
+            out.* = in + at + 1;
+            out_len.* = in[at];
+            return tls.SSL_TLSEXT_ERR_OK;
+        }
+        return tls.SSL_TLSEXT_ERR_ALERT_FATAL;
+    }
+
     /// The first byte of a handshake message is its type; 24 is KeyUpdate.
     fn onMessage(is_write: c_int, _: c_int, content_type: c_int, buf: ?*const anyopaque, len: usize, ssl: ?*tls.SSL, _: ?*anyopaque) callconv(.c) void {
         if (is_write != 0 or content_type != tls.SSL3_RT_HANDSHAKE or len == 0) return;
@@ -270,8 +296,7 @@ const KeyUpdateServer = struct {
     fn run(context: ?*anyopaque) callconv(.c) void {
         const self: *KeyUpdateServer = @ptrCast(@alignCast(context.?));
         while (!self.stop.load(.acquire)) {
-            var fds = [_]libc.pollfd{.{ .fd = self.listener, .events = libc.POLL.IN, .revents = 0 }};
-            if (libc.poll(&fds, 1, 10) <= 0) continue;
+            if (!readable(self.listener)) continue;
             const fd = libc.accept(self.listener, null, null);
             if (fd < 0) continue;
             defer _ = libc.close(fd);
@@ -279,42 +304,86 @@ const KeyUpdateServer = struct {
             // ends the read.
             const patience: libc.timeval = .{ .sec = 30, .usec = 0 };
             _ = libc.setsockopt(fd, libc.SOL.SOCKET, libc.SO.RCVTIMEO, &patience, @sizeOf(libc.timeval));
-            self.serve(fd);
+            const ssl = tls.SSL_new(self.ctx) orelse continue;
+            defer tls.SSL_free(ssl);
+            defer tls.ERR_clear_error();
+            _ = tls.SSL_set_ex_data(ssl, 0, self);
+            if (tls.SSL_set_fd(ssl, fd) != 1 or tls.SSL_accept(ssl) != 1) continue;
+            self.serve(ssl) catch |err| {
+                std.debug.print("the server that changes its keys: {t} after {d} bytes\n", .{ err, self.received.load(.acquire) });
+                continue;
+            };
+            // The client has the answer before the connection goes: it closes
+            // it itself, or the test is over.
+            var rest: [256]u8 = undefined;
+            while (!self.stop.load(.acquire)) {
+                if (readable(fd) and tls.SSL_read(ssl, &rest, rest.len) <= 0) break;
+            }
         }
     }
 
-    fn serve(self: *KeyUpdateServer, fd: libc.fd_t) void {
-        const ssl = tls.SSL_new(self.ctx) orelse return;
-        defer tls.SSL_free(ssl);
-        _ = tls.SSL_set_ex_data(ssl, 0, self);
-        if (tls.SSL_set_fd(ssl, fd) != 1 or tls.SSL_accept(ssl) != 1) return tls.ERR_clear_error();
-        var buffer: [16 * 1024]u8 = undefined;
-        var len: usize = 0;
-        const end = while (true) {
-            if (std.mem.indexOf(u8, buffer[0..len], "\r\n\r\n")) |at| break at + 4;
-            const n = tls.SSL_read(ssl, buffer[len..].ptr, @intCast(buffer.len - len));
-            if (n <= 0) return tls.ERR_clear_error();
-            len += @intCast(n);
-        };
-        var got: usize = len - end;
-        self.hash.update(buffer[end..len]);
-        var asked = false;
-        while (got < upload_len) {
-            if (!asked and got >= upload_len / 2) {
-                asked = true;
-                const interim = "HTTP/1.1 100 Continue\r\n\r\n";
-                if (tls.SSL_key_update(ssl, tls.SSL_KEY_UPDATE_REQUESTED) != 1) return;
-                if (tls.SSL_write(ssl, interim, interim.len) <= 0) return tls.ERR_clear_error();
+    fn readable(fd: libc.fd_t) bool {
+        var fds = [_]libc.pollfd{.{ .fd = fd, .events = libc.POLL.IN, .revents = 0 }};
+        return libc.poll(&fds, 1, 10) > 0;
+    }
+
+    fn serve(self: *KeyUpdateServer, ssl: *tls.SSL) !void {
+        // A stream has room for half of the body (SETTINGS_INITIAL_WINDOW_SIZE,
+        // RFC 9113 6.5.2), and the connection for more than all of it.
+        try writeFrame(ssl, settings, 0, 0, &([_]u8{ 0, 4 } ++ number(half)));
+        try writeFrame(ssl, window_update, 0, 0, &number(upload_len));
+        var payload: [16 * 1024]u8 = undefined;
+        // The client's preface (RFC 9113 3.4), and then its frames.
+        try readAll(ssl, payload[0..24]);
+        var got: usize = 0;
+        while (true) {
+            var head: [9]u8 = undefined;
+            try readAll(ssl, &head);
+            const len = std.mem.readInt(u24, head[0..3], .big);
+            const kind = head[3];
+            const flags = head[4];
+            const stream = std.mem.readInt(u32, head[5..9], .big);
+            if (len > payload.len) return error.FrameTooLong;
+            try readAll(ssl, payload[0..len]);
+            if (kind == settings and flags & ack == 0) try writeFrame(ssl, settings, ack, 0, "");
+            if (kind != data) continue;
+            got += len;
+            self.hash.update(payload[0..len]);
+            self.received.store(got, .release);
+            if (got == half) {
+                if (tls.SSL_key_update(ssl, tls.SSL_KEY_UPDATE_REQUESTED) != 1) return error.NoKeyUpdate;
+                try writeFrame(ssl, window_update, 0, stream, &number(half));
             }
-            const n = tls.SSL_read(ssl, &buffer, buffer.len);
-            if (n <= 0) return tls.ERR_clear_error();
-            got += @intCast(n);
-            self.hash.update(buffer[0..@intCast(n)]);
+            if (flags & end_stream == 0) continue;
+            // ":status: 200" is one byte: 8 of HPACK's static table (RFC 7541 A).
+            try writeFrame(ssl, headers, end_headers, stream, &.{0x88});
+            return writeFrame(ssl, data, end_stream, stream, "ok");
         }
-        self.received.store(got, .release);
-        const answer = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok";
-        _ = tls.SSL_write(ssl, answer, answer.len);
-        _ = tls.SSL_shutdown(ssl);
+    }
+
+    fn number(value: u32) [4]u8 {
+        return @bitCast(std.mem.nativeToBig(u32, value));
+    }
+
+    /// One frame (RFC 9113 4.1), in one TLS record.
+    fn writeFrame(ssl: *tls.SSL, kind: u8, flags: u8, stream: u32, payload: []const u8) !void {
+        var frame: [9 + 8]u8 = undefined;
+        std.mem.writeInt(u24, frame[0..3], @intCast(payload.len), .big);
+        frame[3] = kind;
+        frame[4] = flags;
+        frame[5..9].* = number(stream);
+        @memcpy(frame[9..][0..payload.len], payload);
+        const len: c_int = @intCast(9 + payload.len);
+        if (tls.SSL_write(ssl, &frame, len) != len) return error.WriteFailed;
+    }
+
+    fn readAll(ssl: *tls.SSL, out: []u8) !void {
+        var len: usize = 0;
+        while (len < out.len) {
+            const n = tls.SSL_read(ssl, out[len..].ptr, @intCast(out.len - len));
+            if (n <= 0) return error.ReadFailed;
+            len += @intCast(n);
+        }
     }
 };
 
@@ -347,7 +416,7 @@ test "an upload goes on when the server changes its keys in the middle" {
     try uploaded.expectOk();
     try testing.expectEqual(@as(usize, upload_len), server.received.load(.acquire));
     try testing.expectEqual(std.hash.Wyhash.hash(0, body), server.hash.final());
-    // The client changed its own in answer.
-    try testing.expect(server.updates.load(.acquire) >= 1);
+    // The client changed its own before it sent the rest.
+    try testing.expectEqual(@as(u32, 1), server.updates.load(.acquire));
     try setup.finish();
 }
