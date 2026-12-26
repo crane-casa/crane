@@ -22,10 +22,10 @@ const clock = @import("clock");
 /// How many files at once: what they ask for together is less than the server gives when it is slowest.
 pub const places = 6;
 
-/// Whether the pages of a test whose file is `source` send messages by the server.
+/// Whether the pages of a test whose file is `source` send messages by the server: the file names the script itself, or the helper that is
+/// built on it, in every one of the list's but one (which names a page that does).
 pub fn sendsByServer(source: []const u8) bool {
-    _ = source;
-    return false;
+    return std.mem.indexOf(u8, source, "/dispatcher.js") != null or std.mem.indexOf(u8, source, "remote-context-helper.js") != null;
 }
 
 pub const Place = struct {
@@ -46,11 +46,35 @@ pub const Place = struct {
     };
 
     pub const poll_ms: u64 = 50;
+    const most = 16;
 
     /// Takes one of the `count` places in `dir`, waiting while all are taken; null when there was none for `options.bound_ms`.
-    pub fn take(io: std.Io, dir: std.Io.Dir, count: usize, options: Options) std.Io.File.OpenError!?Place {
-        _ = .{ count, options };
-        return .{ .file = try dir.createFile(io, "server-place-0", .{ .truncate = false }), .waited_ms = 0 };
+    pub fn take(io: std.Io, dir: std.Io.Dir, count: usize, options: Options) (std.Io.File.OpenError || std.Io.File.LockError)!?Place {
+        var files: [most]std.Io.File = undefined;
+        var opened: usize = 0;
+        var taken: ?usize = null;
+        defer for (files[0..opened], 0..) |file, i| if (taken != i) file.close(io);
+        while (opened < @min(count, most)) : (opened += 1) {
+            var name: [32]u8 = undefined;
+            files[opened] = try dir.createFile(io, std.fmt.bufPrint(&name, "server-place-{d}", .{opened}) catch |err| switch (err) {
+                error.NoSpaceLeft => unreachable, // 13 letters and two digits
+            }, .{ .truncate = false });
+        }
+        var refused_at: ?i64 = null;
+        while (true) {
+            for (files[0..opened], 0..) |file, i| {
+                if (!try file.tryLock(io, .exclusive)) continue;
+                taken = i;
+                return .{ .file = file, .waited_ms = if (refused_at) |at| @max(1, elapsedSince(at)) else 0 };
+            }
+            // Counted from the first refusal, as file_lock.zig's.
+            const at = refused_at orelse clock.monotonicMillis();
+            refused_at = at;
+            const waited = elapsedSince(at);
+            if (waited >= options.bound_ms) return null;
+            if (options.waiting) |w| w.beat(w.context, waited);
+            clock.sleep(poll_ms * std.time.ns_per_ms);
+        }
     }
 
     /// Closing the descriptor gives it back.
@@ -58,6 +82,10 @@ pub const Place = struct {
         self.file.close(io);
     }
 };
+
+fn elapsedSince(start_ms: i64) u64 {
+    return @intCast(@max(0, clock.monotonicMillis() - start_ms));
+}
 
 // ============================================================================
 // Tests

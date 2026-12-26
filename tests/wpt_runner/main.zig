@@ -135,6 +135,7 @@ const discovery_mod = @import("discovery.zig");
 const output = @import("output.zig");
 const stall_watchdog = @import("stall_watchdog.zig");
 const file_lock = @import("file_lock.zig");
+const server_share = @import("server_share.zig");
 const work_queue = @import("work_queue.zig");
 const runner_allocator = @import("runner_allocator.zig");
 const handle_gate = @import("handle_gate.zig");
@@ -1030,6 +1031,17 @@ pub fn executeTests(
         var expected_results = result_reporter.loadExpectedResults(allocator, options.wpt_root, test_file.path) catch null;
         defer if (expected_results) |*e| e.deinit();
 
+        // A file whose pages send messages by the server has a place among the
+        // few that do at once (server_share.zig). Taken before the file's own
+        // lock: whoever runs a file has its place, so nobody waits for a file
+        // that waits.
+        var waiting: WaitingForFile = .{ .heartbeat = &heartbeat, .deadline = deadline, .index = tally.index, .path = test_file.path };
+        const server_place: ?server_share.Place = if (lock_notes) |dir| (if (server_share.sendsByServer(content)) server_share.Place.take(io, dir, server_share.places, .{
+            .bound_ms = server_place_bound_ms,
+            .waiting = .{ .context = &waiting, .beat = WaitingForFile.beat },
+        }) catch null else null) else null;
+        defer if (server_place) |held| held.giveBack(io);
+
         // Wait while another runner on this host runs this file - beating, so
         // neither watchdog takes the wait for a hang - then hold the file for
         // ALL of its runs, every global times every variant, to the end of
@@ -1039,7 +1051,7 @@ pub fn executeTests(
         // the holder's file and gave up at ONE run's bound (file_lock.zig).
         // Give up once the other has held the file longer than all of its
         // runs last: then every run of this file is journalled as not run.
-        var waiting: WaitingForFile = .{ .heartbeat = &heartbeat, .deadline = deadline, .index = tally.index, .path = test_file.path };
+        waiting.beats = 0;
         const lock_bound_ms = file_lock.fileBound(parsed.metadata.runCount(), parsed.metadata.timeout.toMillis(), file_lock_margin_ms);
         var holder_buf: [128]u8 = undefined;
         var held_by: ?[]const u8 = null;
@@ -1554,6 +1566,10 @@ fn heapGcRequested() bool {
 /// the file): the holder's run, its script-deadline slack, its harness
 /// report and its page's teardown, under load.
 const file_lock_margin_ms: u64 = 30_000;
+
+/// How long a file waits for a place at the server (server_share.zig) before it
+/// runs without one: longer than all the list's files that take one need.
+const server_place_bound_ms: u64 = 10 * 60_000;
 
 /// What a run does while it waits for another runner to finish its file: a
 /// heartbeat and a deadline mark every second, so neither the supervisor's
