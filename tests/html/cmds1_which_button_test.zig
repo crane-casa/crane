@@ -1,4 +1,4 @@
-//! UIEvent.which of the mouse's events and of a key's (UI Events 7.1.1; GitHub #1669): the button and one, by which jQuery UI's mouse
+//! UIEvent.which of the mouse's events and of a key's (UI Events 7.1.1; GitHub #1673): the button and one, by which jQuery UI's mouse
 //! plugin (`event.which === 1`) and routers such as page.js know a click of the left button.
 //!
 //! The values are what Chrome 160.0.8195.19, Firefox 162.0.1 and WebKit 27.2 say (wpt-results/lanes/cmds1/evidence/which/). Where they
@@ -27,6 +27,10 @@ fn eventsOfAPage() !void {
         const code = try std.fmt.allocPrint(testing.allocator, "[new {0s}('x'), ...[{{}}, {{ button: 0 }}, {{ button: 1 }}, {{ button: 2 }}, {{ button: 4 }}, {{ button: -1 }}, {{ buttons: 2 }}, {{ which: 7 }}, {{ which: 7, button: 2 }}].map(i => new {0s}('x', i))].map(e => e.which).join()", .{interface});
         defer testing.allocator.free(code);
         try expectSaid(page, code, "1,1,1,2,3,5,0,1,1,3");
+        // A constructor that is called again and again is answered another way, by its words alone.
+        const again = try std.fmt.allocPrint(testing.allocator, "[...new Set(Array.from({{ length: 40 }}, () => new {s}('x').which))].join()", .{interface});
+        defer testing.allocator.free(again);
+        try expectSaid(page, again, "1");
     }
     try expectSaid(page, "(() => { const e = document.createEvent('MouseEvents'); const seen = []; for (const button of [0, 1, 2]) { e.initMouseEvent('mousedown', true, true, window, 1, 0, 0, 0, 0, false, false, false, false, button, null); seen.push(e.which); } return seen.join(); })()", "1,2,3");
     try expectSaid(page, "(() => { let which; const b = document.createElement('button'); b.onclick = e => which = e.which; b.click(); return which; })()", "1");

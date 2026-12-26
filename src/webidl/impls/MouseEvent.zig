@@ -121,6 +121,9 @@ pub fn initOwn(
     _ = StateType;
     if (@hasField(@TypeOf(args), "mouse_type")) {
         try initialize(instance, args.mouse_type, if (@hasField(@TypeOf(args), "mouse_init")) args.mouse_init else &nothing_passed);
+    } else {
+        // Its button is 0, until a dictionary says another. (PointerEvent makes its own State.)
+        instance.getState(State).base.own.which = event_construction.whichOf(0);
     }
 }
 
@@ -164,7 +167,7 @@ fn initialize(instance: *runtime.Instance, event_type: runtime.DOMString, event_
 
     // Initialize UIEvent attributes (in state.base.own): view, detail and the
     // legacy which.
-    event_construction.initializeUIEvent(instance, event_construction.uiEventInitFrom(ui_init));
+    event_construction.initializeUIEvent(instance, event_construction.mouseUIEventInitFrom(ui_init, event_init.button orelse 0));
 
     // Initialize MouseEvent attributes (in state.own). MouseEventInit's
     // coordinates are longs (pointerevents.idl, which now defines MouseEvent).
@@ -248,6 +251,7 @@ pub fn call_initMouseEvent(instance: *runtime.Instance, typeArg: runtime.DOMStri
     state.own.shiftKey = shiftKeyArg.getOrDefault(false);
     state.own.metaKey = metaKeyArg.getOrDefault(false);
     state.own.button = buttonArg.getOrDefault(0);
+    state.base.own.which = event_construction.whichOf(state.own.button);
     try setRelatedTarget(instance, relatedTargetArg.getOrDefault(null));
 }
 
