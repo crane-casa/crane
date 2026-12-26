@@ -14,6 +14,9 @@
 //! A selector is one class; of one with more in it what stands last is looked at,
 //! if that is a class. What stands in an at-rule, as `@media`, is for some other
 //! place than a picture.
+//!
+//! A transform that is none is left out (`isTransform`; GitHub #1573): of one with
+//! too few numbers the library takes the rest from what lies on the stack.
 
 const std = @import("std");
 const sorting = @import("sorting");
@@ -88,6 +91,9 @@ const Values = struct {
                 with |= important;
             }
             if (value.len == 0) continue;
+            if (property == .transform) {
+                if (std.ascii.eqlIgnoreCase(value, "none")) value = value[0..0] else if (!isTransform(value, true)) continue;
+            }
             value.ptr[value.len] = 0;
             self.set(property, .{ .text = value.ptr[0..value.len :0].ptr, .weight = with });
         }
@@ -229,8 +235,8 @@ pub const Styles = struct {
             } else if (std.mem.eql(u8, key, "http://www.w3.org/1999/xlink\x1fhref")) {
                 if (href == null) href = value;
             } else if (std.meta.stringToEnum(Property, key)) |property| {
-                values.set(property, .{ .text = value });
-            } else {
+                if (property != .transform or isTransform(std.mem.span(value), false)) values.set(property, .{ .text = value });
+            } else if (!std.mem.eql(u8, key, "gradientTransform") or isTransform(std.mem.span(value), false)) {
                 try self.list.appendSlice(self.allocator, &.{ name, value });
             }
         }
@@ -257,6 +263,77 @@ pub const Styles = struct {
         return self.list.items[0 .. self.list.items.len - 1 :null].ptr;
     }
 };
+
+/// Whether `text` is a list of transforms, as an attribute has them (SVG 2, 8.5) or
+/// a style (CSS Transforms 1, 8), and written so that the library reads what it says.
+/// With an error in it, it is as if it was not there. (A style's units are those that
+/// the library may skip: pixels and degrees.)
+fn isTransform(text: []const u8, in_style: bool) bool {
+    const Function = enum { matrix, translate, scale, rotate, skewX, skewY };
+    var rest = std.mem.trim(u8, text, white);
+    while (rest.len != 0) {
+        const open = std.mem.indexOfScalar(u8, rest, '(') orelse return false;
+        const function = std.meta.stringToEnum(Function, std.mem.trimEnd(u8, rest[0..open], if (in_style) "" else white)) orelse return false;
+        rest = rest[open + 1 ..];
+        var count: usize = 0;
+        while (true) {
+            // Behind the bracket there is a number, and behind a comma.
+            rest = std.mem.trimStart(u8, rest, white);
+            const number = rest[0..numberLength(rest)];
+            if (number.len == 0) return false;
+            rest = rest[number.len..];
+            count += 1;
+            if (in_style) {
+                const unit: []const u8 = switch (function) {
+                    .matrix, .scale => "",
+                    .translate => "px",
+                    .rotate, .skewX, .skewY => "deg",
+                };
+                if (std.mem.startsWith(u8, rest, unit)) {
+                    rest = rest[unit.len..];
+                } else if (std.mem.indexOfAny(u8, number, "123456789") != null) return false;
+            }
+            rest = std.mem.trimStart(u8, rest, white);
+            if (rest.len == 0) return false;
+            if (rest[0] == ')') break;
+            if (rest[0] == ',') rest = rest[1..] else if (in_style) return false;
+        }
+        switch (function) {
+            .matrix => if (count != 6) return false,
+            .translate, .scale => if (count > 2) return false,
+            .rotate => if (count != 1 and (count != 3 or in_style)) return false,
+            .skewX, .skewY => if (count != 1) return false,
+        }
+        rest = std.mem.trimStart(u8, rest[1..], white);
+        if (!in_style and rest.len != 0 and rest[0] == ',') {
+            rest = std.mem.trimStart(u8, rest[1..], white);
+            if (rest.len == 0) return false;
+        }
+    }
+    return true;
+}
+
+/// How long the number is that `text` begins with, 0 where there is none.
+fn numberLength(text: []const u8) usize {
+    var at: usize = @intFromBool(text.len != 0 and (text[0] == '+' or text[0] == '-'));
+    const whole = digits(text[at..]);
+    at += whole;
+    if (at < text.len and text[at] == '.') {
+        const part = digits(text[at + 1 ..]);
+        if (part != 0) at += 1 + part else if (whole == 0) return 0;
+    } else if (whole == 0) return 0;
+    if (at < text.len and (text[at] == 'e' or text[at] == 'E')) {
+        const sign: usize = @intFromBool(at + 1 < text.len and (text[at + 1] == '+' or text[at + 1] == '-'));
+        const exponent = digits(text[at + 1 + sign ..]);
+        if (exponent != 0) at += 1 + sign + exponent;
+    }
+    return at;
+}
+
+fn digits(text: []const u8) usize {
+    for (text, 0..) |byte, i| if (!std.ascii.isDigit(byte)) return i;
+    return text.len;
+}
 
 /// `text` without its comments, moved together where it stands. One without an end
 /// goes to the end of the text (CSS Syntax 3, 4.3.2), and each is a white space, for

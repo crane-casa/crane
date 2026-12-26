@@ -497,6 +497,31 @@ static int raster_draw(struct crane_svg *self, NSVGshape *shape, int stroke) {
     return 1;
 }
 
+/* The inverse of a shape's matrix, or 0 where it has none. The library's own takes a
+ * small matrix for such a one, and writes nothing then, so that a gradient was
+ * placed by what lay on the stack (GitHub #1573, memononen/nanosvg#303). */
+static int shape_inverse(float inverse[6], const float matrix[6]) {
+    const double determinant = (double)matrix[0] * matrix[3] - (double)matrix[2] * matrix[1];
+    if (determinant == 0) return 0;
+    const double by = 1.0 / determinant;
+    inverse[0] = (float)(matrix[3] * by);
+    inverse[1] = (float)(-matrix[1] * by);
+    inverse[2] = (float)(-matrix[2] * by);
+    inverse[3] = (float)(matrix[0] * by);
+    inverse[4] = (float)(((double)matrix[2] * matrix[5] - (double)matrix[3] * matrix[4]) * by);
+    inverse[5] = (float)(((double)matrix[1] * matrix[4] - (double)matrix[0] * matrix[5]) * by);
+    return 1;
+}
+
+/* A shape's paint, where it is the gradient `name`. */
+static void shape_gradient(struct crane_svg *self, NSVGshape *shape, float inverse[6], const char *name, NSVGpaint *paint) {
+    float bounds[4];
+    if (paint->type != NSVG_PAINT_UNDEF) return;
+    nsvg__getLocalBounds(bounds, shape, inverse);
+    paint->gradient = nsvg__createGradient(self->svg, name, bounds, shape->xform, &paint->type);
+    if (paint->type == NSVG_PAINT_UNDEF) paint->type = NSVG_PAINT_NONE;
+}
+
 int crane_svg_render(struct crane_svg *self, unsigned char *pixels, int width, int height, double most_steps) {
     if (!width || !height) return CRANE_COMPLETE;
     self->most_steps = most_steps;
@@ -505,7 +530,14 @@ int crane_svg_render(struct crane_svg *self, unsigned char *pixels, int width, i
     double shapes = 0;
     for (const NSVGshape *shape = self->svg->image->shapes; shape; shape = shape->next) ++shapes;
     if (!spend(self, 10 * shapes * self->gradients)) return CRANE_CORRUPT;
-    nsvg__createGradients(self->svg);
+    for (NSVGshape *shape = self->svg->image->shapes; shape; shape = shape->next) {
+        float inverse[6];
+        /* What stands in a matrix without an inverse is not drawn (CSS Transforms 1, 6). */
+        if (!shape_inverse(inverse, shape->xform)) shape->flags = 0;
+        if (!(shape->flags & NSVG_FLAGS_VISIBLE)) continue;
+        shape_gradient(self, shape, inverse, shape->fillGradient, &shape->fill);
+        shape_gradient(self, shape, inverse, shape->strokeGradient, &shape->stroke);
+    }
     nsvg__scaleToViewbox(self->svg, "px");
     NSVGrasterizer *raster = self->raster = nsvgCreateRasterizer();
     raster->bitmap = pixels;
