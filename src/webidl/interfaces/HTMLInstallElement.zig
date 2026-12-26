@@ -194,6 +194,7 @@ pub const HTMLInstallElement = struct {
             "releasePointerCapture",
             "hasPointerCapture",
             "requestPointerLock",
+            "scrollIntoViewIfNeeded",
             "getRegionFlowRanges",
             "getBoxQuads",
             "convertQuadFromNode",
@@ -229,6 +230,7 @@ pub const HTMLInstallElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };

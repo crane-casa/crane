@@ -37,6 +37,8 @@ pub const Screen = struct {
             .{ "height", "get_height", null },
             .{ "colorDepth", "get_colorDepth", null },
             .{ "pixelDepth", "get_pixelDepth", null },
+            .{ "availLeft", "get_availLeft", null },
+            .{ "availTop", "get_availTop", null },
             .{ "orientation", "get_orientation", null },
             .{ "isExtended", "get_isExtended", null },
             .{ "onchange", "get_onchange", "set_onchange" },
@@ -66,6 +68,8 @@ pub const Screen = struct {
             .{ "height", "get_height", null },
             .{ "colorDepth", "get_colorDepth", null },
             .{ "pixelDepth", "get_pixelDepth", null },
+            .{ "availLeft", "get_availLeft", null },
+            .{ "availTop", "get_availTop", null },
             .{ "orientation", "get_orientation", null },
             .{ "isExtended", "get_isExtended", null },
             .{ "onchange", "get_onchange", "set_onchange" },
@@ -97,6 +101,8 @@ pub const Screen = struct {
 
     const delegates = .{
         .get_availHeight = if (implemented.get_availHeight) &get_availHeight else null,
+        .get_availLeft = if (implemented.get_availLeft) &get_availLeft else null,
+        .get_availTop = if (implemented.get_availTop) &get_availTop else null,
         .get_availWidth = if (implemented.get_availWidth) &get_availWidth else null,
         .get_colorDepth = if (implemented.get_colorDepth) &get_colorDepth else null,
         .get_height = if (implemented.get_height) &get_height else null,
@@ -227,6 +233,16 @@ pub const Screen = struct {
         return try ScreenImpl.get_pixelDepth(instance);
     }
 
+    pub fn get_availLeft(instance: *runtime.Instance) anyerror!i32 {
+        if (comptime !implemented.get_availLeft) @compileError("ScreenImpl declares no get_availLeft: Screen.availLeft is not implemented");
+        return try ScreenImpl.get_availLeft(instance);
+    }
+
+    pub fn get_availTop(instance: *runtime.Instance) anyerror!i32 {
+        if (comptime !implemented.get_availTop) @compileError("ScreenImpl declares no get_availTop: Screen.availTop is not implemented");
+        return try ScreenImpl.get_availTop(instance);
+    }
+
     /// Extended attributes: [SameObject]
     pub inline fn kept_orientation(state: *const State) ?*runtime.Instance {
         const cached = state.own.cached_orientation orelse return null;
@@ -283,6 +299,8 @@ pub const Screen = struct {
         .get_height = @hasDecl(ScreenImpl, "get_height"),
         .get_colorDepth = @hasDecl(ScreenImpl, "get_colorDepth"),
         .get_pixelDepth = @hasDecl(ScreenImpl, "get_pixelDepth"),
+        .get_availLeft = @hasDecl(ScreenImpl, "get_availLeft"),
+        .get_availTop = @hasDecl(ScreenImpl, "get_availTop"),
         .get_orientation = @hasDecl(ScreenImpl, "get_orientation"),
         .get_isExtended = @hasDecl(ScreenImpl, "get_isExtended"),
         .get_onchange = true,

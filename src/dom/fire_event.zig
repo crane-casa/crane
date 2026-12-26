@@ -144,7 +144,9 @@ pub fn dispatchTrustedLegacyTargetOverride(window: *runtime.Instance, event: *ru
 }
 
 /// DOM dispatch with legacyOutputDidListenersThrowFlag, used by IndexedDB.
-/// The boolean return still reports cancellation; did_throw reports throws.
+/// The boolean return still reports cancellation; did_throw reports throws,
+/// and what the host did not let run to its end, or did not let begin: a
+/// listener, or the microtasks behind it (EventTarget.zig).
 pub fn dispatchTrustedWithThrows(target: *runtime.Instance, event: *runtime.Instance, did_throw: *bool) !bool {
     const impl = implementation.get() orelse return error.NotSupported;
     return impl.dispatch_trusted_with_throws(target, event, did_throw);

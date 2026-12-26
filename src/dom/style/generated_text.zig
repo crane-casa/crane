@@ -630,7 +630,7 @@ const Walk = struct {
         const generated = generated: {
             const state = element_style.existingOf(element) orelse return self.countsIn();
             const cached = if (state.cached) |*cached| cached else return self.countsIn();
-            if (display.box == .none or !cached.rendered) {
+            if (display.box == .none or cached.rendered == .no) {
                 // Nothing in it has a box. (It says so when it is shown.)
                 if (self.marks != .none) state.walk.uncounted = true;
                 return;

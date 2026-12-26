@@ -650,9 +650,9 @@ pub fn onImportMetaUrl(isolate: *ffi.Isolate, module: *ffi.Module, identity_hash
 /// specifier given moduleScript and specifier", which the host's
 /// `importMetaResolve` does from the module's settings object (the realm the
 /// function was made in, `context`) and its base URL (import.meta.url,
-/// `base_url`). The serialized URL, allocated with malloc - the wrapper
-/// copies it into a string and frees it - or null for failure, which the
-/// wrapper throws as a TypeError.
+/// `base_url`). The serialized URL, or with `refused` set the message of the
+/// TypeError that the wrapper throws: allocated with malloc, for the wrapper
+/// copies it into a string and frees it. Null: the wrapper's own words.
 pub fn onImportMetaResolve(
     isolate: *ffi.Isolate,
     context: *ffi.Context,
@@ -661,14 +661,19 @@ pub fn onImportMetaResolve(
     specifier: [*]const u8,
     specifier_len: usize,
     len: *usize,
+    refused: *bool,
 ) callconv(.c) ?[*]u8 {
     const agent = protocol_agents.callbackRecordOf(isolate) orelse return null;
     const resolve = agent.hooks.importMetaResolve orelse return null;
     const realm = context_manager.get(context) orelse return null;
-    const url = resolve(agent.host, realm, base_url[0..base_url_len], specifier[0..specifier_len], agent.allocator) orelse return null;
-    defer agent.allocator.free(url);
-    const out: [*]u8 = @ptrCast(std.c.malloc(@max(url.len, 1)) orelse return null);
-    @memcpy(out[0..url.len], url);
-    len.* = url.len;
+    const resolution = resolve(agent.host, realm, base_url[0..base_url_len], specifier[0..specifier_len], agent.allocator) orelse return null;
+    const text = switch (resolution) {
+        inline else => |text| text,
+    };
+    defer agent.allocator.free(text);
+    const out: [*]u8 = @ptrCast(std.c.malloc(@max(text.len, 1)) orelse return null);
+    @memcpy(out[0..text.len], text);
+    len.* = text.len;
+    refused.* = resolution == .refused;
     return out;
 }

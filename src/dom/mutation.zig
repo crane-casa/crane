@@ -898,6 +898,28 @@ pub fn ensureReplaceChildrenValidity(node: anytype, parent: anytype) DOMExceptio
     return ensurePreInsertValidityExcluding(node, parent, @as(?*NodeBase, null), .parent_children);
 }
 
+/// Why a node cannot stand where it is to stand.
+const Refusal = enum { childless_parent, ancestor, no_child_kind, not_of_a_document, doctype, many_for_a_document, second_element, second_doctype, documents_order, another_tree, unmovable, given_another_place };
+
+noinline fn refuse(why: Refusal) error{HierarchyRequestError} {
+    return switch (why) {
+        inline else => |refusal| runtime.exception_text.fail(error.HierarchyRequestError, switch (refusal) {
+            .childless_parent => "This node has no children: an element, a document or a fragment has.",
+            .ancestor => "The new child is the parent or one of its ancestors.",
+            .no_child_kind => "A node of this kind cannot be a child.",
+            .not_of_a_document => "A node of this kind cannot be a child of a document.",
+            .doctype => "A doctype can be a child of a document only.",
+            .many_for_a_document => "The fragment has text or more than one element in it, and a document has neither.",
+            .second_element => "A document has one element at most, and this one has it.",
+            .second_doctype => "A document has one doctype at most, and this one has it.",
+            .documents_order => "A document's doctype comes before its element.",
+            .another_tree => "A node is moved within its own tree, and the new parent is in another one.",
+            .unmovable => "A node of this kind cannot be moved.",
+            .given_another_place => "A handler of a frame that is moved gave the node another place first.",
+        }),
+    };
+}
+
 const ExcludedChildren = enum { none, parent_children };
 
 /// A comptime choice: ordinary pre-insert retains its existing checks and
@@ -905,18 +927,18 @@ const ExcludedChildren = enum { none, parent_children };
 fn ensurePreInsertValidityExcluding(node: anytype, parent: anytype, child: anytype, comptime excluded: ExcludedChildren) DOMException!void {
     // Step 1: Check parent is Document, DocumentFragment, or Element
     if (!isDocument(parent) and !isDocumentFragment(parent) and !isElement(parent)) {
-        return error.HierarchyRequestError;
+        return refuse(.childless_parent);
     }
 
     // Step 2: Check node is not host-including inclusive ancestor of parent
     if (isHostIncludingInclusiveAncestor(node, parent)) {
-        return error.HierarchyRequestError;
+        return refuse(.ancestor);
     }
 
     // Step 3: If child is non-null, check child's parent is parent
     if (child) |c| {
         if (c.parent_node != parent) {
-            return error.NotFoundError;
+            return runtime.exception_text.fail(error.NotFoundError, "The node before which the new one is to be inserted is not a child of this node.");
         }
     }
 
@@ -924,15 +946,15 @@ fn ensurePreInsertValidityExcluding(node: anytype, parent: anytype, child: anyty
     if (!isDocumentFragment(node) and !isDocumentType(node) and
         !isElement(node) and !isCharacterData(node))
     {
-        return error.HierarchyRequestError;
+        return refuse(.no_child_kind);
     }
 
     // Steps 5-7: doctype only under Document; Text (including CDATA) never under it.
     if (isText(node) and isDocument(parent)) {
-        return error.HierarchyRequestError;
+        return refuse(.not_of_a_document);
     }
     if (isDocumentType(node) and !isDocument(parent)) {
-        return error.HierarchyRequestError;
+        return refuse(.doctype);
     }
 
     // Steps 8-11: Document-specific checks.
@@ -942,33 +964,21 @@ fn ensurePreInsertValidityExcluding(node: anytype, parent: anytype, child: anyty
             const element_count = countElementChildren(node);
 
             if (element_count > 1 or hasTextChild(node)) {
-                return error.HierarchyRequestError;
+                return refuse(.many_for_a_document);
             }
 
             if (element_count == 1) {
-                if ((excluded == .none and hasElementChild(parent, null)) or
-                    isDoctypeFollowing(parent, child) or
-                    (excluded == .none and child != null and isDocumentType(child.?)))
-                {
-                    return error.HierarchyRequestError;
-                }
+                if (excluded == .none and hasElementChild(parent, null)) return refuse(.second_element);
+                if (isDoctypeFollowing(parent, child) or (excluded == .none and child != null and isDocumentType(child.?))) return refuse(.documents_order);
             }
         } else if (isElement(node)) {
             // Step 9: no other element or following doctype.
-            if ((excluded == .none and hasElementChild(parent, null)) or
-                isDoctypeFollowing(parent, child) or
-                (excluded == .none and child != null and isDocumentType(child.?)))
-            {
-                return error.HierarchyRequestError;
-            }
+            if (excluded == .none and hasElementChild(parent, null)) return refuse(.second_element);
+            if (isDoctypeFollowing(parent, child) or (excluded == .none and child != null and isDocumentType(child.?))) return refuse(.documents_order);
         } else if (isDocumentType(node)) {
             // Steps 10-11: no other doctype or preceding element.
-            if ((excluded == .none and hasDoctypeChild(parent)) or
-                (excluded == .none and isElementPreceding(parent, child)) or
-                (excluded == .none and child == null and hasElementChild(parent, null)))
-            {
-                return error.HierarchyRequestError;
-            }
+            if (excluded == .none and hasDoctypeChild(parent)) return refuse(.second_doctype);
+            if (excluded == .none and (isElementPreceding(parent, child) or (child == null and hasElementChild(parent, null)))) return refuse(.documents_order);
         }
     }
 }
@@ -1384,6 +1394,9 @@ fn insertWithBuffer(
     // removal below keeps its remover's hold, and the node's link in step
     // 7.3 ends it. A node an error leaves unlinked ends it here.
     var linked: usize = 0;
+    // (The children of a fragment that has a frame in it which is still to leave: `leavingBelow`.)
+    var held: []const *NodeBase = &.{};
+    defer for (held) |n| refcount.holderDeref(n);
     errdefer for (nodes[linked..nodes_count]) |n| {
         // A fragment's child step 4.1 took out and no step 7.3 linked is out
         // of every tree now: the counts decide it once its remover's hold
@@ -1403,8 +1416,17 @@ fn insertWithBuffer(
         const fragment: *NodeBase = @ptrCast(node);
         if (fragment.fragmentBits().holds_unnotified_children) {
             forgetUnnotifiedChildren(fragment, nodes[0..nodes_count]);
-        } else for (nodes[0..nodes_count]) |child_node| {
-            try removeHeldMoving(child_node, true, .kept);
+        } else if (leavingBelow(fragment)) {
+            // Its handlers run as the children go, and may take some of them out before their turn.
+            held = nodes[0..nodes_count];
+            for (held) |n| refcount.holderRef(n);
+            for (held) |n| if (n.parent_node == fragment) try removeHeldMoving(n, true, .kept);
+        } else {
+            const unheard: Unheard = .begin(fragment);
+            defer unheard.end();
+            for (nodes[0..nodes_count]) |child_node| {
+                try removeHeldMoving(child_node, true, .kept);
+            }
         }
 
         // Step 4.2: Queue a tree mutation record for node
@@ -1416,6 +1438,8 @@ fn insertWithBuffer(
             null,
             null,
         );
+        // What the handlers changed is looked at as for a node that comes from another place, below.
+        for (held) |n| try askAgain(n, parent_node, if (child) |reference| @ptrCast(reference) else null);
     }
 
     // A node with a frame in it that comes from another place leaves that first, before anything here is asked for or written: the handlers of the frame's
@@ -1459,6 +1483,8 @@ fn insertWithBuffer(
         // already (appendClonedChild): adopt does nothing. Nor does it to any other node with no
         // parent that names the document already, and most nodes inserted are such.
         if (!steps.cloned() and (n.parent_node != null or !around.isNamedBy(n))) {
+            const unheard: Unheard = .begin(parent_node);
+            defer unheard.end();
             if (around.document) |doc| {
                 try adoptHeld(n, doc);
             } else if (n.parent_node != null) {
@@ -1612,12 +1638,14 @@ fn replaceChildWith(
     // insert, which ends the hold (refcount step 7's prerequisite (b)).
     const heard = !isDocumentFragment(node) and isHeardLeaving(@ptrCast(node));
     if (!isDocumentFragment(node) and node.parent_node != null) {
+        const unheard: ?Unheard = if (heard) null else .begin(node);
+        defer if (unheard) |quiet| quiet.end();
         try removeHeld(node, false);
     }
     errdefer refcount.endRemovalHold(@ptrCast(node));
     if (heard) {
         // The handlers of a frame in it may have changed what was asked (askAgain).
-        if (node.parent_node != null) return error.HierarchyRequestError;
+        if (node.parent_node != null) return refuse(.given_another_place);
         if (@as(*NodeBase, @ptrCast(node)) != @as(*NodeBase, @ptrCast(child))) {
             try ensureReplaceValidity(child, node, parent);
             referenceChild = child.next_sibling;
@@ -1637,7 +1665,11 @@ fn replaceChildWith(
     defer if (removed_count == 1) refcount.endRemovalHold(child);
     if (child.parent_node != null) {
         const child_heard = isHeardLeaving(@ptrCast(child));
-        try removeHeld(child, true); // suppress observers
+        {
+            const unheard: ?Unheard = if (child_heard) null else .begin(child);
+            defer if (unheard) |quiet| quiet.end();
+            try removeHeld(child, true); // suppress observers
+        }
         removedNodes[0] = child;
         removed_count = 1;
         if (child_heard) {
@@ -1664,7 +1696,11 @@ fn replaceChildWith(
     const added_count = added_nodes.len;
 
     // Step 13: Insert node into parent before referenceChild with suppress observers
-    try insert(node, parent, referenceChild, true);
+    insert(node, parent, referenceChild, true) catch |err| {
+        // The handlers of a frame in a fragment have run too: as above.
+        queueTreeMutationRecord(parent, &[_]*NodeBase{}, removedNodes[0..removed_count], previousSibling, referenceChild);
+        return err;
+    };
 
     // Step 14: Queue a tree mutation record
     queueTreeMutationRecord(
@@ -1683,32 +1719,32 @@ fn replaceChildWith(
 fn ensureReplaceValidity(child: anytype, node: anytype, parent: anytype) DOMException!void {
     // Step 1: If parent is not Document, DocumentFragment, or Element, throw HierarchyRequestError
     if (!isDocument(parent) and !isDocumentFragment(parent) and !isElement(parent)) {
-        return error.HierarchyRequestError;
+        return refuse(.childless_parent);
     }
 
     // Step 2: If node is host-including inclusive ancestor of parent, throw HierarchyRequestError
     if (isHostIncludingInclusiveAncestor(node, parent)) {
-        return error.HierarchyRequestError;
+        return refuse(.ancestor);
     }
 
     // Step 3: If child's parent is not parent, throw NotFoundError
     if (child.parent_node != parent) {
-        return error.NotFoundError;
+        return runtime.exception_text.fail(error.NotFoundError, "The node to be replaced is not a child of this node.");
     }
 
     // Step 4: Check node is valid type
     if (!isDocumentFragment(node) and !isDocumentType(node) and
         !isElement(node) and !isCharacterData(node))
     {
-        return error.HierarchyRequestError;
+        return refuse(.no_child_kind);
     }
 
     // Step 5: Check Text/doctype constraints
     if (isText(node) and isDocument(parent)) {
-        return error.HierarchyRequestError;
+        return refuse(.not_of_a_document);
     }
     if (isDocumentType(node) and !isDocument(parent)) {
-        return error.HierarchyRequestError;
+        return refuse(.doctype);
     }
 
     // Step 6: If parent is document, check additional constraints
@@ -1717,18 +1753,16 @@ fn ensureReplaceValidity(child: anytype, node: anytype, parent: anytype) DOMExce
             const element_count = countElementChildren(node);
 
             if (element_count > 1 or hasTextChild(node)) {
-                return error.HierarchyRequestError;
+                return refuse(.many_for_a_document);
             }
 
             if (element_count == 1) {
-                if (hasElementChild(parent, child) or isDoctypeFollowing(parent, child)) {
-                    return error.HierarchyRequestError;
-                }
+                if (hasElementChild(parent, child)) return refuse(.second_element);
+                if (isDoctypeFollowing(parent, child)) return refuse(.documents_order);
             }
         } else if (isElement(node)) {
-            if (hasElementChild(parent, child) or isDoctypeFollowing(parent, child)) {
-                return error.HierarchyRequestError;
-            }
+            if (hasElementChild(parent, child)) return refuse(.second_element);
+            if (isDoctypeFollowing(parent, child)) return refuse(.documents_order);
         } else if (isDocumentType(node)) {
             // "parent has a doctype child that is not child, or an element
             // is preceding child." Any doctype child counted, child
@@ -1736,9 +1770,8 @@ fn ensureReplaceValidity(child: anytype, node: anytype, parent: anytype) DOMExce
             // threw (dom/nodes/Node-replaceChild.html "inserting a new
             // doctype should work"; Chrome 157, Firefox 160 and Safari 27.2
             // pass).
-            if (hasDoctypeChildOtherThan(parent, child) or isElementPreceding(parent, child)) {
-                return error.HierarchyRequestError;
-            }
+            if (hasDoctypeChildOtherThan(parent, child)) return refuse(.second_doctype);
+            if (isElementPreceding(parent, child)) return refuse(.documents_order);
         }
     }
 }
@@ -1756,7 +1789,7 @@ fn isHeardLeaving(node: *NodeBase) bool {
 /// Gecko throws these two (nsINode::ReplaceOrInsertBefore), WebKit a NotFoundError for the first, and inserts nothing without a word where `child` has gone
 /// (ContainerNode::insertBefore). Chrome 160 runs none, as HTML has it (GitHub #1532).
 fn askAgain(node: *NodeBase, parent: *NodeBase, child: ?*NodeBase) DOMException!void {
-    if (node.parent_node != null) return error.HierarchyRequestError;
+    if (node.parent_node != null) return refuse(.given_another_place);
     try ensurePreInsertValidity(node, parent, child);
 }
 
@@ -1787,6 +1820,12 @@ pub fn replaceAll(
     var removed_buf: [replaced_inline]*NodeBase = undefined;
     var added_buf: [replaced_inline]*NodeBase = undefined;
     return replaceAllWith(&removed_buf, &added_buf, node, parent);
+}
+
+/// "Insert" with the suppress observers flag set, for "replace all". `asks`: handlers have run since the validity of it was asked.
+fn insertAgain(node: anytype, parent: anytype, child: ?*NodeBase, asks: bool) DOMException!void {
+    if (asks) try ensurePreInsertValidity(node, parent, child);
+    return insert(node, parent, child, true);
 }
 
 /// The nodes "replace" and "replace all" list on the stack before they allocate.
@@ -1831,16 +1870,20 @@ fn replaceAllWith(
     // (A handler of a frame that goes may have taken away one that is still to go, or put another one here, which stays.)
     const parent_node: *NodeBase = @ptrCast(parent);
     const heard = removed_nodes.len != 0 and (if (Around.of(parent_node).document) |document| frameBelow(document, parent_node) else true);
-    for (removed_nodes) |child_to_remove| {
-        if (child_to_remove.parent_node == parent_node) try removeHeld(child_to_remove, true);
+    {
+        const unheard: ?Unheard = if (heard) null else .begin(parent_node);
+        defer if (unheard) |quiet| quiet.end();
+        for (removed_nodes) |child_to_remove| {
+            if (child_to_remove.parent_node == parent_node) try removeHeld(child_to_remove, true);
+        }
     }
-    if (heard) if (node) |n| try ensurePreInsertValidity(n, parent, null);
-
     // Step 6: "If node is non-null, then insert node into parent before null
     // with the suppress observers flag set."
-    if (node) |n| {
-        try insert(n, parent, null, true);
-    }
+    if (node) |n| insertAgain(n, parent, null, heard) catch |err| {
+        // They have gone all the same: an observer hears of that.
+        queueTreeMutationRecord(parent, &[_]*NodeBase{}, removed_nodes, null, null);
+        return err;
+    };
 
     // Step 7: "If either addedNodes or removedNodes is not empty, then queue
     // a tree mutation record for parent with addedNodes, removedNodes, null,
@@ -1940,7 +1983,11 @@ fn dropChildren(parent: *NodeBase, replacement: ?*NodeBase) DOMException!bool {
             if (builtin.is_test) drops_asked.ran();
         }
         const weight = (if (held) null else asks.weigh(child)) orelse {
-            try removeHeldMoving(child, true, .ended);
+            {
+                const unheard: Unheard = .begin(parent);
+                defer unheard.end();
+                try removeHeldMoving(child, true, .ended);
+            }
             asked = false;
             acted = true;
             continue;
@@ -2070,14 +2117,52 @@ fn frameBelow(document: *NodeBase, parent: *const NodeBase) bool {
     const navigables = browser_state.existingNavigablesIn(runtime.BrowserScope.ofInstance(instance)) orelse return false;
     // One is the page itself.
     if (navigables.contexts().len < 2) return false;
+    // In a handler of a frame that is on its way out: another one that left with it has its navigable still, and the document that its tree is in by now says
+    // nothing of that (GitHub #1604).
+    if (navigables.leaving != 0) return containerBelow(navigables, parent);
     const window = (interfaces.Document.get_defaultView(instance) catch return true) orelse return false;
-    const navigable = navigables.ofWindow(@ptrCast(window)) orelse return false;
+    const navigable = browser_state.browsingContextOf(window) orelse return false;
     for (navigable.children.items) |child| {
         var at: ?*NodeBase = instance_bridge.getNodeBase(@ptrCast(@alignCast(child.container orelse continue)));
         while (at) |node| : (at = refcount.hostIncludingParent(node)) if (node == parent) return true;
     }
     return false;
 }
+
+/// `frameBelow` for a tree that no document has, a fragment's: a frame in it has a navigable only while the removal goes on that it left its document in.
+fn leavingBelow(root: *const NodeBase) bool {
+    const instance = root.registeredInstance() orelse return false;
+    const navigables = browser_state.existingNavigablesIn(runtime.BrowserScope.ofInstance(instance)) orelse return false;
+    return navigables.leaving != 0 and containerBelow(navigables, root);
+}
+
+/// Whether the container of any navigable of the Browser is below `parent`.
+fn containerBelow(navigables: *const browser_state.Navigables, parent: *const NodeBase) bool {
+    for (navigables.contexts()) |context| {
+        var at: ?*NodeBase = instance_bridge.getNodeBase(@ptrCast(@alignCast(context.container orelse continue)));
+        while (at) |node| : (at = refcount.hostIncludingParent(node)) if (node == parent) return true;
+    }
+    return false;
+}
+
+/// Debug builds: from `begin` to `end` nodes are removed that no frame was found in, so nothing is asked again after it, and a handler that runs there all the
+/// same ends the build (dom.navigables destroyChildNavigable). `node`: any of the Browser's.
+const Unheard = struct {
+    navigables: if (builtin.mode == .debug) ?*browser_state.Navigables else void,
+
+    inline fn begin(node: *const NodeBase) Unheard {
+        if (comptime builtin.mode != .debug) return .{ .navigables = {} };
+        const instance = node.registeredInstance() orelse return .{ .navigables = null };
+        const navigables = browser_state.existingNavigablesIn(runtime.BrowserScope.ofInstance(instance)) orelse return .{ .navigables = null };
+        navigables.unheard += 1;
+        return .{ .navigables = navigables };
+    }
+
+    inline fn end(self: Unheard) void {
+        if (comptime builtin.mode != .debug) return;
+        if (self.navigables) |navigables| navigables.unheard -= 1;
+    }
+};
 
 /// "Remove" step 3, the live range pre-remove steps, of all of `parent`'s children, which go one after another from the
 /// front: a boundary point in a child goes to the child's place, which is 0 for each as it goes, and one between them counts
@@ -3979,26 +4064,26 @@ pub fn move(node: *NodeBase, new_parent: *NodeBase, child: ?*NodeBase) DOMExcept
     // A template's contents is a fragment with a host too, but no shadow root,
     // so it is a root here. Gecko's MoveBefore step 1 compares
     // GetRootNode({composed: true}).
-    if (retarget.shadowIncludingRootOf(new_parent) != retarget.shadowIncludingRootOf(node)) return error.HierarchyRequestError;
+    if (retarget.shadowIncludingRootOf(new_parent) != retarget.shadowIncludingRootOf(node)) return refuse(.another_tree);
     // 2. "If node is a host-including inclusive ancestor of newParent, then
     // throw a HierarchyRequestError DOMException."
-    if (isHostIncludingInclusiveAncestor(node, new_parent)) return error.HierarchyRequestError;
+    if (isHostIncludingInclusiveAncestor(node, new_parent)) return refuse(.ancestor);
     // 3. "If child is non-null and its parent is not newParent, then throw a
     // NotFoundError DOMException."
-    if (child) |c| if (c.parent_node != new_parent) return error.NotFoundError;
+    if (child) |c| if (c.parent_node != new_parent) return runtime.exception_text.fail(error.NotFoundError, "The node before which this one is to be moved is not a child of the new parent.");
     // 4. "If node is not an Element or a CharacterData node, then throw a
     // HierarchyRequestError DOMException."
-    if (!isElement(node) and !isCharacterData(node)) return error.HierarchyRequestError;
+    if (!isElement(node) and !isCharacterData(node)) return refuse(.unmovable);
     // 5. "If node is a Text node and newParent is a document, then throw a
     // HierarchyRequestError DOMException."
-    if (isText(node) and isDocument(new_parent)) return error.HierarchyRequestError;
+    if (isText(node) and isDocument(new_parent)) return refuse(.not_of_a_document);
     // 6. "If newParent is a document, node is an Element node, and either
     // newParent has an element child, child is a doctype, or child is
     // non-null and a doctype is following child then throw a
     // HierarchyRequestError DOMException."
     if (isDocument(new_parent) and isElement(node)) {
-        if (hasElementChild(new_parent, null)) return error.HierarchyRequestError;
-        if (child) |c| if (isDocumentType(c) or isDoctypeFollowing(new_parent, c)) return error.HierarchyRequestError;
+        if (hasElementChild(new_parent, null)) return refuse(.second_element);
+        if (child) |c| if (isDocumentType(c) or isDoctypeFollowing(new_parent, c)) return refuse(.documents_order);
     }
     // 7. "Let oldParent be node's parent." 8. "Assert: oldParent is
     // non-null." Step 1 holds it: a parentless node is its own

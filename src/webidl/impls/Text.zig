@@ -209,7 +209,7 @@ pub fn call_splitText(instance: *runtime.Instance, offset: u32) anyerror!*runtim
 
     // Step 2: If offset > length, throw IndexSizeError
     if (offset > length) {
-        return error.IndexSizeError;
+        return dom.character_data.beyond(offset, length);
     }
 
     // Step 3: count = length - offset

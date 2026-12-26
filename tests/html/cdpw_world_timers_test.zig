@@ -14,6 +14,7 @@ const testing = std.testing;
 const browser_mod = @import("browser");
 const engine = @import("engine");
 const runtime = @import("runtime");
+const loop_settle = @import("loop_settle.zig");
 
 fn makeBrowser(allocator: std.mem.Allocator) !*browser_mod.Browser {
     return browser_mod.Browser.init(allocator, .{ .snapshot_path = "" });
@@ -125,10 +126,9 @@ test "a world realm's end takes its timers and leaves the page's: a frame's worl
     // world realm ends first (protocol_realms.detach).
     try expect(page, "frame.remove(); frame = null; 'ok'", "ok");
     try testing.expectEqual(@as(?runtime.Context, null), engine.worldRealmFor(frame_realm, 2));
-    _ = try browser.runEventLoopBlocking(200);
 
-    // The page's timer ran: the world's end left the page's Window's alone.
-    try expect(page, "String(pageRan)", "true");
-    // The world's never ran: its end took them.
+    // The page's timer runs: the world's end left the page's Window's alone.
+    try loop_settle.waitForAnswer(browser, page, "String(pageRan)", "true");
+    // The world's, due before it, never ran: its end took them.
     try expect(page, "String(document.body.dataset.worldTimerRan)", "undefined");
 }

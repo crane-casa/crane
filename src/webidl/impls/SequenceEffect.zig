@@ -1,56 +1,27 @@
 //! Implementation for SequenceEffect interface
+//!
+//! https://drafts.csswg.org/web-animations-2/#the-sequenceeffect-interface
+//!
+//! What it holds is a GroupEffect's; that its children run one after the other is dom.animations.groups `startTimeOf`.
 
-const std = @import("std");
-const runtime = @import("runtime");
+const groups = @import("dom").animations.groups;
 const interfaces = @import("interfaces");
+const runtime = @import("runtime");
 const typedefs = @import("typedefs");
-const enums = @import("enums");
-const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
 const webidl = @import("webidl");
 const SequenceEffect = interfaces.SequenceEffect;
 
 pub const State = SequenceEffect.State;
 
-pub const ImplError = error{
-    NotImplemented,
+pub const InternalState = struct {
+    /// Nothing to end (dom.plain_teardown).
+    pub const plain_teardown: @import("dom").plain_teardown.Level = .nothing;
 };
 
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
-
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
-}
-
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
 pub fn call_constructor(instance: *runtime.Instance, children: ?[]const *runtime.Instance, timing: webidl.Opt(typedefs.UnrestrictedDoubleOrEffectTiming)) !void {
-    _ = instance;
-    _ = children;
-    _ = timing;
-    // TODO: Implement constructor logic with parameters
+    return groups.construct(instance, children, timing);
 }
 
-/// Operation: clone
 pub fn call_clone(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    _ = instance;
-    return error.NotImplemented;
+    return groups.clone(instance, SequenceEffect);
 }

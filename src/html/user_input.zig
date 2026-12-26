@@ -310,6 +310,13 @@ pub const Coordinates = struct {
     }
 };
 
+/// Whether `event_type` is a mouse event that no button makes: the mouse moves, or something else is under it.
+fn isOfAMove(comptime event_type: []const u8) bool {
+    return comptime for ([_][]const u8{ "mousemove", "mouseover", "mouseout", "mouseenter", "mouseleave" }) |each| {
+        if (std.mem.eql(u8, event_type, each)) break true;
+    } else false;
+}
+
 /// Fire a MouseEvent of `pointer` named `event_type` at `target`; whether it
 /// was not cancelled.
 pub fn fireMouseEvent(target: *Instance, comptime event_type: []const u8, modifiers: Modifiers, button: i16, pointer: *const Pointer, detail: i32, related: ?*Instance) bool {
@@ -318,6 +325,7 @@ pub fn fireMouseEvent(target: *Instance, comptime event_type: []const u8, modifi
         log.debug("{s} not fired: {}", .{ event_type, err });
         return true;
     };
+    if (comptime isOfAMove(event_type)) dom.event_construction.setWhich(event, dom.event_construction.whichOfDown(pointer.buttons));
     return dispatch(target, event);
 }
 
@@ -982,6 +990,8 @@ pub fn hitTest(element: *Instance, x: f64, y: f64) *Instance {
     }
     if (!form_associated.isElementNamed(element, "img")) return insideAt(element, x, y) orelse element;
     const map = imageMapOf(element) orelse return element;
+    // The shapes are of an image that is shown, not of its text (HTML 4.8.14.3 "Image maps", the processing model; so it is in Chrome).
+    if (dom.layout_source.showsItsText(element)) return element;
     const size = imageSize(element, map);
     const point = [2]f64{ size[0] / 2 + x, size[1] / 2 + y };
     return areaOf(map, point, size) orelse element;
@@ -1960,6 +1970,7 @@ fn wheelSteps(pointer: *const Pointer, target: *Instance, delta: WheelDelta, mod
         log.debug("wheel not fired: {}", .{err});
         return true;
     };
+    dom.event_construction.setWhich(event, dom.event_construction.whichOfDown(pointer.buttons));
     return dispatch(target, event);
 }
 

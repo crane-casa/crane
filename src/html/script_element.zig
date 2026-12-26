@@ -21,8 +21,9 @@
 //! SVG script element has one too, in all three browsers and here: what the
 //! two impls keep and do is script_element_owner.zig's.
 //!
-//! What the state owns: the cached source text and the script URL, which it
-//! frees. What it does not: a module script result points at html's
+//! What the state owns: the script URL, and the source text of a result whose
+//! script has not run, with what another thread parsed of it; it frees them.
+//! What it does not: a module script result points at html's
 //! module_script.ModuleScript, which the node document's module map owns and
 //! disposes of with the Document; the preparation-time and parser documents
 //! are the documents' own.
@@ -35,6 +36,7 @@ const std = @import("std");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const module_script = @import("module_script.zig");
+const ScriptParse = @import("script_parse.zig").Parse;
 const ScriptText = @import("dom").script_elements.ScriptText;
 const node_holds = @import("dom").node_holds;
 
@@ -126,6 +128,19 @@ pub const ClassicScript = struct {
     }
 };
 
+/// A classic script's source text, OWNED, and the parse of it that another
+/// thread made, if one did.
+pub const Source = struct {
+    allocator: std.mem.Allocator,
+    text: []const u8,
+    parse: ?ScriptParse = null,
+
+    pub fn free(self: Source) void {
+        if (self.parse) |parse| parse.release();
+        self.allocator.free(self.text);
+    }
+};
+
 /// One script element's processing-model state.
 /// Spec: https://html.spec.whatwg.org/multipage/scripting.html#script-processing-model
 pub const State = struct {
@@ -199,8 +214,14 @@ pub const State = struct {
     /// enqueue new scripts, which must remain outside that snapshot.
     discard_on_abort: bool = false,
 
-    /// Cached script source text (for inline scripts), owned here.
+    /// The source text of the element's result, OWNED here from when the result
+    /// is there until its script runs, which takes it (`takeSource`): the
+    /// engine keeps its own.
     cached_source_text: ?[]const u8,
+
+    /// What another thread made of that text, for the engine to finish
+    /// (`script_parse`); null for a script that is parsed where it runs.
+    parse: ?ScriptParse = null,
 
     /// The URL an external script was fetched from, owned here.
     ///
@@ -257,11 +278,10 @@ pub const State = struct {
         // Normal cleanup is the document queue's discard/execution path.
         // Explicit destruction of the element may still end its queue root.
         if (self.takeExecutionRoot()) |root| root.release();
-        if (self.cached_source_text) |text| self.allocator.free(text);
+        if (self.takeSource()) |source| source.free();
         if (self.script_url) |url| self.allocator.free(url);
         if (self.request_url) |url| self.allocator.free(url);
         self.script_text.deinit();
-        self.cached_source_text = null;
         self.script_url = null;
         self.request_url = null;
     }
@@ -276,9 +296,26 @@ pub const State = struct {
     /// Keep a copy of `text` as the element's cached source text, freeing the
     /// one it replaces.
     pub fn cacheSourceText(self: *State, text: []const u8) !void {
-        const owned = try self.allocator.dupe(u8, text);
-        if (self.cached_source_text) |old| self.allocator.free(old);
-        self.cached_source_text = owned;
+        self.keepSource(try self.allocator.dupe(u8, text), null);
+    }
+
+    /// Take `text`, which is `allocator`'s, and what was parsed of it as the
+    /// element's, freeing what they replace.
+    pub fn keepSource(self: *State, text: []const u8, parse: ?ScriptParse) void {
+        if (self.takeSource()) |old| old.free();
+        self.cached_source_text = text;
+        self.parse = parse;
+    }
+
+    /// The source text and what was parsed of it, the caller's from here: its
+    /// script runs, once, and nothing reads them after.
+    pub fn takeSource(self: *State) ?Source {
+        const text = self.cached_source_text orelse return null;
+        defer {
+            self.cached_source_text = null;
+            self.parse = null;
+        }
+        return .{ .allocator = self.allocator, .text = text, .parse = self.parse };
     }
 
     /// Record the URL an external script is requested from (`request_url`),

@@ -56,6 +56,9 @@ pub const Options = struct {
     supports_addition: bool,
     /// The simple duration is indefinite: keyTimes is ignored (3.2.3).
     simple_duration_indefinite: bool = false,
+    /// The values are the caller's own, this many, and none of the Spec's: the points of a motion's path, or its keyPoints
+    /// (dom.smil.motion).
+    value_count: ?usize = null,
 };
 
 /// SMIL Animation 3.2.2's classes of animation.
@@ -80,11 +83,7 @@ pub fn modeOf(spec: Spec) Mode {
 /// SVGAnimationElement::attributeChanged -> setCalcMode); golden rule 2's
 /// majority, no newer spec.
 fn parseCalcMode(text: ?[]const u8) CalcMode {
-    const value = text orelse return .linear;
-    if (std.mem.eql(u8, value, "discrete")) return .discrete;
-    if (std.mem.eql(u8, value, "paced")) return .paced;
-    if (std.mem.eql(u8, value, "spline")) return .spline;
-    return .linear;
+    return std.meta.stringToEnum(CalcMode, text orelse return .linear) orelse .linear;
 }
 
 /// Where in the keyframes a point of the simple duration falls: between
@@ -110,6 +109,8 @@ pub const Function = struct {
     /// against (see readKeyTimes).
     written_calc_mode: CalcMode,
     supports_addition: bool,
+    /// `Options.value_count`.
+    value_count: ?usize = null,
     /// additive="sum" (2.11; 3.3.6).
     additive: bool,
     /// accumulate="sum" (2.11; 3.3.1).
@@ -127,7 +128,7 @@ pub const Function = struct {
     /// are specified"; 3.2.3's keyTimes and keySplines errors; 3.4: its
     /// timing goes on regardless).
     pub fn init(allocator: Allocator, spec: Spec, options: Options) Allocator.Error!?Function {
-        const mode = modeOf(spec);
+        const mode: Mode = if (options.value_count != null) .values else modeOf(spec);
         if (mode == .none) return null;
         // 3.2.2: from-by and by animation "may only be used with attributes
         // that support addition" (Blink SVGAnimateElement::
@@ -143,6 +144,7 @@ pub const Function = struct {
             // discrete interpolation is used."
             .calc_mode = if (options.supports_addition) written_calc_mode else .discrete,
             .supports_addition = options.supports_addition,
+            .value_count = options.value_count,
             // 3.3.6, 3.3.1: "Attribute types such as strings and Booleans for
             // which addition is not defined, cannot support additive
             // animation"; accumulate "is ignored if the target attribute
@@ -151,7 +153,7 @@ pub const Function = struct {
             .accumulate = options.supports_addition and eqlOpt(spec.accumulate, "sum"),
         };
         errdefer self.deinit();
-        if (!try self.readValues(spec)) {
+        if (self.value_count == null and !try self.readValues(spec)) {
             self.deinit();
             return null;
         }
@@ -175,7 +177,7 @@ pub const Function = struct {
 
     /// The number of keyframes: the values list's, else 2 (start and end).
     pub fn keyframeCount(self: *const Function) usize {
-        return if (self.mode == .values) self.values.items.len else 2;
+        return self.value_count orelse if (self.mode == .values) self.values.items.len else 2;
     }
 
     fn readValues(self: *Function, spec: Spec) Allocator.Error!bool {
@@ -491,11 +493,11 @@ fn eqlOpt(text: ?[]const u8, expected: []const u8) bool {
     return std.mem.eql(u8, value, expected);
 }
 
-/// A semicolon-separated list of numbers (keyTimes): each stripped; "If the
+/// A semicolon-separated list of numbers (keyTimes, keyPoints): each stripped; "If the
 /// last semicolon separator is followed by either just white space or no
 /// more characters, ignore both"; any other empty item or non-number is an
 /// error (false).
-fn parseNumberList(allocator: Allocator, text: []const u8, out: *std.ArrayListUnmanaged(f64)) Allocator.Error!bool {
+pub fn parseNumberList(allocator: Allocator, text: []const u8, out: *std.ArrayListUnmanaged(f64)) Allocator.Error!bool {
     var it = std.mem.splitScalar(u8, text, ';');
     while (it.next()) |part| {
         const item = strip(part);

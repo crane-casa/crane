@@ -113,6 +113,39 @@ pub const ForcedColor = enum(u3) {
     }
 };
 
+/// CSS Fonts 4 2.5: what a computed font-size comes from. A family of letters of
+/// one width has a `medium` of its own in every browser, so a size that comes
+/// from a keyword, alone or by a factor, is another one there, and one of an
+/// absolute length is not (cascade.zig `computeFontSize`). Blink keeps the same
+/// two facts (FontDescription's KeywordSize and IsAbsoluteSize), Gecko the
+/// keyword with a factor and an offset (KeywordInfo).
+pub const FontSizeOrigin = packed struct(u8) {
+    /// The keyword that the size is, while it is one.
+    keyword: SizeKeyword = .medium,
+    /// It comes from an absolute length, or from math.
+    absolute: bool = false,
+    _: u3 = 0,
+};
+
+pub const SizeKeyword = enum(u4) {
+    none,
+    xx_small,
+    x_small,
+    small,
+    medium,
+    large,
+    x_large,
+    xx_large,
+    xxx_large,
+
+    /// The browsers' table (Chrome, Firefox and Safari have the same) for a
+    /// `medium` of 16px, and for the 13px of `monospace`.
+    pub fn size(self: SizeKeyword, monospace: bool) f64 {
+        const sizes = [2][9]f64{ .{ 0, 9, 10, 13, 16, 18, 24, 32, 48 }, .{ 0, 9, 10, 12, 13, 16, 20, 26, 39 } };
+        return sizes[@intFromBool(monospace)][@backingInt(self)];
+    }
+};
+
 /// ComputedStyle's bits that are no property.
 pub const Flags = packed struct(u16) {
     /// Grid 2 §9: copied box ancestry (with box_context): a grid that
@@ -452,6 +485,9 @@ pub const ComputedStyle = struct {
     /// these, the number below and the holders) share one: a byte more pads
     /// every style by a word (tests/css/css1_highlight_inheritance_test.zig).
     flags: Flags = .{},
+    /// What the computed font-size comes from, and inherits with it: a byte in
+    /// the same words.
+    font_size_origin: FontSizeOrigin = .{},
     /// Which of its parent's custom properties its cascade read, by the number
     /// of the set in the document's style engine (custom_reads.zig): what the
     /// cascade does not say is every one.
@@ -502,6 +538,7 @@ pub const ComputedStyle = struct {
         const self = try owned_room.create(ComputedStyle, allocator);
         self.* = .{ .allocator = allocator };
         const p = parent orelse return self;
+        self.font_size_origin = p.font_size_origin;
         inline for (0..groups.count) |g| if (comptime groups.inherited[g]) {
             self.slots[g] = p.slots[g];
             if (p.held.isSet(g)) {
@@ -519,6 +556,7 @@ pub const ComputedStyle = struct {
         const self = try owned_room.create(ComputedStyle, allocator);
         self.* = .{ .allocator = allocator };
         const p = parent orelse return self;
+        self.font_size_origin = p.font_size_origin;
         inline for (0..groups.count) |g| {
             self.slots[g] = p.slots[g];
             if (p.held.isSet(g)) {
@@ -953,6 +991,14 @@ pub const ComputedStyle = struct {
         return self.get(.display).display;
     }
 
+    /// Whether the generic family `monospace` is the only one: its keywords for a font size are other lengths (`SizeKeyword.size`).
+    pub fn isMonospace(self: *const ComputedStyle) bool {
+        return switch (self.get(.font_family)) {
+            .font_family => |families| families.items.len == 1 and families.items[0] == .generic and families.items[0].generic == .monospace,
+            else => false,
+        };
+    }
+
     pub fn textTransform(self: *const ComputedStyle) values.TextTransform {
         const v = self.get(.text_transform);
         return if (v == .text_transform) v.text_transform else .{};
@@ -1124,6 +1170,13 @@ pub const ComputedStyle = struct {
             .longhand => |l| return if (box == null) self.serializeResolved(l, out, out_allocator) else self.serializeResolvedLonghand(l, box, out, out_allocator),
             .shorthand => |s| return self.serializeResolvedLonghands(s, box, out, out_allocator, allocator),
         }
+    }
+
+    /// The resolved value of `grid-template-columns` or `-rows` of a grid container with
+    /// those tracks (used_values.asksForTracks).
+    pub fn serializeUsedTracks(self: *const ComputedStyle, l: Longhand, tracks: *const used_values.UsedTracks, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
+        const value = self.get(l);
+        return @import("grid_tracks.zig").Tracks.serializeUsed(if (value == .grid_tracks) value.grid_tracks else null, tracks, out, allocator);
     }
 
     noinline fn serializeResolvedLonghand(self: *const ComputedStyle, l: Longhand, box: ?*const used_values.UsedBox, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {

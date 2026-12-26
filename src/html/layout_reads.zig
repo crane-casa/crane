@@ -115,6 +115,16 @@ pub fn drawingOf(element: *runtime.Instance, allocator: std.mem.Allocator) std.m
     return .{ .drawing = drawing, .node = node };
 }
 
+/// How wide and how high the reference box is that the transform of `element` is by, in
+/// a drawing that has a box (CSS Transforms 1 7): null of the svg element that this is
+/// the box of, and of any element that is in none.
+pub fn referenceBoxOf(element: *runtime.Instance) ?[2]f64 {
+    const inside = (drawingOf(element, element.ctx.allocator) catch return null) orelse return null;
+    defer inside.deinit();
+    if (inside.node == inside.drawing.svg) return null;
+    return inside.drawing.referenceSize(inside.node) catch null;
+}
+
 /// `drawingOf`, and also of an SVG element that no renderer places, in no
 /// document or not displayed: what an outline needs no place for.
 pub fn shapeOf(element: *runtime.Instance, allocator: std.mem.Allocator) std.mem.Allocator.Error!?Inside {
@@ -122,6 +132,14 @@ pub fn shapeOf(element: *runtime.Instance, allocator: std.mem.Allocator) std.mem
     const node = dom.instance_bridge.getNodeBase(element) orelse return null;
     const svg = dom.svg_geometry.outermostOf(node) orelse node;
     return .{ .drawing = (try dom.svg_geometry.Drawing.beginAlone(allocator, svg, &drawing_host)) orelse return null, .node = node };
+}
+
+/// The elements of `svg`, an svg element, of which some or all is within `rect` (SVG 2 5.13.2; dom.svg_geometry `elementsIn`), into `out`, a list of
+/// `allocator`'s. None of a drawing that is not rendered.
+pub fn elementsWithin(svg: *runtime.Instance, rect: dom.svg_geometry.Rect, part: dom.svg_geometry.Drawing.Part, allocator: std.mem.Allocator, out: *std.ArrayList(*dom.NodeBase)) std.mem.Allocator.Error!void {
+    const inside = (try drawingOf(svg, allocator)) orelse return;
+    defer inside.deinit();
+    try inside.drawing.elementsIn(allocator, inside.node, rect, part, out);
 }
 
 /// The letters of an element of a drawing's text, for as long as the read of the drawing goes on.
@@ -171,7 +189,7 @@ fn placeOf(svg: *runtime.Instance, allocator: std.mem.Allocator) std.mem.Allocat
     return .{ place, null };
 }
 
-const drawing_host: dom.svg_geometry.Host = .{ .prefersLanguage = &prefersLanguage, .measureText = &measureText };
+const drawing_host: dom.svg_geometry.Host = .{ .measureText = &measureText };
 
 /// How far the letters of a style go (protocol 6.9 measureText), in the Browser of `svg`. Null with no renderer.
 fn measureText(svg: *runtime.Instance, style: *const platform.LayoutStyle, text: []const u8, advances: []f64) ?platform.TextMeasure {
@@ -182,14 +200,19 @@ fn measureText(svg: *runtime.Instance, style: *const platform.LayoutStyle, text:
     }
 }
 
+/// Hands SVG's conditions the languages of the user, once, at process start.
+pub fn installHooks() void {
+    dom.svg_conditions.install(&prefersLanguage);
+}
+
 /// SVG 2 5.6.5, "to evaluate the systemLanguage attribute", steps 4 to 6 for
-/// one of its tags: "if tag is an ASCII case-insensitive match for user-lang",
+/// one of its tags (dom.svg_conditions): "if tag is an ASCII case-insensitive match for user-lang",
 /// or "if user-lang is an ASCII case-insensitive prefix of tag and the code
 /// point in tag immediately following the prefix is U+002D HYPHEN-MINUS".
-fn prefersLanguage(svg: *runtime.Instance, tag: []const u8) bool {
-    const allocator = svg.ctx.allocator;
+fn prefersLanguage(element: *runtime.Instance, tag: []const u8) bool {
+    const allocator = element.ctx.allocator;
     var list = languages: {
-        if (navigator_reports.tabOverrides(svg.ctx)) |overrides| {
+        if (navigator_reports.tabOverrides(element.ctx)) |overrides| {
             if (overrides.languages(allocator) catch null) |list| break :languages list;
         }
         break :languages host_overrides.platformLanguages(allocator) catch return false;
@@ -278,6 +301,19 @@ pub fn usedBox(element: *runtime.Instance, pseudo: dom.layout_source.Pseudo) ?pl
         const browser, const document = laidOut(element, .size) orelse return null;
         if (isDrawn(element)) return null;
         return platform.usedBox(browser, dom.layout_source.nodeId(document), dom.layout_source.idOf(element, pseudo));
+    }
+}
+
+/// The tracks of the grid container that the element's box is, or its pseudo-element's
+/// (protocol 6.9 gridTracks; CSS Grid 2 7.2.6), with sizes that are the caller's. Null when it
+/// has no such box, as `usedBox`.
+pub fn gridTracks(element: *runtime.Instance, pseudo: dom.layout_source.Pseudo, axis: platform.GridAxis, allocator: std.mem.Allocator) std.mem.Allocator.Error!?platform.GridTracks {
+    if (platform.capabilities.layout == .unsupported) {
+        return null;
+    } else {
+        const browser, const document = laidOut(element, .size) orelse return null;
+        if (isDrawn(element)) return null;
+        return platform.gridTracks(browser, dom.layout_source.nodeId(document), dom.layout_source.idOf(element, pseudo), axis, allocator) catch error.OutOfMemory;
     }
 }
 
@@ -472,6 +508,34 @@ pub fn forStyles(document: *runtime.Instance, question: dom.style.hooks.LayoutQu
         if (question == .is_current) return false;
         platform.forceLayout(browser, dom.layout_source.nodeId(document));
         return true;
+    }
+}
+
+/// CSS Sizing 4 5.2.1, "at the time that ResizeObserver events are determined and
+/// delivered": each element of `document` whose `contain-intrinsic-size` says `auto`
+/// remembers how large its content box is, where it has one that is shown and does
+/// not skip what is in it, and one that is in the document no more forgets what it
+/// was (dom.style.remembered_sizes). A document that says nothing of it is not asked.
+pub fn rememberSizes(document: *runtime.Instance) void {
+    const sizes = dom.style.engine.rememberedSizes(document) orelse return;
+    // The layout reads the styles, which say who remembers (dom.layout_source).
+    if (!forStyles(document, .make_current)) return;
+    asked(document);
+    const now: @TypeOf(sizes.*).Moment = .{ .layout = currentLayout(document), .tree = dom.refcount.treeVersion(document) orelse 0, .is_shown = dom.style.documentIsShown(document) };
+    if (now.layout != 0 and std.meta.eql(sizes.gone_over, now)) return;
+    sizes.gone_over = now;
+    var at: usize = 0;
+    while (at < sizes.elements.count()) {
+        const element = dom.layout_source.nodeOf(document, .{ .id = sizes.elements.keys()[at] });
+        const node = if (element) |its| dom.instance_bridge.getNodeBase(its) else null;
+        if (node == null or !node.?.is_connected or node.?.documentInstance() != document) {
+            sizes.elements.swapRemoveAt(at);
+            continue;
+        }
+        if (sizes.elements.values()[at].records and isShown(element.?)) if (contentBox(element.?)) |box| if (!box.inline_box) {
+            sizes.elements.values()[at].record(box.content.width, box.content.height);
+        };
+        at += 1;
     }
 }
 
@@ -743,12 +807,15 @@ pub const TextTarget = enum {
     /// The element that it is a child of, or the host of the shadow root: elementFromPoint() (Blink's TreeScope::HitTestPointInternal,
     /// ParentOrShadowHostElement).
     child_of,
+    /// `child_of`, in its place among the others: elementsFromPoint(). A text that a slot shows is a child of the component and shown in what has the slot,
+    /// a button: the component is around that, and comes after it (GitHub #1677).
+    child_of_in_order,
 
     fn of(self: TextTarget, text: *runtime.Instance) ?*runtime.Instance {
         return switch (self) {
             .of_the_box => null,
             .shown_in => dom.style.engine.flatTreeParentElement(text),
-            .child_of => dom.retarget.parentElementOrHost(text),
+            .child_of, .child_of_in_order => dom.retarget.parentElementOrHost(text),
         };
     }
 };
@@ -782,12 +849,27 @@ pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.
         // Those that a text of theirs was named for, before the box that it is in: that stands for their own boxes too.
         var of_texts: std.ArrayList(*runtime.Instance) = .empty;
         defer of_texts.deinit(allocator);
+        // The components whose slotted texts are there, and which have no box there themselves: each comes once nothing of what is in it is left.
+        var components: std.ArrayList(*runtime.Instance) = .empty;
+        defer components.deinit(allocator);
         var drawings: Drawings = .{ .document = document, .x = x, .y = y, .targets = targets, .allocator = allocator };
         defer drawings.deinit();
         for (nodes, 1..) |id, count| {
             const found = dom.layout_source.nodeOf(document, id) orelse continue;
+            while (components.getLastOrNull()) |component| : (_ = components.pop()) {
+                if (isIn(found, component)) break;
+                if (targets != .pointer or !inert.isInert(component)) try out.append(allocator, component);
+            }
             const is_text = if (dom.instance_bridge.getNodeBase(found)) |base| base.node_type == dom.NodeBase.TEXT_NODE else false;
             const node = if (is_text) text_target.of(found) orelse continue else found;
+            if (is_text and text_target == .child_of_in_order and dom.style.engine.flatTreeParentElement(found) != node) {
+                const own = dom.layout_source.nodeId(node);
+                const has_box = for (nodes) |other| {
+                    if (other.id == own.id) break true;
+                } else false;
+                if (!has_box and std.mem.indexOfScalar(*runtime.Instance, components.items, node) == null) try components.append(allocator, node);
+                continue;
+            }
             if (out.items.len != 0 and out.items[out.items.len - 1] == node) continue;
             if (std.mem.indexOfScalar(*runtime.Instance, of_texts.items, node) != null) continue;
             if (isDrawn(node)) continue;
@@ -799,6 +881,12 @@ pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.
         }
         return out.toOwnedSlice(allocator);
     }
+}
+
+/// Whether `node` is below `component`, in its shadow tree or in a slot of that.
+fn isIn(node: *runtime.Instance, component: *runtime.Instance) bool {
+    if (node == component) return false;
+    return dom.pointer_states.isShadowIncludingInclusiveDescendant(dom.instance_bridge.getNodeBase(node) orelse return false, dom.instance_bridge.getNodeBase(component) orelse return false);
 }
 
 /// What the drawings of a page have at a point, for what the layout found there from the top down.
