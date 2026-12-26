@@ -2745,10 +2745,12 @@ or a text of the head that names Chrome without Firefox. In order:
    there. Of each measure the total over the tests that all of them finished, and beside it how often each is behind
    another. Where that day's Crane is not the round's, it says that Crane has changed since. A line over the first four
    charts says that Safari is not in them and links to it.
-   A week in which macOS ran more than one in twenty of Safari's tests on the Mac's slow cores (`Week.slowTests`: under
-   3 GHz, the journal's cycles over its CPU time) has no times and no cycles, and the section says why. macOS slows a
-   page down whose window nobody can see, and Safari has no headless mode; Chrome and Firefox run headless there and
-   are not slowed.
+   A run that the Mac made at under 3 GHz (`journal.isSlow`: its cycles over its CPU time) is in no time and in no count of
+   cycles, whichever browser made it, and the section says how many there were; its instructions and its memory count.
+   macOS slows a page down whose window nobody can see, and Safari has no headless mode; Chrome and Firefox run headless
+   there and are not slowed. So a web view of the system stands in for Safari in all but the memory (a pin's `stand_in=`),
+   and the section says how that did against Safari itself. A week in which more than one in twenty of Safari's tests had
+   no run on a fast core (`Week.slowTests`) has no times and no cycles at all, and says why.
 5. **How it is measured**: how often each test ran, from which rounds the other browsers' figures are, the machine (its
    CPU, cores, OS, never its name), what each figure is; behind summaries, what each browser did not finish, and the
    engines with version, build and flags. How much of its counted profile the round's Crane could use stands there too, and

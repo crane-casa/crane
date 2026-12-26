@@ -1520,7 +1520,7 @@ fn writeLinuxReport(arena: Allocator, io: Io, args: *const Args) !void {
     const archive = try report.build(arena, try readJournals(arena, io, args.need("archive")));
     var safari_model: report.Model = undefined;
     const safari: ?*const report.Model = if (args.get("safari")) |dir| blk: {
-        safari_model = try report.build(arena, try readJournals(arena, io, dir));
+        safari_model = try report.buildWith(arena, try readJournals(arena, io, dir), .{ .leave_out_slow = true });
         break :blk &safari_model;
     } else null;
     for (linux.cells) |c| if (!std.mem.startsWith(u8, c.host.os, "Ubuntu") and std.mem.indexOf(u8, c.host.os, "Linux") == null)

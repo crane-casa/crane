@@ -439,11 +439,10 @@ pub const BuildOptions = struct {
 };
 
 pub fn buildWith(arena: Allocator, records: []const journal.Record, o: BuildOptions) !Model {
-    _ = o;
     var suite_records: std.ArrayList(journal.Record) = .empty;
     var retained_records: std.ArrayList(journal.Record) = .empty;
     for (records) |r| try (if (r.kind == .retained) &retained_records else &suite_records).append(arena, r);
-    const cells = try cellsOf(arena, suite_records.items);
+    const cells = try cellsOf(arena, suite_records.items, o);
     var rounds: std.ArrayList(u32) = .empty;
     for (cells) |c| if (std.mem.indexOfScalar(u32, rounds.items, c.round) == null) try rounds.append(arena, c.round);
     std.mem.sort(u32, rounds.items, {}, std.sort.asc(u32));
@@ -451,13 +450,13 @@ pub fn buildWith(arena: Allocator, records: []const journal.Record, o: BuildOpti
         .cells = cells,
         .rounds = rounds.items,
         .latest_round = if (rounds.items.len > 0) rounds.items[rounds.items.len - 1] else 0,
-        .retained = try cellsOf(arena, retained_records.items),
+        .retained = try cellsOf(arena, retained_records.items, o),
     };
 }
 
 /// `records` grouped into cells - one per (round, engine, version,
 /// workload) - each summarised.
-fn cellsOf(arena: Allocator, records: []const journal.Record) ![]Cell {
+fn cellsOf(arena: Allocator, records: []const journal.Record, o: BuildOptions) ![]Cell {
     var cells: std.ArrayList(Cell) = .empty;
     var groups: std.ArrayList(std.ArrayList(journal.Record)) = .empty;
     for (records) |r| {
@@ -479,11 +478,11 @@ fn cellsOf(arena: Allocator, records: []const journal.Record) ![]Cell {
         };
         try groups.items[i].append(arena, r);
     }
-    for (cells.items, groups.items) |*c, g| try summarise(arena, c, g.items);
+    for (cells.items, groups.items) |*c, g| try summarise(arena, c, g.items, o);
     return cells.items;
 }
 
-fn summarise(arena: Allocator, c: *Cell, runs: []const journal.Record) !void {
+fn summarise(arena: Allocator, c: *Cell, runs: []const journal.Record, o: BuildOptions) !void {
     var times: std.ArrayList(f64) = .empty;
     var cpus: std.ArrayList(f64) = .empty;
     var ins: std.ArrayList(u64) = .empty;
@@ -518,10 +517,12 @@ fn summarise(arena: Allocator, c: *Cell, runs: []const journal.Record) !void {
         }
         c.ok += 1;
         c.ops = r.ops;
-        if (try stats.median(arena, r.wall_ms)) |m| {
+        const slow = o.leave_out_slow and journal.isSlow(&r);
+        if (slow) c.slow_runs += 1;
+        if (try stats.median(arena, r.wall_ms)) |m| if (!slow) {
             try times.append(arena, m);
             try run_time.append(arena, m);
-        }
+        };
         if (r.cpu_ms) |v| try cpus.append(arena, v);
         if (r.instructions) |v| {
             try ins.append(arena, v);
@@ -535,10 +536,10 @@ fn summarise(arena: Allocator, c: *Cell, runs: []const journal.Record) !void {
         if (r.wall_ms.len > 0) {
             const samples: f64 = @floatFromInt(r.wall_ms.len);
             if (r.instructions) |v| try sample_instr.append(arena, @as(f64, @floatFromInt(v)) / samples);
-            if (r.cycles) |v| try sample_cycles.append(arena, @as(f64, @floatFromInt(v)) / samples);
+            if (!slow) if (r.cycles) |v| try sample_cycles.append(arena, @as(f64, @floatFromInt(v)) / samples);
         }
-        // The clock: cycles over CPU time, where the host counts cycles.
-        if (r.cycles) |cyc| if (r.cpu_ms) |cpu| if (cpu > 0) try clocks.append(arena, @as(f64, @floatFromInt(cyc)) / (cpu * 1e6));
+        // The clock, where the host counts cycles.
+        if (!slow) if (journal.clockOf(&r)) |ghz| try clocks.append(arena, ghz);
         if (r.warmup) |wu| {
             c.warmup_min_runs = wu.min_runs;
             c.warmup_min_ms = wu.min_ms;

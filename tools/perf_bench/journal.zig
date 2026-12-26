@@ -625,8 +625,15 @@ pub const slow_clock = 3.0;
 /// not what the test costs in the browser. Its instructions and its memory are
 /// what they are on the others (GitHub #1799).
 pub fn isSlow(r: *const Record) bool {
-    _ = r;
-    return false;
+    if (!std.mem.startsWith(u8, r.host.os, "macOS")) return false;
+    return (clockOf(r) orelse return false) < slow_clock;
+}
+
+/// The clock a row ran at, in GHz: its cycles over its CPU time, where the host
+/// counts cycles.
+pub fn clockOf(r: *const Record) ?f64 {
+    const cpu = r.cpu_ms orelse return null;
+    return if (cpu > 0) @as(f64, @floatFromInt(r.cycles orelse return null)) / (cpu * 1e6) else null;
 }
 
 /// How many rows of each browser were slow, of those whose clock is known.
@@ -634,14 +641,29 @@ pub const SlowRows = struct {
     of: std.EnumArray(EngineName, struct { slow: u32 = 0, rows: u32 = 0 }) = .initFill(.{}),
 
     pub fn add(s: *SlowRows, r: *const Record) void {
-        _ = s;
-        _ = r;
+        if (clockOf(r) == null) return;
+        const n = s.of.getPtr(r.engine.name);
+        n.rows += 1;
+        if (isSlow(r)) n.slow += 1;
+    }
+
+    pub fn addAll(s: *SlowRows, more: *const SlowRows) void {
+        for (std.enums.values(EngineName)) |e| {
+            s.of.getPtr(e).slow += more.of.get(e).slow;
+            s.of.getPtr(e).rows += more.of.get(e).rows;
+        }
     }
 
     /// The line at a round's end; nothing where no row was slow.
     pub fn write(s: *const SlowRows, w: *Io.Writer) Io.Writer.Error!void {
-        _ = s;
-        _ = w;
+        var said = false;
+        for (std.enums.values(EngineName)) |e| {
+            const n = s.of.get(e);
+            if (n.slow == 0) continue;
+            try w.print("{s} {t} {d} of {d} rows", .{ if (said) "," else "perf_bench: under 3 GHz:", e, n.slow, n.rows });
+            said = true;
+        }
+        if (said) try w.writeByte('\n');
     }
 };
 
@@ -670,6 +692,13 @@ test "a row of a Mac under 3 GHz is a slow one, and a round's end says how many 
     var out: Io.Writer.Allocating = .init(a);
     try rows.write(&out.writer);
     try testing.expectEqualStrings("perf_bench: under 3 GHz: crane 1 of 2 rows, safari 2 of 2 rows\n", out.written());
+    // With another launcher's beside them (`--at-once`).
+    var both: SlowRows = .{};
+    both.addAll(&rows);
+    both.addAll(&rows);
+    out.clearRetainingCapacity();
+    try both.write(&out.writer);
+    try testing.expectEqualStrings("perf_bench: under 3 GHz: crane 2 of 4 rows, safari 4 of 4 rows\n", out.written());
     // A server's processor has another clock, and no slow cores.
     r.cycles = 11_000_000;
     r.host.os = "Ubuntu 26.04 LTS (Linux 7.0.0)";

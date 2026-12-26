@@ -93,6 +93,7 @@ pub const Pin = struct {
             .commit = pin.commit,
             .optimize = pin.optimize,
             .counted = pin.counted,
+            .stand_in = pin.stand_in,
             .target_cpu = pin.target_cpu,
             .v8 = pin.v8,
             .binary = pin.binary,
@@ -212,7 +213,7 @@ pub fn writePinLabel(w: *Io.Writer, pins: []const Pin, i: usize) Io.Writer.Error
 
 pub fn parsePin(arena: Allocator, text: []const u8) (PinError || Allocator.Error)!Pin {
     var name: ?Name = null;
-    var fields: struct { version: ?[]const u8 = null, build: ?[]const u8 = null, binary: ?[]const u8 = null, sha256: ?[]const u8 = null, commit: ?[]const u8 = null, optimize: ?[]const u8 = null, target_cpu: ?[]const u8 = null, v8: ?[]const u8 = null, webdriver: ?[]const u8 = null, installed: ?[]const u8 = null, args: ?[]const u8 = null } = .{};
+    var fields: struct { version: ?[]const u8 = null, build: ?[]const u8 = null, binary: ?[]const u8 = null, sha256: ?[]const u8 = null, commit: ?[]const u8 = null, optimize: ?[]const u8 = null, target_cpu: ?[]const u8 = null, v8: ?[]const u8 = null, webdriver: ?[]const u8 = null, installed: ?[]const u8 = null, args: ?[]const u8 = null, stand_in: ?[]const u8 = null } = .{};
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |raw| {
         const line = std.mem.trim(u8, raw, " \t\r");
@@ -239,6 +240,7 @@ pub fn parsePin(arena: Allocator, text: []const u8) (PinError || Allocator.Error
         .webdriver = fields.webdriver,
         .installed = fields.installed,
         .args = fields.args,
+        .stand_in = if (fields.stand_in) |said| standIn(said) orelse return error.PinBadStandIn else null,
     };
     if (!journal.isSha256(pin.sha256)) return error.PinBadSha256;
     if (pin.args != null and !pin.name.isCrane()) return error.PinArgsNotCrane;
@@ -270,6 +272,22 @@ pub fn parsePin(arena: Allocator, text: []const u8) (PinError || Allocator.Error
     }
     if ((pin.name == .safari or pin.name == .ladybird) and pin.webdriver == null) return error.PinMissingWebDriver;
     return pin;
+}
+
+/// "24 1.01 0.99 0.96"; null for anything else.
+fn standIn(text: []const u8) ?journal.StandIn {
+    var parts = std.mem.splitScalar(u8, text, ' ');
+    const said: journal.StandIn = .{
+        .tests = std.fmt.parseInt(u32, parts.first(), 10) catch return null,
+        .time = share(parts.next()) orelse return null,
+        .instructions = share(parts.next()) orelse return null,
+        .cycles = share(parts.next()) orelse return null,
+    };
+    return if (parts.next() == null) said else null;
+}
+
+fn share(text: ?[]const u8) ?f64 {
+    return std.fmt.parseFloat(f64, text orelse return null) catch null;
 }
 
 /// The modes a Crane engine's build has, as build_mode.zig `describe`
