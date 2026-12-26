@@ -153,9 +153,16 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
 ### `src/platform/kit/curl/boringssl/verify.cc` (reproduced)
 
 - Upstream project: Chromium, https://chromium.googlesource.com/chromium/src, tag `157.0.8103.51`
-- Upstream files: `net/cert/cert_verify_proc_builtin.cc` (`TryBuildPath`, `kMinRsaModulusLengthBits`, `kPathBuilderIterationLimit`, `PathBuilderDelegateImpl`'s `SimplePathBuilderDelegate` base) and `net/cert/x509_util.cc` (`DefaultParseCertificateOptions`)
-- What was derived: how Chrome runs BoringSSL's pki path builder for a TLS server's certificates - the trust store, the server's certificates as an issuer source, KeyPurpose SERVER_AUTH, anyPolicy, an iteration limit of 20, a 1024-bit RSA floor, no SHA-1, serial numbers over 20 bytes accepted - reproduced in Crane's C++ over BoringSSL's pki (pinned, Apache-2.0; see below).
-- License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright lines: Copyright 2017 The Chromium Authors (`cert_verify_proc_builtin.cc`), Copyright 2012 The Chromium Authors (`x509_util.cc`).
+- Upstream files: `net/cert/cert_verify_proc_builtin.cc` (`TryBuildPath`, `kMinRsaModulusLengthBits`, `kPathBuilderIterationLimit`, `PathBuilderDelegateImpl`'s `SimplePathBuilderDelegate` base and its `CheckPathAfterVerification`), `net/cert/internal/revocation_checker.cc` (`CheckChainRevocationUsingCRLSet`) and `net/cert/x509_util.cc` (`DefaultParseCertificateOptions`)
+- What was derived: how Chrome runs BoringSSL's pki path builder for a TLS server's certificates - the trust store, the server's certificates as an issuer source, KeyPurpose SERVER_AUTH, anyPolicy, an iteration limit of 20, a 1024-bit RSA floor, no SHA-1, serial numbers over 20 bytes accepted, the list of refused keys asked for each certificate of a path - reproduced in Crane's C++ over BoringSSL's pki (pinned, Apache-2.0; see below).
+- License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright lines: Copyright 2017 The Chromium Authors (`cert_verify_proc_builtin.cc`, `revocation_checker.cc`), Copyright 2012 The Chromium Authors (`x509_util.cc`).
+
+### `src/platform/kit/curl/boringssl/cert_verify_proc_blocklist.inc` (copied)
+
+- Upstream project: Chromium, https://chromium.googlesource.com/chromium/src, commit `c80ad2f090de23cbc87c75d9ad13642e3e626717` of its main branch (December 26, 2026)
+- Upstream file: `net/cert/cert_verify_proc_blocklist.inc`
+- What was copied: the file, unchanged below four lines of Crane's: the SHA-256 of 109 public keys that no certificate may have, and of 11 that belong to programs which read along.
+- License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright line: Copyright 2016 The Chromium Authors.
 
 ### `src/platform/kit/curl/chrome_tls.zig` (reproduced)
 
