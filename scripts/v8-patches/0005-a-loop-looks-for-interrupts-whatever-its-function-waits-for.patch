@@ -2,12 +2,13 @@ Crane's own (GitHub #1612, #1613).
 
 A loop in the code of V8's interpreter, of Sparkplug or of Maglev looks for interrupts only when its function's interrupt budget is used up. The
 budget says when to compile the function anew, so it grows with the function's size. Where there was nothing to decide it was INT_MAX / 2:
-while the function is being compiled, and for a function of more than 60 KB of bytecode, which V8 never optimizes. Such a loop made tens of
-millions of turns before it heard that it was to end: seconds, or minutes where a turn takes long. And a script that the embedder's callback
-terminates at the heap's limit could use up the heap that it was granted to end in before it looked, and V8 ended the process.
+while the function is being compiled, and for a function of more than 60 KB of bytecode, which V8 does not optimize in a running loop. Such a
+loop made tens of millions of turns before it heard that it was to end: seconds, or minutes where a turn takes long. And a script that the
+embedder's callback terminates at the heap's limit could use up the heap that it was granted to end in before it looked, and V8 ended the process.
 
-- tiering-manager.cc: the budget is 256 KB in both cases, some ten thousand turns of a short loop. The interrupt finds nothing to decide
-  there, and costs a call.
+- tiering-manager.cc: the budget is 256 KB in both cases, some thousand turns. For a function of more than 60 KB a changed inline cache does not
+  raise it to 500 times the function's size any more. A loop in such a function is compiled by Maglev now while it runs, as in a smaller one: V8
+  had asked for that at the first interrupt, and never came to the next.
 - heap.cc: when the callback has terminated the script, the budgets of the functions on the stack are used up at once.
 
 Goes when V8 has such a loop look for itself. V8's main had INT_MAX / 2 on December 26, 2026.
@@ -15,7 +16,7 @@ Tested by tests/v8/rel1613_loop_interrupt_test.zig, "a function that is too larg
 "whatever the size of its function".
 
 diff --git a/src/execution/tiering-manager.cc b/src/execution/tiering-manager.cc
-index 6f8f9e0be..0ea1ea036 100644
+index 6f8f9e0be..c19770f14 100644
 --- a/src/execution/tiering-manager.cc
 +++ b/src/execution/tiering-manager.cc
 @@ -197,6 +197,11 @@ bool TiersUpToMaglev(std::optional<CodeKind> code_kind) {
@@ -52,8 +53,19 @@ index 6f8f9e0be..0ea1ea036 100644
    }
    return ::i::InterruptBudgetFor(
        isolate,
+@@ -528,6 +534,10 @@ void TieringManager::NotifyICChanged(Tagged<FeedbackVector> vector) {
+   if (decision.should_optimize()) {
+     Tagged<SharedFunctionInfo> shared = vector->shared_function_info();
+     int bytecode_length = shared->GetBytecodeArray(isolate_)->length();
++    if (bytecode_length > v8_flags.max_optimized_bytecode_size) {
++      // Its budget is not one of invocations (InterruptBudgetFor).
++      return;
++    }
+     Tagged<FeedbackCell> cell = vector->parent_feedback_cell();
+     int invocations =
+         std::max(1, v8_flags.minimum_invocations_after_ic_update.value());
 diff --git a/src/heap/heap.cc b/src/heap/heap.cc
-index 3db714bc3..52e7089b3 100644
+index 3db714bc3..540211a5b 100644
 --- a/src/heap/heap.cc
 +++ b/src/heap/heap.cc
 @@ -40,6 +40,7 @@
@@ -75,7 +87,7 @@ index 3db714bc3..52e7089b3 100644
 +      for (JavaScriptStackFrameIterator it(isolate()); !it.done();
 +           it.Advance()) {
 +        Tagged<JSFunction> function = it.frame()->function();
-+        if (function->has_feedback_vector()) {
++        if (function->shared()->HasBytecodeArray()) {
 +          function->raw_feedback_cell()->set_interrupt_budget(0);
 +        }
 +      }
