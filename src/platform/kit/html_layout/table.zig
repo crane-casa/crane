@@ -16,7 +16,8 @@
 //! place and its size, and no function lays it out. Cells right in a table or in a group are
 //! in a row that is no box, and rows right in a table in such a group.
 //!
-//! APPROXIMATION: the writing mode is horizontal, as everywhere in this layout.
+//! APPROXIMATION: the writing mode is horizontal, as everywhere in this layout
+//! (GitHub #1431).
 //!
 //! Read for this, and nothing taken: Blink's table_layout_algorithm.cc and
 //! table_layout_utils.cc (BSD), which have the text's algorithm with what it leaves open;

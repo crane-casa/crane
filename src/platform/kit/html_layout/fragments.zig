@@ -769,7 +769,7 @@ const Beginning = struct {
         const from_right = scrollsTo(.left, tree, index);
         // The page begins at the window's corner, for what is positioned there.
         // APPROXIMATION: a right-to-left one, which begins at the window's right edge,
-        // as if there were nothing beyond that.
+        // as if there were nothing beyond that (GitHub #1716).
         if (!scrolls) return if (box.holdsPositioned()) null else .{ .x = if (from_right) nothing else -box.x, .y = -box.y };
         const border = box.border();
         const from_bottom = scrollsTo(.up, tree, index);
@@ -1100,8 +1100,8 @@ noinline fn reachAroundBlocks(tree: *const Tree, index: Index, contents: Reach) 
 /// `ownNear` of it to the `near` side: where it is seen on that box, from the corner
 /// of its own border box where the layout has it. Of no area, `unseen`.
 ///
-/// APPROXIMATION: what reaches out of the box itself to its left, or up, counts from
-/// the box's corner, so that a turned one may reach farther than this says. Those are
+/// APPROXIMATION (GitHub #1711): what reaches out of the box itself to its left, or up, counts
+/// from the box's corner, so that a turned one may reach farther than this says. Those are
 /// kept in a tree alone in which something is scrolled there (`Tree.lefts`, `tops`),
 /// for that: read here they would have two layouts of one page say two things, after
 /// such a box was in one of them.

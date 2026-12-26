@@ -24,9 +24,8 @@
 //! baseline, an atomic inline its margin box around its own baseline (the
 //! last line's, or its bottom margin edge with none: CSS 2 10.8.1
 //! inline-block). In the two quirks modes there is no strut (`countQuirky`).
-//! vertical-align other than baseline: sub and super shift
-//! by a fifth and a third of the font size, top/middle/bottom and the rest
-//! align as baseline (APPROXIMATION). Text is measured by text_metrics (T1).
+//! Where vertical-align puts a box, `alignOf` says. Text is measured by
+//! text_metrics (T1).
 
 const std = @import("std");
 const builtin = @import("builtin");
