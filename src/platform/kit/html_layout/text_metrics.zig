@@ -101,7 +101,7 @@ pub const Font = struct {
     pub fn of(style: *const platform.LayoutStyle) Font {
         const families = style.family();
         const bold = style.font_weight >= 600;
-        const settled: ?u8 = if (families.len == 1 and families[0] -% 1 < names.len) families[0] - 1 else null;
+        const settled: ?u8 = if (families.len > 0 and families.len <= 2 and families[0] -% 1 < names.len) families[0] - 1 else null;
         return .{
             .face = if (settled) |number| names[number].face(bold) else faceFor(families, style.font_generic, bold),
             .size = style.font_size,
@@ -145,8 +145,7 @@ pub const Font = struct {
     /// known of the widest, whatever font the list comes to (LayoutTextControl::
     /// HasValidAvgCharWidth; so does WebKit).
     pub fn characterWidths(self: Font, style: *const platform.LayoutStyle) [2]f64 {
-        var names = std.mem.splitScalar(u8, style.family(), ',');
-        if (without_average.has(names.first())) return .{ self.ofFace(self.face.advances['0' - 0x20]), 0 };
+        if (countsZeros(style.family())) return .{ self.ofFace(self.face.advances['0' - 0x20]), 0 };
         const exact = self.ofFace(self.face.average);
         return .{ @max(exact, @round(exact)), @round(self.ofFace(self.face.widest)) };
     }
@@ -419,16 +418,29 @@ pub fn faceFor(families: []const u8, generic: platform.LayoutGenericFamily, bold
 }
 
 /// The style that a source gave just now, `style`, with a list of families that is taken apart here, once for as long as it stands: the number in `names` of the first family
-/// that a table knows, or nothing. Nearly every page's list begins with names that none does, and each text, line and strut asked for its face by all of them
+/// that a table knows, or nothing, and whether the list begins with one that has no average (`characterWidths`). Nearly every page's list begins with names that none does, and each text, line and strut asked for its face by all of them
 /// (GitHub #1367). Blink keeps the font with the computed style (Font, FontFallbackList), Gecko its gfxFontGroup and WebKit its FontCascade; read for the design.
 pub fn settleFamilies(style: *platform.LayoutStyle) void {
     if (style.font_family_len == 0) return;
     const known = firstNamed(style.family());
+    const by_zeros = countsZeros(style.family());
     style.font_family = @splat(0);
     style.font_family_len = 0;
-    const one = known orelse return;
-    style.font_family[0] = @intCast(one - &names[0] + 1);
-    style.font_family_len = 1;
+    if (known == null and !by_zeros) return;
+    style.font_family[0] = if (known) |one| @intCast(one - &names[0] + 1) else no_name;
+    if (by_zeros) style.font_family[1] = zeros;
+    style.font_family_len = if (by_zeros) 2 else 1;
+}
+
+/// Where a settled list has no name of `names`, but `zeros` behind it.
+const no_name = 0x1f;
+/// The second byte of a settled list that began with a family of `without_average`.
+const zeros = 0x1e;
+
+fn countsZeros(families: []const u8) bool {
+    if (families.len == 2 and families[1] == zeros) return true;
+    var all = std.mem.splitScalar(u8, families, ',');
+    return without_average.has(all.first());
 }
 
 fn firstNamed(families: []const u8) ?*const Name {
@@ -498,9 +510,9 @@ const names = [_]Name{
     .{ .name = "dejavu sans mono", .regular = &dejavu_sans_mono, .bold = &dejavu_sans_mono },
 };
 
-// A settled list is one byte: a number of `names`, and no name that is one letter long.
+// A settled list is a byte or two: a number of `names`, and none that a name could begin with.
 comptime {
-    if (names.len >= 0x20) @compileError("the number of a name in a settled list of families could be a letter");
+    if (names.len >= zeros) @compileError("the number of a name in a settled list of families could be a letter");
 }
 
 fn named(name: []const u8) ?*const Name {
@@ -988,15 +1000,18 @@ test "the family list picks the first face a table knows, else the generic famil
 }
 
 test "a style whose families are settled has the face that its list means" {
-    const lists = [_][]const u8{ "", "arial", "nobody", "nobody,arial", "helvetica neue,\"dejavu sans\",arial", "x", "x,verdana", "\x01", "\x05,courier", "ahem", "times,arial", ",,", "nobody, times new roman" };
+    const lists = [_][]const u8{ "", "arial", "nobody", "nobody,arial", "helvetica neue,\"dejavu sans\",arial", "x", "x,verdana", "\x01", "\x05,courier", "ahem", "times,arial", ",,", "nobody, times new roman", "helvetica,arial", "lucida grande,nobody", "geneva", "geneva,tahoma,arial" };
     for (lists) |list| for (std.enums.values(platform.LayoutGenericFamily)) |generic| for ([_]f32{ 400, 599, 600, 900 }) |weight| {
         var style: platform.LayoutStyle = .{ .font_generic = generic, .font_weight = weight };
         @memcpy(style.font_family[0..list.len], list);
         style.font_family_len = @intCast(list.len);
         const want = faceFor(list, generic, weight >= 600);
+        const widths = (Font{ .face = want, .size = style.font_size }).characterWidths(&style);
         settleFamilies(&style);
         try testing.expectEqual(want, Font.of(&style).face);
-        try testing.expect(style.font_family_len <= 1);
+        // A text field is as wide as before: its list may begin with a font that says no average.
+        try testing.expectEqual(widths, Font.of(&style).characterWidths(&style));
+        try testing.expect(style.font_family_len <= 2);
         // A copy of another weight has that family's.
         style.font_weight = 700;
         try testing.expectEqual(faceFor(list, generic, true), Font.of(&style).face);
