@@ -55,7 +55,7 @@ fn haveYoung() bool {
 
 test "node650: this is the V8 that the young objects were read from, by V8's own name for it" {
     if (!haveYoung()) return error.SkipZigTest;
-    // An archive's own name has more ("16.0.141.32-1", the first build of that V8): V8's has not, and it is V8's that decides.
+    // An archive's own name has more ("16.0.141.32-2", the second build of that V8): V8's has not, and it is V8's that decides.
     const named = std.mem.span(ffi.v8_V8_GetVersion());
     errdefer std.debug.print("V8 is {s}\n", .{named});
     var numbers: [4]u64 = undefined;

@@ -1408,6 +1408,13 @@ pub const StyleEngine = struct {
         return self.generation +% epoch;
     }
 
+    /// What keys a hold on the places of rules among the active ones, as what a
+    /// match found has them (`KeptMatch`): each build of the active sheets moves
+    /// it, as a rule or a sheet may have come before the others by it, or gone.
+    fn buildEpoch(self: *const StyleEngine) u64 {
+        return self.rulesEpoch() +% if (self.rare) |rare| rare.rules_epoch else 0;
+    }
+
     /// What the document's @font-face rules are kept by (font_loading.zig `Set.reconcile`): a build after which they may be others moves it.
     fn faceRulesEpoch(self: *const StyleEngine) u64 {
         return self.generation +% if (self.rare) |rare| rare.face_rules_epoch else 0;
@@ -5603,7 +5610,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             // (match_sharing): not an element whose own state a rule bucket
             // reads, the focused one. Nor one that has its own of
             // before (`takeKept`), and needs no path.
-            if (reader) |r| if (engine.rare) |rare| if (!res.same_rules or !keepsMatchOf(rare, entry.node, engine.rulesEpoch())) {
+            if (reader) |r| if (engine.rare) |rare| if (!res.same_rules or !keepsMatchOf(rare, entry.node, engine.buildEpoch())) {
                 const looks = rare.paths.looks() and !is_focused_now;
                 res.sharing = if (looks) try sharingOf(r, &res, entry.node, &path, &tree_root) else null;
                 // What is kept is what a match finds that has the filter of what
@@ -6191,8 +6198,10 @@ fn checkReaderHit(hit: ReaderHit, r: *const TreeStyleReader, own: *const element
 /// Blink's ComputedStyle::ComputeDifferenceIgnoringInheritedFirstLineStyle
 /// below kInherited, after which ApplyComputedStyleDiff (element.cc) leaves
 /// the children alone. Every inherited value and the style's other fields
-/// (color scheme, box context, flags, registrations) must match; the
-/// inherited custom properties are the caller's to compare (`sameCustoms`).
+/// (color scheme, box context, flags, registrations, and what the font size
+/// comes from, which a monospace text asks where that is as large as before:
+/// GitHub #1490) must match; the inherited custom properties are the caller's to
+/// compare (`sameCustoms`).
 /// The non-inherited values, those of registered custom properties that say
 /// so among them, may differ, except where a child reads one:
 /// - `inherit` of a non-inherited value (`explicit`: the style's
@@ -6207,7 +6216,7 @@ fn checkReaderHit(hit: ReaderHit, r: *const TreeStyleReader, own: *const element
 /// inherited values, display, color and fonts).
 fn sameForChildren(a: *const ComputedStyle, b: *const ComputedStyle, explicit: bool) bool {
     if (a == b) return true;
-    if (!(a.inheritedEqual(b) and a.flags == b.flags and a.registered == b.registered)) return false;
+    if (!(a.inheritedEqual(b) and a.flags == b.flags and a.registered == b.registered and a.font_size_origin == b.font_size_origin)) return false;
     if (explicit and !CustomProperties.eql(a.custom_own, b.custom_own)) return false;
     if (a.nonInheritedEqual(b)) return true;
     if (explicit) return false;
@@ -8626,8 +8635,9 @@ const KeptMatch = struct {
     /// takes a freed one's address is resolved with none cached first, which
     /// lets these go.
     node: ?*const NodeBase = null,
-    /// The build of the active sheets their declarations are in.
-    rules_epoch: u64 = 0,
+    /// The build of the active sheets their declarations are in, each with its
+    /// place among all others there (`StyleEngine.buildEpoch`).
+    build: u64 = 0,
     /// In the order a match finds them, all but its style attribute's own, the
     /// last, whose place in the cascade is `own`.
     matched: std.ArrayList(Matched) = .empty,
@@ -8639,17 +8649,17 @@ const KeptMatch = struct {
     measured: bool = false,
 };
 
-/// Whether the match of `node` is the one that is kept, under the rules of
-/// `rules` (`takeKept`).
-fn keepsMatchOf(rare: *const StyleEngine.Rare, node: *const NodeBase, rules: u64) bool {
+/// Whether the match of `node` is the one that is kept, under the active sheets
+/// of `build` (`takeKept`).
+fn keepsMatchOf(rare: *const StyleEngine.Rare, node: *const NodeBase, build: u64) bool {
     const kept = rare.kept_match orelse return false;
-    return kept.node == node and kept.rules_epoch == rules;
+    return kept.node == node and kept.build == build;
 }
 
 /// `collectMatched` of the element `kept` is of: false when they are not its
 /// rules any more, and go.
 noinline fn takeKept(kept: *KeptMatch, res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, reads: *selector_matching.StateReads) Error!bool {
-    if (!res.same_rules or kept.rules_epoch != res.engine.rulesEpoch()) {
+    if (!res.same_rules or kept.build != res.engine.buildEpoch()) {
         kept.node = null;
         return false;
     }
@@ -8702,7 +8712,7 @@ noinline fn keepMatch(res: *Resolution, node: *const NodeBase, reads: *const sel
         kept.reads.easy_chains = 0;
         kept.reads.new_marks = 0;
     }
-    kept.rules_epoch = res.engine.rulesEpoch();
+    kept.build = res.engine.buildEpoch();
     kept.node = node;
 }
 

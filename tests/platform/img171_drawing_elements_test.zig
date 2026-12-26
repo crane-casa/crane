@@ -1,4 +1,5 @@
-//! Where the shapes of an SVG picture stand (GitHub #1573) and which of them are drawn (GitHub #1574). The answers are Chrome 160's.
+//! Where the shapes of an SVG picture stand (GitHub #1573) and which of them are drawn (GitHub #1574). Chrome 159, Firefox 161 and Safari 27.3 were asked for each
+//! of these drawings, and the answers are theirs; where one of them has another, its line says so.
 
 const std = @import("std");
 const platform = @import("platform");
@@ -65,7 +66,7 @@ test "a transform moves what it says, and one with an error in it moves nothing"
         .{ "scale(1,2,3)", at_home },
         .{ "translate(20,10,5)", at_home },
         // What stands beside them.
-        .{ "translate(20),,translate(0,10)", at_home },
+        .{ "translate(20),,translate(0,10)", at_home }, // (Firefox takes two commas for one.)
         .{ "translate(20) foo", at_home },
         .{ "foo translate(20)", at_home },
         .{ "translate(20) ,", at_home },
@@ -100,7 +101,7 @@ test "a transform in a style is written as CSS has it, and takes the place of th
         .{ "scale(1,2)", .{ 0, 0, 10, 20 } },
         .{ "matrix(1,0,0,1,20,10)", .{ 20, 10, 30, 20 } },
         .{ "rotate(180deg) translate(-20px,-10px)", .{ 10, 0, 20, 10 } },
-        .{ "none", at_home },
+        .{ "none", at_home }, // (Safari goes on with the attribute's.)
     }) |case| {
         var content: [300]u8 = undefined;
         try expectBox(try std.fmt.bufPrint(&content, "<style>.a{{transform:{s}}}</style><rect width=\"10\" height=\"10\" fill=\"lime\" class=\"a\"/>", .{case[0]}), case[1]);
@@ -137,6 +138,43 @@ test "what is drawn stands in svg, g, a or switch, and nowhere else" {
     try expectBox("<path fill=\"lime\" d=\"M0 0h20v20h-20z\"><g><rect width=\"40\" height=\"40\" fill=\"lime\"/></g></path>", .{ 0, 0, 20, 20 });
 }
 
+test "what a use or a paint shows is drawn where it stands, and so is an svg in a foreignObject" {
+    // Crane has no `use` and no patterns. What they show stands often enough where they show it, as here; without it a logo of a real page was gone.
+    const shape = "<rect width=\"10\" height=\"10\" fill=\"lime\"/>";
+    const red = "<rect width=\"40\" height=\"40\" fill=\"red\"/>";
+    try expectBox("<symbol id=\"a.b-1\">" ++ shape ++ "</symbol><use href=\"#a.b-1\"/>", at_home);
+    try expectBox("<g><use href='#s'/></g><symbol id=\"s\"><g>" ++ shape ++ "</g></symbol>", at_home);
+    try expectBox("<symbol id=\"s\">" ++ shape ++ "</symbol><symbol id=\"sr\">" ++ red ++ "</symbol><symbol>" ++ red ++ "</symbol><use href=\"#s\"/>", at_home);
+    try expectBox("<g fill=\"lime\"><symbol id=\"s\"><g fill=\"red\"/></symbol><rect width=\"10\" height=\"10\"/><use href=\"#s\"/></g>", at_home);
+    try expectBox("<pattern id=\"p\" width=\"1\" height=\"1\">" ++ shape ++ "</pattern><rect width=\"10\" height=\"10\" fill=\"url(#p)\"/>", at_home);
+    try expectBox("<pattern id=\"p\" width=\"1\" height=\"1\">" ++ red ++ "</pattern><pattern id=\"q\" width=\"1\" height=\"1\">" ++ shape ++ "</pattern><rect width=\"10\" height=\"10\" fill=\"url( '#q' )\"/>", at_home);
+    // What is not drawn itself shows nothing of them either.
+    try expectBox("<mask><symbol id=\"s\">" ++ red ++ "</symbol></mask>" ++ shape ++ "<g display=\"none\"><use href=\"#s\"/></g>", at_home);
+    // The svg is a picture of its own there; other shapes have none that they could stand in.
+    const foreign = "<foreignObject width=\"40\" height=\"40\">";
+    try expectBox(foreign ++ "<svg>" ++ shape ++ "</svg></foreignObject>", at_home);
+    try expectBox(foreign ++ red ++ "<svg>" ++ shape ++ "</svg>" ++ red ++ "<g>" ++ red ++ "</g></foreignObject>", at_home);
+    try expectBox(foreign ++ "<svg/></foreignObject>" ++ foreign ++ red ++ "</foreignObject>" ++ shape, at_home);
+    try expectBox(foreign ++ "<svg>" ++ foreign ++ red ++ "<svg><g/></svg>" ++ red ++ "</foreignObject>" ++ shape ++ "</svg>" ++ red ++ "</foreignObject>", at_home);
+    try expectBox("<mask>" ++ foreign ++ "<svg>" ++ red ++ "</svg></foreignObject></mask>" ++ shape, at_home);
+}
+
+test "a logo that is all in a symbol, and shown by a use, is there" {
+    // The form of a real page's logo, which was gone for a day: no size, a symbol with the view of the whole, its paint in a style sheet of its own, and clips
+    // that lost their ids on the way and cut nothing.
+    const logo = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 90 30\"><symbol xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 90 30\" id=\"5a1e-b7\"><defs>" ++
+        "<style>.k-1{fill:none}.k-2{fill:#0f0;clip-path:url(#cut)}</style><clipPath transform=\"translate(0 0)\"><rect class=\"k-1\" width=\"90\" height=\"30\"></rect></clipPath></defs>" ++
+        "<title>A logo</title><g id=\"Layer_2\"><g class=\"k-2\"><polygon points=\"0 0 0 30 30 30 30 0 0 0\"></polygon></g>" ++
+        "<path class=\"k-2\" d=\"M60,0h30v15H60Z\" transform=\"translate(0 0)\"></path></g></symbol><use href=\"#5a1e-b7\"></use></svg>";
+    const image = try svg.decode(testing.allocator, logo, checks.limits);
+    defer image.free(testing.allocator);
+    try testing.expectEqual([2]u32{ 300, 100 }, [2]u32{ image.width, image.height });
+    for ([_][3]usize{ .{ 50, 50, 255 }, .{ 150, 50, 0 }, .{ 250, 25, 255 }, .{ 250, 75, 0 } }) |point| {
+        const pixel = image.pixels.slice()[(point[1] * 300 + point[0]) * 4 ..][0..4].*;
+        try testing.expectEqual(if (point[2] == 0) [4]u8{ 0, 0, 0, 0 } else [4]u8{ 0, 255, 0, 255 }, pixel);
+    }
+}
+
 test "a group in what is not drawn changes nothing behind it" {
     inline for (.{ "defs", "mask", "symbol" }) |name| {
         try expectBox("<g fill=\"lime\"><" ++ name ++ "><g/></" ++ name ++ "><rect width=\"10\" height=\"10\"/></g>", at_home);
@@ -145,7 +183,7 @@ test "a group in what is not drawn changes nothing behind it" {
 }
 
 test "groups may stand in each other as deep as they like, and each ends where it does" {
-    // (The library has room for 127, and took one more away for each element that was deeper.)
+    // (The library has room for 127, and took one more away for each element that was deeper. Firefox and Safari draw nothing of what stands in 3,000.)
     for ([_]usize{ 100, 124, 125, 126, 127, 128, 200, 3_000 }) |deep| {
         errdefer std.debug.print("{d} deep\n", .{deep});
         var text: std.ArrayList(u8) = .empty;
@@ -170,11 +208,12 @@ test "a gradient is found wherever it stands, by its first name, and through all
     const shape = "<rect fill=\"url(#g)\" width=\"10\" height=\"10\"/>";
     try expectBox(shape ++ "<linearGradient id=\"g\">" ++ stops ++ "</linearGradient>", at_home);
     try expectBox("<mask><g><linearGradient id=\"g\">" ++ stops ++ "</linearGradient></g></mask>" ++ shape, at_home);
+    // (Safari takes the last of two that have one name.)
     try expectBox("<linearGradient id=\"g\">" ++ stops ++ "</linearGradient><linearGradient id=\"g\"><stop stop-color=\"red\"/></linearGradient>" ++ shape, at_home);
     try expectBox("<linearGradient id=\"g\"/>" ++ shape, nothing);
     var text: std.ArrayList(u8) = .empty;
     defer text.deinit(testing.allocator);
-    // Forty in a row, and forty in a circle.
+    // Forty in a row, and forty in a circle. (Firefox draws nothing for the row either.)
     inline for (.{ at_home, nothing }) |box| {
         text.clearRetainingCapacity();
         try text.appendSlice(testing.allocator, "<linearGradient id=\"g\" href=\"#g0\"/>");

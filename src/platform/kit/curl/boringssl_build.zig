@@ -142,12 +142,19 @@ pub fn build(
         p.graph(&ssl.step);
         p.graph(&verifier.step);
     }
-    // No Zig in it. It is built as each program's own C is, -Dsanitize-thread
-    // included (the root build's pass over what a test executable imports).
+    return .{ .crypto = crypto, .ssl = ssl, .pki = pki, .verifier = verifier, .cxx = cxx, .guards = guardsModule(b, target, prepare) };
+}
+
+/// tsan_guards.c as a module (`Libraries.guards`). No Zig in it. It is built as
+/// each program's own C is, -Dsanitize-thread included (the root build's pass
+/// over what a test executable imports), so a graph whose programs have no
+/// thread checker beside one whose programs do has a module of its own
+/// (kit_build.zig `Libraries.forGraphApart`).
+pub fn guardsModule(b: *std.Build, target: std.Build.ResolvedTarget, prepare: ?kit_build.PrepareC) *std.Build.Module {
     const guards = b.createModule(.{ .target = target, .link_libc = true });
     guards.addCSourceFile(.{ .file = b.path(tsan_guards_source), .flags = &.{} });
     if (prepare) |p| p.module(guards);
-    return .{ .crypto = crypto, .ssl = ssl, .pki = pki, .verifier = verifier, .cxx = cxx, .guards = guards };
+    return guards;
 }
 
 /// One target's lists in gen/sources.json (others there - `hdrs`,

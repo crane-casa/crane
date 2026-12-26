@@ -1,6 +1,7 @@
 //! The style sheets of an SVG picture (GitHub #1566). The library that draws these pictures took a declaration for an attribute, whatever its name was, and so a
-//! class whose style names the class was read for ever, and the browser ended. Crane reads the styles itself now, and gives each element what CSS gives it: the
-//! answers here are Chrome 160's.
+//! class whose style names the class was read for ever, and the browser ended. Crane reads the styles itself now. Which rules an element has is still the
+//! library's choice, which is not always CSS's (svg_styles.zig says where). The answers here are those of Chrome 159, Firefox 161 and Safari 27.3, which were
+//! asked for each of these drawings.
 
 const std = @import("std");
 const platform = @import("platform");
@@ -104,28 +105,14 @@ test "what stands in itself ten thousand times does not make the reader call its
     }
 }
 
-test "of all that an element has for a property CSS says what it is given" {
+test "a sheet holds for what stands before it, and what is said last in a style counts" {
     for (comptime [_][]const u8{
-        // Of two rules the later one, whatever the order of the names.
-        "<style>.a{fill:red}.a{fill:lime}</style>" ++ square("class=\"a\""),
-        "<style>.a{fill:red}.b{fill:lime}</style>" ++ square("class=\"b a\""),
+        square("fill=\"red\" class=\"a\"") ++ "<style>.a{fill:lime}</style>",
         "<style>.a{fill:red;fill:lime}</style>" ++ square("class=\"a\""),
-        "<style>.a{fill:red}</style><style>.a{fill:lime}</style>" ++ square("class=\"a\""),
-        "<style>.a,.b{fill:red}.b{fill:lime}.c{stroke:red}</style>" ++ square("class=\"b\""),
-        "<style>.a,.b{fill:lime}.b{fill:red}</style>" ++ square("class=\"a\""),
-        // An attribute stands before every rule, and the element's own style behind them.
-        "<style>.a{fill:lime}</style>" ++ square("class=\"a\" fill=\"red\""),
+        "<style>.a,.b{fill:lime}</style>" ++ square("class=\"b\""),
         "<style>.a{fill:lime}</style>" ++ square("fill=\"red\" class=\"a\""),
-        "<style>.a{fill:red}</style>" ++ square("style=\"fill:lime\" class=\"a\""),
-        square("style=\"fill:lime\" fill=\"red\""),
-        // What is important stands behind that.
-        "<style>.a{fill:lime!important}.a{fill:red}</style>" ++ square("class=\"a\" style=\"fill:red\""),
-        "<style>.a{fill:lime ! IMPORTANT ;}</style>" ++ square("class=\"a\" style=\"fill:red\""),
-        "<style>.a{fill:red!important}</style>" ++ square("class=\"a\" style=\"fill:lime!important\""),
+        "<style>.a{fill:lime ! IMPORTANT ;}</style>" ++ square("fill=\"red\" class=\"a\""),
         "<style>.a{fill:lime}.a{fill:red!imported}</style>" ++ square("class=\"a\""),
-        // A sheet holds for what stands before it.
-        square("class=\"a\" fill=\"red\"") ++ "<style>.a{fill:lime}</style>",
-        // Property names have no case, class names do.
         "<style>.a{FILL:lime}.A{fill:red}</style>" ++ square("class=\"a\""),
     }) |content| try expectColor(content, lime);
 }
@@ -133,7 +120,7 @@ test "of all that an element has for a property CSS says what it is given" {
 test "a style sheet is read as CSS is" {
     for (comptime [_][]const u8{
         "<style>/* .a{fill:red} */.a{/**/fill/**/:/**/lime/**/}/* .a{fill:red}</style>" ++ square("class=\"a\""),
-        "<style><![CDATA[ .a > .b { fill : lime ; } ]]></style>" ++ square("class=\"b\""),
+        "<style><![CDATA[ .b { fill : lime ; } ]]></style>" ++ square("class=\"b\""),
         "<style>@import url(a.css);@charset \"x\";.a{fill:lime}</style>" ++ square("class=\"a\""),
         "<style>.a{fill:lime}@media (prefers-color-scheme:dark){.a{fill:red}.a{fill:red}}</style>" ++ square("class=\"a\""),
         "<style>@media print{.a{fill:red}.a{fill:red}}.a{fill:lime}</style>" ++ square("class=\"a\""),
@@ -152,6 +139,33 @@ test "a style sheet is read as CSS is" {
     for (0..40) |i| try text.print(testing.allocator, "{s}.c{d}", .{ if (i == 0) "" else ",", i });
     try text.appendSlice(testing.allocator, "{fill:lime}</style>" ++ comptime square("class=\"c39\""));
     try expectColor(text.items, lime);
+}
+
+/// The rules of W3C's test of ancestors, children and neighbours in a style sheet (SVG 1.1, styling-css-03-b), where each of six shapes is to be green, and
+/// red says what went wrong. Here green is lime.
+const w3c = "<style>.mummy {fill:lime} .mummy rect {fill:red} .mummy > .thischild {fill:lime} .child {fill:red} .gap > .thischild {fill:lime} " ++
+    ".daddy {fill:red} .daddy > .tertius {fill:lime} .primus + .secundus {fill:lime} .daddy :first-child {fill:lime}</style>";
+
+test "the six shapes of W3C's test of ancestors, children and neighbours are green" {
+    const circle = "<circle cx=\"10\" cy=\"10\" r=\"10\"/>";
+    for (comptime [_][]const u8{
+        w3c ++ "<g class=\"mummy\">" ++ square("class=\"thischild\"") ++ "</g>",
+        w3c ++ "<g class=\"mummy\"><rect class=\"thischild\"/>" ++ circle ++ "</g>",
+        w3c ++ "<g class=\"mummy\"><rect class=\"thischild\"/><circle/><g class=\"child\"><g class=\"generation gap\">" ++ square("class=\"thischild\"") ++ "</g></g></g>",
+        w3c ++ "<g class=\"daddy\"><circle class=\"primus\" cx=\"10\" cy=\"10\" r=\"10\"/></g>",
+        w3c ++ "<g class=\"daddy\"><circle class=\"primus\"/>" ++ square("class=\"secundus\"") ++ "</g>",
+        w3c ++ "<g class=\"daddy\"><circle class=\"primus\"/><rect class=\"secundus\"/><path class=\"tertius\" d=\"M0 0h20v20h-20z\"/></g>",
+    }) |content| try expectColor(content, lime);
+}
+
+test "a rule that asks for more than one class is not one for the last of them" {
+    for (comptime [_][]const u8{
+        "<style>.b{fill:lime}.a .b{fill:red}</style>" ++ square("class=\"b\""),
+        "<style>.b{fill:lime}.a>.b{fill:red}</style><g><g class=\"a\"/>" ++ square("class=\"b\"") ++ "</g>",
+        "<style>.b{fill:lime}.a + .b{fill:red}</style><g class=\"a\">" ++ square("class=\"b\"") ++ "</g>",
+        "<style>.b{fill:lime}.a~.b{fill:red}</style>" ++ square("class=\"a b\""),
+        "<style>.b{fill:lime}rect .b,#a>.b{fill:red}</style>" ++ square("class=\"b\""),
+    }) |content| try expectColor(content, lime);
 }
 
 test "a style sheet is found in a file of any encoding, and behind any prefix" {

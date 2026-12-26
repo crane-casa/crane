@@ -6,28 +6,46 @@ Times are US Eastern. `<sha>` is the release commit's full 40-digit SHA, `X.Y.Z`
 
 ## The release, step by step
 
-1. [Preconditions](#preconditions): the milestone closed, main's gates green, code freeze, then a WPT generation and a performance round measured at the release commit and published.
-2. [The version](#versions): build.zig.zon says `X.Y.Z` (one edit; `lint-version-literals` proves nothing else needs one).
-3. [Dependencies](#dependencies-and-their-tags): tag the forks `crane-X.Y.Z`, mirror the third-party archives as `deps-vX.Y.Z`, check the frozen V8 and toolchain releases.
-4. [Branch and tag](#branches-and-tags): the `X.Y` branch and the annotated tag `vX.Y.Z`, pushed.
-5. [Build and publish](#building-and-publishing): `crane_release release vX.Y.Z --commit=<sha>`, a dry run first.
-6. [Verify](#verifying-a-release): install from the published assets on a clean macOS account and in a clean Linux container, run the release smoke, check the macOS signature from a second Mac.
-7. [README, CHANGELOG and crane-www](#readme-changelog-and-crane-www): fill the placeholders, publish the site.
-8. [After the release](#after-the-release): main's version to the next `-dev`, the milestones, the branch protection.
+Each step is a command of the release tool, on the Linux release host ([the tool](#the-tool)); what the steps look at and write is in [`tools/release/steps.zig`](../tools/release/steps.zig), and nothing of it is written down a second time here (GitHub #1506).
+
+```bash
+"$T" steps vX.Y.Z --commit=$SHA              # where every step stands; reads only
+"$T" step <name> vX.Y.Z --commit=$SHA        # what this step would write
+"$T" step <name> vX.Y.Z --commit=$SHA --go   # does it
+```
+
+1. `step green` ([Preconditions](#preconditions)): main stands at the commit, its tests are green, no issue of the version is open, build.zig.zon says the version, CHANGELOG.md has its section, and the counted profile is of this code.
+2. `step forks` ([Dependencies](#dependencies-and-their-tags)): every fork that the build or the tests pin has the tag `crane-X.Y.Z`.
+3. `step mirror`: every package of the build is kept as `deps-vX.Y.Z`.
+4. `step hosts`: the frozen releases of V8 and of the toolchain are there, both hosts have the published V8, and the Mac can sign.
+5. `step rehearsal` ([Building and publishing](#building-and-publishing)): the whole release, built, signed and checked, and nothing published. It holds both hosts for about an hour.
+6. `step numbers` ([README, CHANGELOG and crane-www](#readme-changelog-and-crane-www)): the pages have the numbers that were measured of this code, and nothing is left to fill in.
+7. `step tag` ([Branches and tags](#branches-and-tags)): the branch `X.Y` and the tag `vX.Y.Z`. The version is public.
+8. `step release`: built, signed, checked and published, in about an hour.
+9. `step check` ([Verifying a release](#verifying-a-release)): what was published installs and runs where nothing of Crane was before.
+10. `step after` ([After the release](#after-the-release)): the milestone is closed and the branch protected.
+
+- **A step looks before it does anything**, at GitHub and the hosts, and does only what is missing. So one that stopped is started again, at any point, and nothing that is published is ever replaced.
+- **A step is refused until all before it have left their proofs** for the same commit (`~/crane-release-assets/release/vX.Y.Z/<step>.proof` on the host). The proofs of the first five count for a later commit as well when nothing but documents differs (merge_gate's rule, [`tools/docs_paths.zig`](../tools/docs_paths.zig)): the numbers are measured last, and the commit that fills them in is the one that is released.
+- **It writes only with `--go`.** `tag` and `release` make the version public. Whether a version goes out is the user's decision, for that version and that commit, on that day: these two say what becomes public and want the commit repeated, `--go=$SHA`.
+- **What GitHub does not answer is "cannot tell"**, which is never done. An open issue of the version is a refusal, and there is no option to go on: each one is closed, or has another milestone, before.
+
+By hand, before and after: the release's own counted profile, the measurements and the pages ([Preconditions](#preconditions)), a new Mac account ([Verifying a release](#verifying-a-release)), the website, and main's next version.
 
 [Patch releases](#patch-releases) and [rolling back](#rolling-back) follow.
 
 ## Preconditions
 
-- **The milestone is closed:** `gh issue list --repo crane-casa/crane --milestone X.Y --state open` prints nothing.
-- **Main is green at `<sha>`:** its merge's gates (`merge_gate` for the last merge), the full worklist sweep of that commit, and the release smoke (`zig build crane-release -j2 -Dcpu=apple_m1`, then `crane --dump-dom 'data:text/html,<body><script>document.body.textContent=6*7</script>'` prints exactly `<html><head></head><body>42</body></html>`; AGENTS.md "The release crane runs before every merge").
 - **The page hunt ends clean on the checked build of `<sha>`** (tools/page_hunt.zig): on a Linux host, `zig build crane page-hunt -j2` - a Debug crane, which fills freed memory and checks its own rules -, then `./zig-out/bin/page_hunt --crane=./zig-out/bin/crane --out=tmp/page-hunt --runs=360 --jobs=6 --seed=<the date, as 20261226>`. What one run in a hundred meets, 360 runs meet 97 times of 100. Nine pages whose handlers do again what they have just heard of are opened, and left in nine ways: tabs closed at work, ten at once, contexts thrown away, the browser ended. `tmp/page-hunt/report.txt` has each cause once, and how to have it again. A cause without an issue gets one before the tag; one that a release build has too holds the release up.
-- **Code freeze, then the release numbers, measured at the release commit:** once the last change for the release has merged, main's head is the release commit `<sha>`, and nothing else merges until it is tagged. **Release numbers are always measured at the release commit** (the user, 2026-12-15 5:10 AM ET): a fresh WPT generation of `<sha>` (`zig build wpt-progress -j2`, `gh-pages` pushed) and a fresh performance round of `<sha>` (the performance site), after the freeze and before tagging - never an earlier generation's or round's. For 0.1.0 also the Lightpanda per-area comparison at that generation (the user's 0.1 goal, 2026-10-20). Their numbers fill the `{{GEN_*}}`, `{{LP_*}}` and `{{PERF_*}}` placeholders of README.md, CHANGELOG.md and crane-www in one final docs commit, which is the commit tagged. WPT subtests are the WPT files' alone: Crane's own tests (`tests/wpt/crane/`) are reported apart and never added to them.
+- **The refused keys are Chromium's newest** ([how](#the-refused-keys)).
 - **A million damaged pictures of each format** have ended nothing at `<sha>` ([how](#damaged-pictures)).
 - **What is open against each library has been read** since the last release, and nothing in it that a page can reach is left as it is ([the lists](#what-is-open-against-each-library)).
-- **The nightly of `<sha>` built:** a nightly or `crane_release nightly --dry-run --commit=<sha>` passed every target and the package check.
 - **V8 is the newest of its branch:** `crane_release engine-age` says so ([Which V8, and how old](#which-v8-and-how-old)).
 - **Random pages stand where two browsers have them** (GitHub #1540): `zig build random-pages -j2`, then for each `--parts` of 1, 2 and 3 `random_pages --chrome=<binary> --firefox=<binary> --crane=<the release crane> --font=tests/wpt/fonts/Ahem.ttf --out=<dir> --cases=5000 --seed=<n>`, some seconds each. It ends with 1 where Chrome and Firefox agree on the boxes of a page and Crane has others, and its report has the smallest page of each kind: each of those has its issue before the release.
+- **No issue of the milestone `X.Y` is open** (`step green`).
+- **Main is green at `<sha>`:** its Test Suite on GitHub (`step green`; a run of an earlier commit counts when documents alone differ, because a run takes up to three hours), its merge's gates (`merge_gate` for the last merge), and the release smoke (`zig build crane-release -j2 -Dcpu=apple_m1`, then `crane --dump-dom 'data:text/html,<body><script>document.body.textContent=6*7</script>'` prints exactly `<html><head></head><body>42</body></html>`; AGENTS.md "The release crane runs before every merge").
+- **Code freeze:** once the last change for the release has merged, the release's own counted profile is recorded on that commit ([The counted profile](#the-counted-profile); 25 minutes on the pool, and an hour of gates for the commit). One commit pins it, gives build.zig.zon the version `X.Y.Z`, and brings the pages of the release with their placeholders. The profile decides how fast the program is, so nothing is measured before it. The first five steps are done at this commit: the rehearsal shows the release's page with the placeholders in it.
+- **Then the release numbers, measured at the release commit:** main's head is now the release commit `<sha>`, and nothing else merges until it is tagged. **Release numbers are always measured at the release commit** (the user, 2026-12-15 5:10 AM ET): a fresh WPT generation of `<sha>` (`zig build wpt-progress -j2`, `gh-pages` pushed) and a fresh performance round of `<sha>` (the performance site), after the freeze and before tagging - never an earlier generation's or round's. For 0.1.0 also the Lightpanda per-area comparison at that generation (the user's 0.1 goal, 2026-10-20). Their numbers fill the `{{GEN_*}}`, `{{LP_*}}` and `{{PERF_*}}` placeholders of README.md, CHANGELOG.md and crane-www in one final docs commit, which is the commit tagged (`step numbers`). WPT subtests are the WPT files' alone: Crane's own tests (`tests/wpt/crane/`) are reported apart and never added to them.
 
 ## Versions
 
@@ -55,7 +73,8 @@ A patch release must rebuild from tags alone, years later, after any third-party
 
 | Dependency | Pinned as | Held for a patch release by |
 | :--- | :--- | :--- |
-| curl (Crane's fork) | build.zig.zon `git+https://github.com/crane-casa/curl#<commit>`, content hash (`033241cd4c3a` since GitHub #479 fixed failed lookups in curl's DNS cache; `56d4348939b9` from GitHub #203, which backported upstream curl's busy-loop fix for paused transfers; `e3e1c4a9cfc9` from GitHub #230, which dropped the package's dead brotli dependency) | tag `crane-X.Y.Z` on crane-casa/curl (a branch can be force-pushed; a tag keeps the commit reachable) |
+| curl (Crane's fork) | build.zig.zon `git+https://github.com/crane-casa/curl#<commit>`, content hash (`15853ffdb35c` since GitHub #1633 let an upload go on beside a request that waits on its connection; `f868d7bc94a0` from GitHub #1590, which backported the order in which a transfer ends in upstream curl; `033241cd4c3a` from GitHub #479, which fixed failed lookups in curl's DNS cache; `56d4348939b9` from GitHub #203, which backported upstream curl's busy-loop fix for paused transfers; `e3e1c4a9cfc9` from GitHub #230, which dropped the package's dead brotli dependency) | tag `crane-X.Y.Z` on crane-casa/curl (a branch can be force-pushed; a tag keeps the commit reachable) |
+| The list of refused keys ([below](#the-refused-keys)) | [`cert_verify_proc_blocklist.inc`](../src/platform/kit/curl/boringssl/cert_verify_proc_blocklist.inc), Chromium's file at `c80ad2f090de` of its main branch, December 26, 2026 | the copy |
 | nghttp2 (Crane's fork) | `git+https://github.com/crane-casa/nghttp2#<commit>` (`c62429a6f83c`) | tag `crane-X.Y.Z` on crane-casa/nghttp2 |
 | BoringSSL | release asset of crane-casa/boringssl `source-5b83e5d1abf0`, content hash | that release (Crane's own mirror of googlesource's archive, GitHub #209); never re-uploaded |
 | Brotli, libjpeg-turbo, libwebp, NanoSVG, Expat, Mbed TLS | `codeload.github.com` archives of upstream commits, content hashes | the `deps-vX.Y.Z` mirror (below) |
@@ -64,7 +83,7 @@ A patch release must rebuild from tags alone, years later, after any third-party
 | zlib (Chromium's, packaged by Crane) | `git+https://github.com/crane-casa/zlib#<commit>` (`9628bb5222ed`), content hash: Chromium's zlib at `2ca6c6d74020` | tag `crane-X.Y.Z` on crane-casa/zlib |
 | curl's own packages - allyourcodebase's zlib, zstd, openssl, mbedtls and boringssl, and what those pull in (OpenSSL's source, nasm, patch, googletest) - which `--fetch=all` fetches though no build compiles one (Crane links its own zlib, BoringSSL and Mbed TLS) | curl's build.zig.zon | the mirror |
 | The counted profile ([below](#the-counted-profile)) | release asset of [crane-casa/build-files](https://github.com/crane-casa/build-files), `counted-profile-2`, content hash; a build with `-Dcounted-profile=none` does without | that release, never replaced |
-| V8 16.0.141.32 with ICU (Chrome 160) | `jsengines/v8/16.0.141.32-1` on each host, `~/crane-release-assets/v8/16.0.141.32-1/<target>-static` on the release hosts; built by [`scripts/build-v8.sh`](../scripts/build-v8.sh) from tag 16.0.141.32 (`01ea1430edb0`), depot_tools pinned at `c4cdaeebba9b` | crane-casa/crane release `v8-prebuilt-16.0.141.32-1`, frozen: `build-v8.yml` refuses to replace an asset, so a rebuild is a new number (the script's `V8_BUILD`), tag and directory |
+| V8 16.0.141.32 with ICU (Chrome 160) | `jsengines/v8/16.0.141.32-2` on each host, `~/crane-release-assets/v8/16.0.141.32-2/<target>-static` on the release hosts; built by [`scripts/build-v8.sh`](../scripts/build-v8.sh) from tag 16.0.141.32 (`01ea1430edb0`) with [Crane's patches](building-v8.md#cranes-patches), depot_tools pinned at `c4cdaeebba9b` | crane-casa/crane release `v8-prebuilt-16.0.141.32-2`, frozen: `build-v8.yml` refuses to replace an asset, so a rebuild is a new number (the script's `V8_BUILD`), tag and directory |
 | The profiles that V8's archives are compiled with (GitHub #51): V8's own of its builtins and Chrome's of the C++, below | names and SHA-256 in [`scripts/build-v8.sh`](../scripts/build-v8.sh); fetched from Google's public buckets by its `profile` step | not mirrored: counts that steer the compiler, of which no byte is in an archive, and which Crane does not pass on. The release hosts keep what they fetched; a file that Google has deleted ends the rebuilding of that archive, not its use |
 | Zig 0.17.1 | [`tools/zig_toolchain.zig`](../tools/zig_toolchain.zig), `~/crane-toolchains/zig-0.17.1` | crane-casa/crane release `toolchain-zig-0.17.1`: ziglang.org's four archives, unchanged, never replaced. (v0.1.0 and the nightlies before it build from `toolchain-zig-0.17.1-dev.77c319a0f0`, which stays) |
 | test262, ECMA-262's own tests ([building-v8.md](building-v8.md)): only a build with `-Dtest262` fetches it | `git+https://github.com/tc39/test262#<commit>`, the revision that the linked V8's DEPS names, content hash | the mirror |
@@ -88,46 +107,32 @@ The sums are of the files as they are served, unpacked. Google publishes the Lin
 
 Host packages the release hosts need (llvm-objcopy 21, qemu-user and Ubuntu's libc6-arm64-cross on Linux; Xcode's tools and Rosetta 2 on macOS) are in [Release host prerequisites](#release-host-prerequisites).
 
-**The commands**, run by main from a checkout of `<sha>` (`gh` authenticated with write access to the crane-casa repositories):
+**The tags** (`step forks`): `crane-X.Y.Z`, a lightweight tag, at the commit that each pin names. Which repositories have one build.zig.zon says: every one of `crane-casa` that it takes by commit, and the web platform tests' by the `tests/wpt` gitlink. ECMA-262's own tests (`tc39/test262`) are of others and get none: no release is built from them, and the mirror keeps a copy. The step refuses any other package of others that is taken by a commit.
+
+**The mirror** (`step mirror`): every package that a build of `<sha>` fetches, lazy ones included, from the network into an empty cache - the package directory is empty too - and as the cache holds it: one file for each package, `p/<hash>.tar.gz`, copied unchanged (GitHub #230). Each file gives back its own hash, and a second fetch finds all of them with the network cut, before anything is published. At 2026-12-25 they are 27 packages, 197 MB.
+
+**The frozen releases** (`step hosts`): `v8-prebuilt-<version>` has a static archive for each target, `toolchain-zig-<version>` is there, and on both release hosts each `<target>-static` directory is what the published archive has, every file with its own sum. An asset of theirs is never replaced.
+
+**Rebuilding from tags alone** (a patch release, after an upstream is gone): download the `deps-vX.Y.Z` assets (`gh release download deps-vX.Y.Z --repo crane-casa/crane`), check them (`sha256sum -c SHA256SUMS`) and copy them unchanged into the build's global cache (`mkdir -p "$ZIG_GLOBAL_CACHE_DIR/p" && cp *.tar.gz "$ZIG_GLOBAL_CACHE_DIR/p/"`). Never `zig fetch <asset>`: Zig 0.17 stores a local tarball one directory too deep, and the build then rejects every package it holds with a hash mismatch (the 0.1.0 mirror's proof, 2026-12-15: with the copied cache and the network cut by a dead proxy, every package resolved and the build configured). Then the forks resolve by their `crane-X.Y.Z` tags' commits, V8 from `v8-prebuilt-16.0.141.32-2` (`.github/actions/setup-v8-prebuilt`), Zig from `toolchain-zig-0.17.1` (`.github/actions/setup-zig-pinned`): nothing reaches a third-party host.
+
+### The refused keys
+
+Crane's verifier has a list of public keys that no certificate may have: of certificates that were misissued, and of private keys that others have (GitHub #1609). Every browser refuses such certificates, each by a list of its own:
+
+- Chrome 160: 109 keys in the program, and more that it fetches (CRLSet).
+- Firefox: 947 entries in the program, fetched anew while it runs (OneCRL, read in the source of 164 on December 26, 2026); 938 of them name one certificate each, nine a key.
+- Safari: macOS's verifier, whose database the system fetches anew from Apple, every three hours at most (read in the source of Security 61901.120.67, `SecRevocationDb.c`; asked on macOS 27.3).
+
+Crane has the 109 keys, from Chromium's source. A key holds for every certificate that carries it, also for one that is made tomorrow, and a file can be read, compared and shipped on every system. **It is read anew before each release and with each move of V8**, for a key that is added there is one that somebody could use today:
 
 ```bash
-V=X.Y.Z SHA=<sha>
-# 1. The forks: a lightweight tag at the commit each pin names, read from build.zig.zon at <sha>.
-for fork in curl nghttp2; do
-  pin=$(git show $SHA:build.zig.zon | sed -n "s|.*github.com/crane-casa/$fork#\([0-9a-f]\{40\}\).*|\1|p")
-  [ ${#pin} = 40 ] || { echo "no $fork pin in build.zig.zon"; break; }
-  gh api repos/crane-casa/$fork/git/refs -f ref=refs/tags/crane-$V -f sha=$pin
-done
-gh api repos/crane-casa/wpt/git/refs -f ref=refs/tags/crane-$V -f sha=$(git ls-tree $SHA tests/wpt | awk '{print $3}')
-
-# 2. The mirror: every package a build of <sha> fetches, lazy ones included, as
-#    the global cache holds it, one tarball per package named by its hash
-#    (on a Linux pool host, in a checkout of <sha>), the package directory empty too, so
-#    every package comes from the network (GitHub #230's proof ran with both empty):
-export ZIG_GLOBAL_CACHE_DIR=$(mktemp -d) ZIG_LOCAL_PKG_DIR=$(mktemp -d)
-zig build --fetch=all -j2
-#    It exits 0: any failed package is a real gap, stop. (Until GitHub #230 it exited 1 on the
-#    curl fork's lazy brotli package, whose github.com/hexops/brotli is gone; the fork dropped
-#    it at e3e1c4a9cfc9. At that pin it fetched 27 packages.)
-#    Zig 0.17's global cache keeps each package as the FILE p/<hash>.tar.gz (the extracted
-#    trees go to the project's zig-pkg/), so the mirror is those files, copied unchanged:
-mkdir -p deps && cp "$ZIG_GLOBAL_CACHE_DIR"/p/*.tar.gz deps/
-#    Each tarball must give back its own hash (an empty cache each time):
-for f in deps/*.tar.gz; do h=$(basename "$f" .tar.gz); got=$(ZIG_GLOBAL_CACHE_DIR=$(mktemp -d) zig fetch "$f"); [ "$got" = "$h" ] || echo "MISMATCH $f: $got"; done
-(cd deps && sha256sum *.tar.gz > SHA256SUMS)
-gh release create deps-v$V deps/*.tar.gz deps/SHA256SUMS --repo crane-casa/crane --target $SHA \
-  --title "Crane $V dependencies" --latest=false \
-  --notes "The packages Crane $V's build fetches, one per content hash, for a rebuild after an upstream URL is gone: copy them unchanged into \$ZIG_GLOBAL_CACHE_DIR/p/ (never zig fetch <asset>, which stores each one directory too deep; docs/releasing.md)."
-
-# 3. The frozen releases: present, and the release hosts' V8 the published one.
-gh release view v8-prebuilt-16.0.141.32-1 --repo crane-casa/crane --json assets -q '.assets[].name'
-gh release view toolchain-zig-0.17.1 --repo crane-casa/crane --json assets -q '.assets[].name'
-#    On each release host, per <target>-static archive: its SHA256SUMS passes, and is the one
-#    inside the published v8-16.0.141.32-1-<target>-static.tar.gz.
-(cd ~/crane-release-assets/v8/16.0.141.32-1/<target>-static && sha256sum -c SHA256SUMS >/dev/null && sha256sum SHA256SUMS)
+f=net/cert/cert_verify_proc_blocklist.inc; ours=src/platform/kit/curl/boringssl/${f##*/}
+curl -s "https://chromium.googlesource.com/chromium/src/+/refs/heads/main/$f?format=TEXT" | base64 -d | cmp - <(tail -n +5 "$ours") && echo "Chromium's newest"
 ```
 
-**Rebuilding from tags alone** (a patch release, after an upstream is gone): download the `deps-vX.Y.Z` assets (`gh release download deps-vX.Y.Z --repo crane-casa/crane`), check them (`sha256sum -c SHA256SUMS`) and copy them unchanged into the build's global cache (`mkdir -p "$ZIG_GLOBAL_CACHE_DIR/p" && cp *.tar.gz "$ZIG_GLOBAL_CACHE_DIR/p/"`). Never `zig fetch <asset>`: Zig 0.17 stores a local tarball one directory too deep, and the build then rejects every package it holds with a hash mismatch (the 0.1.0 mirror's proof, 2026-12-15: with the copied cache and the network cut by a dead proxy, every package resolved and the build configured). Then the forks resolve by their `crane-X.Y.Z` tags' commits, V8 from `v8-prebuilt-16.0.141.32-1` (`.github/actions/setup-v8-prebuilt`), Zig from `toolchain-zig-0.17.1` (`.github/actions/setup-zig-pinned`): nothing reaches a third-party host.
+Where the two differ, the new file takes the place of the old one from its fifth line on, and its commit and date go into the first four lines, into the table above and into THIRD_PARTY_NOTICES.md. What the browsers fetch while they run is longer, and Crane has none of it (#188).
+
+## Branches and tags
 
 ### Which V8, and how old
 
@@ -182,39 +187,36 @@ What changing real files does not reach is what nobody writes: three million cha
 
 ## Branches and tags
 
-- The release branch `X.Y` (`0.1`), from the release commit; patch releases are cut from it.
-- The release tag `vX.Y.Z`, annotated, on the branch's commit. The library's release `libcrane-vX.Y.Z` is created by the release tool at the same commit.
+- The release branch `X.Y` (`0.1`), from the release commit (`step tag`); patch releases are cut from it.
+- The release tag `vX.Y.Z`, annotated, on the branch's commit (`step tag`, which looks once more that main is green and no issue is open, and moves no name that is there). The library's release `libcrane-vX.Y.Z` is created by the release tool at the same commit.
 - A patch release `vX.Y.N` is a commit on `X.Y`: fixes are cherry-picked from main (`git cherry-pick -x`), the zon's version bumped to `X.Y.N` in the same branch, gated as main is, then tagged.
-
-```bash
-git fetch origin && git checkout --detach $SHA
-git branch X.Y $SHA && git push origin X.Y
-git tag -a vX.Y.Z -m "Crane X.Y.Z" $SHA && git push origin vX.Y.Z
-```
 
 ## Building and publishing
 
-The release runs on the Linux release host (linux-1), building the Linux targets there and the macOS targets on **the macOS signing host, macos-2** (its release keychain signs them: [Signing](#signing)). It holds both hosts' window queues as the nightly does, so run it outside the daily Linux round (linux-1, 4:00 to about 7:00 AM) and the 2:30 AM build.
+The release runs on the Linux release host (linux-1), building the Linux targets there and the macOS targets on **the macOS signing host, macos-2** (its release keychain signs them: [Signing](#signing)). It takes about an hour ([What runs at the same time](#what-runs-at-the-same-time)) and holds both hosts' window queues as the nightly does, so run it outside the nightly (from 2:00 AM) and the daily Linux round after it (linux-1, until about 7:00 AM).
+
+### The tool
+
+Built from the release commit into its own prefix, never the nightly's, on linux-1:
 
 ```bash
-# On linux-1. The tool, built from the release commit into its own prefix (never the nightly's):
 export TZ=America/New_York PATH="$HOME/crane-bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 export CRANE_RELEASE_ZIG="$HOME/crane-bin/zig" CRANE_RELEASE_ROOT=/opt/crane CRANE_MAC_HOST=macos-2.local
+export CRANE_CHECK_ARM64=spark-1.local CRANE_CHECK_MAC=macos-3.local
 git -C /opt/crane/src fetch --depth 1 origin $SHA && git -C /opt/crane/src reset --hard FETCH_HEAD
 (cd /opt/crane/src && zig build release-tool -j2 --cache-dir "$HOME/crane-release-assets/caches/release-tool" --prefix "$HOME/crane-release-assets/tool-release" --summary line)
 T="$HOME/crane-release-assets/tool-release/bin/crane_release"
-
-# The signing host, alone (seconds; the release and its dry run run the same check first):
-"$T" mac-check
-# A dry run before the tag is pushed (it may run before; it publishes nothing):
-"$T" release vX.Y.Z --commit=$SHA --dry-run
-# The release, after `git push origin vX.Y.Z`:
-"$T" release vX.Y.Z --commit=$SHA
 ```
 
-What it does (the nightly's run, `publishRun` in main.zig): it refuses a tag whose version is not build.zig.zon's at `<sha>`, or that origin's tag does not name `<sha>`; before anything builds it asks the signing host (`CRANE_MAC_HOST`, one ssh call: `checkSigningHost`, GitHub #494) for what a macOS release host needs ([Release host prerequisites](#release-host-prerequisites), Rosetta 2 among it) and what signing needs - the release keychain and its password file, one valid Developer ID Application identity in it (or the one `~/.crane-release/identity` names), the notarytool profile answering `notarytool history` - and refuses, naming each thing missing, as it does when a nightly or dry run holds that host (the two would share its release root's checkout); builds the four targets as `crane` (`-Dchannel=release -Dcrane-version=X.Y.Z -Dcrane-git-sha=<sha>`), as many builds at a time as each host has memory for ([What runs at the same time](#what-runs-at-the-same-time)), each checked for its linkage and floors, smoke-run, crashed below a page's script to read its trace (`crane --smoke-crash=script`; a trace that says one frame over and over, or that does not come through the engine down to `main`, ends the build: `traceProblem` in [`tools/release/smoke.zig`](../tools/release/smoke.zig), GitHub #1102), and on macOS signed, notarized and both again; packages and scans each asset; runs the package check (crane-lib fetched by URL and hash, its Zig and C consumers print `ran 42`); uploads the debug files to Sentry and archives them (a release's are never pruned); then publishes:
+`rehearsal` and `release` run for about an hour: start them so that they outlive the connection (`nohup "$T" step rehearsal vX.Y.Z --commit=$SHA --go > ~/rehearsal.log 2>&1 &`). `"$T" mac-check` asks the signing host alone, in seconds.
 
-- **`vX.Y.Z`, "Crane X.Y.Z"**, the latest release (never a pre-release): `crane-vX.Y.Z-<target>.tar.gz`, `crane-vX.Y.Z-<target>-symbols.tar.gz` for each of linux-x86_64, linux-arm64, macos-arm64 and macos-x86_64, `crane-vX.Y.Z-macos-<arch>.notary.json` (Apple's notarization logs), `SHA256SUMS.txt` (the tarballs), and its notes: the assets with how each was checked, the install line pinned to the tag, and "Changes since" the previous release (`changes.previousRelease`) - for the first release, a pointer to its CHANGELOG.md section instead.
+### What a run does
+
+A dry run (`step rehearsal`) and the release (`step release`) are one run, `crane_release release vX.Y.Z --commit=$SHA [--dry-run]`; the dry run signs and notarizes too, and publishes nothing.
+
+What it does (the nightly's run, `publishRun` in main.zig): it refuses a tag whose version is not build.zig.zon's at `<sha>`, or that origin's tag does not name `<sha>`; it reads what is new from CHANGELOG.md at `<sha>` and refuses a version that has no section there, an empty one, one with a placeholder left, or one too long for GitHub, and any other page with a placeholder left ([below](#readme-changelog-and-crane-www); a dry run goes on and names each); before anything builds it asks the signing host (`CRANE_MAC_HOST`, one ssh call: `checkSigningHost`, GitHub #494) for what a macOS release host needs ([Release host prerequisites](#release-host-prerequisites), Rosetta 2 among it) and what signing needs - the release keychain and its password file, one valid Developer ID Application identity in it (or the one `~/.crane-release/identity` names), the notarytool profile answering `notarytool history` - and refuses, naming each thing missing, as it does when a nightly or dry run holds that host (the two would share its release root's checkout); builds the four targets as `crane` (`-Dchannel=release -Dcrane-version=X.Y.Z -Dcrane-git-sha=<sha>`), as many builds at a time as each host has memory for ([What runs at the same time](#what-runs-at-the-same-time)), each checked for its linkage and floors, smoke-run, crashed below a page's script to read its trace (`crane --smoke-crash=script`; a trace that says one frame over and over, or that does not come through the engine down to `main`, ends the build: `traceProblem` in [`tools/release/smoke.zig`](../tools/release/smoke.zig), GitHub #1102), and on macOS signed, notarized and both again; packages and scans each asset; runs the package check (crane-lib fetched by URL and hash, its Zig and C consumers print `ran 42`); uploads the debug files to Sentry and archives them (a release's are never pruned); then publishes:
+
+- **`vX.Y.Z`, "Crane X.Y.Z"**, the latest release (never a pre-release): `crane-vX.Y.Z-<target>.tar.gz`, `crane-vX.Y.Z-<target>-symbols.tar.gz` for each of linux-x86_64, linux-arm64, macos-arm64 and macos-x86_64, `crane-vX.Y.Z-macos-<arch>.notary.json` (Apple's notarization logs), `SHA256SUMS.txt` (the tarballs), and its notes: what is new, which is the version's section of CHANGELOG.md with a link to the full diff from the release before (`changes.releaseSection`), the assets with how each was checked, and the install line pinned to the tag.
 - **`libcrane-vX.Y.Z`, "libcrane X.Y.Z"**: `libcrane-vX.Y.Z-<target>.tar.gz` and its `SHA256SUMS.txt`, never marked latest.
 
 Neither is pruned: retention deletes `nightly-*` tags only ([`tools/release/retention.zig`](../tools/release/retention.zig)). The installer's default is the newest `vX.Y.Z` that GitHub does not mark a pre-release (from its releases API; its feed fallback cannot tell).
@@ -223,12 +225,12 @@ Neither is pruned: retention deletes `nightly-*` tags only ([`tools/release/rete
 
 A release's macOS program is signed with the Developer ID and notarized ([ruling rel01-3]); nightlies are not, and signing never blocks a nightly. [`tools/release/signing.zig`](../tools/release/signing.zig) holds the steps, which `build-target` runs on the macOS host for a release's macOS target, after its smoke and before its archive is written (so the tarball and `SHA256SUMS.txt` hold the signed program):
 
-1. **Unlock** the release keychain, `~/Library/Keychains/crane-release.keychain-db`, with the password in `~/.crane-release/keychain.pass` (mode 600), through `security -i` on its standard input: the password is never on a command line or in a log.
+1. **Unlock** the release keychain, `~/Library/Keychains/crane-release.keychain-db`, with the password in `~/.crane-release/keychain.pass` (mode 600), through `security -i` on its standard input: the password is never on a command line or in a log. It is locked again when the last program on that host is done.
 2. **Sign** the one Mach-O, `bin/crane` (`lib/libcrane.a` is a static archive and the `.dSYM` is debug information; neither is signed): `codesign --force --options runtime --timestamp --entitlements tools/release/crane.entitlements --keychain <keychain> --sign "Developer ID Application" bin/crane`. The hardened runtime is what notarization requires; [`crane.entitlements`](../tools/release/crane.entitlements) holds `com.apple.security.cs.allow-jit`, without which V8 cannot map its generated code under it. The identity is named, never read; a keychain with more than one Developer ID names the one to use by its SHA-1 in `~/.crane-release/identity`.
 3. **Notarize**: `ditto -c -k --keepParent bin/crane <zip>`, then `xcrun notarytool submit <zip> --keychain-profile crane-notary --keychain <keychain> --wait --output-format json`. Anything but `Accepted` fails the target; `notarytool log` writes Apple's log, published as `crane-vX.Y.Z-<target>.notary.json`. A program outside an app bundle cannot carry a stapled ticket (stapling works on apps, disk images and installer packages), so Gatekeeper checks it online the first time it runs.
 4. **Check** it as a user's Mac will: `codesign --verify --strict`, `codesign -dvv` showing a Developer ID Application authority, the runtime flag and a timestamp, and `spctl -a -vv -t open --context context:primary-signature` answering `accepted` with `source=Notarized Developer ID`. The smoke then runs again, on the signed program. A release refuses a macOS program that is not signed and notarized (`signing.gate`).
 
-**The signing host (macos-2) holds**, set up once by the account holder with `tmp/remote/macos-signing-setup.sh`, nothing of it in this repository, a log or a message (`crane_release mac-check` checks it: it unlocks the keychain the way signing does, the password from its file into `security -i`'s standard input, and logs only verdicts):
+**The signing host (macos-2) holds**, set up once by the account holder with `tmp/remote/macos-signing-setup.sh`, nothing of it in this repository, a log or a message (`crane_release mac-check` checks it: it unlocks the keychain the way signing does, the password from its file into `security -i`'s standard input, logs only verdicts, and leaves the keychain locked if it was):
 
 - the keychain above, holding the **Developer ID Application** certificate and its private key, and Apple's **Developer ID G2 intermediate** and **DeveloperIDCA** certificates - without the intermediates the identity is invalid there (`security find-identity -v -p codesigning <keychain>` lists it as valid only with them);
 - the notarytool credentials `crane-notary` in that keychain, an App Store Connect API key (`xcrun notarytool store-credentials crane-notary --key <AuthKey_ID.p8> --key-id <id> --issuer <issuer> --keychain <keychain>`);
@@ -240,61 +242,28 @@ A release's macOS program is signed with the Developer ID and notarized ([ruling
 
 ## Verifying a release
 
-From the published assets, on machines with nothing of Crane on them: no toolchain, no caches, no `~/.crane`.
+From the published files, on machines with nothing of Crane on them: no toolchain, no caches, no `~/.crane`.
 
-**macOS** (a new user account on a Mac that did not build it - System Settings, Users & Groups - Apple silicon, and an Intel Mac or Rosetta for macos-x86_64):
+**`step check`** ([`tools/release/release_checks.zig`](../tools/release/release_checks.zig)) does so on three hosts, in about four minutes, and says of each thing whether it is right:
 
-```bash
-curl -fsSL https://crane.casa/install | bash -s -- --components=cli,lib,symbols --crash-reports=off
-~/.local/bin/crane --version                                    # crane X.Y.Z (<sha9>)
-~/.local/bin/crane 'data:text/html,<script>console.log("ran", 6*7)</script>' --remote-debugging-port=0 --mcp-port=0
-                                                                # prints [console.log] ran 42; Ctrl-C stops it
-codesign --verify --strict --verbose=2 ~/.crane/release/current/bin/crane
-spctl -a -vv -t open --context context:primary-signature ~/.crane/release/current/bin/crane
-                                                                # accepted, source=Notarized Developer ID
-# A browser download: Safari, the macos-arm64 asset, then run its bin/crane from Finder's
-# extracted folder - Gatekeeper opens it with no warning.
-```
+- in a container of Ubuntu 20.04, the glibc 2.31 floor, on the release host (the image is named by its digest, and goes again), and on an arm64 host that did not build it (`CRANE_CHECK_ARM64`), in a home directory of its own: the installer from <https://crane.casa/install>, with `--version` and without, `crane --version`, a page, the sums of every published file, and [the C example](../examples/c-consumer/main.c) against the library, by pkg-config;
+- on a Mac that did not build it (`CRANE_CHECK_MAC`), in a home directory of its own: the installer, `crane --version`, a page, the C example, `codesign --verify --strict`, and `spctl`, which has to answer `accepted` and `source=Notarized Developer ID`.
 
-**Linux** (a container with nothing of Crane or Zig: Ubuntu 20.04 is the glibc 2.31 floor):
+**By hand, on a new account of a Mac** (System Settings, Users & Groups), Apple silicon and once an Intel Mac or Rosetta: download the macOS asset with Safari and run its `bin/crane` from Finder's extracted folder. Gatekeeper opens it with no warning.
 
-```bash
-docker run --rm -it ubuntu:20.04 bash -c '
-  apt-get update -qq && apt-get install -y -qq curl ca-certificates >/dev/null &&
-  curl -fsSL https://crane.casa/install | bash -s -- --components=cli,lib,symbols --crash-reports=off &&
-  ~/.local/bin/crane --version &&
-  timeout -s INT 20 ~/.local/bin/crane "data:text/html,<script>console.log(\"ran\", 6*7)</script>" --remote-debugging-port=0 --mcp-port=0 | grep "ran 42"'
-```
-
-(and `--platform linux/arm64` on an arm64 host for linux-arm64). Both also: `sha256sum -c` of a hand download against `SHA256SUMS.txt`, and a C program linked against the library asset as [docs/embedding.md, "Embedding Crane from C"](embedding.md#embedding-crane-from-c) shows, printing `ran 42`.
+**From the release before it** (`step check`, on both Linux hosts): that one is installed, a page keeps something in a profile (`--user-data-dir`), then the installer is run without `--version`. `crane --version` says the new version, and everything is there that the page had kept: localStorage, cookies, IndexedDB, the Cache API. `--rollback` goes back, and the older program still opens that profile. Main of 2026-12-25 opens what 0.1.0 wrote, and 0.1.0 what main wrote after it.
 
 ## README, CHANGELOG and crane-www
 
-- README.md and CHANGELOG.md carry `{{RELEASE_DATE}}`, `{{GEN_*}}`, `{{LP_*}}` and `{{PERF_*}}` placeholders, for the generation (its numbers as `wpt-progress` prints them, which are the results site's), the Lightpanda comparison and the performance round measured at the release commit ([Preconditions](#preconditions)); main fills them in the final docs commit before tagging, and `grep -rn '{{' README.md CHANGELOG.md` prints nothing after.
+- README.md and CHANGELOG.md carry `{{RELEASE_DATE}}`, `{{GEN_*}}`, `{{LP_*}}` and `{{PERF_*}}` placeholders, for the generation (its numbers as `wpt-progress` prints them, which are the results site's), the Lightpanda comparison and the performance round measured at the release commit ([Preconditions](#preconditions)); main fills them in the final docs commit before tagging. A placeholder is `{{NAME}}`, in capitals. `step numbers` names each that is left in any page, and a release with one ends before it builds anything. The pages with placeholders are on a branch of their own until that day: on main a reader would see them.
+- **CHANGELOG.md's section `## [X.Y.Z] - <date>` is the release's page on GitHub** (GitHub #1500), whole: what is new first, then what broke, for a reader who has the release before it. Its links to files of the repository lead to the tag there, and each of its paragraphs is one line there, since GitHub shows every line end of a release's notes. It may have 100,000 characters; GitHub takes 125,000 for the notes, of which the assets and the install text need some thousand. `crane_release changes vX.Y.Z --repo=<checkout>` prints what the page will say, or what is missing; the release and its dry run read it before they build anything.
 - crane-www (`~/projects/crane-www`, its own repository; its README and DESIGN.md say how): the release is drafted on its `release-X.Y` branch with the same placeholders; main fills them, checks `grep -rn '{{' index.html get-started releases sitemap.xml` prints nothing, merges it and publishes the site after the GitHub release exists (its links name the tags), then tags it `vX.Y.Z`.
 
 ## After the release
 
-- **Main's next version** ([ruling rel01-2] R3): on main, build.zig.zon's `.version = "0.2.0-dev"` (the one edit; `zig build test` runs the lint), merged as any change.
-- **GitHub housekeeping**, with `gh` as an owner of crane-casa/crane:
-
-```bash
-R=repos/crane-casa/crane
-# Close the milestone and open the next patch milestone.
-N=$(gh api "$R/milestones?state=all" -q '.[] | select(.title=="X.Y") | .number')
-gh api -X PATCH "$R/milestones/$N" -f state=closed
-gh api "$R/milestones" -f title=X.Y.1 -f description="Patch releases of X.Y, from the X.Y branch"
-# Protect the release branch: changes only through pull requests, no force-push or deletion.
-gh api -X PUT "$R/branches/X.Y/protection" --input - <<'JSON'
-{"required_status_checks": null, "enforce_admins": true,
- "required_pull_request_reviews": {"required_approving_review_count": 0},
- "restrictions": null, "allow_force_pushes": false, "allow_deletions": false}
-JSON
-# Private vulnerability reporting, which SECURITY.md points to.
-gh api -X PUT "$R/private-vulnerability-reporting"
-```
-
-The protection asks for no approving review (`required_approving_review_count: 0`, as main applied to `0.1` on 2026-12-15): with one maintainer, `enforce_admins` plus one required approval would block every patch release, since GitHub never lets an author approve their own pull request.
+- **Main's next version** ([ruling rel01-2] R3): on main, build.zig.zon's `.version` is the next minor version's pre-release, `"0.3.0-dev"` after 0.2.0 (the one edit; `zig build test` runs the lint), merged as any change.
+- **The milestone and the branch** (`step after`): the milestone `X.Y` is closed - the next minor version's is open already, and there is none for patches (below) - and the branch `X.Y` protected: changes by pull request alone, for administrators too, no forced push, no deletion. The protection asks for no approving review (as main applied it to `0.1` on 2026-12-15): with one maintainer, one required approval would block every patch release, since GitHub never lets an author approve their own pull request.
+- **Private vulnerability reporting**, which SECURITY.md points to, is on since 0.1.0 (`gh api repos/crane-casa/crane/private-vulnerability-reporting`).
 
 ## Patch releases
 
@@ -387,7 +356,7 @@ Each release build writes how much of the profile its program still has beside i
 
 ### The release notes
 
-The "## Changes since <previous>" section is built at publish time ([`tools/release/changes.zig`](../tools/release/changes.zig), `render`) from the first-parent commits of the window, and the notes are the merge commits' own trailers, written by the integrator at merge time ([docs/agents/working-on-crane.md](agents/working-on-crane.md), "The release note on every merge"):
+A release's are its section of CHANGELOG.md ([above](#readme-changelog-and-crane-www)). A nightly's "## Changes since <previous>" section is built at publish time ([`tools/release/changes.zig`](../tools/release/changes.zig), `render`) from the first-parent commits of the window, and the notes are the merge commits' own trailers, written by the integrator at merge time ([docs/agents/working-on-crane.md](agents/working-on-crane.md), "The release note on every merge"):
 
 ```
 Release-note-category: New|Breaking|Performance|Correctness|Fixes|Internal
@@ -401,7 +370,7 @@ Release-note: **Short bold lead** (#123): one plain sentence a user can read.
 - **The public-text guard** is the one that cleans commit subjects (`changes.leaks`): no lane name, ruling id, host, local path, queue number, warm slot or process word, and no note line that starts with `#`. A note that fails it is **refused at publish**: it is never printed, and its merge falls back as an untrailered one.
 - **A merge with no usable trailer** (every merge before 2026-12-17, and any the integrator forgets) falls back to its cleaned subject under "### Other changes", and the publish step prints `WARNING release notes: commit <sha> (<subject>): <why>` for each one in the nightly's log, so a gap is never silently flat. A direct commit that cleans to tooling (docs, tests, merge-gate and the like) is left out without a warning.
 - A window with no trailer at all still asks the written-summary seam (`prose.zig`, the model on OpenRouter) for the summary above the lines, as before; one trailered merge turns the seam off for that nightly. The seam stays only for those old windows.
-- **The check before a merge**: `merge_gate --check-message=<file>` on the drafted merge message (tools/merge_gate.zig). It uses `changes.checkMessage`, the code the publish step runs.
+- **The check before a merge**: `merge_gate --check-message=<file>` on the drafted merge message (tools/merge_gate.zig). It uses `changes.checkMessage`, the code the publish step runs, and it alone refuses a note that names one or two of Chrome, Firefox and Safari and not all three (the user, 2026-12-26): the publish step prints such a note, because a merge that is made keeps it.
 
 ### Release host prerequisites
 
@@ -414,28 +383,30 @@ Release-note: **Short bold lead** (#123): one plain sentence a user can read.
 
 A run has nine builds: the package check, and the program and the library of each of the four targets. None needs another one, and a release build is one thread for most of its time, so each host makes all of its own at once, as far as its memory goes ([`tools/release/phases.zig`](../tools/release/phases.zig); `tests/release/nightly_phases_test.zig` pins it). The two hosts work beside each other.
 
-- **Memory decides.** A build starts when what it takes at its peak is free (the last column below; `program_memory_gb` and `library_memory_gb`, [`tools/release/targets.zig`](../tools/release/targets.zig)). What is free is what the host says it has available, less what the builds under way have yet to take of theirs ([`tools/release/host_memory.zig`](../tools/release/host_memory.zig)). A build that does not fit waits until another one ends, and the log says for what; a host that has room for none of them makes one at a time. The programs start before the libraries: a program is optimized as a whole after its compile, and takes longer.
+- **Memory decides.** A build starts when what it takes at its peak is free (the last column below; `program_memory_gb` and `library_memory_gb`, [`tools/release/targets.zig`](../tools/release/targets.zig)). What is free is what the host says it has available, less what the builds under way have yet to take of theirs ([`tools/release/host_memory.zig`](../tools/release/host_memory.zig)). A build that does not fit waits, and the log says for what. The host is asked again when another build ends and every minute, because the lanes' builds give memory back too; a host that has room for none of them makes one at a time. The programs start before the libraries: a program is optimized as a whole after its compile, and takes longer.
 - **The figures are kept true by the log.** Each build's last line has its time and what its largest process held; a `WARNING` says when that is more than is kept free for it.
 - **A target's two builds share its cache**, `/opt/crane/cache/<target>`: what both need - the generator of the startup snapshot, the C and C++ objects - is made by the one that comes first, and the other waits for it. Each target's files go to a directory of its own, `/opt/crane/src/zig-out/<target>`.
 - **A host is given back when its last build is over.** The checks, the smoke, the archives, the symbols and the upload come after, one target at a time, and hold no window up. The macOS host's part is one command over there, `crane_release build-target macos-arm64,macos-x86_64 --hold`, which gives that host's window queue back itself.
 - **A failure stops nothing else**: the other builds go on, and nothing is published.
 - **The log** says in each line which target it is about. What a build writes is in a file of its own while it runs, `crane-<tag>-<target>-<program|library>.build.log` among the run's assets (`~/crane-release-assets/builds/<tag>.staging/`, on the Mac `~/crane-release-assets/dist/`); a failed build's stands in the nightly's log whole and in one piece, whichever host it was on.
 
-Every target of 88c769fb5, made anew by the dry run of 2026-12-25 beside the lanes' builds, with 96 GB free on the Linux host when it began and 39 GB on the Mac:
+The nightly of 2026-12-26 (5789253c5), with 104 GB free on the Linux host when it began, 45 GB on the Mac, and no other build on the Linux host until 2:50 AM:
 
 | Build | Minutes | The most that one process held | Kept free |
 | :--- | ---: | ---: | ---: |
-| Package check | 4 | 7,970 MB | 13 GB |
-| linux-arm64, program | 32 | 31,657 MB | 35 GB |
-| linux-arm64, library | 23 | 32,500 MB | 35 GB |
-| linux-x86_64, program | 30 | 27,484 MB | 31 GB |
-| linux-x86_64, library | 24 | 20,823 MB | 23 GB |
-| macos-arm64, program | 20 | 26,738 MB | 31 GB |
-| macos-arm64, library | 19 | 18,878 MB | 21 GB |
-| macos-x86_64, program | 25 | 14,519 MB | 16 GB |
-| macos-x86_64, library | 15 | 16,360 MB | 18 GB |
+| Package check | 4 | 8,420 MB | 13 GB |
+| linux-arm64, program | 29 | 32,607 MB | 35 GB |
+| linux-arm64, library | 23 | 33,554 MB | 35 GB |
+| linux-x86_64, program | 26 | 26,281 MB | 31 GB |
+| linux-x86_64, library | 17 | 21,797 MB | 23 GB |
+| macos-arm64, program | 24 | 24,623 MB | 28 GB |
+| macos-arm64, library | 21 | 23,872 MB | 27 GB |
+| macos-x86_64, program | 24 | 13,574 MB | 16 GB |
+| macos-x86_64, library | 21 | 14,843 MB | 18 GB |
 
-It took 59 minutes from its start to its last asset, and held the Linux host for 53 of them and the Mac for 54. On the Linux host it had 67 GB in use at most. The nightly of the same commit, an hour later and still one build after another, held the Linux host for 2 hours 16 minutes and the Mac for 79; the one of the day before had held the Linux host for 3 hours 34.
+It was published after 49 minutes, and held the Linux host for 41 of them and the Mac for 46. Beside the lanes' builds the same work took 93 minutes on 2026-12-25 (a dry run of dd86baa82). One build after another, as it was until that day, the nightly held the Linux host for 2 hours 16 minutes and the Mac for 79, and the night before the Linux host for 3 hours 34.
+
+What is kept free is at least a twentieth more than the most that a build of its kind has held in any run (`tests/release/targets_test.zig` has the most of each). The same build holds more on one day than on another: the macos-x86_64 library took 13,309 MB, 16,904 MB and 14,843 MB in three runs of 2026-12-25 and 12-26.
 
 ### Dry runs keep their assets apart
 
@@ -469,7 +440,7 @@ The user decided this on 2026-12-09 ("go 1+2"; lane drain1). Before, a dry run h
   - Queued windows do not count: the dry run's hold stops any drain there, so its builds wait only for the running window.
   - When no Mac can take it, the dry run stops at once and names each Mac's reason (`tools/release/nightly_hold.zig` `chooseMac`).
   - It holds only those two hosts, under `nightly-dryrun`.
-- **The nightly is unchanged.** It keeps linux-1, macos-1.local (`CRANE_MAC_HOST`), its timer and the CI runner, and it ignores `CRANE_MAC_HOSTS`.
+- **The nightly** builds on the Linux host that is free at 2:00 AM, or is free first: the timer of each starts `tmp/remote/crane-pick.sh`, and one of them starts the nightly on the host that it chose. Its macOS targets are built on macos-1.local (`CRANE_MAC_HOST`); it ignores `CRANE_MAC_HOSTS`.
 - **A dry run prepares the release root as the nightly does.** It makes the `zig-lib` and `v8` links and the caches (`tools/release/targets.zig` `prepareRoot`). Until 2026-12-09 a dry run only named them, so the first dry run on a fresh root would have found neither.
 - **The hosts that can take one**, set up on 2026-12-09:
   - Linux: linux-1, and linux-2 (root made `/opt/crane`; its Sentry files and sentry-cli were copied from linux-1, host to host, mode 0600).

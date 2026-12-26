@@ -24,7 +24,7 @@ pub const BrowserStore = struct {
     /// The permission store entries of the origins themselves (Permissions 5.2
     /// steps 6-7): what the browser has answered to a page that asked. A client's
     /// word goes before one, and when the client takes its word back the entry
-    /// stands, as in Chrome 160.
+    /// stands.
     answered: OverrideStore,
     entries: std.ArrayListUnmanaged(Entry) = .empty,
 

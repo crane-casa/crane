@@ -42,7 +42,7 @@ Crane runs WPT tests for all implemented WHATWG specifications:
 ### Prerequisites
 
 1. **V8 JavaScript Engine** - V8 16.0.141.32 (Chrome 160's) with ICU, as
-   Crane's static archives in `jsengines/v8/16.0.141.32-1/`, built for this
+   Crane's static archives in `jsengines/v8/16.0.141.32-2/`, built for this
    host (macOS arm64 or Linux x86-64) against Chromium's own libc++, with ICU's
    code and data linked in (no icudtl.dat beside the binary). A system V8
    (Homebrew's, a distribution's) is never linked.
@@ -50,7 +50,7 @@ Crane runs WPT tests for all implemented WHATWG specifications:
    # Builds and installs the archives (~25 GB of disk while it builds)
    scripts/build-v8.sh all
 
-   # Or copy jsengines/v8/16.0.141.32-1/ from a host of the same OS
+   # Or copy jsengines/v8/16.0.141.32-2/ from a host of the same OS
    # and check it against its SHA256SUMS
    ```
 
@@ -159,6 +159,20 @@ zig build wpt -- url/url-constructor.any.js
 # Run tests matching a pattern
 zig build wpt -- streams/readable-streams/
 ```
+
+### With a Collection Wherever Memory Is Asked For
+
+V8 collects where something is allocated and no room is left: in the middle of any function of the V8 adapter, but once in millions of its calls. A function that has an object by a handle that keeps nothing, or by its address, and allocates before it reads it, works in every test and ends the browser on some page, some day (GitHub #1645). These two options build a runner that collects at one in so many of the places where the adapter allocates:
+
+```bash
+# The young generation, at one place in 12
+zig build wpt-runner -j2 -Dv8-collect-young=12
+
+# Everything, at one place in 80: slower, and it finds more in fewer files
+zig build wpt-runner -j2 -Dv8-collect-full=80
+```
+
+The bug-finding runner takes them too. Only the files that end in a crash say something: each is one that a page can meet. The numbers of subtests and the times of such a run are nobody's.
 
 ## Understanding Results
 

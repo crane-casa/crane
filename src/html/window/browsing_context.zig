@@ -1303,6 +1303,17 @@ pub const BrowsingContext = struct {
         return current;
     }
 
+    /// Whether the client of this navigable's tab emulates a touch screen, and
+    /// whether a phone: a page made from now on has the names on its objects
+    /// that go with it (runtime.Emulates; GitHub #145).
+    pub fn emulatesTouch(self: *BrowsingContext) bool {
+        return self.getTop().host_overrides.hasTouch();
+    }
+
+    pub fn emulatesPhone(self: *BrowsingContext) bool {
+        return self.getTop().phone != null;
+    }
+
     /// The system visibility state of this navigable's traversable navigable
     /// (HTML 6.2): what "set the initial visibility state" gives a document
     /// it makes active.

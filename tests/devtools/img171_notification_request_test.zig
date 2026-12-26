@@ -1,10 +1,11 @@
 //! Notification.requestPermission() (GitHub #1464): a page that asks is answered,
 //! by its promise and by the callback that older pages give, with what a client has
-//! said of the origin; and where no client has, as headless Chrome answers it, for
-//! nobody is there to be asked: "denied", from then on.
+//! said of the origin; and where no client has, for nobody is there to be asked:
+//! "denied", from then on.
 //!
-//! What the pages are told is what Chrome 160.0.8195.19 (headless, x86-64 Linux)
-//! told the same scripts.
+//! Chrome 160.0.8195.19 (headless, x86-64 Linux) told the same scripts the same.
+//! Firefox 162, headless, says "default" where nobody has said anything, and Safari
+//! has no mode without a window. All three call the callback before the promise.
 
 const std = @import("std");
 const testing = std.testing;

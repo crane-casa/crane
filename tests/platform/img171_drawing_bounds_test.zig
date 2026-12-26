@@ -21,8 +21,11 @@ fn draw(text: []const u8) !platform.DecodedImage {
     return svg.decode(testing.allocator, text, checks.limits);
 }
 
+/// Draws `text` for its work to be counted: in libc's memory, as `readHeader` does (`metadata` names it), and not in the test's, which takes a stack for each
+/// block that is asked for or given back.
 fn drawAndDrop(text: []const u8) !void {
-    (try draw(text)).free(testing.allocator);
+    const memory = std.heap.c_allocator;
+    (try svg.decode(memory, text, checks.limits)).free(memory);
 }
 
 fn readHeader(text: []const u8) !void {
@@ -57,6 +60,7 @@ test "many edges on one line take the work of as many, and not of their square" 
     defer some.deinit(testing.allocator);
     var twice = try dashes(40_000);
     defer twice.deinit(testing.allocator);
+    try expectWhole(twice.items);
     const one = try instruction_count.of(drawAndDrop, .{some.items});
     const two = try instruction_count.of(drawAndDrop, .{twice.items});
     if (two > one * 28 / 10) {
@@ -85,7 +89,7 @@ test "a drawing of more steps than it may have has its size and nothing in it, a
     try expectNothing(many.items, 10, 20_000);
     const read = try instruction_count.of(readHeader, .{many.items});
     const drawn = try instruction_count.of(drawAndDrop, .{many.items});
-    if (drawn > 6 * read) {
+    if (drawn > 2 * read) {
         std.debug.print("{d} instructions to read it, and {d} to find that it is not drawn\n", .{ read, drawn });
         return error.TestUnexpectedResult;
     }
@@ -340,7 +344,7 @@ test "dashes with nothing to be seen of them are work, and are counted before it
         try expectNothing(text.items, 10, 10);
         const read = try instruction_count.of(readHeader, .{text.items});
         const drawn = try instruction_count.of(drawAndDrop, .{text.items});
-        if (drawn > 3 * read) {
+        if (drawn > 2 * read) {
             std.debug.print("{d} instructions to read it, and {d} to find that it is not drawn\n", .{ read, drawn });
             return error.TestUnexpectedResult;
         }
@@ -364,6 +368,9 @@ test "each allocation of a drawing that fails is an OutOfMemory, with nothing le
     try expectWhole(everything);
     const asked = try checks.sweepAllocations(svg, everything);
     try testing.expect(asked > 60);
+    // An empty element ends even where its beginning has stopped the reader.
+    _ = try checks.sweepAllocations(svg, "<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+    _ = try checks.sweepAllocations(svg, "<svg xmlns=\"http://www.w3.org/2000/svg\"><symbol id=\"a\"><g/></symbol><foreignObject><svg/></foreignObject><use href=\"#a\"/></svg>");
 }
 
 /// A figure of 90 corners that crosses itself, so that the edges change places from line to line.

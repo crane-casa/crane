@@ -59,9 +59,10 @@ const Hook = struct {
 
 const new_page = "{\"url\":\"about:blank\",\"isolatedContext\":\"own\"}";
 
-/// How many browser contexts there are beside the default one.
+/// How many browser contexts there are beside the default one. (The server's own thread takes what nobody waits for: it is kept from the answer.)
 fn contexts(h: *Harness) !usize {
-    var answer = try h.mcp_server.session.client.call("Target.getBrowserContexts", "{}", "", 5000);
+    defer h.letGo();
+    var answer = try h.hold().client.call("Target.getBrowserContexts", "{}", "", 5000);
     defer answer.deinit();
     return (answer.result() orelse return error.NoContexts).object.get("browserContextIds").?.array.items.len;
 }
@@ -74,11 +75,15 @@ test "bst598 isolated context: whichever command of new_page fails, its context 
         var h: Harness = .{};
         try h.start();
         defer h.stop();
-        const session = h.mcp_server.session;
-        // The tool asks nothing before it makes the context.
-        hook = .{ .under = session.allocator, .client = &session.client, .at = session.client.next_id + @as(i64, @intCast(command)), .way = way };
-        session.allocator = hook.allocator();
-        session.client.allocator = hook.allocator();
+        {
+            const session = h.hold();
+            defer h.letGo();
+            // The first page is set up now, and the server's own thread has nothing to send any more. Nor has the tool, before it makes the context.
+            try session.catchUp();
+            hook = .{ .under = session.allocator, .client = &session.client, .at = session.client.next_id + @as(i64, @intCast(command)), .way = way };
+            session.allocator = hook.allocator();
+            session.client.allocator = hook.allocator();
+        }
         if (h.tool("new_page", new_page)) |answer| try testing.expect(answer.is_error) else |_| {}
         try testing.expect(hook.done);
         if (way != .no_memory) continue;

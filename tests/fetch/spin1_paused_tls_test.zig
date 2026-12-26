@@ -28,7 +28,8 @@
 //!
 //! The assertion counts what the loop records - its turns, one per wait -
 //! over at least `paused_ms` (a lower bound: a loaded host only lengthens
-//! it), never a time; the give-up limits are tests/support/give_up's.
+//! it), never a time: they stop (`expectAsleep`). The give-up limits are
+//! tests/support/give_up's.
 
 const std = @import("std");
 const testing = std.testing;
@@ -52,11 +53,11 @@ const body_len: u64 = 16 * 1024 * 1024;
 /// has paused: under the bound, so the thread itself never stops at it.
 /// The bound cases' server holds it at the bound.
 const hold_at: u64 = 1024 * 1024;
-/// How long, at least, the thread is watched with every transfer paused.
+/// How long, at least, one look at the thread is, with every transfer paused.
 const paused_ms: u64 = 300;
-/// The turns it may take meanwhile: none is due - no timer, no post, no
-/// socket it reads - but a turn that was under way as the look began.
-const max_paused_turns: u64 = 2;
+/// How many looks a thread that is to sleep gets until it takes no turn in
+/// one. The second is enough unless the host leaves the thread no processor.
+const most_looks = 20;
 /// Body bytes past what the client has taken that the server must have
 /// handed to TLS before the look: then they are on their way, and the
 /// paused connection's socket is readable (an HTTP/2 DATA frame the server
@@ -188,10 +189,33 @@ fn turnsWhilePaused(thread: *NetworkThread) u64 {
     return thread.turns.load(.acquire) - before;
 }
 
+/// The thread sleeps while every transfer is paused: its turns stop. A thread
+/// that polls the socket of a paused transfer turns in every slice of time
+/// that it is given, and so in every look.
+///
+/// How many turns the first look has says nothing, for it has what was still
+/// due as it began. Traced (GitHub #1781, x86-64 Linux):
+/// - what the thread has not come to yet. It applies the pause half a
+///   millisecond before the look on a machine that has time, and in it when
+///   the thread has just lost its processor: the test's wait for a turn ends
+///   at one for bytes, too.
+/// - curl's timer 200 ms after it began the connection, when it would try the
+///   server's next address (CURLOPT_HAPPY_EYEBALLS_TIMEOUT_MS). It stays when
+///   the first address has answered.
+/// - the network thread's own limit for a request that waits for an HTTP/2
+///   session (scheduler.zig `session_wait_ns`), 300 ms after the request was
+///   handed over. It stays when the request has its session.
+/// Each comes once. The 320 looks that began behind the pause's turn had no
+/// others than the two timers' turns: the socket of a paused transfer is not
+/// polled, so a frame that comes late wakes nobody.
 fn expectAsleep(label: []const u8, thread: *NetworkThread) !void {
-    const turns = turnsWhilePaused(thread);
-    if (turns > max_paused_turns) std.debug.print("spin1 {s}: the network thread turned {d} times in at least {d} ms with its only transfer paused and the peer's bytes waiting (at most {d} expected)\n", .{ label, turns, paused_ms, max_paused_turns });
-    try testing.expect(turns <= max_paused_turns);
+    var turns: [most_looks]u64 = undefined;
+    for (&turns) |*taken| {
+        taken.* = turnsWhilePaused(thread);
+        if (taken.* == 0) return;
+    }
+    std.debug.print("spin1 {s}: the network thread turned {any} times in {d} looks of at least {d} ms, one after the other, with its only transfers paused and the peer's bytes waiting\n", .{ label, turns, most_looks, paused_ms });
+    return error.TheNetworkThreadDoesNotSleep;
 }
 
 /// The agent takes nothing: the thread stops reading at the bound, the
@@ -290,4 +314,52 @@ test "a reader that pauses on an HTTPS HTTP/1.1 connection: the network thread w
 test "a reader that pauses on an HTTP/2 connection: the network thread waits until it unpauses" {
     if (!http2 or !kit.trust.enabled) return error.SkipZigTest;
     try readerPaused("paused reader, HTTP/2", .h2);
+}
+
+// A reader that has paused, and an upload beside it on its connection: the
+// upload arrives, and the thread sleeps again after it (GitHub #1633).
+test "an upload beside a reader that has paused on an HTTP/2 connection arrives, and the network thread waits again" {
+    if (!http2 or !kit.trust.enabled) return error.SkipZigTest;
+    try network.globalInit();
+    defer network.globalCleanup();
+    var setup: Setup = undefined;
+    try setup.init(.h2, hold_at);
+    defer setup.deinit();
+    const job = try setup.start();
+    try setup.pumpUntil("the body's first part", struct {
+        fn f(s: *Setup) bool {
+            return s.collect.bytes == hold_at;
+        }
+    }.f);
+    const thread = setup.thread();
+    const before = thread.turns.load(.acquire);
+    setup.scheduler.pause(job);
+    try waitUntil("the turn that applies the pause", Turned{ .thread = thread, .past = before }, Turned.reached);
+
+    const upload = try testing.allocator.alloc(u8, 2 * 1024 * 1024);
+    defer testing.allocator.free(upload);
+    @memset(upload, 'u');
+    var url_buf: [128]u8 = undefined;
+    var request = setup.request;
+    request.url = try setup.server.url(&url_buf, "/upload");
+    request.method = "POST";
+    request.body = upload;
+    var answer: Collect = .{};
+    const upload_job = try setup.scheduler.startStreaming(testing.allocator, &request, answer.client());
+    // The server counts a request when its last byte has come.
+    try setup.pumpUntil("the upload to arrive whole", struct {
+        fn f(s: *Setup) bool {
+            return s.server.requests.load(.acquire) == 2;
+        }
+    }.f);
+    // Its answer is as long as every body here: this reader pauses too.
+    const later = thread.turns.load(.acquire);
+    setup.scheduler.pause(upload_job);
+    try waitUntil("the turn that applies the second pause", Turned{ .thread = thread, .past = later }, Turned.reached);
+    setup.server.release();
+    try waitUntil("the peer's bytes past the pauses", Ahead{ .server = setup.server, .taken = hold_at + answer.bytes }, Ahead.reached);
+    try expectAsleep("paused reader beside an upload, HTTP/2", thread);
+    setup.scheduler.unpause(job);
+    setup.scheduler.unpause(upload_job);
+    try setup.drain();
 }

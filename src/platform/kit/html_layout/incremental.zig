@@ -1186,6 +1186,16 @@ const Pass = struct {
         return false;
     }
 
+    /// Debug builds: whether a report of this pass says something of the attributes of box `index`'s element, or of what is read of them
+    /// besides the style: its box is made again for that, before its style is looked at or behind it, or right then with its level
+    /// (`readLevel`). None is noted for the question, since a release build asks nothing here.
+    fn attributesTold(self: *const Pass, index: Index) bool {
+        const box = self.tree.get(index);
+        if (!box.flags.reads_attributes) return false;
+        for (self.doc.reports.items) |report| if (report.reason == .attribute and report.node.id == box.node.id) return true;
+        return false;
+    }
+
     /// Debug builds: box `index`, whose node the source answered unchanged
     /// (LayoutSource.styleChanged false), read in full - its style, which
     /// pseudo-element boxes it has, theirs and their generated text - must
@@ -1210,7 +1220,12 @@ const Pass = struct {
             std.debug.panic("html_layout: styleChanged answered unchanged for a node with no style now ({t})", .{node_kind});
         }
         if (index == tree.root) value = box_tree.Builder.rootStyle(&value);
-        if (!style_mod.sameStyle(tree.nodeStyle(index), &value)) std.debug.panic("html_layout: styleChanged answered unchanged for a {t} whose style changed", .{node_kind});
+        if (!style_mod.sameStyle(tree.nodeStyle(index), &value)) {
+            // An element that shows its text in the place of its picture is laid out in another way, and its style says nothing of
+            // that: a report of its own does, for which its box is made again (GitHub #1713).
+            if (self.attributesTold(index)) return;
+            std.debug.panic("html_layout: styleChanged answered unchanged for a {t} whose style changed", .{node_kind});
+        }
         switch (node_kind) {
             .element => {
                 if (self.skipsContents(index) or tree.get(index).isSizeContainer()) return;
@@ -1628,6 +1643,7 @@ const Pass = struct {
             tree.invalidateOverflow(index);
         }
         const moves_only = isLaidOutAs(old, new);
+        const aligns_anew = old.aligns_blocks != new.aligns_blocks or (new.aligns_blocks and old.text_align != new.text_align);
         tree.styles.release(self.allocator, old);
         if (moves_only) return;
         try self.markLayout(index);
@@ -1656,9 +1672,13 @@ const Pass = struct {
         // So a table does of its parts' how wide and how high they are to be.
         if (tree.get(index).part().isInTable()) if (tree.tableOf(index)) |around| try self.markLayout(around);
         if (tree.get(index).isFrame()) return self.layOutBlocksOf(index);
-        // An inline box places no block, but a table of nobody's in it does, whose style is made from this one (`restyleLevel`).
+        // An inline box places no block, but it says where in the room beside them those in it stand (`block.alignedBeside`); and a table of nobody's in
+        // it places some, whose style is made from this one (`restyleLevel`).
         var it = tree.children(index);
-        while (it.next()) |child| if (tree.get(child).isWrapper()) self.layOutBlocksOf(child);
+        while (it.next()) |child| {
+            const c = tree.get(child);
+            if (c.isWrapper()) self.layOutBlocksOf(child) else if (aligns_anew and c.isFrame()) tree.mark(child);
+        }
     }
 
     /// What box `index` is told of its table where it is one or a part of one: `restyle`.

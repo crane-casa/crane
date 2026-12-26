@@ -615,6 +615,11 @@ pub const Layout = struct {
             self.clean_reads += 1;
             return doc;
         }
+        // One of its boxes is being read, and the source reads the layout to say something about it: that has it as it stands (moved.zig `Moves.ask`).
+        if (doc.moves.asking) {
+            @branchHint(.cold);
+            return doc;
+        }
         doc.clean = false;
         const now = source.revision(src, document);
         if (doc.revision) |was| {
@@ -1586,4 +1591,5 @@ test {
     _ = @import("alternative_test.zig");
     _ = @import("floats_test.zig");
     _ = @import("heights_test.zig");
+    _ = @import("breaks_test.zig");
 }

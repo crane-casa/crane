@@ -1,6 +1,7 @@
 //! Subprocess fixture for tests/cli/crash_handler_test.zig: exercises the real
 //! panic handler and fatal signal handler in a standalone binary built with
-//! `strip = false`.
+//! `strip = false`, and in one built without debug information, whose traces the
+//! first one's names are read into (crash_handler_test.zig, "(1453)").
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -16,6 +17,10 @@ pub const panic = crash_handler.PanicHandler(build_info);
 pub const debug = struct {
     pub const handleSegfault = segfaultHandler;
 };
+
+// As the programs that run Crane (tools/crane.zig): a trace without debug
+// information too.
+pub const std_options: std.Options = .{ .allow_stack_tracing = true };
 
 /// The pool tools' fatal path (gc_bench, perf_bench, the WPT runners: Zig
 /// std's segfault handler) instead of the CLI's: the `tool-*` modes, which
@@ -303,6 +308,12 @@ fn panicOnNetworkThread() void {
     triggerPanic();
 }
 
+/// The pool tools' panic: their `pub const panic` is
+/// FullPanic(BoundedStdHandler(n).panic).
+noinline fn triggerToolPanic() noreturn {
+    crash_handler.BoundedStdHandler(2).panic("intentional tool panic", null);
+}
+
 noinline fn triggerNullRead() noreturn {
     const p: *allowzero volatile u8 = @ptrFromInt(0x10);
     _ = p.*;
@@ -388,6 +399,10 @@ pub fn main(init: std.process.Init) !void {
         triggerFaultWithBadFrame();
     } else if (std.mem.eql(u8, args[1], "hang-stderr") or std.mem.eql(u8, args[1], "tool-hang-stderr")) {
         faultWhileStderrIsHeld();
+    } else if (std.mem.eql(u8, args[1], "tool-fault")) {
+        triggerNullRead();
+    } else if (std.mem.eql(u8, args[1], "tool-panic")) {
+        triggerToolPanic();
     } else if (std.mem.eql(u8, args[1], "fault-stalled-report") or std.mem.eql(u8, args[1], "tool-fault-stalled-report")) {
         stall = .report;
         triggerNullRead();

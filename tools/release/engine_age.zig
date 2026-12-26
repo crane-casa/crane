@@ -29,7 +29,7 @@ pub const Version = struct {
     build: u32,
     patch: u32,
 
-    /// "16.0.141.32", and "16.0.141.32-1", as the archives of it are named.
+    /// "16.0.141.32", and "16.0.141.32-2", as the archives of it are named.
     pub fn parse(text: []const u8) ?Version {
         const numbers = text[0 .. std.mem.indexOfScalar(u8, text, '-') orelse text.len];
         var parts: [4]u32 = undefined;

@@ -2443,6 +2443,12 @@ pub fn realmIsSecureContext(context: *v8.Context) bool {
     return realm.secure_context;
 }
 
+/// What the tab emulated that `context`'s realm was made for (ContextData.emulates).
+fn realmEmulates(context: *v8.Context) runtime.Emulates {
+    const realm = @import("context_manager.zig").get(context) orelse return .{};
+    return realm.emulates;
+}
+
 /// Only codegen's scalar ByteString results use byte-to-code-unit
 /// conversion. With no table (or no entry), the existing conversion stays.
 /// Whether operation `fn_name` of `Interface` is [NewObject] (WebIDL 3.3.13:
@@ -3497,6 +3503,18 @@ pub fn V8Interface(comptime Interface: type) type {
                 }
             }
 
+            // What a page has while its tab emulates a phone or touch, of an interface that is no global's.
+            // hasdecl: codegen writes `emulated_properties` pub into the interfaces that have such a member, while its family is off the objects.
+            if (comptime @hasDecl(Interface, "emulated_properties") and !members_on_global_object) if (realmEmulates(context).any()) {
+                if (v8.v8_String_NewFromUtf8(isolate, "prototype", 9)) |key| {
+                    defer v8.v8_String_Dispose(key);
+                    if (v8.v8_Object_Get(@ptrCast(constructor), context, @ptrCast(key))) |prototype| {
+                        defer v8.v8_Value_Dispose(prototype);
+                        if (v8.v8_Value_IsObject(prototype)) installEmulatedProperties(context, @ptrCast(prototype));
+                    }
+                }
+            };
+
             return constructor;
         }
 
@@ -3684,6 +3702,20 @@ pub fn V8Interface(comptime Interface: type) type {
             if (comptime !@hasDecl(Meta, "secure_context_members")) return;
             if (realmIsSecureContext(context)) return;
             hideNames(isolate, context, object, Meta.secure_context_members);
+        }
+
+        /// What a page has while its tab emulates a phone or touch (GitHub #145; codegen unshipped_members.zig, `Member.back`), put on `object` -
+        /// this interface's prototype, or the global object of a Window. No template has them, so another page does nothing for them.
+        pub fn installEmulatedProperties(context: *v8.Context, object: *v8.Object) void {
+            // hasdecl: codegen writes `emulated_properties` pub into the interfaces that have such a member, while its family is off the objects.
+            if (comptime !@hasDecl(Interface, "emulated_properties")) return;
+            const emulates = realmEmulates(context);
+            inline for (Interface.emulated_properties) |row| if (@field(emulates, @tagName(row[3]))) {
+                const getter = v8.MemberFunction.of(.{ .kind = .getter, .name = row[0], .callback = PropertyGetterCallback(interface_name, row[1]).callback });
+                const setter_name: ?[]const u8 = row[2];
+                const setter: ?*const v8.MemberFunction = if (comptime setter_name) |setter_fn| v8.MemberFunction.of(.{ .kind = .setter, .name = row[0], .callback = makeSetterCallback(interface_name, setter_fn), .length = 1 }) else null;
+                _ = v8.v8_Object_DefineAccessor(object, context, getter, setter, v8.PropertyAttribute.None);
+            };
         }
 
         /// Register interface properties as own properties on an existing V8 object

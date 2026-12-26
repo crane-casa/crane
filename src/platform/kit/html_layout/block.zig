@@ -540,9 +540,10 @@ pub const FloatContext = struct {
         var x: f64 = undefined;
         while (true) {
             const l, const r = self.band(y, y + @max(h, 0.01), left_edge, right_edge);
-            // (Beside floats that are wider than the room there is as much of it as one without a width takes: Chrome and Firefox.)
-            const room = @max(0, r - l);
-            x = if (side == .left) l else l + room - w;
+            // Rule 7: one that has another beside it does not reach over the other side of what it is in, one without a width neither. (Safari; Chrome and
+            // Firefox put that one beside a float that is wider than what it is in.)
+            const room = r - l;
+            x = if (side == .left) l else r - w;
             // One that is wider than what it is in is where no float takes any of that.
             if (room >= w - 0.001 or (l <= left_edge and r >= right_edge)) break;
             y = goingDown(y, self.widerBelow(y) orelse break) orelse break;
@@ -554,9 +555,9 @@ pub const FloatContext = struct {
         // One with no width takes no room from a line (Blink and Gecko leave
         // it out of theirs too); where the next may begin, it says.
         if (w > 0 and h > 0) try edge.add(allocator, self, y, y + h, if (side == .left) x + w else -x);
-        // One that a negative margin makes less than nothing high ends where it begins, as in Chrome and Firefox: what clears it is not above what came before it.
-        const end = y + @max(0, h);
-        edge.bottom = @max(edge.bottom orelse end, end);
+        // (9.5.2: what clears it is below its "bottom outer edge", which is above its top one where a negative margin makes it less than nothing high. So
+        // it is in Safari; in Chrome and Firefox such a one ends where it begins.)
+        edge.bottom = @max(edge.bottom orelse y + h, y + h);
         self.last_top = y;
         self.count += 1;
         return .{ x, y };
@@ -1237,6 +1238,8 @@ pub const Midway = struct {
         level.result = .{ .top = Strut.of(box.margin[top]), .bottom = Strut.of(box.margin[bottom]) };
         const top_separated = bfc or border[top] > 0 or box.padding[top] > 0 or box.replaced != .no;
         const bottom_separated = bfc or border[bottom] > 0 or box.padding[bottom] > 0 or specified_height != null or box.replaced != .no;
+        // The floats that waited are at this box's top (`offerOf`), and no margin of what is below its own border or padding moves that (CSS 2 8.3.1).
+        if (top_separated and shares) available.floats.?.settle();
         // CSS 2 8.3.1: a box collapses through - its own top and bottom margins
         // adjoin - when it establishes no formatting context, has zero
         // min-height, a zero or auto height, no border or padding and no in-flow
@@ -2751,9 +2754,11 @@ noinline fn outerOf(ctx: *const Context, index: Index, sizes: ?*const Intrinsic)
 /// static position): its record (Tree.positioned) takes it.
 pub fn recordStatic(ctx: *Context, box: Index, static: box_tree.Static) Allocator.Error!void {
     const record = try ctx.tree.positioned.getOrPut(ctx.allocator, box);
-    const room = if (record.found_existing) record.value_ptr.room else static.room;
+    const before: box_tree.Static = if (record.found_existing) record.value_ptr.* else static;
     record.value_ptr.* = static;
-    record.value_ptr.room = room;
+    // (What it was placed with last is its last layout's.)
+    record.value_ptr.room = before.room;
+    record.value_ptr.filled = before.filled;
 }
 
 /// CSS 2 10.3.7 and 10.6.4: each absolutely positioned box, after the flow is
@@ -3134,6 +3139,7 @@ pub fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
         .y = 0,
         .x_edge = if (tree.get(tree.root).style.direction == .rtl) .last else .first,
         .room = tree.positioned.get(index).?.room,
+        .filled = tree.positioned.get(index).?.filled,
     };
     const origin_x, const origin_y = tree.contentOrigin(static.origin_box);
     // Moved with the relatively positioned inline boxes it was met in.
@@ -3176,12 +3182,19 @@ pub fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
     }
     // (Nor of what a height is stretched to.)
     if (style_mod.stretchesDown(style)) box.flags.needs_layout = true;
+    const fills_height = down and on_y.isFilledBy(box) and !by_ratio and style.height.kind == .auto;
+    // (Nor whether its insets make a size at all.)
+    const filled: box_tree.Static.Filled = .{ .across = fills_width, .down = fills_height };
+    if (filled != static.filled) {
+        tree.positioned.getPtr(index).?.filled = filled;
+        box.flags.needs_layout = true;
+    }
     // (It may be in a container whose columns are filled now: columns.zig, `takePlaced`.)
     const before = .{ ctx.placing, ctx.known, ctx.beside };
     defer ctx.placing, ctx.known, ctx.beside = before;
     ctx.placing = .{
         .width = if (fills_width) leaves_width else null,
-        .height = if (down and on_y.isFilledBy(box) and !by_ratio and style.height.kind == .auto) leaves_height else null,
+        .height = if (fills_height) leaves_height else null,
         .room = room,
         .room_down = room_down,
     };

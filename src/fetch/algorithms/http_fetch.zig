@@ -810,18 +810,13 @@ pub fn httpRedirectFetchStart(
 
 /// HTTP-redirect fetch after its recursive main fetch returned `response`,
 /// whose ownership passes in. Returns what HTTP-redirect fetch returns.
-pub fn httpRedirectFetchFinish(
-    allocator: Allocator,
-    params: *FetchParams,
-    response: *InternalResponse,
-) HttpFetchError!*InternalResponse {
+pub fn httpRedirectFetchFinish(params: *FetchParams, response: *InternalResponse) HttpFetchError!*InternalResponse {
     const request = params.request;
 
     // A response's URL list is the request's: it is what makes `redirected`
     // true and `url` the final URL. Network errors keep theirs empty.
     if (response.response_type != .@"error") {
-        for (response.url_list.items) |u| allocator.free(u);
-        response.url_list.clearRetainingCapacity();
+        response.clearUrls();
         for (request.url_list.items) |u| {
             response.addUrl(u) catch {
                 response.deinit();

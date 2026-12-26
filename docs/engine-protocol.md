@@ -594,9 +594,10 @@ entered per call.
   (`createWorldRealm` is NotSupported).
 - **Threads:** an agent is used only on the thread that made it - every
   operation that takes the agent, or a realm or value of it, runs there. The
-  one exception is `abortRunningScript`, which may be called from any thread
-  for as long as the agent lives (the host serialises it against the agent's
-  end with a lock of its own: html/worker_link.zig's `agent_lock`).
+  exceptions are `abortRunningScript` and `killAgent`, which may be called
+  from any thread for as long as the agent lives (the host serialises them
+  against the agent's end with a lock of its own: html/worker_link.zig's
+  `agent_lock`).
   `destroyAgent` runs on the agent's thread. Each worker makes its agent on a
   thread of its own with no other agent entered there, so that agent is its
   thread's host agent (`AgentRecord.host_agent`), and its end takes the
@@ -636,7 +637,7 @@ capability the branch compiles out.
 | `heap_statistics`, `heap_snapshots`, `diagnostic_counters` | native | unsupported | the diagnostics tier reports nothing |
 | `script_abort` | native (TerminateExecution) | unsupported - no public way to end a running script (JSContextGroupSetExecutionTimeLimit is SPI) | a script that never returns holds its agent's thread; the host's bound is outside the process (the WPT runner's stall watchdog) |
 | `script_interrupt` | native (Isolate::RequestInterrupt; abortInterruptedScript ended by CallCompleted / MicrotasksCompleted callbacks) | unsupported - the C API has no way into a running script | what a host on another thread asks of a running script (CDP's closeTarget, Page.navigate and Runtime.terminateExecution on a tab whose script never returns, GH #130) waits for the script to return |
-| `agent_kill` | native (`killAgent`: memory_limit.zig's killed state set from any thread, then Isolate::TerminateExecution - the end of an agent at its memory limit, without HostHooks.scriptExceededMemoryLimit; GH #161) | unsupported - no public way to end a running script, nor to refuse the agent's later ones | the host aborts the running script where it can (`abortRunningScript`) and stops its loop at the next task boundary; a script that never returns holds the agent's thread |
+| `agent_kill` | native (`killAgent`: memory_limit.zig's killed state set from any thread, then Isolate::TerminateExecution, and an interrupt that asks for it again for as long as anything of the agent runs, since V8 forgets a termination that native code meets in a call of its own (GH #1587) - the end of an agent at its memory limit, without HostHooks.scriptExceededMemoryLimit; GH #161; a tab's at the Browser's end, and a worker's: html/worker_link.zig) | unsupported - no public way to end a running script, nor to refuse the agent's later ones | the host aborts the running script where it can (`abortRunningScript`) and stops its loop at the next task boundary; a script that never returns holds the agent's thread |
 | `window_agent_microtask_queues` | native (one v8::MicrotaskQueue per similar-origin window agent - WindowRealmOptions.agent_cluster, a frame or popup made with 0 taking its parent's or creator's - every context of the agent's Window realms, their isolated worlds and ShadowRealms made with it (Blink: WindowAgent's queue, LocalWindowProxy::CreateContext); the queue is cppgc-managed in V8 15.7 and held by a Persistent until the agent's last realm ended and a checkpoint found it done; performMicrotaskCheckpoint runs the default queue then each window agent's, a script's or callback's clean up only its realm's; the adapter's suppression scopes count themselves so that the host checkpoints none while one is open; lane mtq1, GH #162, tests/v8/mtq1_window_agent_queues_test.zig, tests/html/mtq1_window_agent_state_test.zig) | unsupported - the adapter queues and checkpoints nothing itself (`microtask_checkpoint_control` unsupported, `queueMicrotask` NotSupported): the engine drains its own queue as its outermost call returns | every realm of an engine agent shares one queue: a checkpoint a termination ends discards every window agent's jobs, and a realm's clean up runs them all; the key is ignored |
 | `code_generation_checks` | native (ModifyCodeGenerationFromStringsCallback, AllowWasmCodeGenerationCallback) | unsupported - no hook before eval, the Function constructor or WebAssembly compilation compiles | the HostHooks below are never called: eval, Function and WebAssembly compile unchecked - CSP's 'unsafe-eval' / 'wasm-unsafe-eval' and Trusted Types' eval sink go unenforced (security-relevant) |
 | `html_constructor` | native (the construct callback's FunctionCallbackInfo::NewTarget; V8 makes the receiver first - Chrome's order) | unsupported - a JSObjectCallAsConstructorCallback is handed no NewTarget, so `super()` from a custom element class cannot reach the host | `HostHooks.htmlConstructor` is never called: HTMLElement and the other [HTMLConstructor] interfaces construct as their own constructors do, so custom element construction - `new MyElement()`, createElement of a defined name, an upgrade - is unavailable on iOS until JavaScriptCore's C API offers NewTarget |
@@ -709,9 +710,6 @@ the host has since it alone knows why a name stands for nothing - no import
 map has it, an entry of null, an address outside its folder; the engine makes
 the error and throws it. Null is neither: the host has no memory or no
 settings object, a TypeError in the engine's own words), `promiseRejectionTracker` (HostPromiseRejectionTracker, with
-the rejection reason), `reportPromiseJobException` (HTML HostEnqueuePromiseJob
-resolve a module specifier given the module's realm and base URL - null is
-the TypeError), `promiseRejectionTracker` (HostPromiseRejectionTracker, with
 the rejection reason, and a mark on one of a script whose errors are muted, of
 which the host tells the agent's inspector alone), `reportPromiseJobException` (HTML HostEnqueuePromiseJob
 step 2.4: a promise job that itself ended with an exception - a capability's
@@ -1014,17 +1012,17 @@ The V8 adapter's build file declares:
 | Option | What it does |
 |---|---|
 | `-Dv8-build=<static\|official>` | Which build of the V8 to link. There is no `official` one: `resolve` answers `unavailable`. |
-| `-Dv8=<version>` | Which V8 to link: 16.0 (16.0.141.32 with ICU, jsengines/v8/16.0.141.32-1, the default), the one that the adapter compiles against. |
+| `-Dv8=<version>` | Which V8 to link: 16.0 (16.0.141.32 with ICU, jsengines/v8/16.0.141.32-2, the default), the one that the adapter compiles against. |
 | `-Djitless` | V8 without its JIT compilers: required on iOS (its default there), a large slowdown elsewhere. |
-| `-Dv8-compilation-cache` | A measurement switch: start V8 WITH its compilation cache (default off). |
 | `-Dv8-extra-flags="<flags>"` | A measurement route: V8 flags appended to the set V8 starts with. |
 | `-Dv8-young-generation-mb=<n>` | The most memory each isolate's young generation takes at rest - the window agent's and every worker's. Below. |
 | `-Dv8-navigation-collection-mb=<n>` | After a main frame's navigation, collect the page that was left when V8's heap holds at least `n` MB. Below. |
+| `-Dv8-collect-young=<n>`, `-Dv8-collect-full=<n>` | A bug-finding build: a collection of the young generation, or a full one, at one in `n` of the places where the adapter asks V8 for memory, so that what does not live through a collection there ends the process on a page that runs it, and not once in millions (src/runtime/engines/v8/collects.h; [`wpt.md`](wpt.md)). Off by default, and then nothing of it is compiled. |
 | `-Dv8-wrapper-trace-check` | A diagnosis build: the node wrapper walk's oracle (src/runtime/engines/v8/node_wrappers.zig `checkWalk`). In every major collection's weak processing it walks, unpruned, the trees every kept node wrapper and every keep holds and logs a `wrapper-trace-check` error for a wrapper in such a tree that the collection dropped, for a kept wrapper whose node the walk did not reach, and for a walked tree whose wrapper was dropped; `engine.diagnosticCounters`' `wrapper_trace_check_failures` counts them. Off by default: a walk of every live tree per collection. |
 | `-Dv8-heap-growth-ceiling=<percent>` | To how many percent of what lived after a full collection a heap may grow until the next. Not given: 200, where V8 16.0 has 400. Below. |
 | `-Dv8-memory-pool-timeout-s=<n>` | How many seconds V8's page pool keeps a page a collection freed before the operating system gets it back; 0 is no pool. Not given: V8's own, as Chrome ships. Below. |
 | `-Dsnapshot-generator-optimize=<mode>` | The snapshot generator's optimize mode, for a diagnosis. Not given: Debug, whatever `-Doptimize` says - the blob is a function of the source, not of the optimizer (src/runtime/engines/v8/build/snapshot_generator_mode.zig). |
-| `-Dsnapshot-generator-strip=<bool>` | The snapshot generator without debug information, or with it. Not given: without, but in a `-Dsanitize-thread` build, whose race reports name lines. The generator runs once per build and is thrown away, most of its compile was its debug information, and the blob is the same byte for byte either way; `false` gives a generator that fails its line numbers back (src/runtime/engines/v8/build/snapshot_generator_mode.zig `strips`, with the measurements). |
+| `-Dsnapshot-generator-strip=<bool>` | The snapshot generator without debug information, or with it. Not given: without, but in the one that `check-startup-data` compiles with the thread checker, whose race reports name lines (a `-Dsanitize-thread` build itself runs the plain one). The generator runs once per build and is thrown away, most of its compile was its debug information, and the blob is the same byte for byte either way; `false` gives a generator that fails its line numbers back (src/runtime/engines/v8/build/snapshot_generator_mode.zig `strips`, with the measurements). |
 
 (`-Dv8` takes one value: a version that the adapter no longer compiles
 against is not one of the option's any more, so `zig build` itself refuses
@@ -1034,7 +1032,7 @@ against is not one of the option's any more, so `zig build` itself refuses
 Every value an engine's code reads at compile time is in its adapter's own
 `adapter_options` - for V8 the young generation, the navigation collection,
 the wrapper walk's oracle, a heap's growth, the page pool, and since the build migration's
-batch E5 `-Djitless`, `-Dv8-compilation-cache` and `-Dv8-extra-flags`
+batch E5 `-Djitless` and `-Dv8-extra-flags`
 (snapshot_loader.zig reads them there). The shared `build_options` carries no
 engine value - its three engine facts (`engine_name`, `has_snapshot_support`,
 `has_isolate_per_thread`) had no reader and are gone; code asks `engine.name`
@@ -1204,7 +1202,7 @@ Crane allows an agent.
 | `-Dv8-heap-growth-ceiling` | V8 is started with | what it is |
 |---|---|---|
 | not given | `--sqrt-allocation-limits-max-growing-factor=2.00` | THE DEFAULT (`default_ceiling` in src/runtime/engines/v8/heap_growth.zig, ONE constant): 200, twice what lives |
-| `n` (110 and up) | the same flag, `n / 100` | at most `n` percent of what lives; 400 is V8's own, which Chrome ships |
+| `n` (110 and up) | the same flag, `n / 100` | at most `n` percent of what lives; 400 is V8's own |
 
 What it holds and what it costs (December 25, 2026, lane node650: x86-64 Linux,
 a quiet host, one release crane with V8's flags as arms, beside one with V8
@@ -1217,7 +1215,6 @@ a quiet host, one release crane with V8's flags as arms, beside one with V8
 | 200, the default | 91 | 719 | 2,860, 144 MB | 2,777, 338 MB | 1,969 |
 | 200 with a young generation of 48 MB | 104 | 789 | 2,731, 173 MB | 2,718, 370 MB | 1,804 |
 | 200 with a young generation of 96 MB | 128 | 853 | 2,930, 217 MB | 2,799, 444 MB | 794 |
-| Chrome 160 | 495 | 760 | 1,495 | 1,573 | 752 |
 
 "Busy" is a page that makes records of three small objects for two seconds and
 keeps the last 200,000 to 400,000 of them; the figure is the most that the

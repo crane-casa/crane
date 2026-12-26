@@ -1,10 +1,13 @@
 //! Web Animations 2's groups of effects (4.3, 4.7 to 4.9): `effect.parent` was null and `new GroupEffect([effect])` kept nothing (GitHub #223). No browser has
-//! them; the rows are the draft's, as src/dom/animations/groups.zig reads it.
+//! them; the rows are the draft's, as src/dom/animations/groups.zig reads it. The two interface objects are off every other page's window until an animation of
+//! a group plays (GitHub #1637, #1638).
 const std = @import("std");
 const testing = std.testing;
 const browser_mod = @import("browser");
 const loop_settle = @import("loop_settle.zig");
 const helpers = @import("edges_node_holders_helpers.zig");
+const hidden = @import("hidden_interface_objects.zig");
+const interfaces = @import("interfaces");
 
 const url = "https://parse2-groups.test/page";
 
@@ -47,6 +50,8 @@ fn grouped() !void {
     const page = browser.current_context orelse return error.NoPage;
     try page.loadHTML("<!doctype html><body></body>", .{ .base_url = url });
     try loop_settle.settle(browser);
+    try hidden.give(page, interfaces.GroupEffect);
+    try hidden.give(page, interfaces.SequenceEffect);
     try page.runScript(script);
     var wrong: usize = 0;
     for (rows) |row| {

@@ -3734,13 +3734,20 @@ fn eventHandlerContentAttributeNamespace(namespace: dom.element_name.Namespace) 
 /// Check content-attribute names natively, without wrapping the element or
 /// consulting a script property.
 const global_event_handler_names = blk: {
-    @setEvalBranchQuota(20_000);
+    @setEvalBranchQuota(200_000);
     const decls = zig017DeclsOf(@typeInfo(mixins.GlobalEventHandlers).@"struct".decl_names);
     var names: [decls.len]struct { []const u8 } = undefined;
     var count: usize = 0;
     for (decls) |decl| {
         if (!std.mem.startsWith(u8, decl.name, "get_on")) continue;
-        names[count] = .{decl.name["get_".len..]};
+        const name = decl.name["get_".len..];
+        // One that codegen keeps off the objects is no handler, but one that
+        // some pages have (dom.event_handlers.emulatedRows).
+        const emulated = for (dom.event_handlers.emulatedRows(mixins.GlobalEventHandlers)) |row| {
+            if (std.mem.eql(u8, row[0], name)) break true;
+        } else false;
+        if (!emulated and !@field(mixins.GlobalEventHandlers.implemented, decl.name)) continue;
+        names[count] = .{name};
         count += 1;
     }
     // A change finds this step by the name's static id: a handler's name the

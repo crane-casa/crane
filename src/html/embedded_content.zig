@@ -309,6 +309,7 @@ fn setRepresents(content: *Content, represents: Represents) void {
     content.represents = represents;
     if (content.kind != .object or content.element_gone) return;
     @import("layout_reads.zig").invalidate(content.element);
+    if (represents == .fallback) dom.style.engine.resource_loading.contentsShown(content.element);
     if (interfaces.Node.get_ownerDocument(content.element) catch null) |document| dom.style.engine.stylesStillMoved(document);
 }
 

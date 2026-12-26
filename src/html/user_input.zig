@@ -310,6 +310,13 @@ pub const Coordinates = struct {
     }
 };
 
+/// Whether `event_type` is a mouse event that no button makes: the mouse moves, or something else is under it.
+fn isOfAMove(comptime event_type: []const u8) bool {
+    return comptime for ([_][]const u8{ "mousemove", "mouseover", "mouseout", "mouseenter", "mouseleave" }) |each| {
+        if (std.mem.eql(u8, event_type, each)) break true;
+    } else false;
+}
+
 /// Fire a MouseEvent of `pointer` named `event_type` at `target`; whether it
 /// was not cancelled.
 pub fn fireMouseEvent(target: *Instance, comptime event_type: []const u8, modifiers: Modifiers, button: i16, pointer: *const Pointer, detail: i32, related: ?*Instance) bool {
@@ -318,6 +325,7 @@ pub fn fireMouseEvent(target: *Instance, comptime event_type: []const u8, modifi
         log.debug("{s} not fired: {}", .{ event_type, err });
         return true;
     };
+    if (comptime isOfAMove(event_type)) dom.event_construction.setWhich(event, dom.event_construction.whichOfDown(pointer.buttons));
     return dispatch(target, event);
 }
 
@@ -1962,6 +1970,7 @@ fn wheelSteps(pointer: *const Pointer, target: *Instance, delta: WheelDelta, mod
         log.debug("wheel not fired: {}", .{err});
         return true;
     };
+    dom.event_construction.setWhich(event, dom.event_construction.whichOfDown(pointer.buttons));
     return dispatch(target, event);
 }
 

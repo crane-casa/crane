@@ -156,7 +156,8 @@ pub extern fn v8_FunctionCallbackInfo_ReturnHeldInRealm(info: *const FunctionCal
 /// The call returns a copy of `prepared` that keeps its `this`, held for that node by the traced hold `cell`, empty now,
 /// or by a new one: the hold, the node's; null, and nothing returned, without memory.
 pub extern fn v8_FunctionCallbackInfo_ReturnKept(info: *const FunctionCallbackInfo, prepared: *Object, cell: ?*anyopaque, kind: u32) ?*anyopaque;
-/// A new held object of `prepared`'s kind, of the platform object whose wrapper `wrapper` is. OWNED.
+/// A new held object of `prepared`'s kind, of the platform object whose wrapper `wrapper` is (BORROWED: read before
+/// anything is allocated). OWNED; null for an empty one.
 pub extern fn v8_Object_NewHeld(isolate: *Isolate, prepared: *Object, wrapper: *Object) ?*Object;
 /// The instance of the node that `object`, a held object, is of; null for any other object.
 pub extern fn v8_Object_HeldInstance(isolate: *Isolate, object: *Object) ?*anyopaque;
@@ -4507,6 +4508,17 @@ pub extern fn v8_test_NodeWrapper_DropAsYoung(isolate: *Isolate, slot: *anyopaqu
 /// tests/v8: at least `n` young-generation collections of `isolate`
 /// (entered), by filling its young generation with unreachable arrays.
 pub extern fn v8_test_Isolate_MinorGC(isolate: *Isolate, n: u32) void;
+/// tests/v8/every_allocation.zig: `isolate`'s young generation (entered)
+/// emptied, and filled again but for its last `room` bytes: the first
+/// allocation they are too few for begins a young collection. Whole words;
+/// false when `room` cannot be reached.
+pub extern fn v8_test_Isolate_LeaveYoung(isolate: *Isolate, room: u32) bool;
+/// tests/v8/every_allocation.zig: `isolate`, the current one, collects at the
+/// `place`th place from here on where the adapter asks V8 for memory
+/// (collects.h) - everything, or its young generation - and with 0 at none.
+/// How many places were left to the one that it was told before: 0 when that
+/// one has come.
+pub extern fn v8_test_Isolate_CollectAt(isolate: *Isolate, place: u32, full: bool) u32;
 /// tests/v8/wr8_anchor_free_test.zig: a full collection V8 does not force
 /// (critical memory pressure), after which the C++ heap sweeps lazily; whether
 /// the C++ heap is still collecting when it returns.
@@ -5923,6 +5935,9 @@ pub extern fn v8_Isolate_NudgeMemoryPressure(isolate: *Isolate) void;
 /// Isolate::RequestInterrupt: any thread, no lock (engine.requestInterrupt).
 /// `callback` is V8's InterruptCallback: (Isolate*, void* data).
 pub extern fn v8_Isolate_RequestInterrupt(isolate: *Isolate, callback: *const fn (isolate: *Isolate, data: ?*anyopaque) callconv(.c) void, data: ?*anyopaque) void;
+/// `call(data)` on a thread of V8's platform, once, `milliseconds` from now
+/// (protocol_agents.zig runsAfterItsKill). Any thread.
+pub extern fn v8_Platform_CallOnWorkerThread(call: *const fn (data: ?*anyopaque) callconv(.c) void, data: ?*anyopaque, milliseconds: u32) void;
 /// Isolate::AddCallCompletedCallback / RemoveCallCompletedCallback: run
 /// `callback` each time the outermost API call into script returns
 /// (engine.abortInterruptedScript).

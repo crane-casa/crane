@@ -782,7 +782,11 @@ pub const Loader = struct {
 
     pub fn abortMarked(self: *Loader, document: *runtime.Instance) void {
         const marked = self.abort_marked orelse return;
-        if (marked == self.generation and self.belongsTo(document)) self.cancel();
+        if (marked != self.generation or !self.belongsTo(document)) return;
+        const expected = self.expectsImage();
+        self.cancel();
+        // None comes any more, and what stands in its place is shown (GitHub #1755).
+        if (expected) if (self.changed) |changed| changed(self.element);
     }
 
     /// HTML §4.10.5.1.19 steps 1–4 / SVG 2 image fetching. The caller's

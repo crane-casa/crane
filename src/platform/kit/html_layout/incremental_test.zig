@@ -1895,6 +1895,47 @@ test "a block in an inline box follows the block that comes to be around them, a
     try testing.expectEqual(full, f.layout.full_passes);
 }
 
+test "a block in an inline box stands where that says that the blocks in it do: in the middle, at one end, or nowhere, from each time that it says so (GitHub #1489)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const outer = try f.tree.element(body, "div", sized(test_tree.block(), 200, null));
+    const span = try f.tree.element(outer, "span", test_tree.inlineBox());
+    const block = try f.tree.element(span, "div", sized(test_tree.block(), 50, 10));
+    // One in a box that is no block's: its own says it.
+    const holder = try f.tree.element(outer, "div", test_tree.contents());
+    const inner = try f.tree.element(holder, "div", sized(test_tree.block(), 50, 10));
+    // And one that is in the span as well, further in.
+    const bold = try f.tree.element(span, "b", test_tree.inlineBox());
+    const further = try f.tree.element(bold, "div", sized(test_tree.block(), 50, 10));
+    try f.start();
+    const full = f.layout.full_passes;
+    const Step = struct { aligns: bool, to: LayoutStyle.TextAlign, x: f64 };
+    for ([_]Step{ .{ .aligns = true, .to = .center, .x = 75 }, .{ .aligns = true, .to = .right, .x = 150 }, .{ .aligns = false, .to = .right, .x = 0 }, .{ .aligns = true, .to = .center, .x = 75 }, .{ .aligns = true, .to = .left, .x = 0 } }) |step| {
+        for ([_]u64{ span, holder }) |around| {
+            f.tree.at(around).style.aligns_blocks = step.aligns;
+            f.tree.at(around).style.text_align = step.to;
+            f.restyled(around);
+            try f.expectWhole();
+        }
+        try testing.expectEqual(step.x, (try f.rect(block)).x);
+        try testing.expectEqual(@as(f64, 0), (try f.rect(inner)).x);
+        try testing.expectEqual(@as(f64, 0), (try f.rect(further)).x);
+    }
+    // The element that has no box gets one, which aligns what is in it, and goes again.
+    f.tree.at(holder).style = test_tree.inlineBox();
+    f.tree.at(holder).style.aligns_blocks = true;
+    f.tree.at(holder).style.text_align = .center;
+    f.restyled(holder);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 75), (try f.rect(inner)).x);
+    f.tree.at(holder).style = test_tree.contents();
+    f.restyled(holder);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 0), (try f.rect(inner)).x);
+    try testing.expectEqual(full, f.layout.full_passes);
+}
+
 test "a block inserted into an inline box stands among its lines, and goes again" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -4559,6 +4600,10 @@ fn movedBySide(style: LayoutStyle) LayoutStyle {
     return s;
 }
 
+test "a fuzz round that once differed (version 8): of an element that the layout had the style of by its number alone it hears what leaves it, out of the document too (GitHub #847, #1125)" {
+    try fuzzRoundWith(0xc8b7109dad66396c, 8, .{ .marks = true, .changes = 40 });
+}
+
 test "a fuzz round that once differed (version 10): an inline box that was laid out as a block and is an inline box again keeps no end of its content (GitHub #839)" {
     try fuzzRound(0x85eadef650e342f8, 10);
 }
@@ -5302,9 +5347,69 @@ test "fuzz (version 33): tables and grids in one another and in anything else: e
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 33, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }
 
-test "fuzz rounds that once differed (version 33): a caption in a table of nobody's, whose direction is another one with that of the inline box it is in; a table left what is around it to be laid out (GitHub #512)" {
+test "a positioned box between two insets fills them by the alignment that is along the lines of its containing block, whose lines go another way now (GitHub #1325)" {
+    for ([_]bool{ false, true }) |down| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var holder = sized(test_tree.block(), 200, 100);
+        holder.position = .relative;
+        holder.writing_mode = .vertical_rl;
+        const around = try f.tree.element(body, "div", holder);
+        // (What is in this one is laid out again when it changes itself.)
+        const between = try f.tree.element(around, "div", test_tree.block());
+        var held = test_tree.block();
+        held.position = .absolute;
+        held.inset = @splat(LayoutLength.fixed(0));
+        // Down it is its height that is of the insets with the one of the two, and with the other it is that of its contents.
+        if (down) held.align_self = .{ .position = .center } else held.justify_self = .{ .position = .center };
+        const box = try f.tree.element(between, "div", held);
+        _ = try f.tree.element(box, "div", sized(test_tree.block(), 30, 10));
+        try f.start();
+        const before = try f.rect(box);
+        try testing.expectEqual(@as(f64, 200), if (down) before.width + 170 else before.width);
+        f.tree.at(around).style.writing_mode = .horizontal_tb;
+        f.restyled(around);
+        try f.expectWhole();
+        const after = try f.rect(box);
+        try testing.expectEqual(@as(f64, if (down) 200 else 30), after.width);
+        try testing.expectEqual(@as(f64, if (down) 10 else 100), after.height);
+    }
+}
+
+test "an item of a grid that is aligned by its baseline, and no less high than its contents, is so by those that it has now (GitHub #512)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var grid = test_tree.block();
+    grid.display.inner = .grid;
+    try testing.expect(try test_grid.declare(arena.allocator(), &grid, "grid-template-rows", "20px"));
+    const around = try f.tree.element(body, "div", grid);
+    var held = test_tree.block();
+    held.align_self = .{ .position = .baseline };
+    held.height = .{ .kind = .stretch };
+    held.min_height = .{ .kind = .min_content };
+    const item = try f.tree.element(around, "div", held);
+    const high = try f.tree.element(item, "div", sized(test_tree.block(), null, 100));
+    var half = test_tree.block();
+    half.height = LayoutLength.percentage(50);
+    _ = try f.tree.element(item, "div", half);
+    try f.start();
+    // It says first how high its contents are, of which the second is half of nothing that is known (Firefox 162 the same; in Chrome 160 that is half of the row, 10).
+    try testing.expectEqual(@as(f64, 100), (try f.rect(item)).height);
+    f.tree.at(high).style.height = LayoutLength.fixed(30);
+    f.restyled(high);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 30), (try f.rect(item)).height);
+}
+
+test "fuzz rounds that once differed (version 33): a caption in a table of nobody's, whose direction is another one with that of the inline box it is in; a table left what is around it to be laid out; an item that is aligned by its baseline was first given a height of what had been in it (GitHub #512)" {
     try fuzzRoundWith(0xd298bd6649ba7d36, 33, .{ .marks = true, .changes = 40 });
     try fuzzRoundWith(0x41222b6d9db6512e, 33, .{ .marks = false, .changes = 40 });
+    try fuzzRoundWith(0xd8fee709b4c10744, 33, .{ .marks = true, .changes = 40 });
+    try fuzzRoundWith(0xdd623d322bdac51a, 33, .{ .marks = false, .changes = 40 });
 }
 
 test "fuzz rounds that once differed (version 31): something in an item was still to be laid out when its container asked it again; cells had the borders of a table that they were in no longer; what stood in a cell had been moved with its contents; a table had been measured at another width; one was asked how wide it is before it heard of a cell; what takes no room in a cell that is measured was as high as in one that is not; a box in a cell of nobody's did not hear of a row that begins at the other side; a group of rows forgot that it had such a cell; and a details element had boxes in a group of columns (GitHub #512)" {
@@ -5329,6 +5434,8 @@ test "fuzz rounds that once differed (version 31): something in an item was stil
     try fuzzRoundWith(0x714b8d1ca8232bdc, 31, .{ .marks = false, .changes = 1 });
     // (A `<wbr>` that is called a column was one in a group of columns, with all that was in it, and is an inline box: box_tree.zig `isNoPart`.)
     try fuzzRoundWith(0x486bbde63741b9d5, 31, .{ .marks = false, .changes = 40 });
+    // (The insets of a positioned box made its width no more, since the lines of its containing block go another way: block.zig `placePositioned`.)
+    try fuzzRoundWith(0x607bebd8cfbd630b, 31, .{ .marks = true, .changes = 40 });
 }
 
 test "fuzz rounds that once differed (version 34): the first columns of a page are in a size container; nothing but a box across is in them; what stands beside something has nothing solid in it; an item with columns was measured before its height was known, and what is in it was not placed; a positioned box is in another one; a box across is in one with its own height (GitHub #1372)" {

@@ -93,8 +93,9 @@ struct crane_svg {
     struct crane_svg_styles *styles;
     XML_Parser xml;
     NSVGrasterizer *raster;
-    /* Where the reader is: how deep, in which element whose own are not drawn, and in which `<style>`. */
-    int depth, hidden, sheet, root, failure;
+    /* Where the reader is: how deep, in which element whose own are not drawn, whether
+     * that is a foreignObject, and in which `<style>`. */
+    int depth, hidden, foreign, sheet, root, failure;
     /* What the groups have that the library has no room for (`group_start`). */
     NSVGattrib *deeper;
     size_t deep, deep_room;
@@ -238,6 +239,17 @@ static int is_group(const char *name) {
     return !strcmp(name, "g") || !strcmp(name, "svg") || !strcmp(name, "a") || !strcmp(name, "switch");
 }
 
+/* What stands in these is shown by something else, a symbol by a `use` and a pattern
+ * by a paint. There is neither here, and where something in the file has the name of
+ * one it is drawn where it stands, as the library has it: that is often the same
+ * place. One that nobody names is shown nowhere. (Less than 0: no memory.) */
+static int is_shown(struct crane_svg *self, const char *name, const char **attr) {
+    if (strcmp(name, "symbol") && strcmp(name, "pattern")) return 0;
+    for (size_t i = 0; attr[i]; i += 2)
+        if (!strcmp(attr[i], "id")) return crane_svg_is_named(self->styles, attr[i + 1]);
+    return 0;
+}
+
 static int is_shape(const char *name) {
     return !strcmp(name, "path") || !strcmp(name, "rect") || !strcmp(name, "circle") || !strcmp(name, "ellipse") ||
         !strcmp(name, "line") || !strcmp(name, "polyline") || !strcmp(name, "polygon");
@@ -280,11 +292,20 @@ static void start(void *user, const char *qualified, const char **attr) {
         if (!name || strcmp(name, "svg")) return stop(self, CRANE_CORRUPT);
         self->root = 1;
     }
+    /* An svg is drawn in a foreignObject as well, and nothing else in there is. */
+    const int again = self->foreign && self->hidden == self->depth - 1 && name && !strcmp(name, "svg");
+    if (again) self->hidden = self->foreign = 0;
     const int hidden = self->hidden != 0, group = name && is_group(name), gradient = name && is_gradient(name);
-    if (!hidden && !group) self->hidden = self->depth;
+    if (!hidden && !group) {
+        const int shown = name ? is_shown(self, name, attr) : 0;
+        if (shown < 0) return stop(self, CRANE_OOM);
+        if (shown) return;
+        self->hidden = self->depth;
+        self->foreign = name && !strcmp(name, "foreignObject");
+    }
     if (!gradient && (hidden || (!group && !(name && is_shape(name))))) return;
     size_t length = 0;
-    const char **list = crane_svg_attributes(self->styles, group ? CRANE_SVG_GROUP : gradient ? CRANE_SVG_GRADIENT : CRANE_SVG_SHAPE, attr, &length);
+    const char **list = crane_svg_attributes(self->styles, again ? CRANE_SVG_AGAIN : group ? CRANE_SVG_GROUP : gradient ? CRANE_SVG_GRADIENT : CRANE_SVG_SHAPE, attr, &length);
     if (!list) return stop(self, CRANE_OOM);
     /* (The library has the stops of a gradient in order, and looks at each for a new one.) */
     const double stops = gradient && self->svg->gradients ? self->svg->gradients->nstops : 0;
@@ -303,11 +324,15 @@ static void start(void *user, const char *qualified, const char **attr) {
 
 static void end(void *user, const char *qualified) {
     struct crane_svg *self = user;
-    (void)qualified;
+    /* An empty element ends even where its beginning has stopped the reader. */
+    if (self->failure) return;
     if (!self->hidden) {
-        crane_svg_group_end(self->styles);
-        if (self->depth > 1) group_end(self);
-    } else if (self->hidden == self->depth) self->hidden = 0;
+        /* (A symbol or a pattern that is shown has nothing that would end.) */
+        if (is_group(svg_name(qualified))) {
+            if (crane_svg_group_end(self->styles)) self->hidden = self->depth - 1, self->foreign = 1;
+            if (self->depth > 1) group_end(self);
+        }
+    } else if (self->hidden == self->depth) self->hidden = self->foreign = 0;
     --self->depth;
 }
 

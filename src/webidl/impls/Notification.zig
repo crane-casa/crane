@@ -157,12 +157,13 @@ fn storedPermission(realm: runtime.Context, global: *runtime.Instance) error{Out
 /// settings object.
 ///
 /// Step 3, "ask the user for express permission", has nobody to ask in a browser
-/// without a window, and Chrome's headless answer is taken: "denied", and the
-/// origin's from then on (steps 5 to 7), so that a page is not asked again to ask
-/// again. Push is the same permission, here as in Browser.setPermission. A
+/// without a window, and the answer is "denied", the origin's from then on (steps 5
+/// to 7): a page that hears "default" asks again at each load. (Without a window
+/// Chrome 160 says "denied" and Firefox 162 "default"; Safari has no such mode.)
+/// Push is the same permission, here as in Browser.setPermission. A
 /// client that says outright that the permission is "prompt" has the page told
 /// what a user who lets the question stand tells it, "default" - which the steps
-/// have no word for, and Chrome's page hears.
+/// have no word for.
 fn requestedPermission(realm: runtime.Context) permissions.PermissionState {
     // 1-2. The current state, unless it is "prompt".
     const now = currentPermission(realm);
@@ -177,8 +178,8 @@ fn requestedPermission(realm: runtime.Context) permissions.PermissionState {
 fn keepDenied(realm: runtime.Context) !void {
     const global = relevantGlobal(realm) orelse return;
     const scope = realm.browserScope() orelse return;
-    // An opaque origin's, a page of a file among them: no other page has it, and
-    // Chrome keeps nothing of it either.
+    // An opaque origin's, a page of a file among them, is kept for nobody: no other
+    // page has it.
     const key = (try @import("dom").global_settings.topLevelOriginOf(global)) orelse return;
     defer global.ctx.allocator.free(key);
     const store = try scope.of(permissions.BrowserStore);

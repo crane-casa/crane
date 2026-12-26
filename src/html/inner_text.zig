@@ -493,6 +493,7 @@ const Kind = enum {
     meter,
     p,
     br,
+    wbr,
     details,
     option,
     optgroup,
@@ -508,6 +509,14 @@ const Kind = enum {
             else => false,
         };
     }
+
+    /// Whether nothing in such an element has a box, so none of it is
+    /// rendered text: those, and a line break and a `<wbr>`, which hold
+    /// nothing (HTML 4.5.27, 4.5.28) and are no boxes of their own (GitHub
+    /// #1642).
+    fn showsNoChildren(self: Kind) bool {
+        return self.ignoresChildren() or self == .br or self == .wbr;
+    }
 };
 
 const html_kinds = std.StaticStringMap(Kind).initComptime(.{
@@ -516,7 +525,7 @@ const html_kinds = std.StaticStringMap(Kind).initComptime(.{
     .{ "iframe", .iframe },     .{ "embed", .embed },       .{ "object", .object },
     .{ "progress", .progress }, .{ "meter", .meter },       .{ "p", .p },
     .{ "br", .br },             .{ "details", .details },   .{ "option", .option },
-    .{ "optgroup", .optgroup }, .{ "select", .select },
+    .{ "optgroup", .optgroup }, .{ "select", .select },     .{ "wbr", .wbr },
 });
 
 /// The kind of the element `node`, whose name is `name`. An object that has
@@ -540,7 +549,7 @@ inline fn kindOf(name: *const dom.element_name.ElementName) Kind {
 
 /// `html_kinds.get(local_name) orelse .other`, decided by the name's length
 /// and first letter before one compare (GitHub #669 B2: nearly every
-/// element is none of the fifteen names, and most are told so by their
+/// element is none of these names, and most are told so by their
 /// length or first letter alone; a test pins it against the map for every
 /// HTML tag name).
 inline fn htmlKind(local_name: []const u8) Kind {
@@ -548,7 +557,11 @@ inline fn htmlKind(local_name: []const u8) Kind {
     const candidate: Candidate = switch (local_name.len) {
         1 => return if (local_name[0] == 'p') .p else .other,
         2 => return if (local_name[0] == 'b' and local_name[1] == 'r') .br else .other,
-        3 => if (local_name[0] == 'i') .{ .name = "img", .kind = .img } else return .other,
+        3 => switch (local_name[0]) {
+            'i' => .{ .name = "img", .kind = .img },
+            'w' => .{ .name = "wbr", .kind = .wbr },
+            else => return .other,
+        },
         5 => switch (local_name[0]) {
             'i' => .{ .name = "input", .kind = .input },
             'v' => .{ .name = "video", .kind = .video },
@@ -579,7 +592,7 @@ inline fn htmlKind(local_name: []const u8) Kind {
 test "an HTML name's kind is the map's, for every HTML tag name and the odd one" {
     const tag_names = @import("html_core").tag_name_intern.html_tag_names;
     for (tag_names) |name| try std.testing.expectEqual(html_kinds.get(name) orelse .other, htmlKind(name));
-    for ([_][]const u8{ "", "P", "pp", "bR", "imgs", "inpuT", "obxect", "optiom", "optgroup ", "textarea", "zzzzzzzz", "o", "detail" }) |name|
+    for ([_][]const u8{ "", "P", "pp", "bR", "wbR", "wbrs", "imgs", "inpuT", "obxect", "optiom", "optgroup ", "textarea", "zzzzzzzz", "o", "detail" }) |name|
         try std.testing.expectEqual(html_kinds.get(name) orelse .other, htmlKind(name));
 }
 
@@ -602,7 +615,7 @@ fn rootParticipates(element: *runtime.Instance, node: *NodeBase) !bool {
         // Its kind from its name record, once (GitHub #669 B2: two name
         // tests compared strings at every ancestor of every call).
         const kind = if (dom.element_data.of(e)) |data| kindAt(parent, data.name) else .other;
-        if (kind.ignoresChildren()) return false;
+        if (kind.showsNoChildren()) return false;
         if (kind == .details and !hasAttribute(e, "open") and firstSummary(parent) != child) return false;
         // For a contents root, validate the first ancestor that has its own
         // box; isBeingRendered checks the rest of the flat-tree lineage.
@@ -1278,12 +1291,13 @@ const Collector = struct {
         if (kind == .audio and !dom.element_data.hasAttribute(data, "controls")) return;
         if (bounded) self.current_span = self.range.?.boundarySpan(node, false);
         const childless = kind.ignoresChildren();
+        const empty = childless or kind == .wbr;
         // One with nothing in it, or one text, as most that have no element in
         // them (GitHub #1147). (The list that a Debug build holds this walk
         // against has a frame made for each.)
-        if (!bounded and self.result != null and facts.ordinary and (kind == .other or childless or kind == .p) and !facts.transforms()) if (parent_index) |index| {
+        if (!bounded and self.result != null and facts.ordinary and (kind == .other or empty or kind == .p) and !facts.transforms()) if (parent_index) |index| {
             const holder = &self.frames.items[index];
-            const only = if (childless) null else node.firstChild();
+            const only = if (empty) null else node.firstChild();
             if (holder.flags.selection == .none and !node.is_shadow_host and (only == null or (only.?.next_sibling == null and isText(only.?))))
                 return self.leaf(only, facts, kind, childless, wordBoundary(facts, holder));
         };
@@ -1480,7 +1494,7 @@ const Collector = struct {
                 try self.emitForRange(false, .{ .text = .{ .bytes = owned, .whitespace = .preserve, .owned = true } });
             }
             frame.next_child = null;
-        } else if (kind.ignoresChildren() or kind == .br) {
+        } else if (kind.showsNoChildren()) {
             frame.next_child = null;
             // Step 5 applies to descendants only: a br root returns empty.
             if (parent_index != null and kind == .br and facts.box != .contents) {

@@ -880,6 +880,8 @@ fn abortDocument(document: *runtime.Instance) void {
         internal.source_moved = false;
         internal.event_pending = false;
         const instance: *runtime.Instance = @ptrCast(@alignCast(entry.instance));
+        // One that was stopped before it began leaves the element as it was, which showed that no picture came (GitHub #1755).
+        if (internal.current.state == .broken) naturalSizeChanged(instance);
         // The image that decode()'s promises wait for does not come. (A task does it: the walk stands.)
         settleDecodes(instance, internal, .reject_all);
         internal.releaseLoad(instance);
@@ -1276,6 +1278,9 @@ fn startLoad(instance: *runtime.Instance, selection: Selection, url_str: []const
     internal.event_pending = false;
     internal.load_generation += 1;
     internal.complete = false; // Mark as loading
+    // What stood in the place of a picture that did not come goes while this one may (`insteadOfImage`). An attribute that changed says so to
+    // the layout, and a source of the element's `picture` does not.
+    if (internal.current.state == .broken) naturalSizeChanged(instance);
     // HTML keeps the element while update-the-image-data is running, even
     // when disconnected. Cancellation and the event's completed task end it.
     internal.keepLoad(instance);
@@ -1380,6 +1385,9 @@ fn breakCurrentRequest(instance: *runtime.Instance, internal: *InternalState, so
     internal.source_moved = false;
     endRequests(instance, internal, .broken);
     internal.current.sourceless = sourceless;
+    // It shows its text, or the sign for a picture, from now on (`insteadOfImage`), and showed neither while a source was looked for
+    // (GitHub #1755).
+    naturalSizeChanged(instance);
 }
 
 /// Both requests are aborted, and the current one is `state`.

@@ -135,6 +135,9 @@ pub const TestTree = struct {
     /// Whether the source says what is in the foreignObjects of a drawing
     /// (LayoutSource.foreignObjects): set before the layout is given it.
     draws: bool = false,
+    /// What the source does before it says what moves a box, how round its corners are, what its clip path
+    /// leaves or which foreignObjects a drawing has: Crane's reads a style, which may want the layout itself.
+    answers: ?struct { context: *anyopaque, reads: *const fn (context: *anyopaque) void } = null,
 
     pub const document: LayoutNode = .{ .id = 1 };
 
@@ -407,9 +410,15 @@ pub const TestTree = struct {
         return @intCast(list.len);
     }
 
+    fn readsFirst(self: *TestTree) void {
+        const answers = self.answers orelse return;
+        answers.reads(answers.context);
+    }
+
     fn transformOf(context: ?*anyopaque, node: LayoutNode, box: *const platform.TransformBox, out: *platform.BoxTransforms) callconv(.c) bool {
         const self = of(context);
         self.transforms_asked += 1;
+        self.readsFirst();
         self.transform_size = .{ .width = box.width, .height = box.height };
         const n = self.nodeOf(node) orelse return false;
         out.* = if (n.half_turn) .{ .own = .{ -1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0, box.width, box.height, 0, 1 } } else n.moves;
@@ -419,6 +428,7 @@ pub const TestTree = struct {
     fn cornersOf(context: ?*anyopaque, node: LayoutNode, _: f64, _: f64, out: *platform.BoxCorners) callconv(.c) bool {
         const self = of(context);
         self.corners_asked += 1;
+        self.readsFirst();
         out.* = (self.nodeOf(node) orelse return false).corners orelse return false;
         return true;
     }
@@ -426,6 +436,7 @@ pub const TestTree = struct {
     fn clipPathAt(context: ?*anyopaque, node: LayoutNode, boxes: *const platform.ClipBoxes, x: f64, y: f64) callconv(.c) platform.ClipPathAt {
         const self = of(context);
         self.clips_asked += 1;
+        self.readsFirst();
         self.clip_boxes = boxes.*;
         const left = (self.nodeOf(node) orelse return .shown).clip;
         return if (x >= left.x and x < left.x + left.width and y >= left.y and y < left.y + left.height) .shown else .cut_off;
@@ -435,6 +446,7 @@ pub const TestTree = struct {
         const self = of(context);
         const n = self.nodeOf(svg) orelse return 0;
         if (n.kind == .document) return 1;
+        self.readsFirst();
         // No drawing any more (`isInDrawing`), though its box may still be there: the report that says so is read by a later round.
         if (n.style.display.box == .contents) return 0;
         var count: u32 = 0;
@@ -656,6 +668,8 @@ pub const TestTree = struct {
         if (!self.in_pass) return 0;
         const n = self.nodeOf(node) orelse return 0;
         if (n.kind != .element or !n.has_style or self.waits(node, n)) return 0;
+        // (It has a style then, as in Crane after any read of it: element_style.of.)
+        if (!self.keeps_marks) n.styled = true;
         self.resolve(node, n);
         const value = self.valueOf(n);
         self.gives(n);

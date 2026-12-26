@@ -1366,6 +1366,12 @@ pub const WindowRealmOptions = struct {
     /// interface object or member (WebIDL 3.3.13). True, the default, keeps
     /// every construct exposed, as before.
     secure_context: bool = true,
+    /// What the tab that the realm is made for emulates, now. The realm
+    /// records it (ContextData.emulates); its objects have the members that
+    /// codegen keeps off every other page's (`emulated_properties`; GitHub
+    /// #145): with touch the touch events' handlers (Touch Events, "expose
+    /// legacy touch event APIs"), on a phone `orientation` and its handler.
+    emulates: runtime.Emulates = .{},
     /// HTML "create a new realm" step 5: whether the agent cluster of the
     /// agent the realm is made in has a cross-origin isolation mode other
     /// than "none" ("logical" or "concrete") - a Window's: its browsing
@@ -2401,8 +2407,9 @@ pub const InspectorGroup = u64;
 /// an event - as UTF-8 JSON, BORROWED for the call. Called on the agent's
 /// thread from inside the engine (a dispatch, a script that logs, a microtask
 /// checkpoint): the host queues the message and calls no engine operation of
-/// this session from it. An agent that is killed (`killAgent`, [memory_limit])
-/// sends none any more: a command it was running then stays unanswered.
+/// this session from it. A tab's agent that is killed (`killAgent`,
+/// [memory_limit]) sends none any more: a command it was running then stays
+/// unanswered. A worker's answers until its end.
 pub const InspectorChannel = struct {
     context: ?*anyopaque,
     send: *const fn (context: ?*anyopaque, message: []const u8) void,
