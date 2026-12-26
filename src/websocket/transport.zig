@@ -325,8 +325,10 @@ pub const WebSocketTransport = struct {
         // (Dest "empty"), Safari 27 too (Dest "websocket", no destination
         // Fetch has), Chrome 157 none: the majority sides with the spec
         // (wpt-results/lanes/net2/probes/headers-247, out/*-p-plain.jsonl).
+        const request_url = try requestUrl(self.allocator, self.url);
+        defer self.allocator.free(request_url);
         if (try fetch.algorithms.fetch_metadata.headersFor(self.allocator, .{
-            .url_list = &.{self.url},
+            .url_list = &.{request_url},
             .origin = if (self.origin) |origin| .{ .origin = origin } else .client,
             .mode = .websocket,
             .destination = .empty,
@@ -380,6 +382,13 @@ pub const WebSocketTransport = struct {
         });
         // Ownership already passed: only deinit frees a failed first poll.
         _ = try self.pollConnect();
+    }
+
+    /// The URL of the request that the handshake of the socket `url` is: `ws` is `http` in it and `wss` is `https` (WebSockets 2.2 "establish
+    /// a WebSocket connection" step 1). By it a page and its own server are of one origin (GitHub #1753). OWNED.
+    fn requestUrl(allocator: std.mem.Allocator, url: []const u8) ![]u8 {
+        if (!std.ascii.startsWithIgnoreCase(url, "ws")) return allocator.dupe(u8, url);
+        return std.mem.concat(allocator, u8, &.{ "http", url["ws".len..] });
     }
 
     /// "Local Network Access check" (3.1.1) of the connection's address.
