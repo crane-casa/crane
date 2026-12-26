@@ -301,6 +301,15 @@ pub fn Reads(comptime moved: ?Moved) type {
             return same;
         }
 
+        /// NewTarget of the construct call `info` as a handle, with none made: the frame's slot of it, as `argumentHandle`'s of an
+        /// argument. `word` is the caller's and is the handle: BORROWED, for as long as both `word` and the call are there.
+        pub inline fn newTargetHandle(info: *const FunctionCallbackInfo, word: *usize) *ffi.Value {
+            word.* = @intFromPtr(info) +% @as(usize, @bitCast(@as(isize, placed("new_target_index") * @sizeOf(Tagged))));
+            const handle: *ffi.Value = @ptrCast(word);
+            if (comptime compared) agree(ffi.v8_FunctionCallbackInfo_DebugNewTargetIs(info, handle), @src());
+            return handle;
+        }
+
         /// The map of the heap object `object`, compressed (`Internals::kHeapObjectMapOffset`): the same number for two objects
         /// whose map is one, until a full collection moves it.
         pub inline fn mapOf(object: Tagged) u32 {
@@ -1126,6 +1135,14 @@ pub fn Reads(comptime moved: ?Moved) type {
         /// `ReturnValue::Set` of what field `index` of `this` has (`receiverField`).
         pub inline fn returnReceiverField(info: *const FunctionCallbackInfo, comptime index: u32) void {
             setReturn(info, receiverField(info, index));
+        }
+
+        /// The same, for a field that a wrapper has empty until something is kept there: false, and nothing set, where it has undefined.
+        pub inline fn returnFullReceiverField(isolate: *Isolate, info: *const FunctionCallbackInfo, comptime index: u32) bool {
+            const value = receiverField(info, index);
+            if (value == root(isolate, "undefined")) return false;
+            setReturn(info, value);
+            return true;
         }
 
         /// `ReturnValue::Set` of what field `index` has of the object that `handle` holds, which its template gave it

@@ -174,16 +174,21 @@ pub const Styling = packed struct(u8) {
     select: bool = false,
     textarea: bool = false,
     bdi: bool = false,
-    /// A change among the children of a slot, a select, an optgroup, an option
-    /// or a datalist is the whole document's.
-    document_wide_parent: bool = false,
-    /// What the element's coming or going reaches.
-    document_wide: DocumentWide = .nothing,
+    _: bool = false,
+    /// What the element's coming or going reaches beside what the selectors read of the tree.
+    reaches: Reaches = .nothing,
     /// The attribute that makes the element the source anchor of a hyperlink (element_data.isHyperlink).
     links: Links = .nothing,
 
-    /// invalidation.zig's `DocumentWide`, by the names it is for.
-    pub const DocumentWide = enum(u2) { nothing, form, document_metadata, root };
+    pub const Reaches = enum(u2) {
+        nothing,
+        /// The states of a form and of what else is around a control (dom.style form_invalidation.zig).
+        form,
+        /// Every style of the document, by a meta or a base element: the content language, the color schemes, the base URL.
+        document_metadata,
+        /// Every style of the document, by its document element, its head or its body.
+        root,
+    };
 
     pub const Links = enum(u2) { nothing, href, href_or_xlink, _ };
 
@@ -193,7 +198,6 @@ pub const Styling = packed struct(u8) {
         return @as(u8, @bitCast(self)) & mask != 0;
     }
 
-    const document_wide_parents = [_][]const u8{ "slot", "select", "optgroup", "option", "datalist" };
     const form_names = [_][]const u8{ "form", "button", "fieldset", "legend", "input", "object", "output", "select", "textarea", "option", "optgroup", "datalist" };
 
     fn of(namespace: Namespace, local_name: []const u8) Styling {
@@ -207,8 +211,7 @@ pub const Styling = packed struct(u8) {
             .select = isOneOf(local_name, &.{"select"}),
             .textarea = isOneOf(local_name, &.{"textarea"}),
             .bdi = isOneOf(local_name, &.{"bdi"}),
-            .document_wide_parent = isOneOf(local_name, &document_wide_parents),
-            .document_wide = if (isOneOf(local_name, &form_names))
+            .reaches = if (isOneOf(local_name, &form_names))
                 .form
             else if (isOneOf(local_name, &.{ "meta", "base" }))
                 .document_metadata
@@ -336,6 +339,9 @@ pub const ElementName = struct {
     /// of the name, in any registry: there is nothing to make it, to copy it or to upgrade it by. Never asked of a static name, whose
     /// elements have a definition by their `is` value.
     defined: bool = false,
+    /// Whether some custom element registry of the Browser keeps a list of the elements that wait for a definition (dom.waiting_elements), so that one of this
+    /// name that comes into a document is told to it: of an interned name of the HTML namespace. All are listed or none (`listFromNowOn`).
+    listed: bool = false,
     /// The name's own number, for a table that finds what it knows of names: not the record's address, so that what a walk
     /// costs does not depend on where the heap put a record (GitHub #865). Its low bits are the name's place in a walk's table
     /// (`place`), which no two of `common_names` share. A Browser's own names are numbered down from the top in the order they
@@ -534,6 +540,8 @@ pub const Table = struct {
     /// The local names of the Browser's custom element definitions so far (`ElementName.defined`), for the names that come after them. OWNED.
     // tombstones: none - nothing is removed: a definition is for good.
     defined: std.StringHashMapUnmanaged(void) = .empty,
+    /// What a name in the HTML namespace that comes from here on has for its `ElementName.listed`.
+    listing: bool = false,
 
     const Map = std.HashMapUnmanaged(*const ElementName, void, RecordContext, 80);
 
@@ -588,6 +596,7 @@ pub const Table = struct {
         if (record.isHtml()) {
             if (prefix != null) self.prefixed_html += 1;
             if (self.defined.count() != 0) @constCast(record).defined = self.defined.contains(local_name);
+            @constCast(record).listed = self.listing;
         }
         return record;
     }
@@ -794,6 +803,19 @@ pub fn intern(scope: *runtime.BrowserScope, namespace_uri: ?[]const u8, prefix: 
 pub fn noteDefined(scope: *runtime.BrowserScope, local_name: []const u8) error{OutOfMemory}!void {
     checkOwnerThread(scope);
     return (try scope.table(.element_names, Table)).define(local_name);
+}
+
+/// A registry of `scope`'s Browser begins to keep the elements that wait for a definition (dom.waiting_elements): from here on each that comes into a document
+/// is told to it (`ElementName.listed`). For good, as `noteDefined`.
+pub fn listFromNowOn(scope: *runtime.BrowserScope) error{OutOfMemory}!void {
+    checkOwnerThread(scope);
+    const table = try scope.table(.element_names, Table);
+    if (table.listing) return;
+    table.listing = true;
+    var records = table.records.keyIterator();
+    while (records.next()) |record| if (record.*.isHtml()) {
+        @constCast(record.*).listed = true;
+    };
 }
 
 /// Whether an element of `scope`'s Browser may be one of a custom element's name, `local_name`, in the HTML namespace: every

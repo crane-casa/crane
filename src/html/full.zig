@@ -207,6 +207,7 @@ pub const DomTreeAdapterError = dom_tree_adapter.DomTreeAdapterError;
 /// HTML "hyperlink auditing": the pings an a or area element's hyperlink
 /// sends when it is followed.
 pub const hyperlink_auditing = @import("hyperlink_auditing.zig");
+pub const hyperlink_activation = @import("hyperlink_activation.zig");
 /// HTML "download the hyperlink" steps 8-9 and "handle as a download".
 pub const downloads = @import("downloads.zig");
 

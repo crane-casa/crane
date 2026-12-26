@@ -123,7 +123,7 @@ pub fn sessionEnded(session: *PageSession) void {
         session.states.Emulation.focus_emulated = false;
         @import("html").focus.setFocusEmulation(bc, false);
     }
-    const had_media = bc.host_overrides.media_owner == owner(session);
+    const had_media = bc.host_overrides.media_owner == owner(session) or bc.host_overrides.touch_owner == owner(session);
     const had_screen = bc.host_overrides.screen_owner == owner(session);
     bc.host_overrides.clearOwnedBy(bc.allocator, owner(session));
     if (bc.getTop().host_overrides.geolocation_owner == owner(session)) {
@@ -174,8 +174,8 @@ pub fn setDeviceMetricsOverride(session: *PageSession, params: E.setDeviceMetric
         const height: i32 = if (params.height > 0) @intCast(@min(params.height, std.math.maxInt(i32))) else if (window) |w| w.height else 0;
         break :blk .{ .width = width, .height = height };
     };
-    if (!browser_mod.viewport.setOverride(browser.scope, session.tab, size)) return session.fail("Target is not a page");
-    session.states.Emulation.viewport_set = size != null;
+    if (!browser_mod.viewport.setDevice(browser.scope, session.tab, size, params.mobile)) return session.fail("Target is not a page");
+    session.states.Emulation.viewport_set = size != null or params.mobile;
     var screen: host_overrides.Screen = .{ .orientation = orientation };
     if (params.deviceScaleFactor > 0) screen.device_pixel_ratio = params.deviceScaleFactor;
     if (screen_width > 0 and screen_height > 0) {
@@ -317,7 +317,8 @@ pub fn setFocusEmulationEnabled(session: *PageSession, params: E.setFocusEmulati
 }
 
 /// Touch: navigator.maxTouchPoints as the client says (1 when it names no
-/// count), or the device's again when disabled.
+/// count), or the device's again when disabled; and the media queries that ask
+/// what the user points with (GitHub #1310).
 pub fn setTouchEmulationEnabled(session: *PageSession, params: E.setTouchEmulationEnabled.Params) !E.setTouchEmulationEnabled.Result {
     const bc = tabOf(session) orelse return session.fail("Target is not a page");
     if (params.enabled) {
@@ -326,7 +327,8 @@ pub fn setTouchEmulationEnabled(session: *PageSession, params: E.setTouchEmulati
         bc.host_overrides.setMaxTouchPoints(owner(session), @intCast(points));
     } else if (bc.host_overrides.touch_owner == owner(session)) {
         bc.host_overrides.setMaxTouchPoints(0, null);
-    }
+    } else return .{};
+    mediaChanged(bc);
     return .{};
 }
 

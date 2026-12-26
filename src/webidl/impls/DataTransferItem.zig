@@ -206,7 +206,7 @@ const StringTask = struct {
         // "invoke callback, passing the actual data" - WebIDL "invoke a
         // callback function" with "report" for an exception it throws.
         const returned = callbacks.call.FunctionStringCallback.invoke(realm, &self.callback, .undefined, .{ .data = runtime.DOMString.initInterned(self.data) }, .{
-            .report = .{ .report = reportCallbackException, .host = realm },
+            .report = @import("html").report_exception.realmReporter(realm),
         }, self.allocator) catch return;
         switch (returned) {
             .normal => |held| held.release(self.allocator),
@@ -214,23 +214,6 @@ const StringTask = struct {
         }
     }
 };
-
-/// HTML "report an exception" for the global of the realm the engine names -
-/// the callback's - or else this object's (`host`).
-fn reportCallbackException(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
-    const item_realm: runtime.Context = @ptrCast(@alignCast(host orelse return));
-    const realm = info.realm orelse item_realm;
-    const global = realmGlobal(realm) orelse return;
-    const extracted: runtime.ErrorInfo = .{
-        .message = info.message,
-        .filename = info.filename,
-        .lineno = info.lineno,
-        .colno = info.colno,
-        .error_value = if (info.error_value == .undefined) null else info.error_value,
-        .muted = info.muted,
-    };
-    _ = @import("html").report_exception.reportErrorInfo(global, &extracted, .{});
-}
 
 /// Operation: getAsFileSystemHandle
 pub fn call_getAsFileSystemHandle(instance: *runtime.Instance) anyerror!runtime.JSValue {

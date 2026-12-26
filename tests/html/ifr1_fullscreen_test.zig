@@ -50,7 +50,13 @@ fn enterAndExit() !void {
         \\globalThis.div = document.body.appendChild(document.createElement('div'));
         \\document.onfullscreenchange = e => log.push('change:' + (e.target === div) + ':' + e.bubbles + ':' + e.composed + ':' + (document.fullscreenElement === div));
         \\globalThis.entered = false;
+        \\// The page has the whole screen then (Media Queries 5 4.9), in its frames too.
+        \\document.head.append(document.createElement('style')); document.styleSheets[0].insertRule('@media (display-mode: fullscreen) { body { width: 123px } }');
+        \\globalThis.modes = []; globalThis.whole = matchMedia('(display-mode: fullscreen)'); whole.onchange = () => modes.push(whole.matches);
+        \\document.body.append(document.createElement('iframe'));
+        \\globalThis.mode = () => [whole, matchMedia('(display-mode: browser)'), frames[0].matchMedia('(display-mode: fullscreen)')].map(l => l.matches).join() + ' ' + (getComputedStyle(document.body).width === '123px');
     );
+    try expectValue(page, "mode()", "false,true,false false");
     activate(page);
     try page.run(
         \\div.requestFullscreen().then(() => { log.push('resolved'); entered = true; });
@@ -62,6 +68,7 @@ fn enterAndExit() !void {
     try expectValue(page, "String(div.matches(':fullscreen'))", "true");
     try expectValue(page, "String(document.body.matches(':fullscreen'))", "false");
     try expectValue(page, "getComputedStyle(div).position", "fixed");
+    try expectValue(page, "mode() + ' ' + modes", "true,false,true true true");
     try page.run(
         \\log = [];
         \\globalThis.exited = false;
@@ -71,6 +78,7 @@ fn enterAndExit() !void {
     try pumpUntil(page, "exited && log.length >= 3");
     try expectValue(page, "log.join()", "exit-after:true,exit-resolved:null,change:true:true:true:false");
     try expectValue(page, "String(div.matches(':fullscreen'))", "false");
+    try expectValue(page, "mode() + ' ' + modes", "false,true,false false true,false");
 }
 
 test "requestFullscreen with transient activation makes the element fullscreen, and exitFullscreen ends it" {

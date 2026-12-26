@@ -293,6 +293,7 @@ src/webidl/*/PointerEvent.zig	dom/events,html/interaction,editing	pointer
 src/webidl/*/KeyboardEvent.zig	dom/events,html/interaction,editing,html/semantics/forms	keyboard
 src/webidl/*/InputEvent.zig	editing,html/semantics/forms,dom/events	input
 src/webidl/*/CompositionEvent.zig	editing,dom/events	composition
+src/webidl/*/TextEvent.zig	uievents,editing	textInput
 src/webidl/*/WheelEvent.zig	dom/events	wheel
 src/webidl/*/TouchEvent.zig	dom/events	touch
 src/webidl/*/Touch*.zig	dom/events	touch
@@ -553,7 +554,8 @@ src/html/custom_elements.zig	custom-elements,shadow-dom,dom/nodes,html/dom,html/
 src/html/upgrade.zig	custom-elements,shadow-dom,dom/nodes	custom element upgrades
 src/html/web_locks/**	web-locks	locks
 src/html/editing/**	editing,selection,clipboard-apis,html/interaction,html/semantics/forms,dom/ranges	editing
-src/html/execcommand/**	editing,selection,clipboard-apis,html/semantics/forms,dom/ranges	execCommand
+src/html/execcommand/**	editing,selection,clipboard-apis,html/semantics/forms,dom/ranges,uievents	execCommand
+src/html/text_input_event.zig	uievents,editing	textInput
 src/html/structure_commands.zig	editing,selection	editing commands
 src/html/word_navigation.zig	editing,selection	editing
 src/html/selection_focus.zig	selection,editing,html/interaction	selection
@@ -582,7 +584,7 @@ src/html/focus*.zig	html/interaction,html/semantics,shadow-dom,css/selectors,edi
 src/html/pseudo_classes.zig	css/selectors,html/semantics	pseudo-classes
 src/html/reading_flow.zig	css,html/interaction	reading flow
 src/html/user_activation.zig	html/interaction,fullscreen,clipboard-apis,html/browsers,editing	user activation
-src/html/user_input.zig	html/interaction,editing,dom/events,html/semantics/forms,pointerlock	user input
+src/html/user_input.zig	html/interaction,editing,dom/events,html/semantics/forms,pointerlock,uievents	user input
 src/html/serialization.zig	domparsing,html/webappapis/dynamic-markup-insertion,html/syntax,dom/nodes,shadow-dom	serialization
 src/html/html_insertion.zig	domparsing,html/webappapis/dynamic-markup-insertion,dom/nodes,shadow-dom,trusted-types	innerHTML
 src/html/dom_parser.zig	domparsing,trusted-types	DOMParser

@@ -457,6 +457,7 @@ pub const entries = [_]Entry{
     of("MouseEvent", &.{"relatedTarget"}) ++
     of("StorageEvent", &.{ "key", "oldValue", "newValue", "url", "storageArea" }) ++
     of("SubmitEvent", &.{"submitter"}) ++
+    of("TextEvent", &.{"data"}) ++
     of("ToggleEvent", &.{ "oldState", "newState" }) ++
     of("TransitionEvent", &.{ "propertyName", "pseudoElement" }) ++
     // What is made of a rectangle's numbers and of a matrix's, and the elements that have two names.

@@ -185,7 +185,9 @@ test "cloneBody copies source and length" {
     defer cloned.deinit();
 
     // Source and length should match.
-    try std.testing.expectEqual(original.source, cloned.source);
+    // The same bytes, which are the clone's own: the original may go first.
+    try std.testing.expectEqualStrings(original.source.bytes, cloned.source.bytes);
+    try std.testing.expectEqual(cloned.getBytes().ptr, cloned.source.bytes.ptr);
     try std.testing.expectEqual(original.length, cloned.length);
 
     // Used state should be reset for clone.

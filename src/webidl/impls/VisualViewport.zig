@@ -37,7 +37,8 @@ fn activeWindow(instance: *runtime.Instance) ?*runtime.Instance {
 
 // Crane presents nothing and has no pinch zoom: the visual viewport is the
 // layout viewport - its origin, its size, its scroll position - and no
-// classic scrollbar is rendered beside it.
+// classic scrollbar is rendered beside it. On a phone that a host has the tab
+// emulate it is as much of the page as the phone's screen shows at first.
 
 /// CSSOM View 12.1 offsetLeft: "2. Otherwise, return the offset of the left
 /// edge of the visual viewport from the left edge of the layout viewport" -
@@ -73,15 +74,27 @@ pub fn get_pageTop(instance: *runtime.Instance) anyerror!f64 {
 /// visual viewport" - the layout viewport's width, innerWidth (CSSOM View 4:
 /// "the viewport width including the size of a rendered scroll bar"), with
 /// no scrollbar rendered to take away.
+///
+/// On a phone that a host has the tab emulate, what its screen shows of the
+/// page at the page's first scale (html.window.viewport_tag).
 pub fn get_width(instance: *runtime.Instance) anyerror!f64 {
     const window = activeWindow(instance) orelse return 0;
+    if (phoneOf(window)) |phone| return phone.visual().width;
     return @floatFromInt(try interfaces.Window.get_innerWidth(window));
 }
 
 /// height: as width, for the height - innerHeight.
 pub fn get_height(instance: *runtime.Instance) anyerror!f64 {
     const window = activeWindow(instance) orelse return 0;
+    if (phoneOf(window)) |phone| return phone.visual().height;
     return @floatFromInt(try interfaces.Window.get_innerHeight(window));
+}
+
+/// The phone that `window`'s tab emulates, for the page itself: a frame's
+/// viewport is its container's box, and is shown at the frame's own size.
+fn phoneOf(window: *runtime.Instance) ?@import("html").window.viewport_tag.Phone {
+    const context = @import("dom").browser_state.browsingContextOf(window) orelse return null;
+    return if (context.parent == null) context.phone else null;
 }
 
 /// scale: "1. If the visual viewport's associated document is not fully
@@ -93,9 +106,12 @@ pub fn get_height(instance: *runtime.Instance) anyerror!f64 {
 /// 27.0 return 1 (probed 2026-12-10); no newer spec is involved (the step
 /// is the 2018 WICG draft's), so the majority's 1. Width, height and the
 /// offsets read 0 there in all three, as the spec says.
+///
+/// A tab that emulates a phone has that for its output device: the scale at
+/// which the page is shown on it.
 pub fn get_scale(instance: *runtime.Instance) anyerror!f64 {
-    _ = instance;
-    return 1;
+    const window = activeWindow(instance) orelse return 1;
+    return if (phoneOf(window)) |phone| phone.scale else 1;
 }
 
 // onresize, onscroll and onscrollend are event handler IDL attributes, which

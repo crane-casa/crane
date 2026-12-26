@@ -174,10 +174,27 @@ pub fn getRegisteredForIsolate(interface_name: []const u8, isolate: ?*v8.Isolate
 
 /// `getRegisteredForIsolate`, the interface registered now when it is not: an
 /// isolate registers an interface when it first needs it.
-pub fn registeredOrMade(interface_name: []const u8, isolate: *v8.Isolate) ?isolate_templates.Registered {
+pub fn registeredOrMade(interface_name: []const u8, isolate: *v8.Isolate) error{OutOfMemory}!?isolate_templates.Registered {
     if (getRegisteredForIsolate(interface_name, isolate)) |registered| return registered;
-    if (@import("interface_bindings.zig").createTemplateOnDemandByName(interface_name, isolate) == null) return null;
+    if (try @import("interface_bindings.zig").createTemplateOnDemandByName(interface_name, isolate) == null) return null;
     return getRegisteredForIsolate(interface_name, isolate);
+}
+
+/// Room in `isolate`'s lists for the templates of `names`, taken before the
+/// first of them is made. A template that is made and finds no place is lost
+/// with its handle: the next one of its interface is another, and what
+/// inherits from the lost one inherits from an interface that no script ever
+/// sees. Out of memory nothing is made, and an object that was to be wrapped
+/// is still its maker's to free (GitHub #1289: the wrap said "no template"
+/// there, which an edge takes for no failure, engine.traceChildChecked).
+pub fn makeRoom(isolate: *v8.Isolate, names: []const []const u8) error{OutOfMemory}!void {
+    const storage = isolate_templates.storageFor(isolate) orelse return error.OutOfMemory;
+    var missing: u32 = 0;
+    for (names) |name| {
+        if (!storage.registered.contains(name)) missing += 1;
+    }
+    try storage.registered.ensureUnusedCapacity(storage.allocator, missing);
+    try storage.templates.ensureUnusedCapacity(missing);
 }
 
 /// `getRegisteredForIsolate` for an instance's own interface, found by its
@@ -417,7 +434,7 @@ pub fn wrapInstanceAsV8Object(
         // Template not registered for this isolate - try on-demand creation
         // This handles multi-isolate scenarios (Workers) where templates are isolate-specific
         const interface_bindings = @import("interface_bindings.zig");
-        if (interface_bindings.createTemplateOnDemandByName(interface_name, isolate) != null) {
+        if (try interface_bindings.createTemplateOnDemandByName(interface_name, isolate) != null) {
             // It registered what it made, under this name, in `isolate`.
             if (getRegisteredForIsolate(interface_name, isolate)) |made| break :blk made;
         }

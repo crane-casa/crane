@@ -309,8 +309,9 @@ fn isLastInTree(at: *NodeBase, root: *NodeBase) bool {
 /// the tree's frees take out (pinned in tests/html/dm2_dying_figure_test.zig).
 /// Only for a node not released (its storage left the figure then).
 inline fn countedBytes(node: *const NodeBase, instance: *const runtime.Instance) usize {
-    // A plain type's is a constant of the type.
-    var bytes = if (plain_teardown.Plain.of(instance)) |plain| plain.storage_bytes else instance_bridge.storageBytes(instance);
+    // A plain type's is a constant of the type, and what its state keeps beside the node where it keeps something: megabytes for an
+    // img whose picture was decoded, which the engine would else believe alive.
+    var bytes = if (plain_teardown.Plain.of(instance)) |plain| plain.storage_bytes + (if (plain.beside) |of| of(instance) else 0) else instance_bridge.storageBytes(instance);
     if (node.child_facts.leaf) bytes += character_data.Data.ofLeaf(node).countedBytes();
     if (!node.rare.isEmpty()) {
         bytes += node_rare_data.nodeFieldsOwnBytes(node.rare);

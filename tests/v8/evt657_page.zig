@@ -109,6 +109,7 @@ pub const Page = struct {
     frame: ?runtime.Context = null,
     /// The realm that replaced the page's (`replace`).
     next: ?runtime.Context = null,
+    from_snapshot: bool = false,
 
     /// What a realm of the page's agent is made with, beside the page's own
     /// options.
@@ -126,6 +127,9 @@ pub const Page = struct {
         /// The realm this one ends with, as an iframe's ends with its page's.
         parent: ?runtime.Context = null,
         secure_context: bool = true,
+        /// The page's agent and its realms are restored from the snapshot: of a
+        /// page that `test_process.startSnapshot` came before.
+        from_snapshot: bool = false,
     };
 
     pub fn make() !Page {
@@ -149,22 +153,28 @@ pub const Page = struct {
         errdefer browser.deinit();
         // TestUtils.gc(): a test collects mid-call (crane's --enable-test-utils).
         browser.test_utils = true;
-        const agent = try engine.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = options.hooks, .host = options.host, .deferred_teardown = queue, .allocator = testing.allocator });
+        const agent = try engine.createAgent(.{ .can_block = false, .from_snapshot = options.from_snapshot, .hooks = options.hooks, .host = options.host, .deferred_teardown = queue, .allocator = testing.allocator });
         errdefer engine.destroyAgent(agent);
         const realm = try windowRealm(agent, browser, options);
         errdefer engine.destroyWindowRealm(realm, .global_detached);
+        const window, const document = try giveDocument(realm);
+        const navigables = dom.browser_state.navigablesOf(realm) orelse return error.NoNavigables;
+        const context = try dom.browser_state.BrowsingContext.initTopLevel(testing.allocator, navigables);
+        errdefer context.releaseByOwner();
+        context.setActiveDocument(document, window);
+        try expect(realm, "document.appendChild(document.createElement('html')); document.documentElement.appendChild(document.createElement('body')); String(!!document.body)", "true");
+        return .{ .own_runtime = own_runtime, .browser = browser, .agent = agent, .realm = realm, .context = context, .from_snapshot = options.from_snapshot };
+    }
+
+    /// `realm`'s Window has an HTML document of its own from here.
+    fn giveDocument(realm: runtime.Context) !struct { *runtime.Instance, *runtime.Instance } {
         const realm_record = realm.getRealm() orelse return error.NoWindow;
         const window: *runtime.Instance = @ptrCast(@alignCast(realm_record.global_object orelse return error.NoWindow));
         const document = try interfaces.Document.init(testing.allocator, realm);
         try dom.document_internals.setDocumentType(document, .html);
         dom.window_globals.setDocument(window, document);
         dom.document_browsing_context.setWindow(document, window);
-        const navigables = dom.browser_state.navigablesOf(realm) orelse return error.NoNavigables;
-        const context = try dom.browser_state.BrowsingContext.initTopLevel(testing.allocator, navigables);
-        errdefer context.releaseByOwner();
-        context.setActiveDocument(document, window);
-        try expect(realm, "document.appendChild(document.createElement('html')); document.documentElement.appendChild(document.createElement('body')); String(!!document.body)", "true");
-        return .{ .own_runtime = own_runtime, .browser = browser, .agent = agent, .realm = realm, .context = context };
+        return .{ window, document };
     }
 
     fn windowRealm(agent: *engine.Agent, browser: *runtime.BrowserScope, options: RealmOptions) !runtime.Context {
@@ -172,7 +182,7 @@ pub const Page = struct {
             .agent_cluster_cross_origin_isolated = true,
             .agent = agent,
             .allocator = testing.allocator,
-            .from_snapshot = false,
+            .from_snapshot = options.from_snapshot,
             .timer = null,
             .origin = "https://evt657.test",
             .browser_scope = browser,
@@ -206,8 +216,17 @@ pub const Page = struct {
     /// reaches `parent`'s.
     pub fn frameRealm(self: *Page) !runtime.Context {
         if (self.frame) |frame| return frame;
-        const frame = try windowRealm(self.agent, self.browser, .{});
+        const frame = try windowRealm(self.agent, self.browser, .{ .from_snapshot = self.from_snapshot });
         self.frame = frame;
+        return frame;
+    }
+
+    /// `frameRealm`, made here, with a document of its own, which no browsing
+    /// context shows.
+    pub fn frameWithDocument(self: *Page) !runtime.Context {
+        testing.expect(self.frame == null) catch return error.FrameWithoutDocument;
+        const frame = try self.frameRealm();
+        _ = try giveDocument(frame);
         return frame;
     }
 
@@ -220,13 +239,13 @@ pub const Page = struct {
     /// A child realm of the page's, as an iframe's is: it ends with the page
     /// if it has not ended before.
     pub fn childRealm(self: *Page) !runtime.Context {
-        return windowRealm(self.agent, self.browser, .{ .parent = self.realm });
+        return windowRealm(self.agent, self.browser, .{ .parent = self.realm, .from_snapshot = self.from_snapshot });
     }
 
     /// The realm a navigation of the page's navigable makes: its WindowProxy
     /// is the page's, and the page's realm is its child from now on.
     pub fn replace(self: *Page) !runtime.Context {
-        const next = try windowRealm(self.agent, self.browser, .{ .global_this = .{ .window_proxy_of = self.realm } });
+        const next = try windowRealm(self.agent, self.browser, .{ .global_this = .{ .window_proxy_of = self.realm }, .from_snapshot = self.from_snapshot });
         self.next = next;
         return next;
     }

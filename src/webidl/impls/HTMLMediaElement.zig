@@ -103,6 +103,8 @@ pub const InternalState = struct {
     /// current playback position, as the platform's decoder reports it; 0x0 for
     /// a resource with no video.
     video_size: backend.VideoSize = .{ .width = 0, .height = 0 },
+    /// ... and what the layout knows of it (`tellSize`).
+    told_size: dom.media_elements.VideoSize = .{},
     /// The list of newly introduced cues (HTML 4.8.11.8): cues added to a
     /// track of this element, or in a track that joined it, since time
     /// marches on last ran.
@@ -137,7 +139,18 @@ pub const InternalState = struct {
         return self.activity.queue(@backingInt(kind), self.load.generation, target, name);
     }
     fn event(self: *InternalState, name: []const u8) !void {
+        self.tellSize();
         _ = try self.queue(.event, null, name);
+    }
+    /// The layout sizes a video by what it shows: it is told where that is of another size, which each event of the media element may
+    /// follow (`resize`, `play`, `seeking`, `emptied`).
+    fn tellSize(self: *InternalState) void {
+        if (!self.isVideo()) return;
+        const element = self.activity.instance orelse return;
+        const now = naturalSize(element);
+        if (std.meta.eql(now, self.told_size)) return;
+        self.told_size = now;
+        @import("html").layout_reads.invalidate(element);
     }
     /// Stop fetching and drop the resource's decoder.
     fn endFetch(self: *InternalState) void {
@@ -1257,7 +1270,8 @@ fn documentAbortSteps(context: ?*anyopaque) void {
 /// videoHeight (dom.media_elements.videoSize).
 fn naturalSize(instance: *runtime.Instance) dom.media_elements.VideoSize {
     const self = instance.getState(State).own._internal orelse return .{};
-    return .{ .width = self.video_size.width, .height = self.video_size.height };
+    if (self.load.ready == .nothing) return .{};
+    return .{ .width = self.video_size.width, .height = self.video_size.height, .under_poster = self.load.show_poster };
 }
 /// Whether the element's node document's active sandboxing flag set has the
 /// sandboxed automatic features browsing context flag (HTML 7.1.5): it was

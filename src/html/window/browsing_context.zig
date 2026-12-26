@@ -37,6 +37,7 @@ const Origin = @import("window_proxy.zig").Origin;
 /// (html_core imports no runtime).
 const TabScope = @import("dom").browser_state.TabScope;
 const IFrameIntegration = @import("iframe_integration.zig").IFrameIntegration;
+const viewport_tag = @import("viewport_tag.zig");
 const document_start = @import("../navigation/document_start.zig");
 
 /// Opaque type for runtime.Instance pointer storage.
@@ -255,6 +256,11 @@ pub const Navigables = struct {
     /// document's Window and tab on every geometry read (dom.layout_source;
     /// GitHub #585). The window agent thread's, as the rest of the list.
     layout_inputs: u64 = 0,
+    /// How many of the moves of `layout_inputs` were another active Window of a navigable's (`BrowsingContext.setActiveWindow`): what
+    /// the styles of its own documents compare, and an input of no document's boxes, which have the size of their Window by value. A
+    /// layout reads the others alone (dom.layout_source `pulledFrom`; GitHub #1319). Of every navigable's, whether it has a parent or
+    /// not: a script that takes the frame around its own out of the page may give its frame another document after that.
+    active_windows: u64 = 0,
     /// Moves when the values of an animation in this Browser may have
     /// (dom.animations.registry `valuesChanged`): its targets' styles, which no
     /// report to the layout names then. The layout source asks for them where
@@ -643,6 +649,9 @@ pub const BrowsingContext = struct {
     /// EmulationHandler and Blink's InspectorEmulationAgent keep one per
     /// page), which wins over the platform's while set.
     viewport_override: ?ViewportSize = null,
+    /// The phone that the host has the traversable emulate, or none: `viewport_override` is what its browser lays the active document out
+    /// at then (viewport_tag.zig).
+    phone: ?viewport_tag.Phone = null,
     /// A top-level traversable's screen as the platform last reported it
     /// (`screen_changed(tab, screen)`, docs/platform-protocol.md section 7),
     /// or null while it has reported none (the platform's `screenInfo`
@@ -1327,9 +1336,18 @@ pub const BrowsingContext = struct {
     }
 
     /// The rect of the window this navigable's top-level traversable is
-    /// shown in, once one is known (`window_rect`).
+    /// shown in, once one is known (`window_rect`). On a phone the window is
+    /// as large as the device.
     pub fn windowRect(self: *BrowsingContext) ?WindowRect {
-        return self.getTop().window_rect;
+        const top = self.getTop();
+        if (top.phone) |phone| {
+            @branchHint(.unlikely);
+            var rect = top.window_rect orelse WindowRect{ .width = 0, .height = 0 };
+            rect.width = phone.device.width;
+            rect.height = phone.device.height;
+            return rect;
+        }
+        return top.window_rect;
     }
 
     /// moveTo/moveBy/resizeTo/resizeBy (CSSOM View "move"/"resize" the
@@ -1377,6 +1395,8 @@ pub const BrowsingContext = struct {
             self.parser_frames = 0;
             self.parser_embeds = 0;
             self.waiting_start = null;
+            // Before its Window is the active one, which has the layout, the style and the media queries read the viewport anew.
+            if (self.phone != null) viewport_tag.shows(self, doc);
         }
         self.active_document = doc;
         self.setActiveWindow(window);
@@ -1395,6 +1415,7 @@ pub const BrowsingContext = struct {
         // another way from now on (Document.styleMediaValues), and a style
         // read compares this counter alone (dom.style.read_environment).
         self.layoutInputsMoved();
+        if (self.navigables) |navigables| navigables.active_windows +%= 1;
         self.active_window = window;
         self.activityChanged();
     }

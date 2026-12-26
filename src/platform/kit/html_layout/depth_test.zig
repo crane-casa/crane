@@ -40,6 +40,14 @@ fn flex() LayoutStyle {
     return style;
 }
 
+fn flexed(direction: LayoutStyle.FlexDirection, wrap: LayoutStyle.FlexWrap) LayoutStyle {
+    var style = flex();
+    style.flex_direction = direction;
+    style.flex_wrap = wrap;
+    if (wrap != .nowrap) style.height = LayoutLength.fixed(5000);
+    return style;
+}
+
 fn floated() LayoutStyle {
     var style = test_tree.block();
     style.float = .left;
@@ -65,7 +73,7 @@ fn fitted() LayoutStyle {
 }
 
 test "an element in more boxes than a box can be in has none, nor has anything under it, whatever kind they are" {
-    const kinds = [_]LayoutStyle{ test_tree.block(), test_tree.inlineBox(), test_tree.inlineBlock(), flex(), floated(), absolute(), cell(), fitted() };
+    const kinds = [_]LayoutStyle{ test_tree.block(), test_tree.inlineBox(), test_tree.inlineBlock(), flex(), flexed(.column, .nowrap), flexed(.column, .wrap), floated(), absolute(), cell(), fitted() };
     for (kinds, 0..) |style, kind| {
         errdefer std.debug.print("kind {d}\n", .{kind});
         var f = try Fixture.init();
@@ -285,6 +293,12 @@ test "a page as deep as a box can be takes 3 MB of the stack at the most, and 2 
         .{ .what = "blocks in inline boxes", .styles = &.{ test_tree.inlineBox(), test_tree.block() } },
         .{ .what = "blocks in inline boxes, each after a text", .styles = &.{ test_tree.inlineBox(), test_tree.block() }, .beside = true },
         .{ .what = "flex containers", .styles = &.{flex()} },
+        .{ .what = "flex columns", .styles = &.{flexed(.column, .nowrap)} },
+        .{ .what = "flex columns that wrap", .styles = &.{flexed(.column, .wrap)} },
+        .{ .what = "flex rows and columns", .styles = &.{ flex(), flexed(.column, .nowrap) } },
+        .{ .what = "flex containers after a text", .styles = &.{flex()}, .beside = true },
+        .{ .what = "blocks in flex containers", .styles = &.{ flex(), test_tree.block() } },
+        .{ .what = "flex columns that wrap, each in a float", .styles = &.{ floated(), flexed(.column, .wrap) } },
         .{ .what = "floats", .styles = &.{floated()} },
         .{ .what = "floats after a text", .styles = &.{floated()}, .beside = true },
         .{ .what = "floats and blocks", .styles = &.{ floated(), test_tree.block() } },

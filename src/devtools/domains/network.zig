@@ -16,6 +16,7 @@ const interfaces = @import("interfaces");
 const PageSession = @import("../page_session.zig").PageSession;
 const protocol = @import("../protocol/root.zig");
 const network_resources = @import("../network_resources.zig");
+const body_text = @import("../body_text.zig");
 const fetch_observer = @import("../fetch_observer.zig");
 const frames = @import("../frames.zig");
 const rules_mod = @import("network_rules.zig");
@@ -37,9 +38,8 @@ pub const State = struct {
     /// refused, kept while Network is disabled too and in force while it is
     /// enabled (fetch_observer.zig refusesRequest). OWNED (session.allocator).
     blocked: rules_mod.BlockedUrls = .{},
-    /// Network.enable's maxPostDataSize: requestWillBeSent's postData only
-    /// for a body no longer than it (0: any - Blink's max_post_data_size_
-    /// default).
+    /// How long a request's body may be for requestWillBeSent to have it
+    /// (network_resources.mostPostData), from Network.enable on.
     max_post_data_size: u64 = 0,
     /// The kept bodies, while Network is enabled; null before.
     resources: ?NetworkResources = null,
@@ -135,7 +135,7 @@ pub fn enable(session: *PageSession, params: N.enable.Params) !N.enable.Result {
     const one: u64 = if (params.maxResourceBufferSize) |v| @intCast(@max(v, 0)) else network_resources.default_resource_buffer_size;
     if (state.resources == null) state.resources = NetworkResources.init(session.allocator);
     state.resources.?.setLimits(total, one);
-    state.max_post_data_size = if (params.maxPostDataSize) |v| @intCast(@max(v, 0)) else 0;
+    state.max_post_data_size = network_resources.mostPostData(params.maxPostDataSize, one);
     state.enabled = true;
     // Headers and rules set while disabled apply from now on.
     if (state.extra_headers.len > 0) try applyHeaders(session);
@@ -213,7 +213,7 @@ pub fn getResponseBody(session: *PageSession, params: N.getResponseBody.Params) 
         .evicted => return session.fail("Request content was evicted from inspector cache"),
         .none => return session.fail("No data found for resource with given identifier"),
         .content => |c| {
-            const reported = try network_resources.reportedBody(session.arena.?, c.bytes, c.resource.mime_type, c.resource.charset);
+            const reported = try body_text.told(session.arena.?, c.bytes, c.resource.textSource());
             return .{ .body = reported.text, .base64Encoded = reported.base64 };
         },
     }
@@ -228,7 +228,6 @@ pub fn getRequestPostData(session: *PageSession, params: N.getRequestPostData.Pa
     const data = resources.postData(id, &known);
     if (!known) return session.fail("No resource with given id was found");
     const bytes = data orelse return session.fail("No post data available for the request");
-    if (bytes.len == 0) return session.fail("No post data available for the request");
     const reported = try network_resources.reportedPostData(session.arena.?, bytes);
     return .{ .postData = reported.text, .base64Encoded = reported.base64 };
 }
