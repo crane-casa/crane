@@ -204,9 +204,10 @@ pub const Server = struct {
     devtools_done: std.atomic.Value(u32) = .init(0),
     token_high: u64,
     /// The browser sessions' Fetch.enable, the server's one interception job
-    /// counter and its token source, which a worker's thread also makes its
-    /// target id from (fetch_interception.BrowserFetch; lane cdp2 F3c2c). A
-    /// reference; each context's WorkerDoor holds one too.
+    /// counter, its token source, which a worker's thread also makes its
+    /// target id from (fetch_interception.BrowserFetch; lane cdp2 F3c2c), and
+    /// the icons whose lack its clients know of. A reference; each context's
+    /// WorkerDoor holds one too.
     browser_fetch: *fetch_interception.BrowserFetch,
 
     // The devtools thread's own state.
