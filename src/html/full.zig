@@ -316,8 +316,8 @@ pub const screen_orientation = @import("screen_orientation.zig");
 /// permissions/policy/visibility checks, and §12 emulation.
 pub const geolocation = @import("geolocation.zig");
 
-/// The time zone that a client gives a tab (GitHub #718).
-pub const emulated_time_zone = @import("emulated_time_zone.zig");
+/// The time zone and the locale that a client gives a tab (GitHub #718, #1306).
+pub const emulated_region = @import("emulated_region.zig");
 /// A client switches a tab's scripts off (GitHub #1001).
 pub const emulated_scripting = @import("emulated_scripting.zig");
 pub const user_agent_override = @import("user_agent_override.zig");

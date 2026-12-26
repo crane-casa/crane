@@ -5475,15 +5475,23 @@ pub extern fn v8_Isolate_SetNativeErrorInstancePredicate(isolate: *Isolate, pred
 
 /// [system_time_zone] An ICU time zone that a host named to an isolate, which keeps it until it ends.
 pub const TimeZone = opaque {};
-/// The zone that `identifier` names; null when ICU knows none by it. The isolate is entered, here and in the two below.
+/// [default_locale] A locale's BCP 47 tag, which a host named to an isolate in the same way.
+pub const LocaleTag = opaque {};
+/// What a tab, or a worker, has in the place of the machine's; null: the machine's own. v8_wrapper.cpp Region.
+pub const Region = extern struct { zone: ?*const TimeZone = null, locale: ?*const LocaleTag = null };
+/// The zone that `identifier` names; null when ICU knows none by it. The isolate is entered, here and in all below.
 pub extern fn v8_Isolate_TimeZoneNamed(isolate: *Isolate, identifier: [*]const u8, length: usize) ?*const TimeZone;
+/// The locale that `name` names, as BCP 47 or as ICU writes it; null for what names none.
+pub extern fn v8_Isolate_LocaleNamed(isolate: *Isolate, name: [*]const u8, length: usize) ?*const LocaleTag;
 /// `zone` is every realm's of the isolate, `realm` among them; null: the machine's.
 pub extern fn v8_Isolate_SetSystemTimeZone(isolate: *Isolate, realm: *Context, zone: ?*const TimeZone) void;
-/// `of_realm` says the zone of a realm (context_manager.ContextEntry), false for one of no tab; null: no tab has one of its
-/// own. Called again whenever a tab's changed.
-pub extern fn v8_Isolate_SetTimeZoneOfRealm(isolate: *Isolate, of_realm: ?*const fn (realm_entry: *anyopaque, zone: *?*const TimeZone) callconv(.c) bool) void;
-/// How often V8 or the adapter asked a realm of the isolate for its zone; for tests.
-pub extern fn v8_Debug_TimeZoneAsks(isolate: *Isolate) u64;
+/// `locale` is every realm's of the isolate; null: the machine's.
+pub extern fn v8_Isolate_SetDefaultLocale(isolate: *Isolate, locale: ?*const LocaleTag) void;
+/// `of_realm` says what the tab of a realm (context_manager.ContextEntry) has, false for one of no tab; null: no tab has
+/// anything of its own. Called again whenever a tab's changed.
+pub extern fn v8_Isolate_SetRegionOfRealm(isolate: *Isolate, of_realm: ?*const fn (realm_entry: *anyopaque, region: *Region) callconv(.c) bool) void;
+/// How often V8 or the adapter asked a realm of the isolate for what its tab has; for tests.
+pub extern fn v8_Debug_RegionAsks(isolate: *Isolate) u64;
 
 /// Remove HostPromiseRejectionTracker from `isolate` alone.
 pub extern fn v8_Isolate_ClearProtocolPromiseRejectCallback(isolate: *Isolate) void;
