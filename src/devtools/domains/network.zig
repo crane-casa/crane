@@ -75,16 +75,25 @@ fn clear(session: *PageSession) void {
     state.* = .{ .bypass_service_worker = state.bypass_service_worker, .loads = state.loads };
 }
 
+/// Whether the session's tab is off line from here, as the session says
+/// (html.emulated_network): its windows hear of a change, and its workers.
+fn setOffLine(session: *PageSession, bc: *frames.BrowsingContext, owner: host_overrides.Owner, off_line: bool) bool {
+    const browser = session.browser orelse return bc.host_overrides.setNetworkStateOffline(owner, off_line);
+    return emulated_network.setOffLine(browser.scope, bc, owner, off_line);
+}
+
 /// Clear this session's network emulation overrides on its tab, firing a
 /// trusted `online` event if navigator.onLine transitioned back to online.
-fn dropNetworkEmulation(session: *PageSession) void {
+/// At the session's end too, before its other overrides go (emulation.zig
+/// `sessionEnded`), which tell nobody.
+pub fn dropNetworkEmulation(session: *PageSession) void {
     const bc = frames.navigable(session, session.tab) orelse return;
     const owner: host_overrides.Owner = @intFromPtr(session);
     if (bc.host_overrides.network_conditions_owner == owner) {
         bc.host_overrides.freeNetworkConditions(bc.allocator);
     }
     if (bc.host_overrides.network_state_owner == owner) {
-        if (bc.host_overrides.setNetworkStateOffline(0, false)) {
+        if (setOffLine(session, bc, 0, false)) {
             fireOnlineOfflineEvent(session, bc, "online");
         }
     }
@@ -259,7 +268,7 @@ pub fn canEmulateNetworkConditions(_: *PageSession, _: N.canEmulateNetworkCondit
 /// NetworkStateNotifier::OnNetworkStateChanged).
 pub fn overrideNetworkState(session: *PageSession, params: N.overrideNetworkState.Params) !N.overrideNetworkState.Result {
     const bc = frames.navigable(session, session.tab) orelse return session.fail("Target is not a page");
-    const changed = bc.host_overrides.setNetworkStateOffline(@intFromPtr(session), params.offline);
+    const changed = setOffLine(session, bc, @intFromPtr(session), params.offline);
     if (changed) fireOnlineOfflineEvent(session, bc, if (params.offline) "offline" else "online");
     return .{};
 }
@@ -312,7 +321,7 @@ pub fn emulateNetworkConditions(session: *PageSession, params: N.emulateNetworkC
     if (params.latency < 0) return session.failWithCode(.invalid_params, "Latency cannot be negative");
     const owner: host_overrides.Owner = @intFromPtr(session);
     const cond = rules_mod.conditionsOf(params);
-    const changed = bc.host_overrides.setNetworkStateOffline(owner, params.offline);
+    const changed = setOffLine(session, bc, owner, params.offline);
     // The request rule goes the by-rule way (Chrome: the same
     // SetNetworkConditions, the same renderer tagging): kept on the
     // session, on the tab only while Network is enabled. navigator.onLine
@@ -627,6 +636,7 @@ pub fn answerWithJar(link: *SessionLink, jar: *cookiestore.CookieJar, method: []
 }
 
 const host_overrides = @import("html").window.host_overrides;
+const emulated_network = @import("html").emulated_network;
 const cookiestore = @import("cookiestore");
 const platform = @import("platform");
 const cookies = @import("../cookies.zig");
@@ -701,7 +711,7 @@ pub fn carryIn(session: *PageSession, carry: *Carry) void {
         if (s.rules.network_rules.len > 0) applyRules(session) catch {};
     }
     if (carry.offline) if (frames.navigable(session, session.tab)) |bc| {
-        _ = bc.host_overrides.setNetworkStateOffline(@intFromPtr(session), true);
+        _ = setOffLine(session, bc, @intFromPtr(session), true);
     };
 }
 

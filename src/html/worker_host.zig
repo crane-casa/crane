@@ -777,6 +777,9 @@ pub const WorkerHost = struct {
     /// reference is the thread's, not this host's). Its state is the
     /// closing flag of the worker's global scope.
     link: *WorkerLink,
+    /// That there is no network, as the worker's navigator.onLine says and as its script has
+    /// heard (`takeNetworkState`).
+    off_line: bool = false,
 
     /// The Browser's (or Profile's) live workers, which its thread joins its
     /// own nested workers through (WorkerThread.registry): where a hold
@@ -1074,6 +1077,7 @@ pub const WorkerHost = struct {
         thread.loop.fetches = &self.agent_host.fetches;
         // Its suspension's reports, on its own thread (GitHub #632, #633).
         self.installSuspensionHooks(thread);
+        thread.link.network_listener = .{ .context = self, .changed = networkChanged };
         const runs = thread.link.publishAgent(agent);
         self.script_url = try allocator.dupe(u8, start.script_url);
         self.name = try allocator.dupe(u8, start.name);
@@ -1223,6 +1227,7 @@ pub const WorkerHost = struct {
         thread.loop.agent = agent;
         thread.loop.deferred_teardown = &self.agent_host.deferred_teardown;
         thread.loop.fetches = &self.agent_host.fetches;
+        thread.link.network_listener = .{ .context = self, .changed = networkChanged };
         const runs = thread.link.publishAgent(agent);
         self.script_url = try allocator.dupe(u8, start.script_url);
         self.name = try allocator.dupe(u8, "");
@@ -1257,6 +1262,38 @@ pub const WorkerHost = struct {
     /// every turn.) Call with the agent entered.
     fn endTask(self: *Self) void {
         if (self.realm != null) engine.performMicrotaskCheckpoint(self.agent) catch {};
+    }
+
+    // ------------------------------------------------------------------
+    // The network (HTML 8.10.1.3)
+    // ------------------------------------------------------------------
+
+    /// Whether the worker is off line now: what a client has said of its tab
+    /// (html.emulated_network), or of the worker itself, on a session of its own. Whether
+    /// that changed. A script never sees it change while it runs.
+    fn takeNetworkState(self: *Self) bool {
+        const before = self.off_line;
+        self.off_line = self.link.tab_off_line.load(.acquire) or self.devtools_overrides.network_state_offline;
+        return self.off_line != before;
+    }
+
+    /// "Queue a global task on the networking task source ... to fire an event named
+    /// offline", or online: this is the task (WorkerLink.networkChanged), and the value
+    /// changes with it.
+    fn networkChanged(context: *anyopaque) void {
+        const self: *Self = @ptrCast(@alignCast(context));
+        if (!self.runsTasks() or !self.takeNetworkState()) return;
+        self.runTask(fireNetworkEvent, self);
+    }
+
+    fn fireNetworkEvent(data: ?*anyopaque) void {
+        const self: *Self = @ptrCast(@alignCast(data.?));
+        const realm = self.realm orelse return;
+        const global_scope = self.global_scope orelse return;
+        const event = interfaces.Event.call_constructor(realm, runtime.DOMString.initInterned(if (self.off_line) "offline" else "online"), .notPassed()) catch return;
+        const generation = runtime.SlabAllocator.generationOf(event);
+        _ = fire_event.dispatchTrusted(global_scope, event) catch {};
+        event.releaseIfUnwrapped(generation);
     }
 
     // ------------------------------------------------------------------
@@ -1501,6 +1538,8 @@ pub const WorkerHost = struct {
     /// after its realm's end and its agent's - so nothing here may reach the
     /// engine: the realm's end left no timer, import or module behind.
     fn free(self: *Self) void {
+        // Its loop has ended: nobody calls it any more.
+        self.link.network_listener = null;
         const browser_scope = self.browser_scope;
         const agent_cache = self.agent_cache;
         std.debug.assert(self.timers.count() == 0);
@@ -3569,6 +3608,14 @@ fn giveTab(link: *WorkerLink, realm: runtime.Context) void {
     const top = bc.getTop();
     link.tab = top.id;
     link.region = top.host_overrides.region;
+    link.tab_off_line.store(top.host_overrides.network_state_offline, .release);
+}
+
+/// Whether the worker of the worker global scope's realm `ctx` is off line: its
+/// navigator.onLine, on its thread.
+pub fn isOffLine(ctx: runtime.Context) bool {
+    const host = forScope(ctx) orelse return false;
+    return host.off_line;
 }
 
 /// The user agent override of a worker global scope's realm `ctx` - a
@@ -5033,10 +5080,13 @@ const ThreadHost = struct {
         // worker's first connect wait for the script (Blink's
         // WorkerInspectorController::WaitForDebuggerIfNeeded). Terminated
         // meanwhile: it runs nothing. The time zone and the locale of its tab are its
-        // own from its first line, and from what a session evaluates before that.
+        // own from its first line, and from what a session evaluates before that; so is
+        // whether it is off line, and no event tells it of what was before.
         thread.link.takeRegion();
+        _ = worker_host.takeNetworkState();
         if (!worker_host.waitForDebuggerIfHeld(thread, self.inspectedScript(worker_host))) return false;
         thread.link.takeRegion();
+        _ = worker_host.takeNetworkState();
 
         // onComplete 10: run the script.
         switch (self.start.worker_type) {

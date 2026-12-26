@@ -77,8 +77,8 @@ test "the workers of a page that a client takes off line say so, and hear of it 
     try awaitSaid(page, try each(page, "true; false; " ++ went, 3), "all()");
     _ = try page.ok("Network.emulateNetworkConditions", .{ .offline = false, .latency = 0, .downloadThroughput = -1, .uploadThroughput = -1 });
     try awaitSaid(page, try each(page, "true; true; " ++ went ++ "; " ++ came, 3), "all()");
-    // Another tab of the Browser is on line all the time.
-    try other.expect(nothing, "all()");
+    // Another tab of the Browser is on line all the time, and so are its own workers. (The two have one shared worker, the page's.)
+    try other.expect(try each(page, "true; true", 2), "Promise.all([workers.own, workers.nested].map(ask)).then(said => said.join(', '))");
 }
 
 test "a worker that starts while its page is off line says so from its first line, and hears of what changes after that" {

@@ -81,9 +81,11 @@ pub const WorkerRegistry = struct {
         try self.links.ensureUnusedCapacity(self.allocator, 1);
         if (self.ownerLinkLocked(link)) |owner| {
             if (owner.isSuspended()) _ = link.suspendExecution();
-            // It is of its owner's tab, whose time zone or locale may change as it starts.
+            // It is of its owner's tab, whose time zone or locale may change as it starts, and
+            // which may go off line.
             link.tab = owner.tab;
             link.region = owner.regionNow();
+            link.tab_off_line.store(owner.tab_off_line.load(.acquire), .release);
         }
         self.links.appendAssumeCapacity(link.retain());
     }
@@ -96,6 +98,14 @@ pub const WorkerRegistry = struct {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
         for (self.links.items) |link| if (link.tab == tab) link.setRegion(region);
+    }
+
+    /// The tab `tab` is off line from here, or on line again: each worker of it, nested
+    /// ones too, hears of it in a task of its own. Any thread.
+    pub fn setTabOffLine(self: *WorkerRegistry, tab: u64, off_line: bool) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        for (self.links.items) |link| if (link.tab == tab) link.setTabOffLine(off_line);
     }
 
     /// The registered link of the worker that owns `link` - the one whose
