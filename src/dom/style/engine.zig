@@ -9317,6 +9317,8 @@ noinline fn appendHints(res: *Resolution, element: *runtime.Instance, node: *Nod
         if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) attributes.takeTableOf(node);
         // 15.4.3: an img's are its dimension attribute source's.
         if (std.mem.eql(u8, local, "img")) attributes.takeSourceOf(element, node);
+        // 15.3.2: a body's margins may be its frame's to say.
+        if (std.mem.eql(u8, local, "body")) attributes.takeFrameOf(res.document);
         try appendHint(res, try dimension_hints.dimensionHint(state, local, attributes), .{ .serial = own_scope });
     }
     // (Few items of a list have any, and few had.)
@@ -10375,7 +10377,8 @@ pub fn dynamicStateChanged(element: *runtime.Instance) void {
 
 /// The presentational hints of `element` are others, and no attribute of its
 /// own says so: an image has its width and its height from the source of its
-/// picture (image_sources.dimensionSource).
+/// picture (image_sources.dimensionSource), and a body its margins from the frame
+/// that it is in (dimension_hints.frameMarginsChanged).
 pub fn hintsChanged(element: *runtime.Instance) void {
     const node = instance_bridge.getNodeBase(element) orelse return;
     if (!node.is_connected) return;

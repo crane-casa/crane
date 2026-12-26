@@ -85,6 +85,8 @@ INCLUDE = [
     ('html/rendering/non-replaced-elements/tables/table-bordercolor-default.html', 'computed styles of a table and its cells; no picture'),
     ('html/rendering/non-replaced-elements/tables/table-rules-computed-style.html', 'computed styles of a table and its cells; no picture'),
     ('html/rendering/non-replaced-elements/tables/table-ua-stylesheet.html', 'computed styles of a table and its cells; no picture'),
+    ('html/rendering/non-replaced-elements/the-page/iframe-body-margin-attributes.html', 'computed margins of a page in a frame, by the attributes of the two (15.3.2; #1709); no picture'),
+    ('html/rendering/non-replaced-elements/the-page/iframe-marginwidth-marginheight.html', 'what a frame leaves as it is in the page in it (#1709)'),
     ('html/rendering/replaced-elements/attributes-for-embedded-content-and-images/img-empty-alt-replaced.html', 'the height of pictures that did not load: nothing with an empty alternative text, and else its text (#1505)'),
     # And what an image has from the source of its picture (15.4.3; #1680).
     ('html/rendering/replaced-elements/attributes-for-embedded-content-and-images/picture-aspect-ratio.html', 'computed styles of images whose picture has sources with a width and a height'),
@@ -2149,6 +2151,9 @@ EXCLUSION_EXCEPTIONS = {
     'html/rendering/non-replaced-elements/tables/table-bordercolor-default.html': 'html/rendering/',
     'html/rendering/non-replaced-elements/tables/table-rules-computed-style.html': 'html/rendering/',
     'html/rendering/non-replaced-elements/tables/table-ua-stylesheet.html': 'html/rendering/',
+    # The margins that a frame says for the page in it (#1709).
+    'html/rendering/non-replaced-elements/the-page/iframe-body-margin-attributes.html': 'html/rendering/',
+    'html/rendering/non-replaced-elements/the-page/iframe-marginwidth-marginheight.html': 'html/rendering/',
     # How high a picture is that did not load (#1505).
     'html/rendering/replaced-elements/attributes-for-embedded-content-and-images/img-empty-alt-replaced.html': 'html/rendering/',
     # The tracks of a grid beside those of grid lanes, which are out: every browser passes it.
