@@ -119,8 +119,9 @@ pub const Options = struct {
     enable_test_utils: bool = false,
     /// Chrome's `--enable-automation` (GitHub #165): every Browser the command
     /// line makes tells its pages that a program runs it, by a true
-    /// `navigator.webdriver` (BrowserConfig.enable_automation). Puppeteer and
-    /// Playwright pass it to the browser that they launch.
+    /// `navigator.webdriver` (BrowserConfig.enable_automation). Puppeteer
+    /// passes it to the browser that it launches; Playwright does not, and
+    /// what it does pass, `--remote-debugging-pipe`, leaves the member false.
     enable_automation: bool = false,
     /// Chrome's `--disable-features=LocalNetworkAccessChecks` (GitHub #1168):
     /// a page of the public web may ask the network around this machine, and
