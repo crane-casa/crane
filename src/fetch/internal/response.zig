@@ -306,8 +306,7 @@ pub const InternalResponse = struct {
             // status 0, status message the empty byte sequence, header list
             // empty, body null.
             .@"opaque" => {
-                for (self.url_list.items) |u| self.allocator.free(u);
-                self.url_list.clearRetainingCapacity();
+                self.clearUrls();
                 self.makeOpaque();
             },
             // An opaque-redirect filtered response: the same, but its URL
@@ -356,6 +355,15 @@ pub const InternalResponse = struct {
         const owned = try self.allocator.dupe(u8, new_url);
         errdefer self.allocator.free(owned);
         try self.url_list.append(self.allocator, owned);
+    }
+
+    /// Empty the URL list. Its strings go back to the allocator that they are
+    /// from, which is this response's own, and not always that of the fetch
+    /// that has the response: a service worker's answer crosses threads, and
+    /// is made with its Browser's.
+    pub fn clearUrls(self: *Self) void {
+        for (self.url_list.items) |u| self.allocator.free(u);
+        self.url_list.clearRetainingCapacity();
     }
 
     // === Clone ===

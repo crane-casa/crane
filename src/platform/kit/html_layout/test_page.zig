@@ -309,7 +309,7 @@ pub const Style = struct {
             }
         }
         for (sides, 0..) |side, i| {
-            if (eql(u8, name, side)) out.inset[i] = try length(value) else if (follows(name, "margin-", side)) out.margin[i] = try length(value) else if (follows(name, "padding-", side)) out.padding[i] = try length(value) else if (follows(name, "border-", side)) out.border[i] = try pixels(value) else continue;
+            if (eql(u8, name, side)) out.inset[i] = try length(value) else if (follows(name, "margin-", side)) out.margin[i] = try length(value) else if (follows(name, "padding-", side)) out.padding[i] = try length(value) else if (follows(name, "border-", side)) out.border[i] = try pixels(firstWord(value)) else continue;
             return;
         }
         // (What a form control of this page has anyway: the text of what it is in.)
@@ -317,7 +317,7 @@ pub const Style = struct {
         if (eql(u8, name, "margin")) return fourLengths(&out.margin, value);
         if (eql(u8, name, "padding")) return fourLengths(&out.padding, value);
         if (eql(u8, name, "inset")) return fourLengths(&out.inset, value);
-        if (eql(u8, name, "border")) return @memset(&out.border, try pixels(value[0 .. std.mem.indexOfScalar(u8, value, ' ') orelse value.len]));
+        if (eql(u8, name, "border")) return @memset(&out.border, try pixels(firstWord(value)));
         if (eql(u8, name, "display")) out.display = try display(value) else if (eql(u8, name, "position")) out.position = try keyword(LayoutStyle.Position, value) else if (eql(u8, name, "float")) out.float = try keyword(LayoutStyle.Float, value) else if (eql(u8, name, "clear")) out.clear = try keyword(LayoutStyle.Clear, value) else if (eql(u8, name, "box-sizing")) out.box_sizing = try keyword(LayoutStyle.BoxSizing, value) else if (eql(u8, name, "overflow")) {
             out.overflow_x = try keyword(LayoutStyle.Overflow, value);
             out.overflow_y = out.overflow_x;
@@ -466,6 +466,11 @@ pub const Style = struct {
         for (known) |entry| if (std.mem.eql(u8, entry[0], value)) return .{ .kind = entry[1] };
         if (std.mem.endsWith(u8, value, "%")) return LayoutLength.percentage(try std.fmt.parseFloat(f64, value[0 .. value.len - 1]));
         return LayoutLength.fixed(try pixels(value));
+    }
+
+    /// How wide a border is: its style and its color are nothing to a layout.
+    fn firstWord(value: []const u8) []const u8 {
+        return value[0 .. std.mem.indexOfScalar(u8, value, ' ') orelse value.len];
     }
 
     fn pixels(value: []const u8) !f64 {

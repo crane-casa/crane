@@ -829,8 +829,13 @@ pub const Session = struct {
     /// answered after it, and a page whose script runs without end holds up no
     /// other's tool. (FrameManager.initialize asks for the frame tree too, for
     /// the main frame's id, which is the target's: `Page.mainFrameId`.)
+    ///
+    /// One that the server has let go of (`detach`) has no session, and is set up
+    /// when it has one again: this is reached between the two as well, by a look
+    /// that the server's thread was about to take as the last client went
+    /// (watcher.zig `main`; GitHub #1809).
     fn initPage(self: *Session, page: *Page) !void {
-        if (page.initialized) return;
+        if (page.initialized or page.session_id.len == 0) return;
         page.initialized = true;
         // TargetManager #onAttachedToTarget and #maybeSetupNetworkConditions,
         // before the page's initialisation: the rules, and the page's workers,
@@ -961,8 +966,10 @@ pub const Session = struct {
         if (page.watching_changes == @intFromBool(begins)) try self.watchDocument(page);
     }
 
-    /// `count` clients hear of `page`'s document now.
+    /// `count` clients hear of `page`'s document now. One that has no session
+    /// (`initPage`) is asked for it once it has one.
     pub fn readContent(self: *Session, page: *Page, count: u32) !void {
+        if (page.session_id.len == 0) return;
         const before = page.watching_content;
         page.watching_content = count;
         if ((before == 0) != (count == 0)) try self.watchDocument(page);
