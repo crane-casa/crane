@@ -2525,10 +2525,12 @@ test "a select is as wide as what it has to show now: an option inserted, remove
     try testing.expectEqual(@as(f64, 100), (try f.rect(select)).width);
     try testing.expectEqual(before + 1, measured(&f));
     try f.expectWhole();
-    // A list of several rows, and no list any more.
+    // A list of several rows, in which the options have boxes, a font of their own among it, and no list any more.
     try f.tree.setAttribute(select, "size", "3");
     f.mutated(select, .attribute);
-    try testing.expectEqual(@as(f64, 99), (try f.rect(select)).width);
+    f.restyled(select);
+    try testing.expectEqual(@as(f64, 55), (try f.rect(select)).width);
+    try testing.expectEqual(@as(f64, 55), (try f.rect(first)).width);
     try f.expectWhole();
     f.tree.at(select).style.display.box = .none;
     f.restyled(select);
@@ -3340,7 +3342,8 @@ const Fuzz = struct {
     /// 34: and some boxes have columns, and say where these end; 35: with tables in them; 36:
     /// and most have the style that an element has of itself but for a few properties, of which
     /// a change is one: the others change all of a style, and what one property does alone is
-    /// hidden by the rest).
+    /// hidden by the rest; 40: and half of them are selects, most of which show their options in
+    /// rows, options, groups of these and legends, with labels and numbers of rows that change).
     version: u8 = 2,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
@@ -3414,6 +3417,7 @@ const Fuzz = struct {
     /// What a new element is called.
     fn newName(self: *Fuzz) []const u8 {
         if (!self.skipsContents()) return "div";
+        if (self.version == 40 and self.rand.boolean()) return ([_][]const u8{ "select", "select", "option", "option", "option", "option", "optgroup", "optgroup", "legend" })[self.rand.uintLessThan(usize, 9)];
         if (self.version >= 36 and self.rand.uintLessThan(u8, 4) != 0) return "div";
         if (self.drawsTables() and self.rand.boolean()) return ([_][]const u8{ "td", "th", "td", "col", "colgroup", "table" })[self.rand.uintLessThan(usize, 6)];
         if (self.version >= 29 and self.rand.uintLessThan(u8, 5) == 0) return "svg";
@@ -3916,11 +3920,23 @@ const Fuzz = struct {
             const n = self.f.tree.at(id);
             if (std.mem.eql(u8, n.name, "svg")) n.namespace = .svg else if (self.rand.boolean()) self.draw(id);
         }
+        if (self.version == 40) return self.dressList(id);
         if (std.mem.eql(u8, self.f.tree.at(id).name, "select") and self.rand.uintLessThan(u8, 3) == 0) return self.f.tree.setAttribute(id, "size", "2");
         if (self.version < 15 or !std.mem.eql(u8, self.f.tree.at(id).name, "input")) return;
         if (self.rand.boolean()) return;
         self.f.tree.at(id).text = self.word();
         try self.f.tree.setAttribute(id, "type", "button");
+    }
+
+    /// Version 40: how many rows a select shows, or what an option or a group is called.
+    fn dressList(self: *Fuzz, id: u64) !void {
+        const r = self.rand;
+        const n = self.f.tree.at(id);
+        if (std.mem.eql(u8, n.name, "select")) {
+            n.style.base_select = r.uintLessThan(u8, 6) == 0;
+            return self.f.tree.setAttribute(id, "size", ([_][]const u8{ "1", "2", "3", "5" })[r.uintLessThan(usize, 4)]);
+        }
+        if (std.mem.eql(u8, n.name, "option") or std.mem.eql(u8, n.name, "optgroup")) n.text = if (r.boolean()) self.word() else "";
     }
 
     /// How large foreignObject `id` is, and where, in a drawing.
@@ -4129,6 +4145,13 @@ const Fuzz = struct {
             if (f.tree.at(element).foreign == null) return;
             self.draw(element);
             return f.mutated(element, .attribute);
+        }
+        if (self.version == 40 and self.elements.items.len != 0 and r.uintLessThan(u8, 5) == 0) {
+            // Crane tells of the attribute, and of the style that it decides.
+            const element = self.elements.items[r.uintLessThan(usize, self.elements.items.len)];
+            try self.dressList(element);
+            f.mutated(element, .attribute);
+            return f.restyled(element);
         }
         if (self.drawsTables() and self.elements.items.len != 0 and r.uintLessThan(u8, 6) == 0) {
             const element = self.elements.items[r.uintLessThan(usize, self.elements.items.len)];
@@ -5325,6 +5348,11 @@ test "fuzz (version 29): drawings whose foreignObjects come and go, grow, turn a
 test "fuzz (version 32): grids among them, their tracks of every kind, their items placed by lines, names, spans or not at all: every box is where the whole layout has it (GitHub #512)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x3512);
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 32, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
+}
+
+test "fuzz (version 40): list boxes, with options, groups of them and anything else in them, that show another number of rows, are drop-down boxes for a while, and have labels that change (GitHub #1403)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1403);
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 40, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
 }
 
 test "fuzz (version 26), of few changes: what a container keeps of its items is old once something in one of them is another one (GitHub #512)" {
