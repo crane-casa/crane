@@ -143,9 +143,9 @@ const Resolver = struct {
             // 2.4.3 has a replaced one whose `unicode-bidi` is `embed` or `bidi-override` as a letter "in the direction specified for the element": it is
             // a neutral character as all others are, in Chrome and Firefox too, whatever it says of what is in it (docs/deviations.md).
             .atomic => try self.append(.on),
-            // (Where a positioned one would be is asked of its place: as Blink, a picture's. A float has none on the line, but parts what is on both
-            // sides of it, and what is empty around it is where it would be: Chrome and Firefox.)
-            .out_of_flow => try self.append(.on),
+            // (Where a positioned one would be is asked of its place, which is as a picture's: the three browsers have it so. A float has none on the line,
+            // and the text on both sides of it is one: 2.4.2 orders it as if the "markup had been stripped". So it is in Safari; Chrome and Firefox part it there.)
+            .out_of_flow => if (!box.out_of_flow.isFloat()) try self.append(.on),
             .word_break => try self.append(.bn),
             .forced_break => try self.append(.b),
             .block => invariant.fail(@src(), "a block is in no paragraph"),
@@ -362,7 +362,7 @@ pub const Placing = struct {
             .atomic => try self.leaves.append(self.scratch, .{ .piece = i, .level = piece.level, .trails = false }),
             .forced_break => try self.leaves.append(self.scratch, .{ .piece = i, .level = base, .trails = true }),
             // (No white space, so that what is before it is not at the line's end.)
-            .out_of_flow => try self.leaves.append(self.scratch, .{ .piece = i, .level = piece.level, .trails = false }),
+            .out_of_flow => if (!self.ctx.tree.get(piece.box).out_of_flow.isFloat()) try self.leaves.append(self.scratch, .{ .piece = i, .level = piece.level, .trails = false }),
             .block => invariant.fail(@src(), "a block has a line of its own"),
         };
         var i = self.open.items.len;
@@ -378,16 +378,31 @@ pub const Placing = struct {
         for (self.marks.items) |*own_mark| if (own_mark.next >= ends) {
             own_mark.level = base;
         };
-        var next = base;
+        // (An inline box that has nothing on the line is no white space. It is where what comes after it begins, and that may be on the next line: between two
+        // words that run the other way than the paragraph it stays with them. So it is in Firefox and Safari; Chrome has it at the other end of the line, but for
+        // one that isolates, which the three have there.)
+        var next = self.levelAfter(own, base);
         var trailing = true;
         i = self.leaves.items.len;
         while (i > 0) {
             i -= 1;
             const leaf = &self.leaves.items[i];
             trailing = trailing and leaf.trails;
-            if (trailing) leaf.level = base else if (leaf.empty != box_tree.none and !leaf.isolates) leaf.level = next;
+            if (leaf.empty != box_tree.none) {
+                if (!leaf.isolates) leaf.level = next;
+            } else if (trailing) leaf.level = base;
             next = leaf.level;
         }
+    }
+
+    /// The level of what comes first after the line in its paragraph; `base`, the paragraph's, where nothing does.
+    fn levelAfter(self: *const Placing, own: *const Line, base: bidi.Level) bidi.Level {
+        for (self.pieces[own.end..]) |*piece| switch (piece.kind) {
+            .word, .space, .atomic => return piece.level,
+            .forced_break, .block => return base,
+            .open, .close, .word_break, .out_of_flow => {},
+        };
+        return base;
     }
 
     /// Where the box of `piece` begins or ends, if that is an isolate.
