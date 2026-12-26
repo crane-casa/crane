@@ -1130,9 +1130,10 @@ pub noinline fn widen(tree: *const Tree, index: Index, out: *block.Intrinsic) vo
 }
 
 /// The container that `box` stands across, if it does: the nearest one, in whose block formatting
-/// context it is, with nothing between them that would hold a fixed box (6.1).
+/// context it is, with nothing between them that would hold a fixed box (6.1). A foreignObject is in
+/// that of no page: its drawing has it where it says itself.
 pub fn spannedBy(tree: *const Tree, box: *const Box) Index {
-    if (!box.style.column_span or !box.inFlow() or box.kind != .block) return box_tree.none;
+    if (!box.style.column_span or !box.inFlow() or box.kind != .block or box.html_role == .foreign_object) return box_tree.none;
     var at = box.parent;
     while (at != box_tree.none) : (at = tree.get(at).parent) {
         const around = tree.get(at);
