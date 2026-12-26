@@ -157,7 +157,10 @@ test "the [HTMLConstructor] table is the 77 interfaces HTML and its applicable s
 /// start() and stop() with lane blk10 (HTML 16.3.1; 13 -> 15), HTMLInputElement
 /// webkitdirectory (63 -> 64) and HTMLVideoElement disablePictureInPicture and
 /// requestPictureInPicture() (11 -> 13) with GH #227, and HTMLElement's scrollParent
-/// is an operation, as CSSOM View has it now, with GH #223 (153). HTMLPortalElement, back on the Window since the
+/// is an operation, as CSSOM View has it now, with GH #223 (153). Three lost the names that a page on a computer has not
+/// (GH #145, src/webidl/codegen/unshipped_members.zig): HTMLElement the touch events' four handlers, onfencedtreeclick, onsnapchanged
+/// and onsnapchanging (153 -> 146), HTMLBodyElement onorientationchange and onportalactivate (30 -> 28), HTMLFrameSetElement
+/// onportalactivate (25 -> 24). HTMLPortalElement, back on the Window since the
 /// user's ruling of 2026-12-09 (#30's table emptied), is pinned 8 -> 4: its
 /// old pin (413578b8/8) less its stub members src, referrerPolicy,
 /// activate() and postMessage() (#216); onmessage, onmessageerror,
@@ -168,7 +171,7 @@ const prototype_shapes = "{" ++
     "'HTMLAudioElement':'79735475/2'," ++
     "'HTMLBRElement':'2ccffcf1/3'," ++
     "'HTMLBaseElement':'096988c1/4'," ++
-    "'HTMLBodyElement':'2e86dadf/30'," ++
+    "'HTMLBodyElement':'70d25de2/28'," ++
     "'HTMLButtonElement':'1946241d/23'," ++
     "'HTMLCameraElement':'1781070d/7'," ++
     "'HTMLCanvasElement':'760e9fb8/7'," ++
@@ -179,14 +182,14 @@ const prototype_shapes = "{" ++
     "'HTMLDialogElement':'85c45e20/9'," ++
     "'HTMLDirectoryElement':'1f1b9d0d/3'," ++
     "'HTMLDivElement':'8c4c7915/3'," ++
-    "'HTMLElement':'4b38f632/153'," ++
+    "'HTMLElement':'05fee9be/146'," ++
     "'HTMLEmbedElement':'770c2ddc/9'," ++
     "'HTMLFencedFrameElement':'79735475/2'," ++
     "'HTMLFieldSetElement':'8e103add/13'," ++
     "'HTMLFontElement':'96aad77f/5'," ++
     "'HTMLFormElement':'1851c40a/21'," ++
     "'HTMLFrameElement':'c04f88c4/12'," ++
-    "'HTMLFrameSetElement':'b5c477f9/25'," ++
+    "'HTMLFrameSetElement':'07520e04/24'," ++
     "'HTMLGeolocationElement':'d95231d2/10'," ++
     "'HTMLHRElement':'6802175b/7'," ++
     "'HTMLHeadElement':'79735475/2'," ++

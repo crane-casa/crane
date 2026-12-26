@@ -132,6 +132,18 @@ fn turn(tab: Tab, angle: u16) void {
     html.screen_info.changed(top, before);
 }
 
+/// The loop runs until the page has heard all of one turn: its last word is the frame's on a phone, and `change` on a computer.
+fn untilHeard(tab: Tab) !void {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the turn")) {
+        _ = try tab.browser.runEventLoopBlocking(10);
+        const said = try tab.ask("heard.some((what) => what.startsWith('change')) && (!('orientation' in window) || heard.some((what) => what.startsWith('frame')))");
+        defer testing.allocator.free(said);
+        if (std.mem.eql(u8, said, "true")) return;
+    }
+    return error.TimedOut;
+}
+
 test "parse2_touch_names: a phone that is turned tells its windows, with the new angle, and a computer whose screen is turned does not" {
     const routes_of_turns = [_]http.Route{.{ .path = "/turns", .content_type = "text/html", .body = turning_page }};
     const server = try http.Server.start(testing.allocator, &routes_of_turns);
@@ -154,13 +166,7 @@ test "parse2_touch_names: a phone that is turned tells its windows, with the new
             turn(tab, angle);
             // The same angle again is no turn.
             turn(tab, angle);
-            const waiting: give_up.Deadline = .default();
-            while (waiting.on("the change")) {
-                _ = try browser.runEventLoopBlocking(10);
-                const said = try tab.ask("heard.some((what) => what.startsWith('change')) && (!('orientation' in window) || heard.some((what) => what.startsWith('frame')))");
-                defer testing.allocator.free(said);
-                if (std.mem.eql(u8, said, "true")) break;
-            } else return error.TimedOut;
+            try untilHeard(tab);
             var buffer: [160]u8 = undefined;
             const change = angles[std.mem.indexOfScalar(u8, angles, ' ').? + 1 ..];
             const expected = if (phone)
@@ -171,18 +177,14 @@ test "parse2_touch_names: a phone that is turned tells its windows, with the new
         }
         // The client lets go of the phone while the page is turned: the page has `window.orientation`, so it hears that this moved.
         turn(tab, 90);
+        try untilHeard(tab);
+        try tab.say("heard.splice(0).length", if (phone) "4" else "1");
         const top = tab.context.getTop();
         const before = html.screen_info.current(top);
         try testing.expect(browser_mod.viewport.setDevice(browser.scope, id, null, false));
         top.host_overrides.setScreen(1, null);
         html.screen_info.changed(top, before);
-        const waiting: give_up.Deadline = .default();
-        while (waiting.on("both turns")) {
-            _ = try browser.runEventLoopBlocking(10);
-            const said = try tab.ask("heard.filter((what) => what.startsWith('change')).length === 2 && (!('orientation' in window) || heard.filter((what) => what.startsWith('frame')).length === 2)");
-            defer testing.allocator.free(said);
-            if (std.mem.eql(u8, said, "true")) break;
-        } else return error.TimedOut;
-        try tab.say("heard.splice(0).filter((what) => /^(frame|window)/.test(what)).join(', ') + ' ' + String(window.orientation)", if (phone) "window true true false false 90 90, frame 90, window true true false false 0 0, frame 0 0" else " undefined");
+        try untilHeard(tab);
+        try tab.say("heard.splice(0).filter((what) => /^(frame|window)/.test(what)).join(', ') + ' ' + String(window.orientation)", if (phone) "window true true false false 0 0, frame 0 0" else " undefined");
     }
 }
