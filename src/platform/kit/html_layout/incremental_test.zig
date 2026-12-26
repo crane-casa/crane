@@ -5386,6 +5386,44 @@ test "balanced columns are as high as a positioned box in them asks for, when th
     try testing.expectEqual(@as(f64, 20), (try f.rect(below)).y);
 }
 
+test "columns are as high as a positioned box in them is now, though a change elsewhere that is further in has them laid out before that box is (GitHub #1372)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var columns = sized(test_tree.block(), 100, null);
+    columns.column_count = 2;
+    columns.column_fill_auto = true;
+    columns.column_gap = LayoutLength.fixed(0);
+    const container = try f.tree.element(body, "div", columns);
+    var holds = sized(test_tree.block(), null, 10);
+    holds.position = .relative;
+    const holder = try f.tree.element(container, "div", holds);
+    // (As wide as it says: one that is as wide as its contents is laid out again for any change in it.)
+    var absolute = sized(test_tree.block(), 20, null);
+    absolute.position = .absolute;
+    absolute.inset[0] = LayoutLength.fixed(10);
+    const menu = try f.tree.element(holder, "i", absolute);
+    const list = try f.tree.element(menu, "div", test_tree.block());
+    const item = try f.tree.element(list, "p", sized(test_tree.block(), 10, 40));
+    const below = try f.tree.element(body, "div", sized(test_tree.block(), null, 10));
+    var deep = below;
+    for (0..8) |_| deep = try f.tree.element(deep, "div", test_tree.block());
+    try f.start();
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 50), (try f.rect(below)).y);
+    for ([_]f64{ 90, 20, 60 }, 1..) |high, n| {
+        // The deepest one is climbed from first, up to the page's body, which lays out all in it that is marked.
+        f.tree.at(deep).style.height = LayoutLength.fixed(@floatFromInt(n));
+        f.restyled(deep);
+        f.tree.at(below).style.height = .{};
+        f.restyled(below);
+        f.tree.at(item).style.height = LayoutLength.fixed(high);
+        f.restyled(item);
+        try f.expectWhole();
+        try testing.expectEqual(10 + high, (try f.rect(below)).y);
+    }
+}
+
 test "a box stands across the columns from a change on, or no longer: what it is in is laid out again, and the margins above and below it are its own (GitHub #1372)" {
     var f = try Fixture.init();
     defer f.deinit();
