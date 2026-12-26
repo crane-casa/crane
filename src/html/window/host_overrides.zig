@@ -555,8 +555,8 @@ pub const UserAgentSnapshot = struct {
     /// In Chrome 160 they carry what the tab has at that moment; what a client
     /// sets later reaches the sockets of workers made later, as the user agent
     /// does, and through the worker's own session at once.
-    accept_language: ?[]u8 = null,
-    extra_headers: []ExtraHeader = &.{},
+    handshake_accept_language: ?[]u8 = null,
+    handshake_extra_headers: []ExtraHeader = &.{},
 
     /// The override as `overrides` holds it now.
     pub fn of(allocator: Allocator, overrides: *const HostOverrides) Allocator.Error!UserAgentSnapshot {
@@ -566,7 +566,7 @@ pub const UserAgentSnapshot = struct {
     /// Another snapshot's copy (a nested dedicated worker takes its owner
     /// worker's).
     pub fn clone(self: *const UserAgentSnapshot, allocator: Allocator) Allocator.Error!UserAgentSnapshot {
-        return copyOf(allocator, self.user_agent, self.platform, self.user_agent_metadata, self.accept_language, self.extra_headers);
+        return copyOf(allocator, self.user_agent, self.platform, self.user_agent_metadata, self.handshake_accept_language, self.handshake_extra_headers);
     }
 
     fn copyOf(allocator: Allocator, user_agent: ?[]const u8, platform: ?[]const u8, metadata: ?*const UserAgentMetadata, accept_language: ?[]const u8, extra_headers: []const ExtraHeader) Allocator.Error!UserAgentSnapshot {
@@ -575,8 +575,8 @@ pub const UserAgentSnapshot = struct {
         if (user_agent) |text| copy.user_agent = try allocator.dupe(u8, text);
         if (platform) |text| copy.platform = try allocator.dupe(u8, text);
         if (metadata) |given| copy.user_agent_metadata = try given.clone(allocator);
-        if (accept_language) |text| copy.accept_language = try allocator.dupe(u8, text);
-        copy.extra_headers = try copyHeaders(allocator, extra_headers);
+        if (accept_language) |text| copy.handshake_accept_language = try allocator.dupe(u8, text);
+        copy.handshake_extra_headers = try copyHeaders(allocator, extra_headers);
         return copy;
     }
 
@@ -589,8 +589,8 @@ pub const UserAgentSnapshot = struct {
         if (self.user_agent) |text| allocator.free(text);
         if (self.platform) |text| allocator.free(text);
         if (self.user_agent_metadata) |given| given.destroy(allocator);
-        if (self.accept_language) |text| allocator.free(text);
-        freeHeaders(allocator, self.extra_headers);
+        if (self.handshake_accept_language) |text| allocator.free(text);
+        freeHeaders(allocator, self.handshake_extra_headers);
         self.* = .{};
     }
 };

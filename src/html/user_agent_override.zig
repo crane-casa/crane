@@ -67,8 +67,8 @@ fn read(client: *anyopaque) http_fetch.UserAgentOverride {
         .accept_language = overrides.devtools.accept_language,
         .extra_headers = overrides.devtools.extra_headers,
         .network_rules = overrides.devtools.network_rules,
-        .handshake_accept_language = overrides.creation.accept_language,
-        .handshake_extra_headers = overrides.creation.extra_headers,
+        .handshake_accept_language = overrides.creation.handshake_accept_language,
+        .handshake_extra_headers = overrides.creation.handshake_extra_headers,
     };
 }
 
