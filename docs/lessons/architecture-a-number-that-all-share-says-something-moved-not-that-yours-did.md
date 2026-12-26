@@ -12,5 +12,6 @@
 1. Keep the shared revision as the question whether to look (`Registry.values_revision`).
 2. When it moved, compare for each element what its values are made from: which effects, what each was given, where it is in its iteration (`effect_stack.madeFrom`). Its key moves only when that did, and only then is the layout told.
 3. Let time move only what goes on: a frame that finds an animation where it was is no change (`Animation.timeMoved`).
+4. Then ask who lived on the noise. A page that comes out of the back/forward cache has its animations' time again, and nothing said so: its first frame had always moved the number, and made it good (GitHub #1611, wrong in `popstate` and `pageshow` all along). With a quiet number it would have been wrong for good, and no test of the change itself could see it. The number was asked one question, "for what reasons can the answer be another one?", and each reason without a voice got one.
 
-**Takeaway**: **When a page at rest works, do not build pages that look like it. Take the real one apart while its counter still runs.** Two ingredients that are harmless alone are found in minutes that way, and seldom by guessing.
+**Takeaway**: **When a page at rest works, do not build pages that look like it. Take the real one apart while its counter still runs.** Two ingredients that are harmless alone are found in minutes that way, and seldom by guessing. And **when you make a signal say less, list whoever heard of its own change only because the signal said too much.**
