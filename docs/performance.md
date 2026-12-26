@@ -2705,7 +2705,14 @@ Linux rounds are a series of their own, joined to the macOS one at round 14.
 2026-12-23 (GitHub #1057): plain numbers as bar charts, no percentage and no ratio of Crane to another browser. And few
 words (the user, 2026-12-19, GitHub #646: "calm your tits on the amount of fucking text you generate. Focus on the
 important things people will give a fuck about"): one line over each chart, which a test keeps short, and the rest behind
-`<details>` summaries. In order:
+`<details>` summaries.
+
+**Crane is measured against every major browser, never against one alone** (the user, 2026-12-26, GitHub #1639). Wherever
+the page says how Crane compares, it asks Chrome and Firefox (`linux_report.zig` `majors`) in each test: a sentence that
+names Chrome names Firefox as well, and says the same of each of them as of Crane. Safari runs only on macOS, so the page's
+top and its head say that this round does not have it, and the Mac's section has the same count for it. One
+test makes the page with everything on it that it can say, and fails on a heading, a sentence, a label, a row, a list of bars
+or a text of the head that names Chrome without Firefox. In order:
 1. **Four charts**: wall time, memory, instructions, CPU cycles; Crane, Chrome, Firefox, Ladybird and Lightpanda in
    this one order (`shown`). Time, instructions and cycles are **one repeat of each test that all of them finished,
    added up**: the median repeat of the median run, and a run's count over its own repeats. Memory is **the page in the
@@ -2723,17 +2730,21 @@ important things people will give a fuck about"): one line over each chart, whic
      higher than the chart, the caption names it. Where the machine (`standing.zig` `sameMachine`) or the way of
      measuring (`report.zig` `ownTasksFrom`) changed between two days of the chart, it says on which: that day's step is
      not all Crane's. Every round in numbers is behind a summary, and there what of the machine changed before which;
-   - **where Crane is behind Chrome**: how many tests of how many, and the eight widest gaps, the numbers of one call in
-     one unit for both sides;
+   - **where Crane is behind Chrome or Firefox** (`Beside`): a chart of how often each of the three is behind one of the
+     other two, over the tests that Crane and one of them at least has a figure of; and Crane's eight widest gaps to the
+     better of the two, one call in all three in one unit, or in a word why one has no figure;
    - **every test**: a row each in one unit, a bar in each cell, and in words why a browser has no figure ("not run",
      "timed out"). The tests that all of them finished come first. A pointer on a test's name reads its plain words; the
-     page's script finds a test by either, and shows only those where Crane is behind Chrome.
+     page's script finds a test by either, and shows only those where Crane is behind Chrome or Firefox, by the better of the two.
 3. **What changed since the build before** (`biggestChanges`): up to four tests each way, one call's instructions before
    and now. Only tests whose two sides ran the same ops, whose runs spread under 10% (`report.noisy_spread`), whose run
    retires 15 M instructions or more (`change_floor_instructions`: the harness's own mark-to-mark is about 1.44 M,
    overhead.empty) and that moved 1% or more. The numbers before are of the build that ran beside Crane, so they carry a
    round's name only where a round timed that build: round 26L's ran beside a build made two days after 25L's.
-4. **Safari's latest week**, on a Mac beside that day's Crane: the four totals over the tests both finished.
+4. **The week on a Mac**, where Safari runs (`writeMac`): that day's Crane, Safari, and each other major browser that ran
+   there. Of each measure the total over the tests that all of them finished, and beside it how often each is behind
+   another. Where that day's Crane is not the round's, it says that Crane has changed since. A line over the first four
+   charts says that Safari is not in them and links to it.
 5. **How it is measured**: how often each test ran, from which rounds the other browsers' figures are, the machine (its
    CPU, cores, OS, never its name), what each figure is; behind summaries, what each browser did not finish, and the
    engines with version, build and flags. Crane's runs and the others' are two numbers where they differ (`runsText`): a
