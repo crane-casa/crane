@@ -83,12 +83,16 @@
         },
         // libcurl - HTTP client library for Fetch network requests. Crane's
         // fork, crane-casa/curl branch
-        // crane/8.18.0-boringssl1-net2-h2-spin1-dns1 (its 033241cd takes a
-        // failed lookup in the DNS cache for the failure it is, as curl 8.20.0
-        // does: GitHub #479; its 56d43489 backports curl 8.21.0's fix for a
-        // paused transfer's busy loop, 5e4e62962c0f, curl#21671: GitHub #203;
-        // its e3e1c4a9 drops the package's lazy brotli dependency, whose
-        // github.com/hexops/brotli is gone: GitHub #230): curl
+        // crane/8.18.0-boringssl1-net2-h2-spin1-dns1-done1 (its 033241cd takes
+        // a failed lookup in the DNS cache for the failure it is, as curl
+        // 8.20.0 does: GitHub #479; its 56d43489 backports curl 8.21.0's fix
+        // for a paused transfer's busy loop, 5e4e62962c0f, curl#21671: GitHub
+        // #203; its e3e1c4a9 drops the package's lazy brotli dependency, whose
+        // github.com/hexops/brotli is gone: GitHub #230; its f868d7bc backports
+        // the order in which a transfer ends since curl 8.23.0, 8b0744af5b1b,
+        // curl#23370: an upload that the server refuses, GitHub #1590 - curl's
+        // d92954301a and 285af4422d, about the same place, come with the next
+        // curl): curl
         // 8.18.0 with the Zig packaging of allyourcodebase/curl 5184bb9
         // (building its own tree), CURLOPT_HTTP_LENIENT (HTTP/1 responses
         // read as browsers read them), a CONNECT_ONLY connection left raw
@@ -102,8 +106,8 @@
         // CURLOPT_HTTP1_CONNECTION_IN_PLACE; queue 248-H2). Drafted for
         // upstream curl (THIRD_PARTY_NOTICES.md).
         .curl = .{
-            .url = "git+https://github.com/crane-casa/curl#033241cd4c3a4a84ba0e9a36ef4d2ce4838ee951",
-            .hash = "curl-8.18.0-mFDAWINsYABOI0GO7tSZAOQ3nCUZNS1W_d2OkutMjSke",
+            .url = "git+https://github.com/crane-casa/curl#f868d7bc94a0cd2e7cee14dee505ed524e13717d",
+            .hash = "curl-8.18.0-mFDAWM9sYADgd6pDvQ-b0VQvKDlqMdCJuWsnK_yuc00R",
             .lazy = true, // Only fetch when fetch module is used
         },
         // mbedTLS - TLS for libcurl, and WebCrypto's PSA/RSA/NIST-KW: the
