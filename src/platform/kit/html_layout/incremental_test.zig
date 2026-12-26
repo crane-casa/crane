@@ -4102,6 +4102,10 @@ fn movedBySide(style: LayoutStyle) LayoutStyle {
     return s;
 }
 
+test "a fuzz round that once differed (version 8): of an element that the layout had the style of by its number alone it hears what leaves it, out of the document too (GitHub #847, #1125)" {
+    try fuzzRoundWith(0xc8b7109dad66396c, 8, .{ .marks = true, .changes = 40 });
+}
+
 test "a fuzz round that once differed (version 10): an inline box that was laid out as a block and is an inline box again keeps no end of its content (GitHub #839)" {
     try fuzzRound(0x85eadef650e342f8, 10);
 }
