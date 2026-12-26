@@ -969,13 +969,22 @@ const Flex = struct {
                 if (!item.stretches or self.wraps) return null;
                 break :stretched @max(0, (self.height orelse return null) - item.margin[top] - item.margin[bottom] - item.frame_height);
             };
-            return block.withinHeight(style, own, self.height, item.extra_height, self.ofItself(box, item, null));
+            return @max(block.withinHeight(style, own, self.height, item.extra_height, self.ofItself(box, item, null)), self.leastBefore(style, item) orelse 0);
         }
         const own = style_mod.contentSize(style, style.width, self.width, item.extra_width) orelse stretched: {
             if (!item.stretches or self.wraps) return null;
             break :stretched @max(0, (self.width orelse return null) - item.margin[left] - item.margin[right] - item.frame_width);
         };
-        return block.within(style, own, self.width, item.extra_width, self.widthsOf(box, item, null), own);
+        return @max(block.within(style, own, self.width, item.extra_width, self.widthsOf(box, item, null), own), self.leastBefore(style, item) orelse 0);
+    }
+
+    /// The least that the content box of `item` is across the only line, where its least size there is `stretch` and that is definite before the line has its
+    /// size: what the container has room for (CSS Sizing 4 4.2; Chrome 160 and Safari 27.3, and Firefox 162 where the item is stretched).
+    fn leastBefore(self: *const Flex, style: *const LayoutStyle, item: *const Item) ?f64 {
+        const across = self.axes.across;
+        if (self.wraps or (if (across) style.min_height.kind else style.min_width.kind) != .stretch) return null;
+        const room = (if (across) self.height else self.width) orelse return null;
+        return @max(0, room - self.axes.crossOf(&item.margin) - item.crossFrame(self.axes));
     }
 
     /// 9.2 step 3, with the item's contents known if it `asks`.
@@ -1042,9 +1051,12 @@ const Flex = struct {
         const tree = self.ctx.tree;
         const across = self.axes.across;
         const cross = self.crossBefore(box, item);
+        // (One that has no size of its own there is no less than that by its ratio.)
+        const least = if (cross == null) self.leastBefore(box.style, item) else null;
         if (box.replaced != .no) {
             const own = try tree.naturalOf(self.ctx.reader, item.box);
-            const size = replaced.mainSizeOfItem(box, own, self.width, self.height, item.extra_width, item.extra_height, across, cross orelse if (across or self.width != null) null else item.cross - item.frame_width, self.roomFor(item));
+            var size = replaced.mainSizeOfItem(box, own, self.width, self.height, item.extra_width, item.extra_height, across, cross orelse if (across or self.width != null) null else item.cross - item.frame_width, self.roomFor(item));
+            if (least) |other| size = @max(size, replaced.mainSizeOfItem(box, own, self.width, self.height, item.extra_width, item.extra_height, across, other, self.roomFor(item)));
             return .{ .least = size, .most = size, .suggested = size };
         }
         const record = tree.itemOf(item.box).?;
@@ -1063,6 +1075,7 @@ const Flex = struct {
         const basis = if (across) self.height else self.width;
         for ([_]*f64{ &out.least, &out.most, &out.suggested }) |size| {
             size.* = block.heldByRatio(style, size.*, across, basis, item.extra_width, item.extra_height);
+            if (least) |other| size.* = @max(size.*, if (across) block.ratioWidth(style, other, item.extra_width, item.extra_height) else block.ratioHeight(style, other, item.extra_width, item.extra_height).?);
             // One that its contents say (`max-width: min-content`) counts too (Chrome and Firefox).
             const widths = if (across) null else item.widths;
             if (widths == null) continue;
@@ -1072,7 +1085,7 @@ const Flex = struct {
         }
         // 9.2 step 3 B, CSS Sizing 4 4.2: from its other size, but no smaller than its
         // contents need.
-        const other = cross orelse if (across) return out else record.measured.width - item.frame_width;
+        const other = cross orelse if (across) return out else @max(record.measured.width - item.frame_width, least orelse 0);
         const size = if (across) block.ratioWidth(style, other, item.extra_width, item.extra_height) else block.ratioHeight(style, other, item.extra_width, item.extra_height).?;
         return .{ .least = size, .most = size, .suggested = @max(size, out.suggested) };
     }
