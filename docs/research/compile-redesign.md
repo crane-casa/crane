@@ -18,7 +18,7 @@ December 26, 2026, for [#1453](https://github.com/crane-casa/crane/issues/1453).
 |---|---|---|---|
 | 0 | **A memory budget.** Each heavy step says what it needs, the build runs only what fits, and a check fails at 12 GB and keeps the figures. | Two large compiles no longer stand side by side: the test loop on arm64 Linux 21 to 12 GB, on a Mac 14 to 7 (measured) | next |
 | 1 | **Debug information only where somebody reads it.** None on our own machines, none by default where LLVM makes the code of a person's Debug build, all of it by one flag. What ships keeps names, lines and inlined frames. | Cold release 22.5 to 13.3 trillion and 41 to 19 GB (measured) | the option is made |
-| 2 | **One small program for the snapshot,** made from a generated list, in place of a second browser. | The test loop's work 43 to 50 % less (measured by the clock); a cold release 1.3 trillion less (estimated) | to do |
+| 2 | **One small program for the snapshot,** the engine's adapter and V8 alone, in place of a second browser. | That program after one changed line: 550 to 30 billion instructions and 2.3 to 0.8 GB on x86-64 Linux, 1,002 to 33 billion and 9.4 to 0.5 GB on arm64 Linux, 982 to 42 billion and 6.4 to 0.8 GB on a Mac (measured) | made, being tested |
 | 3 | **Fewer inlined calls in a Debug build:** 205 small functions are inlined for speed, which only a release needs. | A Debug build with all debug information on arm64 Linux: 10.2 to 2.3 trillion (measured) | made, being tested |
 | 4 | **Zig's analysis and LLVM in two processes,** one after the other. | The larger of the two counts, no longer their sum: a test program on arm64 Linux from 12 GB to about 9 (the two halves were measured on a Debug `crane`: 2.8 and 8.7 GB) | to do |
 | 5 | **LLVM's work in eight parts,** each a process of its own. | LLVM's share of a Debug build 8.7 to 1.7 GB (measured: a Debug `crane` made so runs pages); the thread checker 27 to about 7 GB (estimated) | proved on Crane, to be built |
@@ -51,14 +51,15 @@ December 26, 2026, for [#1453](https://github.com/crane-casa/crane/issues/1453).
                  checker (shares no code     │ release: code for the thin link, with the counted profile
                  with the splitter)          ▼
                                            link ◄── V8, C libraries, the wrapper
- list of V8's callbacks ──► small generator ──► snapshot, one file for tests, products and libcrane.a
+ the engine's adapter, its callbacks cut at their first line ──► small generator ──► snapshot, one file for tests,
+                                                                                      products and libcrane.a
 ```
 
 - **One analysis for each program.** Its edges stay those that the project has: the engine and platform protocols, and each impl behind its own generated file. Nothing about them changes.
 - **The raw file.** The published compiler writes it with `-fllvm -fno-libllvm -fno-emit-bin --verbose-llvm-bc=<file>`. It holds the whole program before any of LLVM's passes.
 - **A part** holds all of the file's tables unchanged and the bodies of its own functions, bit for bit. What other parts call is given a hidden name that no library has. A function goes to a part by the namespace that declares it, after a small table that changes only by review.
 - **The checker** reads the file and the parts with the reader of Zig's own library and compares them: every table the same, every body in exactly one part, every body the one of that function. LLVM checks each part again, and the linker each name.
-- **The snapshot's list** is a generated file, held by `codegen-check` as the others are. It names every callback in its order, with an identity. A program compares the identities with its own when it starts, and refuses a snapshot that differs.
+- **The snapshot's callbacks** are the 40 that its templates name, registered by name. The snapshot's stamp has a digest of the names in their order, so a program refuses a snapshot that was made against others.
 - **x86-64 Linux Debug** has no LLVM in it. Zig's own back end stays, and only steps 0, 2, 3 and 6 reach it.
 
 ## The steps
@@ -92,11 +93,21 @@ Each is an issue of its own under [#1453](https://github.com/crane-casa/crane/is
 
 ### 2. One small generator for the snapshot
 
-- **What:** a generated list of every callback; an installer of about 150 lines for the three templates that the snapshot holds (`EventTarget`, `WindowProperties`, `Window`); a program that has these two, V8 and the wrapper, and nothing else. A callback that must not run while the snapshot is made is a stand-in that stops with its number.
-- **Saves:** the test loop's second browser (2.3, 9.1 and 6.5 GB on x86-64 Linux, arm64 Linux and a Mac); in a cold release 574 billion instructions for its compile and about 890 billion for a second set of the C libraries that only it links.
-- **Risk:** medium. A callback in another's place would be a silent fault. That is why each slot has an identity: today's stamp covers groups of them and misses two that trade places.
-- **A mistake shows as:** a program that refuses the snapshot; a stand-in that runs; while the old generator is still there, two files that are not the same byte for byte.
-- **Size:** 1,800 to 3,500.
+- **What:** the generator is made from the same source as the browser, with one difference that is known when it is compiled: each of the 40 callbacks that the snapshot names ends at its first statement. So nothing that such a callback calls is in the program, and what is left is the engine's adapter, the wrapper and V8.
+- **Why 40 are enough:** V8 looks into the table of an embedder's callbacks only for a callback that a snapshot holds. Crane gave it all 9,234, and to have their addresses the generator had to have the browser. The snapshot holds three templates (`EventTarget`, the named properties object, `Window`) with 40 callbacks.
+- **Measured,** the generator after one changed line:
+
+  | | instructions | memory | seconds |
+  |---|---|---|---|
+  | x86-64 Linux | 550 to 30 billion | 2.3 to 0.8 GB | 53 to 6 |
+  | arm64 Linux | 1,002 to 33 billion | 9.4 to 0.5 GB | |
+  | macOS, arm64 | 982 to 42 billion | 6.4 to 0.8 GB | 64 to 4 |
+
+  A cold build also loses the C libraries' second set, which only the old generator linked.
+- **Risk:** medium. A callback in another's place would be a silent fault, so the stamp has their names in their order: the stamp before covered groups of them and missed two that trade places.
+- **A mistake shows as:** a program that refuses the snapshot; a callback that runs in the generator, which stops there and says which; a test that makes the snapshot once more from the test program's own templates and compares the two files byte for byte.
+- **The plan before** was a generated list of every callback and an installer written by hand for the three templates. Neither is needed.
+- **Size:** 900 lines, half of them tests and what they need.
 
 ### 3. Fewer inlined calls in a Debug build
 
