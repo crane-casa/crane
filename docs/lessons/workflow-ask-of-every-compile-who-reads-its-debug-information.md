@@ -1,5 +1,7 @@
 # Workflow: Ask of every compile who reads its debug information
 
+**Status** (2026-12-26): a `-Dsanitize-thread` build runs the plain generator too, without debug information; the one with the thread checker is compiled by `check-startup-data` alone (GitHub #1751).
+
 **Date**: 2026-12-24
 **Lesson**: Where LLVM compiles a Debug program, most of the work and half of the memory is its debug information. A program that a build makes, runs once and throws away needs none.
 
