@@ -1932,10 +1932,12 @@ fn fireEventTaskCallback(data: ?*anyopaque) void {
     if (!ctx.fire) return;
 
     // The task runs from the event loop, not from script: it is run as a task
-    // of the element's realm, which enters it. A realm that has gone (the page
+    // of the realm of the element's document, whose element task it is, which
+    // enters it: not of the element's own, which may have gone with the frame
+    // that it was made in (GitHub #1546). A realm that has gone (the page
     // navigated away) runs nothing, and the task has no one to report to: it
     // is dropped, as a task of a document that is not fully active is.
-    engine.runTaskInRealm(instance.ctx, fireEventTaskSteps, ctx) catch {};
+    engine.runTaskInRealm(dom.element_tasks.nodeDocumentRealm(instance), fireEventTaskSteps, ctx) catch {};
 }
 fn releaseLoadHold(instance: *runtime.Instance, instance_generation: u64, load_generation: u64) void {
     if (runtime.SlabAllocator.generationOf(instance) != instance_generation) return;
@@ -1951,16 +1953,18 @@ fn dropImageEvent(context: ?*anyopaque) void {
     releaseLoadHold(task.instance, task.instance_generation, task.generation);
 }
 
-/// The task's steps, inside the element's realm: fire the event.
+/// The task's steps, inside the realm of the element's document: fire the event.
 fn fireEventTaskSteps(data: ?*anyopaque) void {
     const ctx: *FireEventTaskContext = @ptrCast(@alignCast(data.?));
     fireEventOnElement(ctx.instance, @tagName(ctx.event_type)) catch {};
 }
 
-/// DOM "fire an event" named `event_type` at the element: an Event created
-/// in the element's relevant realm with its type initialized, then
-/// dispatched. HTML's image loads fire load and error without bubbles or
-/// cancelable ("fire an event named load at the img element").
+/// DOM "fire an event" named `event_type` at the element: an Event with its
+/// type initialized, then dispatched. HTML's image loads fire load and error
+/// without bubbles or cancelable ("fire an event named load at the img
+/// element"). It is created in the realm of the element's document, as in
+/// Chrome, where the text has the element's relevant realm, which may be that
+/// of a frame that is gone.
 ///
 /// The event is made by the constructor, which gives it its internal state
 /// and its type: `Event.init` makes a bare instance that `initEvent` then
@@ -1969,7 +1973,7 @@ fn fireEventTaskSteps(data: ?*anyopaque) void {
 /// ever fired load or error.
 fn fireEventOnElement(instance: *runtime.Instance, event_type: []const u8) !void {
     const event = try Event.call_constructor(
-        instance.ctx,
+        dom.element_tasks.nodeDocumentRealm(instance),
         runtime.DOMString.initInterned(event_type),
         webidl.Opt(dictionaries.EventInit).passed(.{ .bubbles = false, .cancelable = false, .composed = false }),
     );
