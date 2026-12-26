@@ -55,6 +55,7 @@ pub const capabilities: engine.Capabilities = .{
     // No engine, no heap.
     .memory_limit = .unsupported,
     .system_time_zone = .unsupported,
+    .default_locale = .unsupported,
 };
 
 /// No engine behind it.
@@ -142,6 +143,11 @@ pub fn notifyMemoryPressure(_: *Agent, _: engine.MemoryPressure) void {}
 /// Gated: no caller compiles it here.
 pub fn setSystemTimeZone(_: *Agent, _: ?*engine.TabScope, _: ?[]const u8) engine.SystemTimeZoneError!void {
     return error.InvalidTimeZone;
+}
+
+/// Gated: no caller compiles it here.
+pub fn setDefaultLocale(_: *Agent, _: ?*engine.TabScope, _: ?[]const u8) engine.DefaultLocaleError!void {
+    return error.InvalidLocale;
 }
 
 // 4.2 Realms

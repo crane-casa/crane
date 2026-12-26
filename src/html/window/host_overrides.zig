@@ -94,26 +94,35 @@ pub const GeolocationOverride = union(enum) {
     position_unavailable,
 };
 
-/// The name of a time zone that the engine knows (engine.setSystemTimeZone), by
-/// value: a tab's workers have it on threads of their own.
-pub const TimeZoneName = struct {
+/// The name of a time zone (engine.setSystemTimeZone) or of a locale
+/// (engine.setDefaultLocale) as a client gave it, by value: a tab's workers have it on
+/// threads of their own.
+pub const RegionName = struct {
     bytes: [max]u8 = undefined,
     length: u8,
 
-    /// The longest of the IANA names has 32 letters, and the longest offset 12.
-    const max = 64;
+    /// The longest of the IANA names has 32 letters, and the longest offset 12; a
+    /// locale's name has several short parts, and ICU's own room for one is 157.
+    const max = 128;
 
     /// Null for a name that is too long to be one.
-    pub fn of(name: []const u8) ?TimeZoneName {
+    pub fn of(name: []const u8) ?RegionName {
         if (name.len > max) return null;
-        var self: TimeZoneName = .{ .length = @intCast(name.len) };
+        var self: RegionName = .{ .length = @intCast(name.len) };
         @memcpy(self.bytes[0..name.len], name);
         return self;
     }
 
-    pub fn slice(self: *const TimeZoneName) []const u8 {
+    pub fn slice(self: *const RegionName) []const u8 {
         return self.bytes[0..self.length];
     }
+};
+
+/// What a client gave a tab in the place of the machine's (html.emulated_region);
+/// null: the machine's.
+pub const Region = struct {
+    time_zone: ?RegionName = null,
+    locale: ?RegionName = null,
 };
 
 /// One extra header: fetch's (http_fetch.ExtraHeader), which the request
@@ -184,11 +193,12 @@ pub const HostOverrides = struct {
     /// emulation.setGeolocationOverride). Null: no override (use platform).
     geolocation: ?GeolocationOverride = null,
     geolocation_owner: Owner = 0,
-    /// The time zone of the tab's realms and workers (CDP
-    /// Emulation.setTimezoneOverride), which html.emulated_time_zone sets, here
-    /// and where it is asked for. Null: the machine's.
-    time_zone: ?TimeZoneName = null,
+    /// The time zone and the locale of the tab's realms and workers (CDP
+    /// Emulation.setTimezoneOverride and setLocaleOverride), which
+    /// html.emulated_region sets, here and where they are asked for.
+    region: Region = .{},
     time_zone_owner: Owner = 0,
+    locale_owner: Owner = 0,
     /// How many clients of the tab bypass the Content Security Policies of its
     /// documents (CDP Page.setBypassCSP): while one does, a document that is made has
     /// none, and a `<meta>` gives it none.
@@ -322,9 +332,14 @@ pub const HostOverrides = struct {
         return user_agent_mod.reported(self.user_agent != null, self.user_agent_metadata);
     }
 
-    pub fn setTimeZone(self: *HostOverrides, owner: Owner, name: ?TimeZoneName) void {
-        self.time_zone = name;
+    pub fn setTimeZone(self: *HostOverrides, owner: Owner, name: ?RegionName) void {
+        self.region.time_zone = name;
         self.time_zone_owner = if (name != null) owner else 0;
+    }
+
+    pub fn setLocale(self: *HostOverrides, owner: Owner, name: ?RegionName) void {
+        self.region.locale = name;
+        self.locale_owner = if (name != null) owner else 0;
     }
 
     /// Set the navigator online/offline state override. Returns whether the

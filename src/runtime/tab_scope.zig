@@ -92,9 +92,10 @@ pub const TabScope = struct {
         /// credentials.virtual.TabState: the tab's WebAuthn virtual
         /// authenticator environment (WebAuthn 11.2; lane webauthn1).
         virtual_authenticators,
-        /// The engine adapter's: the time zone that a client gave the tab
-        /// (engine.setSystemTimeZone; GitHub #718).
-        time_zone,
+        /// The engine adapter's: the time zone and the locale that a client gave
+        /// the tab (engine.setSystemTimeZone, engine.setDefaultLocale; GitHub #718,
+        /// #1306).
+        region,
     };
     const slot_count = @typeInfo(Slot).@"enum".field_names.len;
 
