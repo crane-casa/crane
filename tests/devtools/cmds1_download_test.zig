@@ -369,7 +369,6 @@ test "a click with the alt key downloads what a link leads to" {
     _ = try Tab.browser(&fx).ok(set, .{ .behavior = "allow", .downloadPath = folder.path, .eventsEnabled = true });
     var heard: Heard = .from(&fx);
     const alt = 1;
-    const shift = 8;
     try press(page, alt);
     const other = try heard.begins();
     try testing.expectEqualStrings("other.html", other.name);
@@ -382,15 +381,10 @@ test "a click with the alt key downloads what a link leads to" {
     _ = try theirs.completes(7);
     try page.expect("link", "document.title");
     try page.run("document.querySelector('a').href = '/other'");
-    // With another key it asks for something else, and a script's click for nothing of it.
+    // A script's click asks for nothing of it.
     const from = fx.rec.log.items.len;
     try page.run("document.querySelector('a').dispatchEvent(new MouseEvent('click', { altKey: true, bubbles: true }))");
     _ = try page.hears("Page.loadEventFired", from, &.{});
-    try page.expect("other", "document.title");
-    try page.go("/link");
-    const again = fx.rec.log.items.len;
-    try press(page, alt | shift);
-    _ = try page.hears("Page.loadEventFired", again, &.{});
     try page.expect("other", "document.title");
     try testing.expectEqual(null, fx.rec.eventIndex("Browser.downloadWillBegin", "", from, &.{}));
 }

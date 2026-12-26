@@ -51,6 +51,7 @@ const Allocator = std.mem.Allocator;
 const platform = @import("platform");
 const runtime = @import("runtime");
 const dom = @import("dom");
+const storage = @import("storage");
 const EventLoop = @import("event_loop.zig").EventLoop;
 
 const KeptPage = dom.bfcache.KeptPage;
@@ -419,6 +420,32 @@ pub const BackForwardCache = struct {
             self.queueEviction(entry);
             return;
         }
+    }
+
+    /// Every page of the site of `key`, or with a frame of it, leaves at a
+    /// queued task: a response of the site had `Clear-Site-Data: "cache"`
+    /// (clear_site_data.zig; GitHub #1214). "Masked", as Chrome 160 has its
+    /// kCacheFlushed: no other site's frame learns of it. Chrome asks for the
+    /// page's own origin alone (BackForwardCacheImpl::Flush); what a frame
+    /// shows is as much what its site had given.
+    pub fn evictSite(self: *BackForwardCache, key: storage.StorageKey) void {
+        for (self.entries.items) |*entry| {
+            if (entry.evicting) continue;
+            const page = &entry.page;
+            const frame: ?usize = if (isOfSite(page.window, page.window_generation, key)) null else for (page.frames, 0..) |frame, i| {
+                if (isOfSite(frame.window, frame.window_generation, key)) break i;
+            } else continue;
+            self.recordReason(entry, frame, .masked);
+            self.queueEviction(entry);
+        }
+    }
+
+    /// Whether `window`, a kept page's or a frame's, is of the site of `key`.
+    /// One that cannot be told from it is.
+    fn isOfSite(window: *runtime.Instance, generation: u64, key: storage.StorageKey) bool {
+        if (runtime.SlabAllocator.generationOf(window) != generation) return false;
+        const own = (dom.global_settings.storageKeyOf(window) catch return true) orelse return false;
+        return own.equals(key);
     }
 
     /// The index in `page.frames` of the frame whose Window or Document is
@@ -809,6 +836,13 @@ pub fn installHooks() void {
 pub fn pressureChangedIn(scope: *runtime.BrowserScope, level: platform.MemoryPressureLevel) void {
     const cache = scope.existing(BackForwardCache) orelse return;
     cache.pressureChanged(level);
+}
+
+/// The pages of the site of `key` that the Browser whose scope is `scope`
+/// keeps leave (`evictSite`). On its window thread.
+pub fn evictSiteIn(scope: *runtime.BrowserScope, key: storage.StorageKey) void {
+    const cache = scope.existing(BackForwardCache) orelse return;
+    cache.evictSite(key);
 }
 
 /// Every page the Browser whose scope is `scope` keeps leaves now: the page

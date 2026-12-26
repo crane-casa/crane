@@ -30,9 +30,9 @@ test "a page's custom elements take no handle of the engine's each" {
     try fixture.expectOk("customElements.define('x-one', class extends HTMLElement { constructor() { super(); this.a = 1; } }); document.createElement('x-one'); document.createElement('x-one').a === 1 ? 'ok' : 'no'");
     for ([_][]const u8{
         loopOf("if (document.createElement('x-one').a === 1) k++;"),
-        // The interface's own handles, and nothing for the element but what a call with an option takes.
+        // By a script's own `new` too (GitHub #963, node650_new_element_test.zig); `get` answers with a handle.
         loopOf("if (new (customElements.get('x-one'))().a === 1) k++;"),
-    }, [_]i64{ 100, 1000 }) |loop, most| {
+    }, [_]i64{ 100, 200 }) |loop, most| {
         const before = try fixture.counter("globals_created");
         try fixture.expectOk(loop);
         const made = try fixture.counter("globals_created") - before;

@@ -61,7 +61,8 @@ pub const GenerationCause = enum(u4) {
     svg_animation,
     /// A script property registration (registerProperty).
     registered_property,
-    /// The page's supported color schemes (HTML 4.2.5.1's re-run).
+    /// The page's supported color schemes (HTML 4.2.5.1's re-run), or the
+    /// colors that its body names for its links (15.3.2).
     color_schemes,
     /// The page's default language (HTML 4.2.5.3's pragma).
     language,

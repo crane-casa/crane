@@ -22,6 +22,9 @@ pub const Letters = struct {
     /// Where the line has no more room: the spaces that hang there have none
     /// (inline.zig `hang`).
     most: f64 = std.math.inf(f64),
+    /// How wide the hyphen is that the line ends with, behind its last letter: a
+    /// soft one, which is of the letter before it and has no width itself.
+    hyphen: f64 = 0,
     /// What stands before the next one is a space, or the start of a line: of several
     /// spaces that collapse, the first one stands there.
     after_space: bool = true,
@@ -82,10 +85,11 @@ pub const Letters = struct {
     pub fn edgeAt(self: Letters, offset: usize) f64 {
         var letters = self;
         while (letters.next()) |letter| if (letter.from >= offset) return letter.left;
-        return letters.x;
+        return if (offset >= self.end) letters.x + self.hyphen else letters.x;
     }
 
-    /// The edge of a letter that is nearest to `x`: before which one, or the end.
+    /// The edge of a letter that is nearest to `x`: before which one, or the end,
+    /// for what is over the hyphen there too.
     pub fn nearestTo(self: Letters, x: f64) usize {
         var letters = self;
         while (letters.next()) |letter| if (x < (letter.left + letter.right) / 2) return letter.from;

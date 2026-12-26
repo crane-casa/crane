@@ -370,6 +370,9 @@ pub const BrowserScope = struct {
         /// dom.document_state.PendingLifecycleTasks: asked for at the end of each reference on a document, so by every range
         /// and node iterator that is collected (lane bind621, GitHub #827).
         pending_lifecycle_tasks,
+        /// dom.frame_reads.Reads: what the frames around a document answered in the read that is going on, asked for with each size and each style
+        /// in a frame (GitHub #1373).
+        frame_reads,
     };
     const slot_count = @typeInfo(Slot).@"enum".field_names.len;
 

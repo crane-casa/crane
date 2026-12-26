@@ -762,6 +762,8 @@ fn jsNull(isolate: *ffi.Isolate) *ffi.Value {
 ///   same instance (one object, a wrapper per world), or - for one with no
 ///   instance - a new one there, of the same node (held_objects.zig) or, where
 ///   its interface has no state, of nothing (stateless_objects.zig);
+/// - an observable array of another world (a document's adoptedStyleSheets):
+///   the target world's own, of the same list (observable_array.zig inWorld);
 /// - a promise of another world: the target world's promise for it, settled
 ///   with the value across worlds (`mirrorPromise`: Blink's
 ///   ScriptPromiseProperty keeps a promise per world);
@@ -804,6 +806,9 @@ pub fn acrossWorlds(isolate: *ffi.Isolate, value: *ffi.Value, context: *ffi.Cont
     // One whose interface has no state (stateless_objects.zig): an object of
     // the target world's own.
     if (try @import("stateless_objects.zig").inWorld(isolate, @ptrCast(value), creation, target_world)) |own| return own;
+
+    // An observable array: the target world's own array of the same list.
+    if (try @import("observable_array.zig").inWorld(isolate, value, context, target_world)) |own| return own;
 
     // A promise: the target world's own promise for it (`mirrorPromise`) -
     // a structured clone cannot carry one.
@@ -1002,6 +1007,12 @@ fn mirrorPromise(isolate: *ffi.Isolate, source: *ffi.Value, source_realm: Contex
     };
     if (state) |w| keepMirror(w, source, promise);
     return promise;
+}
+
+/// Keep `kept`, a value of the world realm whose context `context` is, as long as
+/// the object `source` of another world lives, or that realm (`keepMirror`).
+pub fn keepInWorld(context: *ffi.Context, source: *ffi.Value, kept: *ffi.Value) void {
+    keepMirror(stateOf(context_manager.get(context) orelse return) orelse return, source, kept);
 }
 
 /// Keep `kept`, `w`'s value for `source` - its promise for a promise, its

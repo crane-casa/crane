@@ -332,8 +332,7 @@ fn eventTarget(document: *Instance) ?*Instance {
 /// range.
 fn selectionStartElement(document: *Instance) ?*Instance {
     const selection = (interfaces.Document.call_getSelection(document) catch return null) orelse return null;
-    if ((interfaces.Selection.get_rangeCount(selection) catch 0) == 0) return null;
-    const range = interfaces.Selection.call_getRangeAt(selection, 0) catch return null;
+    const range = dom.selection.rangeOf(selection) orelse return null;
     const node = interfaces.AbstractRange.get_startContainer(range) catch return null;
     if (common.isElement(node)) return node;
     return interfaces.Node.get_parentElement(node) catch null;
@@ -356,8 +355,7 @@ fn selectedContents(document: *Instance, scratch: std.mem.Allocator) ![]const Pa
         try parts.append(scratch, .{ .mime_type = "text/plain", .data = try scratch.dupe(u8, text) });
         return parts.items;
     }
-    if ((try interfaces.Selection.get_rangeCount(selection)) == 0) return &.{};
-    const range = try interfaces.Selection.call_getRangeAt(selection, 0);
+    const range = dom.selection.rangeOf(selection) orelse return &.{};
     if (try interfaces.AbstractRange.get_collapsed(range)) return &.{};
     const fragment = try interfaces.Range.call_cloneContents(range);
     defer dom.node_creation.destroyUninserted(fragment);

@@ -42,6 +42,7 @@ const html = @import("html");
 const inspection = html.worker_inspection;
 const WorkerSession = @import("worker_session.zig").WorkerSession;
 const worker_fetch_observer = @import("worker_fetch_observer.zig");
+const worker_runtime = @import("domains/worker_runtime.zig");
 const fetch_interception = @import("fetch_interception.zig");
 const fetch_domain = @import("domains/fetch.zig");
 const ids = @import("ids.zig");
@@ -522,6 +523,9 @@ pub const WorkerRelay = struct {
     /// Its requests in flight, for its sessions' Network events
     /// (worker_fetch_observer.zig).
     net: worker_fetch_observer.State = .{},
+    /// Its realm and its agent's inspector, for its sessions' Runtime domain
+    /// (domains/worker_runtime.zig).
+    runtime: worker_runtime.Worker = .{},
 
     fn create(door: *WorkerDoor, opening: inspection.Opening) Allocator.Error!*WorkerRelay {
         const allocator = door.allocator;
@@ -655,6 +659,7 @@ pub const WorkerRelay = struct {
         .release = relayRelease,
         .id = relayId,
         .channel = relayChannel,
+        .realm_made = relayRealmMade,
         .starting = relayStarting,
         .holding = relayHolding,
         .loaded = relayLoaded,
@@ -675,6 +680,11 @@ pub const WorkerRelay = struct {
 
     fn relayChannel(ptr: *anyopaque) *runtime.TaskSink {
         return of(ptr).channel;
+    }
+
+    /// The worker's thread: its realm is there, for its sessions' scripts.
+    fn relayRealmMade(ptr: *anyopaque, realm: runtime.Context, name: []const u8, url: []const u8) void {
+        worker_runtime.realmMade(of(ptr), realm, name, url);
     }
 
     /// The worker's thread: its script is about to run. Held when
@@ -757,6 +767,7 @@ pub const WorkerRelay = struct {
         // `destroyed` below: the answers written here come first.
         self.channel.close();
         @import("worker_session.zig").detachAllOn(self);
+        worker_runtime.workerEnded(self);
         _ = self.postEvent(.{ .destroyed = self.retain() });
         // The link goes back now, on the worker's thread, before its
         // Browser can end: nothing posts to the closed channel any more.

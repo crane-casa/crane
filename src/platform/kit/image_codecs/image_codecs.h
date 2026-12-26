@@ -5,11 +5,43 @@
 enum { CRANE_COMPLETE = 0, CRANE_TRUNCATED = 1, CRANE_CORRUPT = 2, CRANE_OOM = 3 };
 struct crane_jpeg;
 struct crane_jpeg *crane_jpeg_open(const unsigned char *, size_t, uint32_t *, uint32_t *, int *);
-int crane_jpeg_decode(struct crane_jpeg *, unsigned char *, int *);
+/* The picture's rows as RGBA8, and how many of them there are: memory that a
+ * row would fill is left as it was where the data ends before it. */
+int crane_jpeg_decode(struct crane_jpeg *, unsigned char *, uint32_t *);
 unsigned char crane_jpeg_orientation(struct crane_jpeg *);
 void crane_jpeg_close(struct crane_jpeg *);
 struct crane_svg;
-struct crane_svg *crane_svg_open(const unsigned char *, size_t, double *, double *, int *);
+/* The size, and the ratio of a drawing that gives none: 0 with no viewBox, and less than 0 for one that gives a size. */
+struct crane_svg *crane_svg_open(const unsigned char *, size_t, double *, double *, double *, int *);
 int crane_svg_render(struct crane_svg *, unsigned char *, int, int);
 void crane_svg_close(struct crane_svg *);
+/* A WebP's canvas, and its picture or the first frame of its animation: where
+ * that stands on the canvas, and its bytes, which are the file's own. A file
+ * that ends before the picture's own header has no `frame`. */
+struct crane_webp {
+    uint32_t width, height;
+    uint32_t x, y, frame_width, frame_height;
+    const unsigned char *frame;
+    size_t frame_length;
+};
+int crane_webp_open(const unsigned char *, size_t, struct crane_webp *);
+/* Onto a canvas of width x height x 4 bytes, of which it writes the frame's
+ * place alone: whole when the answer is CRANE_COMPLETE, else some of it. */
+int crane_webp_decode(const struct crane_webp *, unsigned char *);
+/* One decoded AV1 picture. Its planes stand in the decoder's memory until
+ * crane_av1_release: samples of one byte, or of two for 10 and 12 bits. */
+struct crane_av1_picture {
+    const unsigned char *planes[3];
+    /* In bytes, of luma and of both colour planes. */
+    ptrdiff_t strides[2];
+    uint32_t width, height;
+    int depth, monochrome, shift_x, shift_y;
+    /* ISO/IEC 23091-2's numbers. */
+    int primaries, matrix, full_range;
+    void *held;
+};
+int crane_av1_open(void **, uint32_t, int, int);
+int crane_av1_decode(void *, const unsigned char *, size_t, int, struct crane_av1_picture *);
+void crane_av1_release(struct crane_av1_picture *);
+void crane_av1_close(void *);
 #endif

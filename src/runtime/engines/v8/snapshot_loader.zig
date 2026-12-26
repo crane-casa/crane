@@ -242,9 +242,9 @@ const snapshot_only_flags = "--hash-seed=0 --predictable";
 /// (memory_limit.zig); V8 turns the three off itself for `--predictable` and
 /// `--single-threaded`. Pinned by tests/v8/v8_flags_test.zig, and by the callback's
 /// check of its thread in tests/v8/oom418_memory_limit_test.zig. What they cost,
-/// counted on x86-64 Linux: the performance suite takes 0.998 of the instructions
-/// without them (389 rows, three launches each); a page that loads takes up to 0.6
-/// percent more on its own thread, and fewer in all.
+/// counted on x86-64 Linux: nothing in the performance suite as a whole (1.001 of
+/// the instructions over its 389 rows, seven launches each); a page that loads takes
+/// up to 1.5 percent more on its own thread, and fewer in all.
 ///
 /// `--scavenger-fast-growth`: a young generation that its objects live in grows at once, and by twice as much ([ruling node650-94]; GitHub
 /// #1354). When most of a semispace lived through a young collection, V8 16.0 moves all that the next finds alive into the old generation
