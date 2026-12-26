@@ -38,6 +38,9 @@ pub const echo = "the head of the request";
 /// The body of a page that there is none of: its answer is a 204.
 pub const nothing = "no document";
 
+/// The body of an address that a WebSocket connects to: the socket gets one message, the head of its own handshake, and ends.
+pub const socket = "the head of a socket's handshake";
+
 /// The first header line of a page whose status is no 200: `status_line ++ "404 Not Found\r\n"`.
 pub const status_line = "X-Status: ";
 
@@ -144,6 +147,7 @@ pub const Site = struct {
                 try out.writeAll("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
                 return out.flush();
             }
+            if (std.mem.eql(u8, page[1], socket)) return answerSocket(out, head);
             const body = if (std.mem.eql(u8, page[1], echo)) head else page[1];
             const status = if (std.mem.startsWith(u8, page[2], status_line)) page[2][status_line.len..std.mem.indexOfScalar(u8, page[2], '\r').?] else if (std.mem.startsWith(u8, page[2], "Location: ")) "302 Found" else "200 OK";
             const half = body.len / 2;
@@ -160,6 +164,21 @@ pub const Site = struct {
         };
         // No error for a favicon: a failed resource is a Log entry.
         try out.writeAll(if (std.mem.eql(u8, path, "/favicon.ico")) "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n" else "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        return out.flush();
+    }
+
+    /// RFC 6455 4.2.2, step 5.4, and one text frame (5.2) of up to 65,535 bytes.
+    fn answerSocket(out: *std.Io.Writer, head: []const u8) !void {
+        var hash = std.crypto.hash.Sha1.init(.{});
+        hash.update(header(head, "Sec-WebSocket-Key") orelse return);
+        hash.update("258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+        var digest: [20]u8 = undefined;
+        hash.final(&digest);
+        var encoded: [28]u8 = undefined;
+        try out.print("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {s}\r\n\r\n", .{std.base64.standard.Encoder.encode(&encoded, &digest)});
+        try out.writeAll(&.{ 0x81, 126 });
+        try out.writeInt(u16, @intCast(head.len), .big);
+        try out.writeAll(head);
         return out.flush();
     }
 
