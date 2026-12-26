@@ -9,10 +9,18 @@
 //!      memory is the page in the middle.
 //!   2. One switch between the four measures - radio inputs and `:has()`, no
 //!      script - over what follows it: the kinds of work, Crane day by day,
-//!      where Crane is behind Chrome, and every test. All four are in the HTML.
+//!      where Crane is behind Chrome or Firefox, and every test. All four are
+//!      in the HTML.
 //!   3. What changed since the build that ran beside Crane (`biggestChanges`).
 //!   4. Safari's latest weekly window, measured on a Mac.
 //!   5. How it is measured, what a browser did not finish, versions and flags.
+//!
+//! **Crane is measured against every major browser, never against one alone**
+//! (the user, 2026-12-26, GitHub #1639): where the page says that Crane is
+//! behind, it asks Chrome and Firefox (`majors`) in each test, and says of each
+//! of them how often it is behind too. Safari runs on macOS only: the page's top
+//! says so, and its section says where Crane is behind it. A test walks over the
+//! whole page for a sentence that names Chrome without Firefox.
 //!
 //! **Where a browser's figures come from.** A daily round runs Crane on every
 //! test, and another browser only where something has moved that its figure
@@ -48,8 +56,10 @@ const Cell = report.Cell;
 /// a section of its own.
 pub const shown = [_]EngineName{ .crane, .chrome, .firefox, .ladybird, .lightpanda };
 
-/// The browsers whose latest value stands as a line across Crane's days.
-const levels = [_]EngineName{ .chrome, .firefox };
+/// The major browsers that run on Linux. The page asks both wherever it says
+/// how Crane compares, and their latest values are the lines across its days.
+/// Safari, the third, is measured on a Mac (`writeSafari`).
+const majors = [_]EngineName{ .chrome, .firefox };
 
 /// The page's four measures, in its order.
 pub const Measure = enum {
@@ -117,6 +127,21 @@ fn figure(c: *const Cell, m: Measure) ?f64 {
 /// call's. Memory is the page's, however many calls it made.
 fn calls(c: *const Cell, m: Measure) f64 {
     return if (m == .memory or c.ops == 0) 1 else @floatFromInt(c.ops);
+}
+
+/// One call of a test in `cell`; null where it has no figure of it.
+fn oneCall(cell: ?*const Cell, m: Measure) ?f64 {
+    const c = cell orelse return null;
+    return (figure(c, m) orelse return null) / calls(c, m);
+}
+
+/// The least of them that are there.
+fn leastOf(values: []const ?f64) ?f64 {
+    var least: ?f64 = null;
+    for (values) |value| if (value) |v| {
+        least = @min(least orelse v, v);
+    };
+    return least;
 }
 
 /// A kind of work: a heading, and the groups of the suite in it (a test's
@@ -606,8 +631,9 @@ fn countWord(arena: Allocator, n: usize) ![]const u8 {
 
 const Bar = struct {
     who: []const u8,
-    value: f64,
-    /// Its number, beside it.
+    /// Null for one that has no figure: a word and no bar.
+    value: ?f64,
+    /// Its number, beside it, or why it has none.
     text: []const u8,
     /// What a pointer on it reads: who, "|", the exact number.
     tip: []const u8,
@@ -617,14 +643,16 @@ const Bar = struct {
 
 fn writeBars(w: W, bars: []const Bar) !void {
     var top: f64 = 0;
-    for (bars) |b| top = @max(top, b.value);
+    for (bars) |b| top = @max(top, b.value orelse 0);
     try w.writeAll("<ol class=\"bars\">");
     for (bars) |b| {
         try w.print("<li{s} data-tip=\"", .{if (b.ours) " class=\"us\"" else ""});
         try html.text(w, b.tip);
         try w.writeAll("\"><span class=\"who\">");
         try html.text(w, b.who);
-        try w.print("</span><span class=\"track\"><span class=\"bar\" style=\"--v:{d:.4}\"></span><span class=\"num\">{s}</span></span></li>", .{ if (top > 0) b.value / top else 0, b.text });
+        try w.writeAll("</span><span class=\"track\">");
+        if (b.value) |v| try w.print("<span class=\"bar\" style=\"--v:{d:.4}\"></span>", .{if (top > 0) v / top else 0});
+        try w.print("<span class=\"num\">{s}</span></span></li>", .{b.text});
     }
     try w.writeAll("</ol>");
 }
@@ -661,19 +689,72 @@ fn writeTotals(w: W, p: *const Page, m: Measure, set: []const []const u8, big: b
     try writeBars(w, bars);
 }
 
-/// One call of a test on two sides, in one unit, under its plain words.
-/// `from`: what a pointer reads after a side's name, the round of its figure.
-fn writePair(w: W, arena: Allocator, level: u8, m: Measure, workload: []const u8, who: [2][]const u8, from: [2][]const u8, value: [2]f64, ours: usize) !void {
+/// One side of a call: who, what a pointer reads after its name (the round of
+/// its figure), and the figure, or why there is none.
+const Side = struct { who: []const u8, from: []const u8 = "", value: ?f64, none: []const u8 = "", ours: bool = false };
+
+/// One call of a test on each side, in one unit, under its plain words.
+fn writeCall(w: W, arena: Allocator, level: u8, m: Measure, workload: []const u8, sides: []const Side) !void {
     if (try words.of(arena, workload)) |plain| try openFigure(w, "pair", level, plain, workload, .note) else try openFigure(w, "pair", level, workload, "", .title);
-    const u: Unit = .of(m, @min(value[0], value[1]), @max(value[0], value[1]));
-    var bars: [2]Bar = undefined;
-    for (&bars, who, from, value, 0..) |*b, name, round, v, i| {
-        const text = try u.text(arena, v);
-        b.* = .{ .who = name, .value = v, .text = text, .tip = try std.fmt.allocPrint(arena, "{s}{s}|{s}{s}", .{ name, round, text, m.noun() }), .ours = i == ours };
+    var least = std.math.inf(f64);
+    var most: f64 = 0;
+    for (sides) |side| if (side.value) |v| {
+        least = @min(least, v);
+        most = @max(most, v);
+    };
+    const u: Unit = .of(m, least, most);
+    const bars = try arena.alloc(Bar, sides.len);
+    for (sides, bars) |side, *b| {
+        const text = if (side.value) |v| try u.text(arena, v) else side.none;
+        b.* = .{ .who = side.who, .value = side.value, .text = text, .tip = try std.fmt.allocPrint(arena, "{s}{s}|{s}{s}", .{ side.who, side.from, text, if (side.value == null) "" else m.noun() }), .ours = side.ours };
     }
-    try writeBars(w, &bars);
+    try writeBars(w, bars);
     try w.writeAll("</figure>\n");
 }
+
+/// Crane beside other browsers, over the tests that it and one of them at
+/// least has a figure of: how often each is behind another, and where Crane is.
+const Beside = struct {
+    /// Crane first.
+    who: []const EngineName,
+    tests: usize = 0,
+    /// In how many of `tests` each of `who` costs more than another of them.
+    behind: []usize,
+    /// Crane's, the widest first.
+    gaps: []const Gap = &.{},
+
+    const Gap = struct {
+        workload: []const u8,
+        /// One call in each of `who`.
+        values: []const ?f64,
+        /// Crane's over the best of the others.
+        ratio: f64,
+
+        fn wider(_: void, a: Gap, b: Gap) bool {
+            return a.ratio > b.ratio;
+        }
+    };
+
+    fn init(arena: Allocator, m: Measure, who: []const EngineName, tests: []const []const u8, rows: *const std.EnumArray(EngineName, Tests)) !Beside {
+        var b: Beside = .{ .who = who, .behind = try arena.alloc(usize, who.len) };
+        @memset(b.behind, 0);
+        var gaps: std.ArrayList(Gap) = .empty;
+        for (tests) |t| {
+            const values = try arena.alloc(?f64, who.len);
+            for (who, values) |e, *v| v.* = oneCall(rows.getPtrConst(e).get(t), m);
+            const ours = values[0] orelse continue;
+            const best = leastOf(values[1..]) orelse continue;
+            b.tests += 1;
+            for (values, b.behind) |value, *n| if (value) |v| if (v > @min(ours, best)) {
+                n.* += 1;
+            };
+            if (ours > best) try gaps.append(arena, .{ .workload = t, .values = values, .ratio = ours / best });
+        }
+        std.mem.sort(Gap, gaps.items, {}, Gap.wider);
+        b.gaps = gaps.items;
+        return b;
+    }
+};
 
 /// A section's four panels, of which the switch shows one.
 fn writePanels(w: W, p: *const Page, comptime writeOne: fn (W, *const Page, Measure) anyerror!void) !void {
@@ -741,8 +822,8 @@ const Series = struct {
     rounds: []const Round,
     /// How many tests each measure's figures are over.
     tests: std.EnumArray(Measure, usize),
-    /// `levels`' latest values over the same tests; null for a browser that is not on the page.
-    levels: std.EnumArray(Measure, [levels.len]?f64),
+    /// `majors`' latest values over the same tests; null for a browser that is not on the page.
+    levels: std.EnumArray(Measure, [majors.len]?f64),
 
     const Round = struct { round: u32, day: i64, host: *const journal.Host, crane: std.EnumArray(Measure, f64) };
 
@@ -770,8 +851,8 @@ const Series = struct {
                 for (set.items, values) |t, *v| v.* = figure(p.rows.get(r.round, .crane, t).?, m).?;
                 r.crane.set(m, try whole(p.arena, m, values));
             }
-            var at: [levels.len]?f64 = @splat(null);
-            for (levels, &at) |e, *v| if (p.shows(e)) {
+            var at: [majors.len]?f64 = @splat(null);
+            for (majors, &at) |e, *v| if (p.shows(e)) {
                 v.* = try p.total(m, e, set.items);
             };
             s.levels.set(m, at);
@@ -783,10 +864,10 @@ const Series = struct {
     /// a level's in each that ran it there - a round runs a browser on a few
     /// tests, or on none.
     fn inEveryRound(p: *const Page, rounds: []const Round, m: Measure, t: []const u8) bool {
-        for (levels) |e| if (p.shows(e) and p.value(m, e, t) == null) return false;
+        for (majors) |e| if (p.shows(e) and p.value(m, e, t) == null) return false;
         for (rounds) |r| {
             if (figure(p.rows.get(r.round, .crane, t) orelse return false, m) == null) return false;
-            for (levels) |e| if (p.shows(e)) if (p.rows.get(r.round, e, t)) |c| {
+            for (majors) |e| if (p.shows(e)) if (p.rows.get(r.round, e, t)) |c| {
                 if (figure(c, m) == null) return false;
             };
         }
@@ -862,7 +943,7 @@ fn writeDays(w: W, p: *const Page, s: *const Series, m: Measure) !void {
     try w.print("</p>\n<div class=\"days\" style=\"--slots:{d}\"><div class=\"plot\">", .{slots.len});
 
     // The levels, and how far each one's name has to move off the other's.
-    var lift: [levels.len]f64 = @splat(0);
+    var lift: [majors.len]f64 = @splat(0);
     if (at[0]) |a| if (at[1]) |b| {
         const apart = @abs(a - b) / top;
         if (apart < label_height) {
@@ -871,7 +952,7 @@ fn writeDays(w: W, p: *const Page, s: *const Series, m: Measure) !void {
             lift[1 - up] = -(label_height - apart) / 2;
         }
     };
-    for (levels, at, lift) |e, v, up| if (v) |x| {
+    for (majors, at, lift) |e, v, up| if (v) |x| {
         try w.print("<div class=\"level\" style=\"--y:{d:.4}", .{x / top});
         if (up != 0) try w.print(";--lift:{d:.4}", .{up});
         try w.print("\"><span>{s} <b>", .{e.label()});
@@ -1002,7 +1083,7 @@ fn writeRounds(w: W, p: *const Page, s: *const Series, remarks: []const Remark, 
         try w.writeAll(".</p>");
     }
     if (dayFrom(s, report.ownTasksFrom(p.rows.m)) != null) try w.print("\n<p class=\"cap\">From round {d}L on, each repeat of a test is counted with its own clean-up, and no longer with a part of the warm-up&rsquo;s: a change in the way of measuring, not in Crane.</p>", .{report.ownTasksFrom(p.rows.m).?});
-    if (dayFrom(s, report.countedFrom(p.rows.m)) != null) try w.print("\n<p class=\"cap\">From round {d}L on, Crane is built with a counted profile: its compiler is told how often each part of its code runs while pages do what pages do, as Chrome&rsquo;s is. None of the pages that were counted is a test here.</p>", .{report.countedFrom(p.rows.m).?});
+    if (dayFrom(s, report.countedFrom(p.rows.m)) != null) try w.print("\n<p class=\"cap\">From round {d}L on, Crane is built with a counted profile: its compiler is told how often each part of its code runs while pages do what pages do. None of the pages that were counted is a test here.</p>", .{report.countedFrom(p.rows.m).?});
     for (remarks) |r| {
         const is_shown = for (s.rounds) |x| {
             if (x.round == r.round) break true;
@@ -1015,50 +1096,68 @@ fn writeRounds(w: W, p: *const Page, s: *const Series, remarks: []const Remark, 
     try w.writeAll("</details>\n");
 }
 
-/// How many of the widest gaps to Chrome are listed.
+/// How many of Crane's widest gaps are listed.
 pub const gaps_listed = 8;
 
-/// 2c. Where Crane is behind Chrome.
-fn writeBehind(w: W, p: *const Page, m: Measure) anyerror!void {
-    try w.print("<h2>{s}</h2>\n", .{switch (m) {
-        .time => "Where Crane is slower than Chrome",
-        .memory => "Where Crane uses more memory than Chrome",
-        .instructions => "Where Crane runs more instructions than Chrome",
-        .cycles => "Where Crane takes more CPU cycles than Chrome",
-    }});
-    const Gap = struct {
-        workload: []const u8,
-        value: [2]f64,
-
-        fn wider(_: void, a: @This(), b: @This()) bool {
-            return a.value[0] / a.value[1] > b.value[0] / b.value[1];
-        }
+/// What a side that is behind does, after its name.
+fn costsMore(m: Measure) []const u8 {
+    return switch (m) {
+        .time => "is slower",
+        .memory => "uses more memory",
+        .instructions => "runs more instructions",
+        .cycles => "takes more CPU cycles",
     };
-    var both: usize = 0;
-    var gaps: std.ArrayList(Gap) = .empty;
-    for (p.tests) |t| {
-        const a = p.cell(.crane, t) orelse continue;
-        const b = p.cell(.chrome, t) orelse continue;
-        const x = figure(a, m) orelse continue;
-        const y = figure(b, m) orelse continue;
-        both += 1;
-        const one = [2]f64{ x / calls(a, m), y / calls(b, m) };
-        if (one[0] > one[1]) try gaps.append(p.arena, .{ .workload = t, .value = one });
+}
+
+/// 2c. Where Crane is behind Chrome or Firefox. A chart of how often each of
+/// the three is behind one of the other two, and Crane's widest gaps to the
+/// better of the two, with all three in each.
+fn writeBehind(w: W, p: *const Page, m: Measure) anyerror!void {
+    var who: std.ArrayList(EngineName) = .empty;
+    try who.append(p.arena, .crane);
+    for (majors) |e| if (p.shows(e)) try who.append(p.arena, e);
+    const others = who.items[1..];
+    try w.print("<h2>Where Crane {s} than {s}</h2>\n", .{ costsMore(m), if (others.len == 1) others[0].label() else comptime majors[0].label() ++ " or " ++ majors[1].label() });
+    const b: Beside = try .init(p.arena, m, who.items, p.tests, &p.stood);
+    if (b.tests == 0) return w.writeAll(no_figures);
+
+    try w.writeAll("<div class=\"areas four\">\n");
+    try openFigure(w, "area", 3, try std.fmt.allocPrint(p.arena, "{s} than {s}", .{ switch (m) {
+        .time => "Slower",
+        .memory => "More memory",
+        .instructions => "More instructions",
+        .cycles => "More CPU cycles",
+    }, if (others.len == 1) "the other" else "one of the other two" }), try std.fmt.allocPrint(p.arena, "in how many of {s}", .{try testsText(p.arena, b.tests)}), .none);
+    const bars = try p.arena.alloc(Bar, who.items.len);
+    for (who.items, b.behind, bars) |e, n, *bar| bar.* = .{
+        .who = e.label(),
+        .value = @floatFromInt(n),
+        .text = try std.fmt.allocPrint(p.arena, "{d}", .{n}),
+        .tip = try std.fmt.allocPrint(p.arena, "{s}|{d} of {s}", .{ e.label(), n, try testsText(p.arena, b.tests) }),
+        .ours = e == .crane,
+    };
+    try writeBars(w, bars);
+    try w.writeAll("</figure>\n</div>\n");
+    if (b.gaps.len == 0) return;
+
+    const to = if (others.len == 1) others[0].label() else "the better of the two";
+    const one = if (m == .memory) "the page of that test" else "one call";
+    if (b.gaps.len > gaps_listed)
+        try w.print("<p class=\"cap\">Crane&rsquo;s {s} widest gaps to {s}, each for {s}.</p>\n", .{ try countWord(p.arena, gaps_listed), to, one })
+    else
+        try w.print("<p class=\"cap\">Each of Crane&rsquo;s gaps to {s}, for {s}.</p>\n", .{ to, one });
+    try w.writeAll("<div class=\"pairs\">\n");
+    const sides = try p.arena.alloc(Side, who.items.len);
+    for (b.gaps[0..@min(b.gaps.len, gaps_listed)]) |g| {
+        for (who.items, g.values, sides) |e, v, *side| side.* = .{
+            .who = e.label(),
+            .from = if (v == null) "" else try p.fromText(e, &.{g.workload}),
+            .value = v,
+            .none = if (v == null) why(p.cell(e, g.workload), m) else "",
+            .ours = e == .crane,
+        };
+        try writeCall(w, p.arena, 3, m, g.workload, sides);
     }
-    if (both == 0) return w.writeAll(no_figures);
-    std.mem.sort(Gap, gaps.items, {}, Gap.wider);
-    try w.writeAll("<p class=\"cap\">");
-    if (gaps.items.len == 0) {
-        try w.print("None of {s}.</p>\n", .{try testsText(p.arena, both)});
-        return;
-    }
-    try w.print("{d} of {s}. {s}{s}.</p>\n<div class=\"pairs\">\n", .{
-        gaps.items.len,
-        try testsText(p.arena, both),
-        if (gaps.items.len > gaps_listed) "The eight widest gaps, each" else "Each",
-        if (m == .memory) " for the page of that test" else " for one call",
-    });
-    for (gaps.items[0..@min(gaps.items.len, gaps_listed)]) |g| try writePair(w, p.arena, 3, m, g.workload, .{ "Crane", "Chrome" }, .{ "", try p.fromText(.chrome, &.{g.workload}) }, g.value, 0);
     try w.writeAll("</div>\n");
 }
 
@@ -1148,9 +1247,11 @@ fn writeTests(w: W, p: *const Page, m: Measure) anyerror!void {
             }
         }
         const u: Unit = .of(m, least, most);
-        // How far behind Chrome Crane is, for the script's own filter and its order.
+        // How far behind the better of the major browsers Crane is, for the script's own filter and its order.
         try w.writeAll("<tr");
-        if (p.value(m, .crane, row.workload)) |a| if (p.value(m, .chrome, row.workload)) |b| try w.print(" data-gap=\"{d:.4}\"", .{(a / calls(p.cell(.crane, row.workload).?, m)) / (b / calls(p.cell(.chrome, row.workload).?, m))});
+        var theirs: [majors.len]?f64 = undefined;
+        for (majors, &theirs) |e, *v| v.* = oneCall(p.cell(e, row.workload), m);
+        if (oneCall(p.cell(.crane, row.workload), m)) |ours| if (leastOf(&theirs)) |best| try w.print(" data-gap=\"{d:.4}\"", .{ours / best});
         // Its plain words, for a pointer and for the script's filter.
         try w.writeAll("><th scope=\"row\"");
         if (try words.of(p.arena, row.workload)) |plain| {
@@ -1280,34 +1381,62 @@ fn writeChanges(w: W, arena: Allocator, m: *const Model, round: u32) !void {
     for ([_]struct { []const u8, []const Change }{ .{ "Biggest wins", ch.wins }, .{ "Biggest losses", ch.losses } }) |side| {
         try w.print("<div><h3>{s}</h3>", .{side[0]});
         if (side[1].len == 0) try w.writeAll("<p class=\"cap\">None.</p>");
-        for (side[1]) |c| try writePair(w, arena, 4, .instructions, c.workload, .{ before, "Now" }, @splat(""), .{ c.before, c.now }, 1);
+        for (side[1]) |c| try writeCall(w, arena, 4, .instructions, c.workload, &.{ .{ .who = before, .value = c.before }, .{ .who = "Now", .value = c.now, .ours = true } });
         try w.writeAll("</div>");
     }
     try w.writeAll("</div>\n</section>\n");
 }
 
-/// 4. Safari beside that day's Crane, in the latest week that has both.
-fn writeSafari(w: W, arena: Allocator, safari: ?*const Model) !void {
-    const m = safari orelse return;
-    const rows: Rows = try .init(arena, m);
-    var week: ?u32 = null;
-    for (m.rounds) |r| if (rows.timed(r, .safari) and rows.timed(r, .crane)) {
-        week = r;
-    };
-    const round = week orelse return;
+/// The latest week that measured Safari and, beside it, Crane.
+const Week = struct {
+    m: *const Model,
+    rows: Rows,
+    round: u32,
+
+    fn of(arena: Allocator, safari: ?*const Model) !?Week {
+        const m = safari orelse return null;
+        const rows: Rows = try .init(arena, m);
+        var latest: ?u32 = null;
+        for (m.rounds) |r| if (rows.timed(r, .safari) and rows.timed(r, .crane)) {
+            latest = r;
+        };
+        return .{ .m = m, .rows = rows, .round = latest orelse return null };
+    }
+
+    fn day(week: *const Week, arena: Allocator) ![]const u8 {
+        return dayText(arena, roundDay(week.m, week.round, .safari), true);
+    }
+};
+
+/// Over the four charts: why the third major browser is not in them, and where it is.
+fn writeNoSafari(w: W, arena: Allocator, week: ?*const Week) !void {
+    try w.writeAll("<p class=\"cap\">Safari runs only on macOS, so it is not measured in this round.");
+    if (week) |x| try w.print(" <a href=\"#safari\">Safari beside Crane on a Mac, {s}</a>", .{try x.day(arena)});
+    try w.writeAll("</p>\n");
+}
+
+/// 4. Safari beside that day's Crane, and in how many tests Crane is behind it.
+fn writeSafari(w: W, arena: Allocator, week: *const Week) !void {
+    const m = week.m;
+    const round = week.round;
     const sc = buildOf(m, round, .safari).?;
-    try w.print("<section id=\"safari\"><h2>Beside Safari, on a Mac</h2>\n<p class=\"cap\">Safari runs only on macOS, so it is measured on a Mac once a week: {s}, Safari ", .{try dayText(arena, roundDay(m, round, .safari), true)});
+    try w.print("<section id=\"safari\"><h2>Beside Safari, on a Mac</h2>\n<p class=\"cap\">Safari runs only on macOS, so it is measured on a Mac once a week: {s}, Safari ", .{try week.day(arena)});
     try html.text(w, sc.version);
     try w.writeAll(" beside that day&rsquo;s Crane (<code>");
     try html.text(w, buildOf(m, round, .crane).?.version);
     try w.print("</code>) on {s} ", .{if (std.mem.startsWith(u8, sc.host.cpu, "A")) "an" else "a"});
     try html.text(w, sc.host.cpu);
     try w.writeAll(".</p>\n<div class=\"areas four\">\n");
+    const both = [_]EngineName{ .crane, .safari };
+    const tests = try m.workloads(arena, round);
+    var rows: std.EnumArray(EngineName, Tests) = .initFill(.empty);
+    for (both) |e| for (tests) |t| if (week.rows.get(round, e, t)) |c| try rows.getPtr(e).put(arena, t, c);
+    var behind: std.ArrayList([]const u8) = .empty;
     for (measures) |k| {
         var values: [2]std.ArrayList(f64) = .{ .empty, .empty };
-        for (try m.workloads(arena, round)) |t| {
-            const a = figure(rows.get(round, .crane, t) orelse continue, k) orelse continue;
-            const b = figure(rows.get(round, .safari, t) orelse continue, k) orelse continue;
+        for (tests) |t| {
+            const a = figure(rows.getPtrConst(.crane).get(t) orelse continue, k) orelse continue;
+            const b = figure(rows.getPtrConst(.safari).get(t) orelse continue, k) orelse continue;
             try values[0].append(arena, a);
             try values[1].append(arena, b);
         }
@@ -1316,17 +1445,26 @@ fn writeSafari(w: W, arena: Allocator, safari: ?*const Model) !void {
         const totals = [2]f64{ try whole(arena, k, values[0].items), try whole(arena, k, values[1].items) };
         try openFigure(w, "area", 3, k.title(), if (k == .memory) try std.fmt.allocPrint(arena, "middle of {d} pages", .{n}) else try testsText(arena, n), .none);
         var bars: [2]Bar = undefined;
-        for (&bars, [_][]const u8{ "Crane", "Safari" }, totals, 0..) |*b, name, v, i| b.* = .{
-            .who = name,
+        for (&bars, both, totals, 0..) |*b, e, v, i| b.* = .{
+            .who = e.label(),
             .value = v,
             .text = try totalText(arena, k, v, @max(totals[0], totals[1]), true),
-            .tip = try std.fmt.allocPrint(arena, "{s}|{s}", .{ name, try exactText(arena, k, v) }),
+            .tip = try std.fmt.allocPrint(arena, "{s}|{s}", .{ e.label(), try exactText(arena, k, v) }),
             .ours = i == 0,
         };
         try writeBars(w, &bars);
         try w.writeAll("</figure>\n");
+        const beside: Beside = try .init(arena, k, &both, tests, &rows);
+        const than = if (behind.items.len == 0) " than Safari" else "";
+        try behind.append(arena, try std.fmt.allocPrint(arena, "{s}{s} in {d} of {s}", .{ costsMore(k), than, beside.behind[0], if (behind.items.len == 0) try testsText(arena, beside.tests) else try std.fmt.allocPrint(arena, "{d}", .{beside.tests}) }));
     }
-    try w.writeAll("</div>\n</section>\n");
+    try w.writeAll("</div>\n");
+    if (behind.items.len > 0) {
+        try w.writeAll("<p class=\"cap\">Crane ");
+        for (behind.items, 0..) |part, i| try w.print("{s}{s}", .{ if (i == 0) "" else if (i + 1 == behind.items.len) " and " else ", ", part });
+        try w.writeAll(".</p>\n");
+    }
+    try w.writeAll("</section>\n");
 }
 
 /// Whether `c`'s engine was started with `flag`.
@@ -1448,7 +1586,7 @@ fn writeMethod(w: W, p: *const Page) !void {
     try w.print("<li><strong>Wall time</strong>, <strong>instructions</strong> and <strong>CPU cycles</strong> add up the tests that {s} finished. Every process of a browser counts.</li>\n<li><strong>Memory</strong> is what all processes of the browser hold when the test ends, shared program files left out.</li>\n", .{all});
     try writeFrom(w, p);
     if (p.shows(.lightpanda)) try w.writeAll("<li>Lightpanda decodes no images and lays nothing out. Its short bars there are work that it leaves out.</li>\n");
-    if (p.anyCell(.chrome)) |c| if (hasFlag(c, "--no-sandbox")) try w.writeAll("<li>Chrome runs with <code>--no-sandbox</code>, because the machine lets no other program make the namespaces that its sandbox needs.</li>\n");
+    if (p.anyCell(.chrome)) |c| if (hasFlag(c, "--no-sandbox")) try w.writeAll("<li>Chrome runs with <code>--no-sandbox</code>, because the machine lets no other program make the namespaces that its sandbox needs. Firefox needs no such flag.</li>\n");
     try w.writeAll("</ul>\n");
 
     var any = false;
@@ -1495,7 +1633,7 @@ fn describe(p: *const Page, round_label: []const u8) ![]const u8 {
     var others: std.ArrayList(EngineName) = .empty;
     for (p.engines) |e| if (e != .crane) try others.append(p.arena, e);
     const beside = if (others.items.len > 0) try std.fmt.allocPrint(p.arena, "Crane beside {s} in plain numbers.", .{try p.list(others.items)}) else "Crane in plain numbers.";
-    return std.fmt.allocPrint(p.arena, "{s} {s} {s} {s}. A typical page takes {s}. Round {s}, on Linux; lower is better.", .{ beside, try testsText(p.arena, p.common.get(.time).len), if (p.common.get(.time).len == 1) "takes" else "take", try totalsText(p, .time), try totalsText(p, .memory), round_label });
+    return std.fmt.allocPrint(p.arena, "{s} {s} {s} {s}. A typical page takes {s}. Round {s}, on Linux, where Safari does not run; lower is better.", .{ beside, try testsText(p.arena, p.common.get(.time).len), if (p.common.get(.time).len == 1) "takes" else "take", try totalsText(p, .time), try totalsText(p, .memory), round_label });
 }
 
 /// What the picture shows, for a reader who does not see it.
@@ -1559,6 +1697,8 @@ pub fn render(arena: Allocator, in: Inputs, o: report.Options) !report.Output {
     const w = &out.writer;
     try writeHead(w, try std.fmt.allocPrint(arena, "Crane performance: round {s}", .{round_label}), try describe(&p, round_label), try pictureText(&p), o, card_ref);
     try w.print("<header class=\"head\">\n<h1>Crane <span class=\"h1-rest\">Performance</span></h1>\n<p class=\"subtitle\">Round {s} &middot; {s} &middot; Linux &middot; shorter bars are better &middot; <a href=\"{s}\">WPT results</a></p>\n</header>\n", .{ round_label, try isoText(arena, roundDay(m, p.round, .crane)), o.assets });
+    const week: ?Week = try .of(arena, in.safari);
+    try writeNoSafari(w, arena, if (week) |*x| x else null);
     try writeLeads(w, &p);
     try w.writeAll("<div class=\"by-measure\">\n");
     try writeSwitch(w);
@@ -1574,11 +1714,11 @@ pub fn render(arena: Allocator, in: Inputs, o: report.Options) !report.Output {
     try writeRounds(w, &p, &series, in.remarks, in.archive_href);
     try w.writeAll("</section>\n<section id=\"behind\">\n");
     try writePanels(w, &p, writeBehind);
-    try w.writeAll("</section>\n<section id=\"round\"><h2>Every test</h2>\n<div class=\"toolbar\" id=\"test-tools\" hidden><input type=\"search\" class=\"filter\" id=\"test-filter\" placeholder=\"Find a test, such as query\" aria-label=\"Find a test\"><label><input type=\"checkbox\" id=\"test-behind\"> Only where Crane is behind Chrome</label><p class=\"shown\" id=\"test-count\" role=\"status\"></p></div>\n");
+    try w.writeAll("</section>\n<section id=\"round\"><h2>Every test</h2>\n<div class=\"toolbar\" id=\"test-tools\" hidden><input type=\"search\" class=\"filter\" id=\"test-filter\" placeholder=\"Find a test, such as query\" aria-label=\"Find a test\"><label><input type=\"checkbox\" id=\"test-behind\"> Only where Crane is behind Chrome or Firefox</label><p class=\"shown\" id=\"test-count\" role=\"status\"></p></div>\n");
     try writePanels(w, &p, writeTests);
     try w.writeAll("</section>\n</div>\n");
     try writeChanges(w, arena, m, p.round);
-    try writeSafari(w, arena, in.safari);
+    if (week) |*x| try writeSafari(w, arena, x);
     try writeMethod(w, &p);
     try w.writeAll("<footer class=\"foot\"><p>Written by <code>tools/perf_bench</code> from the benchmark journals.</p></footer>\n</main>\n<div class=\"tip\" id=\"tip\" hidden></div>\n<script>\n" ++ script ++ "</script>\n");
     try w.print("<script src=\"{s}site.js\" defer></script>\n</body>\n</html>\n", .{o.assets});
