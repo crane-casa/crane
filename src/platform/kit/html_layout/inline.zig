@@ -29,6 +29,7 @@
 //! align as baseline (APPROXIMATION). Text is measured by text_metrics (T1).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const sorting = @import("sorting");
 const platform = @import("platform");
 const bidi = @import("bidi.zig");
@@ -966,6 +967,8 @@ const Breaker = struct {
         const tree = self.ctx.tree;
         const cut = self.cut orelse lines.len;
         const in_flow = holdsMore(pieces);
+        // One that is on a line and was met on none stands at the corner of its container, over what is there.
+        if (builtin.mode == .debug) for (pieces) |*p| if (self.isWaitingFloat(p)) std.debug.panic("html_layout: a float that was put nowhere", .{});
         if (collector.turns) {
             var placing: line_order.Placing = .{ .ctx = self.ctx, .scratch = self.allocator, .index = index, .width = self.width, .indent = self.indent, .pieces = pieces, .lines = lines, .in_flow = in_flow };
             try placing.all(collector.paragraphs.items);
@@ -1407,9 +1410,13 @@ const Breaker = struct {
                 begun -|= 1;
                 if (begun == 0) end = i + 1;
             },
-            .out_of_flow => if (!self.ctx.tree.get(p.box).out_of_flow.isFloat()) {
-                if (forced or begun != 0) break;
-                end = i + 1;
+            .out_of_flow => {
+                // (A float behind a forced break is on the next line, which begins at it, and so is what ends behind it.)
+                if (forced) break;
+                if (!self.ctx.tree.get(p.box).out_of_flow.isFloat()) {
+                    if (begun != 0) break;
+                    end = i + 1;
+                }
             },
             else => break,
         };

@@ -127,6 +127,35 @@ globalThis.areaLines = () => {
   }
   at.remove(); return wrong.join('\n') || 'ok';
 };
+// A float that comes right behind a line break, with nothing but the ends of the elements around it before the next word: it is at the top of the next line, and the words go
+// round it. (An old page has its pictures so, as `<font>Title<br><img align=left></font>`.)
+globalThis.floatsBehindBreaks = () => {
+  const at = sidesPlace(), px = lengths(at), wrong = [], P = (side) => `<canvas width=40 height=30 style="float: ${side}"></canvas>`;
+  // What is in a box of twelve letters, where the picture is, and the lines: their letters and where they begin, in px. Then the height of the box.
+  const rows = {
+    'in the element of the break': [`<b>aaaa<br>${P('left')}</b>bbbb cccc dddd`, '0 20', 'aaaa 0|bbbb 40|cccc 40|dddd 0', 80],
+    'to the right': [`<b>aaaa<br>${P('right')}</b>bbbb cccc dddd`, '12-40 20', 'aaaa 0|bbbb 0|cccc 0|dddd 0', 80],
+    'in two elements': [`<a><b>aaaa<br>${P('left')}</b></a>bbbb cccc dddd`, '0 20', 'aaaa 0|bbbb 40|cccc 40|dddd 0', 80],
+    'with spaces around it': [`<b>aaaa<br> ${P('left')} </b> bbbb cccc dddd`, '0 20', 'aaaa 0|bbbb 40|cccc 40|dddd 0', 80],
+    'in an element of its own': [`aaaa<br><b>${P('left')}</b>bbbb cccc dddd`, '0 20', 'aaaa 0|bbbb 40|cccc 40|dddd 0', 80],
+    'behind a break of the text': [`<b style="white-space: pre-line">aaaa\n${P('left')}</b>bbbb cccc dddd`, '0 20', 'aaaa 0|bbbb 40|cccc 40|dddd 0', 80],
+    'with a padding behind it': [`<b style="padding-right: 6px">aaaa<br>${P('left')}</b>bbbb cccc dddd`, '0 20', 'aaaa 0|bbbb 46|cccc 40|dddd 0', 80],
+    'two of them': [`<b>aaaa<br>${P('left')}${P('right')}</b>bbb cccc dddd`, '0 20', 'aaaa 0|bbb 40|cccc dddd 0', 70],
+    'with nothing behind it': [`<b>aaaa<br>${P('left')}</b>`, '0 20', 'aaaa 0', 50],
+    'with a block behind it': [`<b>aaaa<br>${P('left')}</b><p style="margin: 0">bbbb cccc dddd</p>`, '0 20', 'aaaa 0|bbbb 40|cccc 40|dddd 0', 80],
+  };
+  for (const [name, [html, place, lines, height]] of Object.entries(rows)) {
+    at.innerHTML = `<div style="display: flow-root; width: ${px(12)}px">${html}</div>`;
+    const div = at.firstChild, o = div.getBoundingClientRect(), c = at.querySelector('canvas').getBoundingClientRect(), said = [];
+    const [x, y] = place.split(' '), wanted = x === '12-40' ? px(12) - 40 : +x;
+    if (Math.abs(c.left - o.left - wanted) > 0.6 || Math.abs(c.top - o.top - y) > 0.6) said.push(`the picture is at ${(c.left - o.left).toFixed(1)} ${c.top - o.top}`);
+    const found = linesIn(div), all = lines.split('|').map((l) => [l.slice(0, l.lastIndexOf(' ')), +l.slice(l.lastIndexOf(' '))]);
+    if (found.length !== all.length || found.some((l, i) => l.text.trim() !== all[i][0] || Math.abs(l.x - all[i][1]) > 0.6)) said.push(found.map((l) => `${l.text.trim()} ${l.x.toFixed(1)}`).join('|'));
+    if (Math.abs(o.height - height) > 0.6) said.push(`${o.height} high`);
+    if (said.length) wrong.push(`${name}: ${said.join(', ')}`);
+  }
+  at.remove(); return wrong.join('\n') || 'ok';
+};
 // Of random elements in one another, with sides: each one's box on a line begins where the first thing in it begins there, and ends where the last one ends, both with their margins.
 globalThis.boxesAround = (seed, count) => {
   const rand = () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }, pick = (l) => l[Math.floor(rand() * l.length)];
