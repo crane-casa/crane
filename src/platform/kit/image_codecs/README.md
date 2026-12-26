@@ -73,7 +73,9 @@ Style sheets are Crane's own (`svg_styles.zig`; GitHub #1566), and NanoSVG sees
 none: it takes any declaration for an attribute, `class` among them, and would read
 a class that names itself for ever. A rule holds for one class; of a selector with
 more in it the last part counts. An element is given one value for each property,
-the one that CSS chooses.
+the one that CSS chooses, and a color in six digits, whatever way it was written in
+(`svg_colors.zig`; GitHub #1575): the library takes `currentColor`, `transparent` or
+`hsl()` for gray. The color behind a `url()` that names nothing is not used.
 NanoSVG uses signed fixed-point raster edges. Coordinates outside that
 representation return a corrupt, transparent partial image with its known
 dimensions; they never reach its float-to-int conversion.

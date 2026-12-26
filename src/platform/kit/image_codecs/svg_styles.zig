@@ -16,14 +16,18 @@
 //! place than a picture.
 //!
 //! A transform that is none is left out (`isTransform`; GitHub #1573): of one with
-//! too few numbers the library takes the rest from what lies on the stack.
+//! too few numbers the library takes the rest from what lies on the stack. So is a
+//! color that is none, and one that is gets the only form that the library reads right
+//! (svg_colors.zig; GitHub #1575).
 
 const std = @import("std");
 const sorting = @import("sorting");
 const Allocator = std.mem.Allocator;
+const colors = @import("svg_colors.zig");
+const Color = colors.Color;
 
 /// The properties that NanoSVG draws, by their names. The font's size stands first,
-/// for lengths are given in it.
+/// for lengths are given in it; the last two are Crane's alone.
 const Property = enum {
     @"font-size",
     display,
@@ -43,9 +47,30 @@ const Property = enum {
     @"stroke-opacity",
     @"stroke-width",
     transform,
+    color,
+    visibility,
+
+    /// Whether it may be `text`: a declaration of anything else says nothing.
+    fn takes(self: Property, text: []const u8, in_style: bool) bool {
+        if (isInherit(text)) return true;
+        return switch (self) {
+            .transform => isTransform(text, in_style),
+            .color, .@"stop-color" => isInitial(text) or colors.parse(text, .black) != null,
+            .fill, .stroke => isInitial(text) or std.ascii.eqlIgnoreCase(text, "none") or std.ascii.startsWithIgnoreCase(text, "url(") or colors.parse(text, .black) != null,
+            else => !isInitial(text),
+        };
+    }
 };
 
-/// What an element or a class has for each property.
+fn isInherit(text: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(text, "inherit") or std.ascii.eqlIgnoreCase(text, "unset");
+}
+
+fn isInitial(text: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(text, "initial");
+}
+
+/// What an element and a class has for each property.
 const Values = struct {
     of: std.EnumArray(Property, Value) = .initFill(.{}),
 
@@ -62,6 +87,10 @@ const Values = struct {
     fn set(self: *Values, property: Property, value: Value) void {
         const at = self.of.getPtr(property);
         if (at.text == null or value.weight >= at.weight) at.* = value;
+    }
+
+    fn get(self: *const Values, property: Property) ?[]const u8 {
+        return std.mem.trim(u8, std.mem.span(self.of.getPtrConst(property).text orelse return null), white);
     }
 
     fn add(self: *Values, other: *const Values) void {
@@ -91,9 +120,8 @@ const Values = struct {
                 with |= important;
             }
             if (value.len == 0) continue;
-            if (property == .transform) {
-                if (std.ascii.eqlIgnoreCase(value, "none")) value = value[0..0] else if (!isTransform(value, true)) continue;
-            }
+            if (property == .transform and std.ascii.eqlIgnoreCase(value, "none")) value = value[0..0];
+            if (!property.takes(value, true)) continue;
             value.ptr[value.len] = 0;
             self.set(property, .{ .text = value.ptr[0..value.len :0].ptr, .weight = with });
         }
@@ -128,6 +156,20 @@ fn trimmed(text: []u8) []u8 {
     return text[from..to];
 }
 
+/// What an element hands down to those in it, and the library does not know of or has
+/// in another form.
+const Inherited = struct {
+    color: Color = .black,
+    visible: bool = true,
+    fill: Paint = .{},
+    stroke: Paint = .{},
+
+    /// The library has a color without its alpha, which is worked into the opacity.
+    const Paint = struct { alpha: f32 = 1, opacity: f32 = 1 };
+};
+
+pub const Kind = enum(c_int) { group, shape, gradient };
+
 /// The styles of one drawing. What it allocates is the decode's, and goes with it
 /// (svg.zig).
 pub const Styles = struct {
@@ -139,8 +181,13 @@ pub const Styles = struct {
     values: std.ArrayList(Values) = .empty,
     /// By their names, each once, when all sheets are read (`settle`).
     classes: std.ArrayList(Class) = .empty,
-    /// The element's own style, and the list that it was given last.
+    /// What the groups hand down that the next element stands in.
+    groups: std.ArrayList(Inherited) = .empty,
+    /// The element's own style, the values that were written for it, and the list that
+    /// it was given last.
     own: std.ArrayList(u8) = .empty,
+    written: std.Io.Writer = .fixed(&.{}),
+    written_in: [256]u8 = undefined,
     list: std.ArrayList(?[*:0]const u8) = .empty,
 
     fn addText(self: *Styles, text: []const u8) Allocator.Error!void {
@@ -214,8 +261,9 @@ pub const Styles = struct {
 
     /// What an element has: names and values by turns, with a null behind the last
     /// one. The list stands until the next one is asked for. `length` is that of all
-    /// that is read for it here, and of what is given to the library.
-    fn attributes(self: *Styles, given: [*:null]const ?[*:0]const u8, length: *usize) Allocator.Error![*:null]const ?[*:0]const u8 {
+    /// that is read for it here, and of what is given to the library. A group hands
+    /// down what it has until `endGroup`.
+    fn attributes(self: *Styles, kind: Kind, given: [*:null]const ?[*:0]const u8, length: *usize) Allocator.Error![*:null]const ?[*:0]const u8 {
         var values: Values = .{};
         var class: ?[*:0]const u8 = null;
         var style: ?[*:0]const u8 = null;
@@ -237,7 +285,7 @@ pub const Styles = struct {
             } else if (std.mem.eql(u8, key, "http://www.w3.org/1999/xlink\x1fhref")) {
                 if (href == null) href = value;
             } else if (std.meta.stringToEnum(Property, key)) |property| {
-                if (property != .transform or isTransform(std.mem.span(value), false)) values.set(property, .{ .text = value });
+                if (property.takes(std.mem.trim(u8, std.mem.span(value), white), false)) values.set(property, .{ .text = value });
             } else if (!std.mem.eql(u8, key, "gradientTransform") or isTransform(std.mem.span(value), false)) {
                 try self.list.appendSlice(self.allocator, &.{ name, value });
             }
@@ -257,7 +305,9 @@ pub const Styles = struct {
         }
         // (The library skips the first byte without looking at it.)
         if (href) |it| if (it[0] == '#') try self.list.appendSlice(self.allocator, &.{ "xlink:href", it });
+        try self.handDown(kind, &values);
         for (std.enums.values(Property)[1..]) |property| if (values.of.get(property).text) |value| {
+            if (property == .color or property == .visibility) continue;
             length.* += std.mem.len(value);
             try self.list.appendSlice(self.allocator, &.{ @tagName(property).ptr, value });
         };
@@ -266,7 +316,76 @@ pub const Styles = struct {
         self.list.items[0..2].* = .{ @tagName(Property.@"font-size").ptr, size };
         return self.list.items[0 .. self.list.items.len - 1 :null].ptr;
     }
+
+    fn endGroup(self: *Styles) void {
+        _ = self.groups.pop();
+    }
+
+    /// Works what the element is in and what it says itself into the values that the
+    /// library is given, and keeps for a group what it hands down.
+    fn handDown(self: *Styles, kind: Kind, values: *Values) Allocator.Error!void {
+        const outer: Inherited = if (self.groups.items.len == 0) .{} else self.groups.items[self.groups.items.len - 1];
+        var has = outer;
+        self.written = .fixed(&self.written_in);
+        if (values.get(.color)) |text| has.color = if (isInitial(text)) .black else colors.parse(text, outer.color) orelse outer.color;
+        if (values.get(.visibility)) |text| if (!isInherit(text)) {
+            has.visible = isInitial(text) or std.ascii.eqlIgnoreCase(text, "visible");
+        };
+        // The library's elements hand down all of these by themselves.
+        for (std.enums.values(Property)) |property| if (values.get(property)) |text| {
+            if (isInherit(text)) values.of.set(property, .{});
+        };
+        self.paint(values, .fill, .@"fill-opacity", has.color, outer.fill, &has.fill);
+        self.paint(values, .stroke, .@"stroke-opacity", has.color, outer.stroke, &has.stroke);
+        if (kind == .gradient) {
+            var stop: Inherited.Paint = .{};
+            self.paint(values, .@"stop-color", .@"stop-opacity", has.color, .{}, &stop);
+        }
+        if (values.get(.opacity)) |text| if (std.mem.endsWith(u8, text, "%")) {
+            if (colors.fraction(text)) |part| values.of.set(.opacity, .{ .text = self.write("{d:.6}", .{part}) });
+        };
+        // (A shape has nothing in it that could be seen again.)
+        if (kind == .shape and !has.visible) values.of.set(.display, .{ .text = "none" });
+        if (kind == .group) try self.groups.append(self.allocator, has);
+    }
+
+    /// One paint and its opacity, `outer` being what is handed down of them: a color is
+    /// written in six digits, and its alpha is worked into the opacity.
+    fn paint(self: *Styles, values: *Values, of: Property, opacity: Property, current: Color, outer: Inherited.Paint, has: *Inherited.Paint) void {
+        if (values.get(of)) |text| {
+            has.alpha = 1;
+            if (isInitial(text)) {
+                values.of.set(of, .{ .text = if (of == .stroke) "none" else "#000000" });
+            } else if (colors.parse(text, current)) |color| {
+                has.alpha = color.alpha;
+                values.of.set(of, .{ .text = self.write("#{x:0>2}{x:0>2}{x:0>2}", .{ color.red, color.green, color.blue }) });
+            } else if (std.ascii.startsWithIgnoreCase(text, "url(")) {
+                values.of.set(of, .{ .text = self.write("url({s})", .{nameOf(text)}) });
+            } else values.of.set(of, .{ .text = "none" });
+        }
+        const own = values.get(opacity);
+        if (own) |text| has.opacity = colors.fraction(text) orelse outer.opacity;
+        // Where no color has an alpha it is the drawing's own number.
+        if (has.alpha == 1 and outer.alpha == 1 and !std.mem.endsWith(u8, own orelse "", "%")) return;
+        // (The library cuts off what is behind the point: half of one more is none.)
+        values.of.set(opacity, .{ .text = self.write("{d:.6}", .{(@round(has.alpha * has.opacity * 255) + 0.5) / 255}) });
+    }
+
+    /// Text that stands until the next element.
+    fn write(self: *Styles, comptime format: []const u8, arguments: anytype) [*:0]const u8 {
+        const from = self.written.end;
+        self.written.print(format ++ "\x00", arguments) catch return "none";
+        return self.written_in[from .. self.written.end - 1 :0].ptr;
+    }
 };
+
+/// What a `url()` names, without its quotes and what stands around them, and no more
+/// of it than the library keeps.
+fn nameOf(text: []const u8) []const u8 {
+    const end = std.mem.indexOfScalar(u8, text, ')') orelse text.len;
+    const name = std.mem.trim(u8, text["url(".len..end], white ++ "\"'");
+    return name[0..@min(name.len, 64)];
+}
 
 /// Whether `text` is a list of transforms, as an attribute has them (SVG 2, 8.5) or
 /// a style (CSS Transforms 1, 8), and written so that the library reads what it says.
@@ -318,7 +437,7 @@ fn isTransform(text: []const u8, in_style: bool) bool {
 }
 
 /// How long the number is that `text` begins with, 0 where there is none.
-fn numberLength(text: []const u8) usize {
+pub fn numberLength(text: []const u8) usize {
     var at: usize = @intFromBool(text.len != 0 and (text[0] == '+' or text[0] == '-'));
     const whole = digits(text[at..]);
     at += whole;
@@ -385,6 +504,10 @@ export fn crane_svg_sheets_read(styles: *Styles) callconv(.c) c_int {
     return @intFromBool(if (styles.settle()) true else |_| false);
 }
 
-export fn crane_svg_attributes(styles: *Styles, given: [*:null]const ?[*:0]const u8, length: *usize) callconv(.c) ?[*:null]const ?[*:0]const u8 {
-    return styles.attributes(given, length) catch null;
+export fn crane_svg_attributes(styles: *Styles, kind: Kind, given: [*:null]const ?[*:0]const u8, length: *usize) callconv(.c) ?[*:null]const ?[*:0]const u8 {
+    return styles.attributes(kind, given, length) catch null;
+}
+
+export fn crane_svg_group_end(styles: *Styles) callconv(.c) void {
+    styles.endGroup();
 }

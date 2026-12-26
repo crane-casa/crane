@@ -121,6 +121,12 @@ static const double text_steps = 16;
 /* To look at one gradient after the other for a name. */
 static const double name_steps = 10;
 
+int crane_svg_named_color(const char *name) {
+    for (size_t i = 0; i < sizeof(nsvg__colors) / sizeof(nsvg__colors[0]); ++i)
+        if (!strcmp(nsvg__colors[i].name, name)) return (int)nsvg__colors[i].color;
+    return -1;
+}
+
 static const char *svg_name(const char *name) {
     static const char prefix[] = "http://www.w3.org/2000/svg\x1f";
     return strncmp(name, prefix, sizeof(prefix) - 1) == 0 ? name + sizeof(prefix) - 1 : NULL;
@@ -278,7 +284,7 @@ static void start(void *user, const char *qualified, const char **attr) {
     if (!hidden && !group) self->hidden = self->depth;
     if (!gradient && (hidden || (!group && !(name && is_shape(name))))) return;
     size_t length = 0;
-    const char **list = crane_svg_attributes(self->styles, attr, &length);
+    const char **list = crane_svg_attributes(self->styles, group ? CRANE_SVG_GROUP : gradient ? CRANE_SVG_GRADIENT : CRANE_SVG_SHAPE, attr, &length);
     if (!list) return stop(self, CRANE_OOM);
     /* (The library has the stops of a gradient in order, and looks at each for a new one.) */
     const double stops = gradient && self->svg->gradients ? self->svg->gradients->nstops : 0;
@@ -298,8 +304,10 @@ static void start(void *user, const char *qualified, const char **attr) {
 static void end(void *user, const char *qualified) {
     struct crane_svg *self = user;
     (void)qualified;
-    if (!self->hidden) { if (self->depth > 1) group_end(self); }
-    else if (self->hidden == self->depth) self->hidden = 0;
+    if (!self->hidden) {
+        crane_svg_group_end(self->styles);
+        if (self->depth > 1) group_end(self);
+    } else if (self->hidden == self->depth) self->hidden = 0;
     --self->depth;
 }
 
