@@ -46,7 +46,7 @@ pub const Place = struct {
     };
 
     pub const poll_ms: u64 = 50;
-    const most = 16;
+    const most = 32;
 
     /// Takes one of the `count` places in `dir`, waiting while all are taken; null when there was none for `options.bound_ms`.
     pub fn take(io: std.Io, dir: std.Io.Dir, count: usize, options: Options) (std.Io.File.OpenError || std.Io.File.LockError)!?Place {

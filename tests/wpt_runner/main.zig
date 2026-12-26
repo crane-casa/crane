@@ -51,14 +51,17 @@
 //!   the rest; over another worklist, start afresh.
 //! - `--files-per-runner=N` - A child ends after N files and its runner starts
 //!   a fresh one (default 0: no limit).
+//! - `--server-places=N` - How many files at once, of all the runs on this
+//!   host, have the test server hand their pages' messages about (default and
+//!   reason: server_share.zig; 0: as many as there are).
 //! - `--handle-baseline=path` - The bug-finding runner's per-file V8 handle
 //!   caps (handle_gate.zig; default tools/wpt_handle_leaks_baseline.txt from
 //!   the run's directory, or 0 / 0 for every file when there is none). Each
 //!   runner process ends with a `handle gate:` summary line, which
 //!   wpt_build_compare reconciles with the run's OK files.
 //! - `--capabilities` - Print what this runner supports (`shared-queue
-//!   stop-file resume files-per-runner handle-baseline`) and exit: how a sweep
-//!   script tells it from a frozen runner without them.
+//!   stop-file resume files-per-runner handle-baseline server-places`) and
+//!   exit: how a sweep script tells it from a frozen runner without them.
 //!
 //! Flakiness (repeat.zig):
 //! - `--repeat=N` - Run the worklist (normally one file: name it as an
@@ -1036,11 +1039,14 @@ pub fn executeTests(
         // lock: whoever runs a file has its place, so nobody waits for a file
         // that waits.
         var waiting: WaitingForFile = .{ .heartbeat = &heartbeat, .deadline = deadline, .index = tally.index, .path = test_file.path };
-        const server_place: ?server_share.Place = if (lock_notes) |dir| (if (server_share.sendsByServer(content)) server_share.Place.take(io, dir, server_share.places, .{
+        const server_place: ?server_share.Place = if (lock_notes) |dir| (if (options.server_places > 0 and server_share.sendsByServer(content)) server_share.Place.take(io, dir, options.server_places, .{
             .bound_ms = server_place_bound_ms,
             .waiting = .{ .context = &waiting, .beat = WaitingForFile.beat },
         }) catch null else null) else null;
         defer if (server_place) |held| held.giveBack(io);
+        if (server_place) |held| if (held.waited_ms >= 1000) {
+            print("wpt_runner: {s}: waited {d} ms for a place at the test server (server_share.zig)\n", .{ test_file.path, held.waited_ms });
+        };
 
         // Wait while another runner on this host runs this file - beating, so
         // neither watchdog takes the wait for a hang - then hold the file for
@@ -2376,7 +2382,7 @@ fn runShard(allocator: std.mem.Allocator, shard: Shard) !void {
 }
 
 /// What `--capabilities` prints: the options a sweep script may rely on.
-const capabilities = "shared-queue stop-file resume files-per-runner handle-baseline";
+const capabilities = "shared-queue stop-file resume files-per-runner handle-baseline server-places";
 
 /// The exit status of a run its `--stop-file` stopped with files left: what
 /// finished is journalled, and `--resume` runs the rest.
