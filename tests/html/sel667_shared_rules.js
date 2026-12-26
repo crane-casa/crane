@@ -260,6 +260,43 @@ globalThis.sharedRows = [
   ['positioned, a span, a word', '<div style="width: 60px">aaaa <b style="position: absolute"></b><span>bbbb</span></div>', 'div 0,0 60x40 | b 38.5,0 0x0 | span 0,20 38.5x19 | all 40', 'F: div 0,0 60x40 | b 0,20 0x0 | span 0,20.5 38.5x19 | all 40'],
   ['a block positioned after a space', '<div style="width: 60px">aaaa <div style="position: absolute; width: 5px; height: 5px"></div>bbbb</div>', 'div 0,0 60x40 | div 0,20 5x5 | all 40'],
   ['positioned at the end of the text', '<div style="width: 60px">aaaa <b style="position: absolute"></b></div>', 'div 0,0 60x20 | b 38.5,0 0x0 | all 20'],
+  // What is before a float that leaves no room for the word behind it is at the float's top, on a line that nothing is on, and not under the float with the word: an anchor before
+  // a picture that is as wide as its text.
+  ['box, float 45, a', '<div style="width: 40px"><b></b><i style="float: left; width: 45px; height: 5px"></i>a</div>', 'div 0,0 40x25 | b 45,0 0x0 | i 0,0 45x5 | all 25'],
+  ['box, float 35, aaaa', '<div style="width: 40px"><b></b><i style="float: left; width: 35px; height: 5px"></i>aaaa</div>', 'div 0,0 40x25 | b 35,0 0x0 | i 0,0 35x5 | all 25'],
+  ['box, float, box, float, word', '<div style="width: 50px"><b></b><i style="float: left; width: 20px; height: 5px"></i><u></u><i style="float: left; width: 20px; height: 5px"></i>aaaa</div>', 'div 0,0 50x25 | b 40,0 0x0 | i 0,0 20x5 | u 40,0 0x0 | i 20,0 20x5 | all 25'],
+  ['box, float, box around a float and a word', '<div style="width: 50px"><b></b><i style="float: left; width: 20px; height: 5px"></i><u><i style="float: left; width: 20px; height: 5px"></i>aaaa</u></div>', 'div 0,0 50x25 | b 40,0 0x0 | i 0,0 20x5 | u 0,5 38.5x19 | i 20,0 20x5 | all 25'],
+  ['box, space, float, space, word', '<div style="width: 40px"><b></b> <i style="float: left; width: 35px; height: 5px"></i> aaaa</div>', 'div 0,0 40x25 | b 35,0 0x0 | i 0,0 35x5 | all 25'],
+  ['box, float, space, box, word', '<div style="width: 40px"><b></b><i style="float: left; width: 35px; height: 5px"></i> <u></u>aaaa</div>', 'div 0,0 40x25 | b 35,0 0x0 | i 0,0 35x5 | u 35,0 0x0 | all 25'],
+  ['float, box, word', '<div style="width: 40px"><i style="float: left; width: 45px; height: 5px"></i><b></b>a</div>', 'div 0,0 40x25 | i 0,0 45x5 | b 45,0 0x0 | all 25', 'F: div 0,0 40x25 | i 0,0 45x5 | b 0,5.5 0x19 | all 25'],
+  ['two floats, of which the second goes down', '<div style="width: 50px"><s></s><i style="float: left; width: 30px; height: 5px"></i><i style="float: left; width: 30px; height: 5px"></i><u>aaaa</u></div>', 'div 0,0 50x30 | s 30,0 0x0 | i 0,0 30x5 | i 0,5 30x5 | u 0,10 38.5x19 | all 30'],
+  ['rtl box, float, word', '<div style="width: 40px; direction: rtl"><b></b><i style="float: left; width: 35px; height: 5px"></i>aaaa</div>', 'div 0,0 40x25 | b 40,0 0x0 | i 0,0 35x5 | all 25'],
+  ['box, float to the right, word', '<div style="width: 40px"><b></b><i style="float: right; width: 35px; height: 5px"></i>aaaa</div>', 'div 0,0 40x25 | b 0,0 0x0 | i 5,0 35x5 | all 25'],
+  ['box, float, canvas', '<div style="width: 40px"><b></b><i style="float: left; width: 35px; height: 5px"></i><canvas width=30 height=10></canvas></div>', 'div 0,0 40x25 | b 35,0 0x0 | i 0,0 35x5 | canvas 0,10 30x10 | all 25'],
+  ['box, float, word, nowrap', '<div style="width: 40px; white-space: nowrap"><b></b><i style="float: left; width: 35px; height: 5px"></i>aaaa</div>', 'div 0,0 40x20 | b 35,0 0x19 | i 0,0 35x5 | all 20'],
+  ['box, float, word, indent', '<div style="width: 60px; text-indent: 15px"><b></b><i style="float: left; width: 35px; height: 5px"></i><u>aaaa</u></div>', 'div 0,0 60x25 | b 50,0 0x0 | i 0,0 35x5 | u 15,5 38.5x19 | all 25'],
+  ['a float from before, box, word', '<div style="width: 40px"><div style="float: left; width: 35px; height: 5px"></div><p style="margin: 0"><b></b>aaaa</p></div>', 'div 0,0 40x25 | div 0,0 35x5 | p 0,0 40x25 | b 0,5 0x19 | all 25'],
+  ['a float from before, box, float, word', '<div style="width: 60px"><div style="float: left; width: 35px; height: 25px"></div><p style="margin: 0"><b></b><i style="float: left; width: 5px; height: 5px"></i>aaaa</p></div>', 'div 0,0 60x45 | div 0,0 35x25 | p 0,0 60x45 | b 40,0 0x0 | i 35,0 5x5 | all 45'],
+  ['centred box, float, word', '<div style="width: 60px; text-align: center"><b></b><i style="float: left; width: 35px; height: 5px"></i>aaaa</div>', 'div 0,0 60x25 | b 47.5,0 0x0 | i 0,0 35x5 | all 25'],
+  ['box to the right, float, word', '<div style="width: 60px; text-align: right"><b></b><i style="float: left; width: 35px; height: 5px"></i>aaaa</div>', 'div 0,0 60x25 | b 60,0 0x0 | i 0,0 35x5 | all 25'],
+  ['positioned, float, word', '<div style="width: 40px"><b style="position: absolute"></b><i style="float: left; width: 45px; height: 5px"></i>a</div>', 'div 0,0 40x25 | b 45,0 0x0 | i 0,0 45x5 | all 25'],
+  ['float, positioned, word', '<div style="width: 40px"><i style="float: left; width: 45px; height: 5px"></i><b style="position: absolute"></b>a</div>', 'div 0,0 40x25 | i 0,0 45x5 | b 45,0 0x0 | all 25', 'F: div 0,0 40x25 | i 0,0 45x5 | b 0,5 0x0 | all 25'],
+  ['an anchor before a wide picture', '<div style="width: 100px"><a name=x></a><canvas width=100 height=30 style="float: left"></canvas>aaaa bbbb</div>', 'div 0,0 100x50 | a 100,0 0x0 | canvas 0,0 100x30 | all 50'],
+  ['an anchor before a wide picture in a link', '<div style="width: 100px"><a name=x></a><a href=y><canvas width=100 height=30 style="float: left"></canvas></a>aaaa bbbb</div>', 'div 0,0 100x50 | a 100,0 0x0 | a 100,0 0x0 | canvas 0,0 100x30 | all 50'],
+  ['in a list item', '<ul style="width: 40px; margin: 0; padding: 0 0 0 20px"><li><b></b><i style="float: left; width: 35px; height: 5px"></i>aaaa</li></ul>', 'ul 0,0 60x25 | li 20,0 40x25 | b 55,0 0x0 | i 20,0 35x5 | all 25', 'F: ul 0,0 60x40.5 | li 20,0 40x40.5 | b 55,1 0x19 | i 20,0 35x5 | all 40.5'],
+  ['behind a line break', '<div style="width: 60px">aaaa<br><b><i style="float: left; width: 35px; height: 5px"></i></b>bbbb</div>', 'div 0,0 60x45 | br | b 35,20 0x0 | i 0,20 35x5 | all 45'],
+];
+
+// All the rectangles of the first <b>.
+globalThis.partsRows = [
+  ['a box with a padding above, float, word', '<div style="width: 40px"><b style="padding-top: 3px"><i style="float: left; width: 35px; height: 5px"></i>aaaa</b></div>', 'b 35,0 0x0 + 0,2 38.5x22'],
+  ['with a border below', '<div style="width: 40px"><b style="border-bottom: 1px solid"><i style="float: left; width: 35px; height: 5px"></i>aaaa</b></div>', 'b 35,0 0x0 + 0,5 38.5x20'],
+  ['with a margin above', '<div style="width: 40px"><b style="margin-top: 3px"><i style="float: left; width: 35px; height: 5px"></i>aaaa</b></div>', 'b 35,0 0x0 + 0,5 38.5x19'],
+  ['a relative one', '<div style="width: 40px"><b style="position: relative"><i style="float: left; width: 35px; height: 5px"></i>aaaa</b></div>', 'b 35,0 0x0 + 0,5 38.5x19'],
+  ['float, canvas', '<div style="width: 40px"><b><i style="float: left; width: 35px; height: 5px"></i><canvas width=30 height=10></canvas></b></div>', 'b 35,0 0x0 + 0,5 30x19'],
+  ['float, word and a canvas later', '<div style="width: 40px"><b><i style="float: left; width: 35px; height: 5px"></i>aaaa <canvas width=20 height=10></canvas></b></div>', 'b 35,0 0x0 + 0,5 38.5x19 + 0,25 20x19'],
+  ['one without any of these (Firefox has both rectangles)', '<div style="width: 40px"><b><i style="float: left; width: 35px; height: 5px"></i>aaaa</b></div>', 'b 0,5 38.5x19'],
+  ['an empty one', '<div style="width: 40px"><b></b><i style="float: left; width: 35px; height: 5px"></i>aaaa</div>', 'b 35,0 0x0'],
 ];
 
 globalThis.boxesOf = (html) => {
@@ -272,9 +309,15 @@ globalThis.boxesOf = (html) => {
   return said.join(' | ');
 };
 
+globalThis.partsOf = (html) => {
+  boxesOf(html); const at = document.getElementById('place'), o = at.getBoundingClientRect(), n = (v) => Math.round(v * 10) / 10;
+  return 'b ' + [...at.querySelector('b').getClientRects()].map((r) => `${n(r.left - o.left)},${n(r.top - o.top)} ${n(r.width)}x${n(r.height)}`).join(' + ');
+};
+
 // Every row that is another one here, with what it is; "ok" where none is. (A font's x-height is a tenth of a px less without hinting.)
 globalThis.sharedRules = () => {
   const numbers = (s) => (s.match(/-?\d+(\.\d+)?/g) ?? []).map(Number), said = (s) => s.replace(/-?\d+(\.\d+)?/g, '#');
   const same = (a, b) => { const x = numbers(a), y = numbers(b); return said(a) === said(b) && x.every((v, i) => Math.abs(v - y[i]) < 0.15); };
-  return sharedRows.map(([name, html, answer]) => { const found = boxesOf(html); return same(found, answer) ? '' : `${name}: ${found} (and not ${answer})\n`; }).join('') || 'ok';
+  const wrong = (rows, of) => rows.map(([name, html, answer]) => { const found = of(html); return same(found, answer) ? '' : `${name}: ${found} (and not ${answer})\n`; }).join('');
+  return wrong(sharedRows, boxesOf) + wrong(partsRows, partsOf) || 'ok';
 };
