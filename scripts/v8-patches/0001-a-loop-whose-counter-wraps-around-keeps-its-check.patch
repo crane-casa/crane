@@ -1,0 +1,78 @@
+V8 3a774ed0658d4c3f685d4a078c74d42b52e16edb (December 18, 2026, Darius Mercadier; Reviewed-on:
+https://chromium-review.googlesource.com/c/v8/v8/+/8998619), its change of src/ as it is, without its tests of V8's own.
+
+StaticCanonicalForLoopMatcher::CountIterationsImpl counted `for (let i = 2147483000; i <= 2147483647; i = (i + 1) | 0)` as 647 turns.
+The counter wraps around and the loop never ends; V8 took the check for interrupts out of it, as of any loop of fewer than 5,000 turns,
+and nothing could end it (GitHub #1613).
+
+Goes with the first V8 that has the commit: 16.2, or a 16.0 or 16.1 that takes it over.
+Tested by tests/v8/rel1613_loop_interrupt_test.zig, "a loop whose counter wraps around".
+Copyright 2026 the V8 project authors, BSD-3-Clause (V8's LICENSE).
+
+diff --git a/src/compiler/turboshaft/loop-unrolling-reducer.cc b/src/compiler/turboshaft/loop-unrolling-reducer.cc
+index 2eb3dac15656..6674944f9214 100644
+--- a/src/compiler/turboshaft/loop-unrolling-reducer.cc
++++ b/src/compiler/turboshaft/loop-unrolling-reducer.cc
+@@ -4,7 +4,9 @@
+ 
+ #include "src/compiler/turboshaft/loop-unrolling-reducer.h"
+ 
++#include <limits>
+ #include <optional>
++#include <type_traits>
+ 
+ #include "src/base/bits.h"
+ #include "src/base/logging.h"
+@@ -392,6 +394,20 @@ bool Cmp(Int val, Int max, CmpOp cmp_op) {
+   UNREACHABLE();
+ }
+ 
++template <class Int>
++bool AddWillOverflow(Int lhs, Int rhs) {
++  if constexpr (std::is_unsigned_v<Int>) {
++    return lhs > std::numeric_limits<Int>::max() - rhs;
++  } else if constexpr (std::is_same_v<Int, int32_t>) {
++    int32_t unused;
++    return base::bits::SignedAddOverflow32(lhs, rhs, &unused);
++  } else {
++    static_assert(std::is_same_v<Int, int64_t>);
++    int64_t unused;
++    return base::bits::SignedAddOverflow64(lhs, rhs, &unused);
++  }
++}
++
+ template <class Int>
+ bool SubWillOverflow(Int lhs, Int rhs) {
+   if constexpr (std::is_same_v<Int, int32_t> || std::is_same_v<Int, uint32_t>) {
+@@ -467,9 +483,13 @@ IterationCount StaticCanonicalForLoopMatcher::CountIterationsImpl(
+                    CmpOp::kSignedLessThan, CmpOp::kSignedLessThanOrEqual) &&
+         init < max && !SubWillOverflow(max, init) && loop_if_cond_is) {
+       // eg, for (int i = 0; i < 42; i += 2)
+-      if (binop_cst < 0) {
+-        // Will either loop forever or rely on underflow wrap-around to
+-        // eventually stop.
++      if (binop_cst < 0 || AddWillOverflow(max, binop_cst)) {
++        // Will either loop forever or rely on under/overflow wrap-around to
++        // eventually stop. We don't compute `max + binop_cst`, but if it
++        // overflows then stepping past `max` can wrap back into the loop
++        // range instead of exiting (e.g. `i <= INT_MAX; i += 1`, or unsigned
++        // `binop_cst` acting as a negative step), invalidating
++        // `(max - init) / binop_cst`. For `<`, this is conservative by 1.
+         return {};
+       }
+       DCHECK(!DivWillOverflow(max - init, binop_cst));
+@@ -483,9 +503,11 @@ IterationCount StaticCanonicalForLoopMatcher::CountIterationsImpl(
+                          CmpOp::kSignedGreaterThanOrEqual) &&
+         init > max && !SubWillOverflow(max, init) && loop_if_cond_is) {
+       // eg, for (int i = 42; i > 0; i += -2)
+-      if (binop_cst > 0) {
+-        // Will either loop forever or rely on overflow wrap-around to
+-        // eventually stop.
++      if (binop_cst > 0 || AddWillOverflow(max, binop_cst)) {
++        // Symmetric to the `<`/`<=` case above: if `max + binop_cst`
++        // underflows, stepping past `max` can wrap back into the loop range
++        // instead of exiting, invalidating `(max - init) / binop_cst`. For
++        // `>`, this is conservative by 1.
+         return {};
+       }
+       if (DivWillOverflow(max - init, binop_cst)) return {};

@@ -3871,12 +3871,13 @@ pub fn build(b: *std.Build) void {
     if (test_release) {
         // One module per compilation: a file may belong to one module only.
         const release_channel = craneChannelModule(b, target, optimize);
+        const release_linkage = b.createModule(.{ .root_source_file = b.path("tools/release/linkage.zig"), .target = target, .optimize = optimize });
         const release_imports = [_]std.Build.Module.Import{
-            .{ .name = "release_linkage", .module = b.createModule(.{ .root_source_file = b.path("tools/release/linkage.zig"), .target = target, .optimize = optimize }) },
+            .{ .name = "release_linkage", .module = release_linkage },
             .{ .name = "release_retention", .module = b.createModule(.{ .root_source_file = b.path("tools/release/retention.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_targets", .module = b.createModule(.{ .root_source_file = b.path("tools/release/targets.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "crane_channel", .module = release_channel }} }) },
             .{ .name = "release_package", .module = b.createModule(.{ .root_source_file = b.path("tools/release/package.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "crane_channel", .module = release_channel }} }) },
-            .{ .name = "release_smoke", .module = b.createModule(.{ .root_source_file = b.path("tools/release/smoke.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "cdp_ws", .module = b.createModule(.{ .root_source_file = b.path("tools/perf_bench/cdp.zig"), .target = target, .optimize = optimize }) }} }) },
+            .{ .name = "release_smoke", .module = b.createModule(.{ .root_source_file = b.path("tools/release/smoke.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "cdp_ws", .module = b.createModule(.{ .root_source_file = b.path("tools/perf_bench/cdp.zig"), .target = target, .optimize = optimize }) }, .{ .name = "release_linkage", .module = release_linkage } } }) },
             .{ .name = "release_workflows", .module = b.createModule(.{ .root_source_file = b.path("tools/release/workflows.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_pool_slot", .module = b.createModule(.{ .root_source_file = b.path("tools/release/pool_slot.zig"), .target = target, .optimize = optimize, .link_libc = true }) },
             .{ .name = "release_remote", .module = b.createModule(.{ .root_source_file = b.path("tools/release/remote.zig"), .target = target, .optimize = optimize }) },
@@ -5904,7 +5905,7 @@ pub fn build(b: *std.Build) void {
     // smoke.zig): what a merge runs with the release crane that it just built,
     // beside the page dump, and the nightly with each of its programs. A fault
     // of the link shows nowhere else: the tests' programs are linked another
-    // way (GitHub #1394).
+    // way (GitHub #1394). It reads what the program loads as well.
     const crane_smoke = b.addRunArtifact(b.addExecutable(.{
         .name = "crane_smoke",
         .root_module = b.createModule(.{
@@ -5912,7 +5913,10 @@ pub fn build(b: *std.Build) void {
             .target = b.graph.host,
             .optimize = .ReleaseSafe,
             .link_libc = true,
-            .imports = &.{.{ .name = "cdp_ws", .module = b.createModule(.{ .root_source_file = b.path("tools/perf_bench/cdp.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) }},
+            .imports = &.{
+                .{ .name = "cdp_ws", .module = b.createModule(.{ .root_source_file = b.path("tools/perf_bench/cdp.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
+                .{ .name = "release_linkage", .module = b.createModule(.{ .root_source_file = b.path("tools/release/linkage.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
+            },
         }),
     }));
     crane_smoke.addArtifactArg(crane_release_exe);
@@ -5924,6 +5928,7 @@ pub fn build(b: *std.Build) void {
     // (tools/release/systemd/), and the nightly builds it on its other build host
     // from the same commit. std and libc only.
     const release_tool_channel = craneChannelModule(b, b.graph.host, .ReleaseSafe);
+    const release_tool_linkage = b.createModule(.{ .root_source_file = b.path("tools/release/linkage.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     const release_tool = b.addExecutable(.{
         .name = "crane_release",
         .root_module = b.createModule(.{
@@ -5932,7 +5937,7 @@ pub fn build(b: *std.Build) void {
             .optimize = .ReleaseSafe,
             .link_libc = true,
             .imports = &.{
-                .{ .name = "release_linkage", .module = b.createModule(.{ .root_source_file = b.path("tools/release/linkage.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
+                .{ .name = "release_linkage", .module = release_tool_linkage },
                 .{ .name = "release_package", .module = b.createModule(.{ .root_source_file = b.path("tools/release/package.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .imports = &.{.{ .name = "crane_channel", .module = release_tool_channel }} }) },
                 .{ .name = "release_pool_slot", .module = b.createModule(.{ .root_source_file = b.path("tools/release/pool_slot.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true }) },
                 .{ .name = "release_workflows", .module = b.createModule(.{ .root_source_file = b.path("tools/release/workflows.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
@@ -5947,7 +5952,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "release_panic_sites", .module = b.createModule(.{ .root_source_file = b.path("tools/release/panic_sites.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_signing", .module = b.createModule(.{ .root_source_file = b.path("tools/release/signing.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .imports = &.{.{ .name = "crane_channel", .module = release_tool_channel }} }) },
                 .{ .name = "release_retention", .module = b.createModule(.{ .root_source_file = b.path("tools/release/retention.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
-                .{ .name = "release_smoke", .module = b.createModule(.{ .root_source_file = b.path("tools/release/smoke.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{.{ .name = "cdp_ws", .module = b.createModule(.{ .root_source_file = b.path("tools/perf_bench/cdp.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) }} }) },
+                .{ .name = "release_smoke", .module = b.createModule(.{ .root_source_file = b.path("tools/release/smoke.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{ .{ .name = "cdp_ws", .module = b.createModule(.{ .root_source_file = b.path("tools/perf_bench/cdp.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) }, .{ .name = "release_linkage", .module = release_tool_linkage } } }) },
                 .{ .name = "release_targets", .module = b.createModule(.{ .root_source_file = b.path("tools/release/targets.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .imports = &.{.{ .name = "crane_channel", .module = release_tool_channel }} }) },
                 .{ .name = "crane_channel", .module = release_tool_channel },
                 .{ .name = "window_common", .module = b.createModule(.{ .root_source_file = b.path("tools/window_common.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
