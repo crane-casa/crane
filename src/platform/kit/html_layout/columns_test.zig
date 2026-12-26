@@ -8270,6 +8270,33 @@ test "the captions of a table in columns, and its columns, which are as high as 
     });
 }
 
+test "a box with an empty block in an inline box has no line that would be kept with what is below it (CSS Fragmentation 3 3.3, CSS 2 9.2.1.1)" {
+    // (Chrome 160. Firefox 162 has a border in one column always; Safari 27.3 the first as here.)
+    try test_page.expectPieces(&.{
+        .{
+            .what = "its border has no room in the column",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:200px;column-fill:auto;height:10px"><div t=a style="border:10px solid"><span><div></div></span></div></div>
+            ,
+            .browser = "c=0,0,200,10 | a=0,0,100,10 + 100,0,100,10",
+        },
+        .{
+            .what = "... below a box across",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:200px;column-fill:auto;height:10px"><div t=s style="column-span:all;height:5px"></div><div t=a style="border:10px solid"><span><div></div></span></div></div>
+            ,
+            .browser = "c=0,0,200,10 | s=0,0,200,5 | a=0,5,100,10 + 100,5,100,10",
+        },
+        .{
+            .what = "balanced",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:200px"><div t=a style="border:10px solid"><span><div></div></span></div></div>
+            ,
+            .browser = "c=0,0,200,20 | a=0,0,100,20",
+        },
+    });
+}
+
 test "how large a box in columns says that it is, and how far it can be scrolled: what is in it counts one below the other (CSSOM View 1 6, 7; GitHub #1372)" {
     // scrollWidth, scrollHeight, clientWidth, clientHeight, offsetLeft, offsetTop, offsetWidth and offsetHeight of each box. Chrome 160 has these but where a
     // row says it. Firefox 162 has the same offsets, and how large the first piece of a box is for the first four. Safari 27.3 has the same first four, and
