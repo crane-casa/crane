@@ -4518,6 +4518,12 @@ pub extern fn v8_test_Isolate_MinorGC(isolate: *Isolate, n: u32) void;
 /// allocation they are too few for begins a young collection. Whole words;
 /// false when `room` cannot be reached.
 pub extern fn v8_test_Isolate_LeaveYoung(isolate: *Isolate, room: u32) bool;
+/// tests/v8/every_allocation.zig: `isolate`, the current one, collects at the
+/// `place`th place from here on where the adapter asks V8 for memory
+/// (collects.h) - everything, or its young generation - and with 0 at none.
+/// How many places were left to the one that it was told before: 0 when that
+/// one has come.
+pub extern fn v8_test_Isolate_CollectAt(isolate: *Isolate, place: u32, full: bool) u32;
 /// tests/v8/wr8_anchor_free_test.zig: a full collection V8 does not force
 /// (critical memory pressure), after which the C++ heap sweeps lazily; whether
 /// the C++ heap is still collecting when it returns.

@@ -13,6 +13,12 @@
 //!   says whether the call's answer is what it should be: what an emptied handle gives is most often a wrong value, not
 //!   an end. `before(made)` runs with the bytes counted already. "ok" when nothing was wrong and at least `least`
 //!   collections came inside the calls (`everyAllocation.came`), which says that there was something to look at;
+//! - `collectAt(place, full)`: the agent collects at the `place`th place from here on where the adapter asks V8 for memory
+//!   (engines/v8/collects.h) - everything, or its young generation - and with 0 at none; it answers how many places were
+//!   left to the one that it was told before. `everyPlace({ make, call, right, before, least, full })` goes through the
+//!   places of a call with it as `everyAllocation` does through its bytes: with a full collection at each, or with a
+//!   young one for `full` false. V8 makes a full one there, too, while it marks, but at no place that a test could
+//!   choose. "ok" when nothing was wrong and the call has at least `least` places (`everyPlace.came`);
 //! - `wrapForPage(node)`: the node's wrapper in the page's world is made, and nothing holds it. `isWrappedForPage(node)`;
 //! - `isHeldOf(object, node)`: whether `object` is a held object (engines/v8/held_objects.zig) of that very node.
 //!
@@ -48,6 +54,25 @@ const harness =
     \\  if (wrong.length) return 'with ' + came + ' collections, wrong with these bytes left: ' + wrong.join(', ');
     \\  return came < least ? 'only ' + came + ' collections' : 'ok';
     \\};
+    \\globalThis.everyPlace = ({ make, call, right, before = null, least, full = true }) => {
+    \\  const wrong = [];
+    \\  for (let place = 1; place < 1 << 12; place++) {
+    \\    const made = make(place);
+    \\    if (before) before(made);
+    \\    collectAt(place, full);
+    \\    const got = call(made), left = collectAt(0, false);
+    \\    try {
+    \\      if (!right(made, got, place)) wrong.push(place + ' (' + String(got) + ')');
+    \\    } catch (error) {
+    \\      wrong.push(place + ' (' + String(error) + ')');
+    \\    }
+    \\    if (left === 0) continue;
+    \\    everyPlace.came = place - 1;
+    \\    if (wrong.length) return 'of ' + (place - 1) + ' places, wrong with a collection at these: ' + wrong.join(', ');
+    \\    return place - 1 < least ? 'only ' + (place - 1) + ' places' : 'ok';
+    \\  }
+    \\  return 'no end';
+    \\};
     \\'ok'
 ;
 
@@ -67,6 +92,7 @@ const Natives = struct {
         inline for (.{
             .{ "leave", leave },
             .{ "collections", collections },
+            .{ "collectAt", collectAt },
             .{ "wrapForPage", wrapForPage },
             .{ "isWrappedForPage", isWrappedForPage },
             .{ "isHeldOf", isHeldOf },
@@ -99,6 +125,15 @@ fn leave(info: *const Info) callconv(.c) void {
 
 fn collections(info: *const Info) callconv(.c) void {
     v8.v8_layout.returnInteger(info, ffi.v8_Isolate_CollectionSerial(info.getIsolate()));
+}
+
+fn collectAt(info: *const Info) callconv(.c) void {
+    var place: i32 = 0;
+    _ = ffi.v8_FunctionCallbackInfo_DebugArgumentInt32(info, 0, &place);
+    const isolate = info.getIsolate();
+    const full = info.get(1);
+    defer ffi.v8_Global_Dispose(full);
+    v8.v8_layout.returnInteger(info, ffi.v8_test_Isolate_CollectAt(isolate, @intCast(place), ffi.v8_Value_BooleanValue(full, isolate)));
 }
 
 fn wrapForPage(info: *const Info) callconv(.c) void {

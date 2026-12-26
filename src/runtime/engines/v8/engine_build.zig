@@ -90,6 +90,13 @@ pub const Options = struct {
     /// moves the pin makes the default no, until it is read again. Off is also
     /// for telling a fault of it from another's.
     young_objects: bool,
+    /// `-Dv8-collect-young`, `-Dv8-collect-full`: the adapter collects, the
+    /// young generation or everything, at one in so many of the places where
+    /// it asks V8 for memory (collects.h, GitHub #1645). A bug-finding
+    /// build's: it is slower by far, and what it crashes at a page can meet.
+    /// Not given, 0: nothing of it is compiled.
+    collect_young: u32,
+    collect_full: u32,
     /// `-Dv8-memory-pool-timeout-s`: how many seconds V8's page pool keeps a
     /// page a collection freed before the operating system gets it back; 0
     /// is no pool; null, not given, is the adapter's default - V8's own pool
@@ -221,6 +228,12 @@ pub fn declareOptions(b: *std.Build, target: std.Build.ResolvedTarget) Options {
             "v8-young-objects",
             "V8: give a platform object's wrapper its anchor and its handle when the first collection finds it alive, not when it is made (default: true; it compiles only for the V8 that it was read from, src/runtime/engines/v8/young_objects.zig: whoever moves the pin makes this false until it is read again)",
         ) orelse true,
+        .collect_young = b.option(
+            u32,
+            "v8-collect-young",
+            "V8: a young collection at one in this many of the places where the adapter asks V8 for memory (default: 0, none), to find what does not survive one there: a bug-finding build, slow (src/runtime/engines/v8/collects.h, docs/wpt.md)",
+        ) orelse 0,
+        .collect_full = b.option(u32, "v8-collect-full", "V8: the same with a full collection; 80 finds much in few pages, and is slower still") orelse 0,
         .memory_pool_timeout_s = b.option(
             u32,
             "v8-memory-pool-timeout-s",
@@ -292,6 +305,7 @@ pub fn apply(options: Options, adapter_options: *std.Build.Step.Options) void {
     adapter_options.addOption(?u32, "navigation_collection_mb", options.navigation_collection_mb);
     adapter_options.addOption(bool, "wrapper_trace_check", options.wrapper_trace_check);
     adapter_options.addOption(bool, "young_objects", options.young_objects);
+    adapter_options.addOption(bool, "collects", options.collect_young != 0 or options.collect_full != 0);
     adapter_options.addOption(?u32, "memory_pool_timeout_s", options.memory_pool_timeout_s);
     adapter_options.addOption(bool, "jitless", options.jitless);
     adapter_options.addOption(bool, "v8_compilation_cache", options.compilation_cache);
@@ -327,6 +341,9 @@ pub const Resolved = struct {
     frameworks: []const []const u8,
     /// system-libs.txt's `-lX` entries.
     system_libs: []const []const u8,
+    /// What -Dv8-collect-young and -Dv8-collect-full define for v8_wrapper.cpp
+    /// (collects.h); nothing where neither is given.
+    collects: []const []const u8,
 };
 
 /// Which V8 this build links, or why it can link none: the archives the
@@ -382,7 +399,11 @@ pub fn resolve(b: *std.Build, target: std.Build.ResolvedTarget, options: Options
             system_libs.append(b.allocator, line[2..]) catch @panic("OOM");
         }
     }
-    return .{ .ready = .{ .archives = selected, .libcxx_flags = flags.items, .icu_flags = icu_flags.items, .frameworks = frameworks.items, .system_libs = system_libs.items } };
+    const collects: []const []const u8 = if (options.collect_young == 0 and options.collect_full == 0) &.{} else b.allocator.dupe([]const u8, &.{
+        b.fmt("-DCRANE_COLLECT_YOUNG={d}", .{options.collect_young}),
+        b.fmt("-DCRANE_COLLECT_FULL={d}", .{options.collect_full}),
+    }) catch @panic("OOM");
+    return .{ .ready = .{ .archives = selected, .libcxx_flags = flags.items, .icu_flags = icu_flags.items, .frameworks = frameworks.items, .system_libs = system_libs.items, .collects = collects } };
 }
 
 fn archiveLazyPath(b: *std.Build, path: []const u8, cwd_relative: bool) std.Build.LazyPath {
@@ -460,7 +481,7 @@ const wrapper_source = "src/runtime/engines/v8/v8_wrapper.cpp";
 /// `extra`: flags of the artifact's own (`requestFlags`).
 fn wrapperFlags(b: *std.Build, resolved: *const Resolved, extra: []const []const u8) []const []const u8 {
     const from_archive = [_][]const u8{ "-std=c++20", "-fno-exceptions", "-fno-rtti", "-DV8_GN_HEADER" };
-    return std.mem.concat(b.allocator, []const u8, &.{ &from_archive, resolved.libcxx_flags, resolved.icu_flags, extra }) catch @panic("OOM");
+    return std.mem.concat(b.allocator, []const u8, &.{ &from_archive, resolved.libcxx_flags, resolved.icu_flags, resolved.collects, extra }) catch @panic("OOM");
 }
 
 /// V8's own header code, by its paths: the list clang reads under

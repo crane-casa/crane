@@ -257,6 +257,12 @@ pub const RUNTIME_V8_FLAGS = "--harmony-shadow-realm" ++
 /// the first flag it does not know, so they come after the product's.
 pub const measurement_v8_flags: []const u8 = adapter_options.v8_extra_flags;
 
+/// Whether this build collects where the adapter asks V8 for memory
+/// (`-Dv8-collect-young`, `-Dv8-collect-full`: collects.h). It finds bugs, and
+/// is no build to time or to publish; false in every other
+/// (tests/v8/v8_flags_test.zig).
+pub const collects_where_it_allocates: bool = adapter_options.collects;
+
 /// Whether this is a measurement build that starts V8 WITH its compilation
 /// cache (-Dv8-compilation-cache; off by default).
 pub const compilation_cache_measurement = adapter_options.v8_compilation_cache;

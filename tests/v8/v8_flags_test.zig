@@ -156,6 +156,15 @@ test "a default build starts V8 with the product's flags only; -Dv8-extra-flags 
     }
 }
 
+test "a default build collects where there is no room, and nowhere else" {
+    // -Dv8-collect-young and -Dv8-collect-full build an adapter that collects
+    // at one in so many of the places where it asks V8 for memory
+    // (src/runtime/engines/v8/collects.h, GitHub #1645). It finds bugs and is
+    // slower by far: nothing that ships, is timed or passes a gate has it. A
+    // run of the suites with one of the options fails this test alone.
+    try std.testing.expect(!loader.collects_where_it_allocates);
+}
+
 test "neither set is empty or ends in a stray separator" {
     // `SNAPSHOT_V8_FLAGS` is built by concatenating two strings with a space. A
     // trailing or doubled separator is the kind of thing V8 accepts silently while
