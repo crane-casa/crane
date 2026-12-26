@@ -3032,6 +3032,8 @@ test "an element that goes into a new one beside it, right after its parent's ch
         const other = try f.tree.element(list, "div", test_tree.block());
         _ = try f.tree.text(other, "X");
         try f.start();
+        // What is in the row has another style because the row has: that is said when the row's is read.
+        f.reportWhatResolves();
         try testing.expectEqual(@as(f64, 40), (try f.rect(word)).width);
         const full = f.layout.full_passes;
         for ([_]u64{ row, word }) |id| f.tree.at(id).style.font_size = 20;
