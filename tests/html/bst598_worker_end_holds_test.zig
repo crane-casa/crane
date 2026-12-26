@@ -18,8 +18,9 @@ const helpers = @import("edges_node_holders_helpers.zig");
 
 const Page = helpers.Page;
 
-/// The turns after which a worker ends by itself.
-const enough = 40_000_000;
+/// The turns after which a worker ends by itself: ten seconds of the fastest here. The page is to be done with it long before, in a build under a checker too,
+/// which slows the page down and not what the engine has compiled.
+const enough = 2_000_000_000;
 
 /// Each what a worker does as its script runs, for which `tick()` counts a turn and says whether it goes on (`tick(200)` one that takes as long as 200).
 const scripts = [_]struct { name: []const u8, source: []const u8 }{
