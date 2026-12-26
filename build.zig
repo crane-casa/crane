@@ -10947,8 +10947,10 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // The Browser owns the user agent's cookie jar.
     browser_mod.addImport("cookiestore", cookiestore_mod);
     // The Browser hands its profile directory's stores to its storage
-    // (src/browser/profile_stores.zig).
+    // (src/browser/profile_stores.zig), and the directory says which Crane
+    // used it last (build_options.crane_version).
     browser_mod.addImport("storage", storage_mod);
+    browser_mod.addImport("build_options", config.build_options_module);
     browser_mod.addImport("webidl", webidl_mod);
     browser_mod.addImport("dom", dom_mod);
     browser_mod.addImport("html", html_mod);

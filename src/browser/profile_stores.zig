@@ -27,6 +27,7 @@ const storage = @import("storage");
 const cookiestore = @import("cookiestore");
 const fetch = @import("fetch");
 const service_worker = @import("service_worker");
+const build_options = @import("build_options");
 const log = std.log.scoped(.profile_stores);
 const EventLoop = @import("event_loop.zig").EventLoop;
 
@@ -47,7 +48,7 @@ const form_text = std.fmt.comptimePrint(
     \\{s}
     \\The first line is the form of this profile directory, the second the version of Crane that used it last.
     \\
-, .{ form, fetch.internal.user_agent.full_version });
+, .{ form, build_options.crane_version });
 
 /// With the profile's lock held, and before one of its stores is opened:
 /// error.ProfileTooNew for a profile of a form that is not known here. Nothing in
