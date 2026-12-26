@@ -15,7 +15,8 @@ const session_mod = @import("devtools").mcp.session;
 /// message as "<code> <message>".
 fn browserCall(h: *Harness, method: []const u8, params: []const u8) ![]const u8 {
     const a = h.arena.allocator();
-    var r = try h.mcp_server.session.client.call(method, params, "", session_mod.command_timeout_ms);
+    defer h.letGo();
+    var r = try h.hold().client.call(method, params, "", session_mod.command_timeout_ms);
     defer r.deinit();
     if (r.errorMessage()) |message| {
         const code = r.parsed.value.object.get("error").?.object.get("code").?.integer;
@@ -26,8 +27,11 @@ fn browserCall(h: *Harness, method: []const u8, params: []const u8) ![]const u8 
 
 fn windowId(h: *Harness) !i64 {
     const a = h.arena.allocator();
-    const page = h.mcp_server.session.pageById(1) orelse return error.NoPage;
-    const params = try std.fmt.allocPrint(a, "{{\"targetId\":{f}}}", .{std.json.fmt(page.target_id, .{})});
+    const params = params: {
+        defer h.letGo();
+        const page = h.hold().pageById(1) orelse return error.NoPage;
+        break :params try std.fmt.allocPrint(a, "{{\"targetId\":{f}}}", .{std.json.fmt(page.target_id, .{})});
+    };
     const text = try browserCall(h, "Browser.getWindowForTarget", params);
     const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, text, .{});
     return parsed.object.get("windowId").?.integer;

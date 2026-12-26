@@ -64,7 +64,8 @@ fn listNetworkRequests(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, re
         response.network_list = lines.items;
         return;
     }
-    const shown = try console_tools.paginate(ctx.arena, requests.len, console_tools.pageSize(args), console_tools.pageIdx(args), &lines);
+    var shown = try console_tools.paginate(ctx.arena, requests.len, console_tools.pageSize(args), console_tools.pageIdx(args), &lines);
+    try console_tools.sayGone(ctx.arena, target.network.requests.goneOf(include_preserved), "request", &shown, &lines);
     var items: std.json.Array = .init(ctx.arena);
     for (requests[shown.start..shown.end]) |r| {
         const status = try r.statusText(ctx.arena);

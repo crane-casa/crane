@@ -20,7 +20,8 @@ test "a call whose page is closed ends as the page goes" {
         errdefer std.debug.print("after {s}\n", .{function});
         const opened = try h.tool("new_page", "{\"url\":\"about:blank\"}");
         try testing.expect(!opened.is_error);
-        const id = h.mcp_server.session.selected.?.id;
+        const id = h.hold().selected.?.id;
+        h.letGo();
         // The limit is there to give up at: under the launcher's own for a test.
         const r = try h.tool("evaluate_script", try std.fmt.allocPrint(a, "{{\"pageId\":{d},\"timeout\":120000,\"waitForStableDom\":false,\"function\":{f}}}", .{ id, std.json.fmt(function, .{}) }));
         const text = "Error: The page was closed before the tool was done.";

@@ -57,6 +57,17 @@ pub const Outbound = struct {
     /// Bumped by every push, `finish` and `close`: the futex word the writer
     /// waits on.
     wake: std.atomic.Value(u32) = .init(0),
+    /// Who hears of each push (`listen`).
+    listener: ?Listener = null,
+
+    /// Told of each message that joins the queue, with how many are in it then,
+    /// on the thread that pushed it and under the queue's lock: it rings a bell
+    /// and nothing else. The MCP server's queue has one, since nobody empties it
+    /// between two of its client's calls (mcp/watcher.zig).
+    pub const Listener = struct {
+        context: *anyopaque,
+        pushed: *const fn (context: *anyopaque, queued: usize) void,
+    };
 
     pub fn create(allocator: Allocator) Allocator.Error!*Outbound {
         const self = try allocator.create(Outbound);
@@ -114,8 +125,24 @@ pub const Outbound = struct {
             self.allocator.free(item.bytes);
             return;
         };
+        if (self.listener) |listener| listener.pushed(listener.context, self.queue.items.len);
         std.Io.Threaded.mutexUnlock(&self.mutex);
         self.wakeWriter();
+    }
+
+    /// Tell `listener` of each push from now on (null: nobody). None is told any
+    /// more once this has returned.
+    pub fn listen(self: *Outbound, listener: ?Listener) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        self.listener = listener;
+    }
+
+    /// How many messages wait.
+    pub fn queued(self: *Outbound) usize {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        return self.queue.items.len;
     }
 
     fn wakeWriter(self: *Outbound) void {

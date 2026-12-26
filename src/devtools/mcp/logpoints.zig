@@ -510,7 +510,9 @@ pub const State = struct {
     ) !void {
         if (std.mem.eql(u8, method, "Debugger.scriptParsed")) {
             const id = str(params.get("scriptId"));
-            if (id.len == 0) return;
+            // No logpoint names a script that has no URL, and a stack trace
+            // needs it for its source map alone: a page may evaluate thousands.
+            if (id.len == 0 or (str(params.get("url")).len == 0 and str(params.get("sourceMapURL")).len == 0)) return;
             for (self.scripts.items) |s| if (std.mem.eql(u8, s.id, id)) return;
             const id_copy = try allocator.dupe(u8, id);
             errdefer allocator.free(id_copy);
@@ -708,6 +710,30 @@ pub const State = struct {
             s.deinit(allocator);
             _ = self.scripts.orderedRemove(i);
         }
+    }
+
+    /// How many scripts are known at once, and how many bytes their URLs, source
+    /// maps' URLs - a map may be in its own - and texts take.
+    pub const max_scripts = 10_000;
+    pub const max_script_bytes = 64 << 20;
+
+    /// The oldest scripts go until the rest are no more than that, but never the
+    /// newest. Between two calls: a tool that works on scripts knows them by their
+    /// place.
+    pub fn trim(self: *State, allocator: Allocator) void {
+        var count = self.scripts.items.len;
+        var bytes: usize = 0;
+        while (count > 0 and self.scripts.items.len - count < max_scripts) : (count -= 1) {
+            const s = &self.scripts.items[count - 1];
+            bytes += s.url.len + s.source_map_url.len + if (s.source) |source| source.len else 0;
+            if (bytes > max_script_bytes and count != self.scripts.items.len) break;
+        }
+        if (count == 0) return;
+        for (self.scripts.items[0..count]) |*s| {
+            self.dropResolvedIn(allocator, s.id);
+            s.deinit(allocator);
+        }
+        self.scripts.replaceRangeAssumeCapacity(0, count, &.{});
     }
 
     /// Every context went away (Runtime.executionContextsCleared).
@@ -1010,6 +1036,39 @@ pub fn initUniverse(session: *Session, page: *Page) !void {
         };
         answer.deinit();
     }
+}
+
+test "the scripts of a page have an end: the oldest go, by their count and by their bytes" {
+    const allocator = std.testing.allocator;
+    var paths: paths_mod.Policy = .{ .allocator = allocator };
+    defer paths.deinit();
+    var state: State = .{};
+    defer state.deinit(allocator);
+    const large = try allocator.alloc(u8, State.max_script_bytes / 4);
+    defer allocator.free(large);
+    @memset(large, 'x');
+    const parsed = struct {
+        fn parsed(of: *State, policy: *paths_mod.Policy, id: u32, url: []const u8, map: []const u8) !void {
+            var buffer: [16]u8 = undefined;
+            var params: std.json.ObjectMap = .empty;
+            defer params.deinit(std.testing.allocator);
+            try params.put(std.testing.allocator, "scriptId", .{ .string = try std.fmt.bufPrint(&buffer, "{d}", .{id}) });
+            try params.put(std.testing.allocator, "url", .{ .string = url });
+            try params.put(std.testing.allocator, "sourceMapURL", .{ .string = map });
+            try of.debuggerEvent(std.testing.allocator, "Debugger.scriptParsed", params, "http://a.test/", policy);
+        }
+    }.parsed;
+    // What a page evaluates has neither.
+    try parsed(&state, &paths, 1, "", "");
+    try std.testing.expectEqual(@as(usize, 0), state.scripts.items.len);
+    for (2..5) |id| try parsed(&state, &paths, @intCast(id), "http://a.test/a.js", "");
+    state.trim(allocator);
+    try std.testing.expectEqual(@as(usize, 3), state.scripts.items.len);
+    // Four of these are more than the bytes that there may be.
+    for (5..9) |id| try parsed(&state, &paths, @intCast(id), "http://a.test/b.js", large);
+    state.trim(allocator);
+    try std.testing.expectEqual(@as(usize, 3), state.scripts.items.len);
+    try std.testing.expectEqualStrings("6", state.scripts.items[0].id);
 }
 
 test "parse: the shortest location, a port's colon, a column, the 1-based check" {
