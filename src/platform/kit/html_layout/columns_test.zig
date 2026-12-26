@@ -8447,6 +8447,48 @@ test "a float that a margin has above the top of its column ends there with its 
     });
 }
 
+test "a block with nothing in it, in an inline box, keeps to the line above it where the next one goes to another column (CSS Fragmentation 3 3.3, 4.4)" {
+    // (The place before it is one between two lines, with too few of them on either side: no better than the one behind it, which is the last. The three
+    // browsers are alike, but that Safari 27.3 has some lines half a pixel lower. In the last page Chrome 160 has it with two lines behind it.)
+    try test_page.expectPieces(&.{
+        .{
+            .what = "a line above it",
+            .page =
+            \\<div t=m style="columns:2;column-gap:0;height:60px;width:200px;column-fill:auto"><b>kkkkkk <div t=a></div><canvas width=50 height=55></canvas></b></div>
+            ,
+            .browser = "m=0,0,200,60 | a=0,10,100,0",
+        },
+        .{
+            .what = "in the second column",
+            .page =
+            \\<div t=m style="columns:2;column-gap:0;height:60px;width:200px;column-fill:auto"><b><div style="height:60px"></div>kkkkkk <div t=a></div><canvas width=50 height=55></canvas></b></div>
+            ,
+            .browser = "m=0,0,200,60 | a=100,10,100,0",
+        },
+        .{
+            .what = "a container of columns",
+            .page =
+            \\<div t=m style="columns:2;column-gap:0;height:60px;width:200px;column-fill:auto"><b>kkkkkk <div t=a style="columns:4"></div><canvas width=50 height=55></canvas></b></div>
+            ,
+            .browser = "m=0,0,200,60 | a=0,10,100,0",
+        },
+        .{
+            .what = "two of them",
+            .page =
+            \\<div t=m style="columns:2;column-gap:0;height:60px;width:200px;column-fill:auto"><b>kkkkkk <div></div><div t=a></div><canvas width=50 height=55></canvas></b></div>
+            ,
+            .browser = "m=0,0,200,60 | a=0,10,100,0",
+        },
+        .{
+            .what = "with enough lines",
+            .page =
+            \\<div t=m style="columns:2;column-gap:0;height:60px;width:200px;column-fill:auto"><b><div style="height:40px"></div>kkkkkk kkkkkk <div t=a></div> kkkkkk</b></div>
+            ,
+            .browser = "m=0,0,200,60 | a=100,10,100,0",
+        },
+    });
+}
+
 test "lines that are no pixel high have a baseline, and their container has it (CSS 2 10.8.1, CSS Multicol 1 5; CSS Align 3 9.1)" {
     // (Chrome 160 and Firefox 162. In Safari 27.3 the first and the last stand at the top of the line.)
     try test_page.expectPieces(&.{
