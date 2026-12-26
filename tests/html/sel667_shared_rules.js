@@ -297,6 +297,10 @@ globalThis.partsRows = [
   ['float, word and a canvas later', '<div style="width: 40px"><b><i style="float: left; width: 35px; height: 5px"></i>aaaa <canvas width=20 height=10></canvas></b></div>', 'b 35,0 0x0 + 0,5 38.5x19 + 0,25 20x19'],
   ['one without any of these (Firefox has both rectangles)', '<div style="width: 40px"><b><i style="float: left; width: 35px; height: 5px"></i>aaaa</b></div>', 'b 0,5 38.5x19'],
   ['an empty one', '<div style="width: 40px"><b></b><i style="float: left; width: 35px; height: 5px"></i>aaaa</div>', 'b 35,0 0x0'],
+  ['a positioned one that has no room behind an edge, and a float in the same box', '<div style="width: 60px"><s><u style="padding-right: 30px">aaaa </u><b style="position: absolute"></b><i style="float: left; width: 5px; height: 5px"></i></s></div>', 'b 5,20 0x0'],
+  ['the same and a word behind the box', '<div style="width: 60px"><s><u style="padding-right: 30px">aaaa </u><b style="position: absolute"></b><i style="float: left; width: 5px; height: 5px"></i></s> cc</div>', 'b 5,20 0x0'],
+  ['the same without the float', '<div style="width: 60px"><s><u style="padding-right: 30px">aaaa </u><b style="position: absolute"></b></s></div>', 'b 0,20 0x0'],
+  ['the same without the float, and a word', '<div style="width: 60px"><s><u style="padding-right: 30px">aaaa </u><b style="position: absolute"></b></s> cc</div>', 'b 0,20 0x0'],
 ];
 
 // Lines that floats, positioned boxes, line breaks and edges meet at their end, with all rectangles of each element: Chrome's answers, which are Firefox's too but for half a px
