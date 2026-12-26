@@ -36,16 +36,10 @@ By hand, before and after: the release's own counted profile, the measurements a
 
 ## Preconditions
 
-- **The milestone is closed:** `gh issue list --repo crane-casa/crane --milestone X.Y --state open` prints nothing.
-- **Main is green at `<sha>`:** its merge's gates (`merge_gate` for the last merge), the full worklist sweep of that commit, and the release smoke (`zig build crane-release -j2 -Dcpu=apple_m1`, then `crane --dump-dom 'data:text/html,<body><script>document.body.textContent=6*7</script>'` prints exactly `<html><head></head><body>42</body></html>`; AGENTS.md "The release crane runs before every merge").
 - **The page hunt ends clean on the checked build of `<sha>`** (tools/page_hunt.zig): on a Linux host, `zig build crane page-hunt -j2` - a Debug crane, which fills freed memory and checks its own rules -, then `./zig-out/bin/page_hunt --crane=./zig-out/bin/crane --out=tmp/page-hunt --runs=360 --jobs=6 --seed=<the date, as 20261226>`. What one run in a hundred meets, 360 runs meet 97 times of 100. Nine pages whose handlers do again what they have just heard of are opened, and left in nine ways: tabs closed at work, ten at once, contexts thrown away, the browser ended. `tmp/page-hunt/report.txt` has each cause once, and how to have it again. A cause without an issue gets one before the tag; one that a release build has too holds the release up.
 - **The refused keys are Chromium's newest** ([how](#the-refused-keys)).
-- **Code freeze, then the release numbers, measured at the release commit:** once the last change for the release has merged, main's head is the release commit `<sha>`, and nothing else merges until it is tagged. **Release numbers are always measured at the release commit** (the user, 2026-12-15 5:10 AM ET): a fresh WPT generation of `<sha>` (`zig build wpt-progress -j2`, `gh-pages` pushed) and a fresh performance round of `<sha>` (the performance site), after the freeze and before tagging - never an earlier generation's or round's. For 0.1.0 also the Lightpanda per-area comparison at that generation (the user's 0.1 goal, 2026-10-20). Their numbers fill the `{{GEN_*}}`, `{{LP_*}}` and `{{PERF_*}}` placeholders of README.md, CHANGELOG.md and crane-www in one final docs commit, which is the commit tagged. WPT subtests are the WPT files' alone: Crane's own tests (`tests/wpt/crane/`) are reported apart and never added to them.
-- **Code freeze:** once the last change for the release has merged, the release's own counted profile is recorded on that commit ([The counted profile](#the-counted-profile); 25 minutes on the pool, and an hour of gates for the commit). One commit pins it and gives build.zig.zon the version `X.Y.Z`. The profile decides how fast the program is, so nothing is measured before it.
-- **Then the release numbers, measured at the release commit:** main's head is now the release commit `<sha>`, and nothing else merges until it is tagged. **Release numbers are always measured at the release commit** (the user, 2026-12-15 5:10 AM ET): a fresh WPT generation of `<sha>` (`zig build wpt-progress -j2`, `gh-pages` pushed) and a fresh performance round of `<sha>` (the performance site), after the freeze and before tagging - never an earlier generation's or round's. For 0.1.0 also the Lightpanda per-area comparison at that generation (the user's 0.1 goal, 2026-10-20). Their numbers fill the `{{GEN_*}}`, `{{LP_*}}` and `{{PERF_*}}` placeholders of README.md, CHANGELOG.md and crane-www in one final docs commit, which is the commit tagged. WPT subtests are the WPT files' alone: Crane's own tests (`tests/wpt/crane/`) are reported apart and never added to them.
 - **A million damaged pictures of each format** have ended nothing at `<sha>` ([how](#damaged-pictures)).
 - **What is open against each library has been read** since the last release, and nothing in it that a page can reach is left as it is ([the lists](#what-is-open-against-each-library)).
-- **The nightly of `<sha>` built:** a nightly or `crane_release nightly --dry-run --commit=<sha>` passed every target and the package check.
 - **V8 is the newest of its branch:** `crane_release engine-age` says so ([Which V8, and how old](#which-v8-and-how-old)).
 - **Random pages stand where two browsers have them** (GitHub #1540): `zig build random-pages -j2`, then for each `--parts` of 1, 2 and 3 `random_pages --chrome=<binary> --firefox=<binary> --crane=<the release crane> --font=tests/wpt/fonts/Ahem.ttf --out=<dir> --cases=5000 --seed=<n>`, some seconds each. It ends with 1 where Chrome and Firefox agree on the boxes of a page and Crane has others, and its report has the smallest page of each kind: each of those has its issue before the release.
 - **No issue of the milestone `X.Y` is open** (`step green`).
@@ -80,7 +74,6 @@ A patch release must rebuild from tags alone, years later, after any third-party
 | Dependency | Pinned as | Held for a patch release by |
 | :--- | :--- | :--- |
 | curl (Crane's fork) | build.zig.zon `git+https://github.com/crane-casa/curl#<commit>`, content hash (`15853ffdb35c` since GitHub #1633 let an upload go on beside a request that waits on its connection; `f868d7bc94a0` from GitHub #1590, which backported the order in which a transfer ends in upstream curl; `033241cd4c3a` from GitHub #479, which fixed failed lookups in curl's DNS cache; `56d4348939b9` from GitHub #203, which backported upstream curl's busy-loop fix for paused transfers; `e3e1c4a9cfc9` from GitHub #230, which dropped the package's dead brotli dependency) | tag `crane-X.Y.Z` on crane-casa/curl (a branch can be force-pushed; a tag keeps the commit reachable) |
-| curl (Crane's fork) | build.zig.zon `git+https://github.com/crane-casa/curl#<commit>`, content hash (`033241cd4c3a` since GitHub #479 fixed failed lookups in curl's DNS cache; `56d4348939b9` from GitHub #203, which backported upstream curl's busy-loop fix for paused transfers; `e3e1c4a9cfc9` from GitHub #230, which dropped the package's dead brotli dependency) | tag `crane-X.Y.Z` on crane-casa/curl (a branch can be force-pushed; a tag keeps the commit reachable) |
 | The list of refused keys ([below](#the-refused-keys)) | [`cert_verify_proc_blocklist.inc`](../src/platform/kit/curl/boringssl/cert_verify_proc_blocklist.inc), Chromium's file at `c80ad2f090de` of its main branch, December 26, 2026 | the copy |
 | nghttp2 (Crane's fork) | `git+https://github.com/crane-casa/nghttp2#<commit>` (`c62429a6f83c`) | tag `crane-X.Y.Z` on crane-casa/nghttp2 |
 | BoringSSL | release asset of crane-casa/boringssl `source-5b83e5d1abf0`, content hash | that release (Crane's own mirror of googlesource's archive, GitHub #209); never re-uploaded |
@@ -116,49 +109,12 @@ Host packages the release hosts need (llvm-objcopy 21, qemu-user and Ubuntu's li
 
 **The tags** (`step forks`): `crane-X.Y.Z`, a lightweight tag, at the commit that each pin names. Which repositories have one build.zig.zon says: every one of `crane-casa` that it takes by commit, and the web platform tests' by the `tests/wpt` gitlink. ECMA-262's own tests (`tc39/test262`) are of others and get none: no release is built from them, and the mirror keeps a copy. The step refuses any other package of others that is taken by a commit.
 
-```bash
-V=X.Y.Z SHA=<sha>
-# 1. The forks: a lightweight tag at the commit each pin names, read from build.zig.zon at <sha>.
-for fork in curl nghttp2 zlib; do
-  pin=$(git show $SHA:build.zig.zon | sed -n "s|.*github.com/crane-casa/$fork#\([0-9a-f]\{40\}\).*|\1|p")
-  [ ${#pin} = 40 ] || { echo "no $fork pin in build.zig.zon"; break; }
-  gh api repos/crane-casa/$fork/git/refs -f ref=refs/tags/crane-$V -f sha=$pin
-done
-gh api repos/crane-casa/wpt/git/refs -f ref=refs/tags/crane-$V -f sha=$(git ls-tree $SHA tests/wpt | awk '{print $3}')
-
-# 2. The mirror: every package a build of <sha> fetches, lazy ones included, as
-#    the global cache holds it, one tarball per package named by its hash
-#    (on a Linux pool host, in a checkout of <sha>), the package directory empty too, so
-#    every package comes from the network (GitHub #230's proof ran with both empty):
-export ZIG_GLOBAL_CACHE_DIR=$(mktemp -d) ZIG_LOCAL_PKG_DIR=$(mktemp -d)
-zig build --fetch=all -j2
-#    It exits 0: any failed package is a real gap, stop. (Until GitHub #230 it exited 1 on the
-#    curl fork's lazy brotli package, whose github.com/hexops/brotli is gone; the fork dropped
-#    it at e3e1c4a9cfc9. At that pin it fetched 27 packages.)
-#    Zig 0.17's global cache keeps each package as the FILE p/<hash>.tar.gz (the extracted
-#    trees go to the project's zig-pkg/), so the mirror is those files, copied unchanged:
-mkdir -p deps && cp "$ZIG_GLOBAL_CACHE_DIR"/p/*.tar.gz deps/
-#    Each tarball must give back its own hash. One cache does for all of them, without its
-#    packages each time: in a new one Zig first compiles its fetch program, for 90 s.
-one=$(mktemp -d)
-for f in deps/*.tar.gz; do h=$(basename "$f" .tar.gz); rm -rf "$one/p"; got=$(ZIG_GLOBAL_CACHE_DIR=$one zig fetch "$f"); [ "$got" = "$h" ] || echo "MISMATCH $f: $got"; done
-(cd deps && sha256sum *.tar.gz > SHA256SUMS)
-gh release create deps-v$V deps/*.tar.gz deps/SHA256SUMS --repo crane-casa/crane --target $SHA \
-  --title "Crane $V dependencies" --latest=false \
-  --notes "The packages Crane $V's build fetches, one per content hash, for a rebuild after an upstream URL is gone: copy them unchanged into \$ZIG_GLOBAL_CACHE_DIR/p/ (never zig fetch <asset>, which stores each one directory too deep; docs/releasing.md)."
-
-# 3. The frozen releases: present, and the release hosts' V8 the published one.
-gh release view v8-prebuilt-16.0.141.32-2 --repo crane-casa/crane --json assets -q '.assets[].name'
-gh release view toolchain-zig-0.17.1 --repo crane-casa/crane --json assets -q '.assets[].name'
-#    On each release host, per <target>-static archive: its SHA256SUMS passes, and is the one
-#    inside the published v8-16.0.141.32-2-<target>-static.tar.gz.
-(cd ~/crane-release-assets/v8/16.0.141.32-2/<target>-static && sha256sum -c SHA256SUMS >/dev/null && sha256sum SHA256SUMS)
-```
 **The mirror** (`step mirror`): every package that a build of `<sha>` fetches, lazy ones included, from the network into an empty cache - the package directory is empty too - and as the cache holds it: one file for each package, `p/<hash>.tar.gz`, copied unchanged (GitHub #230). Each file gives back its own hash, and a second fetch finds all of them with the network cut, before anything is published. At 2026-12-25 they are 27 packages, 197 MB.
 
 **The frozen releases** (`step hosts`): `v8-prebuilt-<version>` has a static archive for each target, `toolchain-zig-<version>` is there, and on both release hosts each `<target>-static` directory is what the published archive has, every file with its own sum. An asset of theirs is never replaced.
 
 **Rebuilding from tags alone** (a patch release, after an upstream is gone): download the `deps-vX.Y.Z` assets (`gh release download deps-vX.Y.Z --repo crane-casa/crane`), check them (`sha256sum -c SHA256SUMS`) and copy them unchanged into the build's global cache (`mkdir -p "$ZIG_GLOBAL_CACHE_DIR/p" && cp *.tar.gz "$ZIG_GLOBAL_CACHE_DIR/p/"`). Never `zig fetch <asset>`: Zig 0.17 stores a local tarball one directory too deep, and the build then rejects every package it holds with a hash mismatch (the 0.1.0 mirror's proof, 2026-12-15: with the copied cache and the network cut by a dead proxy, every package resolved and the build configured). Then the forks resolve by their `crane-X.Y.Z` tags' commits, V8 from `v8-prebuilt-16.0.141.32-2` (`.github/actions/setup-v8-prebuilt`), Zig from `toolchain-zig-0.17.1` (`.github/actions/setup-zig-pinned`): nothing reaches a third-party host.
+
 ### The refused keys
 
 Crane's verifier has a list of public keys that no certificate may have: of certificates that were misissued, and of private keys that others have (GitHub #1609). Every browser refuses such certificates, each by a list of its own:
