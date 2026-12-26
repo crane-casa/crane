@@ -4636,6 +4636,9 @@ pub fn build(b: *std.Build) void {
                 // which lane treeread1's tests read (GitHub #597).
                 .{ .name = "dom", .module = testing_graph.dom },
                 .{ .name = "interfaces", .module = testing_graph.interfaces },
+                // What a tab's network rules come to, which a page cannot say
+                // without a clock (GitHub #1780).
+                .{ .name = "fetch", .module = testing_graph.fetch },
                 // Crane's version (build.zig.zon), which Browser.getVersion's
                 // product names.
                 .{ .name = "build_options", .module = build_options_module },
