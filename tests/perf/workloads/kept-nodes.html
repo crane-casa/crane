@@ -1,0 +1,33 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Nodes that a page keeps</title>
+<!-- A page that makes many nodes and keeps each of them in a variable: the rows of a long table, a framework's tree. The rows of
+     callbacks.html drop theirs, so that a collection finds nothing of them; here each is alive when the collector comes, once
+     or twice while it is young and again in each full collection until the list is made anew. What that costs, a node, is what
+     these two rows show (GitHub #1417): no other row keeps the objects of so many nodes.
+     A run makes 300,000 in tasks of ten thousand, and a new array takes the place of one that has 100,000: so many that a dozen
+     full collections fall among a row's samples, for one more or less of three would decide what it reads. One op is one node. -->
+<script src="../harness.js"></script>
+<script>
+// The next task.
+const channel = new MessageChannel();
+let resume = null;
+channel.port1.onmessage = () => { const go = resume; resume = null; go(); };
+const task = () => new Promise((resolve) => { resume = resolve; channel.port2.postMessage(0); });
+
+const row = (add) => ({
+  ops: 300000,
+  setup() { this.kept = []; },
+  async run(n) {
+    for (let made = 0; made < n; made += 10000) {
+      if (this.kept.length === 100000) this.kept = [];
+      add(this.kept, 10000);
+      await task();
+    }
+    if (this.kept.length !== 100000) throw new Error('it keeps ' + this.kept.length);
+  },
+  teardown() { this.kept = null; },
+});
+perf.add('dom.keep-elements', row((kept, n) => { for (let i = 0; i < n; i++) kept.push(document.createElement('div')); }));
+perf.add('dom.keep-texts', row((kept, n) => { for (let i = 0; i < n; i++) kept.push(document.createTextNode('some text')); }));
+</script>
