@@ -344,6 +344,10 @@ pub const InternalState = struct {
         self.endDecodeJob(instance);
         self.abortPending();
         self.current.deinit(self.allocator);
+        self.forgetDecodes();
+    }
+
+    fn forgetDecodes(self: *InternalState) void {
         for (self.decodes.items) |*decode| engine.releasePromiseCapability(&decode.capability);
         self.decodes.deinit(self.allocator);
         self.decodes = .empty;
@@ -885,14 +889,27 @@ fn discardRealm(realm: runtime.Context) void {
     var iter = Registry.iterator(realm.browserScope() orelse return) orelse return;
     while (iter.next()) |entry| {
         const instance: *runtime.Instance = @ptrCast(@alignCast(entry.instance));
-        if (instance.ctx != realm) continue;
-        entry.internal.cancelFetch();
-        settleDecodes(instance, entry.internal, .reject_all);
-        entry.internal.forgetRequests(instance);
-        entry.internal.load_generation +%= 1;
-        entry.internal.complete = true;
-        entry.internal.event_pending = false;
-        entry.internal.releaseLoad(instance);
+        const internal = entry.internal;
+        // An image is given up with the document that it is in ("in the context of document"), and not with the realm that its object was made in: one
+        // that a script took out of a frame, or made with the frame's constructor, and put into its own page has its picture there still, and what is on
+        // its way comes (Chrome 160, Firefox 162). (That a picture is given up is told nobody here: a document that goes has no layout to hear it.)
+        const home = if (interfaces.Node.get_ownerDocument(instance) catch null) |document| document.ctx else instance.ctx;
+        if (instance.ctx == realm) {
+            settleDecodes(instance, internal, .reject_all);
+            if (home != realm) internal.forgetDecodes();
+        }
+        if (home != realm) continue;
+        if (instance.ctx == realm) {
+            internal.cancelFetch();
+            internal.forgetRequests(instance);
+        } else if (internal.complete and !internal.event_pending) {
+            // Made in another realm, whose scripts may have it: it keeps its picture (Chrome).
+            continue;
+        } else internal.cancelFetch();
+        internal.load_generation +%= 1;
+        internal.complete = true;
+        internal.event_pending = false;
+        internal.releaseLoad(instance);
     }
 }
 
