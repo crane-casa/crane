@@ -1973,6 +1973,10 @@ pub const EventLoop = struct {
             // Gecko's InputLow: an input event while a frame is armed waits
             // for the page's tasks.
             if (self.drain_read == end) {
+                // There may be none: the turn began for the page's scheduler
+                // alone, and what ran between tasks took the last of its
+                // tasks in front (a client closed the page).
+                if (self.input_read == input_end) break;
                 self.runInputTask(after);
                 progressed = true;
                 continue;
@@ -4324,4 +4328,31 @@ test "a page's scheduler: a task waits with its document, and goes with it" {
     try tasks[5].schedule(.background);
     endTestLoop(&loop);
     try testing.expectEqualStrings("-4-5-6", log.items);
+}
+
+test "a page's scheduler: what runs between tasks takes the last task in front with its document, and the drain is over" {
+    var loop = try testLoop();
+    defer endTestLoop(&loop);
+    var log: std.ArrayListUnmanaged(u8) = .empty;
+    defer log.deinit(testing.allocator);
+    // A client closes the page: its document ends between two tasks.
+    const Closing = struct {
+        loop: *EventLoop,
+        document: TestDocument = .{},
+
+        fn run(data: ?*anyopaque) void {
+            const self: *@This() = @ptrCast(@alignCast(data.?));
+            self.loop.discardDocumentTasks(&self.document, 0);
+        }
+    };
+    var closing: Closing = .{ .loop = &loop };
+    for ([_]runtime.ScheduledPriority{ .user_blocking, .user_visible }, "12") |priority, name| {
+        var waiting: Scheduled = .{ .log = &log, .name = name, .loop = &loop };
+        waiting.entry.document = &closing.document;
+        try waiting.schedule(priority);
+        loop.eventLoop().queueTask(.{ .callback = &Closing.run, .context = &closing, .source = .internal, .in_parallel = true });
+        try testing.expect(loop.drainTasks(&TestDocument.classify, &noCheckpoint));
+        try testing.expect(!loop.runnableQueued());
+    }
+    try testing.expectEqualStrings("-1-2", log.items);
 }
