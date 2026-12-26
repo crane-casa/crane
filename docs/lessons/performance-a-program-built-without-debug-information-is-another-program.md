@@ -5,7 +5,7 @@
 
 **Why**: In `Sema.zig` the result of an inlined call is a block of its own when there is debug information (`need_debug_scope`, `dbg_inline_block`), and is joined with the code around it when there is none. LLVM gets other basic blocks. Most of them are the same after its first passes; some decisions about inlining and layout are not, and the counted profile, which finds a function by the shape of its code, fits a few functions less.
 
-**What Happened**: A release of Crane with and without its debug information was taken to be one program, and a crash of the stripped one was to be read with the names of the other (GitHub #1453). A small test program was the same byte for byte. The release for macOS was not: 106,312,056 bytes of machine code with it and 106,213,752 without, and the profile fitted 16,966 functions of 19,975 with it and 16,815 without.
+**What Happened**: A release of Crane with and without its debug information was taken to be one program, and a crash of the stripped one was to be read with the names of the other (GitHub #1453). A small test program was the same byte for byte. The release was not. For macOS it has 106,312,056 bytes of machine code with the information and 106,213,752 without, and the profile fits 16,966 functions of 19,975 with it and 16,815 without. For arm64 Linux it is 109,070,332 bytes against 108,953,948, and 16,622 functions of 19,968 against 16,478.
 
 **Fix**:
 1. Show "the same code" on the program that it is said of, byte for byte. A small program does not show it for a large one.
