@@ -3,7 +3,8 @@
 //! thread had sent it by then: on a busy machine up to four of fifty beacons were lost.
 //!
 //! Here it is never sent by then. Six requests to its host are held, which is as many connections as a host has, so the seventh waits for one; or it
-//! waits behind its preflight, whose answer is held. The worker ends, its agent with it, and only then the server answers.
+//! waits behind its preflight, whose answer is held. The worker ends, its agent with it, and only then the server answers. Where the answer is a
+//! redirect the request goes on to its target, with a preflight of its own if the target asks for one.
 //!
 //! And a Browser whose process ends right behind it (Browser.leave) lets leave what its workers want sent, as what its pages do
 //! (tests/browser/node650_leave_test.zig).
@@ -26,10 +27,12 @@ const routes = [_]http.Route{
     .{ .path = "/held", .hold = true, .cache_control = "no-store" },
     .{ .path = "/last", .cache_control = "no-store" },
     .{ .path = "/json", .hold = true, .cache_control = "no-store", .headers = cors },
+    .{ .path = "/moved", .hold = true, .status = "302 Found", .cache_control = "no-store", .headers = "Location: http://last.test/last\r\n" },
+    .{ .path = "/moved-away", .hold = true, .status = "307 Temporary Redirect", .cache_control = "no-store", .headers = "Location: http://other.test/json\r\n" },
 };
 
 /// What the request waits for when its worker ends.
-const Waits = enum { for_a_connection, for_its_preflight };
+const Waits = enum { for_a_connection, for_its_preflight, for_a_redirect, for_a_redirect_to_another_host };
 /// How the worker ends.
 const End = enum { closes_itself, is_terminated, is_shared_and_closes_itself };
 
@@ -135,6 +138,23 @@ fn arrives(comptime waits: Waits, comptime end: End) !void {
             web.server.release();
             try web.untilHeard("/json", 2);
         },
+        .for_a_redirect => {
+            try web.run("start('http://last.test/moved', { method: 'POST', body: 'x', keepalive: true }, '" ++ @tagName(end) ++ "')");
+            try web.untilEnded(1);
+            try web.untilHeard("/moved", 1);
+            try testing.expectEqual(0, web.server.count("/last"));
+            web.server.release();
+            try web.untilHeard("/last", 1);
+        },
+        .for_a_redirect_to_another_host => {
+            try web.run("start('http://last.test/moved-away', { method: 'POST', body: '1', keepalive: true, headers: { 'content-type': 'application/json' } }, '" ++ @tagName(end) ++ "')");
+            try web.untilEnded(1);
+            try web.untilHeard("/moved-away", 1);
+            try testing.expectEqual(0, web.server.count("/json"));
+            web.server.release();
+            // The target's preflight, and the request itself.
+            try web.untilHeard("/json", 2);
+        },
     }
 }
 
@@ -164,6 +184,18 @@ test "parse2_worker_last_request: a page terminates a worker whose last request 
 
 test "parse2_worker_last_request: a shared worker closes itself while its last request waits for its preflight" {
     try helpers.onFreshThread(Arrives(.for_its_preflight, .is_shared_and_closes_itself).run);
+}
+
+test "parse2_worker_last_request: a redirect that comes when its worker has closed itself is followed" {
+    try helpers.onFreshThread(Arrives(.for_a_redirect, .closes_itself).run);
+}
+
+test "parse2_worker_last_request: a redirect that comes when a page has terminated its worker is followed" {
+    try helpers.onFreshThread(Arrives(.for_a_redirect, .is_terminated).run);
+}
+
+test "parse2_worker_last_request: a redirect to another host that comes when its worker has gone is followed, with a preflight there" {
+    try helpers.onFreshThread(Arrives(.for_a_redirect_to_another_host, .closes_itself).run);
 }
 
 /// Lets the server answer once there are as many agents as there were: the worker turns no loop any more.
