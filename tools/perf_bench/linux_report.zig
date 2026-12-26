@@ -1401,6 +1401,10 @@ fn writeChanges(w: W, arena: Allocator, m: *const Model, round: u32) !void {
     try w.writeAll("</div>\n</section>\n");
 }
 
+/// The clock, in GHz, under which a page ran on the Mac's slow cores: the fast
+/// ones run it at 3.2 to 4.5, the slow ones at 1.0 to 2.6.
+const slow_clock = 3.0;
+
 /// The latest week on a Mac that measured Safari and, beside it, Crane.
 const Week = struct {
     m: *const Model,
@@ -1431,6 +1435,31 @@ const Week = struct {
     fn day(week: *const Week) i64 {
         return roundDay(week.m, week.round, .safari);
     }
+
+    /// Of Safari's tests whose clock the journal has, those that macOS ran on
+    /// the slow cores: it puts a page there whose window nobody can see, and
+    /// Safari has no headless mode. Its times and cycles then say how slow
+    /// those cores are, and not what the page costs in Safari.
+    const Slow = struct {
+        tests: usize = 0,
+        of: usize = 0,
+
+        /// More than one in twenty: a short test now and then is timed while
+        /// the clock still rises, in every browser.
+        fn tooMany(s: Slow) bool {
+            return s.tests * 20 > s.of;
+        }
+    };
+
+    fn slowTests(week: *const Week) Slow {
+        var n: Slow = .{};
+        var it = week.rows.getPtrConst(.safari).valueIterator();
+        while (it.next()) |c| if (c.*.clock_ghz) |ghz| {
+            n.of += 1;
+            if (ghz < slow_clock) n.tests += 1;
+        };
+        return n;
+    }
 };
 
 /// Over the four charts: why the third major browser is not in them, and where it is.
@@ -1442,7 +1471,8 @@ fn writeNoSafari(w: W, p: *const Page, week: ?*const Week) !void {
 
 /// 4. The week on a Mac: of each measure the total over the tests that all who
 /// ran there finished, and beside it how often each is behind another. Its Crane
-/// is that day's, which the page says where it is not this round's.
+/// is that day's, which the page says where it is not this round's. No times and
+/// no cycles of a week in which macOS slowed Safari's pages down (`slowTests`).
 fn writeMac(w: W, p: *const Page, week: *const Week) !void {
     const arena = p.arena;
     try w.print("<section id=\"safari\"><h2>On a Mac, with Safari</h2>\n<p class=\"cap\">Safari runs only on macOS, so a Mac runs the tests once a week: {s}, ", .{try dayText(arena, week.day(), true)});
@@ -1460,12 +1490,15 @@ fn writeMac(w: W, p: *const Page, week: *const Week) !void {
     if (now == null or !std.mem.eql(u8, now.?.version, buildOf(week.m, week.round, .crane).?.version)) {
         try w.print(" Crane has changed since {s}.", .{try dayText(arena, week.day(), Civil.of(week.day()).y != Civil.of(roundDay(p.rows.m, p.round, .crane)).y)});
     }
+    const slow = week.slowTests();
+    if (slow.tooMany()) try w.print(" Safari&rsquo;s times and cycles are left out: macOS ran {d} of its {d} tests on the slow cores, because its window was not visible. They are being measured again.", .{ slow.tests, slow.of });
     try w.writeAll("</p>\n<div class=\"areas four\">\n");
     const values = try arena.alloc(std.ArrayList(f64), week.who.len);
     const one = try arena.alloc(f64, week.who.len);
     const totals = try arena.alloc(f64, week.who.len);
     const bars = try arena.alloc(Bar, week.who.len);
     for (measures) |k| {
+        if (slow.tooMany() and (k == .time or k == .cycles)) continue;
         @memset(values, .empty);
         for (week.tests) |t| {
             const by_all = for (week.who, one) |e, *v| {
@@ -1762,7 +1795,7 @@ pub fn renderArchive(arena: Allocator, archive: *const Model, o: report.Options)
     opts.assets = "../../";
     opts.page_path = "performance/macos/";
     const page = try report.render(arena, archive, opts);
-    const banner = "</header>\n<p class=\"banner\" id=\"archive\">Archived: the macOS wall-time series, rounds 0-14, measured on one Mac in wall time. The series goes on from round 14L on Linux, read in instructions: <a href=\"../\">the live page</a>.</p>\n";
+    const banner = "</header>\n<p class=\"banner\" id=\"archive\">Archived: the macOS wall-time series, rounds 0-14, measured on one Mac in wall time. The series goes on from round 14L on Linux, read in instructions: <a href=\"../\">the live page</a>. Safari&rsquo;s times and cycles in it are too high: macOS ran more than a quarter of its tests on the slow cores in round 13, because its window was not visible. The rounds before it have no clock to tell by.</p>\n";
     const at = std.mem.indexOf(u8, page.index_html, "</header>\n") orelse return page;
     const html_out = try std.mem.concat(arena, u8, &.{ page.index_html[0..at], banner, page.index_html[at + "</header>\n".len ..] });
     return .{ .index_html = html_out, .card_png = page.card_png };
