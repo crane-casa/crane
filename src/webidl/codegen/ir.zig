@@ -13,6 +13,7 @@ const include_removals = @import("include_removals.zig");
 const alias_removals = @import("alias_removals.zig");
 const interface_object_removals = @import("interface_object_removals.zig");
 const testing_specs = @import("testing_specs.zig");
+const unshipped_members = @import("unshipped_members.zig");
 const type_registry_mod = @import("type_registry.zig");
 
 // Re-export TypeRegistry and TypeKind from type_registry module for backward compatibility
@@ -147,6 +148,8 @@ pub const IR = struct {
     /// The files whose definitions are testing APIs (testing_specs.zig,
     /// GitHub #601): the live table, unless a test gives its own.
     testing_files: []const testing_specs.Entry = &testing_specs.table,
+    /// The members that no browser shows, and the families of them that are off the objects (unshipped_members.zig, GitHub #145).
+    unshipped: unshipped_members.Choice = .{},
 
     allocator: std.mem.Allocator,
 
@@ -374,7 +377,8 @@ pub const IR = struct {
     /// attribute, or a named operation, `merged` already has:
     /// - listed in member_overrides.zig: the declaration from the file the
     ///   entry names takes the member's place, whichever came first - an
-    ///   operation is replaced, not given an overload;
+    ///   operation is replaced, not given an overload - and may be of another
+    ///   kind: an operation for an attribute;
     /// - otherwise, when either declaration comes from a supplementary file:
     ///   error.DuplicateMember - Crane's own IDL may not restate a member
     ///   silently;
@@ -394,19 +398,20 @@ pub const IR = struct {
                 try rest.append(self.allocator, member);
                 continue;
             };
-            _ = memberIndex(merged.members.items, member) orelse {
+            const overridden = member_overrides.find(self.overrides, name, member_name);
+            if (memberIndex(merged.members.items, member) == null and (overridden == null or otherKindIndex(merged.members.items, member) == null)) {
                 if (incoming_supplementary) try from_supplementary.put(member_name, {});
                 try rest.append(self.allocator, member);
                 continue;
-            };
-            if (member_overrides.find(self.overrides, name, member_name)) |override| {
+            }
+            if (overridden) |override| {
                 if (!std.mem.eql(u8, override.file, file)) {
                     // The replaced declaration, after the replacing one: the
                     // replacing one moves to its place (the next of its
                     // overloads still in `merged`: each earlier one moved
                     // already), and it is dropped - the members keep the
                     // order they have without the override.
-                    if (nthMemberIndex(merged.members.items, member, 0)) |at| {
+                    if (nthMemberIndex(merged.members.items, member, 0) orelse otherKindIndex(merged.members.items, member)) |at| {
                         try rest.append(self.allocator, merged.members.orderedRemove(at));
                     }
                     continue;
@@ -417,7 +422,7 @@ pub const IR = struct {
                 // no k-th counterpart after the merged ones.
                 const ordinal = ordinals.get(member_name) orelse 0;
                 try ordinals.put(member_name, ordinal + 1);
-                if (nthMemberIndex(merged.members.items, member, ordinal)) |at| {
+                if (nthMemberIndex(merged.members.items, member, ordinal) orelse (if (ordinal == 0) otherKindIndex(merged.members.items, member) else null)) |at| {
                     merged.members.items[at] = member;
                 } else {
                     try rest.append(self.allocator, member);
@@ -466,18 +471,33 @@ pub const IR = struct {
         }
     }
 
-    /// Whether some definition or partial of interface `interface` declares
-    /// the attribute or named operation `member`.
+    /// Whether some definition or partial of the interface or namespace
+    /// `interface` declares the attribute or named operation `member`.
     fn declares(self: *const IR, interface: []const u8, member: []const u8) bool {
         const list = self.occurrences.get(interface) orelse return false;
         for (list.items) |occurrence| {
-            if (occurrence.definition != .interface) continue;
-            for (occurrence.definition.interface.members) |candidate| {
+            const members = switch (occurrence.definition) {
+                .interface => |one| one.members,
+                .namespace => |one| one.members,
+                else => continue,
+            };
+            for (members) |candidate| {
                 const candidate_name = replaceableName(candidate) orelse continue;
                 if (std.mem.eql(u8, candidate_name, member)) return true;
             }
         }
         return false;
+    }
+
+    /// After `finish`: an unshipped_members.zig entry whose member its interface, mixin or namespace does not declare any more is stale - the
+    /// snapshot update that dropped the member drops the entry. Sources without the definition (a test's own IDL) say nothing.
+    pub fn checkUnshippedMembers(self: *const IR) !void {
+        for (self.unshipped.table) |entry| {
+            if (!self.occurrences.contains(entry.interface) or self.declares(entry.interface, entry.member)) continue;
+            // Printed, not logged: the caller reports the error.
+            std.debug.print("  error: unshipped_members.zig lists {s}.{s}, which the IDL does not declare there: delete the entry, or name the mixin\n", .{ entry.interface, entry.member });
+            return error.StaleUnshippedMember;
+        }
     }
 
     /// The name member_overrides.zig and the duplicate rule know `member`
@@ -504,6 +524,18 @@ pub const IR = struct {
             if (member.type == .operation and candidate.operation.?.static != member.operation.?.static) continue;
             if (seen == ordinal) return i;
             seen += 1;
+        }
+        return null;
+    }
+
+    /// The index of the member of `members` that has the name of `member` and is
+    /// of another kind: the attribute, where `member` is an operation. Only a
+    /// member that member_overrides.zig lists may stand for one.
+    fn otherKindIndex(members: []const types.Member, member: types.Member) ?usize {
+        const wanted = replaceableName(member) orelse return null;
+        for (members, 0..) |candidate, i| {
+            if (candidate.type == member.type) continue;
+            if (std.mem.eql(u8, replaceableName(candidate) orelse continue, wanted)) return i;
         }
         return null;
     }

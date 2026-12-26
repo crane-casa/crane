@@ -25,6 +25,16 @@ pub const Boundaries = struct {
     end_offset: u32,
 };
 
+/// "If offset is greater than node's length, then throw an "IndexSizeError" DOMException", which the ranges and the selection say of a place.
+pub noinline fn noPlace(offset: u32) error{IndexSizeError} {
+    return runtime.exception_text.failWith(error.IndexSizeError, "There is no place {d} in this node.", .{offset});
+}
+
+/// The same for "If node is a doctype".
+pub fn doctypeHasNone() error{InvalidNodeTypeError} {
+    return runtime.exception_text.fail(error.InvalidNodeTypeError, "There is no place in a doctype.");
+}
+
 /// Answers for the ranges of one kind: null when `range` is not of that kind,
 /// or has no boundary points yet.
 pub const Provider = *const fn (range: *runtime.Instance) ?Boundaries;

@@ -4,6 +4,7 @@
 const std = @import("std");
 const invariant = @import("invariant");
 const infra = @import("infra");
+const exception_text = @import("runtime").exception_text;
 const ParseError = error{ OutOfMemory, InvalidPseudoAttributes };
 
 fn nameStart(cp: u21) bool {
@@ -38,6 +39,12 @@ pub fn isXmlName(name: []const u8) bool {
         if (!nameChar(nextCodePoint(name, &at) catch return false)) return false;
     }
     return true;
+}
+
+/// "Create a processing instruction" steps 1-2, which `createProcessingInstruction()` and the constructor share.
+pub fn check(target: []const u8, data: []const u8) error{InvalidCharacterError}!void {
+    if (!isXmlName(target)) return exception_text.failWith(error.InvalidCharacterError, "{f} is not a valid target of a processing instruction.", .{exception_text.quoted(target)});
+    if (std.mem.indexOf(u8, data, "?>") != null) return exception_text.fail(error.InvalidCharacterError, "The data has '?>' in it, which ends a processing instruction.");
 }
 
 fn xmlChar(cp: u32) bool {

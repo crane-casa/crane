@@ -96,7 +96,12 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     const dict = event_construction.optionsOf(&eventInitDict);
     const modifier_init = &dict.base;
     try event_construction.innerEventCreationSteps(instance, @"type", event_construction.eventInitFrom(&modifier_init.base.base));
-    event_construction.initializeUIEvent(instance, event_construction.uiEventInitFrom(&modifier_init.base));
+    var ui_init = event_construction.uiEventInitFrom(&modifier_init.base);
+    // UI Events 7.1.1: "In most cases, the value is identical to keyCode". A script that presses a key gives the one or the other: what a page reads as `which`
+    // is the keyCode in Chrome 160, whatever `which` was given, and in Firefox 162 and Safari 27.2 the `which`, whatever keyCode was. Whichever was given is
+    // heard here ([ruling cmds1-40]).
+    if (ui_init.which == 0) ui_init.which = dict.keyCode orelse 0;
+    event_construction.initializeUIEvent(instance, ui_init);
 
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     const allocator = instance.ctx.allocator;

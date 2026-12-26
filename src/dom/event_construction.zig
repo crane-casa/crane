@@ -79,6 +79,35 @@ pub fn uiEventInitFrom(dictionary: anytype) UIEventInit {
     };
 }
 
+/// `uiEventInitFrom` for a MouseEvent whose `button` is `button`. The dictionary's own `which` says nothing of one, in no browser.
+pub fn mouseUIEventInitFrom(dictionary: anytype, button: i16) UIEventInit {
+    var init = uiEventInitFrom(dictionary);
+    init.which = whichOf(button);
+    return init;
+}
+
+/// UI Events 7.1.1, `which`: "For MouseEvents, this contains a value equal to the value stored in button+1". 1, 2 and 3 are the left, the middle and the
+/// right button, and 0 is none: by it, and not by `button`, jQuery UI's mouse plugin and many a router know a click of the left one (GitHub #1673).
+pub inline fn whichOf(button: i16) u32 {
+    return @bitCast(@as(i32, button) + 1);
+}
+
+/// `which` of a mouse's event that no button made - a move, what comes under the mouse and leaves by it, a turn of the wheel - with `buttons` down: the first
+/// of them in the order of their bits, the left one before all, and 0 with none.
+///
+/// Its `button` is 0, and by the letter of `whichOf` it would say that the left one is down, as Firefox 162 does. Chrome 160 and Safari 27.2 say 0: a page that
+/// asks a move for the left button by `which === 1` is told the truth only so, and jQuery UI ends a drag at a move that says 0 ([ruling cmds1-39]).
+pub fn whichOfDown(buttons: u16) u32 {
+    return inline for (.{ 0, 2, 1, 3, 4 }, 0..) |button, bit| {
+        if (buttons & (1 << bit) != 0) break whichOf(button);
+    } else 0;
+}
+
+/// Set `event`'s `which`, that of an event just made.
+pub fn setWhich(event: *runtime.Instance, which: u32) void {
+    if (event.stateAs(interfaces.UIEvent.State)) |state| state.own.which = which;
+}
+
 /// The value an event keeps for its type attribute, given the string its
 /// constructor or initEvent() received (BORROWED: the argument conversion
 /// frees it when the call returns). A type the engine lists - every type a

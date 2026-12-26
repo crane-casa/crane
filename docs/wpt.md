@@ -160,6 +160,20 @@ zig build wpt -- url/url-constructor.any.js
 zig build wpt -- streams/readable-streams/
 ```
 
+### With a Collection Wherever Memory Is Asked For
+
+V8 collects where something is allocated and no room is left: in the middle of any function of the V8 adapter, but once in millions of its calls. A function that has an object by a handle that keeps nothing, or by its address, and allocates before it reads it, works in every test and ends the browser on some page, some day (GitHub #1645). These two options build a runner that collects at one in so many of the places where the adapter allocates:
+
+```bash
+# The young generation, at one place in 12
+zig build wpt-runner -j2 -Dv8-collect-young=12
+
+# Everything, at one place in 80: slower, and it finds more in fewer files
+zig build wpt-runner -j2 -Dv8-collect-full=80
+```
+
+The bug-finding runner takes them too. Only the files that end in a crash say something: each is one that a page can meet. The numbers of subtests and the times of such a run are nobody's.
+
 ## Understanding Results
 
 ### Output Location

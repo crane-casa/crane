@@ -287,10 +287,11 @@ pub fn call_sendBeacon(instance: *runtime.Instance, url: runtime.USVString, data
     if (base orelse ctx.documentUrl()) |b| parsed_base = api_parser.parseURL(allocator, b, null) catch null;
     var parsed = api_parser.parseURL(allocator, url, if (parsed_base) |*b| b else null) catch |err| {
         if (err == error.OutOfMemory) return error.OutOfMemory;
-        return error.TypeError;
+        return runtime.exception_text.invalidURL(error.TypeError, url);
     };
     defer parsed.deinit();
-    if (!std.mem.eql(u8, parsed.scheme(), "http") and !std.mem.eql(u8, parsed.scheme(), "https")) return error.TypeError;
+    if (!std.mem.eql(u8, parsed.scheme(), "http") and !std.mem.eql(u8, parsed.scheme(), "https"))
+        return runtime.exception_text.fail(error.TypeError, "A beacon goes to an http: or https: URL only.");
     const serialized = try @import("url_serializer").serialize(allocator, &parsed, false);
     defer allocator.free(serialized);
     const relevant_global = global orelse return error.InvalidState;

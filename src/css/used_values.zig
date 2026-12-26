@@ -16,6 +16,13 @@
 //! A transform and the two origins are of the box as well (CSS Transforms 1 3.2,
 //! 4, 5; Transforms 2 10): a percentage in one is of its reference box.
 //!
+//! The two templates of a grid container are its tracks, each with its size (CSS
+//! Grid 2 7.2.6), which a reader asks for by themselves (`UsedTracks`). Their
+//! shorthands say what the longhands were computed to, as in Firefox 162: that a
+//! page may set again. Chrome 160 mixes the two in `grid-template` (`repeat(2, [a]
+//! 20px [b])` comes back as `[a] repeat(2, [a] 20px [b a]) [b]`), and has the sizes
+//! of implicit rows among what `grid` says.
+//!
 //! Spec: https://drafts.csswg.org/cssom-1/#resolved-values
 
 const std = @import("std");
@@ -39,10 +46,29 @@ pub const UsedBox = struct {
     inset: [4]f64,
     /// A non-replaced inline box, to which `width` and `height` do not apply.
     inline_box: bool,
+    /// How wide and how high the reference box of an element in a drawing is (Transforms
+    /// 1 7), which is no box of the layout's.
+    reference: ?[2]f64 = null,
+
+    /// An element in a drawing that has no box: its sizes are what they are computed to.
+    pub fn drawn(reference: [2]f64) UsedBox {
+        const nan = std.math.nan(f64);
+        return .{ .width = nan, .height = nan, .margin = @splat(nan), .border = @splat(nan), .padding = @splat(nan), .inset = @splat(nan), .inline_box = false, .reference = reference };
+    }
+};
+
+/// The tracks of a grid container on one axis, as they are laid out.
+pub const UsedTracks = struct {
+    /// How large each is, in px, implicit ones too.
+    sizes: []const f64,
+    /// How many of them are before the explicit grid.
+    before: usize,
+    /// How often what the template repeats to fill the container is there.
+    repeats: usize,
 };
 
 /// What a physical longhand reads of a box.
-const Part = union(enum) { none, width, height, margin: u2, padding: u2, inset: u2, transform, transform_origin, perspective_origin };
+const Part = union(enum) { none, width, height, margin: u2, padding: u2, inset: u2, transform, transform_origin, perspective_origin, tracks };
 
 fn partOf(l: Longhand) Part {
     return switch (l) {
@@ -63,6 +89,7 @@ fn partOf(l: Longhand) Part {
         .transform => .transform,
         .transform_origin => .transform_origin,
         .perspective_origin => .perspective_origin,
+        .grid_template_columns, .grid_template_rows => .tracks,
         else => .none,
     };
 }
@@ -88,7 +115,7 @@ const shorthands: [std.enums.values(Shorthand).len]bool = blk: {
     var out: [std.enums.values(Shorthand).len]bool = @splat(false);
     for (std.enums.values(Shorthand)) |s| {
         if (s == .all) continue;
-        for (s.longhands()) |l| if (longhands[@backingInt(l)]) {
+        for (s.longhands()) |l| if (longhands[@backingInt(l)] and partOf(l) != .tracks) {
             out[@backingInt(s)] = true;
         };
     }
@@ -100,6 +127,15 @@ pub inline fn mayAsk(property: Property) bool {
     return switch (property) {
         .longhand => |l| longhands[@backingInt(l)],
         .shorthand => |s| shorthands[@backingInt(s)],
+    };
+}
+
+/// Whether `property` is a transform or one of the two origins, which are of the
+/// reference box.
+pub fn isOfReferenceBox(property: Property) bool {
+    return property == .longhand and switch (partOf(property.longhand)) {
+        .transform, .transform_origin, .perspective_origin => true,
+        else => false,
     };
 }
 
@@ -154,7 +190,20 @@ fn asks(style: *const ComputedStyle, l: Longhand) bool {
             const value = style.get(l);
             break :of value.isKeyword(.center) or (value == .image_position and transforms.perspectiveNeedsBox(value.image_position));
         },
+        // Asked for by `asksForTracks`.
+        .tracks => false,
     };
+}
+
+/// Whether only the tracks of the element's grid can tell the resolved value of `l` of
+/// `style`: "when an element generates a grid container box" (CSS Grid 2 7.2.6.1). The lines
+/// of a subgrid are its parent's, and it has no track of its own on that axis.
+pub fn asksForTracks(style: *const ComputedStyle, l: Longhand) bool {
+    if (partOf(l) != .tracks or style.flags.box_context == .suppressed) return false;
+    const display = style.display();
+    if (display.box != .normal or display.inner != .grid) return false;
+    const value = style.get(l);
+    return value != .grid_tracks or !value.grid_tracks.subgrid;
 }
 
 fn isLength(value: values.Value) bool {
@@ -171,9 +220,9 @@ fn isOfContainer(value: values.Value) bool {
 /// The used value in px of `l` for an element of `style` whose box is `box`;
 /// null where the computed value is its resolved one.
 pub fn valueOf(style: *const ComputedStyle, l: Longhand, box: *const UsedBox) ?f64 {
-    if (!asks(style, l)) return null;
+    if (!asks(style, l) or std.math.isNan(box.width)) return null;
     return switch (partOf(style.physical(l))) {
-        .none, .transform, .transform_origin, .perspective_origin => null,
+        .none, .transform, .transform_origin, .perspective_origin, .tracks => null,
         // Of the box that `box-sizing` names, as all three browsers have it
         // (Blink's UsedBoxSize, Gecko's GetAdjustedValuesForBoxSizing).
         .width => if (box.inline_box) null else box.width + sides(style, box, 1),
@@ -196,12 +245,14 @@ pub fn serializeTransform(style: *const ComputedStyle, l: Longhand, box: *const 
     // An inline box is not transformable, and has a reference box of no size
     // (Chrome and Safari; Firefox measures its first fragment). A box in no SVG
     // has no other than these two (Transforms 1 7: fill-box is the content box,
-    // stroke-box and view-box the border box).
+    // stroke-box and view-box the border box). That of an element in a drawing is
+    // known by its `transform-box`, and a perspective's origin is in it as well, as in
+    // Firefox (Chrome 160 has it 0px 0px in a shape, which has no box there).
     const inner = switch (style.keyword(.transform_box)) {
         .content_box, .fill_box => true,
         else => false,
     };
-    const size: [2]f64 = if (box.inline_box) .{ 0, 0 } else if (inner) .{ box.width, box.height } else .{ box.width + around(box, 1), box.height + around(box, 0) };
+    const size: [2]f64 = if (box.reference) |own| own else if (box.inline_box) .{ 0, 0 } else if (inner) .{ box.width, box.height } else .{ box.width + around(box, 1), box.height + around(box, 0) };
     const value = style.get(l);
     // The initial value of both origins.
     if (value.isKeyword(.center)) {

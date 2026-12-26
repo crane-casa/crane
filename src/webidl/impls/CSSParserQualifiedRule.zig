@@ -1,70 +1,45 @@
 //! Implementation for CSSParserQualifiedRule interface
+//!
+//! https://wicg.github.io/css-parser-api/#cssparserqualifiedrule
 
-const std = @import("std");
-const runtime = @import("runtime");
+const dom = @import("dom");
+const engine = @import("engine");
 const interfaces = @import("interfaces");
+const runtime = @import("runtime");
 const typedefs = @import("typedefs");
-const enums = @import("enums");
-const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
 const webidl = @import("webidl");
+const records = dom.css_parser_records;
 const CSSParserQualifiedRule = interfaces.CSSParserQualifiedRule;
 
 pub const State = CSSParserQualifiedRule.State;
 
-pub const ImplError = error{
-    NotImplemented,
-};
+const Attributes = struct { prelude: []const typedefs.CSSToken, body: []const *runtime.Instance };
+pub const InternalState = dom.dictionary_event.DictionaryObject(CSSParserQualifiedRule, Attributes);
+pub const initOwn = InternalState.initOwn;
+pub const deinitOwn = InternalState.deinitOwn;
 
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
-
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
-}
-
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
+/// (Its body is an array always, where the constructor may have none.)
 pub fn call_constructor(instance: *runtime.Instance, prelude: []const typedefs.CSSToken, body: webidl.Opt(?[]const *runtime.Instance)) !void {
-    _ = instance;
-    _ = prelude;
-    _ = body;
-    // TODO: Implement constructor logic with parameters
+    return InternalState.keep(instance, Attributes{ .prelude = prelude, .body = (if (body.was_passed) body.value else null) orelse &.{} });
 }
 
-/// Getter for prelude
 pub fn get_prelude(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    _ = instance;
-    return error.NotImplemented;
+    return InternalState.get(instance, .prelude);
 }
 
-/// Getter for body
 pub fn get_body(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    _ = instance;
-    return error.NotImplemented;
+    return InternalState.get(instance, .body);
 }
 
-/// Stringifier - serialize method for toString
 pub fn serialize(instance: *runtime.Instance) anyerror!runtime.USVString {
-    // TODO: CSS Parser API stringification of CSSParserQualifiedRule (https://wicg.github.io/css-parser-api/). Until then, the placeholder - as a copy: the binding frees
-    // the string toString() returns, and freeing a literal faulted in
-    // Allocator.free's memset.
-    return instance.ctx.allocator.dupe(u8, "[object]");
+    return records.textOf(instance, &write);
+}
+
+fn write(instance: *runtime.Instance, text: *records.Text) !void {
+    const prelude: engine.Owned = .{ .value = try InternalState.get(instance, .prelude) };
+    defer prelude.release();
+    const body: engine.Owned = .{ .value = try InternalState.get(instance, .body) };
+    defer body.release();
+    try text.addPrelude(prelude.value);
+    try text.addBody(body.value);
 }

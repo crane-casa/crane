@@ -5,6 +5,7 @@ const std = @import("std");
 const testing = std.testing;
 const targets = @import("release_targets");
 const Channel = @import("crane_channel").Channel;
+const fixtures = @import("release_fixtures");
 
 test "four targets, each built where its SDK and runner are, each with its floor" {
     try testing.expectEqual(@as(usize, 4), targets.all.len);
@@ -121,6 +122,38 @@ test "a release builds under one neutral root: the checkout, the toolchain's lib
     const want = [_][]const u8{ "env", "ZIG_LIB_DIR=/opt/crane/zig-lib", "ZIG_GLOBAL_CACHE_DIR=/opt/crane/zig-global-cache" };
     try testing.expectEqual(want.len, env.len);
     for (want, env) |w, got| try testing.expectEqualStrings(w, got);
+}
+
+test "every Zig that a release starts runs in the checkout that it builds, wherever the release tool was started (GitHub #1591)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "src");
+    // A stand-in for zig, which says where it runs, a variable of its
+    // environment and what it was given.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "zig", .data = "#!/bin/sh\necho \"$(pwd -P)|$LIB|$*\"\n", .flags = .{ .permissions = .executable_file } });
+    const program = try tmp.dir.realPathFileAlloc(testing.io, "zig", a);
+    const tree = try tmp.dir.realPathFileAlloc(testing.io, "src", a);
+    for ([_]struct { env: []const []const u8, args: []const []const u8, says: []const u8 }{
+        .{ .env = &.{ "env", "LIB=/opt/crane/zig-lib" }, .args = &.{ "cc", "main.c", "-o", "main" }, .says = "|/opt/crane/zig-lib|cc main.c -o main\n" },
+        .{ .env = &.{ "env", "-u", "LIB" }, .args = &.{"env"}, .says = "||env\n" },
+        .{ .env = &.{}, .args = &.{"version"}, .says = "||version\n" },
+    }) |case| {
+        const command = try targets.zigIn(a, tree, case.env, program, case.args);
+        const ran = try std.process.run(a, testing.io, .{ .argv = command.argv, .cwd = .{ .path = command.cwd } });
+        try testing.expectEqualStrings(try std.mem.concat(a, u8, &.{ tree, case.says }), ran.stdout);
+    }
+}
+
+test "the release tool has one way to start Zig, which says where it runs (GitHub #1591)" {
+    const a = testing.allocator;
+    const source = try std.Io.Dir.cwd().readFileAlloc(testing.io, fixtures.release_tool, a, .limited(16 << 20));
+    defer a.free(source);
+    // The field, where it is filled, and `Context.zigIn`.
+    try testing.expectEqual(@as(usize, 3), std.mem.count(u8, source, "zig_program"));
+    try testing.expectEqual(@as(usize, 0), std.mem.count(u8, source, "c.zig,"));
 }
 
 test "the toolchain's lib directory is read from `zig env`" {
@@ -265,6 +298,13 @@ test "the commit a remote tag names: an annotated tag's peeled line wins, and on
     try testing.expect(targets.tagCommit("4444444444444444444444444444444444444444\trefs/tags/v9.8.70\n", "v9.8.7") == null);
 }
 
+test "the names of the tags a remote lists, an annotated one once" {
+    const listed = "1111111111111111111111111111111111111111\trefs/tags/v9.8.7\n2222222222222222222222222222222222222222\trefs/tags/v9.8.7^{}\n3333333333333333333333333333333333333333\trefs/tags/nightly-2026-12-25\r\nno tag\n";
+    const names = try targets.tagNames(testing.allocator, listed);
+    defer testing.allocator.free(names);
+    try testing.expectEqualDeep(@as([]const []const u8, &.{ "v9.8.7", "nightly-2026-12-25" }), names);
+}
+
 test "a release build is told the full commit, which CDP's Browser.getVersion revision states" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
@@ -278,22 +318,25 @@ test "a release build is told the full commit, which CDP's Browser.getVersion re
     try testing.expect(found);
 }
 
-test "what is kept free for a build is no less than the most that one of its kind has held" {
-    // The largest process of each, in MB, on the hosts that make nightlies, on
-    // 2026-12-24 and in the dry run of 2026-12-25: with V8 15.7.112.43-3, and
-    // the programs with a count of how often each block runs (GitHub #790),
-    // which the optimizer has beside the whole program at its link.
+test "what is kept free for a build is a twentieth more than the most that one of its kind has held" {
+    // The largest process of each, in MB, on the hosts that make nightlies: the
+    // most of the nightlies and dry runs of 2026-12-24 to 12-26, with V8 15.7
+    // and with 16.0, and the programs with a count of how often each block runs
+    // (GitHub #790), which the optimizer has beside the whole program at its
+    // link. A Mac's program is made in one part since GitHub #1394. The same
+    // build holds a little more on one day than on the other, so a figure that
+    // only just covers the last one would warn at the next.
     const Held = struct { target: []const u8, program_mb: u64, library_mb: u64 };
     for ([_]Held{
-        .{ .target = "linux-x86_64", .program_mb = 28_037, .library_mb = 20_823 },
-        .{ .target = "linux-arm64", .program_mb = 31_657, .library_mb = 32_500 },
-        .{ .target = "macos-arm64", .program_mb = 28_030, .library_mb = 18_878 },
-        .{ .target = "macos-x86_64", .program_mb = 14_519, .library_mb = 16_360 },
+        .{ .target = "linux-x86_64", .program_mb = 28_037, .library_mb = 21_902 },
+        .{ .target = "linux-arm64", .program_mb = 33_788, .library_mb = 33_554 },
+        .{ .target = "macos-arm64", .program_mb = 25_864, .library_mb = 25_456 },
+        .{ .target = "macos-x86_64", .program_mb = 14_819, .library_mb = 16_904 },
     }) |held| {
         const t = targets.byName(held.target).?;
         errdefer std.debug.print("{s}: {d} GB for its program, {d} GB for its library\n", .{ t.name, t.program_memory_gb, t.library_memory_gb });
-        try testing.expect(t.program_memory_gb * 1024 > held.program_mb);
-        try testing.expect(t.library_memory_gb * 1024 > held.library_mb);
+        try testing.expect(t.program_memory_gb * 1024 * 20 >= held.program_mb * 21);
+        try testing.expect(t.library_memory_gb * 1024 * 20 >= held.library_mb * 21);
     }
 }
 

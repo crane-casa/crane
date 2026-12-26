@@ -90,10 +90,11 @@ fn expectEval(r: runtime.Context, source: []const u8, expected: []const u8) !voi
 test "the [Serializable] interfaces with steps are exactly this batch's" {
     defer test_agent.close();
     const expected = [_][]const u8{
-        "Blob",              "CryptoKey",       "DOMException",       "DOMMatrix",
-        "DOMMatrixReadOnly", "DOMPoint",        "DOMPointReadOnly",   "DOMQuad",
-        "DOMRect",           "DOMRectReadOnly", "File",               "FileList",
-        "ImageBitmap",       "ImageData",       "QuotaExceededError",
+        "Blob",              "CryptoKey",         "DOMException",       "DOMMatrix",
+        "DOMMatrixReadOnly", "DOMPoint",          "DOMPointReadOnly",   "DOMQuad",
+        "DOMRect",           "DOMRectReadOnly",   "File",               "FileList",
+        "ImageBitmap",       "ImageData",         "QuotaExceededError", "EncodedAudioChunk",
+        "EncodedVideoChunk", "WebTransportError",
     };
     const names = v8.serializable_objects.serializableInterfaces();
     try std.testing.expectEqual(expected.len, names.len);

@@ -111,7 +111,7 @@ fn hasExtendedAttribute(comptime T: type, comptime attribute: []const u8) bool {
 
 /// Whether `T` has an interface object on a `scope` global: exposed there
 /// ([Exposed]), not [LegacyNoInterfaceObject] (WebIDL 3.4.5), and not left
-/// off that global by golden rule 2 (`Meta.no_interface_object_in`, which
+/// off that global by codegen's table (`Meta.no_interface_object_in`, which
 /// src/webidl/codegen/interface_object_removals.zig has codegen write; "*"
 /// is every global) - lane exposure1, #30.
 fn hasInterfaceObjectIn(comptime T: type, comptime scope: helpers.GlobalScope) bool {

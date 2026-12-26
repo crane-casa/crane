@@ -64,7 +64,7 @@ pub fn openMediaDecoder(allocator: std.mem.Allocator, mime: platform.Str) platfo
 }
 
 /// pushMediaData: on `metadata` and `current_data` it has written `metadata`
-/// (the duration; no frame size - WAV has no video).
+/// (the duration and one audio track; no frame size - WAV has no video).
 pub fn pushMediaData(decoder: *platform.MediaDecoder, bytes: platform.Bytes, end_of_stream: bool, metadata: *platform.MediaMetadata) platform.MediaResult {
     const self: *Decoder = @ptrCast(@alignCast(decoder));
     return switch (self.feed(bytes.slice(), end_of_stream)) {
@@ -72,11 +72,11 @@ pub fn pushMediaData(decoder: *platform.MediaDecoder, bytes: platform.Bytes, end
         .unsupported => .unsupported,
         .decode_error => .decode_error,
         .metadata => |known| blk: {
-            metadata.* = .{ .duration = known.duration };
+            metadata.* = .{ .duration = known.duration, .audio_tracks = 1 };
             break :blk .metadata;
         },
         .current_data => |known| blk: {
-            metadata.* = .{ .duration = known.duration };
+            metadata.* = .{ .duration = known.duration, .audio_tracks = 1 };
             break :blk .current_data;
         },
     };
@@ -612,10 +612,10 @@ test "pushMediaData writes the metadata on metadata and current_data, and nothin
     try testing.expectEqual(platform.MediaResult.need_more, pushMediaData(decoder, .from(file[0..20]), false, &metadata));
     try testing.expectEqual(@as(f64, -1), metadata.duration);
     try testing.expectEqual(platform.MediaResult.metadata, pushMediaData(decoder, .from(file[20..44]), false, &metadata));
-    try testing.expectEqual(platform.MediaMetadata{ .duration = 1 }, metadata);
+    try testing.expectEqual(platform.MediaMetadata{ .duration = 1, .audio_tracks = 1 }, metadata);
     metadata = .{ .duration = -1 };
     try testing.expectEqual(platform.MediaResult.current_data, pushMediaData(decoder, .from(file[44..]), true, &metadata));
-    try testing.expectEqual(platform.MediaMetadata{ .duration = 1 }, metadata);
+    try testing.expectEqual(platform.MediaMetadata{ .duration = 1, .audio_tracks = 1 }, metadata);
 }
 
 test "mediaCanPlayType is canPlayType, for every Browser alike" {

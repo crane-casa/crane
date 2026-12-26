@@ -587,6 +587,8 @@ pub const AgentRecord = struct {
     /// what ends it: the outermost clean up after running script, or the
     /// end of the checkpoint it was made in. The agent's thread only.
     interrupted_abort: InterruptedAbort = .none,
+    /// engine.scriptsCutShort (`noteCutShort`). The agent's thread only.
+    scripts_cut_short: u32 = 0,
     /// The agent's inspector handles a protocol message (`beginDispatch`). The
     /// agent's thread only.
     dispatching: bool = false,
@@ -618,6 +620,9 @@ pub const AgentRecord = struct {
     /// agent is killed (memory_limit.zig; GH #418): nothing of it runs again.
     /// The near-heap-limit callback's data is this record.
     memory_limit: memory_limit.State = .{},
+    /// How often something of the agent came to a check of V8's after its kill
+    /// (`runsAfterItsKill`), for a test. The agent's thread only.
+    asked_again_for_test: if (builtin.is_test) u32 else void = if (builtin.is_test) 0 else {},
 };
 
 /// What memory_limit.zig's callback reads of `data`, the agent's record. An
@@ -1182,6 +1187,8 @@ const TestHooks = struct {
             @export(&postEngineTask, .{ .name = "crane_test_post_engine_task" });
             @export(&nextEngineTaskDelay, .{ .name = "crane_test_next_engine_task_delay" });
             @export(&holdScriptStreams, .{ .name = "crane_test_hold_script_streams" });
+            @export(&holdScriptStreamEnds, .{ .name = "crane_test_hold_script_stream_ends" });
+            @export(&liveScriptStreams, .{ .name = "crane_test_live_script_streams" });
         }
     }
 
@@ -1190,6 +1197,18 @@ const TestHooks = struct {
     fn holdScriptStreams(agent: *anyopaque, hold: ?*const runtime.task_sink.Hold) callconv(.c) void {
         const record = recordOf(@ptrCast(@alignCast(agent))) orelse return;
         record.script_streams.probe.before_run = if (hold) |h| h.* else null;
+    }
+
+    /// As `holdScriptStreams`, once its parse has stopped and the agent's loop knows.
+    fn holdScriptStreamEnds(agent: *anyopaque, hold: ?*const runtime.task_sink.Hold) callconv(.c) void {
+        const record = recordOf(@ptrCast(@alignCast(agent))) orelse return;
+        record.script_streams.probe.before_end = if (hold) |h| h.* else null;
+    }
+
+    /// How many streaming parses `agent` keeps: those that run, and those that somebody has still to take or to let go.
+    fn liveScriptStreams(agent: *anyopaque) callconv(.c) usize {
+        const record = recordOf(@ptrCast(@alignCast(agent))) orelse return 0;
+        return record.script_streams.count;
     }
 
     fn dropNothing(_: ?*anyopaque) callconv(.c) void {}
@@ -2274,7 +2293,7 @@ fn hostCheckpointAllowed(isolate: *ffi.Isolate) bool {
 fn checkpointEveryQueue(isolate: *ffi.Isolate) void {
     const record = callbackRecordOf(isolate) orelse return ffi.v8_Isolate_PerformMicrotaskCheckpoint(isolate);
     // [memory_limit] A killed agent runs no microtask (memory_limit.zig).
-    if (record.memory_limit.isExceeded()) return;
+    if (record.memory_limit.isExceeded()) return noteCutShort(record);
     // No window agent: the default queue alone, as before.
     if (record.window_agent_queues == null) return ffi.v8_Isolate_PerformMicrotaskCheckpoint(isolate);
     if (!hostCheckpointAllowed(isolate)) return;
@@ -2310,7 +2329,7 @@ fn checkpointEveryQueue(isolate: *ffi.Isolate) void {
 pub fn cleanUpCheckpoint(isolate: *ffi.Isolate, context: ?*ffi.Context) void {
     const record = callbackRecordOf(isolate) orelse return ffi.v8_Isolate_PerformMicrotaskCheckpoint(isolate);
     // [memory_limit] A killed agent runs no microtask (memory_limit.zig).
-    if (record.memory_limit.isExceeded()) return;
+    if (record.memory_limit.isExceeded()) return noteCutShort(record);
     if (record.window_agent_queues == null) return ffi.v8_Isolate_PerformMicrotaskCheckpoint(isolate);
     if (!hostCheckpointAllowed(isolate)) return;
     // A detached context's queue is cleared (Context::DetachGlobal): its
@@ -2929,18 +2948,14 @@ const kPromiseHandlerAddedAfterReject = 1;
 /// of the agent whose isolate this is. HTML's steps 1-4 choose the settings
 /// object - the running script's, or the current one: V8 hands the callback
 /// neither script nor muted-errors flag, so the realm is the current realm
-/// (the promise's own when no context is current), and step 2's return for a
-/// muted-errors classic script is not taken.
+/// (the promise's own when no context is current), and the flag is asked of
+/// the script that runs.
 fn onPromiseReject(isolate: *ffi.Isolate, event: c_int, promise: *ffi.Value, reason: ?*ffi.Value) callconv(.c) void {
     var handed_on = false;
     defer if (!handed_on) {
         ffi.v8_Global_Dispose(promise);
         if (reason) |r| ffi.v8_Global_Dispose(r);
     };
-
-    // HTML HostPromiseRejectionTracker steps 1-2: a running script with
-    // muted errors suppresses both reject and handle. Nothing is adopted.
-    if (ffi.v8_Isolate_CurrentScriptHasMutedErrors(isolate)) return;
 
     // A V8 callback, on the isolate's thread: the record with no lock.
     const record = callbackRecordOf(isolate) orelse return;
@@ -2951,6 +2966,12 @@ fn onPromiseReject(isolate: *ffi.Isolate, event: c_int, promise: *ffi.Value, rea
         else => return,
     };
     const realm: Context = current_realm.currentRealm() orelse support.associatedRealm(promise) orelse return;
+    // HTML HostPromiseRejectionTracker steps 1-2: of a running script with
+    // muted errors the page hears neither the rejection nor its handler. The
+    // agent's inspector does (GitHub #1463), and where none knows the realm,
+    // which is read with no lock, nothing is adopted.
+    const muted = ffi.v8_Isolate_CurrentScriptHasMutedErrors(isolate);
+    if (muted and !protocol_inspector.mayBeRegistered(realm)) return;
     handed_on = true;
     // The rejection's value goes with "reject" (PromiseRejectionEvent's
     // reason); "handle" has none.
@@ -2961,7 +2982,7 @@ fn onPromiseReject(isolate: *ffi.Isolate, event: c_int, promise: *ffi.Value, rea
             break :blk null;
         },
     };
-    tracker(record.host, realm, support.owned(promise), operation, handed_reason);
+    tracker(record.host, realm, support.owned(promise), operation, handed_reason, muted);
 }
 
 /// The process's dispatchers for what V8 says of promises, for every agent.
@@ -3098,11 +3119,17 @@ fn onWasmCodeGeneration(isolate: *ffi.Isolate, context: *ffi.Context) callconv(.
 /// Every queue of the agent has it - the default's and each window agent's
 /// ([window_agent_microtask_queues]) - with that queue's state: a
 /// terminated checkpoint discards only its own queue's microtasks.
+///
+/// And here alone V8 tells of a checkpoint that a termination ended, whoever
+/// asked for it, an inspector's timeout among them: the caller of the callback
+/// before it hears of nothing (engine.scriptsCutShort).
 fn onMicrotasksCompleted(isolate: *ffi.Isolate, data: ?*anyopaque) callconv(.c) void {
     const queue: *MicrotaskQueueState = @ptrCast(@alignCast(data orelse return));
     queue.run = .{ .drained = true };
-    if (queue.waiting.first != null and ffi.v8_Isolate_IsExecutionTerminating(isolate)) queue.discardWaiting();
+    const ended = ffi.v8_Isolate_IsExecutionTerminating(isolate);
+    if (ended and queue.waiting.first != null) queue.discardWaiting();
     const record = queue.record orelse return;
+    if (ended) noteCutShort(record);
     // Inside the event loop's checkpoint of every queue: once, after the
     // last (`checkpointEveryQueue`).
     if (record.deferring_checkpoint_hook) {
@@ -3133,18 +3160,77 @@ pub fn abortRunningScript(agent: *Agent) void {
 /// later entry into the agent's script, callback, checkpoint or engine task
 /// refuses a killed agent; then Isolate::TerminateExecution, which any
 /// thread may ask (v8-isolate.h), ends the script running now at its next
-/// stack check, a microtask checkpoint with it. An isolate createAgent did
+/// stack check, a microtask checkpoint with it - or no more than a callback
+/// in it, so it is asked again (`askWhileItRuns`). An isolate createAgent did
 /// not make has no record: its running script is terminated, nothing more.
 pub fn killAgent(agent: *Agent) void {
     const isolate: *ffi.Isolate = @ptrCast(@alignCast(agent));
     {
         std.Io.Threaded.mutexLockUncancelable(&agents_lock);
         defer std.Io.Threaded.mutexUnlock(&agents_lock);
-        if (agents.get(isolate)) |record| {
-            if (!record.ending) memory_limit.markKilled(&record.memory_limit);
-        }
+        if (agents.get(isolate)) |record| if (!record.ending and !record.memory_limit.isExceeded()) {
+            memory_limit.markKilled(&record.memory_limit);
+            askWhileItRuns(isolate);
+        };
     }
     ffi.v8_Isolate_TerminateExecution(isolate);
+}
+
+/// [agent_kill] V8 is asked for the end of a killed agent again and again, for
+/// as long as anything of it still runs: besides the termination that was
+/// asked for with the kill, there is an interrupt from now on. V8 handles a
+/// termination first and leaves the others for the next check (stack-guard.cc
+/// FetchAndClearInterrupts), so `runsAfterItsKill` runs only where one was not
+/// enough. The agent's thread, or any under `agents_lock`.
+///
+/// One is not enough where native code meets it. V8 takes the request back at
+/// the check that finds it, and what it throws there goes with the call: a
+/// stream's `pull` ended, the stream went on, its next call of V8 cleared what
+/// was pending (api-inl.h PrepareForExecutionScope), and the script around it
+/// ran on, for ever where its microtasks queue each other (GitHub #1587). Nor
+/// is one more there, as the stream's next call met that in a builtin of V8's.
+///
+/// WebKit's request stays until the VM clears it, and what sends it comes back
+/// every millisecond until it was handled (runtime/VMTraps.cpp
+/// SignalSender::work, VM::hasTerminationRequest; WebKit 6491640d4cf8, BSD-2:
+/// the design, not the code). Gecko's interrupt callback refuses for as long as
+/// the worker is to end (dom/workers/WorkerPrivate.cpp InterruptCallback;
+/// firefox f10ce310bbb4). Blink asks V8 once (core/workers/worker_thread.cc
+/// EnsureScriptExecutionTerminates; chromium 7ff513b735b7).
+pub fn askWhileItRuns(isolate: *ffi.Isolate) void {
+    ffi.v8_Isolate_RequestInterrupt(isolate, runsAfterItsKill, null);
+}
+
+/// How long after an interrupt the next one is asked for.
+const ask_again_ms = 1;
+
+/// Something of a killed agent has come to a check of V8's, on its thread. Its
+/// script is to end there, or what V8 runs between two microtasks; not a
+/// builtin that the host's own code calls as it takes the agent apart, which
+/// would fail for nothing.
+///
+/// The next interrupt is another thread's to ask for: V8 runs one that is asked
+/// for here before it goes on, and so without end (isolate.cc
+/// InvokeApiInterruptCallbacks).
+fn runsAfterItsKill(isolate: *ffi.Isolate, _: ?*anyopaque) callconv(.c) void {
+    // Its end has begun, which runs none of its script.
+    const record = callbackRecordOf(isolate) orelse return;
+    if (record.prepared_scripts != 0 or inMicrotaskCheckpoint(isolate) or ffi.v8_Isolate_HasJavaScriptOnStack(isolate)) ffi.v8_Isolate_TerminateExecution(isolate);
+    if (comptime builtin.is_test) record.asked_again_for_test += 1;
+    ffi.v8_Platform_CallOnWorkerThread(askAgain, isolate, ask_again_ms);
+}
+
+/// On one of V8's own threads. `data` is the isolate that the agent had, and no
+/// more than a name here: the agent may have ended by now, and another's isolate
+/// may be where its was. What the agents have of it is alive while the lock is
+/// held, which `removeAgent` takes before an isolate is disposed. Nobody waits for
+/// this call: a process that ends first ends without it.
+fn askAgain(data: ?*anyopaque) callconv(.c) void {
+    const isolate: *ffi.Isolate = @ptrCast(@alignCast(data.?));
+    std.Io.Threaded.mutexLockUncancelable(&agents_lock);
+    defer std.Io.Threaded.mutexUnlock(&agents_lock);
+    const record = agents.get(isolate) orelse return;
+    if (!record.ending and record.memory_limit.isExceeded()) askWhileItRuns(isolate);
 }
 
 /// engine.resumeScripts: Isolate::CancelTerminateExecution. V8 also ends the
@@ -3168,6 +3254,20 @@ pub fn resumeScripts(agent: *Agent) void {
 /// allocated per request.
 pub fn requestInterrupt(agent: *Agent, callback: engine.InterruptCallback, data: ?*anyopaque) void {
     ffi.v8_Isolate_RequestInterrupt(@ptrCast(@alignCast(agent)), @ptrCast(callback), data);
+}
+
+/// engine.scriptsCutShort: 0 for an isolate that createAgent did not make.
+pub fn scriptsCutShort(agent: *Agent) u32 {
+    return if (callbackRecordOf(@ptrCast(@alignCast(agent)))) |record| record.scripts_cut_short else 0;
+}
+
+/// A callback or a checkpoint of the agent did not run to its end, or was not
+/// begun, for its host's sake: where a callback's operation says so
+/// (protocol_callbacks.zig, `terminated`), at the end of a checkpoint that a
+/// termination ended (`onMicrotasksCompleted`), and for each that a killed
+/// agent does not begin.
+pub fn noteCutShort(record: *AgentRecord) void {
+    record.scripts_cut_short +%= 1;
 }
 
 /// What ends an interrupt's abort (`AgentRecord.interrupted_abort`).

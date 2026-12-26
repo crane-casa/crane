@@ -484,7 +484,7 @@ pub fn incrementUnloadCounter(instance: *runtime.Instance) void {
 /// never completed its load is never "running unload" here; the back/forward
 /// cache keeps none such (dom.bfcache.mayKeep), which is what this answers
 /// for. (A window.stop() also marks a document completely loaded without
-/// showing it - lifecycleStopLoad - but that abort leaves it unsalvageable,
+/// showing it - lifecycleStop - but that abort leaves it unsalvageable,
 /// so the cache never keeps it either.)
 ///
 /// What it is for: a request a page's own pagehide or unload listeners start
@@ -604,23 +604,6 @@ pub fn setAllowDeclarativeShadowRoots(instance: *runtime.Instance, value: bool) 
 pub fn setScriptingEnabled(instance: *runtime.Instance, enabled: bool) void {
     if (getInternal(instance)) |internal| {
         internal.scripting_enabled = enabled;
-    }
-}
-
-// =============================================================================
-// Import Map Management (HTML Standard §8.1.6)
-// =============================================================================
-
-/// Check if import map has been acquired.
-pub fn hasImportMapAcquired(instance: *runtime.Instance) bool {
-    const internal = getInternal(instance) orelse return false;
-    return internal.import_map_acquired;
-}
-
-/// Mark import map as acquired.
-pub fn setImportMapAcquired(instance: *runtime.Instance) void {
-    if (getInternal(instance)) |internal| {
-        internal.import_map_acquired = true;
     }
 }
 
