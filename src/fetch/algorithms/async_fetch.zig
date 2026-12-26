@@ -498,10 +498,6 @@ pub const AsyncFetch = struct {
         self.job.leaveAgent();
         const request = self.job.request;
         self.left_bytes = std.math.lossyCast(u32, self.left_bytes + LeftFetches.bytesOf(request));
-        // The user's ruling netthread1-8 (`AgentFetches.deinit`): the target of
-        // a redirect that comes when the worker has gone is not asked. Where
-        // that ruling goes, this line goes.
-        request.redirect_mode = .@"error";
     }
 
     /// End it where its agent has ended and no other has it. `fetches` is an
@@ -1653,19 +1649,15 @@ pub const AgentFetches = struct {
     /// agent - and is left as it is: ending it would reach an engine that is
     /// gone.
     ///
-    /// GOLDEN RULE 2, a deviation from the spec text, as Chrome does. Fetch's
+    /// A redirect that comes when the worker has gone is followed: Fetch's
     /// "terminate a fetch group" ends only the records whose request's
-    /// keepalive is false, so a worker's keepalive fetch would go on through
-    /// its redirect after the worker closes, and Firefox 161 and Safari 27 do
-    /// that. Chrome 157 drops it at the redirect: the first hop reaches the
-    /// server, the redirect's target never does (KeepAliveURLLoader, which
-    /// outlives a renderer, is a document's - content/browser/loader/
-    /// keep_alive_url_loader.h). Crane follows Chrome: the user's ruling
-    /// netthread1-8, 2026-12-02 (GitHub #32), on lane netthread1's probe of
-    /// all three (a dedicated worker's fetch(keepalive) to a 302 answered
-    /// 0 or 500 ms later, then self.close(); tmp/netthread1-q97/probe).
-    /// Pinned by tests/wpt/crane/netthread1-keepalive-closed-worker-
-    /// redirect.html; AsyncFetch.leaveAgent has the line that does it.
+    /// keepalive is false, so the others go on through all that their fetch
+    /// does. What it saves is a report whose address has moved. Asked with a
+    /// dedicated worker that sends one and closes itself (2026-12-26): Firefox
+    /// 162 and Safari 27.3 ask the redirect's target; Chrome 160 drops the
+    /// request there. ([ruling parse2-132], in the place of the ruling
+    /// netthread1-8 on GitHub #32.) Pinned by
+    /// tests/wpt/crane/netthread1-keepalive-closed-worker-redirect.html.
     pub fn deinit(self: *AgentFetches) void {
         self.closeLeft();
         var leaving: std.ArrayListUnmanaged(*AsyncFetch) = .empty;
