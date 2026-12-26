@@ -19,26 +19,21 @@
 //!
 //! ## Snapshot File Format
 //!
-//! The snapshot file is a raw V8 StartupData blob created by the snapshot generator.
-//! It contains serialized heap state with V8 builtins AND all WebIDL interfaces
-//! pre-registered on the global object. This enables fast startup (~2ms vs ~40ms)
-//! by avoiding per-context interface registration.
+//! V8's StartupData, then a stamp that says what it was made with
+//! (`stamp_magic`). It holds V8's builtins, a plain default context and one
+//! Window context, with no interface object in it: snapshot_maker.zig makes it
+//! and says what is in it. A realm builds an interface object when its script
+//! first reads it (global_constructor_handler.zig).
 //!
 //! ## Context Restoration
 //!
-//! Contexts are restored using Context::FromSnapshot(isolate, 0), which retrieves
-//! the indexed context that was added via AddContext() during snapshot creation.
-//! This is the proper V8 API for context restoration (not Context::New()).
-//!
-//! IMPORTANT: The snapshot context already has all 1,099 WebIDL interfaces
-//! registered on the global object. Calling initializeBindings() on a snapshot
-//! context would be redundant and wasteful.
+//! The Window context is restored with Context::FromSnapshot(isolate, 0): it was
+//! added with AddContext(). Context::New() gives the plain default one.
 //!
 //! ## External References
 //!
-//! V8 snapshots require that all native callback function pointers be registered
-//! in the same order at snapshot creation and loading time. This module uses the
-//! external_references.zig module to provide these references.
+//! The callbacks that the snapshot names have the same places in the program that
+//! made it and in this one (external_references.zig).
 
 const std = @import("std");
 const adapter_options = @import("adapter_options");

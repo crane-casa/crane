@@ -1,6 +1,6 @@
 # Workflow: Ask of every compile who reads its debug information
 
-**Status** (2026-12-26): a `-Dsanitize-thread` build runs the plain generator too, without debug information; the one with the thread checker is compiled by `check-startup-data` alone (GitHub #1751).
+**Status** (2026-12-26): the snapshot generator has no interface's steps in it any more and is compiled in 3 to 6 seconds (GitHub #1816), still without debug information. A `-Dsanitize-thread` build runs the same one.
 
 **Date**: 2026-12-24
 **Lesson**: Where LLVM compiles a Debug program, most of the work and half of the memory is its debug information. A program that a build makes, runs once and throws away needs none.

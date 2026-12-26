@@ -32,26 +32,20 @@
 //! callback by its own. `-Dsnapshot-generator-optimize` builds another for a
 //! diagnosis.
 //!
-//! It has no debug information (lane nightly1, 2026-12-24). Every build that
-//! makes a program or runs the tests compiles this one first, runs it once
-//! and never again, and where LLVM compiles it - every Debug build but
-//! x86-64 Linux's, which has Zig's own backend - most of the work was to
-//! describe the program to a debugger that nobody starts. Its compile, in
-//! seconds of processor time (x86-64 macOS: by the clock) and peak memory:
+//! It has no debug information (lane nightly1, 2026-12-24): it runs once per
+//! build, and nobody starts a debugger on it. Until GitHub #1816 the program had
+//! every interface of Crane in it, and where LLVM compiles it - every Debug
+//! build but x86-64 Linux's, which has Zig's own backend - that information was
+//! most of the work: 861 s and 17 GB with it on arm64 Linux, 105 s and 8.6 GB
+//! without. It has no interface's steps in it now (../snapshot_generator.zig
+//! `has_no_interfaces`) and is compiled in seconds.
 //!
-//!                     with debug information      without
-//!   arm64 Linux       861 s, 17 GB                105 s, 8.6 GB
-//!   arm64 macOS       579 s, 14 GB                 82 s, 6.5 GB
-//!   x86-64 macOS      395 s, 14 GB                 76 s, 6.2 GB
-//!   x86-64 Linux       94 s, 4.3 GB               101 s, 2.5 GB
-//!
-//! The blob is the same byte for byte in both forms on each of the four:
-//! V8 names a callback by its place in the table, and debug information
-//! moves none. (arm64 Linux's is also the same whether arm64 builds it or
-//! x86-64, which runs the generator under qemu.) What is lost is the line
-//! numbers of a generator that fails; its log names the step that failed all
-//! the same (../snapshot_generator_log.zig), and
-//! -Dsnapshot-generator-strip=false brings the numbers back.
+//! The blob is the same byte for byte in both forms: V8 names a callback by
+//! its place in the table, and debug information moves none. (arm64 Linux's is
+//! also the same whether arm64 builds it or x86-64, which runs the generator
+//! under qemu.) What is lost is the line numbers of a generator that fails; its
+//! log names the step that failed all the same (../snapshot_generator_log.zig),
+//! and -Dsnapshot-generator-strip=false brings the numbers back.
 //!
 //! A -Dsanitize-thread build runs this same generator, compiled without the
 //! thread checker: what the checker would find in it, one thread that writes
