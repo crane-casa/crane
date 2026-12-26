@@ -47,7 +47,7 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     // UIEventInit's members, through UIEvent's own steps
     // (dom.event_construction): it keeps another realm's view as its
     // WindowProxy, which a write into its state would not.
-    event_construction.initializeUIEvent(instance, event_construction.uiEventInitFrom(ui_init));
+    event_construction.initializeUIEvent(instance, event_construction.mouseUIEventInitFrom(ui_init, mouse_init.button orelse 0));
 
     // Initialize MouseEvent attributes (in state.base.own)
     event_construction.setMouseCoordinates(&state.base.own, mouse_init);

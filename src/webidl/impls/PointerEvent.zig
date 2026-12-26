@@ -71,10 +71,11 @@ fn newSynthetic(realm: runtime.Context, event_type: []const u8, view: ?*runtime.
     base.own.bubbles = true;
     base.own.cancelable = true;
     base.own.composed = true;
+    state.base.base.own.which = event_construction.whichOf(0);
     // UIEventInit's view; another realm's is kept as its WindowProxy.
     if (view) |window| if (window.ctx == realm) {
         state.base.base.own.view = window;
-    } else event_construction.initializeUIEvent(event, .{ .view = window, .detail = 0, .which = 0 });
+    } else event_construction.initializeUIEvent(event, .{ .view = window, .detail = 0, .which = event_construction.whichOf(0) });
     // MouseEventInit's coordinates, which are 0: where that is on the page.
     event_construction.placeMouseEventAtOrigin(&state.base.own, view);
     // PointerEventInit's members whose default is not 0, false or null.
@@ -116,7 +117,7 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     // UIEventInit's members, through UIEvent's own steps
     // (dom.event_construction): it keeps another realm's view as its
     // WindowProxy, which a write into its state would not.
-    event_construction.initializeUIEvent(instance, event_construction.uiEventInitFrom(ui_init));
+    event_construction.initializeUIEvent(instance, event_construction.mouseUIEventInitFrom(ui_init, mouse_init.button orelse 0));
 
     // Initialize MouseEvent attributes (in state.base.own)
     const mouse = &state.base.own;
@@ -154,8 +155,9 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
 /// `new PointerEvent(type)`, answered from the call's own words (codegen direct_members.zig `constructors`).
 pub fn direct_constructor(realm: runtime.Context, event_type: *const @import("dom").CallText) error{AskGeneric}!*runtime.Instance {
     const event = try event_construction.startOfType(PointerEvent, realm, event_type);
-    // PointerEventInit's members whose default is not 0, false or null.
+    // What a PointerEventInit with no member gives that is not 0, false or null.
     const state = event.getState(State);
+    state.base.base.own.which = event_construction.whichOf(0);
     state.own.width = 1.0;
     state.own.height = 1.0;
     state.own.altitudeAngle = std.math.pi / 2.0;
