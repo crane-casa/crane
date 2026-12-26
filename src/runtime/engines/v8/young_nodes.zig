@@ -97,6 +97,7 @@ pub const Hooks = extern struct {
 /// v8_wrapper.cpp's CraneYoungNodesShared, field for field. BORROWED, for the isolate's life.
 pub const Shared = extern struct {
     armed: *const bool,
+    marks: *const bool,
     spare: *?*Anchor,
     dropped: *u64,
     spare_count: *usize,
@@ -198,7 +199,9 @@ pub const Young = struct {
     /// `make` says.
     pub inline fn takeReceiver(self: *Young, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, slot: *NodeWrapperSlot) bool {
         if (comptime !enabled) return false;
-        if (self.next != self.end) if (self.shared.spare.*) |anchor| {
+        // Not while V8 marks: a thread of its own may come to this object as soon as something leads to it, before it sees what is written
+        // here, and Object::Wrap marks the anchor itself. (A copy is still where V8 lets none of them: v8_wrapper.cpp setTableEntry.)
+        if (self.next != self.end and !self.shared.marks.*) if (self.shared.spare.*) |anchor| {
             const object = layout.receiverObject(info);
             if (layout.isYoung(object)) {
                 layout.setTableEntry(object, entryOf(anchor));
@@ -225,7 +228,8 @@ pub const Young = struct {
         }
     }
 
-    /// The first after a collection, one more than there are spare anchors or places on the list, and one that V8 is to make itself.
+    /// The first after a collection, one more than there are spare anchors or places on the list, and one that V8 is to make or to link
+    /// itself.
     noinline fn makeSlowly(self: *Young, isolate: *ffi.Isolate, prepared: *const ffi.Object, slot: *NodeWrapperSlot) bool {
         if (!self.mayBeYoung()) return false;
         var young: ?*Anchor = null;

@@ -4444,6 +4444,8 @@ struct CraneRoundHooks {
 struct CraneYoungNodesShared {
     /// Whether the next young collection asks `judge` (armYoungObjects).
     const bool* armed;
+    /// Whether V8 marks for a full collection (IsolateData::marks).
+    const bool* marks;
     /// The spare anchors (SpareAnchors::nodes).
     NodeAnchor** spare;
     /// Wrappers that young collections dropped (IsolateData::node_wrappers_dropped).
@@ -9201,7 +9203,10 @@ V8_INLINE static internal::CppHeapPointerHandle tableEntryOf(internal::Address o
 /// out is its barrier, which is for an object that V8's marker has been to. It has not been
 /// to one that was made a moment ago and that nothing leads to yet: V8 marks no object of
 /// its young generation as it makes it (src/heap/main-allocator.cc ComputeBlackAllocation).
-/// Object::Wrap has the others that come while V8 marks (anchorNodeWrapper).
+/// And one of its threads that comes to such an object as soon as something leads to it sees
+/// this word, where V8 keeps its threads from what the page's thread has just made until it
+/// says so (src/heap/heap.cc IsPendingAllocation). It may have said so of what it made before
+/// it called here: Object::Wrap has those while V8 marks (anchorNodeWrapper).
 V8_INLINE static void setTableEntry(internal::Address object, internal::CppHeapPointerHandle entry) {
     __atomic_store_n(reinterpret_cast<internal::CppHeapPointerHandle*>(object - internal::kHeapObjectTag + internal::Internals::kJSObjectHeaderSize), entry, __ATOMIC_RELEASE);
 }
@@ -11287,7 +11292,7 @@ extern "C" bool v8_Isolate_SetYoungNodes(Isolate* isolate, const CraneYoungNodeH
     IsolateData* record = isolateData(isolate);
     if (!record || !record->node_wrappers) return false;
     record->young_nodes = *hooks;
-    *shared = {&record->young_armed, &record->spare_anchors.nodes, &record->node_wrappers_dropped,
+    *shared = {&record->young_armed, &record->marks, &record->spare_anchors.nodes, &record->node_wrappers_dropped,
                &record->spare_anchors.count, &record->node_anchors_reused, &record->plain_node_wraps};
     return true;
 }
@@ -11316,7 +11321,6 @@ extern "C" bool v8_Isolate_SetYoungNodes(Isolate* isolate, const CraneYoungNodeH
 /// it: its anchor is the answer then, which the caller has on its list before anything
 /// else of V8's is asked, and null when the wrapper has its handle. It may collect.
 static NodeAnchor* linkYoungNodeWrapper(Isolate* isolate, IsolateData* record, Local<Object> object, void* slot) {
-    if (!record->spare_anchors.nodes) makeAnchorsAhead(isolate, record, object);
     NodeAnchor* anchor = anchorNodeWrapper(isolate, record, object, slot);
     // (A collection of the step before has asked already, and found none.)
     const internal::Address address = addressOf(object);
@@ -11338,6 +11342,7 @@ extern "C" bool v8_NodeWrapper_MakeYoung(Isolate* isolate, const Global<Object>*
     if (!record->young_armed && !armYoungObjects(isolate, record)) return false;
     HandleScope scope(isolate);
     Local<Object> copy = (*reinterpret_cast<const Local<Object>*>(prepared))->Clone(isolate);
+    if (!record->spare_anchors.nodes) makeAnchorsAhead(isolate, record, copy);
     *young = linkYoungNodeWrapper(isolate, record, copy, slot);
     COUNT_FOR_TESTS(record->plain_node_wraps, 1);
     return true;
@@ -11349,6 +11354,8 @@ extern "C" bool v8_NodeWrapper_TakeYoung(const FunctionCallbackInfo<Value>* info
     IsolateData* record = isolateData(isolate);
     if (!record->young_armed && !armYoungObjects(isolate, record)) return false;
     HandleScope scope(isolate);
+    // (While V8 marks, all of these come here: young_nodes.zig `takeReceiver`.)
+    if (!record->spare_anchors.nodes && !record->marks) makeAnchorsAhead(isolate, record, info->This());
     *young = linkYoungNodeWrapper(isolate, record, info->This(), slot);
     return true;
 }
