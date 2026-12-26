@@ -371,16 +371,11 @@ pub const Placing = struct {
             const box = self.open.items[i];
             if (self.boxes.get(box).?.first_leaf == self.leaves.items.len) try self.leaves.append(self.scratch, .{ .piece = own.end, .empty = box, .trails = true });
         }
-        // UAX #9 L1: what ends the line has the paragraph's level, the end of an isolate too.
-        const ends = for (0..self.leaves.items.len) |back| {
-            if (!self.leaves.items[self.leaves.items.len - 1 - back].trails) break self.leaves.items.len - back;
-        } else 0;
-        for (self.marks.items) |*own_mark| if (own_mark.next >= ends) {
-            own_mark.level = base;
-        };
-        // (An inline box that has nothing on the line is no white space. It is where what comes after it begins, and that may be on the next line: between two
-        // words that run the other way than the paragraph it stays with them. So it is in Firefox and Safari; Chrome has it at the other end of the line, but for
-        // one that isolates, which the three have there.)
+        // UAX #9 L1: the white space that ends the line has the paragraph's level.
+        //
+        // An inline box that has nothing on the line is no white space. It is where what comes after it begins, and that may be on the next line: between two
+        // words that run the other way than the paragraph it stays with them. So it is in Firefox and Safari, and Chrome has it at the other end of the line.
+        // DEPARTURE (docs/deviations.md): so does an empty isolate, as in all three, though L1 has the controls at a line's end go with the white space.
         var next = self.levelAfter(own, base);
         var trailing = true;
         i = self.leaves.items.len;
