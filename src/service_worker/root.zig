@@ -54,6 +54,7 @@ pub const away_messages = @import("away_messages.zig");
 pub const away_host = @import("away_host.zig");
 pub const away_fetch = @import("away_fetch.zig");
 pub const away_fetches = @import("away_fetches.zig");
+pub const away_routes = @import("away_routes.zig");
 
 pub const Registry = registry.Registry;
 pub const Manager = manager.Manager;

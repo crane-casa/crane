@@ -489,11 +489,6 @@ pub const Endpoint = struct {
     /// task): what a thread about to block in a synchronous fetch leaves for
     /// the manager to answer from while it cannot run a task.
     window_data_now: *const fn (endpoint: *Endpoint, allocator: Allocator) ?WindowData,
-    /// Static routing on the realm's thread (Handle Fetch step 13), for a
-    /// request whose client - or whose reserved client's creator - this
-    /// environment is. Null for an endpoint with no realm to lend (a test's):
-    /// URL patterns then match nothing, and the cache finds nothing.
-    router: ?*const RouterSteps = null,
 
     /// The realm of a page that has a process of its own, as the browser's end of
     /// that has it (away.zig; GitHub #691). Both are called with the lock held,
@@ -518,25 +513,6 @@ pub const Endpoint = struct {
         };
         return .{ .sink = null, .elsewhere = elsewhere, .realm = elsewhere.context, .deliver = Never.deliver, .window_data = Never.windowData, .window_data_now = Never.windowData };
     }
-};
-
-/// What Handle Fetch's router asks of a realm on the fetching thread.
-pub const RouterSteps = struct {
-    /// Match Router Condition step 3.1.3: whether `url` matches `pattern` (a
-    /// rule's compiled URL pattern), its regexps run in this realm.
-    match_url_pattern: *const fn (endpoint: *Endpoint, pattern: *anyopaque, url: []const u8) bool,
-    /// Step 13.3.3's cache source: the Browser's Cache Storage's response
-    /// for `request` in `storage_key`'s caches (`cache_name`'s, or the first
-    /// one), as fetch takes a service worker's - its body null, its bytes
-    /// apart. OWNED by `allocator`; null: the network.
-    cache_match: *const fn (endpoint: *Endpoint, allocator: Allocator, storage_key: []const u8, cache_name: ?[]const u8, request: *const InternalRequest) ?CacheHit,
-};
-
-/// A cache source's answer: the response (its body null) and its body's
-/// bytes. OWNED.
-pub const CacheHit = struct {
-    response: *fetch.internal.InternalResponse,
-    body: ?[]u8 = null,
 };
 
 /// A navigation's or a worker's reserved client (HTML "create navigation
@@ -2365,8 +2341,7 @@ pub const Manager = struct {
         // event races the network.
         var race = false;
         // Step 13: the active worker's list of router rules (a reference),
-        // whether it runs, the environment whose realm evaluates them on
-        // this thread, and the storage key a cache source reads.
+        // whether it runs, and the storage key a cache source reads.
         var routing: Routing = .{};
         defer routing.deinit(self.allocator);
         // Handle Fetch 9/10: static worker modules keep the graph's worker
@@ -2437,7 +2412,7 @@ pub const Manager = struct {
             skip = shouldSkipFetchEvent(matched.worker);
             // 13.3.3.4: a non-subresource request's cache source reads the
             // reserved client's storage - its storage key's.
-            try routing.take(self, matched.worker, reserved.creator, reserved_key);
+            try routing.take(self.allocator, matched.worker, reserved_key);
             // 15. A GET navigation request of a registration whose active
             // worker handles fetch: with its navigation preload enabled flag
             // set, the preload request is fetched (15.1) - by the service
@@ -2464,7 +2439,7 @@ pub const Manager = struct {
             blocked = client;
             skip = shouldSkipFetchEvent(matched.worker);
             // 13.3.3.5: a subresource request's, its client's.
-            try routing.take(self, matched.worker, client, environment.storage_key);
+            try routing.take(self.allocator, matched.worker, environment.storage_key);
         }
         // 13. Router rules: their source decides, before any fetch event.
         if (routing.rules) |list| {
@@ -2476,11 +2451,7 @@ pub const Manager = struct {
                 .mode = request.mode,
                 .destination = request.destination,
             };
-            const matcher: ?router.Matcher = if (routing.endpoint) |endpoint|
-                (if (endpoint.router != null) router.Matcher{ .context = endpoint, .matches = endpointMatches } else null)
-            else
-                null;
-            if (router.getRouterSource(list.rules, routing.running, facts, matcher)) |source| switch (source.*) {
+            if (router.getRouterSource(list.rules, routing.running, facts, .{ .context = self, .matches = patternMatches })) |source| switch (source.*) {
                 // 13.3.2. network: Soft Update when due; Handle Fetch
                 // returns the timing info - the network.
                 .network => {
@@ -2491,7 +2462,7 @@ pub const Manager = struct {
                 // or the network.
                 .cache => |name| {
                     if (soft_update) self.report(.{ .soft_update = registration_id });
-                    if (try self.cacheSourceAnswer(&routing, name, request)) |call| return .{ .cached = call };
+                    if (try self.cacheSourceAnswer(routing.storage_key.?, name, request)) |call| return .{ .cached = call };
                     return .network;
                 },
                 // 13.3.4. race-network-and-fetch-handler, for a GET: the fetch
@@ -2542,24 +2513,16 @@ pub const Manager = struct {
         rules: ?*router.Rules = null,
         /// The active worker is running (runningStatus).
         running: bool = false,
-        /// The environment - the request's client, or the reserved client's
-        /// creator - whose realm, on this thread, matches URL patterns and
-        /// reads the cache. It ends only on this thread: it outlives the
-        /// call.
-        endpoint: ?*Endpoint = null,
         /// The storage key a cache source reads. OWNED.
         storage_key: ?[]u8 = null,
 
         /// For `worker`'s rules, if it has any (a registration with none
         /// pays nothing more).
-        fn take(self: *Routing, manager: *Manager, worker: *const registry_mod.Worker, environment_id: u64, storage_key: []const u8) Allocator.Error!void {
+        fn take(self: *Routing, allocator: Allocator, worker: *const registry_mod.Worker, storage_key: []const u8) Allocator.Error!void {
             const list = worker.router_rules orelse return;
-            self.storage_key = try manager.allocator.dupe(u8, storage_key);
+            self.storage_key = try allocator.dupe(u8, storage_key);
             self.rules = list.retain();
             self.running = worker.run == .running;
-            if (environment_id != 0) {
-                if (manager.registry.findEnvironment(environment_id)) |environment| self.endpoint = endpointOfEnvironment(environment);
-            }
         }
 
         fn deinit(self: *Routing, allocator: Allocator) void {
@@ -2569,42 +2532,43 @@ pub const Manager = struct {
         }
     };
 
-    fn endpointMatches(context: ?*anyopaque, pattern: *anyopaque, url: []const u8) bool {
-        const endpoint: *Endpoint = @ptrCast(@alignCast(context.?));
-        const steps = endpoint.router orelse return false;
-        return steps.match_url_pattern(endpoint, pattern, url);
+    /// Match Router Condition step 3.1.3 (`router.Matcher`).
+    fn patternMatches(context: ?*anyopaque, pattern: *anyopaque, url: []const u8) bool {
+        const self: *Manager = @ptrCast(@alignCast(context.?));
+        return @import("add_routes.zig").patternMatches(self.allocator, pattern, url);
     }
 
     /// Handle Fetch step 13.3.3 for the cache source `cache_name`: the
     /// response the Browser's Cache Storage holds for `request`, as a call
-    /// already answered - fetch takes it as it takes a service worker's,
-    /// its body through a relay. Null: none, the network.
-    fn cacheSourceAnswer(self: *Manager, routing: *const Routing, cache_name: ?[]const u8, request: *const InternalRequest) Allocator.Error!?*Call {
-        const endpoint = routing.endpoint orelse return null;
-        const steps = endpoint.router orelse return null;
-        const hit = steps.cache_match(endpoint, self.allocator, routing.storage_key.?, cache_name, request) orelse return null;
-        const call = Call.create(self.allocator) catch |err| {
-            hit.response.deinit();
-            if (hit.body) |b| self.allocator.free(b);
-            return err;
-        };
+    /// already answered - fetch takes it as it takes a service worker's
+    /// (fetch_event.potentialResponse: an opaque one as its internal
+    /// response's fields, marked opaque), its body through a relay. Null: none,
+    /// the network.
+    fn cacheSourceAnswer(self: *Manager, storage_key: []const u8, cache_name: ?[]const u8, request: *const InternalRequest) Allocator.Error!?*Call {
+        const allocator = self.allocator;
+        const filtered = @import("cache/root.zig").api.routerMatch(self.scope orelse return null, allocator, storage_key, cache_name, request) orelse return null;
+        defer filtered.deinit();
+        const response = try @import("fetch_event.zig").potentialResponse(allocator, filtered);
+        errdefer response.deinit();
+        const is_opaque = filtered.response_type == .@"opaque" or filtered.response_type == .opaqueredirect;
+        const holder = if (is_opaque) filtered.internal orelse filtered else filtered;
         var relay: ?*service_worker_fetch.BodyRelay = null;
-        if (hit.body) |bytes| {
-            defer self.allocator.free(bytes);
-            const r = service_worker_fetch.BodyRelay.create(self.allocator) catch |err| {
-                hit.response.deinit();
-                call.release();
-                call.release();
-                return err;
-            };
-            _ = r.write(bytes);
-            r.close();
-            // The writer's reference: all written.
-            r.release();
-            relay = r;
+        errdefer if (relay) |its| its.release();
+        if (holder.body) |body| {
+            const bytes = body.getBytes();
+            // Its sizes are known now (a constructed body's are, at handover).
+            response.body_info.encoded_size = bytes.len;
+            response.body_info.decoded_size = bytes.len;
+            const its = try service_worker_fetch.BodyRelay.create(allocator);
+            relay = its;
+            // The writer's reference: all is written.
+            defer its.release();
+            if (!its.write(bytes)) return error.OutOfMemory;
+            its.close();
         }
+        const call = try Call.create(allocator);
         // The answer, and the side that gave it lets go.
-        call.answer(.{ .response = .{ .response = hit.response, .body = relay } });
+        call.answer(.{ .response = .{ .response = response, .body = relay } });
         call.release();
         return call;
     }
@@ -3615,7 +3579,7 @@ pub const Manager = struct {
         const worker = self.registry.findWorker(controller.id);
         return .{
             .worker = controller,
-            .handles_fetch = if (worker) |its| its.handles_fetch else false,
+            .is_asked = if (worker) |its| its.handles_fetch or its.router_rules != null else false,
             .stale_at_ms = if (worker) |its| its.registration.staleAt() else null,
         };
     }

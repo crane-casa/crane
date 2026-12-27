@@ -629,14 +629,13 @@ pub const BodyRelay = struct {
         self.body_waker = null;
     }
 
-    /// `reader` hears of the body from here on, and at once of what is there.
-    /// (Its reference to this is what it reads by: it cancels, or lets go.)
+    /// `reader` hears of the body from here on; what is there already it takes
+    /// itself. (Its reference to this is what it reads by: it cancels, or lets
+    /// go.)
     pub fn readBy(self: *BodyRelay, reader: Reader) void {
         lock(&self.mutex);
+        defer unlock(&self.mutex);
         self.reader_elsewhere = reader;
-        const news = self.pending.items.len > 0 or self.end != .open;
-        unlock(&self.mutex);
-        if (news) reader.written(reader.context);
     }
 
     /// All that was written since the last `take`, OWNED (this's `allocator`'s),

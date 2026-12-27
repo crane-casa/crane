@@ -38,6 +38,13 @@ const registry_mod = @import("registry.zig");
 const run_mod = @import("run.zig");
 const ServiceWorkerProcesses = @import("away_host.zig").ServiceWorkerProcesses;
 const Fetches = @import("away_fetches.zig").Fetches;
+const away_fetch = @import("away_fetch.zig");
+const Outgoing = away_fetch.Outgoing;
+const service_worker_fetch = fetch.internal.service_worker_fetch;
+const BodyRelay = service_worker_fetch.BodyRelay;
+const Call = service_worker_fetch.Call;
+const WireRule = @import("away_routes.zig").WireRule;
+const pattern_ops = @import("add_routes.zig").pattern_ops;
 const PortLink = dom.port_links.PortLink;
 const WireMessage = dom.port_links.WireMessage;
 const PortMessage = dom.port_channels.PortMessage;
@@ -389,8 +396,8 @@ pub const ServiceWorkerChannel = struct {
         return if (here.controller) |*its| its.worker.id else 0;
     }
 
-    /// Whether the service worker of the client `number` is asked for what this one fetches (Handle Fetch steps 10 to 12, Create Fetch Event and Dispatch
-    /// step 11): it has one with a listener for that. `kind`: what the client has to be.
+    /// Whether the browser is asked for what the client `number` fetches (Handle Fetch steps 10 to 13, Create Fetch Event and Dispatch step 11): it has a
+    /// service worker with a listener for that, or with router rules. `kind`: what the client has to be.
     pub fn asksItsWorker(self: *ServiceWorkerChannel, number: Number, kind: ?registry_mod.EnvironmentKind) bool {
         const is_stale = is_stale: {
             lock(&self.mutex);
@@ -398,7 +405,7 @@ pub const ServiceWorkerChannel = struct {
             const here = self.environments.get(number) orelse return false;
             if (kind) |its| if (here.kind != its) return false;
             const controller = &(here.controller orelse return false);
-            if (controller.handles_fetch) return true;
+            if (controller.is_asked) return true;
             // 11.1: a registration that is stale is updated all the same. (The browser looks when that was; once is enough.)
             if (platform.wallMillis() <= controller.stale_at_ms orelse return false) return false;
             controller.stale_at_ms = null;
@@ -534,6 +541,13 @@ pub const ServiceWorkerChannel = struct {
             .claim => |its| self.tell(.{ .claim = .{ .environment = its.environment, .promise = its.promise } }),
             .window_data_missing => |its| self.windowDataFound(its.query, its.slot, null),
             .post_message => |its| self.postMessage(its.worker, its.message),
+            .add_routes => |its| {
+                defer owned.deinit();
+                var arena: std.heap.ArenaAllocator = .init(self.allocator);
+                defer arena.deinit();
+                const rules = WireRule.allOf(arena.allocator(), its.rules) catch return self.channel.close();
+                self.tell(.{ .add_routes = .{ .environment = its.environment, .promise = its.promise, .rules = rules } });
+            },
             else => {
                 log.warn("a {s} is not said to the browser's process", .{@tagName(owned)});
                 owned.deinit();
@@ -806,6 +820,8 @@ pub const ServiceWorkerRelay = struct {
     /// The process's environments, by its own numbers for them. (Its realms and its reserved clients have their numbers from one count.)
     environments: std.AutoArrayHashMapUnmanaged(Number, *There) = .empty,
     reserved: std.AutoArrayHashMapUnmanaged(Number, *ReservedClient) = .empty,
+    /// The bodies on their way to the process that no worker answered with, but the browser's own cache (`sayCached`), by its numbers for their fetches.
+    cached: std.AutoArrayHashMapUnmanaged(u64, *Outgoing) = .empty,
 
     /// An environment whose realm is in the process: what the registry's has for its endpoint.
     const There = struct {
@@ -860,6 +876,11 @@ pub const ServiceWorkerRelay = struct {
     /// Its process has gone: its clients with it.
     pub fn destroy(self: *ServiceWorkerRelay) void {
         self.processes.remove(self);
+        for (self.cached.values()) |body| {
+            body.cancel();
+            body.release();
+        }
+        self.cached.deinit(self.allocator);
         for (self.environments.values()) |there| {
             self.manager.removeEnvironment(there.id);
             self.manager.windowDataLost(there.id);
@@ -952,8 +973,11 @@ pub const ServiceWorkerRelay = struct {
             .fetch => |*its| try self.fetch_(its, message.bytes),
             .stale => |number| manager.updateIfStale((try self.there_(number)).id),
             .body => |*its| self.processes.passBody(self, its),
-            .body_taken => |its| self.processes.passTaken(self, its.of, its.bytes),
-            .fetch_cancelled => |of| self.processes.passCancel(self, of),
+            .body_taken => |its| if (self.cachedOf(its.of)) |body| body.taken(its.bytes) else self.processes.passTaken(self, its.of, its.bytes),
+            .fetch_cancelled => |of| if (self.cachedOf(of)) |body| {
+                body.cancel();
+                cachedSaid(self, of.number);
+            } else self.processes.passCancel(self, of),
 
             .window_data => |its| {
                 const data: ?WindowData = if (its.data) |*data| try data.clone(manager.allocator) else null;
@@ -973,6 +997,11 @@ pub const ServiceWorkerRelay = struct {
             .claim => |its| {
                 const by = try self.workerOf(its.environment);
                 manager.report(.{ .claim = .{ .worker = by.worker, .environment = by.there.id, .promise = its.promise } });
+            },
+            .add_routes => |*its| {
+                const by = try self.workerOf(its.environment);
+                const rules = try WireRule.makeAll(manager.allocator, its.rules, manager.workerHandlesFetch(by.worker));
+                manager.report(.{ .add_routes = .{ .allocator = manager.allocator, .worker = by.worker, .rules = rules, .ops = pattern_ops, .environment = by.there.id, .promise = its.promise } });
             },
             .imported => |*its| {
                 try self.checkRunsHere(its.worker);
@@ -1135,12 +1164,12 @@ pub const ServiceWorkerRelay = struct {
         }
         request.?.reserved_client = reserved;
         var decision = try manager.decideFetch(request.?, client);
+        var cached: ?Call.Response = null;
         switch (decision) {
             .network => {},
-            // TODO(#691): a static router's cache source.
             .cached => |call| {
-                call.abandon();
-                call.release();
+                defer call.release();
+                cached = call.take().?.response;
             },
             .event => |*facts| {
                 defer if (facts.preload_header) |value| allocator.free(value);
@@ -1148,10 +1177,51 @@ pub const ServiceWorkerRelay = struct {
                 return;
             },
         }
+        defer if (cached) |its| service_worker_fetch.freeAnswer(.{ .response = its });
         var arena: std.heap.ArenaAllocator = .init(allocator);
         defer arena.deinit();
         const facts = if (reserved) |its| if (its.environment != 0) try manager.reservedFacts(arena.allocator(), its.environment) else null else null;
-        self.tell(.{ .fetch_answer = .{ .number = new.number, .reserved = facts, .answer = .fallback } });
+        // (Neither way has the request's body been read.)
+        if (new.request.body == .parts or new.request.body == .stream) self.tell(.{ .fetch_cancelled = .{ .asks = true, .number = new.number } });
+        const answer_: away_fetch.WireAnswer = if (cached) |its| .{ .response = .{ .head = try .of(arena.allocator(), its.response), .has_body = its.body != null } } else .fallback;
+        self.tell(.{ .fetch_answer = .{ .number = new.number, .reserved = facts, .answer = answer_ } });
+        if (cached) |*its| if (its.body) |body| {
+            its.body = null;
+            try self.sayCached(new.number, body);
+        };
+    }
+
+    // -- A router rule's cache source: the browser has the body itself, and says it as whoever serves a fetch does
+
+    /// `body` is taken.
+    fn sayCached(self: *ServiceWorkerRelay, number: u64, body: *BodyRelay) ipc.wire.Error!void {
+        const outgoing = Outgoing.create(self.allocator, body, .{ .context = self, .number = number, .say = sayPiece, .over = cachedSaid }) catch |err| {
+            body.cancel();
+            body.release();
+            return err;
+        };
+        errdefer {
+            outgoing.cancel();
+            outgoing.release();
+        }
+        const place = try self.cached.getOrPut(self.allocator, number);
+        if (place.found_existing) return strange("a fetch twice");
+        place.value_ptr.* = outgoing;
+        outgoing.begin();
+    }
+
+    fn cachedOf(self: *ServiceWorkerRelay, of: messages.FetchName) ?*Outgoing {
+        return if (of.asks) self.cached.get(of.number) else null;
+    }
+
+    fn sayPiece(context: *anyopaque, number: u64, bytes: []const u8, end: BodyRelay.End) void {
+        const self: *ServiceWorkerRelay = @ptrCast(@alignCast(context));
+        self.tell(.{ .body = .{ .of = .{ .asks = true, .number = number }, .bytes = bytes, .end = end } });
+    }
+
+    fn cachedSaid(context: *anyopaque, number: u64) void {
+        const self: *ServiceWorkerRelay = @ptrCast(@alignCast(context));
+        if (self.cached.fetchSwapRemove(number)) |its| its.value.release();
     }
 
     fn job(self: *ServiceWorkerRelay, new: *const messages.NewJob) ipc.wire.Error!void {

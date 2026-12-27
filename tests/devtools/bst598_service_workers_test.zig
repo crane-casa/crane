@@ -146,8 +146,8 @@ test "a service worker answers what the pages of every process fetch" {
         try testing.expectEqualStrings("TypeError", try page.evaluate("fetch('/none').then(() => 'answered', (e) => e.name)"));
         try testing.expectEqualStrings("A", try page.evaluate("(async () => { const reader = (await fetch('/long')).body.getReader(); const first = await reader.read(); await reader.cancel(); return String.fromCharCode(first.value[0]); })()"));
     }
-    // A frame's navigation: its document is a client from its beginning.
-    try testing.expectEqualStrings("navigate 2 /answers.js", try two.mine.evaluate("new Promise((done) => { const frame = document.createElement('iframe'); frame.src = '/frame'; frame.onload = () => done(frame.contentDocument.title + ' ' + new URL(frame.contentWindow.navigator.serviceWorker.controller.scriptURL).pathname); document.body.append(frame); })"));
+    // A frame's navigation: its document is a client from its beginning, and so is the empty one before it, which is the third here.
+    try testing.expectEqualStrings("navigate 3 /answers.js", try two.mine.evaluate("new Promise((done) => { const frame = document.createElement('iframe'); frame.src = '/frame'; frame.onload = () => done(frame.contentDocument.title + ' ' + new URL(frame.contentWindow.navigator.serviceWorker.controller.scriptURL).pathname); document.body.append(frame); })"));
 
     // The worker's process goes with an answer under way: the fetch fails, and the next one is answered.
     const process = (try home(&two)).?;
@@ -155,6 +155,54 @@ test "a service worker answers what the pages of every process fetch" {
     platform.killPageProcess(process);
     try testing.expectEqualStrings("TypeError", try two.mine.evaluate("(async () => { try { while (!(await reader.read()).done); return 'whole'; } catch (e) { return e.name; } })()"));
     try testing.expectEqualStrings("made for /plain", try two.mine.evaluate("fetch('/made').then((r) => r.text())"));
+}
+
+/// Its rules answer for it: it has no listener for fetch events.
+const routed =
+    \\oninstall = (e) => {
+    \\  skipWaiting();
+    \\  e.waitUntil((async () => {
+    \\    const cache = await caches.open('v1');
+    \\    await cache.put('/long', new Response('c'.repeat(5000000) + 'end', { status: 203 }));
+    \\    await cache.put('/page', new Response('<title>cached</title>', { headers: { 'Content-Type': 'text/html' } }));
+    \\    await cache.put('/next', new Response('cached'));
+    \\    const said = [];
+    \\    for (const rules of [
+    \\      [{ condition: { urlPattern: new URLPattern({ pathname: '/NEXT' }, { ignoreCase: true }), requestMethod: 'post' }, source: 'network' }],
+    \\      { condition: { or: [{ urlPattern: '/long' }, { not: { not: { urlPattern: { pathname: '/:which(page)' } } } }] }, source: 'cache' },
+    \\      { condition: { or: [{ urlPattern: '/long' }, { not: { not: { urlPattern: '/pag:e' } } }, { requestMode: 'cors', urlPattern: '/next' }] }, source: { cacheName: 'v1' } },
+    \\      { condition: { urlPattern: '/plain' }, source: 'fetch-event' },
+    \\      { condition: {}, source: 'network' },
+    \\    ]) said.push(await e.addRoutes(rules).then(String, (error) => error.name));
+    \\    await cache.put('/said', new Response(said.join()));
+    \\  })());
+    \\};
+    \\onactivate = (e) => e.waitUntil(clients.claim());
+;
+
+test "a service worker's routes answer the pages of every process, from the browser's cache or the network" {
+    if (!ends.supported) return error.SkipZigTest;
+    var two: ends.Two = .{};
+    try two.startWith(&.{.{ "/routed.js", routed, script }});
+    defer two.stop();
+    _ = try two.other.evaluate("navigator.serviceWorker.getRegistrations().then(() => 'known')");
+    _ = try two.mine.evaluate("navigator.serviceWorker.register('/routed.js').then(" ++ activated ++ ").then(() => 'activated')");
+    // A script's own regular expression, a fetch event that nothing listens for, and no condition at all.
+    try testing.expectEqualStrings("undefined,TypeError,undefined,TypeError,TypeError", try two.other.evaluate("caches.match('/said').then((r) => r.text())"));
+    const process = (try home(&two)).?;
+    platform.killPageProcess(process);
+    try untilHomeIsNot(&two, process);
+    for ([_]*Page{ &two.other, &two.mine }) |page| {
+        try testing.expectEqualStrings("203 5000003 end", try page.evaluate("fetch('/long').then(async (r) => { const text = await r.text(); return [r.status, text.length, text.slice(-3)].join(' '); })"));
+        try testing.expectEqualStrings("c", try page.evaluate("(async () => { const reader = (await fetch('/long')).body.getReader(); const first = await reader.read(); await reader.cancel(); return String.fromCharCode(first.value[0]); })()"));
+        try testing.expectEqualStrings("cached", try page.evaluate("fetch('/next').then((r) => r.text())"));
+        // The network's, with a body that the browser has not read; and what no rule names.
+        try testing.expectEqualStrings("next", try page.evaluate("fetch('/next', { method: 'POST', body: 'x'.repeat(5000000) }).then((r) => r.text()).then((t) => new DOMParser().parseFromString(t, 'text/html').title)"));
+        try testing.expectEqualStrings("plain", try page.evaluate("fetch('/plain').then((r) => r.text()).then((t) => new DOMParser().parseFromString(t, 'text/html').title)"));
+        try testing.expectEqualStrings("cached /routed.js", try page.evaluate("new Promise((done) => { const frame = document.createElement('iframe'); frame.src = '/page'; frame.onload = () => done(frame.contentDocument.title + ' ' + new URL(frame.contentWindow.navigator.serviceWorker.controller.scriptURL).pathname); document.body.append(frame); })"));
+    }
+    // No worker ran for any of it.
+    try testing.expectEqual(null, try home(&two));
 }
 
 test "a page that registered a service worker goes, and the site has it still" {

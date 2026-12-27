@@ -11,6 +11,7 @@ const registry_mod = @import("registry.zig");
 const manager_mod = @import("manager.zig");
 const run_mod = @import("run.zig");
 const away_fetch = @import("away_fetch.zig");
+const WireRule = @import("away_routes.zig").WireRule;
 const BodyRelay = fetch.internal.service_worker_fetch.BodyRelay;
 const Manager = manager_mod.Manager;
 const Delivery = manager_mod.Delivery;
@@ -30,8 +31,8 @@ pub const ClientId = [36]u8;
 /// The service worker that controls a client, with what the client's process decides a fetch by (Handle Fetch steps 10 to 12).
 pub const Controller = struct {
     worker: WorkerInfo,
-    /// It has a listener for fetch events.
-    handles_fetch: bool,
+    /// The browser is asked for what the client fetches: the worker has a listener for fetch events, or router rules.
+    is_asked: bool,
     /// When its registration is stale, in ms since the epoch; null: it was never looked at.
     stale_at_ms: ?i64,
 
@@ -244,6 +245,8 @@ pub const FromProcess = union(enum) {
     /// skipWaiting() and clients.claim() in the service worker whose global `environment` is.
     skip_waiting: struct { environment: Number, promise: u64 },
     claim: struct { environment: Number, promise: u64 },
+    /// InstallEvent.addRoutes() in it.
+    add_routes: struct { environment: Number, promise: u64, rules: []const WireRule },
     imported: struct { worker: u64, resource: registry_mod.Resource, checked_network: bool },
     module_script: struct { worker: u64, resource: registry_mod.Resource },
     devtools_attached: struct { worker: u64, attached: bool },

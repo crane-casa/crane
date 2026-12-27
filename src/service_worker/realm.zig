@@ -1006,7 +1006,6 @@ fn newRealmEnvironment(manager: *Manager, realm: runtime.Context, values: Enviro
             .window_data = endpointWindowData,
             .window_data_now = endpointWindowDataNow,
             .realm = realm,
-            .router = &router_steps,
         },
         .allocator = allocator,
         .manager = manager,
@@ -1448,42 +1447,6 @@ fn windowDataOf(allocator: std.mem.Allocator, realm: runtime.Context) !?WindowDa
 
 /// The endpoint's window data, on the realm's thread: entered in its realm
 /// (a task from the sink runs in none).
-/// Handle Fetch's router on this realm's thread (manager.RouterSteps).
-const router_steps: manager_mod.RouterSteps = .{
-    .match_url_pattern = endpointMatchUrlPattern,
-    .cache_match = endpointCacheMatch,
-};
-
-fn endpointMatchUrlPattern(endpoint: *manager_mod.Endpoint, pattern: *anyopaque, url: []const u8) bool {
-    const self = RealmEnvironment.ofEndpoint(endpoint);
-    if (self.realm.engine_ctx == null) return false;
-    return @import("add_routes.zig").patternMatches(self.realm, pattern, url);
-}
-
-/// The cache source's answer, shaped as a service worker's response is when
-/// it crosses to fetch (fetch_event.potentialResponse): an opaque one as
-/// its internal response's fields, marked opaque; the body's bytes apart.
-fn endpointCacheMatch(endpoint: *manager_mod.Endpoint, allocator: std.mem.Allocator, storage_key: []const u8, cache_name: ?[]const u8, request: *const @import("fetch").internal.InternalRequest) ?manager_mod.CacheHit {
-    const self = RealmEnvironment.ofEndpoint(endpoint);
-    if (self.realm.engine_ctx == null) return null;
-    const filtered = @import("cache/root.zig").api.routerMatch(self.realm, allocator, storage_key, cache_name, request) orelse return null;
-    defer filtered.deinit();
-    const fetch_event = @import("fetch_event.zig");
-    const copy = fetch_event.potentialResponse(allocator, filtered) catch return null;
-    const opaque_kind = filtered.response_type == .@"opaque" or filtered.response_type == .opaqueredirect;
-    const holder = if (opaque_kind) filtered.internal orelse filtered else filtered;
-    const body: ?[]u8 = if (holder.body) |b| allocator.dupe(u8, b.getBytes()) catch {
-        copy.deinit();
-        return null;
-    } else null;
-    // Its sizes are known now (a constructed body's are, at handover).
-    if (body) |bytes| {
-        copy.body_info.encoded_size = bytes.len;
-        copy.body_info.decoded_size = bytes.len;
-    }
-    return .{ .response = copy, .body = body };
-}
-
 fn endpointWindowData(endpoint: *manager_mod.Endpoint, allocator: std.mem.Allocator) ?WindowData {
     const self = RealmEnvironment.ofEndpoint(endpoint);
     if (self.ended or self.kind != .window) return null;

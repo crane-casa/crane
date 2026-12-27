@@ -364,7 +364,11 @@ pub const Fetches = struct {
         self.channel.tell(.{ .body_taken = .{ .of = said.of, .bytes = said.bytes.len } });
         var whole = ready orelse return;
         defer whole.bytes.deinit(self.allocator);
-        if (said.end == .errored) whole.dispatch.call.answer(.network_error) else try WireRequest.giveBody(whole.dispatch.request, whole.bytes.items);
+        if (said.end == .errored) {
+            // Its event is not fired, and is over (fetch_event.fire).
+            whole.dispatch.call.answer(.network_error);
+            whole.dispatch.call.abandon();
+        } else try WireRequest.giveBody(whole.dispatch.request, whole.bytes.items);
         manager.fetchHere(whole.worker, whole.dispatch, whole.generation);
     }
 
@@ -552,7 +556,10 @@ pub const Fetches = struct {
             .network_error => .network_error,
             .response => .{ .response = .{
                 .head = WireResponse.of(arena.allocator(), response.?) catch |err| {
-                    if (body) |its| its.release();
+                    if (body) |its| {
+                        its.cancel();
+                        its.release();
+                    }
                     return err;
                 },
                 .has_body = body != null,

@@ -10,8 +10,8 @@
 //!
 //! The rules are made with the manager's allocator: they cross to the job
 //! thread, and the fetching threads read them. A condition's URL pattern is
-//! a urlpattern.URLPattern of its own (`patternOps` frees it); Handle Fetch
-//! matches it in a realm of the fetching thread (realm.zig).
+//! a urlpattern.URLPattern of its own (`patternOps` frees it), which Handle
+//! Fetch matches on the fetching thread, with no engine (`patternMatches`).
 //!
 //! Spec: https://w3c.github.io/ServiceWorker/#dom-installevent-addroutes
 //! Spec: https://urlpattern.spec.whatwg.org/#build-a-url-pattern-from-a-web-idl-value
@@ -40,10 +40,16 @@ fn freePattern(pattern: *anyopaque, allocator: Allocator) void {
 }
 
 /// Whether `url` matches `pattern` (a rule's urlpattern.URLPattern) - URL
-/// pattern "match", its regexps run in `realm` (the calling thread's).
-pub fn patternMatches(realm: runtime.Context, pattern: *anyopaque, url: []const u8) bool {
+/// pattern "match". A rule's pattern has no regexp group (Verify Router
+/// Condition step 2.3), so its generated expressions are run directly
+/// (urlpattern/direct.zig): where the registrations are there may be no
+/// engine (away.zig). Chrome's routers match a SafeUrlPattern, which has no
+/// regexp groups for the same reason, with liburlpattern in the browser's and
+/// the renderer's processes (third_party/blink/common/service_worker/
+/// service_worker_router_rule.cc, third_party/liburlpattern).
+pub fn patternMatches(allocator: Allocator, pattern: *anyopaque, url: []const u8) bool {
     const p: *const urlpattern.URLPattern = @ptrCast(@alignCast(pattern));
-    return urlpattern.matcher.testMatch(realm.allocator, realm, p, url, null) catch false;
+    return urlpattern.matcher.testMatch(allocator, null, p, url, null) catch false;
 }
 
 /// addRoutes(rules) for the InstallEvent `event`; `rules_value` is its
