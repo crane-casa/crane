@@ -102,16 +102,36 @@ fn readHeader(response: *const fetch.internal.InternalResponse, allocator: Alloc
     const body = response.body orelse return null;
     var supplied = fetch.internal.mime.extractMimeType(allocator, &response.header_list) catch return null;
     defer if (supplied) |*mime| mime.deinit();
+    return readBytes(allocator, supplied, body.getBytes());
+}
+
+/// The same of `bytes` whose supplied type is `supplied`.
+fn readBytes(allocator: Allocator, supplied: ?mimesniff.MimeType, bytes: []const u8) ?struct { []const u8, platform.ImageMetadata } {
     // MIME Sniffing §5.2: inspect at most the resource header (1445 bytes).
-    const header = body.getBytes()[0..@min(body.getBytes().len, 1445)];
+    const header = bytes[0..@min(bytes.len, 1445)];
     var computed = (mimesniff.sniffInImageContext(allocator, supplied, header) catch return null) orelse return null;
     defer computed.deinit();
     const mime = mimesniff.serializeMimeTypeToBytes(allocator, computed) catch return null;
-    const size = platform.decodeImageMetadata(platform.Str.from(mime), platform.Bytes.from(body.getBytes()), image_limits) catch {
+    const size = platform.decodeImageMetadata(platform.Str.from(mime), platform.Bytes.from(bytes), image_limits) catch {
         allocator.free(mime);
         return null;
     };
     return .{ mime, size };
+}
+
+/// The image that a `data:` address holds, OWNED: for who draws a file that loads nothing but what it brings with it (SVG 2 2.6.4). Null for any other
+/// address, and for one that is no image.
+pub fn ofData(allocator: Allocator, address: []const u8) ?*Image {
+    if (platform.capabilities.image_decoding == .unsupported) return null;
+    var read = (fetch.algorithms.processDataUrl(allocator, std.mem.trim(u8, address, " \t\n\r\x0C")) catch return null) orelse return null;
+    defer read.deinit();
+    var supplied = mimesniff.parseMimeType(allocator, read.mime_type) catch return null;
+    defer if (supplied) |*mime| mime.deinit();
+    const mime, const size = readBytes(allocator, supplied, read.body) orelse return null;
+    defer allocator.free(mime);
+    const encoded = Encoded.create(allocator, read.body, mime) catch return null;
+    defer encoded.release();
+    return Image.create(allocator, .{ .width = size.width, .height = size.height, .sizeless = size.sizeless, .ratio = size.ratio, .cors_same_origin = true, .encoded = encoded, .vector = isVector(mime) }) catch null;
 }
 
 /// How large an image is, for who keeps nothing else of it.

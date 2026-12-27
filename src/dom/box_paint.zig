@@ -52,6 +52,8 @@ pub const Picturing = struct {
     /// The files that are drawings, read.
     drawings: std.AutoArrayHashMapUnmanaged(*const available_images.Encoded, *DrawingFile) = .empty,
     waits: bool = false,
+    /// The pictures that files bring with them, by the element that has each: held.
+    brought: std.AutoHashMapUnmanaged(*const anyopaque, ?*available_images.Image) = .empty,
     /// The texts of each document's list items.
     counted: std.AutoHashMapUnmanaged(*Instance, ?*generated_text.GeneratedText) = .empty,
     lines: std.ArrayList(platform.TextLine) = .empty,
@@ -60,6 +62,8 @@ pub const Picturing = struct {
     /// Lets go of the documents that it read.
     pub fn deinit(self: *Picturing) void {
         for (self.drawings.values()) |file| file.document.release();
+        var pictures = self.brought.valueIterator();
+        while (pictures.next()) |picture| if (picture.*) |own| own.release();
         var it = self.counted.valueIterator();
         while (it.next()) |texts| if (texts.*) |own| own.destroy();
     }
@@ -76,6 +80,16 @@ pub const Picturing = struct {
             self.waits = true;
         }
         return if (entry.value_ptr.*.document.get() != null) entry.value_ptr.* else null;
+    }
+
+    /// The picture in the `data:` address of `element`, an image element of a drawing that is a file, or whose picture is not there yet. BORROWED.
+    pub fn broughtBy(self: *Picturing, element: *Instance) error{OutOfMemory}!?*const available_images.Image {
+        const entry = try self.brought.getOrPut(self.keep, element);
+        if (!entry.found_existing) {
+            entry.value_ptr.* = null;
+            if (svg_resources.href(element)) |address| entry.value_ptr.* = available_images.ofData(element.ctx.allocator, address);
+        }
+        return entry.value_ptr.*;
     }
 
     /// Reads the files that were asked for, between two rounds: whether there was one, and another round has more to show.
@@ -131,8 +145,8 @@ pub const Picturing = struct {
         defer its.end();
         try to.add(.clip_rect, .{ .shape = .{ .rect = at } });
         try to.add(.transform, .translation(at.x, at.y));
-        // (A picture in a file is not looked for: such a file loads nothing, SVG 2 2.6.4.)
-        var painter: svg_picture.Painter = .{ .drawing = its, .to = to, .scratch = scratch, .writer = writer };
+        // (Such a file loads nothing, SVG 2 2.6.4: its pictures are those that it brings, `broughtBy`.)
+        var painter: svg_picture.Painter = .{ .drawing = its, .to = to, .scratch = scratch, .writer = writer, .picturing = self };
         painter.paint() catch |err| return if (err == error.TooLarge) error.TooLarge else error.OutOfMemory;
         try to.pop();
         try to.pop();

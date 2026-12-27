@@ -186,7 +186,7 @@ pub const Painter = struct {
     fn picture(self: *Painter, node: *NodeBase, style: *const ComputedStyle) Error!void {
         const picturing = self.picturing orelse return;
         const element = node.instance();
-        const image = image_sources.svgPicture(element) orelse return;
+        const image = image_sources.svgPicture(element) orelse try picturing.broughtBy(element) orelse return;
         const encoded = image.encoded orelse return;
         const around = (try self.drawing.bounds(node, .identity, .{ .fill = true })) orelse return;
         const box: Rect = .{ .x = around.left, .y = around.top, .width = around.right - around.left, .height = around.bottom - around.top };
