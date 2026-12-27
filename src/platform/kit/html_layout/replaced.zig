@@ -329,7 +329,12 @@ fn uncontained(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSize
         .canvas => natural,
         .iframe => sized(300, 150),
         // One that shows a picture is as large as that (HTML 15.4.1).
-        .embed, .object => if (natural.has_width or natural.has_height or natural.ratio > 0) natural else sized(300, 150),
+        .embed, .object => picture: {
+            if (!natural.has_width and !natural.has_height and natural.ratio <= 0) break :picture sized(300, 150);
+            var own = natural;
+            if (own.has_width and own.has_height and own.height > 0) own.ratio = own.width / own.height;
+            break :picture own;
+        },
         // Its set says how large it is (frames.zig).
         .frame => sized(0, 0),
         .audio => sized(300, 54),
