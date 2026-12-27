@@ -157,12 +157,8 @@ pub const PageSession = struct {
     /// told what the command changed before the client hears that it did, so what
     /// is kept is never older than the last answer.
     pub fn beforeAnswer(self: *PageSession, comptime method: []const u8) void {
-        const kept_by = comptime kept_by: {
-            @setEvalBranchQuota(20_000);
-            break :kept_by keptBy(method);
-        };
-        if (comptime kept_by == null) return;
-        const domain = comptime kept_by.?;
+        if (comptime keptBy(method) == null) return;
+        const domain = comptime keptBy(method).?;
         if (self.keeper == null) return;
         self.changed(domain);
         // An override of the tab is the last session's that set it: another one's no more.
@@ -173,13 +169,14 @@ pub const PageSession = struct {
 
     /// The domain whose state `method` may change: none where that domain keeps nothing,
     /// nor for a command that only asks or does something once, as its name says.
-    fn keptBy(method: []const u8) ?page_domains.Keeps {
+    fn keptBy(comptime method: []const u8) ?page_domains.Keeps {
+        @setEvalBranchQuota(20_000);
         const dot = std.mem.indexOfScalar(u8, method, '.').?;
-        const domain = std.meta.stringToEnum(page_domains.Keeps, method[0..dot]) orelse return null;
+        if (!@hasField(page_domains.Keeps, method[0..dot])) return null;
         for ([_][]const u8{ "get", "capture", "print", "describe", "query", "resolve", "request", "search", "push", "collect", "take", "navigate", "reload", "handle", "create", "load", "bringToFront", "stop", "scroll", "highlight", "crash", "close" }) |verb| {
             if (std.mem.startsWith(u8, method[dot + 1 ..], verb)) return null;
         }
-        return domain;
+        return @field(page_domains.Keeps, method[0..dot]);
     }
 
     /// Devtools thread, the crashed Browser ended (GH #420): the session,
@@ -219,8 +216,8 @@ pub const PageSession = struct {
         var arena_state = std.heap.ArenaAllocator.init(self.allocator);
         defer arena_state.deinit();
         inline for (@typeInfo(page_domains.Handlers).@"struct".decl_names) |name| {
-            if (comptime std.meta.stringToEnum(page_domains.Keeps, name)) |domain| {
-                if (self.kept.get(domain, arena_state.allocator())) |*kept| @field(page_domains.Handlers, name).restore(self, kept);
+            if (comptime @hasField(page_domains.Keeps, name)) {
+                if (self.kept.get(@field(page_domains.Keeps, name), arena_state.allocator())) |*kept| @field(page_domains.Handlers, name).restore(self, kept);
             }
         }
     }
