@@ -6018,10 +6018,14 @@ pub fn build(b: *std.Build) void {
     // at the end of this function; GitHub #105).
     var engine_startup_inputs: std.ArrayList(std.Build.LazyPath) = .empty;
     var startup_copies: std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module) = .empty;
+    const startup_engine = withoutLibraries(b, &startup_copies, crane_graph.engine_impl);
+    // Where the system's own libraries are, in a build for another target: the engine
+    // asks for some, and no other module of these programs knows.
+    if (platform_build.prepareC(target)) |prepare| prepare.module(startup_engine);
     _ = if (engine_startup_tests) |startup_tests| engine.addStartupData(b, .{
         .modules = b.allocator.dupe(std.Build.Module.Import, &.{
             .{ .name = "runtime", .module = withoutLibraries(b, &startup_copies, crane_graph.runtime) },
-            .{ .name = engine.facts.module_name, .module = withoutLibraries(b, &startup_copies, crane_graph.engine_impl) },
+            .{ .name = engine.facts.module_name, .module = startup_engine },
             .{ .name = "interfaces", .module = withoutLibraries(b, &startup_copies, crane_graph.interfaces) },
         }) catch @panic("OOM"),
         .link = if (sanitize_thread_option) plain: {
