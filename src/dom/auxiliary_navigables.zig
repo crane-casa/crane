@@ -180,7 +180,13 @@ pub fn stay(integration: *anyopaque) void {
 /// without prompting to unload", step 7 - what Chrome's
 /// WebContentsImpl::ClosePage does for a closed tab and DevTools'
 /// Target.closeTarget: unload handlers run, beforeunload does not).
-pub const Prompt = enum { prompt, skip };
+pub const Prompt = enum {
+    prompt,
+    skip,
+    /// The documents are asked, and no more: `closed` says that the traversable
+    /// may be closed, which its caller does later, with `skip`.
+    ask,
+};
 
 /// What `definitelyClose` came to.
 pub const CloseOutcome = enum {

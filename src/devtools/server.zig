@@ -885,7 +885,7 @@ pub const Server = struct {
         context.retired = true;
         self.dropNavigateWatches(context);
         // Its listener goes, then the Browser - with no page, at once.
-        browser_side.uninstallAndWaitAborting(context.side, 0);
+        self.uninstallSide(context, 0);
         context.host.end();
     }
 
@@ -975,8 +975,21 @@ pub const Server = struct {
         while (self.lastTargetOf(context)) |target| self.removeTarget(target, true);
         self.ending_renderer = null;
         self.dropNavigateWatches(context);
-        browser_side.uninstallAndWaitAborting(context.side, stopAbortAfterMs(context));
+        self.uninstallSide(context, stopAbortAfterMs(context));
         if (context.owned) context.host.stop();
+    }
+
+    /// `context`'s Browser is about to go: its side stops listening, and every
+    /// session on it ends (browser_side.uninstallAndWaitAborting). So does the page
+    /// half of the session whose command ends the context (`running`), which is freed
+    /// once that command is answered: not through the side, whose Browser is freed by then.
+    fn uninstallSide(self: *Server, context: *targets.Context, abort_after_ms: u32) void {
+        const kept: ?*PageSession = if (self.running_halves.page) |*half| kept: {
+            if (half.side != context.side) break :kept null;
+            half.side = null;
+            break :kept half.page;
+        } else null;
+        browser_side.uninstallAndWaitAborting(context.side, abort_after_ms, kept);
     }
 
     fn freeContext(self: *Server, context: *targets.Context) void {
@@ -990,7 +1003,7 @@ pub const Server = struct {
         if (!context.disposed) {
             context.disposed = true;
             self.endPagesIfEnding(context);
-            browser_side.uninstallAndWaitAborting(context.side, stopAbortAfterMs(context));
+            self.uninstallSide(context, stopAbortAfterMs(context));
             if (context.owned) context.host.stop();
         }
         // Its Profile's slot lets go of the door first (a context's first
@@ -1731,8 +1744,9 @@ pub const Server = struct {
                     // Browser's thread lets go of the rest.
                     fetch_interception.disablePage(t.context.side, page);
                     fetch_interception.release(t.context.side, page, .blocking);
-                    // The context, and its side, stand until the server
-                    // stops (freeContext): finishRunning may post it.
+                    // The side stands until the server stops (freeContext), and
+                    // finishRunning may post to it, where its Browser stands
+                    // (uninstallSide).
                     if (halves_wait) self.running_halves.page = .{ .page = page, .side = t.context.side } else browser_side.DetachTask.post(t.context.side, page);
                 }
             } else if (halves_wait) {
@@ -1744,8 +1758,8 @@ pub const Server = struct {
 
     /// `running`'s halves, let go after its command's answer.
     const RunningHalves = struct {
-        /// A page half: discarded (`side` null: never attached) or detached
-        /// on its Browser's thread.
+        /// A page half: discarded (`side` null: never attached, or ended with
+        /// its Browser) or detached on its Browser's thread.
         page: ?struct { page: *PageSession, side: ?*BrowserSide } = null,
         worker: ?*worker_session.WorkerSession = null,
 
@@ -3077,7 +3091,7 @@ const StopTask = struct {
             c.door.close();
             if (!c.disposed) {
                 c.disposed = true;
-                browser_side.uninstallAndWaitAborting(c.side, stopAbortAfterMs(c));
+                server.uninstallSide(c, stopAbortAfterMs(c));
                 if (c.owned) c.host.stop();
             }
         }

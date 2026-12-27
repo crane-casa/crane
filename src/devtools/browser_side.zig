@@ -1041,20 +1041,24 @@ pub const HoldPopupsTask = struct {
 ///   stop never returned, and every session of every context waited (GH
 ///   #130).
 pub fn uninstallAndWait(side: *BrowserSide) void {
-    uninstallAndWaitAborting(side, 1000);
+    uninstallAndWaitAborting(side, 1000, null);
 }
 
 /// `uninstallAndWait`, a page's script stopped once it has held the
-/// Browser's thread `abort_after_ms` (0: at once).
-pub fn uninstallAndWaitAborting(side: *BrowserSide, abort_after_ms: u32) void {
+/// Browser's thread `abort_after_ms` (0: at once). `kept` ends with the other
+/// sessions and is not freed: the devtools thread still needs its link, and
+/// discards it later.
+pub fn uninstallAndWaitAborting(side: *BrowserSide, abort_after_ms: u32, kept: ?*PageSession) void {
     const Wait = struct {
         side: *BrowserSide,
+        kept: ?*PageSession,
         /// 1 once the uninstall ran, or the Browser went without it.
         done: std.atomic.Value(u32) = .init(0),
 
         fn run(context: ?*anyopaque, browser: *host_bridge.Browser) void {
             _ = browser;
             const self: *@This() = @ptrCast(@alignCast(context.?));
+            if (self.kept) |session| session.endWithBrowser();
             self.side.uninstall();
             self.signal();
         }
@@ -1069,7 +1073,7 @@ pub fn uninstallAndWaitAborting(side: *BrowserSide, abort_after_ms: u32) void {
             futexIo().futexWake(u32, &self.done.raw, 1);
         }
     };
-    var wait: Wait = .{ .side = side };
+    var wait: Wait = .{ .side = side, .kept = kept };
     // False: the Browser has gone, and `drop` ran already.
     if (!host_bridge.postSessionMessage(side.host, &wait, Wait.run, Wait.drop)) return;
     const round_ms = 20;
