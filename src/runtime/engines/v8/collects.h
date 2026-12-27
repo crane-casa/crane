@@ -52,4 +52,9 @@ static First&& collects(First&& first) {
 #define Then(first, ...) Then(collects(first) __VA_OPT__(, ) __VA_ARGS__)
 // An object's, a map's or a template's: one with a single argument is a return value's, and allocates nothing.
 #define Set(first, ...) Set(__VA_OPT__(collects)(first) __VA_OPT__(, ) __VA_ARGS__)
+// The C++ heap asks for a collection, too. No macro sees a name with a template's arguments (`cppgc::MakeGarbageCollected<NodeAnchor>(...)`), so
+// the makers of anchors say it.
+#define CRANE_COLLECTS_HERE(isolate) collects(isolate)
+#else
+#define CRANE_COLLECTS_HERE(isolate) (isolate)
 #endif

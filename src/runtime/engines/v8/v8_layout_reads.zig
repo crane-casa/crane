@@ -69,6 +69,26 @@ comptime {
 /// One word: the address of the V8 handle that holds the wrapper, null when there is none.
 pub const NodeSlot = extern struct { handle: ?*const Tagged };
 
+/// What a node's wrapper points at, as v8_wrapper.cpp has it (NodeAnchor): on the agent's C++ heap, where nothing moves.
+pub const NodeAnchor = extern struct {
+    vtable: usize,
+    /// The node's wrapper slot, or 0; of a spare anchor where V8's table of pointers has it, `entry_bit` in front.
+    slot: usize,
+    /// The wrapper's address while that is young: an odd number. Else how often the node is kept, or, of a spare one, the next.
+    object: usize,
+
+    pub const entry_bit: usize = constant("node_anchor_entry_bit");
+    pub const entry_shift = 1;
+
+    pub inline fn isYoung(self: *const NodeAnchor) bool {
+        return self.object & constant("heap_object_tag") != 0;
+    }
+
+    comptime {
+        std.debug.assert(@offsetOf(NodeAnchor, "slot") == constant("node_anchor_slot_offset") and @offsetOf(NodeAnchor, "object") == constant("node_anchor_object_offset"));
+    }
+};
+
 /// What an argument of type `Node?` is, as far as this file can tell.
 pub const NodeArgument = union(enum) {
     /// null or undefined (WebIDL 3.2.19, a nullable type's conversion).
@@ -552,6 +572,85 @@ pub fn Reads(comptime moved: ?Moved) type {
             const map_word = load(u32, object, @as(usize, placed("object_map_offset")) -% heap_object_tag);
             if (map_word & heap_object_tag != 0) return 0;
             return object +% @as(usize, @bitCast(@as(isize, @as(i32, @bitCast(map_word)) >> smi_shift) * object_alignment));
+        }
+
+        // ============================================================================
+        // An API object with no field, whole (young_nodes.zig)
+        // ============================================================================
+
+        /// What such an object is: its map, its properties, its elements, and where V8's table of pointers has its anchor.
+        const Plain = @Vector(4, u32);
+        const plain_words = @sizeOf(Plain) / @sizeOf(u32);
+        comptime {
+            std.debug.assert(constant("object_map_offset") == 0 and constant("object_cpp_heap_pointer_offset") == 3 * @sizeOf(u32) and wordsWithFields(0) == plain_words);
+        }
+
+        /// (An object's address is a multiple of four, and no more.)
+        inline fn plainAt(address: usize) *align(@sizeOf(u32)) Plain {
+            return @ptrFromInt(address);
+        }
+
+        /// The block that V8 makes its young objects in: V8's LinearAllocationArea.
+        const YoungArea = extern struct { start: usize, next: usize, end: usize };
+
+        /// `Object::Clone` of the object that `prepared` holds, one that nothing wraps, and `Object::Wrap` of the copy with the anchor that
+        /// V8's table has at `entry`: as V8's own compiled code makes an object, by moving the end of what it has made (its
+        /// MainAllocator::AllocateFastUnaligned is the same). 0, with nothing done, for an object with a field, and when the block has no
+        /// room for one more, which is also what V8 says when somebody counts or watches what is made (Heap::DisableInlineAllocation,
+        /// AllocationObserver): it makes that one itself. Nothing collects.
+        pub inline fn copyPlain(isolate: *Isolate, prepared: *const anyopaque, entry: u32) Tagged {
+            const area: *YoungArea = @ptrFromInt(@intFromPtr(isolate) + placed("isolate_young_area_offset"));
+            const at = area.next;
+            const object = objectOfHandle(prepared);
+            if (area.end -% at < @sizeOf(Plain) or wordsOf(object) != plain_words) {
+                @branchHint(.unlikely);
+                return 0;
+            }
+            area.next = at + @sizeOf(Plain);
+            var words = plainAt(object -% heap_object_tag).*;
+            words[plain_words - 1] = entry;
+            plainAt(at).* = words;
+            return at + heap_object_tag;
+        }
+
+        /// `Object::Clone` alone, and of an object with fields as well, as `copyPlain` makes one. 0 also for an object that has properties or
+        /// elements of its own: V8 copies those too.
+        pub inline fn copyPrepared(isolate: *Isolate, prepared: *const anyopaque) Tagged {
+            const area: *YoungArea = @ptrFromInt(@intFromPtr(isolate) + placed("isolate_young_area_offset"));
+            const at = area.next;
+            const object = objectOfHandle(prepared);
+            const from = object -% heap_object_tag;
+            const words = plainAt(from).*;
+            // (What stands for no properties and what stands for no elements are one object of V8's.)
+            const bytes = wordsOf(object) * @sizeOf(u32);
+            if (area.end -% at < bytes or words[1] != words[2]) {
+                @branchHint(.unlikely);
+                return 0;
+            }
+            area.next = at + bytes;
+            plainAt(at).* = words;
+            var done: usize = @sizeOf(Plain);
+            while (done < bytes) : (done += placed("internal_field_size")) {
+                @as(*align(@sizeOf(u32)) u64, @ptrFromInt(at + done)).* = @as(*align(@sizeOf(u32)) const u64, @ptrFromInt(from + done)).*;
+            }
+            return at + heap_object_tag;
+        }
+
+        /// `Object::Wrap` of `object`, an API object that nothing wraps, made a moment ago, with the anchor that V8's table has at `entry`.
+        pub inline fn setTableEntry(object: Tagged, entry: u32) void {
+            @as(*align(@sizeOf(u32)) u32, @ptrFromInt(object +% (placed("object_cpp_heap_pointer_offset") - heap_object_tag))).* = entry;
+        }
+
+        /// Where V8's table of pointers has the anchor of `object`, an API object, living or dead: what `copyPlain` takes.
+        pub inline fn tableEntryOf(object: Tagged) u32 {
+            return load(u32, object, placed("object_cpp_heap_pointer_offset") - heap_object_tag);
+        }
+
+        /// The first of `object`'s words, an API object's: its map, and what stands for its properties and its elements.
+        pub const Shape = struct { map: u32, rest: u64 };
+        pub inline fn shapeOf(object: Tagged) Shape {
+            const words: *align(@sizeOf(u32)) const extern struct { map: u32, rest: u64 align(@sizeOf(u32)) } = @ptrFromInt(object -% heap_object_tag);
+            return .{ .map = words.map, .rest = words.rest };
         }
 
         /// The small integer that `value` is a Number of, or null: -0 is none, and NaN.

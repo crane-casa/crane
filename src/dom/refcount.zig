@@ -1270,6 +1270,18 @@ pub inline fn wrapperLeavesHere(node: *NodeBase) ?bool {
     return null;
 }
 
+/// Whether nothing but the wrapper in `slot` leads to that wrapper's node, or ever will: it is in no tree, and that reference is the last
+/// hold of what is below it. A young collection asks, of a wrapper that script has changed (engines/v8/young_nodes.zig `begins`). False
+/// for a node that another has without a hold of its own - an attribute its element, a shadow root or a template's contents their host.
+pub inline fn onlyItsWrapperHolds(slot: *engine.NodeWrapperSlot) bool {
+    const node = nodeOfWrapperSlot(slot);
+    if (node.rc != NodeBase.rc_one or node.subtree_holds != 1 or node.rc_flags.hosted) return false;
+    return switch (node.node_type) {
+        NodeBase.ELEMENT_NODE, NodeBase.TEXT_NODE, NodeBase.COMMENT_NODE => true,
+        else => false,
+    };
+}
+
 pub noinline fn wrapperLeavesAny(node: *NodeBase) bool {
     const count_before = node.rc;
     if (node.node_type == NodeBase.DOCUMENT_NODE) return false;

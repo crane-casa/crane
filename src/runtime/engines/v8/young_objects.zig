@@ -45,6 +45,13 @@
 //!   marks is marked with all that it leads to, so that what is dead would live until the collection after. Those made while V8 marks
 //!   are settled before it moves things, and live through that collection, as every new object does then.
 //!
+//! ## Isolated worlds
+//!
+//! In a page that has one (protocol_worlds.zig), as every page has that a DevTools client drives, the page's objects are young as in any
+//! other. The world's own wrapper of one has all three from the start. The two are tied by a private property that each has for the other
+//! (protocol_worlds.wrapped), which V8 follows whatever stands beside them; and where the world's was there first, the page's is made the long
+//! way, which ties it (WrapperCache.wrapWaits).
+//!
 //! ## What keeps it true to V8
 //!
 //! `judge` reads two words that no public header of V8's describes: a page's flags, and the map word of an object that a young
@@ -75,7 +82,6 @@ const ffi = @import("ffi.zig");
 const layout = @import("v8_layout.zig");
 const isolate_templates = @import("isolate_templates.zig");
 const protocol_agents = @import("protocol_agents.zig");
-const protocol_worlds = @import("protocol_worlds.zig");
 const wrapper_cache = @import("wrapper_cache.zig");
 const WrapperCache = wrapper_cache.WrapperCache;
 const Cell = wrapper_cache.Cell;
@@ -223,21 +229,18 @@ pub const Names = struct {
 
     /// Whether the wrapper that `record`, one of `cache`'s, was taken for may be young: the next young collection asks about it, and the
     /// record can be named. It may collect.
-    inline fn ready(self: *Names, cache: *WrapperCache, realm: runtime.Context, record: *Cell) bool {
-        if (!self.shared.armed.*) if (!self.arm(cache, realm, record.instance)) return false;
+    inline fn ready(self: *Names, cache: *WrapperCache, record: *Cell) bool {
+        if (!self.shared.armed.*) if (!self.arm(cache, record.instance)) return false;
         const chunk = Chunk.of(record);
         return chunk.number != 0 or self.give(chunk);
     }
 
-    /// The first after a collection. In a Browser that has an isolated world an object may have a wrapper there, which is tied to this
-    /// one (protocol_worlds.wrapped): its objects have all three from the start.
-    ///
-    /// It makes an object of V8's, and that may collect. `instance`, whose wrapper is made next, may hold values for script by then which
-    /// only its wrapper is to trace: an observer has had its callback since the first step of its constructor. So its realm's list of the
-    /// unwrapped has it until it is wrapped (`WrapperCache.tracedByWrapper`), and a full collection empties no hold of its
-    /// (GitHub #1671). Once a collection, where every constructor of such an object would have had to do it for itself.
-    noinline fn arm(self: *Names, cache: *WrapperCache, realm: runtime.Context, instance: *runtime.Instance) bool {
-        if (protocol_worlds.realmMayHaveWorlds(realm)) return false;
+    /// The first after a collection, if no node came before it (young_nodes.zig). It makes an object of V8's, and that may collect.
+    /// `instance`, whose wrapper is made next, may hold values for script by then which only its wrapper is to trace: an observer has had its
+    /// callback since the first step of its constructor. So its realm's list of the unwrapped has it until it is wrapped
+    /// (`WrapperCache.tracedByWrapper`), and a full collection empties no hold of its (GitHub #1671). Once a collection, where every
+    /// constructor of such an object would have had to do it for itself.
+    noinline fn arm(self: *Names, cache: *WrapperCache, instance: *runtime.Instance) bool {
         cache.unwrapped_traced_owners.note(cache.allocator, instance, cache.walks != 0) catch return false;
         return ffi.v8_YoungObjects_Arm(self.isolate);
     }
@@ -269,24 +272,26 @@ pub fn uninstall(isolate: *ffi.Isolate) void {
     storage.young.caches = null;
 }
 
-/// The object V8 made for the construct call `info` is the wrapper of the object `record` was taken for (`WrapperCache.takeCell`), one of
-/// `realm`'s, and young. False with nothing done: it needs all that stands beside a wrapper.
-pub inline fn takeReceiver(cache: *WrapperCache, realm: runtime.Context, info: *const ffi.FunctionCallbackInfo, record: *Cell, made: u32, bits: u32, held: u32) bool {
+/// The object V8 made for the construct call `info` is the wrapper of the object `record` was taken for (`WrapperCache.takeCell`), and
+/// young. False with nothing done: it needs all that stands beside a wrapper.
+pub inline fn takeReceiver(cache: *WrapperCache, info: *const ffi.FunctionCallbackInfo, record: *Cell, made: u32, bits: u32, held: u32) bool {
     const names = cache.names orelse return false;
-    if (!names.ready(cache, realm, record)) return false;
+    if (!names.ready(cache, record)) return false;
     // (Read now: `ready` may have collected.)
     take(names, cache, record, layout.receiverObject(info), made, bits, held);
     return true;
 }
 
-/// A copy of `prepared`, `realm`'s prepared object of its interface, is the wrapper of the object `record` was taken for, and young. False
+/// A copy of `prepared`, its realm's prepared object of its interface, is the wrapper of the object `record` was taken for, and young. False
 /// as `takeReceiver` says.
-pub inline fn takeCopy(cache: *WrapperCache, realm: runtime.Context, prepared: *const ffi.Object, record: *Cell, bits: u32, held: u32) bool {
+pub inline fn takeCopy(cache: *WrapperCache, prepared: *const ffi.Object, record: *Cell, bits: u32, held: u32) bool {
     const names = cache.names orelse return false;
-    if (!names.ready(cache, realm, record)) return false;
-    // (It may collect too, and has the next collection ask about the copy.)
-    const object = ffi.v8_YoungObjects_Copy(names.isolate, prepared);
+    if (!names.ready(cache, record)) return false;
+    // (The second may collect too, and has the next collection ask about the copy.)
+    var object = layout.copyPrepared(names.isolate, prepared);
+    if (object == 0) object = ffi.v8_YoungObjects_Copy(names.isolate, prepared);
     if (object == 0) return false;
+    if (comptime compared) invariant.assert(ffi.v8_Debug_IsCopy(names.isolate, prepared, object), @src());
     take(names, cache, record, object, 0, bits, held);
     return true;
 }
@@ -510,8 +515,8 @@ pub fn collectionOver(isolate: *ffi.Isolate, full: bool) void {
     }.visit);
 }
 
-/// None is young from here: V8 begins to mark for a full collection or is about to move what lives, the agent ends, or it has an isolated
-/// world (v8_wrapper.cpp settleYoungObjects).
+/// None is young from here: V8 begins to mark for a full collection or is about to move what lives, or the agent ends (v8_wrapper.cpp
+/// settleYoungObjects).
 fn settleAll(data: ?*anyopaque) callconv(.c) void {
     const names: *Names = @ptrCast(@alignCast(data.?));
     each(names, 0, {}, struct {
