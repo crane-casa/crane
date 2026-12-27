@@ -19,8 +19,9 @@
 //!
 //! A program has such names in its texts too: `@typeName`, `@src().fn_name`, what a check
 //! says that was made while compiling. There the number is that of the function or the
-//! structure as well, in as many digits as before. Only what is a name in the file is one
-//! in a text: whatever else looks like it stays as it is.
+//! structure as well, in as many digits as before. And its debug information has them all.
+//! Only what is a name in the file is one in a text: whatever else looks like it stays as
+//! it is.
 
 const std = @import("std");
 const records = @import("records.zig");
@@ -72,11 +73,12 @@ const Number = struct {
     }
 };
 
-/// The names, one after the other, and the texts of the program that have one of the compiler's
-/// numbers in them, by the constant's number.
+/// The names, one after the other, and the texts that have one of the compiler's numbers in them:
+/// those of the program by the constant's number, and those of its metadata by theirs.
 pub const Names = struct {
     text: []const u8,
     texts: std.AutoHashMapUnmanaged(u32, []const u8) = .empty,
+    in_metadata: std.AutoHashMapUnmanaged(u32, []const u8) = .empty,
 };
 
 /// Makes the names of all of the splitter's `named`, each of which gets its place in them.
@@ -493,6 +495,23 @@ const Namer = struct {
                 if (self.functions.get(run)) |function| writeDigits(digits, self.numbers[function]) else if (self.structures.get(run)) |new| writeDigits(digits, new);
             }
             try names.texts.put(arena, constant, is);
+        }
+        for (s.texts.items, 0..) |place, i| {
+            const was = s.reader.bytes[@intCast(place.at)..][0..@intCast(place.len)];
+            if (Number.next(was, 0) == null) continue;
+            var is: std.ArrayList(u8) = .empty;
+            var from: usize = 0;
+            while (Number.next(was, from)) |number| : (from = number.to) {
+                const run = number.run(was);
+                try is.appendSlice(arena, was[from..number.from]);
+                if (self.functions.get(run)) |function| {
+                    writeDigits(try is.addManyAsSlice(arena, digits_of_number), self.numbers[function]);
+                } else if (self.structures.get(run)) |new| {
+                    writeDigits(try is.addManyAsSlice(arena, digits_of_structure), new);
+                } else try is.appendSlice(arena, was[number.from..number.to]);
+            }
+            try is.appendSlice(arena, was[from..]);
+            try names.in_metadata.put(arena, @intCast(i), is.items);
         }
         return names;
     }

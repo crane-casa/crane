@@ -406,7 +406,8 @@ pub const Checker = struct {
     groups: std.ArrayList(u64) = .empty,
     lists: std.ArrayList(u64) = .empty,
     constants: std.ArrayList(u64) = .empty,
-    texts: std.ArrayList(u64) = .empty,
+    /// The texts of the metadata as they are, in the file's memory.
+    texts: std.ArrayList([]const u8) = .empty,
     metadata: std.ArrayList(u64) = .empty,
     /// The lists of metadata that have a name, and their names, in their order.
     named_metadata: std.ArrayList(u64) = .empty,
@@ -536,6 +537,22 @@ pub const Checker = struct {
                 letter.* = '0';
             };
         }
+    }
+
+    /// Whether a part may have `is` for the text `was` of the metadata: with another number where
+    /// the file has a name with that one.
+    fn mayBeText(self: *const Checker, was: []const u8, is: []const u8) bool {
+        var i: usize = 0;
+        var j: usize = 0;
+        while (numberAt(was, i)) |place| {
+            if (!std.mem.startsWith(u8, is[j..], was[i..place[0]])) return false;
+            j += place[0] - i;
+            const first = j;
+            while (j < is.len and std.ascii.isDigit(is[j])) j += 1;
+            if (j == first or (!self.runs.contains(runOf(was, place)) and !std.mem.eql(u8, was[place[0]..place[1]], is[first..j]))) return false;
+            i = place[1];
+        }
+        return std.mem.eql(u8, was[i..], is[j..]);
     }
 
     fn checkPart(self: *Checker, part: *const Part) !?Wrong {
@@ -811,7 +828,10 @@ pub const Checker = struct {
             const values = record.values;
             if (record.code == of_metadata.texts) {
                 for (try textsOf(arena, record) orelse return .{ "texts of another length", texts }) |text| {
-                    if (!try self.same(&self.texts, if (numbers) |n| placeOf(n.part.texts, texts) else null, hashOf(0, text))) return .{ "a text is another", texts };
+                    if (numbers) |n| {
+                        const place = placeOf(n.part.texts, texts);
+                        if (place >= self.texts.items.len or !self.mayBeText(self.texts.items[place], text)) return .{ "a text is another", texts };
+                    } else try self.texts.append(arena, text);
                     texts += 1;
                 }
                 continue;

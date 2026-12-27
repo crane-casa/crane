@@ -1266,18 +1266,21 @@ pub const Splitter = struct {
         try leaveBlock(w, in.width, head);
     }
 
+    /// A text of the metadata as the parts have it.
+    fn textOf(self: *const Splitter, i: u32) []const u8 {
+        const place = self.texts.items[i];
+        return self.names.?.in_metadata.get(i) orelse self.reader.bytes[@intCast(place.at)..][0..@intCast(place.len)];
+    }
+
     /// The texts of the metadata: how many, where the first begins, and in one piece their
     /// lengths and then they.
     fn writeTexts(self: *Splitter, width: u7) Error!void {
         var bytes: Writer = .{ .gpa = self.arena, .bytes = self.together };
         bytes.bytes.clearRetainingCapacity();
-        for (self.mine.texts.taken.items) |i| try bytes.vbr(self.texts.items[i].len, 6);
+        for (self.mine.texts.taken.items) |i| try bytes.vbr(self.textOf(i).len, 6);
         try bytes.alignWord();
         const first = bytes.bytes.items.len;
-        for (self.mine.texts.taken.items) |i| {
-            const text = self.texts.items[i];
-            try bytes.raw(self.reader.bytes[@intCast(text.at)..][0..@intCast(text.len)]);
-        }
+        for (self.mine.texts.taken.items) |i| try bytes.raw(self.textOf(i));
         self.together = bytes.bytes;
         try self.metadata.abbreviations.writeWithBlob(&self.out, width, self.texts_abbreviation, &.{ records.metadata_code.strings, self.mine.texts.count(), first }, self.together.items);
     }

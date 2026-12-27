@@ -102,11 +102,12 @@ fn everything(arena: Allocator) ![]const u8 {
     var of_place = [_]Builder.Attribute.Index{ try b.attr(.{ .@"align" = .wrap(.fromByteUnits(16)) }), try b.attr(.nonnull), try b.attr(.{ .elementtype = named }) };
     const attributes = try b.fnAttrs(&.{ try b.attrs(&of_function), .none, .none, try b.attrs(&of_place) });
     var functions: [2]Builder.Function.Index = undefined;
-    for (&functions, [_][]const u8{ "first", "second" }) |*f, name| {
+    for (&functions, [_][]const u8{ "first", "everything.second__func_77" }) |*f, name| {
         f.* = try b.addFunction(unary, try b.strtabString(name), .default);
         f.setAttributes(attributes, &b);
     }
-    functions[1].setLinkage(.linkonce_odr, &b);
+    functions[0].setLinkage(.linkonce_odr, &b);
+    functions[1].setLinkage(.internal, &b);
     const clean = try b.addFunction(nothing_back, try b.strtabString("clean"), .default);
     const print = try b.addFunction(many, try b.strtabString("print"), .default);
 
@@ -148,7 +149,7 @@ fn everything(arena: Allocator) ![]const u8 {
 
     for (functions, 0..) |f, i| {
         const line: u32 = @intCast(10 * i + 1);
-        const subprogram = try b.debugSubprogram(file, try b.metadataString(if (i == 0) "first" else "second"), null, line, line, try b.debugSubroutineType(try b.metadataTuple(&.{ int, int })), .{ .di_flags = .{ .StaticMember = true }, .sp_flags = .{ .Definition = true } }, unit);
+        const subprogram = try b.debugSubprogram(file, try b.metadataString(if (i == 0) "first" else "second__func_77"), try b.metadataString(if (i == 0) "first" else "everything.second__func_77"), line, line, try b.debugSubroutineType(try b.metadataTuple(&.{ int, int })), .{ .di_flags = .{ .StaticMember = true }, .sp_flags = .{ .Definition = true } }, unit);
         f.setSubprogram(subprogram, &b);
         var wip: Builder.WipFunction = try .init(&b, .{ .function = f, .strip = false });
         defer wip.deinit();
@@ -297,6 +298,13 @@ test "a file with every kind of record is its parts" {
         try expectParts(text, made);
         // The assembly is in the program once.
         for (made.parts, 0..) |part, i| try testing.expectEqual(@as(usize, @intFromBool(i == 0)), try recordsOf(part.text, split.module_code.assembly));
+        // The debug information has the name that the function has.
+        const new_name = for (made.names) |name| {
+            if (std.mem.startsWith(u8, name, "everything.second__func_")) break name;
+        } else return error.NoName;
+        var said: usize = 0;
+        for (made.parts) |part| said += std.mem.count(u8, part.text, new_name);
+        try testing.expect(said >= 2 and !std.mem.endsWith(u8, new_name, "_77"));
         // Each part has the metadata of its own functions and variables.
         if (count == 1) all = made.parts[0] else for (made.parts) |part| try testing.expect(part.texts.len < all.texts.len and part.metadata.len < all.metadata.len);
     }
