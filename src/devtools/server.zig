@@ -2354,6 +2354,10 @@ pub const Server = struct {
             // URL stands for it, Chrome's fallback); a same-document
             // navigation keeps the title.
             .navigated => |e| if (self.pageTargetOf(context, e.navigable)) |page| {
+                if (e.group) |number| page.page_number = number;
+                // Chrome's order: the workers of the page that was left, then
+                // the page's own news.
+                self.letGoOfWorkers(page);
                 for ([_]?*targets.Target{ page, page.partner }) |maybe| {
                     const t = maybe orelse continue;
                     targets.setUrl(self.allocator, t, e.url) catch continue;
@@ -2365,7 +2369,7 @@ pub const Server = struct {
                     self.targetChanged(t);
                 }
                 if (e.cross_document) {
-                    self.rematchServiceWorkers(page);
+                    self.rematchWorkers(page);
                     // Its sessions wait for its new origin's service workers.
                     self.updateWorkerHolds();
                 }
@@ -2995,6 +2999,7 @@ pub const Server = struct {
                 target.parent_id = owner.id;
             } else if (self.pageTargetOf(context, relay.tab)) |page| {
                 target.parent_id = page.id;
+                target.page_number = page.page_number;
             }
             if (relay.frame != 0) target.parent_frame_id = ids.frameId(context.side.token, relay.frame);
         }
@@ -3045,17 +3050,17 @@ pub const Server = struct {
     }
 
     /// Whether session `s` auto-attaches the worker `target` (Chrome's
-    /// auto-attachers): a dedicated worker on its page's sessions - a nested
-    /// one on its owner worker's - and shared and service workers on browser
-    /// sessions; each with Target.setAutoAttach on and a filter that takes
-    /// the worker's type.
+    /// auto-attachers): a dedicated worker on its page's sessions, while the
+    /// tab shows that page - a nested one on its owner worker's - and shared
+    /// and service workers on browser sessions; each with Target.setAutoAttach
+    /// on and a filter that takes the worker's type.
     pub fn autoAttachesWorker(s: *targets.Session, target: *targets.Target) bool {
         if (!s.auto_attach.enabled or !s.auto_attach.filter.matches(target.type)) return false;
         return switch (target.type) {
             .worker => if (target.parent_target) |owner|
                 s.kind == .worker and s.target == owner
             else
-                s.kind == .page and s.target != null and s.target.?.context == target.context and s.target.?.tab == target.tab,
+                s.kind == .page and s.target != null and s.target.?.context == target.context and s.target.?.tab == target.tab and s.target.?.page_number == target.page_number,
             .shared_worker => s.kind == .browser and s.target == null,
             .service_worker => (s.kind == .browser and s.target == null) or pageHasOriginOf(s, target),
             else => false,
@@ -3088,34 +3093,51 @@ pub const Server = struct {
     /// service workers of its new origin - not waiting, as Chrome reports
     /// them - and lets go of those of another.
     ///
-    /// Those of another go first, and each is found afresh: with a session its
-    /// children go, and one of them may be the page's too, with a session on
-    /// the worker of its own (GitHub #1853). So does Chromium
-    /// (content/browser/devtools/protocol/target_handler.cc
-    /// SetAttachedTargetsOfType: "Detaching a target ... can synchronously
-    /// dispose child sessions").
-    fn rematchServiceWorkers(self: *Server, page: *targets.Target) void {
-        while (for (self.sessions.items) |s| {
-            if (sessionOnLeftWorker(s, page)) break s;
-        } else null) |s| self.detach(s, true);
+    /// The dedicated workers of the page too (GitHub #1959). One that the
+    /// back/forward cache keeps has its workers still, and they are the tab's
+    /// no more: Chrome 160 detaches a client's sessions from them. It does not
+    /// attach again when the page is shown again, and its client does not know
+    /// then that a worker runs in the page; here it has a session on that one
+    /// too, as after a load (wpt-results/lanes/cmds1/evidence/hunt/
+    /// workerkept.txt; Firefox and Safari have no such protocol).
+    fn rematchWorkers(self: *Server, page: *targets.Target) void {
+        self.letGoOfWorkers(page);
         // An attach takes no session away.
         var at: usize = 0;
         while (at < self.sessions.items.len) : (at += 1) {
             const s = self.sessions.items[at];
             if (s.kind != .page or s.target != page) continue;
             for (self.target_list.items) |t| {
-                if (t.type != .service_worker or !t.started or !autoAttachesWorker(s, t) or self.alreadyAttachedBy(s, t)) continue;
+                if ((t.type != .service_worker and t.type != .worker) or !t.started or !autoAttachesWorker(s, t) or self.alreadyAttachedBy(s, t)) continue;
                 _ = self.attach(s, t, false) catch continue;
             }
         }
     }
 
-    /// Whether `s` is on a service worker that a session of `page`, its parent, attaches by itself no more.
+    /// The sessions of `page` let go of the workers that are its own no more.
+    ///
+    /// Each is found afresh: with a session its children go, and one of them
+    /// may be the page's too, with a session on the worker of its own
+    /// (GitHub #1853). So does Chromium
+    /// (content/browser/devtools/protocol/target_handler.cc
+    /// SetAttachedTargetsOfType: "Detaching a target ... can synchronously
+    /// dispose child sessions").
+    fn letGoOfWorkers(self: *Server, page: *targets.Target) void {
+        while (for (self.sessions.items) |s| {
+            if (sessionOnLeftWorker(s, page)) break s;
+        } else null) |s| self.detach(s, true);
+    }
+
+    /// Whether `s` is on a worker that a session of `page`, its parent, attaches by itself no more.
     fn sessionOnLeftWorker(s: *targets.Session, page: *targets.Target) bool {
         const parent = s.parent orelse return false;
         const target = s.target orelse return false;
-        return parent.kind == .page and parent.target == page and parent.auto_attach.enabled and
-            target.type == .service_worker and target.started and !autoAttachesWorker(parent, target);
+        if (parent.kind != .page or parent.target != page or !parent.auto_attach.enabled) return false;
+        return switch (target.type) {
+            .service_worker => target.started and !autoAttachesWorker(parent, target),
+            .worker => target.parent_target == null and target.page_number != page.page_number,
+            else => false,
+        };
     }
 
     pub fn alreadyAttachedBy(self: *Server, parent: *targets.Session, target: *targets.Target) bool {
