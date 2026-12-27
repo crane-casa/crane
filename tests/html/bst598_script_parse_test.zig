@@ -398,7 +398,7 @@ const Waiting = struct {
 test "a script that the speculative parser fetched is parsed before the parser comes to it, once" {
     const script = try libraryThen(60_000, "ran('large');");
     defer testing.allocator.free(script);
-    const Case = struct { what: []const u8, behind: []const u8, held: bool = false, begun: u32 = 1, says: []const u8 = "first,large,after" };
+    const Case = struct { what: []const u8, before: []const u8 = "", behind: []const u8, held: bool = false, begun: u32 = 1, says: []const u8 = "first,large,after" };
     const cases = [_]Case{
         .{ .what = "the parser waits for it when it comes", .behind = "<script src='/large.js'></script>" },
         .{ .what = "it is another origin's", .behind = "<script src='http://other.test/large.js'></script>" },
@@ -407,10 +407,13 @@ test "a script that the speculative parser fetched is parsed before the parser c
         .{ .what = "nobody waits for it", .behind = "<script src='/large.js' async></script>", .says = "first,after,large" },
         .{ .what = "nor has its parse ended", .behind = "<script src='/large.js' async></script>", .held = true, .says = "first,after,large" },
         .{ .what = "two of them", .behind = "<script src='/large.js'></script><script src='/large2.js'></script>", .begun = 2, .says = "first,large,large,after" },
+        .{ .what = "a link preloads it, which the parser has come to", .before = "<link rel=preload as=script href='/large.js'>", .behind = "<script src='/large.js'></script>" },
+        .{ .what = "a link preloads it, which the speculative parser finds", .behind = "<link rel=preload as=script href='/large.js'><script src='/large.js'></script>" },
+        .{ .what = "a link preloads another origin's, asked for as its script is", .before = "<link rel=preload as=script href='http://other.test/large.js' crossorigin>", .behind = "<script src='http://other.test/large.js' crossorigin></script>" },
     };
     for (cases) |case| {
         errdefer std.debug.print("{s}\n", .{case.what});
-        const inner = try std.fmt.allocPrint(testing.allocator, "<!doctype html><body><script>globalThis.seen = []; globalThis.ran = (what) => seen.push(what);</script><script src='/first.js'></script>{s}<script>seen.push('after');</script>", .{case.behind});
+        const inner = try std.fmt.allocPrint(testing.allocator, "<!doctype html>{s}<body><script>globalThis.seen = []; globalThis.ran = (what) => seen.push(what);</script><script src='/first.js'></script>{s}<script>seen.push('after');</script>", .{ case.before, case.behind });
         defer testing.allocator.free(inner);
         const routes = [_]http.Route{
             .{ .path = "/first.js", .body = "ran('first');", .held = true },
@@ -452,6 +455,31 @@ test "a script that the speculative parser fetched is parsed before the parser c
         try testing.expectEqual(case.begun, gate.reached.load(.acquire));
         try waiting.turnUntilNoneIsKept();
     }
+}
+
+test "a script that is preloaded once the page has been parsed is not parsed before somebody has a script element for it" {
+    const script = try libraryThen(60_000, "ran('large');");
+    defer testing.allocator.free(script);
+    const routes = [_]http.Route{.{ .path = "/large.js", .body = script }};
+    const page = try Page.open(testing.allocator, &routes, listening);
+    defer page.close();
+    try loop_settle.settle(page.browser);
+    var gate: Gate = .{};
+    gate.close(page.browser);
+    defer crane_test_hold_script_streams(page.browser.getAgent().?, null);
+    defer gate.open();
+    const context = page.browser.current_context orelse return error.NoPage;
+    // Nothing would say when to let go of one that never comes.
+    try context.runScript("const link = document.createElement('link'); link.rel = 'preload'; link.as = 'script'; link.href = '/large.js'; link.onload = () => seen.push('preloaded'); document.head.append(link);");
+    try loop_settle.settle(page.browser);
+    try testing.expectEqual(@as(u32, 0), gate.reached.load(.acquire));
+    gate.open();
+    try context.runScript("const script = document.createElement('script'); script.src = '/large.js'; document.head.append(script);");
+    try loop_settle.settle(page.browser);
+    try testing.expectEqual(@as(u32, 1), gate.reached.load(.acquire));
+    const said = try page.said();
+    defer testing.allocator.free(said);
+    try testing.expect(std.mem.endsWith(u8, said, "preloaded\nlarge /large.js complete"));
 }
 
 test "of more scripts than may be parsed at a time each has its turn, before the parser comes to it" {
