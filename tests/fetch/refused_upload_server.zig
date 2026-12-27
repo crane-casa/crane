@@ -73,6 +73,8 @@ pub const Request = struct {
     method_len: usize = 0,
     path_buf: [96]u8 = undefined,
     path_len: usize = 0,
+    authority_buf: [96]u8 = undefined,
+    authority_len: usize = 0,
     /// The body's bytes that came, and their hash.
     received: usize = 0,
     hash: std.hash.Wyhash = .init(0),
@@ -86,6 +88,11 @@ pub const Request = struct {
 
     pub fn path(self: *const Request) []const u8 {
         return self.path_buf[0..self.path_len];
+    }
+
+    /// The host that it asks for.
+    pub fn authority(self: *const Request) []const u8 {
+        return self.authority_buf[0..self.authority_len];
     }
 
     pub fn digest(self: *const Request) u64 {
@@ -102,8 +109,16 @@ pub const Request = struct {
             self.path_len = @min(value.len, self.path_buf.len);
             @memcpy(self.path_buf[0..self.path_len], value[0..self.path_len]);
         }
+        if (std.mem.eql(u8, name, ":authority")) {
+            self.authority_len = @min(value.len, self.authority_buf.len);
+            @memcpy(self.authority_buf[0..self.authority_len], value[0..self.authority_len]);
+        }
     }
 };
+
+/// The status of an answer to a request that no test asked for: whoever
+/// hears it for an answer of its own says so.
+pub const other_status = 203;
 
 pub const Options = struct {
     reason: Reason = .refused_stream,
@@ -170,6 +185,8 @@ pub const Server = struct {
     released: std.atomic.Value(bool) = .init(false),
     /// Uploads that were taken are answered (else they wait).
     answers_uploads: std.atomic.Value(bool) = .init(true),
+    /// Requests that no test asked for are answered too.
+    answers_others: std.atomic.Value(bool) = .init(false),
     stop: std.atomic.Value(bool) = .init(false),
     accepted: std.atomic.Value(u32) = .init(0),
     /// Connections with a lower number are to end, and how many have ended by
@@ -183,6 +200,8 @@ pub const Server = struct {
     refusals: std.atomic.Value(u32) = .init(0),
     /// Uploads that came whole and were taken.
     taken: std.atomic.Value(u32) = .init(0),
+    /// Requests for a path that no test asked for.
+    others: std.atomic.Value(u32) = .init(0),
     /// Every request, in the order they came, behind `log_lock`: one that
     /// sleeps, since twenty connections' threads take it for each piece of a
     /// body, and may be more than the host has processors for.
@@ -264,6 +283,14 @@ pub const Server = struct {
         self.lock();
         defer self.unlock();
         return self.log_len;
+    }
+
+    /// A copy of the first request that no test asked for.
+    pub fn firstOther(self: *Server) ?Request {
+        self.lock();
+        defer self.unlock();
+        for (self.log[0..self.log_len]) |*request| if (isOther(request.path())) return request.*;
+        return null;
     }
 
     pub fn deinit(self: *Server) void {
@@ -359,6 +386,11 @@ fn isEarly(path: []const u8) bool {
 
 fn isStuck(path: []const u8) bool {
     return std.mem.startsWith(u8, path, stuck_prefix);
+}
+
+/// A path that no test asks for: every one of theirs has a name.
+fn isOther(path: []const u8) bool {
+    return path.len <= 1;
 }
 
 const Stream = struct {
@@ -549,9 +581,9 @@ const Connection = struct {
         };
         for (streams) |*stream| if (stream.state == .to_answer) {
             const path = stream.request.path();
-            const may = if (isUpload(path)) self.server.answers_uploads.load(.acquire) else if (isHeld(path)) self.server.released.load(.acquire) else true;
+            const may = if (isUpload(path)) self.server.answers_uploads.load(.acquire) else if (isHeld(path)) self.server.released.load(.acquire) else if (isOther(path)) self.server.answers_others.load(.acquire) else true;
             if (!may) continue;
-            const fields = [_]ng.Nv{ .of(":status", "200"), .of("content-length", "2") };
+            const fields = [_]ng.Nv{ .of(":status", if (isOther(path)) std.fmt.comptimePrint("{d}", .{other_status}) else "200"), .of("content-length", "2") };
             const provider: ng.DataProvider = .{ .source = .{ .ptr = null }, .read_callback = readOk };
             _ = ng.nghttp2_submit_response2(session, stream.id, &fields, fields.len, &provider);
             stream.state = .over;
@@ -630,6 +662,7 @@ const Connection = struct {
         const ends = frame.flags & ng.FLAG_END_STREAM != 0;
         if (frame.type == ng.HEADERS) {
             const stream = self.streamOf(frame.stream_id) orelse return 0;
+            if (isOther(stream.request.path())) _ = self.server.others.fetchAdd(1, .acq_rel);
             if (isStuck(stream.request.path())) {
                 stream.state = .taking;
                 _ = ng.nghttp2_session_set_local_window_size(session, ng.FLAG_NONE, stream.id, 16 * 1024 * 1024);
@@ -724,6 +757,7 @@ const Connection = struct {
                     body_len = std.fmt.parseInt(usize, std.mem.trim(u8, line[colon + 1 ..], " \t"), 10) catch return;
                 }
             }
+            if (isOther(request.path())) _ = self.server.others.fetchAdd(1, .acq_rel);
             // What came after the head is the body's first part, or the next
             // request's.
             var rest = buffer[end + 4 .. len];
