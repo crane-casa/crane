@@ -249,6 +249,59 @@ test "a BroadcastChannel reaches a page in another process, after what was store
     try one.expect(fixture.client, "heard.then((e) => e.data)", "from a worker");
 }
 
+test "a Web Lock is held by one page at a time, in whichever process, and a page that closes lets go of its own" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{.{ "/", "page", "" }});
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const one: Tab = try .open(fixture.client, allocator);
+    defer one.deinit();
+    const two: Tab = try .open(fixture.client, allocator);
+    defer two.deinit();
+    try testing.expect(try processOf(fixture.server, one.target) != try processOf(fixture.server, two.target));
+    for ([_]Tab{ one, two }) |tab| {
+        try tab.navigateIn(fixture.client, site, "/");
+        try tab.expect(fixture.client, loaded ++ "'loaded')", "loaded");
+    }
+    try one.expect(fixture.client, "new Promise((r) => navigator.locks.request('printer', (lock) => { r(lock.mode); return new Promise(() => {}); }))", "exclusive");
+    try two.expect(fixture.client, "navigator.locks.request('printer', { ifAvailable: true }, (lock) => String(lock))", "null");
+    try two.expect(fixture.client, "(globalThis.waits = navigator.locks.request('printer', () => 'mine'), navigator.locks.query().then((s) => [s.held.length, s.pending.length, s.held[0].name].join()))", "1,1,printer");
+    var buffer: [96]u8 = undefined;
+    (try send(fixture.client, "Target.closeTarget", try std.fmt.bufPrint(&buffer, "{{\"targetId\":\"{s}\"}}", .{one.target}), "")).deinit();
+    try two.expect(fixture.client, "waits", "mine");
+}
+
+test "a blob URL that a page made is read and revoked by a page of its site in another process, and goes with its page" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{.{ "/", "page", "" }});
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const one: Tab = try .open(fixture.client, allocator);
+    defer one.deinit();
+    const two: Tab = try .open(fixture.client, allocator);
+    defer two.deinit();
+    try testing.expect(try processOf(fixture.server, one.target) != try processOf(fixture.server, two.target));
+    for ([_]Tab{ one, two }) |tab| {
+        try tab.navigateIn(fixture.client, site, "/");
+        try tab.expect(fixture.client, loaded ++ "'loaded')", "loaded");
+    }
+    const read = "fetch(localStorage.url).then(async (r) => r.headers.get('content-type') + ' ' + await r.text(), (e) => e.name)";
+    try one.expect(fixture.client, "(localStorage.url = URL.createObjectURL(new Blob(['ink'], { type: 'image/x' })), 'made')", "made");
+    try two.expect(fixture.client, read, "image/x ink");
+    try two.expect(fixture.client, "(globalThis.kept = new Request(localStorage.url), URL.revokeObjectURL(localStorage.url), 'revoked')", "revoked");
+    try two.expect(fixture.client, read, "TypeError");
+    try two.expect(fixture.client, "fetch(kept).then((r) => r.text())", "ink");
+    // Its page's end is its own.
+    try one.expect(fixture.client, "(localStorage.url = URL.createObjectURL(new Blob(['more'], { type: 'image/x' })), 'made')", "made");
+    try two.expect(fixture.client, read, "image/x more");
+    try one.navigate(fixture.client, "about:blank");
+    try two.expect(fixture.client, read, "TypeError");
+}
+
 test "a client's word for a permission is every page's, in whichever process, and a page's own answer too" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const allocator = testing.allocator;
