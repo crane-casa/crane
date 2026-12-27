@@ -1090,8 +1090,9 @@ pub fn captureScreenshot(session: *PageSession, params: P.captureScreenshot.Para
     } else if (params.captureBeyondViewport orelse false) {
         area = .{ .x = -m.x, .y = -m.y, .width = m.page_width, .height = m.page_height };
     } else scale *= seen.scale;
-    // A client's numbers are any there are: what no picture has is refused, and a place that is further than any page is brought nearer.
-    const furthest = 1 << 30;
+    // A client's numbers are any there are: what no picture has is refused, and a place further away than any page reaches is brought nearer, to where a
+    // display list's numbers (f32) still tell two pixels apart.
+    const furthest = 1 << 24;
     const too_large = "The screenshot is too large for its format.";
     if (!(area.width <= furthest and area.height <= furthest)) return session.fail(too_large);
     if (!(@round(area.width * scale) * @round(area.height * scale) <= @import("html").page_picture.most_pixels)) return session.fail(too_large);
