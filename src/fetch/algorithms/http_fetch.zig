@@ -888,7 +888,8 @@ pub const LocationError = error{ OutOfMemory, InvalidLocation };
 ///
 /// Returns null when there is no `Location` header, an owned serialized URL
 /// otherwise, and `error.InvalidLocation` for the spec's "failure": more than
-/// one `Location` value, or one that does not parse against the response's URL.
+/// one `Location` value, or one that does not parse against the response's URL
+/// (`request_url`, the request's current one, for a response with none).
 pub fn locationUrl(allocator: Allocator, response: *InternalResponse, request_url: []const u8) LocationError!?[]u8 {
     // Step 1: If response's status is not a redirect status, return null.
     if (!internal_response.isRedirectStatus(response.status)) return null;
@@ -904,12 +905,13 @@ pub fn locationUrl(allocator: Allocator, response: *InternalResponse, request_ur
     }
     const raw = value orelse return null;
 
-    // Step 3: parse location with response's URL.
-    var base_record: ?url_record.URLRecord = null;
+    // Step 3: parse location with response's URL. The response that a service
+    // worker's script makes has none, and by the letter an address that is not
+    // whole fails there. It is taken below the request's current URL, as the
+    // script means it and as Chrome 160, Firefox 162 and Safari 27.3 do
+    // ([ruling cmds1-46], GitHub #1748; docs/deviations.md).
+    var base_record: ?url_record.URLRecord = basic_parser.parse(allocator, response.url() orelse request_url, null) catch null;
     defer if (base_record) |*b| b.deinit();
-    if (response.url()) |base| {
-        base_record = basic_parser.parse(allocator, base, null) catch null;
-    }
 
     var parsed = basic_parser.parse(
         allocator,
@@ -3140,6 +3142,22 @@ test "locationUrl - relative, absolute, missing, duplicated, and the inherited f
     // Not a redirect status: null, whatever the headers say.
     response.status = 200;
     try std.testing.expect((try locationUrl(allocator, response, "http://a.test/")) == null);
+}
+
+test "locationUrl - of a response with no URL of its own, which a script made" {
+    const allocator = std.testing.allocator;
+    const response = try InternalResponse.init(allocator);
+    defer response.deinit();
+    response.status = 302;
+    try response.header_list.append("Location", "next");
+    const asked = (try locationUrl(allocator, response, "http://a.test/dir/page?q#frag")).?;
+    defer allocator.free(asked);
+    try std.testing.expectEqualStrings("http://a.test/dir/next#frag", asked);
+    // One from the network is below its own URL, wherever the request is by now.
+    try response.addUrl("http://b.test/other/page");
+    const own = (try locationUrl(allocator, response, "http://a.test/dir/page")).?;
+    defer allocator.free(own);
+    try std.testing.expectEqualStrings("http://b.test/other/next", own);
 }
 
 test "HTTP fetch step 4.4: a CORS-tainted response - a 304 too - must pass the CORS check" {
