@@ -28,7 +28,7 @@ fn next(two: *ends.Two, way: Way) !void {
             const from = two.mine.rec.log.items.len;
             @import("platform").killPageProcess(process);
             _ = try two.mine.untilEnded(from);
-            try two.mine.comesBack();
+            try two.mine.comesBack("/plain");
             try two.mine.navigate("/echo");
         },
         .left => {
@@ -96,7 +96,7 @@ test "what a page did to its tab's history in its last moment is there in the ta
 
     @import("platform").killPageProcess(try two.processOf(page.target));
     _ = try page.untilEnded(from);
-    try page.comesBack();
+    try page.comesBack("/next?second");
     try testing.expectEqualStrings("?second 2", try page.evaluate("location.search + ' ' + history.length"));
     _ = try page.evaluate("new Promise((r) => { onpopstate = (e) => r('popped'); history.back(); })");
     try testing.expectEqualStrings("?first first", try page.evaluate("location.search + ' ' + history.state?.turn"));
@@ -110,7 +110,7 @@ test "a popup that its opener can reach shares its process: both end, and each i
     const page = &two.mine;
     const from = page.rec.log.items.len;
     _ = try page.evaluate("globalThis.popup = open('/next'); 'opened'");
-    const made = page.rec.at(try page.rec.awaitEvent("Target.targetCreated", "", from, &.{.{ .path = "params.targetInfo.type", .equals = "page" }}));
+    const made = page.rec.at(try page.rec.awaitEvent("Target.targetCreated", "", from, &.{ .{ .path = "params.targetInfo.type", .equals = "page" }, .{ .path = "params.targetInfo.openerId", .equals = page.target } }));
     const popup = cdp.stringAt(made, "params.targetInfo.targetId").?;
     const process = try two.processOf(page.target);
     try testing.expectEqual(process, try two.processOf(popup));
@@ -118,5 +118,5 @@ test "a popup that its opener can reach shares its process: both end, and each i
     _ = try page.untilEnded(from);
     _ = try page.rec.awaitEvent("Target.targetCrashed", "", from, &.{.{ .path = "params.targetId", .equals = popup }});
     try two.untilGone(process);
-    try page.comesBack();
+    try page.comesBack("/plain");
 }

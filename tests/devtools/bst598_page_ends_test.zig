@@ -61,7 +61,7 @@ fn endsAlone(way: Way) !void {
     const info = try page.rec.result(try page.rec.send("Target.getTargetInfo", try two.format("{{\"targetId\":\"{s}\"}}", .{page.target}), ""));
     try testing.expect(std.mem.endsWith(u8, cdp.stringAt(info, "targetInfo.url").?, "/plain"));
     for ([_]i64{ asked, later }) |id| try testing.expectEqual(null, page.rec.responseIndex(id));
-    try page.comesBack();
+    try page.comesBack("/plain");
     for ([_]i64{ asked, later }) |id| try testing.expectEqualStrings("Target crashed", cdp.stringAt(page.rec.at(try page.rec.awaitResponse(id)), "error.message").?);
     try testing.expect(process != try two.processOf(page.target));
     try two.othersGoOn(&.{});
@@ -118,6 +118,46 @@ const many_types =
 
 test "a page with more types of WebAssembly than V8 has room for, ends alone" {
     try endsAlone(.{ .how = .{ .script = many_types } });
+}
+
+test "a process that went before its page began is no crash: another one takes its place" {
+    if (!ends.supported) return error.SkipZigTest;
+    var two: ends.Two = .{};
+    try two.start();
+    defer two.stop();
+    // One waits ready from the next tab on.
+    two.server.options.page_processes.?.keeps_one_ready = true;
+    var third = try two.connect();
+    defer third.close();
+    try third.open("/plain");
+    const ready = two.server.ready_process.?.id;
+    @import("platform").killPageProcess(ready);
+    var fourth = try two.connect();
+    defer fourth.close();
+    try fourth.open("/plain");
+    try testing.expect(ready != try two.processOf(fourth.target));
+    try two.othersGoOn(&.{});
+}
+
+test "a page whose process cannot start has crashed, once, and comes when it is loaded again" {
+    if (!ends.supported) return error.SkipZigTest;
+    var two: ends.Two = .{};
+    try two.start();
+    defer two.stop();
+    two.server.options.page_processes.?.path = "/usr/bin/false";
+    var page = try two.connect();
+    defer page.close();
+    const from = page.rec.log.items.len;
+    page.target = (try page.rec.result(try page.rec.send("Target.createTarget", "{\"url\":\"about:blank\"}", ""))).object.get("targetId").?.string;
+    const told = page.rec.at(try page.rec.awaitEvent("Target.targetCrashed", "", from, &.{.{ .path = "params.targetId", .equals = page.target }}));
+    try testing.expectEqualStrings("abnormal", cdp.stringAt(told, "params.status").?);
+    try testing.expectEqual(1, cdp.at(told, "params.errorCode").?.integer);
+
+    two.server.options.page_processes.?.path = null;
+    page.session = try page.attach();
+    _ = try page.call("Page.reload", "{}");
+    try testing.expectEqualStrings("42", try page.evaluate("String(6 * 7)"));
+    try two.othersGoOn(&.{page.target});
 }
 
 fn workerThat(comptime script: []const u8) []const u8 {

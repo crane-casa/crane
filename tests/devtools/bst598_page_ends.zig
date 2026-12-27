@@ -196,12 +196,14 @@ pub const Page = struct {
     /// The page at `path` of the site, loaded.
     pub fn navigate(self: *Page, path: []const u8) !void {
         _ = try self.call("Page.navigate", try self.two.format("{{\"url\":\"{s}{s}\"}}", .{ self.two.origin, path }));
-        try self.loaded();
+        try self.arrived(path);
     }
 
-    pub fn loaded(self: *Page) !void {
+    /// The page at `path`, loaded: the page before it may stand there still when its successor has been asked for.
+    pub fn arrived(self: *Page, path: []const u8) !void {
         const waiting: give_up.Deadline = .default();
-        while (!std.mem.eql(u8, try self.evaluate("document.readyState"), "complete")) try waiting.check("the page to have loaded");
+        const there = try self.two.format("complete {s}{s}", .{ self.two.origin, path });
+        while (!std.mem.eql(u8, try self.evaluate("document.readyState + ' ' + location.href"), there)) try waiting.check("the page to have come");
     }
 
     /// The text that `expression`, or the promise it is, comes to.
@@ -231,12 +233,12 @@ pub const Page = struct {
         return told;
     }
 
-    /// The same tab again: loaded, and in a process of its own.
-    pub fn comesBack(self: *Page) !void {
+    /// The same tab again, with the page at `path`, in a process of its own.
+    pub fn comesBack(self: *Page, path: []const u8) !void {
         const from = self.rec.log.items.len;
         _ = try self.call("Page.reload", "{}");
         _ = try self.rec.awaitEvent("Inspector.targetReloadedAfterCrash", self.session, from, &.{});
-        try self.loaded();
+        try self.arrived(path);
         try testing.expectEqualStrings("42", try self.evaluate("String(6 * 7)"));
     }
 };

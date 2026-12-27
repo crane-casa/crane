@@ -1454,8 +1454,8 @@ pub const Server = struct {
                 const page = if (q.session) |session| session.page else null;
                 if (page) |p| _ = p.link.expect(id);
                 browser_side.ReviveReloadTask.post(side, target.tab, page, id, q.revive_reloads) catch {
-                    if (page) |p| p.link.answered(id);
-                    if (q.session) |session| dispatch.sendError(session.link, id, @backingInt(json_rpc.Code.server_error), "Target closed", null);
+                    const session = q.session orelse continue;
+                    if (page != null) pageIsGone(session, id) else dispatch.sendError(session.link, id, @backingInt(json_rpc.Code.server_error), "Target closed", null);
                 };
                 continue;
             }
@@ -1465,10 +1465,7 @@ pub const Server = struct {
                 // Its answer is awaited on the half's link (`rendererCrashed`).
                 const id = self.messageId(raw);
                 if (id) |i| _ = page.link.expect(i);
-                browser_side.MessageTask.post(side, page, raw) catch {
-                    if (id) |i| page.link.answered(i);
-                    dispatch.sendError(session.link, id, @backingInt(json_rpc.Code.server_error), "Target closed", null);
-                };
+                browser_side.MessageTask.post(side, page, raw) catch if (id) |i| pageIsGone(session, i) else dispatch.sendError(session.link, null, @backingInt(json_rpc.Code.server_error), "Target closed", null);
             } else {
                 browser_side.AttachTask.post(side, page) catch {
                     page.discard();
@@ -2585,7 +2582,7 @@ pub const Server = struct {
     /// The Browser of `session`'s page took no command `id`.
     fn pageIsGone(session: *targets.Session, id: i64) void {
         const context = session.target.?.context;
-        // It crashed and this thread has not heard it yet: the command waits with those in
+        // It crashed and this thread has not heard of it: the command waits with those in
         // flight (its `crashed` event takes it from the link).
         if (if (context.side.remote) |remote| remote.crashed() else host_bridge.hostCrashed(context.host)) return;
         session.page.?.link.answered(id);
@@ -2654,6 +2651,7 @@ pub const Server = struct {
             .tab_destroyed => |e| if (self.pageTargetOf(context, e.tab)) |t| self.removeTarget(t, true),
             .tab_made => |e| {
                 var made: browser_target.CreatedTab = .{ .side = side, .tab = e.tab, .made = e.made };
+                context.began_again = false;
                 made.run(self);
                 self.keepOneReady();
             },
@@ -2757,6 +2755,7 @@ pub const Server = struct {
         defer if (keep) |k| k.destroy();
         if (context.crashed) return;
         context.crashed = true;
+        if (self.beginsAgain(context)) return;
         const end: browser_side.CrashKeep.End = if (keep) |k| k.end else .{};
         downloads_domain.rendererGone(self, context);
         // What the browser keeps of the renderer (GH #420): the cookies on
@@ -2824,6 +2823,22 @@ pub const Server = struct {
                 .navigation => self.goOnElsewhere(t),
             }
         }
+    }
+
+    /// Whether another process stands in for `context`'s, which went before it had begun: none of its
+    /// clients hears of that. Once: what ends the second as well is no accident.
+    fn beginsAgain(self: *Server, context: *targets.Context) bool {
+        const gone = context.side.remote orelse return false;
+        if (context.began_again or gone.hasBegun()) return false;
+        context.began_again = true;
+        self.reviveRenderer(context) catch |err| {
+            log.warn("devtools: a page's process went before it began, and no other started: {t}", .{err});
+            return false;
+        };
+        if (context.side.remote.?.takeOver(gone)) return true;
+        context.side.remote.?.end();
+        context.crashed = true;
+        return false;
     }
 
     /// A page target of `context` whose process the browser ended (`endPage`).

@@ -2828,9 +2828,49 @@ pub const JointHistory = struct {
                 described.record = .of(&entry.navigation_entry.?);
             };
         }
+        // One that a script has made and that nothing has listed yet stands where it will be listed
+        // (`listPending`), as the documents' views have it: the script may never come to its end. In all
+        // three browsers the browser's process hears of it as the script makes it.
+        var at = self.current_step;
+        var record: Described.Record = if (self.stepRecord(at)) |it| .of(it) else .of(&.{});
+        for (self.entries.pending.items) |entry| {
+            const goes_on = self.outlivesDocument(entry.navigable);
+            var described: Described = try .of(entry, arena);
+            if (entry.pending_push) {
+                var kept: usize = 0;
+                for (entries.items) |other| {
+                    if (other.step > at) continue;
+                    entries.items[kept] = other;
+                    if (other.until) |last| if (last >= at) {
+                        entries.items[kept].until = null;
+                    };
+                    kept += 1;
+                }
+                entries.shrinkRetainingCapacity(kept);
+                at += 1;
+                record.id = entry.id;
+                if (entry.navigable == top) record.transition = entry.pending_transition orelse .link;
+                if (described.record) |own| record.title = own.title;
+                if (!goes_on) continue;
+                described.step = at;
+                described.record = record;
+                try entries.append(arena, described);
+                current_step = at;
+            } else if (goes_on) for (entries.items) |*place| if (place.id == entry.pending_replaces) {
+                described.step = place.step;
+                described.until = place.until;
+                described.record = place.record;
+                place.* = described;
+                break;
+            };
+        }
         var nested: std.ArrayListUnmanaged(Description.DescribedNested) = .empty;
-        for (self.entries.states.keys()) |state| for (self.entries.nestedIn(state)) |record| {
-            if (self.outlivesDocument(record.navigable)) try nested.append(arena, .{ .navigable = record.navigable, .document_state = record.document_state, .name = record.name, .place = record.place });
+        for (self.entries.states.keys()) |state| for (self.entries.nestedIn(state)) |of| {
+            if (!self.outlivesDocument(of.navigable)) continue;
+            for (entries.items) |*entry| {
+                if (entry.document_state == state) break;
+            } else continue;
+            try nested.append(arena, .{ .navigable = of.navigable, .document_state = of.document_state, .name = of.name, .place = of.place });
         };
         return .{ .entries = entries.items, .nested = nested.items, .top = top, .current_step = current_step orelse self.current_step, .next_id = self.next_id };
     }

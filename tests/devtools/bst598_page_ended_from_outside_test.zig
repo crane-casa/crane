@@ -71,8 +71,7 @@ test "a page that does not answer goes where its client sends the tab" {
         defer two.stop();
         const from = two.mine.rec.log.items.len;
         _ = try two.mine.call("Page.navigate", try two.format("{{\"url\":\"{s}/plain?again\"}}", .{two.origin}));
-        try two.mine.loaded();
-        try testing.expectEqualStrings("?again", try two.mine.evaluate("location.search"));
+        try two.mine.arrived("/plain?again");
         try expectHistory(&two, 2, &.{ "/plain", "/next", "/plain?again" });
         try expectNoCrash(&two, from);
         // The script of the first heard that it was to stop, and the process is the same.
@@ -90,8 +89,7 @@ test "a page that does not answer is loaded again" {
         const from = two.mine.rec.log.items.len;
         _ = try two.mine.call("Page.reload", "{}");
         _ = try two.mine.rec.awaitEvent("Target.targetInfoChanged", "", from, &.{.{ .path = "params.targetInfo.targetId", .equals = two.mine.target }});
-        try two.mine.loaded();
-        try testing.expectEqualStrings("/next", try two.mine.evaluate("location.pathname"));
+        try two.mine.arrived("/next");
         try expectHistory(&two, 1, &.{ "/plain", "/next" });
         try expectNoCrash(&two, from);
         if (hang == .loop) try testing.expectEqual(process, try two.processOf(two.mine.target)) else try two.untilGone(process);
@@ -111,8 +109,7 @@ test "a page that does not answer goes back in its tab's history" {
         const first = history.object.get("entries").?.array.items[0].object.get("id").?.integer;
         _ = try two.mine.call("Page.navigateToHistoryEntry", try two.format("{{\"entryId\":{d}}}", .{first}));
         _ = try two.mine.rec.awaitEvent("Target.targetInfoChanged", "", from, &.{.{ .path = "params.targetInfo.targetId", .equals = two.mine.target }});
-        try two.mine.loaded();
-        try testing.expectEqualStrings("/plain", try two.mine.evaluate("location.pathname"));
+        try two.mine.arrived("/plain");
         try expectHistory(&two, 0, &.{ "/plain", "/next" });
         try expectNoCrash(&two, from);
         if (hang != .loop) try two.untilGone(process);
@@ -183,7 +180,7 @@ test "a page that stands still is crashed by its client all the same" {
     try testing.expectEqualStrings("crashed", cdp.stringAt(told, "params.status").?);
     try two.untilGone(process);
     try two.othersGoOn(&.{two.mine.target});
-    try two.mine.comesBack();
+    try two.mine.comesBack("/next");
 }
 
 test "the browser ends beside a page that does not answer, and leaves no process behind" {

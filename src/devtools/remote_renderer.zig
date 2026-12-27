@@ -133,6 +133,10 @@ pub const RemoteRenderer = struct {
     /// channel's thread's.
     workers: std.AutoHashMapUnmanaged(u64, *WorkerRelay) = .empty,
     markers: std.AutoHashMapUnmanaged(u64, *std.atomic.Value(bool)) = .empty,
+    /// All that its process was told, until it says something: no page has run in one that goes without
+    /// a word - it was ended as it waited ready, or it could not start - so another one is told the
+    /// same (`takeOver`). Under `lines_lock`; null: it is not kept, or no more. Each OWNED.
+    told: ?std.ArrayListUnmanaged([]u8) = .empty,
     /// What its process said of each of its tabs, for the next page of it, and for a client that asks
     /// for the tab's history (`navigationHistory`). Under `lines_lock`.
     held: std.AutoArrayHashMapUnmanaged(TabId, held_tab.Held) = .empty,
@@ -242,8 +246,8 @@ pub const RemoteRenderer = struct {
             log.warn("a page's process ended: {t} {d}", .{ self.how.how, self.how.code });
             side.sink.post(side.sink.context, side, .{ .crashed = self.makeKeep() });
         }
-        // Whoever waited for an answer gets none from it.
-        self.dropLines();
+        // Whoever waited for an answer gets none from it. (From the next one, perhaps: `takeOver`.)
+        if (self.hasBegun()) self.dropLines();
         // The last it does: the devtools thread joins it.
         self.post(.{ .process_gone = self });
         side.release();
@@ -309,6 +313,7 @@ pub const RemoteRenderer = struct {
     /// Page.crash: as `kill`, and it is told as a crash whatever the system says of it.
     pub fn crash(self: *RemoteRenderer) void {
         self.crashed_by_client.store(true, .release);
+        self.begins();
         self.kill();
     }
 
@@ -317,9 +322,10 @@ pub const RemoteRenderer = struct {
         self.gone.wait();
     }
 
-    /// Whether the process went without being told to.
+    /// Whether it is no end that the browser gave it that a process comes to which has taken no message
+    /// (`tell`): it goes, or it has gone, and the devtools thread hears of the crash.
     pub fn crashed(self: *const RemoteRenderer) bool {
-        return self.gone.isSet() and !self.ends.load(.acquire);
+        return !self.ends.load(.acquire);
     }
 
     /// Wait for the channel's thread to end, once `end` was asked for or the process has
@@ -343,6 +349,7 @@ pub const RemoteRenderer = struct {
         invariant.assert(self.reader == null, @src());
         self.dropLines();
         self.lines.deinit(self.allocator);
+        self.begins();
         for (self.held.values()) |*held| held.deinit(self.allocator);
         self.held.deinit(self.allocator);
         self.markers.deinit(self.allocator);
@@ -366,7 +373,69 @@ pub const RemoteRenderer = struct {
     // ------------------------------------------------------------------
 
     pub fn tell(self: *RemoteRenderer, what: messages.ToPage) error{BrowserGone}!void {
-        if (!self.channel.tell(.devtools, messages.ToPage, what)) return error.BrowserGone;
+        const kept = self.keepTold(what);
+        if (self.channel.tell(.devtools, messages.ToPage, what)) return;
+        // It went before it had begun, and the next one hears it.
+        if (!kept or self.ends.load(.acquire)) return error.BrowserGone;
+    }
+
+    fn keepTold(self: *RemoteRenderer, what: messages.ToPage) bool {
+        lock(&self.lines_lock);
+        defer unlock(&self.lines_lock);
+        const told = &(self.told orelse return false);
+        if (ipc.wire.encode(self.allocator, messages.ToPage, what)) |bytes| {
+            if (told.append(self.allocator, bytes)) return true else |_| self.allocator.free(bytes);
+        } else |_| {}
+        // Some of it is worse than none: its end is a crash then, as any other's.
+        self.dropTold();
+        return false;
+    }
+
+    /// Its process has said something, or nothing is to be said for it again.
+    fn begins(self: *RemoteRenderer) void {
+        lock(&self.lines_lock);
+        defer unlock(&self.lines_lock);
+        self.dropTold();
+    }
+
+    /// (Under `lines_lock`.)
+    fn dropTold(self: *RemoteRenderer) void {
+        var told = self.told orelse return;
+        self.told = null;
+        for (told.items) |bytes| self.allocator.free(bytes);
+        told.deinit(self.allocator);
+    }
+
+    /// Whether its process has said something.
+    pub fn hasBegun(self: *RemoteRenderer) bool {
+        lock(&self.lines_lock);
+        defer unlock(&self.lines_lock);
+        return self.told == null;
+    }
+
+    /// Its process, which was told nothing that waits for an answer, stands in for `gone`'s, which went
+    /// before it had begun: it is told the same, and answers what that was asked. The
+    /// devtools thread. False: it is not to be.
+    pub fn takeOver(self: *RemoteRenderer, gone: *RemoteRenderer) bool {
+        lock(&gone.lines_lock);
+        defer unlock(&gone.lines_lock);
+        lock(&self.lines_lock);
+        defer unlock(&self.lines_lock);
+        const told = &(self.told orelse return false);
+        const said = if (gone.told) |*list| list else return false;
+        told.ensureUnusedCapacity(self.allocator, said.items.len) catch return false;
+        invariant.assert(self.lines.count() == 0 and self.markers.count() == 0, @src());
+        std.mem.swap(@TypeOf(self.lines), &self.lines, &gone.lines);
+        std.mem.swap(@TypeOf(self.markers), &self.markers, &gone.markers);
+        self.last_line = gone.last_line;
+        // (One that takes none of it goes too, and is heard of.)
+        for (said.items) |bytes| {
+            told.appendAssumeCapacity(bytes);
+            _ = self.channel.send(.devtools, bytes);
+        }
+        said.clearRetainingCapacity();
+        gone.dropTold();
+        return true;
     }
 
     fn addLine(self: *RemoteRenderer, link: *outbound.SessionLink, whose: struct { once: bool = false, tab: TabId = 0, worker: u64 = 0 }) Allocator.Error!Line {
@@ -503,6 +572,7 @@ pub const RemoteRenderer = struct {
     fn heard(context: *anyopaque, _: *ipc.Channel, message_: ipc.Message) ipc.wire.Error!void {
         const self: *RemoteRenderer = @ptrCast(@alignCast(context));
         if (message_.call != null) return error.Malformed;
+        self.begins();
         var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena_state.deinit();
         switch (try ipc.wire.decode(message_.bytes, arena_state.allocator(), messages.ToBrowser)) {
@@ -618,7 +688,10 @@ pub const RemoteRenderer = struct {
     }
 
     fn postOfWorker(_: *RemoteRenderer, relay: *WorkerRelay, event: worker_relay.WorkerEvent) void {
-        _ = relay.postEvent(event);
+        // The event may have the last reference to it, and be handled before this has let go of its door.
+        const posting = relay.retain();
+        defer posting.release();
+        _ = posting.postEvent(event);
     }
 
     /// The process has gone, and each worker of it: `crashed` tells their sessions so.

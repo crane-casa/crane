@@ -95,6 +95,43 @@ test "a history that is described, at any moment, is the one that would be saved
     }
 }
 
+test "what a script has made of a history before it comes to its end is described as it will be listed" {
+    for (0..400) |seed| {
+        errdefer std.debug.print("\nseed {d}\n", .{seed});
+        var prng: std.Random.DefaultPrng = .init(seed);
+        const random = prng.random();
+        var h: JointHistory = .init(testing.allocator);
+        defer h.deinit();
+        try h.addInitialEntry(top, "about:blank", null, "null");
+        var next_frame: u64 = 2;
+        for (0..random.uintLessThan(usize, 40)) |_| try step(&h, random, &next_frame);
+
+        var made: [6]struct { navigable: u64, entry: u64, replaces: ?u64 } = undefined;
+        var count: usize = 0;
+        for (0..random.uintAtMost(usize, made.len)) |_| {
+            const frames = h.entries.nested.keys();
+            const navigable = if (frames.len > 0 and random.boolean()) frames[random.uintLessThan(usize, frames.len)] else top;
+            if (h.displayedEntry(navigable) == null) continue;
+            var buffer: [64]u8 = undefined;
+            const url = try addressOf(&buffer, random);
+            var state = try stateOf(random);
+            errdefer state.deinit(testing.allocator);
+            const nav = try h.navigateSameDocument(navigable, url, state, if (random.boolean()) .replace else .push, null);
+            made[count] = .{ .navigable = navigable, .entry = nav.entry, .replaces = nav.replaces };
+            count += 1;
+            if (navigable == top and random.boolean()) h.recordTitle("another title");
+        }
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const before = try h.describe(arena.allocator());
+        var held: joint.Saved = try .of(arena.allocator(), &before);
+        for (made[0..count]) |nav| _ = h.finalizeSameDocument(nav.navigable, nav.entry, nav.replaces);
+        const after = try h.describe(arena.allocator());
+        const listed: joint.Saved = try .of(arena.allocator(), &after);
+        try testing.expectEqualDeep(framesInOrder(try listed.describe(arena.allocator())), framesInOrder(try held.describe(arena.allocator())));
+    }
+}
+
 fn framesInOrder(described: joint.Description) joint.Description {
     const Frame = joint.Description.DescribedNested;
     std.mem.sort(Frame, @constCast(described.nested), {}, struct {
