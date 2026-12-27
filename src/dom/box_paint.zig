@@ -501,6 +501,14 @@ fn isContained(style: *const ComputedStyle) bool {
 
 fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
     if (asked.pseudo != null) return generated(asked, style);
+    if (layout_source.pictureOf(style)) |item| {
+        const it = asked.styled(style);
+        const shown: ?box_picture.Image = if (item.image) |image| try box_picture.Image.of(&it, image) else found: {
+            for (item.resource_urls) |*url| if (try Asked.findPicture(@constCast(asked), url, asked.to)) |picture| break :found .{ .picture = picture };
+            break :found null;
+        };
+        if (shown) |image| return it.object(image);
+    }
     const data = element_data.of(asked.node) orelse return;
     if (data.name.is(.svg, "svg")) return drawing(asked);
     const is_object = data.name.is(.html, "object");
@@ -879,10 +887,7 @@ pub fn textLook(source: *Source, picturing: *Picturing, scratch: Allocator, elem
     out.emphasis = emphasisOf(style.get(.text_emphasis_style));
     if (out.emphasis != 0) {
         out.emphasis_color = box_picture.color.used(style, .text_emphasis_color);
-        const place = style.get(.text_emphasis_position);
-        if (place == .decoration_keywords) for (place.decoration_keywords.items[0..place.decoration_keywords.count]) |keyword| if (keyword == .under) {
-            out.emphasis_under = true;
-        };
+        out.emphasis_under = layout_source.emphasisIsUnder(style, bridge.getNodeBase(element));
     }
     // (Of two values the second one is for the end; the words of its own that a page may have there are Firefox's alone, and "…" stands for them.)
     out.ends_cut = !style.get(.text_overflow).isKeyword(.clip);

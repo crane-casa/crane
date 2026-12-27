@@ -865,7 +865,14 @@ pub fn metricsOf(style: *const LayoutStyle, font: Font) Metrics {
     const height = style_mod.lineHeight(style, font);
     // (So the two make up `height` to the last digit.)
     const above = ascent + style_mod.leadingAbove(height - (ascent + descent));
-    return .{ .above = above, .below = height - above, .ascent = ascent, .descent = descent };
+    // The marks of `text-emphasis` stand outside of what the letters take, half as high as that, and the line has room for them.
+    const mark = (ascent + descent) / 2;
+    return .{
+        .above = if (style.emphasis == .over) @max(above, ascent + mark) else above,
+        .below = if (style.emphasis == .under) @max(height - above, descent + mark) else height - above,
+        .ascent = ascent,
+        .descent = descent,
+    };
 }
 
 /// Where vertical-align puts a box on its line: how far its baseline is below
@@ -2806,7 +2813,7 @@ test "a line that looks for room passes each edge of a float once: its steps are
             var y = length(random, 60);
             var steps: usize = 0;
             while (true) {
-                const from, const to = breaker.band(y);
+                const from, const to = breaker.band(y, 20);
                 if (from + word <= to + grain) break;
                 const lower = breaker.below(y) orelse break;
                 try testing.expect(lower > y);

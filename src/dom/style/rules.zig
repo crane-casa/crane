@@ -1827,6 +1827,16 @@ pub fn parseCssomSelectorIn(allocator: Allocator, text: []u8, map: ?*const css.n
     return parseSheetSelector(allocator, text, map, nesting, false);
 }
 
+/// Whether a sheet's style rule with this selector is none (css.import_rules.Drops).
+pub fn dropsSelector(allocator: Allocator, text: []const u8) Allocator.Error!bool {
+    const parsed = parseSheetSelector(allocator, try allocator.dupe(u8, text), null, null, false) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return true,
+    };
+    freeSelector(allocator, parsed);
+    return false;
+}
+
 /// parseCssomSelectorIn for a sheet's style rule: a UA sheet's (`user_agent`)
 /// may use the UA-only pseudo-classes (selector.parser.ParseOptions).
 pub fn parseSheetSelector(allocator: Allocator, text: []u8, map: ?*const css.namespace_map.NamespaceMap, nesting: ?selector.parser.NestingContext, user_agent: bool) selector.ParserError!selector.CssomSelector {
@@ -1952,6 +1962,8 @@ pub const SheetBuilder = struct {
         if (next == .top) try self.leavePreamble();
         self.position = next;
         const built = try build(self.options, item, position);
+        // "Any @import rules must precede all other valid at-rules and style rules": what is dropped is none (CSS Cascade 5 2). The loader counts so too (css.import_rules).
+        if (built == null and (item.kind != .at_rule or !item.has_block or !css.import_rules.isKnown(item.name))) self.goBack(position);
         if (index != null) if (self.imports) |list| {
             const held: ?*Rule = if (built) |r| (if (r.data == .import) r else null) else null;
             if (held) |r| r.ref();

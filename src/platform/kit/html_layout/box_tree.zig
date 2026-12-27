@@ -2907,6 +2907,7 @@ pub const Builder = struct {
         var replaced: Replaced = if (base_select or rows != 0) .no else if (framed) .frame else if (is_select) .select else if (html) try self.replacedKind(node, named) else if (foreign_svg) .svg else .no;
         // (In quirks mode a picture that is not there and has both of its sizes is a box of them, HTML 15.4.2.)
         if (is_image and replaced == .no and self.quirks == .quirks and style.width.kind != .auto and style.height.kind != .auto) replaced = .image;
+        if (style.is_picture and parent != none and !is_foreign and (html or !svg)) replaced = .image;
         if (replaced == .no and role == .other) {
             if (is_image) role = .alternative;
             if (is_input) role = if (self.reader.naturalSize(node).nested_content) .alternative else .input_button;

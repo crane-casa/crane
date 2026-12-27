@@ -2266,6 +2266,9 @@ pub const LayoutStyle = extern struct {
     white_space_collapse: WhiteSpaceCollapse = .collapse,
     text_wrap_mode: TextWrapMode = .wrap,
     text_wrap_style: TextWrapStyle = .auto,
+    /// `text-emphasis`: there is a mark half as large as the letters over each of them, or under it, for which a line has room: "as if the emphasis marks were ruby annotations"
+    /// (CSS Text Decoration 3 3.4). What marks they are is `TextLook.emphasis`.
+    emphasis: Emphasis = .none,
     /// `wrap-inside: avoid` of an inline box (CSS Text 4 5.4): a line ends in it where there is no other place for that.
     avoids_wrap: bool = false,
     /// `white-space-trim` of an inline box (4.2): the spaces that collapse before it, behind it, and at both of its ends in it are none.
@@ -2482,6 +2485,8 @@ pub const LayoutStyle = extern struct {
     /// The pictures among what is written in a pseudo-element's box (LayoutSource.text), in their order: `content: url()` and a `list-style-image`
     /// (CSS Content 3 2, CSS Lists 3 3.3; GitHub #1708). Only those that have come: another one comes as another style. The source's, as `steps` are.
     picture_count: u16 = 0,
+    /// The first of `pictures` is all that the element shows, in its own place: "replaces the element's contents" (CSS Content 3 2, `content: url()` on an element).
+    is_picture: bool = false,
     steps: ?[*]const LayoutStep = null,
     pictures: ?[*]const LayoutPicture = null,
     /// The page's own fonts that the style's list of families names and that are
@@ -2521,6 +2526,8 @@ pub const LayoutStyle = extern struct {
 
     pub const FlexDirection = enum(u8) { row = 0, row_reverse = 1, column = 2, column_reverse = 3 };
     pub const FlexWrap = enum(u8) { nowrap = 0, wrap = 1, wrap_reverse = 2 };
+    pub const Emphasis = enum(u8) { none, over, under };
+
     pub const ColumnBreak = enum(u8) { auto = 0, avoid = 1, always = 2 };
 
     pub const Position = enum(u8) { static = 0, relative = 1, absolute = 2, fixed = 3, sticky = 4 };

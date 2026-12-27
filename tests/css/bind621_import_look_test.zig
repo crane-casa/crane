@@ -18,7 +18,7 @@ test "a sheet is read for its @import rules up to the rule that ends them, and t
         "a",
         "",
     }) |text| {
-        const requests = css.import_rules.importRequests(none, text) catch |err| {
+        const requests = css.import_rules.importRequests(none, text, keepsAll) catch |err| {
             std.debug.print("read further than its @imports: {s}\n", .{text});
             return err;
         };
@@ -33,4 +33,8 @@ test "an @import with a block is dropped, and the next one is found behind it" {
     try testing.expectEqual(@as(usize, 2), urls.len);
     try testing.expectEqualStrings("a.css", urls[0]);
     try testing.expectEqualStrings("h.css", urls[1]);
+}
+
+fn keepsAll(_: std.mem.Allocator, _: []const u8) std.mem.Allocator.Error!bool {
+    return false;
 }

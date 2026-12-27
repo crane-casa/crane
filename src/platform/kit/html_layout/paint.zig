@@ -322,6 +322,7 @@ pub const Painter = struct {
         for (pieces) |piece| length += if (on_lines) piece.width else piece.height;
         // (From right to left the first line's piece is the row's right end: CSS Fragmentation 3 5.4, "in the direction of the containing block".)
         const is_turned = on_lines and box.style.direction == .rtl;
+        const sides = if (on_lines) sidesOf(pieces, is_turned) else [2]usize{ 0, pieces.len -| 1 };
         var before: f64 = 0;
         for (pieces, 0..) |piece, i| {
             // All of them in one row, of which this piece is where it stands.
@@ -329,10 +330,25 @@ pub const Painter = struct {
             const whole: Rect = if (on_lines) .{ .x = piece.x - before, .y = piece.y, .width = length, .height = piece.height } else .{ .x = piece.x, .y = piece.y - before, .width = piece.width, .height = length };
             before = if (is_turned) length - before else before + if (on_lines) piece.width else piece.height;
             if (i >= shown) continue;
-            const is_first = i == 0;
-            const is_last = i + 1 == pieces.len;
-            try self.cutOut(index, try self.ask(index, part, piece, .{ .whole = whole, .begins = if (is_turned) is_last else is_first, .ends = if (is_turned) is_first else is_last, .on_lines = on_lines }));
+            const has_left = i == sides[0];
+            const has_right = i == sides[1];
+            try self.cutOut(index, try self.ask(index, part, piece, .{ .whole = whole, .begins = has_left, .ends = has_right, .on_lines = on_lines }));
         }
+    }
+
+    /// Which of an inline box's pieces has its left side, and which its right one: "the left edge of the leftmost box on the first line" that it is on, and the right one of the rightmost on its last line, or the
+    /// other way round where its text goes to the left (CSS 2 8.6). Text that goes both ways parts a box on one line.
+    fn sidesOf(pieces: []const Rect, is_turned: bool) [2]usize {
+        if (pieces.len == 0) return .{ 0, 0 };
+        const last = pieces.len - 1;
+        var out = [2]usize{ if (is_turned) last else 0, if (is_turned) 0 else last };
+        const begin = pieces[out[0]];
+        const end = pieces[out[1]];
+        for (pieces, 0..) |piece, i| {
+            if (@abs(piece.y - begin.y) < 0.5 and piece.x < pieces[out[0]].x) out[0] = i;
+            if (@abs(piece.y - end.y) < 0.5 and piece.x + piece.width > pieces[out[1]].x + pieces[out[1]].width) out[1] = i;
+        }
+        return out;
     }
 
     /// `pieces` of inline box `index` without those that are around the blocks in it: "the line boxes before the break and after the break are enclosed in anonymous block boxes, and the

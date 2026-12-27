@@ -214,6 +214,7 @@ pub fn copyGrid(allocator: std.mem.Allocator, grid: *const LayoutGrid) std.mem.A
         to.repeat_count = from.repeat_count;
         to.fits = from.fits;
         to.subgrid = from.subgrid;
+        to.subgrid_lines = from.subgrid_lines;
         if (from.track_count != 0) {
             to.tracks = (try allocator.dupe(platform.LayoutTrack, from.explicit())).ptr;
             to.track_count = from.track_count;
@@ -301,7 +302,7 @@ pub fn hashStyle(style: *const LayoutStyle) u64 {
     if (style.grid) |grid| {
         std.hash.autoHash(&hasher, .{ grid.area_columns, grid.area_rows, grid.by_columns, grid.dense, grid.lanes, grid.fill_reverse, grid.track_reverse, grid.packs, grid.tolerance.kind, @as(u64, @bitCast(grid.tolerance.px)), @as(u64, @bitCast(grid.tolerance.percent)) });
         for ([_]*const LayoutTracks{ &grid.columns, &grid.rows }) |tracks| {
-            std.hash.autoHash(&hasher, .{ tracks.repeat_first, tracks.repeat_count, tracks.fits, tracks.subgrid, tracks.track_count, tracks.automatic_count });
+            std.hash.autoHash(&hasher, .{ tracks.repeat_first, tracks.repeat_count, tracks.fits, tracks.subgrid, tracks.subgrid_lines, tracks.track_count, tracks.automatic_count });
             for ([_][]const platform.LayoutTrack{ tracks.explicit(), tracks.implicit() }) |list| for (list) |*track| {
                 std.hash.autoHash(&hasher, .{ track.kind, @as(u64, @bitCast(track.flex)) });
                 for ([_]*const LayoutLength{ &track.min, &track.max }) |length| std.hash.autoHash(&hasher, .{ length.kind, length.first_step, length.step_count, @as(u64, @bitCast(length.px)), @as(u64, @bitCast(length.percent)) });

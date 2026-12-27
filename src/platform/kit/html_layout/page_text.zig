@@ -21,6 +21,7 @@
 
 const std = @import("std");
 const platform = @import("platform");
+const bidi = @import("bidi.zig");
 const box_tree = @import("box_tree.zig");
 const columns = @import("columns.zig");
 const fragments = @import("fragments.zig");
@@ -1122,7 +1123,7 @@ pub const Drawn = struct {
                 if (isSpace(own[0]) or text_metrics.isZeroWidth(character) and !isMark(character)) continue;
                 defer self.begins_line = false;
                 // (Where a line runs to the left, a letter begins at what is its end.)
-                return .{ .character = character, .x = if (isTurned(line)) turned(line, x + width) else x, .y = line.top + line.baseline, .shown = own, .begins_line = self.begins_line };
+                return .{ .character = if (isTurned(line)) bidi.mirrored(character) else character, .x = if (isTurned(line)) turned(line, x + width) else x, .y = line.top + line.baseline, .shown = own, .begins_line = self.begins_line };
             }
             if (self.letters == null) {
                 self.letters = lettersOf(line, self.style, self.text);
