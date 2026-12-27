@@ -1052,6 +1052,8 @@ pub fn declareOver(ctx: Context, rules: *const ComputedStyle, facts: RulesFacts,
     while (it.next()) |d| declared.insert(builder.target(d.longhand));
     // (Whether the box is zoomed is of all that it is in.)
     if (declared.contains(.zoom)) return null;
+    // (And what the page says of a control's look of what it says anywhere: `declaresLook`.)
+    if (rules.keyword(.appearance) != .none and !rules.flags.has_own_look and !declared.intersectWith(appearance_disabling).eql(.empty)) return null;
     const adjusts = !declared.intersectWith(adjusting).eql(.empty);
     if (adjusts and facts.adjusted) return null;
     if (facts.important) for (matched) |*m| {
@@ -1104,7 +1106,7 @@ fn storeCheck(ctx: Context, matched: []const Matched, style: *const ComputedStyl
     if (style.firstDifference(fresh)) |l| std.debug.panic("custom-property store hit differs from the cascade in {s}", .{@tagName(l)});
     if (style.firstObservableDifference(fresh, ctx.allocator) catch return) |l| std.debug.panic("custom-property store hit differs from the cascade in {s} (serialized)", .{@tagName(l)});
     if (style.flags.used_color_scheme != fresh.flags.used_color_scheme or style.flags.box_context != fresh.flags.box_context or
-        style.flags.holds_items != fresh.flags.holds_items or style.flags.is_item != fresh.flags.is_item or style.flags.zoomed != fresh.flags.zoomed or
+        style.flags.holds_items != fresh.flags.holds_items or style.flags.is_item != fresh.flags.is_item or style.flags.zoomed != fresh.flags.zoomed or style.flags.has_own_look != fresh.flags.has_own_look or
         style.flags.subgrid_ineligible != fresh.flags.subgrid_ineligible or style.flags.in_base_appearance != fresh.flags.in_base_appearance or
         style.font_size_origin != fresh.font_size_origin or style.flags.forced_colors_active != fresh.flags.forced_colors_active or style.flags.in_forced_colors_mode != fresh.flags.in_forced_colors_mode or
         style.flags.forced_color != fresh.flags.forced_color or style.registered != fresh.registered)

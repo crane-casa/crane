@@ -266,6 +266,9 @@ pub const Kept = struct {
     cells: []const gaps_mod.Cell = &.{},
     lanes: ?usize = null,
     gap: f64 = 0,
+    /// How long the content box is along them, and whether the last track is the first (`track-reverse`).
+    length: f64 = 0,
+    reversed: bool = false,
 
     pub const Edges = struct {
         axis: Axis,
@@ -820,6 +823,11 @@ pub const Grid = struct {
             const along = lanes.side ^ 1;
             item.grows = item.fill[along] == .always and isStretched_(self.style, style, self.sides[along].axis);
             item.fill[along] = .never;
+            if (self.definition.track_reverse) switch (alignOf(self.style, style, self.sides[lanes.side].axis).position) {
+                .flex_start => item.place[lanes.side] = .end,
+                .flex_end => item.place[lanes.side] = .start,
+                else => {},
+            };
             // (`start` is the writing mode's, and the lanes may begin at its end.)
             if (self.definition.fill_reverse) switch (alignOf(self.style, style, self.sides[along].axis).position) {
                 .start => item.place[along] = .end,
@@ -1267,6 +1275,8 @@ pub const Grid = struct {
 
     fn asksDown(self: *const Grid, item: *const Item) bool {
         const box = self.ctx.tree.get(item.box);
+        // (Lanes that go across are as long as the items are wide.)
+        if (self.lanes != null) return true;
         return isByBaseline(item) or self.mayLend(item) or self.isAsked(item, 1) or (item.fill[1] != .never and block.isHeldHigh(box.style));
     }
 
@@ -1734,6 +1744,14 @@ pub const Grid = struct {
     pub fn alignTracks(self: *const Grid, side: *Side) void {
         var own = if (side.axis == .columns) self.style.justify_content else self.style.align_content;
         const is_automatic = own.position == .normal or own.position == .stretch;
+        // `flow-start` is where the first item is placed: at the last track of `track-reverse`.
+        if (self.definition.track_reverse) if (self.lanes) |*lanes| if (side == &self.sides[lanes.side]) {
+            own.position = switch (own.position) {
+                .flex_start => .end,
+                .flex_end => .start,
+                else => |position| position,
+            };
+        };
         switch (own.position) {
             .left, .right => own.position = if (side.axis == .columns and side == &self.sides[0] and (own.position == .left) == side.far) .end else .start,
             .normal, .stretch, .baseline, .auto => own.position = .start,
@@ -1747,7 +1765,10 @@ pub const Grid = struct {
         if (is_reversed and is_automatic) own.position = .flex_start;
         // (Where all of them are collapsed there is a line all the same, and it stands as one track
         // of no size would.)
-        const shared: flex.Shared = .of(own, (side.size orelse side.sum) - side.sum, @max(1, count), is_reversed);
+        const free = (side.size orelse side.sum) - side.sum;
+        var shared: flex.Shared = .of(own, free, @max(1, count), is_reversed);
+        // (What has no room and is `safe` begins where the lanes do, and not at the start of the page's direction, from which nobody could scroll to it.)
+        if (is_reversed and own.safe and free < 0) shared.first = 0;
         var at = shared.first;
         var after_one = false;
         for (side.tracks) |*track| {
@@ -2128,6 +2149,8 @@ pub const Grid = struct {
             if (self.lanes) |*lanes| {
                 kept.lanes = lanes.side;
                 kept.gap = self.sides[lanes.side ^ 1].gap;
+                kept.length = self.sides[lanes.side ^ 1].size orelse 0;
+                kept.reversed = lanes.reversed;
             }
         }
         for (&self.sides, &kept.sides) |*side, *to| {

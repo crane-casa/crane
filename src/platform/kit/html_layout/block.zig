@@ -3540,14 +3540,37 @@ fn standsIn(tree: *const Tree, index: Index, static: box_tree.Static) box_tree.S
     }
     var across = box.style.justify_self;
     if (across.position == .auto and static.width != 0) across = style.justify_items;
-    const on_x: Alignment = .of(if (isAlongLines(room.writing_mode, .across)) across else down, box.style, room, .across);
-    const on_y: Alignment = .of(if (isAlongLines(room.writing_mode, .down)) across else down, box.style, room, .down);
+    var on_x: Alignment = .of(if (isAlongLines(room.writing_mode, .across)) across else down, box.style, room, .across);
+    var on_y: Alignment = .of(if (isAlongLines(room.writing_mode, .down)) across else down, box.style, room, .down);
+    if (if (style.display.inner == .grid) style.grid else null) |own| if (own.lanes != .none) {
+        // (Where the first item would be placed: at the far end of lanes that are filled from there, and at the last track of those that begin with that.)
+        const is_across = isAlongLines(room.writing_mode, .across);
+        const along_lines, const along_blocks = if (is_across) .{ &on_x, &on_y } else .{ &on_y, &on_x };
+        if (startsItself(across) and (if (own.lanes == .columns) own.track_reverse else own.fill_reverse)) along_lines.edge = opposite(along_lines.edge);
+        if (startsItself(down) and (if (own.lanes == .columns) own.fill_reverse else own.track_reverse)) along_blocks.edge = opposite(along_blocks.edge);
+    };
     var out = static;
     out.x_edge = on_x.edge;
     out.y_edge = on_y.edge;
     out.x = room.x + along(on_x.edge, room.width);
     out.y = room.y + along(on_y.edge, room.height);
     return out;
+}
+
+/// Whether nothing says where it stands, but the flow.
+fn startsItself(asked: platform.LayoutAlign) bool {
+    return switch (asked.position) {
+        .normal, .auto, .stretch, .flex_start => true,
+        else => false,
+    };
+}
+
+fn opposite(edge: box_tree.Static.Edge) box_tree.Static.Edge {
+    return switch (edge) {
+        .first => .last,
+        .middle => .middle,
+        .last => .first,
+    };
 }
 
 /// Where the `edge` of something `length` long is, from its left or its top one.

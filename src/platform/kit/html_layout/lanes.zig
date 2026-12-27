@@ -283,8 +283,7 @@ pub const Lanes = struct {
             };
             least = @min(least, at.*);
         }
-        // (An item that would be there anyway is not behind.)
-        if (least == inf or least >= item.at) return false;
+        if (least == inf or least > item.at) return false;
         const most = least + self.toleranceOf(grid);
         for (0..starts) |k| {
             const i = if (self.reversed) starts - 1 - k else k;
@@ -384,7 +383,11 @@ pub const Lanes = struct {
         // 6.4: "The alignment container is that box plus the adjacent gap. For the last item in a track, the alignment container extends to the lowest bottom outer edge among all the last items".
         const gap = grid.sides[s ^ 1].gap;
         const next = try grid.allocator.alloc(f64, self.running.len);
-        @memset(next, self.end + gap);
+        // (Of lanes that are longer than what is in them, and stand where they do by themselves, it goes on to where those end: Chrome 160.)
+        const along = &grid.sides[s ^ 1];
+        const content = if (along.axis == .columns) grid.style.justify_content.position else grid.style.align_content.position;
+        const end = if (content == .normal or content == .stretch) @max(self.end, along.size orelse 0) else self.end;
+        @memset(next, end + gap);
         const order = try grid.allocator.alloc(*Item, grid.items.len);
         for (order, grid.items) |*to, *item| to.* = item;
         sorting.stable(*Item, order, {}, struct {

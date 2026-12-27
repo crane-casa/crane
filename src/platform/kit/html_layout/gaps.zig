@@ -195,9 +195,7 @@ pub const Finder = struct {
         if (along.tracks.len == 0) return;
         const range = along.tracks[0];
         // (From the start of the lanes to where that is on the page.)
-        const far = range[1] < range[0];
-        var gutters = try self.allocator.alloc(std.ArrayList(Interval), side.tracks.len);
-        @memset(gutters, .empty);
+        const far = along.far;
         const order = try self.allocator.alloc(*const Cell, kept.cells.len);
         for (order, kept.cells) |*to, *cell| to.* = cell;
         sorting.stable(*const Cell, order, {}, struct {
@@ -205,38 +203,123 @@ pub const Finder = struct {
                 return a.at < b.at;
             }
         }.lessThan);
-        for (order) |cell| if (cell.at > 0) for (cell.first[s]..cell.last[s]) |track| {
-            try gutters[track].append(self.allocator, placed(range[0], far, .{ cell.at - kept.gap, cell.at }));
-        };
-        for (side.tracks, gutters) |*track, *own| for (own.items, 0..) |gutter, i| {
-            const first = self.parts.items.len;
-            try self.parts.append(self.allocator, self.part(s, .{ @min(track[0], track[1]), @max(track[0], track[1]) }, side.far));
-            _ = try self.add(s ^ 1, along.axis == .columns, i, own.items.len, gutter, first);
-        };
-        var before: ?usize = null;
+        // Where the gutters between two tracks are, on the page.
+        const between = try self.allocator.alloc(?Interval, side.tracks.len);
         var count: usize = 0;
-        for (side.collapsed) |is| count += @intFromBool(!is);
+        {
+            var before: ?usize = null;
+            for (side.tracks, side.collapsed, between, 0..) |*track, is_collapsed, *own, i| {
+                own.* = null;
+                if (is_collapsed) continue;
+                if (before) |last| {
+                    own.* = betweenTwo(low(side.tracks[last]), low(track.*));
+                    count += 1;
+                }
+                before = i;
+            }
+        }
+        const gutters = try self.allocator.alloc(std.ArrayList(Interval), side.tracks.len);
+        @memset(gutters, .empty);
+        const ends = try self.allocator.alloc(f64, side.tracks.len);
+        @memset(ends, -1);
+        for (side.tracks, gutters, ends, 0..) |*track, *own, *end, i| {
+            const first_line = self.lines.items.len;
+            for (order) |cell| {
+                if (i < cell.first[s] or i >= cell.last[s]) continue;
+                // "Each grid item except the first in a grid track": one that was put into a hole before all others is that first one.
+                if (end.* >= 0) {
+                    const gutter = placed(range[0], far, .{ cell.at - kept.gap, cell.at });
+                    try own.append(self.allocator, gutter);
+                    const first = self.parts.items.len;
+                    var one = self.part(s, low(track.*), side.far);
+                    one.has_near = @abs(end.* - (cell.at - kept.gap)) < 1.0 / 64.0;
+                    try self.parts.append(self.allocator, one);
+                    const line = try self.add(s ^ 1, along.axis == .columns, 0, 0, gutter, first);
+                    if (between[i]) |interval| line.before = self.moved(s, interval);
+                    for (between[i + 1 ..]) |next| if (next) |interval| {
+                        line.behind = self.moved(s, interval);
+                        break;
+                    };
+                }
+                end.* = @max(end.*, cell.to);
+            }
+            // "Values are assigned independently in each grid track" (4.6).
+            const lines = self.lines.items[first_line..];
+            for (lines, 0..) |*line, n| {
+                line.index = @intCast(n);
+                line.count = @intCast(lines.len);
+            }
+        }
+        // (They go to the ends of the content box where the lanes do not.)
+        const all: Interval = .{ @min(low(range)[0], 0), @max(low(range)[1], kept.length) };
         var n: usize = 0;
-        for (side.tracks, 0..) |*track, i| {
-            if (side.collapsed[i]) continue;
-            defer before = i;
-            const last = before orelse continue;
+        var last: usize = 0;
+        for (side.collapsed, between, 0..) |is_collapsed, interval, i| {
+            if (is_collapsed) continue;
+            defer last = i;
+            const across = interval orelse continue;
             var meets: std.ArrayList(Interval) = .empty;
+            var edges: std.ArrayList(f64) = .empty;
             for ([_]usize{ last, i }) |one| try meets.appendSlice(self.allocator, gutters[one].items);
+            for (kept.cells) |*cell| {
+                const is_near = cell.first[s] <= last and cell.last[s] > last;
+                const is_far = cell.first[s] <= i and cell.last[s] > i;
+                if (!is_near and !is_far) continue;
+                const own = placed(range[0], far, .{ cell.at, cell.to });
+                try edges.appendSlice(self.allocator, &own);
+                if (!is_near or !is_far) continue;
+                // An item over both tracks is as far from what is before and behind it as from any other.
+                if (own[0] - kept.gap > all[0]) try meets.append(self.allocator, .{ own[0] - kept.gap, own[0] });
+                if (own[1] + kept.gap < all[1]) try meets.append(self.allocator, .{ own[1], own[1] + kept.gap });
+            }
             const first = self.parts.items.len;
-            try self.partsBetween(s ^ 1, .{ @min(range[0], range[1]), @max(range[0], range[1]) }, try joined(meets.items), far);
+            try self.partsBetween(s ^ 1, all, try joined(meets.items), far);
+            try self.splitAt(first, edges.items, self.origin[s ^ 1]);
             for (self.parts.items[first..]) |*one| {
                 const middle = (one.from + one.to) / 2 - self.origin[s ^ 1];
+                one.has_near = false;
+                one.has_far = false;
                 for (kept.cells) |*cell| {
                     const own = placed(range[0], far, .{ cell.at, cell.to });
-                    if (cell.first[s] <= last and cell.last[s] > i and own[0] <= middle and middle <= own[1]) one.is_covered = true;
+                    if (own[0] > middle or middle > own[1]) continue;
+                    const is_near = cell.first[s] <= last and cell.last[s] > last;
+                    const is_far = cell.first[s] <= i and cell.last[s] > i;
+                    if (is_near) one.has_near = true;
+                    if (is_far) one.has_far = true;
+                    if (is_near and is_far) one.is_covered = true;
                 }
             }
-            const other = side.tracks[last];
-            const line = try self.add(s, side.axis == .columns, n, count - 1, betweenTwo(.{ @min(other[0], other[1]), @max(other[0], other[1]) }, .{ @min(track[0], track[1]), @max(track[0], track[1]) }), first);
+            const line = try self.add(s, side.axis == .columns, if (kept.reversed) count - 1 - n else n, count, across, first);
             line.is_grid_axis = true;
             n += 1;
         }
+    }
+
+    /// The parts from `first` on are parts of their own up to each of `edges`: what is beside them is another one there, and nothing meets them.
+    fn splitAt(self: *Finder, first: usize, edges: []f64, origin: f64) Allocator.Error!void {
+        if (edges.len == 0) return;
+        sorting.stable(f64, edges, {}, std.sort.asc(f64));
+        const before = try self.allocator.dupe(Part, self.parts.items[first..]);
+        self.parts.shrinkRetainingCapacity(first);
+        for (before) |*one| {
+            const is_back = one.to < one.from;
+            var rest = one.*;
+            for (0..edges.len) |k| {
+                const at = edges[if (is_back) edges.len - 1 - k else k] + origin;
+                const is_inside = if (is_back) at < rest.from - 1.0 / 64.0 and at > rest.to + 1.0 / 64.0 else at > rest.from + 1.0 / 64.0 and at < rest.to - 1.0 / 64.0;
+                if (!is_inside) continue;
+                var piece = rest;
+                piece.to = at;
+                piece.is_flanked = true;
+                try self.parts.append(self.allocator, piece);
+                rest.from = at;
+            }
+            try self.parts.append(self.allocator, rest);
+        }
+    }
+
+    fn low(edges: [2]f64) Interval {
+        return .{ @min(edges[0], edges[1]), @max(edges[0], edges[1]) };
     }
 
     fn placed(start: f64, far: bool, interval: Interval) Interval {

@@ -166,7 +166,7 @@ fn segmentsOf(asked: *const Asked, kind: Kind, gap: *const Gap, at: usize, out: 
     // 3.2: `normal` is of the kind of the container.
     if (how == .normal and (kind == .flex or kind == .lanes and !gap.is_grid_axis)) how = .none;
     if (how == .normal and kind == .columns) how = if (gap.is_column) .intersection else .none;
-    const shows = if (kind == .grid) asked.style.keyword(if (gap.is_column) .column_rule_visibility_items else .row_rule_visibility_items) else .normal;
+    const shows = if (kind == .grid or kind == .lanes) asked.style.keyword(if (gap.is_column) .column_rule_visibility_items else .row_rule_visibility_items) else .normal;
     var i: usize = 0;
     while (i < parts.len) {
         if (!isSeen(&parts[i], how, shows)) {
@@ -181,8 +181,8 @@ fn segmentsOf(asked: *const Asked, kind: Kind, gap: *const Gap, at: usize, out: 
             .gap = at,
             .from = parts[first].from,
             .to = parts[i - 1].to,
-            .start = if (first == 0) existing(gap.before) else .{ parts[first - 1].to, parts[first].from },
-            .end = if (i == parts.len) existing(gap.behind) else .{ parts[i - 1].to, parts[i].from },
+            .start = existing(if (first == 0) gap.before else .{ parts[first - 1].to, parts[first].from }),
+            .end = existing(if (i == parts.len) gap.behind else .{ parts[i - 1].to, parts[i].from }),
         });
     }
 }
