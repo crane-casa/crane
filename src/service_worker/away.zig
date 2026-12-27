@@ -38,6 +38,12 @@ const registry_mod = @import("registry.zig");
 const run_mod = @import("run.zig");
 const ServiceWorkerProcesses = @import("away_host.zig").ServiceWorkerProcesses;
 const PortLink = dom.port_links.PortLink;
+const WireMessage = dom.port_links.WireMessage;
+const PortMessage = dom.port_channels.PortMessage;
+const functional_event = @import("functional_event.zig");
+const FunctionalEvent = functional_event.FunctionalEvent;
+const WorkerMessage = manager_mod.WorkerMessage;
+const ClientMessage = manager_mod.ClientMessage;
 const SharedWorkerRelay = html.shared_workers_away.SharedWorkerRelay;
 const Manager = manager_mod.Manager;
 const Endpoint = manager_mod.Endpoint;
@@ -285,7 +291,7 @@ pub const ServiceWorkerChannel = struct {
             .created = .{
                 .reserved = if (values.reserved) |reserved| reserved.number else 0,
                 .creator = values.creator,
-                .navigable = values.navigable,
+                .navigable = @intCast(values.navigable),
                 .controller = if (shown) |its| its.id else 0,
             },
         } });
@@ -367,6 +373,49 @@ pub const ServiceWorkerChannel = struct {
         self.tell(.{ .navigation_preload = .{ .environment = number, .promise = promise, .registration = registration, .op = op } });
     }
 
+    /// `Manager.cookieSubscriptions`. Taken.
+    pub fn cookieSubscriptions(self: *ServiceWorkerChannel, call: *Manager.CookieSubscriptionsCall) void {
+        defer call.destroy();
+        self.tell(.{ .cookie_subscriptions = .{ .environment = call.environment, .promise = call.promise, .registration = call.registration_id, .op = call.op, .entries = call.entries.items, .failure = call.failure } });
+    }
+
+    /// `Manager.postToWorker`. Taken.
+    fn postMessage(self: *ServiceWorkerChannel, worker: u64, message: *WorkerMessage) void {
+        defer message.destroy();
+        var parcel = self.ports.parcel();
+        defer parcel.close();
+        const wired = pack(&parcel, &message.message) catch return parcel.giveUp();
+        self.tell(.{ .post_message = .{
+            .worker = worker,
+            .from = switch (message.source) {
+                .client => |*client| .{ .client = .{ .environment = client.environment, .window = client.window } },
+                .service_worker => |*own| .{ .service_worker = own.id },
+            },
+            .message = wired,
+        } });
+    }
+
+    /// `Manager.postToClient`. Taken.
+    pub fn postToClient(self: *ServiceWorkerChannel, client: u64, worker: u64, message: *ClientMessage) void {
+        defer message.destroy();
+        var parcel = self.ports.parcel();
+        defer parcel.close();
+        const wired = pack(&parcel, &message.message) catch return parcel.giveUp();
+        self.tell(.{ .post_to_client = .{ .worker = worker, .client = client, .message = wired } });
+    }
+
+    pub fn matchAll(self: *ServiceWorkerChannel, number: Number, include_uncontrolled: bool, client_type: Manager.ClientType, promise: u64) void {
+        self.tell(.{ .match_all = .{ .environment = number, .promise = promise, .include_uncontrolled = include_uncontrolled, .client_type = client_type } });
+    }
+
+    pub fn getClient(self: *ServiceWorkerChannel, number: Number, id: []const u8, promise: u64) void {
+        self.tell(.{ .get_client = .{ .environment = number, .promise = promise, .id = id } });
+    }
+
+    pub fn navigateClient(self: *ServiceWorkerChannel, number: Number, id: []const u8, url: []const u8, promise: u64) void {
+        self.tell(.{ .navigate_client = .{ .environment = number, .promise = promise, .id = id, .url = url } });
+    }
+
     /// `Manager.windowDataFound`. Taken.
     pub fn windowDataFound(self: *ServiceWorkerChannel, query: u64, slot: usize, data: ?WindowData) void {
         self.tell(.{ .window_data = .{ .query = query, .slot = slot, .data = data } });
@@ -388,6 +437,7 @@ pub const ServiceWorkerChannel = struct {
             .skip_waiting => |its| self.tell(.{ .skip_waiting = .{ .environment = its.environment, .promise = its.promise } }),
             .claim => |its| self.tell(.{ .claim = .{ .environment = its.environment, .promise = its.promise } }),
             .window_data_missing => |its| self.windowDataFound(its.query, its.slot, null),
+            .post_message => |its| self.postMessage(its.worker, its.message),
             else => {
                 log.warn("a {s} is not said to the browser's process", .{@tagName(owned)});
                 owned.deinit();
@@ -472,6 +522,15 @@ pub const ServiceWorkerChannel = struct {
         switch (try ipc.wire.decode(message.bytes, arena.allocator(), ToProcess)) {
             .has_registrations => |any| self.has_registrations.store(any, .release),
             .hand => {},
+            .client_message => |*its| {
+                var source: ?WorkerInfo = if (its.source) |*source| try source.clone(self.allocator) else null;
+                errdefer if (source) |*own| own.deinit(self.allocator);
+                const ported = try unpack(self.ports, &its.message);
+                errdefer if (ported) |port_message| port_message.destroy();
+                const said = try ClientMessage.create(self.allocator, ported, its.origin);
+                said.source = source;
+                self.hear(manager.?, its.environment, .{ .client_message = said });
+            },
             .controller => |its| {
                 const known: ?Controller = if (its.controller) |*controller| try controller.clone(self.allocator) else null;
                 self.controlled(manager.?, its.environment, known);
@@ -489,7 +548,36 @@ pub const ServiceWorkerChannel = struct {
             .start => |*start| try manager.?.startHere(start),
             .terminate => |worker| manager.?.terminateHere(worker),
             .lifecycle => |its| manager.?.dispatchHere(its.worker, its.event, its.op),
+            .message => |*its| {
+                const ported = try unpack(self.ports, &its.message);
+                errdefer if (ported) |port_message| port_message.destroy();
+                var source = try its.source.clone(self.allocator);
+                errdefer source.deinit(self.allocator);
+                manager.?.postHere(its.worker, try .create(self.allocator, ported, its.origin, source), its.generation);
+            },
+            .cookie_change => |its| {
+                var lists: functional_event.CookieChangeLists = .{};
+                errdefer lists.deinit(self.allocator);
+                lists.changed = try ownItems(self.allocator, its.changed);
+                lists.deleted = try ownItems(self.allocator, its.deleted);
+                manager.?.fireHere(its.worker, try .create(self.allocator, its.registration, .{ .cookie_change = lists }), its.generation);
+            },
         }
+    }
+
+    fn ownItems(allocator: Allocator, items: []const messages.CookieItem) Allocator.Error![]cookiestore.CookieListItem {
+        const own = try allocator.alloc(cookiestore.CookieListItem, items.len);
+        var made: usize = 0;
+        errdefer {
+            for (own[0..made]) |*item| item.deinit();
+            allocator.free(own);
+        }
+        for (own, items) |*item, its| {
+            item.* = try .init(allocator, its.name, its.value);
+            item.has_value = its.has_value;
+            made += 1;
+        }
+        return own;
     }
 
     /// `delivery`, taken, is a task of the environment's realm.
@@ -531,6 +619,18 @@ pub const ServiceWorkerChannel = struct {
         self.hear(manager, number, .{ .controller_change = shown });
     }
 };
+
+/// A message's port message as the other process has it: `its` is taken, whatever happens. OutOfMemory: `Parcel.giveUp`.
+fn pack(parcel: *dom.port_links.Parcel, its: *?*PortMessage) Allocator.Error!?WireMessage {
+    const message = its.* orelse return null;
+    its.* = null;
+    return try parcel.message(message);
+}
+
+/// OWNED.
+fn unpack(ports: *PortLink, wired: *const ?WireMessage) ipc.wire.Error!?*PortMessage {
+    return if (wired.*) |*its| try ports.unpack(its) else null;
+}
 
 // ============================================================================
 // The browser's end
@@ -574,6 +674,13 @@ pub const ServiceWorkerRelay = struct {
             if (ipc.wire.partOf(messages.Handed, delivery.*)) |what| return self.relay.tell(.{ .hand = .{ .environment = self.number, .what = what } });
             switch (delivery.*) {
                 .controller_change => |info| self.relay.tell(.{ .controller = .{ .environment = self.number, .controller = if (info) |its| self.relay.manager.controllerFacts(its) else null } }),
+                .client_message => |maybe| {
+                    const message = maybe orelse return;
+                    var parcel = self.relay.ports.parcel();
+                    defer parcel.close();
+                    const wired = pack(&parcel, &message.message) catch return parcel.giveUp();
+                    self.relay.tell(.{ .client_message = .{ .environment = self.number, .message = wired, .origin = message.origin, .source = message.source } });
+                },
                 else => log.warn("a {s} is not said to a page's process", .{@tagName(delivery.*)}),
             }
         }
@@ -616,6 +723,14 @@ pub const ServiceWorkerRelay = struct {
     /// Any thread.
     pub fn tell(self: *ServiceWorkerRelay, said: ToProcess) void {
         _ = self.channel.tell(.service_workers, ToProcess, said);
+    }
+
+    /// To a home: fire a message event at `worker` (`Host.post_message`). Any thread. `message` is the caller's still, but for its port message.
+    pub fn tellMessage(self: *ServiceWorkerRelay, worker: u64, message: *WorkerMessage, generation: u64) void {
+        var parcel = self.ports.parcel();
+        defer parcel.close();
+        const wired = pack(&parcel, &message.message) catch return parcel.giveUp();
+        self.tell(.{ .message = .{ .worker = worker, .generation = generation, .message = wired, .origin = message.origin, .source = message.source } });
     }
 
     fn strange(what: []const u8) error{Malformed} {
@@ -664,7 +779,20 @@ pub const ServiceWorkerRelay = struct {
             .get_registration => |its| try manager.getRegistration((try self.there_(its.environment)).id, its.url, its.promise),
             .get_registrations => |its| try manager.getRegistrations((try self.there_(its.environment)).id, its.promise),
             .get_ready => |number| try manager.getReady((try self.there_(number)).id),
-            .navigation_preload => |its| manager.navigationPreload((try self.there_(its.environment)).id, its.registration, its.op, its.promise),
+            .navigation_preload => |its| manager.navigationPreload((try self.speaksOf(its.environment, its.registration)).id, its.registration, its.op, its.promise),
+            .cookie_subscriptions => |*its| {
+                const there = try self.speaksOf(its.environment, its.registration);
+                const call = try Manager.CookieSubscriptionsCall.create(manager.allocator, its.op, its.registration, there.id, its.promise);
+                errdefer call.destroy();
+                for (its.entries) |entry| try call.append(entry.name, entry.url);
+                call.failure = its.failure;
+                manager.cookieSubscriptions(call);
+            },
+            .post_message => |*its| {
+                const ported = try unpack(self.ports, &its.message);
+                errdefer if (ported) |port_message| port_message.destroy();
+                try self.postMessage(its.worker, &its.from, ported);
+            },
 
             .window_data => |its| {
                 const data: ?WindowData = if (its.data) |*data| try data.clone(manager.allocator) else null;
@@ -697,7 +825,64 @@ pub const ServiceWorkerRelay = struct {
                 try self.checkRunsHere(its.worker);
                 manager.setDevToolsAttached(its.worker, its.attached);
             },
+            .post_to_client => |*its| {
+                const ported = try unpack(self.ports, &its.message);
+                errdefer if (ported) |port_message| port_message.destroy();
+                try self.checkRunsHere(its.worker);
+                const origin = try manager.originOfWorker(manager.allocator, its.worker) orelse {
+                    if (ported) |port_message| port_message.destroy();
+                    return;
+                };
+                defer manager.allocator.free(origin);
+                manager.postToClient(its.client, its.worker, try .create(manager.allocator, ported, origin));
+            },
+            .match_all => |its| {
+                const by = try self.workerOf(its.environment);
+                try manager.matchAll(by.there.id, by.worker, its.include_uncontrolled, its.client_type, its.promise);
+            },
+            .get_client => |its| {
+                const by = try self.workerOf(its.environment);
+                try manager.getClient(by.there.id, by.worker, its.id, its.promise);
+            },
+            .navigate_client => |its| {
+                const by = try self.workerOf(its.environment);
+                if (try manager.navigateClient(its.id, its.url, by.there.id, its.promise)) |why| {
+                    manager.deliverLater(by.there.id, .{ .reject = .{ .promise = its.promise, .why = why } });
+                }
+            },
         }
+    }
+
+    /// The environment `number`, which speaks of a registration of its own origin.
+    fn speaksOf(self: *ServiceWorkerRelay, number: Number, registration: u64) error{Malformed}!*There {
+        const there = try self.there_(number);
+        if (!self.manager.isOfOrigin(.{ .registration = registration }, there.origin)) return strange("another origin's registration");
+        return there;
+    }
+
+    /// `message` is taken where this succeeds.
+    fn postMessage(self: *ServiceWorkerRelay, worker: u64, from: *const @FieldType(@FieldType(FromProcess, "post_message"), "from"), message: ?*PortMessage) ipc.wire.Error!void {
+        const manager = self.manager;
+        const allocator = manager.allocator;
+        const origin = switch (from.*) {
+            .client => |client| try allocator.dupe(u8, (try self.there_(client.environment)).origin),
+            .service_worker => |own| origin: {
+                try self.checkRunsHere(own);
+                break :origin try manager.originOfWorker(allocator, own) orelse return if (message) |ported| ported.destroy();
+            },
+        };
+        defer allocator.free(origin);
+        if (!manager.isOfOrigin(.{ .worker = worker }, origin)) return strange("another origin's service worker");
+        var source: manager_mod.MessageSource = switch (from.*) {
+            .client => |*client| source: {
+                var window: ?WindowData = if (client.window) |*its| try its.clone(allocator) else null;
+                errdefer if (window) |*its| its.deinit(allocator);
+                break :source (try manager.clientSource(self.environments.get(client.environment).?.id, window)).?;
+            },
+            .service_worker => |own| .{ .service_worker = try manager.workerInfo(allocator, own) orelse return if (message) |ported| ported.destroy() },
+        };
+        errdefer source.deinit(allocator);
+        manager.postToWorker(worker, try .create(allocator, message, origin, source));
     }
 
     fn checkReport(self: *ServiceWorkerRelay, said: messages.Reported) error{Malformed}!void {
@@ -705,14 +890,12 @@ pub const ServiceWorkerRelay = struct {
             .evaluated => |its| try self.checkRunsHere(its.worker),
             .extended_events => |its| try self.checkRunsHere(its.worker),
             .lifecycle_done => |its| try self.checkRunsHere(self.manager.workerOfOp(its.op) orelse return),
-            // (Of a run that is over, perhaps: the generation says so.)
-            .message_done, .fetch_done, .functional_done, .soft_update => {},
+            inline .message_done, .fetch_done, .functional_done => |its| try self.checkRunsHere(its.worker),
         }
     }
 
-    /// A browsing context of the process, which are this many bits apart from another's.
     fn navigableOf(self: *const ServiceWorkerRelay, navigable: usize) registry_mod.Navigable {
-        return if (navigable == 0) .none else .{ .process = self.processNumber(), .place = navigable };
+        return if (navigable == 0) 0 else @as(registry_mod.Navigable, self.processNumber()) << 64 | navigable;
     }
 
     fn addEnvironment(self: *ServiceWorkerRelay, new: *const messages.NewEnvironment) ipc.wire.Error!void {
@@ -799,6 +982,7 @@ pub const ServiceWorkerRelay = struct {
                 .referrer = new.referrer,
             },
             .update => |registration| {
+                _ = try self.speaksOf(new.environment, registration);
                 if (try manager.update(there.id, registration, new.promise, client, new.referrer orelse "")) |why| {
                     manager.deliverLater(there.id, .{ .reject = .{ .promise = new.promise, .why = why } });
                 }

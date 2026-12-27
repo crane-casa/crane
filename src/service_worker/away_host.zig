@@ -13,8 +13,10 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const invariant = @import("invariant");
+const cookiestore = @import("cookiestore");
 const ipc = @import("ipc");
 const html = @import("html");
+const FunctionalEvent = @import("functional_event.zig").FunctionalEvent;
 const messages = @import("away_messages.zig");
 const manager_mod = @import("manager.zig");
 const registry_mod = @import("registry.zig");
@@ -34,6 +36,7 @@ pub const host: manager_mod.Host = .{
     .dispatch = dispatch,
     .post_message = postMessage,
     .dispatch_fetch = dispatchFetch,
+    .dispatch_functional = dispatchFunctional,
     .terminate = terminate,
     .let_go = letGo,
 };
@@ -219,9 +222,32 @@ fn dispatch(manager: *Manager, started: Started, event: registry_mod.LifecycleEv
     if (!ServiceWorkerProcesses.tell(run, .{ .lifecycle = .{ .worker = run.worker, .event = event, .op = op } })) manager.report(.{ .lifecycle_done = .{ .op = op, .failed = true } });
 }
 
-fn postMessage(manager: *Manager, _: Started, message: *manager_mod.WorkerMessage, worker_id: u64, generation: u64) void {
-    message.destroy();
-    manager.report(.{ .message_done = .{ .worker = worker_id, .generation = generation } });
+/// (One whose home has gone is over: the Manager hears of the end.)
+fn postMessage(_: *Manager, started: Started, message: *manager_mod.WorkerMessage, worker_id: u64, generation: u64) void {
+    defer message.destroy();
+    const run: *Run = .of(started);
+    const self = run.processes orelse return;
+    const homes = self.homes.?;
+    homes.lock();
+    defer homes.unlock();
+    if (self.relayOf(run)) |relay| relay.tellMessage(worker_id, message, generation);
+}
+
+fn dispatchFunctional(manager: *Manager, started: Started, event: *FunctionalEvent, worker_id: u64, generation: u64) void {
+    defer event.destroy();
+    const lists = &event.kind.cookie_change;
+    var arena: std.heap.ArenaAllocator = .init(manager.allocator);
+    defer arena.deinit();
+    const changed = itemsOf(arena.allocator(), lists.changed) catch &.{};
+    const deleted = itemsOf(arena.allocator(), lists.deleted) catch &.{};
+    _ = ServiceWorkerProcesses.tell(.of(started), .{ .cookie_change = .{ .worker = worker_id, .generation = generation, .registration = event.registration_id, .changed = changed, .deleted = deleted } });
+}
+
+/// Borrowed of `items`.
+fn itemsOf(arena: Allocator, items: []const cookiestore.CookieListItem) Allocator.Error![]const messages.CookieItem {
+    const said = try arena.alloc(messages.CookieItem, items.len);
+    for (said, items) |*out, item| out.* = .{ .name = item.name, .value = item.value, .has_value = item.has_value };
+    return said;
 }
 
 fn dispatchFetch(manager: *Manager, _: Started, fetch_dispatch: *manager_mod.FetchDispatch, worker_id: u64, generation: u64) void {

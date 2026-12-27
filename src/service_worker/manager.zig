@@ -84,6 +84,10 @@ pub const WorkerInfo = struct {
         return .{ .id = snapshot.id, .script_url = try allocator.dupe(u8, snapshot.script_url), .state = snapshot.state };
     }
 
+    pub fn clone(self: *const WorkerInfo, allocator: Allocator) Allocator.Error!WorkerInfo {
+        return .{ .id = self.id, .script_url = try allocator.dupe(u8, self.script_url), .state = self.state };
+    }
+
     pub fn deinit(self: *WorkerInfo, allocator: Allocator) void {
         allocator.free(self.script_url);
     }
@@ -221,6 +225,13 @@ pub const MessageSource = union(enum) {
     /// A client: a new WindowClient or Client representing it.
     client: ClientInfo,
 
+    pub fn clone(self: *const MessageSource, allocator: Allocator) Allocator.Error!MessageSource {
+        return switch (self.*) {
+            .service_worker => |*w| .{ .service_worker = try w.clone(allocator) },
+            .client => |*c| .{ .client = try c.clone(allocator) },
+        };
+    }
+
     pub fn deinit(self: *MessageSource, allocator: Allocator) void {
         switch (self.*) {
             .service_worker => |*w| w.deinit(allocator),
@@ -241,6 +252,14 @@ pub const WorkerMessage = struct {
     /// incumbentSettings' origin, serialized. OWNED.
     origin: []u8,
     source: MessageSource,
+
+    /// `message` and `source` are taken where this succeeds; `origin` is copied.
+    pub fn create(allocator: Allocator, message: ?*PortMessage, origin: []const u8, source: MessageSource) Allocator.Error!*WorkerMessage {
+        const self = try allocator.create(WorkerMessage);
+        errdefer allocator.destroy(self);
+        self.* = .{ .allocator = allocator, .message = message, .origin = try allocator.dupe(u8, origin), .source = source };
+        return self;
+    }
 
     pub fn destroy(self: *WorkerMessage) void {
         if (self.message) |m| m.destroy();
@@ -264,6 +283,14 @@ pub const ClientMessage = struct {
     /// The sending service worker, as the client's realm makes its object;
     /// filled in by the manager.
     source: ?WorkerInfo = null,
+
+    /// `message` is taken where this succeeds; `origin` is copied.
+    pub fn create(allocator: Allocator, message: ?*PortMessage, origin: []const u8) Allocator.Error!*ClientMessage {
+        const self = try allocator.create(ClientMessage);
+        errdefer allocator.destroy(self);
+        self.* = .{ .allocator = allocator, .message = message, .origin = try allocator.dupe(u8, origin) };
+        return self;
+    }
 
     pub fn destroy(self: *ClientMessage) void {
         if (self.message) |m| m.destroy();
@@ -2014,6 +2041,11 @@ pub const Manager = struct {
     /// own loop; the next window client of that browsing context settles the
     /// promise (`navigated`). No window rejects with a TypeError.
     pub fn navigateClient(self: *Manager, client_id: []const u8, url: []const u8, environment_id: u64, promise: u64) Allocator.Error!?registry_mod.Refusal {
+        // (As `update`.)
+        if (self.away) |away| {
+            away.navigateClient(environment_id, client_id, url, promise);
+            return null;
+        }
         self.lock();
         defer self.unlock();
         const environment = self.registry.findEnvironment(environment_id) orelse return .client_not_controlled;
@@ -2775,6 +2807,7 @@ pub const Manager = struct {
     /// a change made before subscribe()'s steps never matches what they
     /// append. Any thread.
     pub fn cookieSubscriptions(self: *Manager, call: *CookieSubscriptionsCall) void {
+        if (self.away) |away| return away.cookieSubscriptions(call);
         // Counted from now: a change after this point is posted, and meets
         // the subscription in the job thread's order.
         if (call.op == .subscribe) _ = self.cookie_interest.fetchAdd(1, .acq_rel);
@@ -2938,6 +2971,7 @@ pub const Manager = struct {
     /// the container of the client whose environment is `environment_id`
     /// (4.4-4.5) - dropped when that client has gone (4.3).
     pub fn postToClient(self: *Manager, environment_id: u64, worker_id: u64, message: *ClientMessage) void {
+        if (self.away) |away| return away.postToClient(environment_id, worker_id, message);
         self.lock();
         defer self.unlock();
         const environment = self.registry.findEnvironment(environment_id) orelse return message.destroy();
@@ -3022,6 +3056,7 @@ pub const Manager = struct {
     /// whose environment is `environment_id`, settling its promise `promise`
     /// (any thread but a window client's own; the service worker's).
     pub fn matchAll(self: *Manager, environment_id: u64, worker_id: u64, include_uncontrolled: bool, client_type: ClientType, promise: u64) Allocator.Error!void {
+        if (self.away) |away| return away.matchAll(environment_id, include_uncontrolled, client_type, promise);
         var requests: std.ArrayListUnmanaged(WindowDataRequest) = .empty;
         defer requests.deinit(self.allocator);
         errdefer self.discardWindowDataRequests(requests.items);
@@ -3063,6 +3098,7 @@ pub const Manager = struct {
     /// Clients' get(id) step 2 and Resolve Get Client Promise, for the
     /// service worker `worker_id` whose environment is `environment_id`.
     pub fn getClient(self: *Manager, environment_id: u64, worker_id: u64, id: []const u8, promise: u64) Allocator.Error!void {
+        if (self.away) |away| return away.getClient(environment_id, id, promise);
         var requests: std.ArrayListUnmanaged(WindowDataRequest) = .empty;
         defer requests.deinit(self.allocator);
         errdefer self.discardWindowDataRequests(requests.items);
@@ -3430,6 +3466,38 @@ pub const Manager = struct {
         return if (environment.kind == .service_worker) environment.service_worker_id else null;
     }
 
+    /// Whether the service worker `worker`, or the registration `registration`,
+    /// is of `origin`: what a client of that may speak of. One that has gone is
+    /// everybody's.
+    pub fn isOfOrigin(self: *Manager, what: union(enum) { worker: u64, registration: u64 }, origin: []const u8) bool {
+        self.lock();
+        defer self.unlock();
+        const registration = switch (what) {
+            .worker => |id| (self.registry.findWorker(id) orelse return true).registration,
+            .registration => |id| self.registry.findRegistration(id) orelse return true,
+        };
+        return std.mem.eql(u8, registry_mod.storageKeyOrigin(registration.storage_key), origin);
+    }
+
+    /// The origin of the service worker `id`. OWNED; null when it has gone.
+    pub fn originOfWorker(self: *Manager, allocator: Allocator, id: u64) Allocator.Error!?[]u8 {
+        self.lock();
+        defer self.unlock();
+        const worker = self.registry.findWorker(id) orelse return null;
+        return try allocator.dupe(u8, registry_mod.storageKeyOrigin(worker.registration.storage_key));
+    }
+
+    /// The client `id` as who posted a message, `window` (taken where this
+    /// succeeds) its window data now.
+    pub fn clientSource(self: *Manager, id: u64, window: ?WindowData) Allocator.Error!?MessageSource {
+        self.lock();
+        defer self.unlock();
+        const environment = self.registry.findEnvironment(id) orelse return null;
+        var info = try ClientInfo.of(self.allocator, environment);
+        info.window = window;
+        return .{ .client = info };
+    }
+
     /// The service worker of the install or activate event `op`, while it is
     /// under way.
     pub fn workerOfOp(self: *Manager, op: u64) ?u64 {
@@ -3532,6 +3600,25 @@ pub const Manager = struct {
         const started = if (self.findRunning(worker_id)) |entry| entry.started else null;
         if (started) |its| return self.host.dispatch(self, its, event, op);
         self.report(.{ .lifecycle_done = .{ .op = op, .failed = true } });
+    }
+
+    /// `Host.post_message`, here. `message` is taken.
+    pub fn postHere(self: *Manager, worker_id: u64, message: *WorkerMessage, generation: u64) void {
+        self.lock();
+        defer self.unlock();
+        const started = if (self.findRunning(worker_id)) |entry| entry.started else null;
+        if (started) |its| return self.host.post_message(self, its, message, worker_id, generation);
+        message.destroy();
+        self.report(.{ .message_done = .{ .worker = worker_id, .generation = generation } });
+    }
+
+    /// `Host.dispatch_functional`, here. `event` is taken.
+    pub fn fireHere(self: *Manager, worker_id: u64, event: *FunctionalEvent, generation: u64) void {
+        self.lock();
+        defer self.unlock();
+        const started = if (self.findRunning(worker_id)) |entry| entry.started else null;
+        if (started) |its| return self.host.dispatch_functional(self, its, event, worker_id, generation);
+        dropFunctional(self, .{ .link = null }, event, worker_id, generation);
     }
 
     fn findRunning(self: *Manager, worker_id: u64) ?*Running {

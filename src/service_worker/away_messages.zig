@@ -3,6 +3,8 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const cookiestore = @import("cookiestore");
+const dom = @import("dom");
 const ipc = @import("ipc");
 const fetch = @import("fetch");
 const registry_mod = @import("registry.zig");
@@ -13,6 +15,7 @@ const Delivery = manager_mod.Delivery;
 const WorkerInfo = manager_mod.WorkerInfo;
 const RegistrationInfo = manager_mod.RegistrationInfo;
 const WindowData = manager_mod.WindowData;
+const WireMessage = dom.port_links.WireMessage;
 const WirePolicyContainer = fetch.internal.WirePolicyContainer;
 const AddressReach = fetch.network.address_space.Reach;
 
@@ -45,7 +48,7 @@ pub const Controller = struct {
 pub const Handed = ipc.wire.Part(Delivery, &.{ "controller_change", "client_message", "run_held" });
 
 /// What a service worker's thread reports, but for what has a message of its own.
-pub const Reported = ipc.wire.Part(Manager.Report, &.{ "skip_waiting", "claim", "post_message", "window_data_missing", "fetch", "add_routes", "cookie_change", "cookie_subscriptions", "ended" });
+pub const Reported = ipc.wire.Part(Manager.Report, &.{ "skip_waiting", "claim", "post_message", "window_data_missing", "fetch", "soft_update", "add_routes", "cookie_change", "cookie_subscriptions", "ended" });
 
 /// A realm that is an environment from now on (`Manager.addEnvironment`).
 pub const NewEnvironment = struct {
@@ -146,6 +149,9 @@ pub const Start = struct {
     }
 };
 
+/// A cookie in the lists of a "cookiechange" event.
+pub const CookieItem = struct { name: []const u8, value: []const u8, has_value: bool };
+
 /// What a process says.
 pub const FromProcess = union(enum) {
     environment: NewEnvironment,
@@ -166,6 +172,25 @@ pub const FromProcess = union(enum) {
     get_registrations: struct { environment: Number, promise: u64 },
     get_ready: Number,
     navigation_preload: struct { environment: Number, promise: u64, registration: u64, op: Manager.PreloadOp },
+    /// CookieStoreManager's (`Manager.CookieSubscriptionsCall`).
+    cookie_subscriptions: struct {
+        environment: Number,
+        promise: u64,
+        registration: u64,
+        op: Manager.CookieSubscriptionsCall.Op,
+        entries: []const cookiestore.ChangeSubscription,
+        failure: ?registry_mod.Refusal,
+    },
+    /// ServiceWorker.postMessage().
+    post_message: struct {
+        worker: u64,
+        from: union(enum) {
+            client: struct { environment: Number, window: ?WindowData },
+            /// A service worker's global, in its home.
+            service_worker: u64,
+        },
+        message: ?WireMessage,
+    },
 
     /// The answer to `ToProcess.window_data`; null: the client is not enumerable.
     window_data: struct { query: u64, slot: usize, data: ?WindowData },
@@ -182,6 +207,12 @@ pub const FromProcess = union(enum) {
     imported: struct { worker: u64, resource: registry_mod.Resource, checked_network: bool },
     module_script: struct { worker: u64, resource: registry_mod.Resource },
     devtools_attached: struct { worker: u64, attached: bool },
+    /// Client.postMessage(), to the client that the browser calls so (`ClientInfo.environment`).
+    post_to_client: struct { worker: u64, client: u64, message: ?WireMessage },
+    /// What Clients and WindowClient ask in the service worker whose global `environment` is.
+    match_all: struct { environment: Number, promise: u64, include_uncontrolled: bool, client_type: Manager.ClientType },
+    get_client: struct { environment: Number, promise: u64, id: []const u8 },
+    navigate_client: struct { environment: Number, promise: u64, id: []const u8, url: []const u8 },
 };
 
 /// What the browser says.
@@ -192,6 +223,8 @@ pub const ToProcess = union(enum) {
     hand: struct { environment: Number, what: Handed },
     /// The client's active service worker is this one now, and its realm hears so.
     controller: struct { environment: Number, controller: ?Controller },
+    /// A service worker's message for the client's container.
+    client_message: struct { environment: Number, message: ?WireMessage, origin: []const u8, source: ?WorkerInfo },
     /// A window client's data are wanted.
     window_data: struct { environment: Number, query: u64, slot: usize },
 
@@ -200,6 +233,10 @@ pub const ToProcess = union(enum) {
     terminate: u64,
     /// Fire the install or the activate event.
     lifecycle: struct { worker: u64, event: registry_mod.LifecycleEvent, op: u64 },
+    /// Fire a message event. Its end is reported with the `generation`, as that of the next one.
+    message: struct { worker: u64, generation: u64, message: ?WireMessage, origin: []const u8, source: manager_mod.MessageSource },
+    /// Fire "cookiechange".
+    cookie_change: struct { worker: u64, generation: u64, registration: u64, changed: []const CookieItem, deleted: []const CookieItem },
 };
 
 /// What a script stands still for.

@@ -2121,21 +2121,10 @@ pub fn postMessageToWorker(service_worker: *runtime.Instance, data: *const objec
         port_message.destroy();
         return err;
     };
-    const outbound = manager.allocator.create(manager_mod.WorkerMessage) catch |err| {
+    const outbound = manager_mod.WorkerMessage.create(manager.allocator, port_message, environment.origin, source) catch |err| {
         source.deinit(manager.allocator);
         port_message.destroy();
         return err;
-    };
-    outbound.* = .{
-        .allocator = manager.allocator,
-        .message = port_message,
-        .origin = manager.allocator.dupe(u8, environment.origin) catch |err| {
-            source.deinit(manager.allocator);
-            port_message.destroy();
-            manager.allocator.destroy(outbound);
-            return err;
-        },
-        .source = source,
     };
     // 5. Should Skip Event never skips. 6. In parallel: Run Service Worker,
     // then the worker's task.
@@ -2167,18 +2156,9 @@ pub fn postMessageToClient(client: *runtime.Instance, data: *const objects.Clien
     const manager = environment.manager;
     // 3. StructuredSerializeWithTransfer; rethrow any exceptions.
     const port_message = try html.worker_host.serializePortMessage(realm, message, transfer, manager.allocator);
-    const outbound = manager.allocator.create(ClientMessage) catch |err| {
+    const outbound = ClientMessage.create(manager.allocator, port_message, environment.origin) catch |err| {
         port_message.destroy();
         return err;
-    };
-    outbound.* = .{
-        .allocator = manager.allocator,
-        .message = port_message,
-        .origin = manager.allocator.dupe(u8, environment.origin) catch |err| {
-            port_message.destroy();
-            manager.allocator.destroy(outbound);
-            return err;
-        },
     };
     // 4. In parallel: the target client, if it is still there, gets a task
     // of its container's client message queue.
