@@ -145,43 +145,72 @@ test "the kinds the tree rows insert declare no node steps" {
     }
 }
 
-/// Whether `node`'s own kind declares a step of `which`.
-fn declaresDetachedStep(comptime which: node_steps.DetachedStep, node: Node) bool {
+/// Whether a step of `which` that `node`'s own kind declares does something for it now, `node` in a tree no document holds and
+/// under, or once under, `parent`. A step of a change of the children is not asked: none may be declared.
+fn ownStepActs(comptime which: node_steps.DetachedStep, node: Node, parent: *NodeBase) bool {
     const steps = node_steps.ofInstance(node) orelse return false;
+    const base = dom.instance_bridge.getNodeBase(node).?;
     return switch (which) {
-        .insertion => steps.insertion != null,
-        .removing => steps.removing != null,
+        .insertion => if (steps.insertion) |step| step(base) else false,
+        .removing => if (steps.removing) |step| step(base, parent) else false,
         .children_changed => steps.children_changed != null,
     };
 }
 
+/// What the fast fragment parser may give an element of the kind `name` before it is inserted: the attributes that its own
+/// steps read. (An image button is not one of those it makes.)
+fn given(page: *Page, name: []const u8, which: usize) !?Node {
+    const inputs = [_][]const [2][]const u8{
+        &.{}, &.{ .{ "type", "checkbox" }, .{ "checked", "" } }, &.{ .{ "type", "radio" }, .{ "name", "r" }, .{ "checked", "" } }, &.{ .{ "value", "v" }, .{ "type", "number" } }, &.{ .{ "src", "x" }, .{ "type", "file" } },
+    };
+    const images = [_][]const [2][]const u8{ &.{}, &.{ .{ "width", "3" }, .{ "alt", "x" } } };
+    const none = [_][]const [2][]const u8{&.{}};
+    const lists: []const []const [2][]const u8 = if (std.mem.eql(u8, name, "input")) &inputs else if (std.mem.eql(u8, name, "img")) &images else &none;
+    if (which >= lists.len) return null;
+    const node = try page.element(name);
+    for (lists[which]) |attribute| try interfaces.Element.call_setAttribute(node, str(attribute[0]), .{ .domstring = str(attribute[1]) });
+    return node;
+}
+
 test "no step acts on a kind the fast fragment parser makes while its tree is detached" {
     // The audit mutation.fast_parser_audited_kinds records (lane parse1's R2 audit, [ruling
-    // parse1-14], GitHub #677), held to the steps as they are: a kind the fast parser makes declares
-    // no insertion, removing or children changed step of its own, and every generic one needs a
-    // connected node, a document or another kind. A kind added to the list, or a step added to one
-    // of its kinds, fails here until the audit is redone. (The steps still registered the legacy way,
+    // parse1-14], GitHub #677), held to the steps as they are: the insertion and removing steps that a kind the fast parser
+    // makes declares find nothing to do for an element in a tree that no document and no form holds, none declares a children
+    // changed step, and every generic one needs a connected node, a document or another kind. A kind added to the list, or a
+    // step added to one of its kinds, fails here until the audit is redone. (The steps still registered the legacy way,
     // Element's resource loading and autofocus, are outside this check: their own first test is
     // connectedness.)
     var page: Page = undefined;
     try page.open(testing.allocator);
     defer page.close();
-    var subjects: [dom.mutation.fast_parser_audited_kinds.len + 2]Node = undefined;
-    for (dom.mutation.fast_parser_audited_kinds, 0..) |name, i| subjects[i] = try page.element(name);
-    // The Text it makes, and the DocumentFragment that holds the tree (a children changed parent).
-    subjects[subjects.len - 2] = try page.text("x");
-    subjects[subjects.len - 1] = try interfaces.Document.call_createDocumentFragment(page.document);
-    for (subjects) |node| {
-        const base = dom.instance_bridge.getNodeBaseUnaudited(node) orelse return error.TestExpectedNode;
-        inline for (.{ node_steps.DetachedStep.insertion, .removing, .children_changed }) |which| {
-            if (declaresDetachedStep(which, node) or node_steps.genericMayActDetached(which, base)) {
-                std.debug.print("a {s} step may act on {s} in a detached tree\n", .{ @tagName(which), if (dom.node_creation.elementNames(node)) |names| names.local_name else "a non-element" });
-                return error.TestUnauditedStep;
-            }
+    // The DocumentFragment that holds the tree (a children changed parent), and the Text it makes.
+    const fragment = try interfaces.Document.call_createDocumentFragment(page.document);
+    defer dom.node_creation.destroyUninserted(fragment);
+    const parent = dom.instance_bridge.getNodeBaseUnaudited(fragment) orelse return error.TestExpectedNode;
+    try expectNoDetachedStep(fragment, parent);
+    try expectNoDetachedStep(try page.add(fragment, "p"), parent);
+    _ = try interfaces.Node.call_appendChild(fragment, try page.text("x"));
+    try expectNoDetachedStep(parent.lastChild().?.instance(), parent);
+    var asked: usize = 0;
+    for (dom.mutation.fast_parser_audited_kinds) |name| {
+        var which: usize = 0;
+        while (try given(&page, name, which)) |node| : (which += 1) {
+            _ = try interfaces.Node.call_appendChild(fragment, node);
+            try expectNoDetachedStep(node, parent);
+            asked += 1;
         }
     }
-    for (subjects[0 .. subjects.len - 1]) |node| _ = try interfaces.Node.call_appendChild(page.html, node);
-    dom.node_creation.destroyUninserted(subjects[subjects.len - 1]);
+    try testing.expect(asked >= dom.mutation.fast_parser_audited_kinds.len);
+}
+
+fn expectNoDetachedStep(node: Node, parent: *NodeBase) !void {
+    const base = dom.instance_bridge.getNodeBaseUnaudited(node) orelse return error.TestExpectedNode;
+    inline for (.{ node_steps.DetachedStep.insertion, .removing, .children_changed }) |which| {
+        if (ownStepActs(which, node, parent) or node_steps.genericMayActDetached(which, base)) {
+            std.debug.print("a {s} step may act on {s} in a detached tree\n", .{ @tagName(which), if (dom.node_creation.elementNames(node)) |names| names.local_name else "a non-element" });
+            return error.TestUnauditedStep;
+        }
+    }
 }
 
 /// The steps `Interface`'s vtable declares, or a test failure.
