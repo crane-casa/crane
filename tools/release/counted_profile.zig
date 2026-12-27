@@ -58,6 +58,9 @@
 //!   counted_profile lists --program=<program> --pages=<tests/profile> --work=<directory> [--at-once=<n>]
 //!       the runs that the list is made from (training.zig), alone: the names of
 //!       what ran in each, a file for each run in <work>/calls. Linux
+//!   counted_profile relist --profile=<file> --functions=<names> --lists=<directory> --out=<file>
+//!       the profile's counts with the list of those runs: for an engine whose
+//!       functions are others, while Crane's own are as they were counted
 //!   counted_profile calls --program=<program> --out=<names> [--quiet-ms=<n>] [--at-most-ms=<n>] -- <argument>...
 //!       runs a program until it rests or ends, and writes the names of the
 //!       functions that ran, by their first calls (first_calls.zig; Linux). Its
@@ -808,8 +811,9 @@ pub fn main(init: std.process.Init) !u8 {
     }
     if (std.mem.eql(u8, verb, "calls")) return runCalls(arena, init, args);
     if (std.mem.eql(u8, verb, "lists")) return runLists(arena, init, args);
+    if (std.mem.eql(u8, verb, "relist")) return runRelist(arena, init.io, args);
     if (std.mem.eql(u8, verb, "check")) return runCheck(arena, init.io, args);
-    fail("optimize, record, merge, lists, calls or check (tools/release/counted_profile.zig says how)", .{});
+    fail("optimize, record, merge, lists, relist, calls or check (tools/release/counted_profile.zig says how)", .{});
 }
 
 /// What the optimizer is told beside its own arguments, with a profile and for
@@ -1005,6 +1009,18 @@ fn namesIn(arena: Allocator, io: Io, path: []const u8) ![]const []const u8 {
     var lines = std.mem.tokenizeScalar(u8, read(arena, io, path), '\n');
     while (lines.next()) |name| try names.append(arena, name);
     return names.items;
+}
+
+/// Writes a profile again with another list.
+fn runRelist(arena: Allocator, io: Io, args: []const []const u8) !u8 {
+    const path = need(args, "profile");
+    var profile = parseProfile(arena, read(arena, io, path)) catch |err| fail("{s}: no counted profile ({t})", .{ path, err });
+    const functions = try parseFunctions(arena, read(arena, io, need(args, "functions")));
+    profile.by_use = try by_use.listOf(arena, &functions, try runsIn(arena, io, need(args, "lists")));
+    var text: Io.Writer.Allocating = .init(arena);
+    try writeProfile(&text.writer, profile);
+    write(io, need(args, "out"), text.written());
+    return 0;
 }
 
 /// The names of what ran in each run whose file is in the directory `path`.
@@ -1578,6 +1594,29 @@ test "the warning of an old profile says what it can cost the build as well, and
     const new = try reportText(state.allocator(), small, .{ .functions = 4, .functions_kept = 4, .counts = 1000, .counts_kept = 1000, .gone = &.{} }, counted_bar.least_percent);
     try testing.expectEqual(null, std.mem.indexOf(u8, new, "slower"));
     try testing.expectEqual(null, std.mem.indexOf(u8, new, "GB"));
+}
+
+test "a profile keeps its counts under another list" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    var dir = testing.tmpDir(.{ .iterate = true });
+    defer dir.cleanup();
+    const io = testing.io;
+    try dir.dir.createDirPath(io, "calls");
+    for ([_][2][]const u8{ .{ "calls/at-rest", "_ZN2v83New\nmain\n" }, .{ "calls/shop.html", "walk__anon_9\n" }, .{ "functions", "main\nwalk__anon_4\nwalk__anon_9\n" } }) |file|
+        try dir.dir.writeFile(io, .{ .sub_path = file[0], .data = file[1] });
+    const path = try dir.dir.realPathFileAlloc(io, ".", arena);
+    const had: Profile = .{ .target = "aarch64-linux", .commit = "abc", .functions = &.{.{ .bare = "main", .shape = 7, .counts = &.{ 3, 4 } }}, .by_use = &.{.{ .use = .start, .name = "_ZN2v83Old" }} };
+    var text: Io.Writer.Allocating = .init(arena);
+    try writeProfile(&text.writer, had);
+    try dir.dir.writeFile(io, .{ .sub_path = "old", .data = text.written() });
+    var args: [4][]const u8 = undefined;
+    for (&args, [_][2][]const u8{ .{ "profile", "old" }, .{ "functions", "functions" }, .{ "lists", "calls" }, .{ "out", "new" } }) |*arg, said| arg.* = try std.fmt.allocPrint(arena, "--{s}={s}/{s}", .{ said[0], path, said[1] });
+    try testing.expectEqual(0, try runRelist(arena, io, &args));
+    const now = try parseProfile(arena, try dir.dir.readFileAlloc(io, "new", arena, .limited(1 << 20)));
+    try testing.expectEqualDeep(had.functions, now.functions);
+    try testing.expectEqualDeep(@as([]const by_use.Listed, &.{ .{ .use = .start, .name = "_ZN2v83New" }, .{ .use = .start, .name = "main", .of = 1 }, .{ .use = .most, .name = "walk__anon_", .rank = 1, .of = 2 } }), now.by_use);
 }
 
 test "a run is for one of the first uses or a training page's, by its file's name" {
