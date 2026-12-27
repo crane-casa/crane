@@ -683,6 +683,8 @@ INCLUDE = [
 
     # --- Element interfaces. -----------------------------------------------
     ('html/semantics/forms/',              'form controls: value, checkedness, validation, submission'),
+    ('html/semantics/disabled-elements/disabled-checkbox-click.html', 'a press on a disabled check box, which leaves it as it is (#1721)'),
+    ('html/semantics/disabled-elements/disabledElement.html', 'which elements with the attribute disabled can have the focus (#1721)'),
     ('html/semantics/scripting-1/',        '<script> loading and execution'),
     ('import-maps/',                       'import maps: what a module\'s name stands for, by folders, scopes, several maps and with integrity'),
     ('html/semantics/document-metadata/',  'title, link, style, meta, base'),
