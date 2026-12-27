@@ -54,13 +54,22 @@ test "an address that the user gives for a frame that reloads, while another fra
     _ = try asked(&f);
     // The first frame's Back waits for its page.
     f.site.hold("/f1");
+    // (RED, GitHub #1869: the order of the run that failed, made by the site. The
+    // Back's page is let go of before the address's is shown.)
+    f.site.holdToo("/c");
     _ = try f.evaluate("frames[0].history.back(), ''");
     try testing.expect(f.site.awaitHeld());
     _ = try f.evaluate("frames[1].location.reload(), ''");
     try testing.expect(f.site.awaitAsked("/g1"));
     const tree = try f.call("Page.getFrameTree", "{}");
     const frame = cdp.at(tree, "frameTree.childFrames").?.array.items[1].object.get("frame").?.object.get("id").?.string;
-    const answer = try f.call("Page.navigate", try std.fmt.allocPrint(f.arena_state.allocator(), "{{\"url\":\"{s}/c\",\"frameId\":\"{s}\"}}", .{ f.origin, frame }));
+    const command = try f.rec.send("Page.navigate", try std.fmt.allocPrint(f.arena_state.allocator(), "{{\"url\":\"{s}/c\",\"frameId\":\"{s}\"}}", .{ f.origin, frame }), f.session);
+    try testing.expect(f.site.awaitAsked("/c"));
+    const before = f.rec.log.items.len;
+    f.site.letGoOf("/f1");
+    _ = try f.rec.awaitEvent("Page.frameNavigated", f.session, before, &.{.{ .path = "params.frame.url", .equals = try std.fmt.allocPrint(f.arena_state.allocator(), "{s}/f1", .{f.origin}) }});
+    f.site.letGoOf("/c");
+    const answer = try f.rec.result(command);
     try testing.expect(answer.object.get("loaderId") != null);
     f.site.letGo();
     try f.settle();
