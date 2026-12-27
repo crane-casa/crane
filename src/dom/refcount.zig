@@ -675,6 +675,11 @@ pub const DocumentCounts = struct {
         self.boxed_kinds |= kindBit(name);
     }
 
+    /// Whether the layout has read the labels of a select.
+    pub inline fn readsLabels(self: *const DocumentCounts) bool {
+        return self.boxed_kinds & select_kind != 0;
+    }
+
     inline fn kindBit(name: *const ElementName) u64 {
         comptime std.debug.assert(@import("element_name.zig").places == 64);
         return @as(u64, 1) << name.place();
@@ -748,24 +753,24 @@ const Told = union(enum) {
 /// in has none, whatever left the page before: five hundred new lists were told of one by one (GitHub #1125).
 fn mayHaveBoxes(counts: *const DocumentCounts, node: *const NodeBase) bool {
     return switch (node.node_type) {
-        NodeBase.ELEMENT_NODE => node.child_facts.styled or (counts.boxed_kinds & select_kind != 0 and isInStyledSelect(node)),
+        NodeBase.ELEMENT_NODE => node.child_facts.styled or (counts.readsLabels() and styledSelectAround(node) != null),
         NodeBase.DOCUMENT_FRAGMENT_NODE => if (!node.rc_flags.hosted) false else if (hostOf(@constCast(node))) |host| host.is_shadow_host and host.child_facts.styled else false,
         // A Text has no word that says so.
         else => true,
     };
 }
 
-/// Whether `node`, an element with no style, is in a select that has one: the box of a select is as wide as the labels of its options, which
-/// have no style of their own (layout_source.labelsRead; GitHub #1270). Asked only where the layout has read the labels of some select
-/// (`select_kind`): it goes up through all that the node is in.
-fn isInStyledSelect(node: *const NodeBase) bool {
+/// The select that has a style and `node` in its own tree: the box of a select is as wide as the labels of its options, which have no style of
+/// their own (layout_source.labelsRead; GitHub #1270). Asked only where the layout has read the labels of some select
+/// (`DocumentCounts.readsLabels`): it goes up through all that the node is in.
+pub fn styledSelectAround(node: *const NodeBase) ?*NodeBase {
     var at = node.parent_node;
     while (at) |above| : (at = above.parent_node) {
-        if (above.node_type != NodeBase.ELEMENT_NODE) return false;
-        const data = @import("element_data.zig").ofNode(above) orelse return false;
-        if (DocumentCounts.kindBit(data.name) == select_kind and data.name.is(.html, "select")) return above.child_facts.styled;
+        if (above.node_type != NodeBase.ELEMENT_NODE) return null;
+        const data = @import("element_data.zig").ofNode(above) orelse return null;
+        if (DocumentCounts.kindBit(data.name) == select_kind and data.name.is(.html, "select")) return if (above.child_facts.styled) above else null;
     }
-    return false;
+    return null;
 }
 
 inline fn bumpTreeVersion(counts: *DocumentCounts, mutated: Mutated, layout: Told, query: QueryChange) void {
