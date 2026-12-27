@@ -3568,7 +3568,7 @@ const picture_parts = [_]struct { name: []const u8, root: []const u8, imports: [
     .{ .name = "picture_judge", .root = "tools/picture_judge/main.zig", .imports = &.{ "display_list", "plain", "png_writer" } },
 };
 
-fn addPictureParts(b: *std.Build, launch: *const TestLaunch, test_step: *std.Build.Step, target: std.Build.ResolvedTarget, invariant: *std.Build.Module) void {
+fn addPictureParts(b: *std.Build, launch: *const TestLaunch, test_step: *std.Build.Step, target: std.Build.ResolvedTarget, invariant: *std.Build.Module, box_picture: *std.Build.Module) void {
     const all = b.step("picture-test", "Run the tests of the parts of a page's picture alone (src/picture, tools/picture_judge)");
     const judge = b.step("picture-judge", "Build the judge of Crane's pictures alone (zig-out/bin/picture_judge)");
     var modules: [picture_parts.len]*std.Build.Module = undefined;
@@ -3601,6 +3601,11 @@ fn addPictureParts(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
             b.step(b.fmt("picture-test-{s}", .{part.name}), b.fmt("Run {s}'s tests alone", .{part.root})).dependOn(&run.step);
         }
     }
+    // The one that knows styles, with the modules of `css`'s own graph.
+    const run = addSuiteRun(b, launch, b.addTest(.{ .root_module = box_picture }), "src-box_picture", null);
+    test_step.dependOn(&run.step);
+    all.dependOn(&run.step);
+    b.step("picture-test-box", "Run src/picture/box's tests alone").dependOn(&run.step);
 }
 
 /// Give every module reachable from `roots` the parts of a page's picture (`picture_parts`), which `of` has in fields of their names.
@@ -7968,7 +7973,7 @@ pub fn build(b: *std.Build) void {
     b.step("geo-compare-test", "Run tools/geo_compare's tests alone").dependOn(&run_geo_compare_tests.step);
 
     // What a page's picture is made of (src/picture/, docs/research/screenshots-and-pdf.md; GitHub #717), and the judge of it (tools/picture_judge/).
-    addPictureParts(b, launch, test_step, target, testing_graph.invariant);
+    addPictureParts(b, launch, test_step, target, testing_graph.invariant, testing_graph.box_picture);
 
     // Small random pages laid out by Chrome and by Crane, each whose boxes differ
     // made as small as it can be (tools/random_pages.zig; GitHub #53). A tool: std
@@ -10381,6 +10386,7 @@ const CraneModules = struct {
     display_list: *std.Build.Module,
     glyphs: *std.Build.Module,
     plain: *std.Build.Module,
+    box_picture: *std.Build.Module,
     sorting: *std.Build.Module,
     /// src/base/calculation.zig: the functions of CSS's calculations, which its
     /// values and the layout both work out (GitHub #1047).
@@ -11036,6 +11042,8 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     const display_list_mod = graphModule(b, public, "display_list", .{ .root_source_file = b.path("src/picture/display_list/root.zig"), .target = target });
     const glyphs_mod = graphModule(b, public, "glyphs", .{ .root_source_file = b.path("src/picture/glyphs/root.zig"), .target = target });
     const plain_mod = graphModule(b, public, "plain", .{ .root_source_file = b.path("src/picture/plain/root.zig"), .target = target });
+    // (What is seen of a box, from its computed style: Crane's own side of it, and so none of the platform's modules has it.)
+    const box_picture_mod = graphModule(b, public, "box_picture", .{ .root_source_file = b.path("src/picture/box/root.zig"), .target = target });
 
     const infra_mod = graphModule(b, public, "infra", .{
         .root_source_file = b.path("src/infra/root.zig"),
@@ -11331,6 +11339,8 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     css_mod.addImport("quirks", quirks_mod);
     // The CSSOM's model (src/dom/cssom.zig) holds a sheet's parsed rules.
     dom_mod.addImport("css", css_mod);
+    box_picture_mod.addImport("css", css_mod);
+    dom_mod.addImport("box_picture", box_picture_mod);
 
     // Selector module (CSS Selectors Level 4 implementation)
     const selector_mod = graphModule(b, public, "selector", .{
@@ -12491,6 +12501,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .display_list = display_list_mod,
         .glyphs = glyphs_mod,
         .plain = plain_mod,
+        .box_picture = box_picture_mod,
         .infra = infra_mod,
         .webidl = webidl_mod,
         .storage = storage_mod,

@@ -195,6 +195,8 @@ fn metricsOf(font: CFTypeRef, presence: Presence) error{NoNumber}!platform.FontM
 // Web fonts
 // ---------------------------------------------------------------------------
 
+pub const openTypeFont = sfnt.openTypeFont;
+
 pub fn decodeFont(allocator: std.mem.Allocator, bytes: platform.Bytes, postscript_name: platform.Str, limits: platform.FontLimits) platform.FontError!platform.DecodedFont {
     const decoded = try sfnt.decode(allocator, bytes.slice(), postscript_name.slice(), limits, .{ .standalone = true });
     var font = decoded.font;

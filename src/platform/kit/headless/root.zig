@@ -452,6 +452,11 @@ pub fn decodeFont(allocator: std.mem.Allocator, bytes: Bytes, postscript_name: S
     return error.NotSupported;
 }
 
+pub fn openTypeFont(allocator: std.mem.Allocator, bytes: Bytes, postscript_name: Str, limits: platform.FontLimits) platform.FontError!Bytes {
+    _ = .{ allocator, bytes, postscript_name, limits };
+    return error.NotSupported;
+}
+
 pub fn genericFontFace(allocator: std.mem.Allocator, generic: platform.GenericFontFamily, request: platform.FontRequest) platform.FontError!?platform.DecodedFont {
     _ = .{ allocator, generic, request };
     return error.NotSupported;

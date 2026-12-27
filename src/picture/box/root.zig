@@ -12,6 +12,7 @@ const dl = @import("display_list");
 const shapes = @import("shapes.zig");
 const borders = @import("borders.zig");
 const backgrounds = @import("backgrounds.zig");
+const gradients = @import("gradients.zig");
 const images = @import("images.zig");
 const effects = @import("effects.zig");
 const shadows = @import("shadows.zig");
@@ -24,6 +25,8 @@ pub const Box = shapes.Box;
 pub const Sides = shapes.Sides;
 pub const Pictures = images.Pictures;
 pub const Picture = images.Picture;
+pub const Image = images.Image;
+pub const Natural = images.Image.Natural;
 pub const color = @import("colors.zig");
 pub const lengths = @import("lengths.zig");
 /// The strokes of borders, outlines and lines under a text.
@@ -56,6 +59,40 @@ pub const Asked = struct {
 
     pub fn outline(self: *const Asked) Error!void {
         return borders.outline(self);
+    }
+
+    /// What stands in a replaced element: `image` in its content box, as `object-fit` and `object-position` have it (Images 3 5.5, 5.6), and what is outside of that is cut off.
+    pub fn object(self: *const Asked, image: Image) Error!void {
+        const own = try shapes.Shapes.of(self);
+        const area = own.content.rect;
+        if (area.width <= 0 or area.height <= 0) return;
+        const natural = image.natural();
+        const all = [2]f64{ area.width, area.height };
+        const fit = self.style.keyword(.object_fit);
+        const as_is = images.sizeOf(natural, null, null, all);
+        const contained = if (images.ratioOf(natural)) |ratio| images.fitted(ratio, all, .contain) else all;
+        const size: [2]f64 = switch (fit) {
+            .contain => contained,
+            .cover => if (images.ratioOf(natural)) |ratio| images.fitted(ratio, all, .cover) else all,
+            .none => as_is,
+            .scale_down => if (as_is[0] <= contained[0]) as_is else contained,
+            else => all,
+        };
+        var at = [2]f64{ (all[0] - size[0]) / 2, (all[1] - size[1]) / 2 };
+        const position = self.style.get(.object_position);
+        if (position == .image_position and position.image_position.data == .computed) for (&at, &position.image_position.data.computed, 0..) |*to, *offset, axis| {
+            to.* = try gradients.offsetOf(self, offset, all[axis] - size[axis]);
+        };
+        const place: dl.Rect = .{ .x = @floatCast(area.x + at[0]), .y = @floatCast(area.y + at[1]), .width = @floatCast(size[0]), .height = @floatCast(size[1]) };
+        const is_cut = own.content.isRound() or at[0] < 0 or at[1] < 0 or at[0] + size[0] > all[0] + 0.01 or at[1] + size[1] > all[1] + 0.01;
+        if (is_cut) try self.to.add(.clip_rect, .{ .shape = own.content });
+        try image.draw(self, place);
+        if (is_cut) try self.to.pop();
+    }
+
+    /// The edge that is so far inside of the border box, with its round corners.
+    pub fn edge(self: *const Asked, by: *const Sides) Error!dl.RoundRect {
+        return shapes.within((try shapes.Shapes.of(self)).border, by.*);
     }
 
     /// What all that is in the box's stacking context is seen through: how many commands it opened. A clip path is the caller's.

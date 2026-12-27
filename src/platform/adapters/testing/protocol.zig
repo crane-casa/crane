@@ -1032,6 +1032,7 @@ pub const protocol = struct {
     pub const imageEncodingMimeTypeSupported = image_encoding.imageEncodingMimeTypeSupported;
     pub const encodeImage = image_encoding.encodeImage;
     pub const decodeFont = fonts.decodeFont;
+    pub const openTypeFont = fonts.openTypeFont;
     pub const genericFontFace = fonts.genericFontFace;
     pub const installedFontFace = fonts.installedFontFace;
     pub const localFontFace = fonts.localFontFace;

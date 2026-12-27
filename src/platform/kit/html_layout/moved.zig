@@ -104,7 +104,7 @@ pub const Matrices = struct {
 
     /// `of`, or as far as the box that what `index` is in the space of is drawn
     /// flat on.
-    fn upTo(self: Matrices, index: Index, end: enum { viewport, flat }) ?Matrix {
+    pub fn upTo(self: Matrices, index: Index, end: enum { viewport, flat }) ?Matrix {
         var sum: ?Matrix = null;
         var at = index;
         while (true) {

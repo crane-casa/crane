@@ -58,6 +58,7 @@ const sticky = @import("sticky.zig");
 const columns = @import("columns.zig");
 const letters = @import("letters.zig");
 const page_text = @import("page_text.zig");
+const paint = @import("paint.zig");
 const scratch_arena = @import("scratch_arena.zig");
 pub const verify = @import("verify.zig");
 
@@ -399,14 +400,17 @@ pub const Layout = struct {
     /// document (`ensure`), and says here that it would have.
     asking: bool = false,
     would_pass: bool = false,
+    /// What pictures of its pages are drawn with (paint.zig).
+    font_files: paint.Files,
 
     pub const CleanCheck = enum { off, count, assert };
 
     pub fn init(allocator: Allocator) Layout {
-        return .{ .allocator = allocator };
+        return .{ .allocator = allocator, .font_files = .{ .allocator = allocator } };
     }
 
     pub fn deinit(self: *Layout) void {
+        self.font_files.deinit();
         for (self.documents.values()) |doc| {
             doc.deinit(self.allocator);
             self.allocator.destroy(doc);
@@ -1167,6 +1171,7 @@ pub const Layout = struct {
             .frame = self.frameOf(document, doc),
             .reader = reader,
             .to = to,
+            .files = &self.font_files,
             .canvas = canvas,
             .corners = .{ .tree = &doc.tree, .allocator = arena.allocator() },
         };

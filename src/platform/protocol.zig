@@ -3009,7 +3009,7 @@ pub const LayoutSource = extern struct {
 /// A box, or one piece of it, that is to be seen (LayoutSource.paint). Everything in it is where the display list has it: in the viewport's coordinates, without what a transform does.
 pub const BoxToPaint = extern struct {
     part: Part,
-    /// Whether this piece has the box's beginning, and its end: its left and its right side where the box is on several lines, its top and its bottom in several columns.
+    /// Whether this piece has the box's left and its right side, where the box is on several lines, and its top and its bottom, in several columns.
     begins: bool = true,
     ends: bool = true,
     /// Whether the pieces are beside one another, as on lines, or one below the other.
@@ -3039,13 +3039,36 @@ pub const BoxToPaint = extern struct {
     };
 };
 
-/// How letters look (LayoutSource.textLook).
+/// How letters look (LayoutSource.textLook). What it points to stands until the next read.
 pub const TextLook = extern struct {
     color: display_list.Color = .black,
     /// `-webkit-text-stroke`: how wide, 0 for none.
     stroke: f64 = 0,
     stroke_color: display_list.Color = .black,
+    /// The lines under, over and through it, of all elements that say so (CSS Text Decoration 3 2.1): the outermost first.
+    lines: ?[*]const TextLine = null,
+    line_count: u32 = 0,
+    shadow_count: u32 = 0,
+    /// The first is on top.
+    shadows: ?[*]const TextShadow = null,
 };
+
+pub const TextLine = extern struct {
+    where: Where,
+    style: Style = .solid,
+    color: display_list.Color = .black,
+    /// In px; NaN: the font's own.
+    thickness: f64 = std.math.nan(f64),
+    /// How far below the baseline (`text-underline-offset`), and NaN where that is the font's to say.
+    offset: f64 = std.math.nan(f64),
+    /// Of the element that has the line: it is as thick as that one's letters say, whatever is in it.
+    font_size: f64,
+
+    pub const Where = enum(u8) { under, over, through, _ };
+    pub const Style = enum(u8) { solid, double, dotted, dashed, wavy, _ };
+};
+
+pub const TextShadow = extern struct { x: f64, y: f64, blur: f64, color: display_list.Color };
 
 /// A font's file (LayoutSource.fontFile).
 pub const FontFile = struct { data: []const u8, face: u32 = 0, key: u64 = 0 };
@@ -4538,6 +4561,13 @@ pub const FontError = error{
 pub inline fn decodeFont(allocator: std.mem.Allocator, bytes: Bytes, postscript_name: Str, limits: FontLimits) FontError!DecodedFont {
     comptime gate(.font_decoding, "decodeFont");
     return impl.decodeFont(allocator, bytes, postscript_name, limits);
+}
+
+/// The face that `decodeFont` gives of the same bytes, as an OpenType file of its own: what its letters are drawn from (`LayoutSource.fontFile`; GitHub #717). It has been through
+/// the same checks. OWNED by the caller.
+pub inline fn openTypeFont(allocator: std.mem.Allocator, bytes: Bytes, postscript_name: Str, limits: FontLimits) FontError!Bytes {
+    comptime gate(.font_decoding, "openTypeFont");
+    return impl.openTypeFont(allocator, bytes, postscript_name, limits);
 }
 
 /// CSS Fonts 4 2.1.5's generic font families.
