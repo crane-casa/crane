@@ -4,6 +4,7 @@ const std = @import("std");
 const runner_build_mode = @import("tests/wpt_runner/build_mode.zig");
 /// Which tests/<dir>/ directories hold tests no suite runs, std-only and
 /// pinned by `zig build test` (`checkEveryTestDirectoryIsASuite`).
+const program_in_parts = @import("tools/llvm_parts/program_in_parts.zig");
 const test_suites = @import("tools/test_suites.zig");
 
 /// THE BUILD SIDE OF THE ENGINE PROTOCOL (docs/engine-protocol.md, 7b): an engine adapter's build options, its
@@ -1374,6 +1375,72 @@ fn giveFunctionsTheirSections(b: *std.Build) void {
     }
 }
 
+/// Has every Debug program with the whole browser in it that LLVM makes - on every
+/// target but x86-64 - made in `parts` parts
+/// (tools/llvm_parts/program_in_parts.zig): the analysis ends before LLVM begins, and
+/// LLVM gets a part at a time. Read once every step exists, and after every check of
+/// the programs' modules: it changes what they are made from.
+fn compileInParts(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, startup_inputs: []const std.Build.LazyPath, tool: *std.Build.Step.Compile, parts: u32) void {
+    const makers = startupDataMakers(b, startup_inputs);
+    var programs: std.ArrayList(*std.Build.Step.Compile) = .empty;
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    // Whoever is compiled for its machine code writes a file, and the build system keeps who
+    // writes each: what only a module links is no step's to wait for yet.
+    for (b.graph.generated_files.items) |step| {
+        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing or makers.contains(step)) continue;
+        const program = step.cast(std.Build.Step.Compile) orelse continue;
+        if (program.kind != .exe and program.kind != .@"test" and !(program.kind == .lib and program.linkage == .static)) continue;
+        if (isDebugThroughLlvm(graph, engine, program)) programs.append(b.allocator, program) catch @panic("OOM");
+    }
+    // The most that was seen on any system in December 2026, all of it with the engine's own
+    // tests and in four parts, and a fifth more. The build says so when a step took more, and runs two
+    // beside each other only where the machine has the memory for both.
+    const Memory = struct { analysis: u64, llvm: u64 };
+    const bare: Memory = .{ .analysis = 6_300_000_000, .llvm = 4_000_000_000 };
+    const with_names: Memory = .{ .analysis = 8_000_000_000, .llvm = 6_100_000_000 };
+    var made: program_in_parts.Programs = .{ .b = b, .tool = tool, .parts = parts };
+    for (programs.items) |program| {
+        const root = program.root_module;
+        const memory = if (root.strip != true) with_names else bare;
+        made.analysis_memory = memory.analysis;
+        // Each part has the tables of the whole file, a third of what LLVM holds for one of four.
+        made.llvm_memory = memory.llvm / 3 + memory.llvm * 8 / 3 / parts;
+        _ = made.make(program);
+    }
+}
+
+/// Whether LLVM makes the code of `program`, a Debug one with the whole browser in it.
+fn isDebugThroughLlvm(graph: *ModuleGraph, engine: *const engine_build.Engine, program: *std.Build.Step.Compile) bool {
+    const root = program.root_module;
+    return program.generated_bin != .none and program.expect_errors == null and
+        (root.optimize orelse .debug) == .debug and
+        threadCheckedModule(graph, root) == null and program_in_parts.byLlvm(program) and
+        engine.isLinkedInto(root) and graph.moduleAt(root, "src/dom/root.zig") != null;
+}
+
+/// Fails `check` with the names of the Debug programs and libraries that LLVM still makes in
+/// one piece. `compileInParts` has them from the list of who writes each file; this finds them
+/// by what each step waits for and each module links. The tests' library was whole for a day
+/// and nobody saw it: nothing but its memory says so.
+fn checkNoneIsWhole(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, startup_inputs: []const std.Build.LazyPath, check: *std.Build.Step) void {
+    // The program that makes the startup data has the browser's modules and none of its
+    // steps: it is small.
+    const makers = startupDataMakers(b, startup_inputs);
+    var whole: std.ArrayList(u8) = .empty;
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var stack: std.ArrayList(*std.Build.Step) = .empty;
+    for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
+    while (stack.pop()) |step| {
+        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
+        stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
+        const program = step.cast(std.Build.Step.Compile) orelse continue;
+        appendLinked(b, graph, program.root_module, &stack);
+        if (makers.contains(step) or !isDebugThroughLlvm(graph, engine, program)) continue;
+        whole.print(b.allocator, "\n  {s} ({s})", .{ program.name, moduleRootName(b, program.root_module) }) catch @panic("OOM");
+    }
+    if (whole.items.len > 0) check.dependOn(&b.addFail(b.fmt("LLVM makes the code of these Debug programs and libraries, with the browser in them, in one piece (build.zig, compileInParts):{s}", .{whole.items})).step);
+}
+
 /// `module` as a program built for the host imports it (GitHub #458): the
 /// module itself when it is built for the host already or names no target
 /// (then it takes its importer's), else a copy built for the host whose
@@ -1474,12 +1541,8 @@ fn sameGeneratedPath(a: std.Build.LazyPath, b: std.Build.LazyPath) bool {
         std.mem.eql(u8, a.generated.sub_path, b.generated.sub_path);
 }
 
-/// The Run steps every top-level step reaches that run an executable the
-/// engine was linked into and read its startup data `inputs` when it starts:
-/// all of them but the steps that MAKE that data (the snapshot generator's
-/// runs, and whatever those depend on) - which would otherwise depend on
-/// their own output.
-fn startupDataReaders(b: *std.Build, engine: *const engine_build.Engine, inputs: []const std.Build.LazyPath) std.ArrayList(*std.Build.Step.Run) {
+/// The steps that make the engine's startup data `inputs`, and all that those need.
+fn startupDataMakers(b: *std.Build, inputs: []const std.Build.LazyPath) std.AutoHashMapUnmanaged(*std.Build.Step, void) {
     var makers: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var stack: std.ArrayList(*std.Build.Step) = .empty;
     for (inputs) |input| if (input == .generated) {
@@ -1489,6 +1552,17 @@ fn startupDataReaders(b: *std.Build, engine: *const engine_build.Engine, inputs:
         if ((makers.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
         stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
     }
+    return makers;
+}
+
+/// The Run steps every top-level step reaches that run an executable the
+/// engine was linked into and read its startup data `inputs` when it starts:
+/// all of them but the steps that MAKE that data (the snapshot generator's
+/// runs, and whatever those depend on) - which would otherwise depend on
+/// their own output.
+fn startupDataReaders(b: *std.Build, engine: *const engine_build.Engine, inputs: []const std.Build.LazyPath) std.ArrayList(*std.Build.Step.Run) {
+    const makers = startupDataMakers(b, inputs);
+    var stack: std.ArrayList(*std.Build.Step) = .empty;
     var readers: std.ArrayList(*std.Build.Step.Run) = .empty;
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
@@ -7287,11 +7361,13 @@ pub fn build(b: *std.Build) void {
     // ========================================================================
     // A Debug program through LLVM in parts
     // ========================================================================
+    const llvm_parts = b.option(u32, "llvm-parts", "In how many parts LLVM gets a Debug program with the browser in it, each in a process of its own (default 4; 0: the compiler gives it the whole program, as it does everywhere else). Only where LLVM makes the code of a Debug build, on every target but x86-64, and not with -Dsanitize-thread") orelse 4;
     const llvm_parts_module = b.createModule(.{
         .root_source_file = b.path("tools/llvm_parts/main.zig"),
         .target = b.graph.host,
         .optimize = .ReleaseSafe,
     });
+    const llvm_parts_exe = b.addExecutable(.{ .name = "llvm_parts", .root_module = llvm_parts_module });
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = llvm_parts_module }), "tools-llvm_parts", null).step);
 
     // ========================================================================
@@ -8854,12 +8930,79 @@ pub fn build(b: *std.Build) void {
         .target = b.graph.host,
         .optimize = .Debug,
     });
-    const section_diff_run = b.addRunArtifact(b.addExecutable(.{ .name = "section_diff", .root_module = section_diff_module }));
+    const section_diff_exe = b.addExecutable(.{ .name = "section_diff", .root_module = section_diff_module });
+    const section_diff_run = b.addRunArtifact(section_diff_exe);
     section_diff_run.has_side_effects = true;
     section_diff_run.setCwd(b.path("."));
     section_diff_run.addPassthruArgs();
     b.step("section-diff", "Compare two executables region by region: the same program, or where they differ (-- <a> <b>)").dependOn(&section_diff_run.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = section_diff_module }), "tools-section_diff", null).step);
+
+    // One small program compiled in two ways and in four parts, and its object compiled in
+    // both. The objects must be the same byte for byte: then the arguments that
+    // program_in_parts.zig writes are those of the build system, and LLVM gets the flags
+    // that the compiler gives it. The programs must print the same.
+    const llvm_parts_check = b.step("check-llvm-parts", "Compile one program as ever and with LLVM in processes of its own: the same object byte for byte, and the same output from four parts");
+    lints_step.dependOn(llvm_parts_check);
+    for ([_]struct { said: []const u8, strip: bool }{
+        .{ .said = "", .strip = true },
+        .{ .said = " with debug information", .strip = false },
+    }) |kind| {
+        const made = b.addOptions();
+        made.addOption([]const u8, "word", "made");
+        const root: std.Build.Module.CreateOptions = .{
+            .root_source_file = b.path("tools/llvm_parts/fixture.zig"),
+            .target = target,
+            .optimize = .debug,
+            .strip = kind.strip,
+            .link_libc = true,
+            .imports = &.{
+                .{ .name = "helper", .module = b.createModule(.{
+                    .root_source_file = b.path("tools/llvm_parts/fixture_helper.zig"),
+                    .target = target,
+                    .optimize = .safe,
+                    .omit_frame_pointer = true,
+                    .stack_check = false,
+                    .error_tracing = false,
+                }) },
+                .{ .name = "made", .module = made.createModule() },
+            },
+        };
+        var one: program_in_parts.Programs = .{ .b = b, .tool = llvm_parts_exe, .parts = 1 };
+        var four: program_in_parts.Programs = .{ .b = b, .tool = llvm_parts_exe, .parts = 4, .least = 1 };
+        const object = b.addObject(.{ .name = "llvm_parts_fixture", .use_llvm = true, .root_module = b.createModule(root) });
+        const apart = b.addObject(.{ .name = "llvm_parts_fixture", .use_llvm = true, .root_module = b.createModule(root) });
+        // As `giveFunctionsTheirSections` has them at the end, which `make` cannot wait for.
+        for ([_]*std.Build.Step.Compile{ object, apart }) |compile| compile.link_function_sections = kit_build.sectionPerFunction(target.result);
+        const same = b.addRunArtifact(section_diff_exe);
+        same.setName(b.fmt("LLVM's object of its own process is the compiler's{s}", .{kind.said}));
+        same.addFileArg(object.getEmittedBin());
+        same.addFileArg(one.make(apart)[0]);
+        same.expectExitCode(0);
+        llvm_parts_check.dependOn(&same.step);
+        for ([_]?*program_in_parts.Programs{ null, &one, &four }) |programs| {
+            const fixture = b.addExecutable(.{ .name = "llvm_parts_fixture", .use_llvm = true, .root_module = b.createModule(root) });
+            if (programs) |p| {
+                const objects = p.make(fixture);
+                // What came out of the link, by the names that a program with debug information
+                // keeps. In an ELF file a name can mean more than itself.
+                if (!kind.strip and target.result.ofmt == .elf) {
+                    const whole = b.addRunArtifact(llvm_parts_exe);
+                    whole.setName(b.fmt("the program of {d} parts has every function of theirs", .{p.parts}));
+                    whole.addArg("linked");
+                    whole.addPrefixedArtifactArg("--program=", fixture);
+                    for (objects) |file| whole.addPrefixedFileArg("--part=", file);
+                    whole.expectExitCode(0);
+                    llvm_parts_check.dependOn(&whole.step);
+                }
+            }
+            const run = b.addRunArtifact(fixture);
+            run.setName(b.fmt("run the program of {d} parts{s}", .{ if (programs) |p| p.parts else 0, kind.said }));
+            run.skip_foreign_checks = true;
+            run.expectStdOutEqual("One Two Three 109 28 2 6 1 12 18 error{One,Three,Two} made root\n");
+            llvm_parts_check.dependOn(&run.step);
+        }
+    }
 
     // ========================================================================
     // WPT: the wpt.fyi upload package
@@ -9536,6 +9679,10 @@ pub fn build(b: *std.Build) void {
         };
     }
     giveFunctionsTheirSections(b);
+    if (llvm_parts > 0) {
+        compileInParts(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_exe, llvm_parts);
+        checkNoneIsWhole(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_check);
+    }
 
     // Every lint is under `lints`, and `test` runs none of them but there:
     // read here, once every step exists.
