@@ -1049,8 +1049,10 @@ pub const Server = struct {
         // (At the start there is none, and this is it.)
         const is_default = first == self.default_context;
         context.side.remote = try self.startRemote(context.side, program, config, is_default);
-        // It is told now which of its workers wait for their clients (`addContextWith` had nobody to tell).
+        // It is told now which of its workers wait for their clients (`addContextWith` had nobody to tell),
+        // and whose its requests wait for.
         self.updateWorkerHolds();
+        self.tellAllHolds(context.side.remote.?);
         return context;
     }
 
@@ -2179,6 +2181,34 @@ pub const Server = struct {
         }
     }
 
+    /// The pages that have processes of their own hear what `session`, of the browser target, holds of their
+    /// requests (`browser_fetch`) from here on.
+    pub fn tellHolds(self: *Server, session: *targets.Session) void {
+        for (self.contexts.items) |c| if (c.side.remote) |remote| self.tellHoldsTo(remote, session);
+    }
+
+    fn tellHoldsTo(self: *Server, remote: *RemoteRenderer, session: *targets.Session) void {
+        var arena: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena.deinit();
+        remote.holdFor(session, session.link, fetch_interception.browserFetchCopy(self.browser_fetch, session, arena.allocator()) catch return);
+    }
+
+    /// And one that has just started, of each such session, in the order in which they began to.
+    fn tellAllHolds(self: *Server, remote: *RemoteRenderer) void {
+        var n: usize = 0;
+        while (fetch_interception.browserSessionAt(self.browser_fetch, n)) |session| : (n += 1) self.tellHoldsTo(remote, @ptrCast(@alignCast(@constCast(session))));
+    }
+
+    /// The process that holds the request which `command`, one of Fetch's, is about, for a session of the
+    /// browser target.
+    fn remoteHolding(self: *Server, command: *const json_rpc.Command) ?*RemoteRenderer {
+        if (command.params != .object) return null;
+        const given = command.params.object.get("requestId") orelse return null;
+        const id = if (given == .string) fetch_interception.parseId(given.string) orelse return null else return null;
+        for (self.contexts.items) |c| if (c.side.remote) |remote| if (remote.gave(id.job)) return remote;
+        return null;
+    }
+
     fn freeSession(self: *Server, session: *targets.Session) void {
         self.releaseSession(session);
         self.destroySession(session);
@@ -2197,6 +2227,7 @@ pub const Server = struct {
             // removes the entry, each one lets go in its door's workers.
             fetch_interception.disableBrowser(self.browser_fetch, &.{}, &.{}, session);
             for (self.contexts.items) |c| fetch_interception.disableBrowser(self.browser_fetch, &[_]*worker_relay.WorkerDoor{c.door}, &[_]*BrowserSide{c.side}, session);
+            self.tellHolds(session);
         }
         // A worker session's half detaches on its worker's thread, after the
         // session's own tasks (one channel); the task takes the devtools
@@ -2639,6 +2670,10 @@ pub const Server = struct {
                 return sayToPage(session, &command, .at_once, raw);
             };
         }
+        if (session.kind == .browser and fetch_interception.isDevtoolsThreadCommand(command.method)) if (self.remoteHolding(&command)) |remote| {
+            remote.grantCookies(fetch_domain.cookiesSetBy(arena, command.params));
+            if (remote.decideFor(session, command.id, raw)) return;
+        };
         const devtools_side = std.mem.eql(u8, domain, "Target") or std.mem.eql(u8, domain, "Browser") or
             session.kind == .browser or session.kind == .tab or
             (session.kind == .page and (std.mem.eql(u8, domain, "IO") or memory_domain.answeredOnDevtoolsThread(command.method) or storage_domain.answeredOnDevtoolsThread(command.method)));
@@ -3090,7 +3125,7 @@ pub const Server = struct {
         const gone = context.side.remote orelse return false;
         if (context.began_again or gone.hasBegun()) return false;
         context.began_again = true;
-        self.reviveRenderer(context) catch |err| {
+        self.renewRenderer(context) catch |err| {
             log.warn("devtools: a page's process went before it began, and no other started: {t}", .{err});
             return false;
         };
@@ -3505,6 +3540,13 @@ pub const Server = struct {
     /// #196), by its context's next tab (`placeTab`), the same way: its
     /// Browser ended on its thread already, its host kept until now.
     fn reviveRenderer(self: *Server, context: *targets.Context) !void {
+        try self.renewRenderer(context);
+        if (context.side.remote) |remote| self.tellAllHolds(remote);
+    }
+
+    /// `reviveRenderer`, but for what the last one was told and this one is to be told again
+    /// (`beginsAgain`).
+    fn renewRenderer(self: *Server, context: *targets.Context) !void {
         invariant.assert(context.crashed or context.retired, @src());
         if (context.side.remote == null) host_bridge.waitBrowserEnded(context.host);
         const group = context.group();
