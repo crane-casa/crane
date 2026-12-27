@@ -544,30 +544,43 @@ fn fullCollections(page: *const Page) u64 {
     return count;
 }
 
+/// Those of them that V8 had because some seconds had gone by (v8_wrapper.cpp isMemoryReducer): on a host that is slow enough they come in
+/// the middle of anything, and what the young ones dropped counts anew from there.
+fn fullsByTheClock(page: *const Page) u64 {
+    return ffi.v8_Debug_FullGCsByTheClock(isolateOf(page));
+}
+
 test "node650: an agent whose young collections have dropped much has a full one when it has rested for longer" {
     var page = try Page.make();
     defer page.end();
     try ok(page.realm, "for (let i = 0; i < 100; i++) new Event('x'); 'ok'");
     try collected(&page);
-    try loopWaits(&page);
-    const before = fullCollections(&page);
-    // Two hundred thousand events, which young collections find dead.
-    for (0..10) |_| {
-        try ok(page.realm, "for (let i = 0; i < 20000; i++) new Event('x'); 'ok'");
-        while (engine.runEngineTasks(page.agent)) {}
+    // counted wait: a round is one more when V8 had a full collection by the clock in the last.
+    for (0..8) |_| {
+        try loopWaits(&page);
+        const by_the_clock = fullsByTheClock(&page);
+        const before = fullCollections(&page);
+        // Two hundred thousand events, which young collections find dead.
+        for (0..10) |_| {
+            try ok(page.realm, "for (let i = 0; i < 20000; i++) new Event('x'); 'ok'");
+            while (engine.runEngineTasks(page.agent)) {}
+        }
+        if (fullsByTheClock(&page) != by_the_clock) continue;
+        try testing.expectEqual(before, fullCollections(&page));
+        try testing.expect(ffi.v8_Isolate_DroppedSinceFull(isolateOf(&page)) >= v8.young_rounds.much_dropped);
+        const waiting: give_up.Deadline = .default();
+        while (fullCollections(&page) == before) {
+            while (engine.runEngineTasks(page.agent)) {}
+            if (fullCollections(&page) != before) break;
+            // (While V8 marks on other threads it has nothing for this one, which it wakes when it is done.)
+            if (engine.nextEngineTaskDelay(page.agent) == null and !ffi.v8_test_Isolate_CppHeapIsMarking(isolateOf(&page))) return error.TheLoopSleepsForGood;
+            if (!waiting.on("the full collection of an agent that rests")) return error.NoFullCollection;
+        }
+        if (fullsByTheClock(&page) != by_the_clock) continue;
+        // It is not asked for again: from here they count anew. (V8's own memory reducer may come for more, some seconds later.)
+        return testing.expect(ffi.v8_Isolate_DroppedSinceFull(isolateOf(&page)) < v8.young_rounds.much_dropped);
     }
-    try testing.expectEqual(before, fullCollections(&page));
-    try testing.expect(ffi.v8_Isolate_DroppedSinceFull(isolateOf(&page)) >= v8.young_rounds.much_dropped);
-    const waiting: give_up.Deadline = .default();
-    while (fullCollections(&page) == before) {
-        while (engine.runEngineTasks(page.agent)) {}
-        if (fullCollections(&page) != before) break;
-        // (While V8 marks on other threads it has nothing for this one, which it wakes when it is done.)
-        if (engine.nextEngineTaskDelay(page.agent) == null and !ffi.v8_test_Isolate_CppHeapIsMarking(isolateOf(&page))) return error.TheLoopSleepsForGood;
-        if (!waiting.on("the full collection of an agent that rests")) return error.NoFullCollection;
-    }
-    // It is not asked for again: from here they count anew. (V8's own memory reducer may come for more, some seconds later.)
-    try testing.expect(ffi.v8_Isolate_DroppedSinceFull(isolateOf(&page)) < v8.young_rounds.much_dropped);
+    return error.TheClockCollectsEachTime;
 }
 
 /// What `collectNow()` answered, called by script.
