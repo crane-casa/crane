@@ -330,6 +330,8 @@ fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
     const data = element_data.of(asked.node) orelse return;
     if (data.name.is(.svg, "svg")) return drawing(asked);
     if (data.name.is(.html, "iframe") or data.name.is(.html, "frame") or data.name.is(.html, "object") or data.name.is(.html, "embed")) if (asked.picturing.documentIn(asked.node)) |document| return page(asked, style, document);
+    if (data.name.is(.html, "video")) return filePicture(asked, style, image_sources.posterOf(asked.node) orelse return);
+    if (data.name.is(.html, "input")) return filePicture(asked, style, image_sources.buttonPicture(asked.node) orelse return if (image_sources.buttonInstead(asked.node) != .nothing) missing(asked, style));
     const is_image = data.name.is(.html, "img");
     if (is_image) if (image_sources.imageDrawing(asked.node)) |encoded| {
         const natural = (image_sources.imageSize(asked.node) orelse return).natural();
@@ -344,10 +346,7 @@ fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
     };
     const usability: image_sources.Usability = if (is_image) image_sources.imageUsability(asked.node) else if (data.name.is(.html, "canvas")) image_sources.canvasUsability(asked.node) else return;
     if (usability != .good) {
-        // (An image button that has none stands with the controls.)
-        if (!is_image or image_sources.imageInstead(asked.node) == .nothing) return;
-        const it = asked.styled(style);
-        return box_picture.missing.sign(&it, style.keyword(.direction) == .rtl);
+        return if (is_image and image_sources.imageInstead(asked.node) != .nothing) missing(asked, style);
     }
     const image = try asked.picturing.image(asked.node, &usability.good, asked.to) orelse return;
     const natural: box_picture.Natural = if (is_image) natural: {
@@ -356,6 +355,27 @@ fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
     } else .{ .width = @floatFromInt(usability.good.width), .height = @floatFromInt(usability.good.height) };
     var it = asked.styled(style);
     return it.object(.{ .picture = .{ .width = natural.width, .height = natural.height, .ratio = natural.ratio, .what = .{ .pixels = .{ .image = image, .width = usability.good.width, .height = usability.good.height } } } });
+}
+
+/// A picture that is kept as its file alone: the poster of a video, and what an image button shows.
+fn filePicture(asked: *const Asked, style: *const ComputedStyle, image: *const available_images.Image) Error!void {
+    const encoded = image.encoded orelse return;
+    const natural = image_sources.Picture.of(image).natural();
+    var it = asked.styled(style);
+    return it.object(.{ .picture = .{
+        .width = if (natural.has_width) natural.width else null,
+        .height = if (natural.has_height) natural.height else null,
+        .ratio = if (natural.ratio > 0) natural.ratio else null,
+        .what = if (image.vector)
+            .{ .drawing = try asked.picturing.drawingFile(encoded, documentOf(asked.node) orelse return) orelse return }
+        else
+            .{ .pixels = .{ .image = try asked.picturing.decoded(encoded, asked.to) orelse return, .width = image.width, .height = image.height } },
+    } });
+}
+
+fn missing(asked: *const Asked, style: *const ComputedStyle) Error!void {
+    const it = asked.styled(style);
+    return box_picture.missing.sign(&it, style.keyword(.direction) == .rtl);
 }
 
 /// One of the pictures in what a pseudo-element's `content` has, or a marker's (dom.layout_source `picturesIn`, which counts them so).
