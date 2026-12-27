@@ -112,6 +112,11 @@ pub const NetworkRelay = struct {
         sent: *const fn (context: *anyopaque, watched: NetworkRequest.Watched, url: []const u8, headers: []const NetworkRequest.Header) void,
         /// It was answered with these, `Set-Cookie` among them: the final response's.
         answered: *const fn (context: *anyopaque, watched: NetworkRequest.Watched, response: *const NetworkResponse) void,
+        /// The relay goes, which had a reference to `context`: a request that outlives its page has it
+        /// until then.
+        release: *const fn (context: *anyopaque) void = keepsNone,
+
+        fn keepsNone(_: *anyopaque) void {}
     };
 
     /// What becomes of a request.
@@ -174,7 +179,9 @@ pub const NetworkRelay = struct {
         self.uploads.deinit(self.allocator);
         self.arena.deinit();
         self.channel.release();
+        const watcher = self.watcher;
         self.allocator.destroy(self);
+        if (watcher) |w| w.release(w.context);
     }
 
     fn letGo(context: *anyopaque) void {

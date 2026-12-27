@@ -101,6 +101,12 @@ pub const Observer = struct {
     /// HTTP-network-or-cache fetch answered from the Browser's HTTP cache.
     served_from_cache: ?*const fn (context: *anyopaque, request: *const InternalRequest) void = null,
 
+    /// In a page's process (NetworkContext.channel): by which numbers the browser's tells its
+    /// own watcher what goes over the network for `request`, the headers among it that this
+    /// process does not have (NetworkRelay.Watcher). Null: nobody hears it. Asked right
+    /// before `request_sent`.
+    watches: ?*const fn (context: *anyopaque, request: *const InternalRequest) ?NetworkRequest.Watched = null,
+
     /// HTTP-network fetch hands `network_request` to the network now - the
     /// transfer starts, its headers final (what HTTP-network-or-cache fetch
     /// added included): CDP's Network.requestWillBeSentExtraInfo, which

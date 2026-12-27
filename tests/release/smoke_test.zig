@@ -338,17 +338,20 @@ fn programLoading(comptime library: []const u8) [32 + 24 + library.len + 1]u8 {
 }
 
 test "a program that loads a library that is not the system's does not pass, whatever it does when it runs, and the smoke names it" {
-    // The programs with V8 16.0's first archives took the C++ exception runtime from macOS. Every test, every web test and this smoke passed
-    // on them, and the release tool refused them, a night later.
-    const foreign = try smoke.foreignLibraries(testing.allocator, &programLoading("/usr/lib/libc++.1.dylib"));
+    // A library that the build machine happens to have shows on no page and in no test: a nightly loaded the system's SQLite, and a
+    // night later the release tool refused it.
+    const foreign = try smoke.foreignLibraries(testing.allocator, &programLoading("/usr/lib/libsqlite3.dylib"));
     defer testing.allocator.free(foreign);
     const refused: smoke.Result = .{ .ran = true, .evaluated_by_devtools = true, .evaluated_by_mcp = true, .exit_status = 0, .snapshot = true, .banner = "", .foreign_libraries = foreign };
     try testing.expect(!refused.passed());
     const text = try smoke.words(testing.allocator, refused);
     defer testing.allocator.free(text);
-    try testing.expect(std.mem.indexOf(u8, text, "loads /usr/lib/libc++.1.dylib, which is not the system's") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "loads /usr/lib/libsqlite3.dylib, which is not the system's") != null);
 
-    const none = try smoke.foreignLibraries(testing.allocator, &programLoading("/usr/lib/libSystem.B.dylib"));
-    defer testing.allocator.free(none);
-    try testing.expectEqualStrings("", none);
+    // (The system's C++ runtime is allowed on a Mac: linkage.zig.)
+    inline for (.{ "/usr/lib/libSystem.B.dylib", "/usr/lib/libc++.1.dylib" }) |library| {
+        const none = try smoke.foreignLibraries(testing.allocator, &programLoading(library));
+        defer testing.allocator.free(none);
+        try testing.expectEqualStrings("", none);
+    }
 }

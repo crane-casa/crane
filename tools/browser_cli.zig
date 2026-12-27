@@ -2537,7 +2537,7 @@ pub fn serveMcpStdio(allocator: std.mem.Allocator, program: []const u8, options:
         .user_data_dir = options.user_data_dir,
         .user_agent = options.user_agent orelse "",
         .default_host = own_host,
-        .page_processes = if (processes) .{} else null,
+        .page_processes = if (processes) .{ .keeps_one_ready = true } else null,
         .first_window = firstWindow(&options),
         .context_config = config,
         .default_profile = default_profile,

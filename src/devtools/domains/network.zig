@@ -166,6 +166,7 @@ pub fn enable(session: *PageSession, params: N.enable.Params) !N.enable.Result {
     state.resources.?.setLimits(total, one);
     state.max_post_data_size = network_resources.mostPostData(params.maxPostDataSize, one);
     state.enabled = true;
+    session.link.hearNetwork(true);
     // Headers and rules set while disabled apply from now on.
     if (state.extra_headers.len > 0) try applyHeaders(session);
     if (state.rules.network_rules.items.len > 0) try applyRules(session);
@@ -176,6 +177,7 @@ pub fn enable(session: *PageSession, params: N.enable.Params) !N.enable.Result {
 /// cleared (`extra_headers_.clear()`).
 pub fn disable(session: *PageSession, _: N.disable.Params) !N.disable.Result {
     clear(session);
+    session.link.hearNetwork(false);
     return .{};
 }
 
@@ -506,6 +508,18 @@ pub fn clearBrowserCache(session: *PageSession, _: N.clearBrowserCache.Params) !
     return .{};
 }
 
+/// Network.clearBrowserCache on the session of a page that has a process of its own, on the
+/// devtools thread: its browser context's caches are this process's (GitHub #691).
+pub const DevtoolsThread = struct {
+    const targets = @import("../targets.zig");
+
+    pub fn clearBrowserCache(session: *targets.Session, _: N.clearBrowserCache.Params) !N.clearBrowserCache.Result {
+        const remote = session.target.?.context.side.remote orelse return session.fail("Target closed");
+        if (remote.profile.scope.existing(fetch.network.NetworkContext)) |network| network.clearCaches();
+        return .{};
+    }
+};
+
 /// Network.setCookie and Network.setCookies, whose params are read here
 /// rather than as the generated types: Chrome takes a sameSite or priority
 /// string it does not know as the default (cookies.Param).
@@ -748,6 +762,7 @@ pub fn carryIn(session: *PageSession, carry: *Carry) void {
         if (s.resources == null) s.resources = NetworkResources.init(session.allocator);
         s.resources.?.setLimits(carry.max_total, carry.max_resource);
         s.enabled = true;
+        session.link.hearNetwork(true);
         if (s.extra_headers.len > 0) applyHeaders(session) catch {};
     }
     if (s.rules.network_rules.items.len > 0 and (carry.enabled or s.by_rule)) applyRules(session) catch {};

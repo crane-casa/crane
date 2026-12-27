@@ -243,7 +243,7 @@ fn bePageProcess(environ: std.process.Environ) noreturn {
         // hasdecl: the devtools module of a build without CDP has none of it.
         if (comptime @hasDecl(root[1], "renderer_process")) {
             startEngineOnce(environ);
-            root[1].renderer_process.main(std.heap.c_allocator) catch |err| panic("a page's process could not start: {t}", .{err});
+            root[1].renderer_process.main(std.heap.c_allocator, .{}) catch |err| panic("a page's process could not start: {t}", .{err});
         }
     };
     panic("this suite has no page's process", .{});

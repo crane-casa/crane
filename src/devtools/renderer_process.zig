@@ -31,6 +31,10 @@ const targets = @import("targets.zig");
 const json_rpc = @import("json_rpc.zig");
 const fetch_interception = @import("fetch_interception.zig");
 const worker_relay = @import("worker_relay.zig");
+const worker_session = @import("worker_session.zig");
+const worker_fetch_observer = @import("worker_fetch_observer.zig");
+const WorkerRelay = worker_relay.WorkerRelay;
+const WorkerSession = worker_session.WorkerSession;
 const BrowserSide = browser_side.BrowserSide;
 const PageSession = @import("page_session.zig").PageSession;
 const Line = messages.Line;
@@ -51,24 +55,38 @@ const AtOnce = struct {
 /// The argument that a page's process is started with (remote_renderer.Program), its only one.
 pub const argument = "--type=page";
 
+/// The program's part in a page's process.
+pub const Hooks = struct {
+    /// Tell `sink` what the pages of `host` log, as the program would write it: asked for once, before
+    /// any page is there, by a browser that writes it (ServerOptions.log).
+    attach_log: ?*const fn (host: *host_bridge.BrowserHost, sink: LogSink) void = null,
+};
+
+/// Where a page's process says what its pages log.
+pub const LogSink = struct {
+    context: *anyopaque,
+    /// `text`, whole lines, BORROWED, of a page of `tab`. Any thread.
+    say: *const fn (context: *anyopaque, tab: host_bridge.TabId, text: []const u8) void,
+};
+
 /// Be a page's process, until the browser goes or ends it: the program's `main`, on its
 /// first thread, once the platform and the engine have had their part of the start before any other
 /// thread (`initializeBeforeThreadCreation`). `allocator` is thread-safe.
-pub fn main(allocator: Allocator) !noreturn {
+pub fn main(allocator: Allocator, hooks: Hooks) !noreturn {
     const stream = try platform.inheritedPageChannel();
     // The engine and the hooks, before anybody has said which page it will be.
     _ = try browser.Process.init(.{});
-    try live(allocator, stream, true);
+    try live(allocator, stream, true, hooks);
     platform.endProcess(0);
 }
 
 /// `main` over any channel, until it is over, in a process that goes on: a test's, on a
 /// thread of its own.
 pub fn serve(allocator: Allocator, stream: platform.PageChannel) !void {
-    return live(allocator, stream, false);
+    return live(allocator, stream, false, .{});
 }
 
-fn live(allocator: Allocator, stream: platform.PageChannel, own_process: bool) !void {
+fn live(allocator: Allocator, stream: platform.PageChannel, own_process: bool, hooks: Hooks) !void {
     const channel: *ipc.Channel = ipc.Channel.create(allocator, stream, .page) catch |err| {
         platform.pageChannelClose(stream);
         return err;
@@ -76,7 +94,7 @@ fn live(allocator: Allocator, stream: platform.PageChannel, own_process: bool) !
     defer channel.release();
     const nobody: *outbound.Outbound = try .create(allocator);
     errdefer nobody.release();
-    var self: RendererProcess = .{ .allocator = allocator, .channel = channel, .settings = .init(allocator), .nobody = nobody, .own_process = own_process, .shared = try .create(allocator, channel) };
+    var self: RendererProcess = .{ .allocator = allocator, .channel = channel, .settings = .init(allocator), .nobody = nobody, .own_process = own_process, .hooks = hooks, .away = try RendererProcess.askingEnds(allocator, channel) };
     // The system takes a process's memory back, all of it at once.
     defer if (!own_process) self.deinit();
     channel.listen(.process, .{ .context = &self, .heard = RendererProcess.started });
@@ -89,8 +107,9 @@ const RendererProcess = struct {
     channel: *ipc.Channel,
     /// The process is this page's alone: it ends with it.
     own_process: bool,
-    /// What stands in place of what the pages of a browser context share.
-    shared: Shared,
+    hooks: Hooks,
+    /// What its Browser asks for what the pages of a browser context share.
+    away: browser.BrowserConfig.Away,
     /// What the first message said, for the process's life.
     settings: std.heap.ArenaAllocator,
     /// The connection that a session's link here has: nothing is ever written to it
@@ -104,27 +123,19 @@ const RendererProcess = struct {
     door: ?*worker_relay.WorkerDoor = null,
     /// The sessions attached here, by the browser's numbers for them. The reading thread's.
     sessions: std.AutoHashMapUnmanaged(Line, *PageSession) = .empty,
+    /// The same of its workers' sessions, each a reference.
+    worker_sessions: std.AutoHashMapUnmanaged(Line, *WorkerSession) = .empty,
+    /// The workers that the browser knows of, by the number that it has for each
+    /// (WorkerRelay.id), each a reference. Any thread, under `workers_lock`.
+    workers: std.AutoHashMapUnmanaged(u64, *WorkerRelay) = .empty,
+    workers_lock: std.Io.Mutex = .init,
 
-    /// The asking ends of what the browser's process has.
-    const Shared = struct {
-        cookies: *cookiestore.CookieChannel,
-
-        /// Before `channel` runs.
-        fn create(allocator: Allocator, channel: *ipc.Channel) Allocator.Error!Shared {
-            return .{ .cookies = try .create(allocator, channel) };
-        }
-
-        /// Once it runs no more, and the Browser has ended.
-        fn destroy(self: Shared) void {
-            self.cookies.destroy();
-        }
-
-        /// The Browser's thread, before anything of a page is there: its own have none of it.
-        fn serve(context: ?*anyopaque, b: *host_bridge.Browser) void {
-            const self: *const Shared = @ptrCast(@alignCast(context.?));
-            self.cookies.serve(b.cookie_jar);
-        }
-    };
+    /// The asking ends of what the browser's process has. Before `channel` runs.
+    fn askingEnds(allocator: Allocator, channel: *ipc.Channel) Allocator.Error!browser.BrowserConfig.Away {
+        const cookies: *cookiestore.CookieChannel = try .create(allocator, channel);
+        errdefer cookies.destroy();
+        return .{ .cookies = cookies, .network = try .create(allocator, channel) };
+    }
 
     /// For a process that goes on (`serve` in a test): the Browser ends, and its record.
     fn deinit(self: *RendererProcess) void {
@@ -133,14 +144,22 @@ const RendererProcess = struct {
         var each = self.sessions.valueIterator();
         while (each.next()) |session| if (!session.*.attached) session.*.discard();
         self.sessions.deinit(self.allocator);
+        var halves = self.worker_sessions.valueIterator();
+        while (halves.next()) |half| half.*.release();
+        self.worker_sessions.deinit(self.allocator);
         if (self.door) |door| {
             door.close();
             door.release();
         }
+        var relays = self.workers.valueIterator();
+        while (relays.next()) |relay| relay.*.release();
+        self.workers.deinit(self.allocator);
         if (self.side) |side| side.release();
         if (self.fetches) |fetches| fetches.release();
         self.nobody.release();
-        self.shared.destroy();
+        // The Browser has ended, and the channel runs no more.
+        self.away.network.destroy();
+        self.away.cookies.destroy();
         self.settings.deinit();
     }
 
@@ -167,15 +186,17 @@ const RendererProcess = struct {
 
     fn begin(self: *RendererProcess, start: *const messages.Start) !void {
         @import("html").window.browsing_context.startContextIdsAt(messages.first_own_id);
-        const host = try host_bridge.BrowserHost.start(self.allocator, start.settings.config());
+        var config = start.settings.config();
+        config.away = self.away;
+        const host = try host_bridge.BrowserHost.start(self.allocator, config);
         self.host = host;
-        try host.call(&self.shared, Shared.serve);
         const side = try BrowserSide.create(self.allocator, host, start.token, start.context_id, .{ .context = self, .post = postEvent });
         self.side = side;
         self.fetches = try .create(self.allocator, start.token);
         self.door = try .create(self.allocator, .{ .context = self, .post = postWorkerEvent }, start.token, self.fetches.?);
         side.worker_door = self.door.?.retain();
         try browser_side.InstallTask.post(side);
+        if (start.tells_log) if (self.hooks.attach_log) |attachTo| attachTo(host, .{ .context = self, .say = sayLog });
     }
 
     // ------------------------------------------------------------------
@@ -229,6 +250,33 @@ const RendererProcess = struct {
             },
             .revive => |r| browser_side.ReviveReloadTask.post(side, r.tab, self.sessions.get(r.line), r.command, r.reloads) catch |err| if (err == error.OutOfMemory) return error.OutOfMemory,
 
+            .attach_worker => |a| try self.attachWorker(a.line, a.session_id, a.worker, a.is_local),
+            .worker_message => |m| {
+                const half = self.worker_sessions.get(m.line) orelse return;
+                if (!m.at_once) {
+                    // (Not taken: the worker is ending, and its detach follows.)
+                    _ = worker_session.MessageTask.post(half, m.raw);
+                    return;
+                }
+                const arena = arena_state.allocator();
+                const command = try commandOf(m.raw, arena) orelse return;
+                var one: targets.Session = .{ .id = half.id, .implicit = false, .kind = .worker, .connection_id = 0, .link = half.link, .worker = half, .server = self };
+                dispatch.dispatch(server.FetchWorkerHandlers, &one, arena, &command);
+            },
+            .detach_worker => |line| if (self.worker_sessions.fetchRemove(line)) |half| {
+                worker_fetch_observer.disable(half.value);
+                worker_session.DetachTask.post(half.value);
+            },
+            .release_worker => |worker| if (self.workerOf(worker)) |relay| {
+                defer relay.release();
+                relay.releaseHold();
+            },
+            .close_worker => |worker| if (self.workerOf(worker)) |relay| {
+                defer relay.release();
+                relay.closeWorker();
+            },
+            .worker_waiters => |w| self.door.?.setWaiters(w.tabs, w.shared, w.service, w.origins),
+
             .marker => |number| try Marker.post(self, host, number),
             .abort_script => |tab| host_bridge.abortTabScript(host, tab),
             .renew_abort => |tab| _ = host_bridge.renewTabAbort(host, tab),
@@ -236,7 +284,6 @@ const RendererProcess = struct {
 
             .window => |w| try self.window(side, w.answer, w.tab, w.window_id, w.what),
             .resize => |r| try Resize.post(self, host, r.tab, r.change),
-            .insecure_certs => |ignore| @import("domains/security.zig").InsecureCertsTask.post(side, ignore),
             .memory_pressure => |level| MemoryPressure.post(self, host, level),
         }
     }
@@ -245,7 +292,7 @@ const RendererProcess = struct {
     /// its number there. OWNED.
     fn linkOf(self: *RendererProcess, line: Line, session_id: []const u8, is_local: bool) Allocator.Error!*outbound.SessionLink {
         const link: *outbound.SessionLink = try .create(self.allocator, self.nobody, session_id);
-        link.away = .{ .context = self, .line = line, .say = say, .cookies_of = askCookies };
+        link.away = .{ .context = self, .line = line, .say = say, .cookies_of = askCookies, .hears_network = hearNetwork };
         link.is_local = is_local;
         return link;
     }
@@ -266,22 +313,94 @@ const RendererProcess = struct {
     /// One of `AtOnce`'s commands, by the handlers that the devtools thread has for it. They
     /// know a session by its target, so this has one for the call.
     fn answerAtOnce(self: *RendererProcess, side: *BrowserSide, session: *PageSession, raw: []const u8, arena: Allocator) Allocator.Error!void {
-        const command = switch (json_rpc.parse(arena, raw) catch return error.OutOfMemory) {
-            // The browser's process has read it already.
-            .failure => return,
-            .command => |command| command,
-        };
+        const command = try commandOf(raw, arena) orelse return;
         var context: targets.Context = .{ .id = .{ .text = side.context_id }, .host = side.host, .side = side, .owned = false, .door = self.door.? };
         var target: targets.Target = .{ .id = session.target_id, .type = .page, .context = &context, .tab = session.tab, .url = &.{}, .title = &.{}, .window_id = 0 };
         var half: targets.Session = .{ .id = .{ .text = session.link.id_buffer }, .implicit = false, .kind = .page, .connection_id = 0, .link = session.link, .target = &target, .page = session, .server = self };
         dispatch.dispatch(AtOnce, &half, arena, &command);
     }
 
-    /// The page's workers are no targets of the browser's yet: none waits for a client.
-    /// TODO(#691, workers as targets).
+    /// Null: it is none, which the browser's process has seen already.
+    fn commandOf(raw: []const u8, arena: Allocator) Allocator.Error!?json_rpc.Command {
+        return switch (json_rpc.parse(arena, raw) catch return error.OutOfMemory) {
+            .failure => null,
+            .command => |command| command,
+        };
+    }
+
+    fn attachWorker(self: *RendererProcess, line: Line, session_id: []const u8, worker: u64, is_local: bool) ipc.wire.Error!void {
+        const id = ids.Token.parse(session_id) orelse return error.Malformed;
+        // It has ended meanwhile, and the browser hears of that.
+        const relay = self.workerOf(worker) orelse return;
+        defer relay.release();
+        try self.worker_sessions.ensureUnusedCapacity(self.allocator, 1);
+        const link = try self.linkOf(line, session_id, is_local);
+        defer link.release();
+        const half: *WorkerSession = try .allocate(self.allocator, link, relay, id);
+        self.worker_sessions.putAssumeCapacity(line, half);
+        _ = worker_session.AttachTask.post(half);
+    }
+
+    /// The worker that the browser calls `worker`: a reference.
+    fn workerOf(self: *RendererProcess, worker: u64) ?*WorkerRelay {
+        std.Io.Threaded.mutexLockUncancelable(&self.workers_lock);
+        defer std.Io.Threaded.mutexUnlock(&self.workers_lock);
+        return if (self.workers.get(worker)) |relay| relay.retain() else null;
+    }
+
+    /// The door's sink (worker_relay.EventSink), on the worker's thread as a rule: what the
+    /// devtools thread hears of a worker in one process.
     fn postWorkerEvent(context: *anyopaque, event: worker_relay.WorkerEvent) void {
         const self: *RendererProcess = @ptrCast(@alignCast(context));
-        event.drop(self.allocator);
+        switch (event) {
+            .created => |relay| {
+                const kept = kept: {
+                    std.Io.Threaded.mutexLockUncancelable(&self.workers_lock);
+                    defer std.Io.Threaded.mutexUnlock(&self.workers_lock);
+                    self.workers.put(self.allocator, relay.id, relay) catch break :kept false;
+                    break :kept true;
+                };
+                // No memory: it runs, and is no target.
+                if (!kept) return relay.release();
+                self.tell(.{ .worker_created = .{
+                    .worker = relay.id,
+                    .kind = relay.kind,
+                    .tab = relay.tab,
+                    .frame = relay.frame,
+                    .parent = relay.parent,
+                    .url = relay.script_url,
+                    .target_id = relay.target_id.?.text,
+                } });
+            },
+            .started => |e| {
+                defer e.relay.release();
+                defer e.relay.allocator.free(e.url);
+                if (self.isKnown(e.relay)) return self.tell(.{ .worker_started = .{ .worker = e.relay.id, .url = e.url, .held = e.held } });
+                if (e.held) e.relay.releaseHold();
+            },
+            .run_if_waiting => |e| {
+                defer e.relay.release();
+                if (self.isKnown(e.relay)) self.tell(.{ .worker_runs_if_waiting = .{ .worker = e.relay.id, .session_id = e.session_id } });
+            },
+            .destroyed => |relay| {
+                defer relay.release();
+                const known = known: {
+                    std.Io.Threaded.mutexLockUncancelable(&self.workers_lock);
+                    defer std.Io.Threaded.mutexUnlock(&self.workers_lock);
+                    break :known self.workers.fetchRemove(relay.id);
+                };
+                if (known) |one| {
+                    self.tell(.{ .worker_destroyed = relay.id });
+                    one.value.release();
+                }
+            },
+        }
+    }
+
+    fn isKnown(self: *RendererProcess, relay: *WorkerRelay) bool {
+        std.Io.Threaded.mutexLockUncancelable(&self.workers_lock);
+        defer std.Io.Threaded.mutexUnlock(&self.workers_lock);
+        return self.workers.contains(relay.id);
     }
 
     fn window(self: *RendererProcess, side: *BrowserSide, answer: messages.Answer, tab: host_bridge.TabId, window_id: i64, what: messages.ToPage.Window) Allocator.Error!void {
@@ -316,6 +435,18 @@ const RendererProcess = struct {
     }
 
     /// SessionLink.away's.
+    fn hearNetwork(context: *anyopaque, line: Line, hears: bool) void {
+        const self: *RendererProcess = @ptrCast(@alignCast(context));
+        self.tell(.{ .hears_network = .{ .line = line, .hears = hears } });
+    }
+
+    /// LogSink's.
+    fn sayLog(context: *anyopaque, tab: host_bridge.TabId, text: []const u8) void {
+        const self: *RendererProcess = @ptrCast(@alignCast(context));
+        self.tell(.{ .log = .{ .tab = tab, .text = text } });
+    }
+
+    /// SessionLink.away's.
     fn askCookies(context: *anyopaque, line: Line, command: i64, urls: []const []const u8, top_level_url: ?[]const u8) void {
         const self: *RendererProcess = @ptrCast(@alignCast(context));
         self.tell(.{ .cookies_of = .{ .line = line, .command = command, .urls = urls, .top_level_url = top_level_url } });
@@ -340,7 +471,7 @@ const RendererProcess = struct {
             .dialog_opening => |e| self.tell(.{ .dialog_opening = e.tab }),
             .dialog_closed => |e| self.tell(.{ .dialog_closed = e.tab }),
             // The browser's words to itself (`MakeTab` says the first of them here).
-            .tab_made, .process_gone => unreachable,
+            .tab_made, .log, .process_gone => unreachable,
             // TODO(#691, downloads): the browser's process has the folder and the clients.
             .download => |change| change.destroy(),
             .crashed => |keep| {

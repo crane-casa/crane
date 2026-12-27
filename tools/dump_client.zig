@@ -142,7 +142,12 @@ const Run = struct {
     }
 
     fn navigate(self: *Run, page: *Page) !void {
-        const answer = try self.ask(page, "Page.navigate", try self.print("{{\"url\":{s}}}", .{try self.quoted(page.requested)}));
+        const response = try self.call(page, "Page.navigate", try self.print("{{\"url\":{s}}}", .{try self.quoted(page.requested)}));
+        // The one thing that it refuses: "Cannot navigate to invalid URL".
+        const answer = response.result() orelse {
+            page.failure = "net::ERR_INVALID_URL";
+            return;
+        };
         const failure = textOf(answer, "errorText");
         if (failure.len != 0) page.failure = try self.arena.dupe(u8, failure);
     }

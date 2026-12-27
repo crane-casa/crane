@@ -18,7 +18,8 @@
 //!   release ships as lib/crane-link.txt. A glibc target's line also names
 //!   glibc's own split libraries (`glibc_split_libs`, GitHub #225): a Zig
 //!   link adds libm by itself, so the graph never names it, and a system
-//!   cc links only what it is told.
+//!   cc links only what it is told. For the same reason a Mac's line names
+//!   the system's C++ ABI library (`mac_cxx_abi`).
 //!
 //!   bundle_archive --zig=<zig> --out=<archive> --link-line=<file>
 //!                  --target=<zig triple> [--lib=<name>]... [--framework=<name>]...
@@ -82,17 +83,32 @@ pub fn triple(text: []const u8) ?struct { os: []const u8, abi: []const u8 } {
 /// costs nothing there. libm is its own library in every glibc.
 pub const glibc_split_libs = [_][]const u8{ "m", "pthread", "dl", "rt" };
 
+/// The system's C++ ABI library, which a Mac's system cc must be told beside
+/// its C++ library, `mac_cxx`. The engine's archive for a Mac has no ABI
+/// library inside (docs/building-v8.md, "Chromium's Hardened libc++"), and
+/// names `mac_cxx`, which passes on all that it needs but
+/// `__cxa_rethrow_primary_exception`. Crane's own link leaves out the code
+/// that calls that one, and the graph cannot name this library: by its name
+/// Zig links a C++ library of its own (std.zig.target.isLibCxxLibName).
+pub const mac_cxx_abi = "c++abi";
+const mac_cxx = "c++.1";
+
 /// The link line a program needs beside the bundled archive, for a target
 /// whose OS and ABI tags are `os` and `abi` (std.Target's names): each
 /// system library as -l<name> - the graph's, then for a glibc target
-/// (linux, an ABI of the gnu family) `glibc_split_libs` - then each
+/// (linux, an ABI of the gnu family) `glibc_split_libs`, and for a Mac whose
+/// graph names the system's C++ library `mac_cxx_abi` - then each
 /// framework as -framework <name>, in the order given, each once; one line
 /// ending in a newline.
 pub fn linkLine(arena: Allocator, os: []const u8, abi: []const u8, libs: []const []const u8, frameworks: []const []const u8) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     var seen: std.StringHashMapUnmanaged(void) = .empty;
     const glibc = std.mem.eql(u8, os, "linux") and std.mem.startsWith(u8, abi, "gnu");
-    const all_libs = if (glibc) try std.mem.concat(arena, []const u8, &.{ libs, &glibc_split_libs }) else libs;
+    const system_cxx = std.mem.eql(u8, os, "macos") and for (libs) |l| {
+        if (std.mem.eql(u8, l, mac_cxx)) break true;
+    } else false;
+    const beside: []const []const u8 = if (glibc) &glibc_split_libs else if (system_cxx) &.{mac_cxx_abi} else &.{};
+    const all_libs = try std.mem.concat(arena, []const u8, &.{ libs, beside });
     for (all_libs) |l| {
         if ((try seen.getOrPut(arena, try std.fmt.allocPrint(arena, "l:{s}", .{l}))).found_existing) continue;
         if (out.items.len > 0) try out.append(arena, ' ');
