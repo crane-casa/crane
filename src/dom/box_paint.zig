@@ -8,6 +8,7 @@ const css = @import("css");
 const engine = @import("engine");
 const platform = @import("platform");
 const runtime = @import("runtime");
+const sorting = @import("sorting");
 const box_picture = @import("box_picture");
 const bridge = @import("instance_bridge.zig");
 const canvas_path = @import("canvas_path.zig");
@@ -924,7 +925,7 @@ pub fn textParts(source: *Source, picturing: *Picturing, scratch: Allocator, ele
     if (marks.len == 0) return;
     var edges: std.ArrayList(u32) = .empty;
     for (marks) |*mark| try edges.appendSlice(scratch, &.{ mark.from, mark.to });
-    std.mem.sortUnstable(u32, edges.items, {}, std.sort.asc(u32));
+    sorting.unstable(u32, edges.items, {}, std.sort.asc(u32));
     const styles = try scratch.alloc(?style_engine.HeldStyle, all.layers.items.len);
     @memset(styles, null);
     defer for (styles) |held| if (held) |own| own.release();
