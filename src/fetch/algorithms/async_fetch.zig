@@ -762,6 +762,7 @@ pub const AsyncFetch = struct {
         self.transfer = self.fetches.scheduler.startStreaming(
             self.allocator,
             request,
+            &self.job.network_route,
             .{ .context = self, .head = networkHead, .data = networkData, .end = networkEnd, .encoded = networkEncoded, .ended = networkEnded },
         ) catch |err| {
             self.awaiting_head = false;

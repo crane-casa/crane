@@ -771,6 +771,13 @@ pub const NetworkContext = struct {
         return self.firstUsable(list, at);
     }
 
+    /// By which way a request of this Browser to `url` goes: its proxy, the
+    /// checks of the server's certificate, and its connections. Borrowed for the
+    /// Browser's life.
+    pub fn routeFor(self: *NetworkContext, url: []const u8) backend.Route {
+        return .{ .proxy = self.proxyFor(url), .cert_options = self.certOptions(), .network = self };
+    }
+
     /// The certificate options a request of this Browser is verified with.
     pub fn certOptions(self: *NetworkContext) CertVerifyOptions {
         var options = self.tls;

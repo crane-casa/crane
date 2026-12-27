@@ -58,11 +58,9 @@ fn send(setup: *Setup, version: Version, sent: Sent, path: []const u8, body: ?[]
             .http_2 => .http_2,
             .http_1_1 => .http_1_1,
         },
-        .network = &setup.context,
-        .cert_options = setup.context.certOptions(),
         .priority = .{},
     };
-    _ = try setup.page.start(testing.allocator, &request, Outcome.record, outcome);
+    _ = try setup.page.start(testing.allocator, &request, &.{ .network = &setup.context, .cert_options = setup.context.certOptions() }, Outcome.record, outcome);
 }
 
 /// A connection that has carried a request, and is kept.

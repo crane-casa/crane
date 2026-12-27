@@ -2003,11 +2003,12 @@ pub fn reachOf(request: *const InternalRequest) error{OutOfMemory}!network.addre
     return reach;
 }
 
-/// The proxy `request` goes through: its Browser's for its URL (null: the
-/// system's).
-fn proxyOf(request: *const InternalRequest) ?network.ProxyConfig {
-    const context = request.network orelse return null;
-    return context.proxyFor(request.currentUrl());
+/// By which way `request` goes: its Browser's for its URL - the proxy, and the
+/// TLS options, `verify_peer` and `verify_host` against the system trust store
+/// unless the Browser said otherwise - and its Browser's connections.
+pub fn routeOf(request: *const InternalRequest) network.Route {
+    const context = request.network orelse return .{};
+    return context.routeFor(request.currentUrl());
 }
 
 /// Fetch "append a request `Origin` header" for `request`: the value to
@@ -2376,13 +2377,6 @@ fn buildNetworkRequest(allocator: Allocator, request: *InternalRequest, added: [
         .timeout_ms = 0, // No timeout by default
         .follow_redirects = false, // WHATWG Fetch handles redirects
         .max_redirects = 20,
-        // Its Browser's proxy for the URL.
-        .proxy = proxyOf(request),
-        // Its Browser's TLS options - `verify_peer` and `verify_host`
-        // against the system trust store unless the Browser said otherwise -
-        // and its Browser's connections.
-        .cert_options = if (request.network) |context| context.certOptions() else .{},
-        .network = request.network,
         // HTTP-network fetch: "Let networkPartitionKey be the result of
         // determining the network partition key given request", then
         // "obtain a connection, given networkPartitionKey, request's URL,
@@ -2699,9 +2693,6 @@ fn buildPreflightRequest(allocator: Allocator, request: *InternalRequest) !Netwo
         // trip, and an urgent request's waits no more than it would.
         .urgent_start = urgentStart(request),
         .follow_redirects = false,
-        .proxy = proxyOf(request),
-        .cert_options = if (request.network) |context| context.certOptions() else .{},
-        .network = request.network,
         // The preflight's connection key: the ORIGINAL request's network
         // partition key, and no credentials ([ruling net11-3]; GH #611).
         // CORS-preflight fetch step 1 makes `preflight` a new request with

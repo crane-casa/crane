@@ -133,6 +133,8 @@ pub const FetchJob = struct {
     /// The request HTTP-network fetch is waiting on the network for, and when
     /// it was handed over.
     network_request: ?NetworkRequest = null,
+    /// By which way it goes, which is the browser's part of it (`Route`).
+    network_route: network.Route = .{},
     network_start_time: f64 = 0,
     /// The Browser's fetch observer heard this fetch begin, and heard it end
     /// (loading_finished or loading_failed): a job destroyed between the two
@@ -1498,6 +1500,7 @@ pub const FetchJob = struct {
             return self.httpFetchFailed(err);
         };
         self.network_request = preflight;
+        self.network_route = http_fetch.routeOf(self.request);
         self.network_request_is_preflight = true;
         self.empty_response_retried = false;
         self.network_start_time = http_fetch.getCurrentTimeMs();
@@ -1555,6 +1558,7 @@ pub const FetchJob = struct {
             },
             .network => |needed| {
                 self.network_request = needed.request;
+                self.network_route = http_fetch.routeOf(self.request);
                 self.network_request_is_retry = self.retrying;
                 self.retrying = false;
                 self.empty_response_retried = false;
@@ -2009,11 +2013,12 @@ pub const FetchJob = struct {
         }
         const request = if (self.network_request) |*r| r else return false;
         if (requests_sent > 0 and !request.isSafe()) return false;
-        const proxy = request.proxy orelse return false;
+        const route = &self.network_route;
+        const proxy = route.proxy orelse return false;
         if (proxy.url.len == 0) return false;
-        const context = request.network orelse return false;
+        const context = route.network orelse return false;
         const next = context.proxyFailed(request.url, proxy.url) orelse return false;
-        request.proxy = .{ .url = next, .no_proxy = proxy.no_proxy };
+        route.proxy = .{ .url = next, .no_proxy = proxy.no_proxy };
         return true;
     }
 
@@ -2072,7 +2077,7 @@ pub const FetchJob = struct {
         if (self.empty_response_retried) return false;
         if (requests_sent > 1) return false;
         const request = if (self.network_request) |*r| r else return false;
-        if (request.proxy) |proxy| if (proxy.url.len > 0) return false;
+        if (self.network_route.proxy) |proxy| if (proxy.url.len > 0) return false;
         if (request.force_new_connection) return false;
         if (!request.isSafe()) return false;
         if (self.request.body) |body| if (body == .body and body.body.source == .none) return false;

@@ -34,7 +34,7 @@
 //!     .body = null,
 //! };
 //!
-//! var response = try backend.send(allocator, &request);
+//! var response = try backend.send(allocator, &request, &.{});
 //! defer response.deinit();
 //! ```
 
@@ -58,6 +58,7 @@ pub const header_map_order = @import("header_map_order.zig");
 // Re-export main types
 pub const NetworkBackend = backend.NetworkBackend;
 pub const NetworkRequest = backend.NetworkRequest;
+pub const Route = backend.Route;
 pub const NetworkResponse = backend.NetworkResponse;
 pub const NetworkError = backend.NetworkError;
 pub const MockBackend = backend.MockBackend;

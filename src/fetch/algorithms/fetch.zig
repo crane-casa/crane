@@ -67,7 +67,7 @@ pub fn fetch(
         // and the check runs through at once.
         .opaque_response => step = try job.resumeOpaqueResponse(),
         .done => return job.takeResult(),
-        .network => |needed| step = try job.resumeNetwork(sendObserved(allocator, job, needed)),
+        .network => step = try job.resumeNetwork(sendObserved(allocator, job)),
         // HTTP-network-or-cache fetch's prompt: the Browser's fetch observer
         // may answer it (CDP's Fetch.authRequired, from another thread while
         // this one waits); with nobody to, the default.
@@ -144,8 +144,7 @@ fn settleBlocking(blocking: ?*BlockingWait, answer: service_worker_fetch.Call.An
 /// holds a synchronous XMLHttpRequest's loader while the renderer waits
 /// (content/browser/devtools/devtools_url_loader_interceptor.cc): this
 /// thread waits, and the holder answers from its own thread.
-fn sendObserved(allocator: Allocator, job: *FetchJob, needed: FetchJob.NetworkStep) NetworkError!NetworkResponse {
-    _ = needed;
+fn sendObserved(allocator: Allocator, job: *FetchJob) NetworkError!NetworkResponse {
     var chain: u32 = 0;
     while (true) {
         const request = job.pendingNetworkRequest() orelse return NetworkError.Unknown;
@@ -163,7 +162,7 @@ fn sendObserved(allocator: Allocator, job: *FetchJob, needed: FetchJob.NetworkSt
     }
     const request = job.pendingNetworkRequest() orelse return NetworkError.Unknown;
     job.observeRequestSent();
-    var answer = sendBlocking(allocator, job, .{ .request = request });
+    var answer = sendBlocking(allocator, job, request);
     if (answer) |*response| job.observeResponseHead(response) else |_| {}
     // A challenge HTTP-network-or-cache fetch will prompt for: whoever
     // answers prompts is asked first (Chrome: OnAuthRequired before the
@@ -288,7 +287,7 @@ fn futexIo() std.Io {
 }
 
 /// Perform HTTP-network fetch's request now, blocking until it is answered.
-fn sendBlocking(allocator: Allocator, job: *FetchJob, needed: FetchJob.NetworkStep) NetworkError!NetworkResponse {
+fn sendBlocking(allocator: Allocator, job: *FetchJob, request: *const network.NetworkRequest) NetworkError!NetworkResponse {
     const backend_impl = LibcurlBackend.init(allocator) catch {
         // A backend that cannot be made is a network error, not a lack of
         // memory the caller could act on.
@@ -296,7 +295,7 @@ fn sendBlocking(allocator: Allocator, job: *FetchJob, needed: FetchJob.NetworkSt
     };
     defer backend_impl.deinit();
     backend_impl.blocking = job.options.blocking;
-    const answer = backend_impl.getBackend().send(allocator, needed.request);
+    const answer = backend_impl.getBackend().send(allocator, request, &job.network_route);
     // How many times it went out: libcurl's own resend is the one retry
     // (FetchJob.retryEmptyResponse).
     job.noteRequestsSent(backend_impl.requests_sent);

@@ -101,6 +101,7 @@ const curl_backend = @import("curl_backend.zig");
 const backend = @import("backend.zig");
 const Transfer = curl_backend.Transfer;
 const NetworkRequest = backend.NetworkRequest;
+const Route = backend.Route;
 const NetworkResponse = backend.NetworkResponse;
 const NetworkError = backend.NetworkError;
 const network_context = @import("network_context.zig");
@@ -280,47 +281,51 @@ pub const NetworkScheduler = struct {
         return port;
     }
 
-    /// The network thread `request`'s transfer runs on: its Browser's, or -
-    /// with no network context - this scheduler's own.
+    /// The network thread that a transfer by `route` runs on: its Browser's,
+    /// or - with no network context - this scheduler's own.
     /// curl's global state must be initialized first (Transfer.create does).
-    fn threadFor(self: *NetworkScheduler, request: *const NetworkRequest) NetworkError!*NetworkThread {
-        if (request.network) |context| return context.networkThread() orelse NetworkError.Unknown;
+    fn threadFor(self: *NetworkScheduler, route: *const Route) NetworkError!*NetworkThread {
+        if (route.network) |context| return context.networkThread() orelse NetworkError.Unknown;
         if (self.private_thread) |thread| return thread;
         const thread = NetworkThread.create(self.allocator, .{}) catch return NetworkError.OutOfMemory;
         self.private_thread = thread;
         return thread;
     }
 
-    /// Start a transfer for `request`, whose response `on_complete` receives.
+    /// Start a transfer for `request` by `route`, whose response `on_complete`
+    /// receives.
     /// The job is made with `allocator`; the transfer and the response with
     /// the network thread's. It is under way when this returns, but only
-    /// `pump` delivers its end; and `request` is not needed after this
-    /// returns - the transfer copies what curl reads.
+    /// `pump` delivers its end; and neither is needed after this returns -
+    /// the transfer copies what curl reads.
     pub fn start(
         self: *NetworkScheduler,
         allocator: Allocator,
         request: *const NetworkRequest,
+        route: *const Route,
         on_complete: Completion,
         context: ?*anyopaque,
     ) NetworkError!*Job {
-        return self.startJob(allocator, request, .{ .complete = .{ .callback = on_complete, .context = context } });
+        return self.startJob(allocator, request, route, .{ .complete = .{ .callback = on_complete, .context = context } });
     }
 
-    /// Start a transfer for `request` whose response `client` hears as it
-    /// arrives: headers first, then the body in pieces. Otherwise as `start`.
+    /// Start a transfer for `request` by `route` whose response `client` hears
+    /// as it arrives: headers first, then the body in pieces. Otherwise as `start`.
     pub fn startStreaming(
         self: *NetworkScheduler,
         allocator: Allocator,
         request: *const NetworkRequest,
+        route: *const Route,
         client: StreamClient,
     ) NetworkError!*Job {
-        return self.startJob(allocator, request, .{ .stream = client });
+        return self.startJob(allocator, request, route, .{ .stream = client });
     }
 
     fn startJob(
         self: *NetworkScheduler,
         allocator: Allocator,
         request: *const NetworkRequest,
+        route: *const Route,
         client: @FieldType(Job, "client"),
     ) NetworkError!*Job {
         // Configured here, on the agent's thread, with the network thread's
@@ -328,10 +333,10 @@ pub const NetworkScheduler = struct {
         // request's, this scheduler's); driven from the hand-over on by the
         // network thread alone. Made first: it takes curl's global state,
         // which the thread's multi handle needs too.
-        const thread_allocator = if (request.network) |context| context.allocator else self.allocator;
+        const thread_allocator = if (route.network) |context| context.allocator else self.allocator;
         const port = try self.ensurePort(thread_allocator);
-        const transfer = try Transfer.create(thread_allocator, request, .{});
-        const thread = self.threadFor(request) catch |err| {
+        const transfer = try Transfer.create(thread_allocator, request, route, .{});
+        const thread = self.threadFor(route) catch |err| {
             transfer.destroy();
             return err;
         };
@@ -358,7 +363,7 @@ pub const NetworkScheduler = struct {
         // HTTP/1.x connections to one destination under one connection key
         // are limited per Browser (network_context.max_connections_per_host,
         // connectionGroupOf): the context counts them, across its agents.
-        if (request.network) |context| {
+        if (route.network) |context| {
             if (network_context.connectionGroupOf(&ex.destination_buf, request.url, request.connection_key)) |found| {
                 ex.network = context;
                 ex.destination_len = found.len;
