@@ -1159,8 +1159,19 @@ const Breaker = struct {
 
     /// The band of a line whose top is `y` below the container's content
     /// box's top: its left edge and right edge, from that content box.
-    fn band(self: *const Breaker, y: f64) struct { f64, f64 } {
-        return bandAt(self.available, self.width, self.line_estimate, y, self.from_right);
+    fn band(self: *const Breaker, y: f64, height: f64) struct { f64, f64 } {
+        return bandAt(self.available, self.width, height, y, self.from_right);
+    }
+
+    /// Whether a line at `y` that has `on_line` on it, between `band_left` and `band_right`, is higher than the `height` that it had room beside the floats for, and has less beside
+    /// all of itself: that height. The line is made again then with that room, as in the three browsers (Blink's InlineLayoutAlgorithm, which looks at the next
+    /// layout opportunity; Gecko's nsBlockFrame::PlaceLine).
+    noinline fn grows(self: *Breaker, on_line: []const Piece, y: f64, height: f64, band_left: f64, band_right: f64) Allocator.Error!?f64 {
+        const extent, const visible = try self.extentOf(on_line, self.lines.items.len == 0);
+        const own = extent.above + extent.below;
+        if (!visible or own <= height + 0.001) return null;
+        const own_left, const own_right = self.band(y, own);
+        return if (own_left > band_left + grain or own_right < band_right - grain) own else null;
     }
 
     /// Where the line after `piece`, which ends a line, starts at the
@@ -1524,8 +1535,9 @@ const Breaker = struct {
             var next: usize = pieces.len;
             // A float placed while the line is built shortens the line it
             // is on too: the line is built again in its new band.
+            var height = self.line_estimate;
             line: while (true) {
-                band_left, band_right = self.band(y);
+                band_left, band_right = self.band(y, height);
                 band_right -= narrow;
                 floats_wait = false;
                 var x: f64 = band_left + from;
@@ -1687,6 +1699,10 @@ const Breaker = struct {
                         continue :line;
                     };
                 }
+                if (self.available.floats) |floats| if (floats.count != 0 and end > start) if (try self.grows(pieces[start..end], y, height, band_left, band_right + narrow)) |own| {
+                    height = own;
+                    continue :line;
+                };
                 break :line;
             }
             const last = &pieces[end - 1];
@@ -2025,47 +2041,15 @@ const Breaker = struct {
     /// which inline boxes go on to the next one.
     fn stand(self: *Breaker, line: *Line, on_line: []const Piece) Allocator.Error!void {
         const tree = self.ctx.tree;
-        const quirky = self.ctx.quirks != .no_quirks;
-        var extent: Extent = undefined;
-        if (quirky) extent = try self.countQuirky(on_line) else {
-            extent = .{ .above = self.strut.above, .below = self.strut.below };
-            // Inline boxes still open from earlier lines are on this one too.
-            for (self.open.items) |b| try self.countBox(&extent, b);
-        }
-        const is_first = self.lines.items.len == 0 and !line.emptied;
-        var visible = self.marked and is_first;
-        if (is_first) if (self.marker) |marker| {
-            extent.above = @max(extent.above, marker.above);
-            extent.below = @max(extent.below, marker.below);
-            visible = true;
+        const extent, const visible = try self.extentOf(on_line, self.lines.items.len == 0 and !line.emptied);
+        for (on_line) |*p| switch (p.kind) {
+            .open => try self.open.append(self.allocator, p.box),
+            .close => if (std.mem.lastIndexOfScalar(Index, self.open.items, p.box)) |at| {
+                _ = self.open.orderedRemove(at);
+            },
+            else => {},
         };
-        for (on_line) |*p| {
-            switch (p.kind) {
-                .open => try self.open.append(self.allocator, p.box),
-                .close => if (std.mem.lastIndexOfScalar(Index, self.open.items, p.box)) |at| {
-                    _ = self.open.orderedRemove(at);
-                },
-                else => {},
-            }
-            if (p.skipped) continue;
-            if (!visible) visible = shows(tree, p);
-            switch (p.kind) {
-                .open => if (!quirky) try self.countBox(&extent, p.box),
-                .atomic => {
-                    const a = tree.get(p.box);
-                    const outer_height = a.height + a.margin[top] + a.margin[bottom];
-                    const base = atomicBaseline(tree, p.box);
-                    try extent.add(self.allocator, tree, p.box, alignOf(tree, p.box, base, outer_height - base), base, outer_height - base);
-                },
-                .word, .space, .forced_break, .close, .out_of_flow, .block, .word_break => {},
-            }
-        }
         if (!visible) return;
-        if (extent.above == Extent.nothing.above) extent.above, extent.below = .{ 0, 0 };
-        // CSS 2 10.8: a top- or bottom-aligned subtree taller than the
-        // rest of the line grows it from the other edge.
-        if (extent.tall_top > extent.above + extent.below) extent.below = extent.tall_top - extent.above;
-        if (extent.tall_bottom > extent.above + extent.below) extent.above = extent.tall_bottom - extent.below;
         const cut_off = try self.meetsEnd();
         line.visible = true;
         line.height = @max(0, extent.above + extent.below);
@@ -2080,6 +2064,45 @@ const Breaker = struct {
         if (cut_off) return;
         if (self.available.clamp) |clamp| clamp.left -= 1;
         if (self.result.baseline == null or self.available.baseline != .first) self.result.baseline = line.top + line.baseline;
+    }
+
+    /// How far what is on a line goes above its baseline and below it, and whether any of that is seen, so that there is a line.
+    fn extentOf(self: *Breaker, on_line: []const Piece, is_first: bool) Allocator.Error!struct { Extent, bool } {
+        const tree = self.ctx.tree;
+        const quirky = self.ctx.quirks != .no_quirks;
+        var extent: Extent = undefined;
+        if (quirky) extent = try self.countQuirky(on_line) else {
+            extent = .{ .above = self.strut.above, .below = self.strut.below };
+            // Inline boxes still open from earlier lines are on this one too.
+            for (self.open.items) |b| try self.countBox(&extent, b);
+        }
+        var visible = self.marked and is_first;
+        if (is_first) if (self.marker) |marker| {
+            extent.above = @max(extent.above, marker.above);
+            extent.below = @max(extent.below, marker.below);
+            visible = true;
+        };
+        for (on_line) |*p| {
+            if (p.skipped) continue;
+            if (!visible) visible = shows(tree, p);
+            switch (p.kind) {
+                .open => if (!quirky) try self.countBox(&extent, p.box),
+                .atomic => {
+                    const a = tree.get(p.box);
+                    const outer_height = a.height + a.margin[top] + a.margin[bottom];
+                    const base = atomicBaseline(tree, p.box);
+                    try extent.add(self.allocator, tree, p.box, alignOf(tree, p.box, base, outer_height - base), base, outer_height - base);
+                },
+                .word, .space, .forced_break, .close, .out_of_flow, .block, .word_break => {},
+            }
+        }
+        if (!visible) return .{ extent, false };
+        if (extent.above == Extent.nothing.above) extent.above, extent.below = .{ 0, 0 };
+        // CSS 2 10.8: a top- or bottom-aligned subtree taller than the
+        // rest of the line grows it from the other edge.
+        if (extent.tall_top > extent.above + extent.below) extent.below = extent.tall_top - extent.above;
+        if (extent.tall_bottom > extent.above + extent.below) extent.above = extent.tall_bottom - extent.below;
+        return .{ extent, true };
     }
 };
 

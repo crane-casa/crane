@@ -566,6 +566,13 @@ fn missing(asked: *const Asked, style: *const ComputedStyle, instead: image_sour
     }
 }
 
+/// The image that is the shape of a float (float_shapes.zig), as large as its box.
+pub fn shapeImage(asked: *const Asked, style: *const ComputedStyle) Error!void {
+    const it = asked.styled(style);
+    const image = try box_picture.Image.of(&it, style.get(.shape_outside)) orelse return;
+    return image.draw(&it, rectOf(asked.what.box));
+}
+
 /// One of the pictures in what a pseudo-element's `content` has, or a marker's (dom.layout_source `picturesIn`, which counts them so).
 fn generated(asked: *const Asked, style: *const ComputedStyle) Error!void {
     const it = asked.styled(style);

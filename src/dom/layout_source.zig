@@ -1428,6 +1428,14 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         noteOutOfMemory(source);
         return false;
     };
+    // (A float whose shape is a picture has none until that is there.)
+    if (out.float_shape != 0) if (float_shapes.pictureOf(held.style)) |picture| {
+        const is_there = generated_pictures.isThere(documentOf(resolved.nodeBase() orelse return false) orelse return false, picture, id.id) catch {
+            noteOutOfMemory(source);
+            return false;
+        };
+        if (!is_there) out.float_shape = 0;
+    };
     source.pictures.clearRetainingCapacity();
     switch (resolved.pseudo) {
         .before, .after, .marker => picturesIn(source, id, resolved, held.style) catch {
@@ -1921,7 +1929,8 @@ fn floatShape(context: ?*anyopaque, id: LayoutNode, boxes: *const platform.ClipB
     }) orelse return 0;
     defer held.release();
     const zoom = zoomOf(resolved, held.style);
-    const count = (if (zoom == 1) float_shapes.rowsOf(source.allocator, held.style, boxes, width, out[0..capacity]) else zoomedRows(source, held.style, boxes, width, zoom, out[0..capacity])) catch {
+    const of: float_shapes.Of = .{ .source = source, .node = resolved.node, .pseudo = if (resolved.pseudo == .none) null else pseudoName(resolved.pseudo) };
+    const count = (if (zoom == 1) float_shapes.rowsOf(&of, source.allocator, held.style, boxes, width, out[0..capacity]) else zoomedRows(&of, held.style, boxes, width, zoom, out[0..capacity])) catch {
         noteOutOfMemory(source);
         return 0;
     };
@@ -1929,10 +1938,11 @@ fn floatShape(context: ?*anyopaque, id: LayoutNode, boxes: *const platform.ClipB
 }
 
 /// The rows of a shape in the px of the page, each from that of its own which it is in.
-fn zoomedRows(source: *Source, style_values: *const ComputedStyle, boxes: *const platform.ClipBoxes, width: f64, zoom: f64, out: []platform.ShapeRow) std.mem.Allocator.Error!?usize {
-    const own = try source.allocator.alloc(platform.ShapeRow, @as(usize, @intFromFloat(@min(1e6, @ceil(@as(f64, @floatFromInt(out.len)) / zoom)))) + 1);
-    defer source.allocator.free(own);
-    const count = try float_shapes.rowsOf(source.allocator, style_values, &unzoomedBoxes(boxes, zoom), width / zoom, own) orelse return null;
+fn zoomedRows(of: *const float_shapes.Of, style_values: *const ComputedStyle, boxes: *const platform.ClipBoxes, width: f64, zoom: f64, out: []platform.ShapeRow) std.mem.Allocator.Error!?usize {
+    const allocator = of.source.allocator;
+    const own = try allocator.alloc(platform.ShapeRow, @as(usize, @intFromFloat(@min(1e6, @ceil(@as(f64, @floatFromInt(out.len)) / zoom)))) + 1);
+    defer allocator.free(own);
+    const count = try float_shapes.rowsOf(of, allocator, style_values, &unzoomedBoxes(boxes, zoom), width / zoom, own) orelse return null;
     var made: usize = 0;
     while (made < out.len) : (made += 1) {
         const at: usize = @intFromFloat(@as(f64, @floatFromInt(made)) / zoom);
@@ -2586,41 +2596,41 @@ fn parentOf(context: ?*anyopaque, id: LayoutNode) callconv(.c) LayoutNode {
 /// answer of `styleChanged`) covers every value a layout reads by
 /// construction; a test holds that it compares each one.
 pub const layout_longhands = [_]Longhand{
-    .display,              .position,            .float,                   .clear,
-    .box_sizing,           .width,               .height,                  .min_width,
-    .min_height,           .max_width,           .max_height,              .margin_top,
-    .margin_right,         .margin_bottom,       .margin_left,             .padding_top,
-    .padding_right,        .padding_bottom,      .padding_left,            .top,
-    .right,                .bottom,              .left,                    .border_top_width,
-    .border_right_width,   .border_bottom_width, .border_left_width,       .border_top_style,
-    .border_right_style,   .border_bottom_style, .border_left_style,       .overflow_x,
-    .overflow_y,           .visibility,          .pointer_events,          .z_index,
-    .font_size,            .line_height,         .font_family,             .font_weight,
-    .font_style,           .letter_spacing,      .word_spacing,            .text_indent,
-    .text_align,           .text_transform,      .white_space_collapse,    .text_wrap_mode,
-    .word_break,           .overflow_wrap,       .direction,               .writing_mode,
-    .baseline_shift,       .alignment_baseline,  .list_style_position,     .aspect_ratio,
-    .content_visibility,   .contain,             .contain_intrinsic_width, .contain_intrinsic_height,
-    .margin_trim,          .appearance,          .content,                 .container_type,
-    .overflow_clip_margin, .overlay,             .baseline_source,         .table_layout,
-    .flex_direction,       .flex_wrap,           .column_gap,              .list_style_type,
-    .list_style_image,     .counter_reset,       .counter_increment,       .counter_set,
-    .quotes,               .line_break,          .hyphens,                 .max_lines,
-    .unicode_bidi,         .row_gap,             .justify_content,         .align_content,
-    .align_items,          .align_self,          .flex_grow,               .flex_shrink,
-    .flex_basis,           .order,               ._webkit_box_orient,      ._webkit_box_align,
-    ._webkit_box_pack,     .justify_self,        .justify_items,           .border_collapse,
-    .border_spacing,       .caption_side,        .grid_template_columns,   .grid_template_rows,
-    .grid_auto_columns,    .grid_auto_rows,      .grid_template_areas,     .grid_auto_flow,
-    .grid_row_start,       .grid_row_end,        .grid_column_start,       .grid_column_end,
-    .column_count,         .column_width,        .column_height,           .column_wrap,
-    .column_fill,          .column_span,         .break_before,            .break_after,
-    .break_inside,         .orphans,             .widows,                  .font_size_adjust,
-    .text_align_last,      .text_wrap_style,     .shape_outside,           .shape_margin,
-    .text_box_trim,        .text_box_edge,       .tab_size,                .hyphenate_character,
-    .text_autospace,       .white_space_trim,    .wrap_inside,             .zoom,
-    .grid_lanes_direction, .grid_lanes_pack,     .fit_tolerance,           .column_rule_style,
-    .row_rule_style,
+    .display,               .position,             .float,                   .clear,
+    .box_sizing,            .width,                .height,                  .min_width,
+    .min_height,            .max_width,            .max_height,              .margin_top,
+    .margin_right,          .margin_bottom,        .margin_left,             .padding_top,
+    .padding_right,         .padding_bottom,       .padding_left,            .top,
+    .right,                 .bottom,               .left,                    .border_top_width,
+    .border_right_width,    .border_bottom_width,  .border_left_width,       .border_top_style,
+    .border_right_style,    .border_bottom_style,  .border_left_style,       .overflow_x,
+    .overflow_y,            .visibility,           .pointer_events,          .z_index,
+    .font_size,             .line_height,          .font_family,             .font_weight,
+    .font_style,            .letter_spacing,       .word_spacing,            .text_indent,
+    .text_align,            .text_transform,       .white_space_collapse,    .text_wrap_mode,
+    .word_break,            .overflow_wrap,        .direction,               .writing_mode,
+    .baseline_shift,        .alignment_baseline,   .list_style_position,     .aspect_ratio,
+    .content_visibility,    .contain,              .contain_intrinsic_width, .contain_intrinsic_height,
+    .margin_trim,           .appearance,           .content,                 .container_type,
+    .overflow_clip_margin,  .overlay,              .baseline_source,         .table_layout,
+    .flex_direction,        .flex_wrap,            .column_gap,              .list_style_type,
+    .list_style_image,      .counter_reset,        .counter_increment,       .counter_set,
+    .quotes,                .line_break,           .hyphens,                 .max_lines,
+    .unicode_bidi,          .row_gap,              .justify_content,         .align_content,
+    .align_items,           .align_self,           .flex_grow,               .flex_shrink,
+    .flex_basis,            .order,                ._webkit_box_orient,      ._webkit_box_align,
+    ._webkit_box_pack,      .justify_self,         .justify_items,           .border_collapse,
+    .border_spacing,        .caption_side,         .grid_template_columns,   .grid_template_rows,
+    .grid_auto_columns,     .grid_auto_rows,       .grid_template_areas,     .grid_auto_flow,
+    .grid_row_start,        .grid_row_end,         .grid_column_start,       .grid_column_end,
+    .column_count,          .column_width,         .column_height,           .column_wrap,
+    .column_fill,           .column_span,          .break_before,            .break_after,
+    .break_inside,          .orphans,              .widows,                  .font_size_adjust,
+    .text_align_last,       .text_wrap_style,      .shape_outside,           .shape_margin,
+    .shape_image_threshold, .text_box_trim,        .text_box_edge,           .tab_size,
+    .hyphenate_character,   .text_autospace,       .white_space_trim,        .wrap_inside,
+    .zoom,                  .grid_lanes_direction, .grid_lanes_pack,         .fit_tolerance,
+    .column_rule_style,     .row_rule_style,
 } ++ longhands_of_own_fonts;
 
 /// What a font of the page's own goes by, beside what every text does (style/layout_fonts.zig).
