@@ -98,6 +98,9 @@ pub const Client = struct {
     upgrade_status: u16 = 0,
     /// The status code of the server's close frame, once one came.
     last_close: ?u16 = null,
+    /// Its reason, in `close_reason`'s first bytes.
+    close_reason: [123]u8 = undefined,
+    close_reason_len: usize = 0,
 
     pub const Transport = union(enum) {
         socket: std.Io.net.Stream,
@@ -256,6 +259,8 @@ pub const Client = struct {
         self.consume(offset + length);
         if (opcode == 0x8) {
             self.last_close = if (payload.len >= 2) std.mem.readInt(u16, payload[0..2], .big) else null;
+            self.close_reason_len = payload.len -| 2;
+            @memcpy(self.close_reason[0..self.close_reason_len], payload[payload.len - self.close_reason_len ..]);
             self.allocator.free(payload);
             return error.Closed;
         }
