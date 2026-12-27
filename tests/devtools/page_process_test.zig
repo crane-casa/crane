@@ -215,7 +215,7 @@ test "pages in two processes have the browser's cookies and its network" {
     try other.expect(fixture.client, loaded ++ "/^Cookie: (.*)$/m.exec(document.body.textContent)[1])", "sid=secret; seen=1; late=2; made=1; open=1");
 }
 
-test "a client that holds a page's request is not told of a cookie that only its place is known of, and what it gives back goes out with the browser's cookies" {
+test "a client that holds a page's request is told of the browser's cookies, and what it gives back goes out with them" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const allocator = testing.allocator;
     const site = try events.Site.start(allocator, &.{
@@ -238,7 +238,7 @@ test "a client that holds a page's request is not told of a cookie that only its
         const paused = try fixture.client.waitEvent("Fetch.requestPaused");
         defer paused.deinit();
         const headers = cdp.at(paused.value, "params.request.headers").?.object;
-        try testing.expectEqual(null, headers.get("Cookie"));
+        try testing.expectEqualStrings(expected, if (headers.get("Cookie")) |value| value.string else "none");
         // Playwright's and Puppeteer's users give back what they were told, and one more.
         var text: std.Io.Writer.Allocating = .init(allocator);
         defer text.deinit();
