@@ -155,7 +155,7 @@ fn toBlobSteps() !void {
     try waitFor(browser, "log.length === 5");
     try expectTrue(browser, "log[0] === 'sync'");
     try expectTrue(browser, "JSON.stringify(log[1]) === JSON.stringify(['png', true, 'image/png', true])");
-    try expectTrue(browser, "JSON.stringify(log[2]) === JSON.stringify(['jpeg', 'image/png'])");
+    try expectTrue(browser, "JSON.stringify(log[2]) === JSON.stringify(['jpeg', 'image/jpeg'])");
     try expectTrue(browser, "JSON.stringify(log[3]) === JSON.stringify(['empty', null])");
     try expectTrue(browser, "JSON.stringify(log[4]) === JSON.stringify(['after'])");
 }

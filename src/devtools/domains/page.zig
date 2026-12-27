@@ -1090,6 +1090,14 @@ pub fn captureScreenshot(session: *PageSession, params: P.captureScreenshot.Para
     } else if (params.captureBeyondViewport orelse false) {
         area = .{ .x = -m.x, .y = -m.y, .width = m.page_width, .height = m.page_height };
     } else scale *= seen.scale;
+    // A client's numbers are any there are: what no picture has is refused, and a place that is further than any page is brought nearer.
+    const furthest = 1 << 30;
+    const too_large = "The screenshot is too large for its format.";
+    if (!(area.width <= furthest and area.height <= furthest)) return session.fail(too_large);
+    if (!(@round(area.width * scale) * @round(area.height * scale) <= @import("html").page_picture.most_pixels)) return session.fail(too_large);
+    area.x = std.math.clamp(area.x, -furthest, furthest);
+    area.y = std.math.clamp(area.y, -furthest, furthest);
+
     const format = params.format orelse .png;
     const quality = params.quality orelse -1;
     const background: platform.display_list.Color = if (session.states.Emulation.background) |color| .{
@@ -1112,7 +1120,7 @@ pub fn captureScreenshot(session: *PageSession, params: P.captureScreenshot.Para
         switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             // Of the whole (html.page_picture.most_pixels), or of a side in a format that has a limit.
-            error.TooLarge => return session.fail("The screenshot is too large for its format."),
+            error.TooLarge => return session.fail(too_large),
             else => log.warn("no screenshot: {t}", .{err}),
         }
         return session.fail(unable);

@@ -140,7 +140,12 @@ test "a screenshot of nothing is refused" {
     defer picture.deinit();
     try picture.expect(2, 20_000, .{ .{ 0, 9, red }, .{ 0, 19_999, green } });
     try page.refused("Page.captureScreenshot", .{ .clip = long, .format = "webp" }, -32000, "The screenshot is too large for its format.");
-    try page.refused("Page.captureScreenshot", .{ .clip = Clip{ .x = 0, .y = 0, .width = 20_000, .height = 20_000 } }, -32000, "The screenshot is too large for its format.");
+    for ([_]Clip{ .{ .x = 0, .y = 0, .width = 20_000, .height = 20_000 }, .{ .x = 0, .y = 0, .width = 1e300, .height = 1 }, .{ .x = 0, .y = 0, .width = 9, .height = 9, .scale = 1e300 }, .{ .x = 0, .y = 0, .width = 1e200, .height = 1e200, .scale = 1e-200 } }) |clip|
+        try page.refused("Page.captureScreenshot", .{ .clip = clip }, -32000, "The screenshot is too large for its format.");
+    // Far from the page there is what is under it.
+    const far = try shot(page, .{ .clip = Clip{ .x = -1e300, .y = 1e300, .width = 5, .height = 5 } });
+    defer far.deinit();
+    try far.expect(5, 5, .{.{ 2, 2, green }});
 }
 
 test "a screenshot without the background shows what is under the page" {
@@ -181,7 +186,7 @@ fn taken(h: *Harness, arguments: []const u8, words: []const u8) !Picture {
 
 test "an agent's take_screenshot is of the window, of the whole page or of an element, smaller where the server says so, and in a file" {
     if (comptime platform.capabilities.layout == .unsupported or platform.capabilities.image_encoding == .unsupported) return error.SkipZigTest;
-    var h: Harness = .{};
+    var h: Harness = .{ .options = .{ .allow_unrestricted_paths = true } };
     try h.start();
     defer h.stop();
     _ = try h.tool("resize_page", "{\"pageId\":1,\"width\":300,\"height\":200}");
