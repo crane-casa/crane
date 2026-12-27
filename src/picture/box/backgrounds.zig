@@ -130,15 +130,28 @@ pub fn hasMask(asked: *const Asked) bool {
 
 /// The layers of its mask, each where it is, on the sheet that is open: what is on it then is what stays of the box.
 ///
-/// APPROXIMATION: they are put on one another as `mask-composite: add` says, and a picture counts by its alpha, as `mask-mode: match-source` has it for each that is no `mask` element.
+/// Each is put on those below it as `mask-composite` says (CSS Masking 1 7.8), of which the lowest one has no use.
+///
+/// APPROXIMATION: a picture counts by its alpha, as `mask-mode: match-source` has it for each that is no `mask` element.
 pub fn mask(asked: *const Asked) Error!void {
     const own = try Shapes.of(asked);
     const style = asked.style;
     const given = style.get(.mask_image);
     var i = layers.count(given);
+    var is_lowest = true;
     while (i != 0) {
         i -= 1;
         const image = try Image.of(asked, layers.at(given, i)) orelse continue;
+        const how = layers.atUsed(style.get(.mask_composite), i);
+        const mode: dl.Mode = if (is_lowest or how != .image_keyword) .normal else switch (how.image_keyword) {
+            .subtract => .source_out,
+            .intersect => .source_in,
+            .exclude => .xor,
+            else => .normal,
+        };
+        is_lowest = false;
+        // (All of the sheet, for what this one has not got goes from those below too.)
+        if (mode != .normal) try asked.to.add(.layer, .{ .bounds = .of(-1e6, -1e6, 2e6, 2e6), .mode = mode });
         const clip = layers.atUsed(style.get(.mask_clip), i);
         const shape = if (clip == .image_keyword) switch (clip.image_keyword) {
             .padding_box => own.padding,
@@ -146,6 +159,7 @@ pub fn mask(asked: *const Asked) Error!void {
             else => own.border,
         } else own.border;
         try layer(asked, &own, &image, i, null, shape, &mask_layer);
+        if (mode != .normal) try asked.to.pop();
     }
 }
 

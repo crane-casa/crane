@@ -36,6 +36,12 @@ const pages = [_]struct { []const u8, []const Pixel }{
     .{ "<div style='visibility: hidden; width: 60px; height: 60px; background: #ff0000'><div style='visibility: visible; width: 20px; height: 20px; background: #0000ff'></div></div>", &.{ .{ 10, 10, 0x0000FF }, .{ 40, 40, 0xFFFFFF } } },
     // Borders that two cells share are drawn once.
     .{ "<table style='border-collapse: collapse; border: 6px solid #ff0000'><tr><td style='width: 40px; height: 30px; padding: 0; border: 2px solid #0000ff'><td style='width: 40px; padding: 0; border: 2px solid #0000ff'></table>", &.{ .{ 1, 20, 0xFF0000 }, .{ 5, 20, 0xFF0000 }, .{ 20, 20, 0xFFFFFF } } },
+    // Two masks, and what of both stays.
+    .{ "<div style='width: 60px; height: 60px; background: #ff0000; mask: linear-gradient(90deg, #000 50%, transparent 0) intersect, linear-gradient(#000 50%, transparent 0)'></div>", &.{ .{ 10, 10, 0xFF0000 }, .{ 40, 10, 0xFFFFFF }, .{ 10, 40, 0xFFFFFF } } },
+    .{ "<div style='width: 60px; height: 60px; background: #ff0000; mask: linear-gradient(90deg, #000 50%, transparent 0) exclude, linear-gradient(#000 50%, transparent 0)'></div>", &.{ .{ 10, 10, 0xFFFFFF }, .{ 40, 10, 0xFF0000 }, .{ 10, 40, 0xFF0000 }, .{ 40, 40, 0xFFFFFF } } },
+    .{ "<div style='width: 60px; height: 60px; background: #ff0000; mask: linear-gradient(90deg, #000 50%, transparent 0) subtract, linear-gradient(#000 50%, transparent 0)'></div>", &.{ .{ 10, 10, 0xFFFFFF }, .{ 40, 10, 0xFFFFFF }, .{ 10, 40, 0xFF0000 } } },
+    // The letters of a pseudo-element have its colour.
+    .{ "<style>p { margin: 0; color: #ff0000; font: 40px/40px monospace } p::before { content: '████'; color: #0000ff }</style><p></p>", &.{ .{ 20, 20, 0x0000FF }, .{ 60, 20, 0x0000FF } } },
     // What is behind a box is blurred, and never what is in it; an outline is over what is beside its box, and under a layer above.
     .{ "<div style='width: 40px; height: 40px; background: #ff0000; backdrop-filter: blur(10px)'><div style='width: 20px; height: 40px; background: #0000ff'></div></div>", &.{ .{ 1, 1, 0x0000FF }, .{ 19, 20, 0x0000FF }, .{ 20, 20, 0xFF0000 }, .{ 39, 39, 0xFF0000 } } },
     .{ "<div style='width: 40px; height: 40px; outline: 5px solid #ff0000'></div><div style='width: 100px; height: 40px; background: #00ff00'></div><div style='position: absolute; left: 20px; top: 20px; width: 40px; height: 40px; background: #0000ff'></div>", &.{ .{ 42, 10, 0xFF0000 }, .{ 10, 42, 0xFF0000 }, .{ 42, 30, 0x0000FF }, .{ 30, 42, 0x0000FF } } },
