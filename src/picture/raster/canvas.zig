@@ -489,7 +489,8 @@ pub const Canvas = struct {
     /// The shadow of a box, which itself is not painted on.
     pub fn drawShadow(self: *Canvas, shadow: *const dl.Shadow) Allocator.Error!void {
         const m = &self.now.matrix;
-        const sigma = shadow.sigma * @sqrt(@abs(m.m[0] * m.m[4] - m.m[1] * m.m[3]));
+        // (Softer than that it is the same grey on any page.)
+        const sigma = @min(4096, shadow.sigma * @sqrt(@abs(m.m[0] * m.m[4] - m.m[1] * m.m[3])));
         const reach = blurs.reachOf(sigma);
         const is_inside = shadow.inset == .yes;
         const thrown = self.onPixels(&shadow.shape, .snapped);

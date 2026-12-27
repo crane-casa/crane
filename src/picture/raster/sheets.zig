@@ -44,6 +44,11 @@ pub const Layer = struct {
     matrix: Matrix,
 };
 
+/// How wide the bell of a filter is in pixels.
+fn sigmaOf(number: f32, scale: f64) f64 {
+    return @min(number * scale, blurs.widest);
+}
+
 pub const Reach = struct { across: i32 = 0, down: i32 = 0 };
 
 /// From how far away filters bring something in.
@@ -53,10 +58,10 @@ pub fn reachOf(filters: []const dl.Filter, matrix: *const Matrix) Reach {
     for (filters) |*one| {
         const n = &one.numbers;
         switch (one.kind) {
-            .blur => out = .{ .across = out.across +| blurs.reachOf(n[0] * scales.x), .down = out.down +| blurs.reachOf(n[1] * scales.y) },
+            .blur => out = .{ .across = out.across +| blurs.reachOf(sigmaOf(n[0], scales.x)), .down = out.down +| blurs.reachOf(sigmaOf(n[1], scales.y)) },
             .drop_shadow => {
                 const by = offsetOf(one, matrix);
-                out = .{ .across = out.across +| blurs.reachOf(n[2] * scales.x) +| @as(i32, @intCast(@abs(by[0]))), .down = out.down +| blurs.reachOf(n[2] * scales.y) +| @as(i32, @intCast(@abs(by[1]))) };
+                out = .{ .across = out.across +| blurs.reachOf(sigmaOf(n[2], scales.x)) +| @as(i32, @intCast(@abs(by[0]))), .down = out.down +| blurs.reachOf(sigmaOf(n[2], scales.y)) +| @as(i32, @intCast(@abs(by[1]))) };
             },
             else => {},
         }
@@ -87,7 +92,7 @@ pub fn filter(allocator: Allocator, sheet: *Sheet, filters: []const dl.Filter, m
     };
     const scales = matrix.scales();
     for (filters) |*one| switch (one.kind) {
-        .blur => try blurs.blur(Exact, allocator, data, width, height, one.numbers[0] * scales.x, one.numbers[1] * scales.y),
+        .blur => try blurs.blur(Exact, allocator, data, width, height, sigmaOf(one.numbers[0], scales.x), sigmaOf(one.numbers[1], scales.y)),
         .color_matrix => for (data) |*color| {
             color.* = colored(&one.numbers, color.*);
         },
@@ -103,7 +108,7 @@ pub fn filter(allocator: Allocator, sheet: *Sheet, filters: []const dl.Filter, m
                 const is_there = from_x >= 0 and from_y >= 0 and from_x < width and from_y < height;
                 under[y * width + x] = if (is_there) data[@as(usize, @intCast(from_y)) * width + @as(usize, @intCast(from_x))][3] else 0;
             };
-            try blurs.blur(f32, allocator, under, width, height, n[2] * scales.x, n[2] * scales.y);
+            try blurs.blur(f32, allocator, under, width, height, sigmaOf(n[2], scales.x), sigmaOf(n[2], scales.y));
             for (data, under) |*to, amount| to.* += dark * @as(Exact, @splat(amount * (1 - to.*[3])));
         },
         _ => {},

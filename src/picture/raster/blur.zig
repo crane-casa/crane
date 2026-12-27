@@ -11,6 +11,9 @@ const Allocator = std.mem.Allocator;
 /// Narrower than that a bell is summed up.
 const wide = 2.5;
 
+/// A filter's bell is no wider than that, in pixels: what is so soft has no shape any more, and the sheet for it would be larger than any page. (Skia ends at 532.)
+pub const widest = 500;
+
 /// How far a bell reaches, in whole pixels.
 pub fn reachOf(sigma: f64) i32 {
     return if (sigma > 0) @intFromFloat(@min(@ceil(3 * sigma), 1 << 20)) else 0;

@@ -34,7 +34,10 @@ pub const Dark = union(enum) {
                 .left = area.left,
                 .top = area.top,
             } };
-            if (canvas.now.matrix.isUpright()) return .{ .picture = try .ofCorners(canvas, shape, box, most, sigma) };
+            // (Corners larger than what is seen of them are drawn as they lie.)
+            const wide = 2 * (most + 2 * @as(f64, @floatFromInt(blurs.reachOf(sigma))));
+            const is_less = @min(wide, @as(f64, @floatFromInt(box.right - box.left))) * @min(wide, @as(f64, @floatFromInt(box.bottom - box.top))) <= 4 * @as(f64, @floatFromInt(area.width())) * @as(f64, @floatFromInt(area.height()));
+            if (canvas.now.matrix.isUpright() and is_less) return .{ .picture = try .ofCorners(canvas, shape, box, most, sigma) };
         }
         return .{ .picture = try .ofAll(canvas, shape, sigma, area) };
     }
@@ -98,7 +101,9 @@ const Picture = struct {
         const reach = blurs.reachOf(sigma);
         const times = timesOf(sigma);
         // (On its own pixels, so that the middle is one of them.)
-        const half = @as(i32, @intFromFloat(@ceil(most))) + reach + 2 * times;
+        // (No corner is larger than its box, whatever a stranger's list says.)
+        const longest: f64 = @floatFromInt(@max(box.right - box.left, box.bottom - box.top));
+        const half = @as(i32, @intFromFloat(@ceil(@min(most, longest)))) + reach + 2 * times;
         const m = &canvas.now.matrix.m;
         var radii = shape.radii;
         for (&radii) |*r| r.* = .{ .x = @floatCast(r.x * m[0]), .y = @floatCast(r.y * m[4]) };
@@ -189,10 +194,10 @@ const Picture = struct {
             return;
         }
         const t: f32 = @floatFromInt(self.times);
-        const down = (@as(f32, @floatFromInt(line)) + 0.5) / t - 0.5;
+        const down = (@as(f32, @floatFromInt(self.nearTo(line, self.height))) + 0.5) / t - 0.5;
         const above = @floor(down);
         for (out, 0..) |*to, i| {
-            const at = self.column.of(x + @as(i32, @intCast(i)) - self.left);
+            const at = self.nearTo(self.column.of(x + @as(i32, @intCast(i)) - self.left), self.width);
             const across = (@as(f32, @floatFromInt(at)) + 0.5) / t - 0.5;
             const before = @floor(across);
             const j: i32 = @intFromFloat(above);
@@ -201,6 +206,11 @@ const Picture = struct {
             const two = self.pick(k, j + 1) + (self.pick(k + 1, j + 1) - self.pick(k, j + 1)) * (across - before);
             to.* = byteOf(one + (two - one) * (down - above));
         }
+    }
+
+    /// `at`, or a pixel beside the picture where it is far from that: there is nothing there either.
+    fn nearTo(self: *const Picture, at: i32, size: usize) i32 {
+        return std.math.clamp(at, -2 * self.times, (@as(i32, @intCast(size)) + 2) * self.times);
     }
 
     /// The amounts from `from` on, which may be before the first one or past the last: there is nothing there.

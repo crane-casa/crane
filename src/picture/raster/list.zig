@@ -249,16 +249,18 @@ pub const Player = struct {
         const seen = rectOf(&back, box) orelse return canvas.endSheet();
         const across = numbersOf(seen[0], seen[2], pattern.tile.x, pattern.tile.width, pattern.step.x);
         const down = numbersOf(seen[1], seen[3], pattern.tile.y, pattern.tile.height, pattern.step.y);
-        const count = @max(0, across[1] - across[0] + 1) * @max(0, down[1] - down[0] + 1);
-        if (!(count > 0)) return canvas.endSheet();
-        if (count > most_tiles) {
+        const columns = across[1] - across[0] + 1;
+        const rows = down[1] - down[0] + 1;
+        if (!(columns >= 1 and rows >= 1)) return canvas.endSheet();
+        if (columns * rows > most_tiles) {
             try self.sampled(pattern, matrix, box);
             return canvas.endSheet();
         }
-        var row = down[0];
-        while (row <= down[1]) : (row += 1) {
-            var column = across[0];
-            while (column <= across[1]) : (column += 1) {
+        // (Counted, not compared: far away a number and the next one are the same.)
+        for (0..@intFromFloat(rows)) |j| {
+            const row = down[0] + @as(f64, @floatFromInt(j));
+            for (0..@intFromFloat(columns)) |i| {
+                const column = across[0] + @as(f64, @floatFromInt(i));
                 try canvas.save();
                 canvas.setMatrix(&matrix.moved(column * pattern.step.x, row * pattern.step.y));
                 try canvas.clipRect(&.{ .rect = pattern.tile }, .exact);
