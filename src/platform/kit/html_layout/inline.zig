@@ -671,6 +671,8 @@ pub const Line = struct {
     behind: f64 = 0,
     /// How much wider each space between two words on it is than in its font, where it is justified.
     spread: f64 = 0,
+    /// The text does not go on behind it: the last line of the block, or one that a line break ends (`text-align-last`).
+    ends: bool = false,
     at_edges: AtEdges = .empty,
 };
 
@@ -1457,7 +1459,8 @@ const Breaker = struct {
             // (The end of the text is as a line break in it.)
             const wrapped = end < pieces.len and last.kind != .forced_break and pieces[end].kind != .block;
             if (behindLine(on_line)) |spaces_behind| if (wrapped or line.width > band_right) self.hang(&line, on_line, band_left + from, spaces_behind, wrapped);
-            if (wrapped) self.justify(&line, on_line, band_left + from);
+            line.ends = !wrapped;
+            self.justify(&line, on_line, band_left + from);
             try self.stand(&line, on_line);
             // One that nothing is on has no height, so that what is beside it is at its top alone: it may have been put where a whole line has room.
             if (!line.visible) if (self.available.floats) |floats| if (floats.count != 0) {
@@ -1632,7 +1635,7 @@ const Breaker = struct {
             const style = self.ctx.tree.get(self.index).style;
             const rtl = self.runsLeft(line.start);
             const slack = right_edge - line.width;
-            const shift = aligned(style, rtl, slack);
+            const shift = aligned(style, rtl, slack, false);
             // The room on the side that the line runs to.
             const room = @min(spaces, @max(0, if (rtl) shift else slack - shift));
             line.behind = if (rtl) room else 0;
@@ -1657,12 +1660,12 @@ const Breaker = struct {
         if (!wrapped) line.width = right_end;
     }
 
-    /// CSS Text 3 6.4 `text-align: justify`: what room is left on a line that the text goes on behind goes to the spaces between its words, as much to each. (The last line of a
-    /// block, and one before a line break, are as they are: `text-align-last: auto`.) So it is in the three browsers.
+    /// CSS Text 3 6.4 `text-align: justify`: what room is left on a line that the text goes on behind goes to the spaces between its words, as much to each; on the last one, and
+    /// on one before a line break, where `text-align-last` says so. So it is in the three browsers.
     ///
     /// APPROXIMATION: a no-break space gets nothing, which in the browsers is a space here too, nor does what is between two ideographs.
     fn justify(self: *const Breaker, line: *Line, on_line: []Piece, from: f64) void {
-        if (self.ctx.tree.get(self.index).style.text_align != .justify) return;
+        if (alignmentOf(self.ctx.tree.get(self.index).style, line.ends) != .justify) return;
         const room = line.left + line.room - line.width;
         if (room <= grain) return;
         var last = on_line.len;
@@ -1848,7 +1851,7 @@ pub fn aloneOnLine(tree: *const Tree, container: Index, child: Index, available:
     const band_left, const band_right = bandAt(available, available.width, style_mod.lineHeight(style, Font.of(style)), y, style.direction == .rtl);
     var indent = style_mod.resolveOr(style, style.text_indent, available.width, 0);
     if (indent != 0 and !tree.isFirstInFlow(child)) indent = 0;
-    const at = band_left + aligned(style, style.direction == .rtl, band_right - band_left - indent);
+    const at = band_left + aligned(style, style.direction == .rtl, band_right - band_left - indent, true);
     return if (style.direction == .rtl) at else at + indent;
 }
 
@@ -1863,17 +1866,26 @@ fn endOf(style: *const LayoutStyle) usize {
 }
 
 /// How far to the right `text-align` moves what is on a line of a container of
-/// `style` that has `slack` left; `rtl`: the line runs from right to left.
-pub fn aligned(style: *const LayoutStyle, rtl: bool, slack: f64) f64 {
+/// `style` that has `slack` left; `rtl`: the line runs from right to left, `ends`: `Line.ends`.
+pub fn aligned(style: *const LayoutStyle, rtl: bool, slack: f64, ends: bool) f64 {
     // Contents too long for the line "are start-aligned: any content that
     // doesn't fit overflows the line box's end edge" (CSS Text 3 6.1).
     if (slack < 0) return if (rtl) slack else 0;
-    return switch (style.text_align) {
+    return switch (alignmentOf(style, ends)) {
         .right => slack,
         .center => slack / 2,
         .end => if (rtl) 0 else slack,
         .start, .match_parent, .justify => if (rtl) slack else 0,
         .left => 0,
+    };
+}
+
+/// CSS Text 3 6.3: "auto: content on the affected line is aligned per text-align-all unless text-align-all is set to justify, in which case it is start-aligned".
+fn alignmentOf(style: *const LayoutStyle, ends: bool) LayoutStyle.TextAlign {
+    if (!ends) return style.text_align;
+    return switch (style.text_align_last) {
+        .auto => if (style.text_align == .justify) .start else style.text_align,
+        inline else => |last| @field(LayoutStyle.TextAlign, @tagName(last)),
     };
 }
 
@@ -1921,7 +1933,7 @@ fn place(ctx: *block.Context, index: Index, width: f64, pieces: []Piece, line: *
     const tree = ctx.tree;
     const style = tree.get(index).style;
     // (Of a control alone it may be a right-to-left one: what is on the line begins at its right side.)
-    const shift = aligned(style, style.direction == .rtl, line.room - (line.width - line.left)) - line.behind;
+    const shift = aligned(style, style.direction == .rtl, line.room - (line.width - line.left), line.ends) - line.behind;
     var shown: Shown = .{ .asked = line.start, .in_flow = in_flow };
     for (pieces[line.start..line.end], line.start..) |*p, i| {
         p.x += shift;

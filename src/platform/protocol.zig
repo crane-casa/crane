@@ -2247,6 +2247,8 @@ pub const LayoutStyle = extern struct {
     word_spacing: f64 = 0,
     text_indent: LayoutLength = LayoutLength.fixed(0),
     text_align: TextAlign = .start,
+    /// Of the last line of a block, and of one that a line break ends.
+    text_align_last: TextAlignLast = .auto,
     /// `text_align`, which is left, center or right then, is of the blocks in the box too (HTML 15.2 "align descendants": `<center>`, and `align` on
     /// a `<div>`, a row or a cell; the browsers' `-webkit-center` and its like): one in the flow with no automatic margin stands so in the room beside it.
     aligns_blocks: bool = false,
@@ -2504,6 +2506,8 @@ pub const LayoutStyle = extern struct {
     pub const Overflow = enum(u8) { visible = 0, hidden = 1, clip = 2, scroll = 3, auto = 4 };
     pub const BoxVisibility = enum(u8) { visible = 0, hidden = 1, collapse = 2 };
     pub const TextAlign = enum(u8) { start = 0, end = 1, left = 2, right = 3, center = 4, justify = 5, match_parent = 6 };
+    /// `auto`: as `text_align` has the others, and at the start where that is `justify`.
+    pub const TextAlignLast = enum(u8) { auto = 0, start = 1, end = 2, left = 3, right = 4, center = 5, justify = 6, match_parent = 7 };
     /// `other`: letters that none of the three says, `full-width` or `full-size-kana` among them (`LayoutSource.shownText`).
     pub const TextTransform = enum(u8) { none = 0, uppercase = 1, lowercase = 2, capitalize = 3, other = 4 };
     pub const WhiteSpaceCollapse = enum(u8) { collapse = 0, preserve = 1, preserve_breaks = 2, preserve_spaces = 3, break_spaces = 4, discard = 5 };
