@@ -1293,6 +1293,9 @@ const Moving = struct {
                         continue;
                     }
                     try self.parted(own.breaks.items, i);
+                    // (On the border of its first piece, which may begin further down than another one: the corner of the box is that of all of them.)
+                    const legend = self.tree.legendOf(unit.box);
+                    if (legend != box_tree.none) try self.boxes.put(self.scratch, legend, .{ .by = self.shiftOf(place, unit.top) });
                     if (self.tree.get(unit.box).part() == .table) try self.tracks(own.breaks.items, i);
                     if (unit.count != 0) try self.lines(&list.blocks.items[unit.count - 1]);
                 },
