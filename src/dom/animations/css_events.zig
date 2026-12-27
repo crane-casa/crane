@@ -53,6 +53,9 @@ pub const State = struct {
     /// play state, script overrides and list membership. OWNED; null for a
     /// CSS transition.
     css_animation: ?*@import("css_animations.zig").CssAnimation = null,
+    /// It has something to tell, and nobody sees its element (`waitsToBeSeen`), as the last frame found it. The page hears of it yet, so it stays alive, and with it what a
+    /// script gave it, though its element may have it no more among those that run.
+    waits: bool = false,
 };
 
 pub fn destroy(allocator: Allocator, state: *State) void {
@@ -94,6 +97,7 @@ pub fn attach(animation: *model.Animation, kind: Kind, element: ?*runtime.Instan
 pub fn detach(animation: *model.Animation) void {
     const state = animation.css orelse return;
     state.owning_element = null;
+    state.waits = false;
 }
 
 /// An event's composite-order key, captured when it is queued (Web
@@ -208,14 +212,28 @@ pub fn waitsToBeSeen(animation: *const model.Animation, at: ?timing_mod.Computed
     const state = animation.css orelse return false;
     const element = (state.owning_element orelse return false).get() orelse return false;
     // (Where the element is, is looked at only when there is something to tell.)
-    return hasNews(animation, state, at) and @import("../style/content_visibility.zig").isInSkipped(element);
+    return hasNews(animation, state, at) and isSkipped(element);
+}
+
+/// Whether nobody sees `element` for being in what an element around it skips. One that has left the document with that element is skipped no more, though the two
+/// are as they were: it is seen by nobody again, and what waited for that waited for ever.
+fn isSkipped(element: *runtime.Instance) bool {
+    const node = @import("../instance_bridge.zig").getNodeBase(element) orelse return false;
+    return node.is_connected and @import("../style/content_visibility.zig").isInSkipped(element);
+}
+
+/// `waitsToBeSeen`, kept for `Animation.attend`.
+pub fn noteWaits(animation: *model.Animation, at: ?timing_mod.Computed) bool {
+    const state = animation.css orelse return false;
+    state.waits = waitsToBeSeen(animation, at);
+    return state.waits;
 }
 
 /// Whether `animation` has something to tell, and its owning element is seen.
 pub fn isToTell(animation: *const model.Animation) bool {
     const state = animation.css orelse return false;
     const element = (state.owning_element orelse return false).get() orelse return false;
-    return hasNews(animation, state, ask(animation)) and !@import("../style/content_visibility.zig").isInSkipped(element);
+    return hasNews(animation, state, ask(animation)) and !isSkipped(element);
 }
 
 /// Whether `update` has an event to queue, but that of a cancel, or `finished` is to be resolved.

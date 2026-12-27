@@ -160,10 +160,11 @@ pub const RememberedSizes = struct {
         if (is_held) self.held += 1 else self.held -= 1;
     }
 
-    /// Whether element `id` skips its contents, whose `content-visibility` says `auto`. One that no layout has read yet does.
+    /// Whether element `id` skips its contents, whose `content-visibility` says `auto`. One that no layout has read yet does, and one that did not say so when a layout
+    /// read it last (`read`).
     pub fn isSkipped(self: *const RememberedSizes, id: u64) bool {
         const its = self.elements.getPtr(id) orelse return true;
-        return its.relevance.isSkipped();
+        return !its.relevance.applies or its.relevance.isSkipped();
     }
 };
 

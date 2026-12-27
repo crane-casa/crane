@@ -1295,6 +1295,10 @@ pub extern fn v8_Isolate_GetHeapUsage(
 /// being the GC prologue to the GC epilogue (v8_wrapper.cpp GCPauses). All 0
 /// for a null isolate or one the adapter did not make. In every build.
 pub extern fn v8_Debug_FullGCPauses(isolate: ?*Isolate, count: *u64, max_us: *u64, p95_us: *u64) void;
+/// Those of `isolate`'s full collections that V8 began by the clock, for a page
+/// that allocates little (v8_wrapper.cpp isMemoryReducer). 0 but in the builds
+/// that test Crane.
+pub extern fn v8_Debug_FullGCsByTheClock(isolate: ?*Isolate) u64;
 /// `isolate`'s young-generation collections so far - scavenges and minor
 /// mark-sweeps, counted at their prologue (v8_wrapper.cpp GCPauses::
 /// minor_count). 0 for a null isolate or one the adapter did not make.
@@ -3978,6 +3982,10 @@ pub extern fn v8_Isolate_AnyMicrotaskQueueRunning(isolate: *Isolate) bool;
 /// (NativeStepScope, v8_RunWithMicrotasksSuppressed, the callback call
 /// helpers) is open, and no queue of the isolate runs a checkpoint.
 pub extern fn v8_Isolate_HostCheckpointAllowed(isolate: *Isolate) bool;
+
+/// Between two tasks of the agent: V8's young collection has its turn when the young generation is as full as V8's own rule has it
+/// (v8_wrapper.cpp "YOUNG COLLECTIONS BETWEEN TASKS").
+pub extern fn v8_Isolate_YoungCollectionWhenFull(isolate: *Isolate) void;
 
 /// Run one foreground task V8 has posted to the platform for `isolate`, if
 /// one is due. Returns whether a task ran. Never blocks; call with `isolate`

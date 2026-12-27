@@ -230,33 +230,6 @@ test "the owner's terminate ends a script spinning on the worker's thread, and t
     try testing.expectEqual(@as(u32, 0), owner_sink.sourceCount());
 }
 
-test "the owner's terminate ends a loop around an array that V8 fills with holes itself" {
-    // V8's optimizing compiler had taken the check for interrupts out of that
-    // loop, so nothing could end the worker or its thread (GitHub #1613;
-    // tests/v8/rel1613_loop_interrupt_test.zig has the kinds of loop). It has
-    // an end of its own, seconds away, and calls the host there.
-    startProcess();
-    defer runtime.deinitializeRuntime();
-    const owner_sink = try TaskSink.create(allocator);
-    defer owner_sink.release();
-    const link = try WorkerLink.create(allocator, owner_sink);
-    defer link.release();
-
-    var host: TestHost = .{
-        .script = "for (let i = 0; i < 1e8; i++) new Array(100).fill(0); queueHost();",
-        .define_queue_host = true,
-    };
-    var owner: TestOwner = .{};
-    try WorkerThread.spawn(allocator, link, host.host(), owner.owner(), null);
-    try testing.expect(waitFor(&host.started));
-    // The optimizing compiler takes the loop over meanwhile. (Where it has not
-    // yet, the test asks less, and passes all the same.)
-    @import("clock").sleep(300 * std.time.ns_per_ms);
-    try testing.expect(link.terminate());
-    try testing.expect(spinUntil(owner_sink, &owner.ended));
-    try testing.expectEqual(@as(u32, 0), host.host_calls.load(.acquire));
-}
-
 test "terminate wakes a worker blocked in Atomics.wait" {
     startProcess();
     defer runtime.deinitializeRuntime();

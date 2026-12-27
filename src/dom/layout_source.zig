@@ -718,13 +718,13 @@ pub fn changedIn(document_base: *NodeBase, node: *Instance, reason: platform.Inv
 /// does not read it - the node is not displayed, or out of the document, its contents are skipped, its slot has other nodes - it has no box made
 /// from it either, and the pass that makes one reads it then. So the mark of such a node may stand for as long as it has none.
 ///
-/// What the texts of the document are counted from may be something else where an element comes or goes, or where a details or an object element
-/// shows other children (dom.style.generated_text). A list that is told of no more until it is read again has said so already.
+/// What the texts of the document are counted from may be something else where an element comes or goes, or where a details, an object or a select element
+/// shows other children (dom.style.generated_text): a select's options have boxes in a list box alone. A list that is told of no more until it is read again has said so already.
 fn tell(document: *Instance, base: *NodeBase, node: *Instance, reason: platform.InvalidationReason, child: ?*Instance) void {
     switch (reason) {
         .tree => generated_text.treeMoved(document, base),
         .inserted, .removed => if (child) |came| if (bridge.getNodeBase(came)) |its| if (its.node_type == NodeBase.ELEMENT_NODE) generated_text.treeMoved(document, base),
-        .style, .attribute => if (element_data.ofNode(base)) |data| if (data.name.is(.html, "details") or data.name.is(.html, "object")) generated_text.treeMoved(document, base),
+        .style, .attribute => if (element_data.ofNode(base)) |data| if (data.name.is(.html, "details") or data.name.is(.html, "object") or data.name.is(.html, "select")) generated_text.treeMoved(document, base),
         .text, .inherited, .adopted, .transform => {},
     }
     const send = style_hooks.layoutChanged() orelse return;
@@ -1463,6 +1463,7 @@ fn rememberedSize(id: LayoutNode, resolved: Resolved, values: *const ComputedSty
     // One that has size containment remembers how large it is with that, which the text has it not: "but does not have size containment". It would jump from there
     // to the size of long ago when it begins to skip its contents, and what is around it with it. (All three, and auto-012.html: docs/deviations.md.)
     const boxed = !isOnALine(out.display) or content_visibility.isReplaced(resolved.node);
+    const was_skipped = sizes.relevances != 0 and sizes.isSkipped(id.id);
     const its = (try sizes.read(id.id, .{
         .auto = if (vertical) .{ height, width } else .{ width, height },
         .records = boxed and !out.content_visibility_hidden,
@@ -1470,6 +1471,8 @@ fn rememberedSize(id: LayoutNode, resolved: Resolved, values: *const ComputedSty
         .relevance = is_auto,
     })) orelse return;
     if (its.relevance.isSkipped()) {
+        // (A count may have been made before this was read, and had what is in it.)
+        if (!was_skipped) generated_text.treeMoved(document, base);
         out.content_visibility_hidden = true;
         out.size_containment = .size;
         its.records = false;
@@ -1688,9 +1691,11 @@ fn asForeign(out: *LayoutStyle) void {
     out.size_container = false;
 }
 
-/// The contents of `element`, whose `content-visibility` says `auto`, are skipped from now on, or are there (dom.style.remembered_sizes `Relevance`).
+/// The contents of `element`, whose `content-visibility` says `auto`, are skipped from now on, or are there (dom.style.remembered_sizes `Relevance`). So is what counts
+/// in them (dom.style.generated_text).
 pub fn relevanceMoved(element: *Instance) void {
     if (element_style.existingOf(element)) |state| state.layout.own = true;
+    if (bridge.getNodeBase(element)) |node| if (node.getNodeDocument()) |around| if (around.registeredInstance()) |document| generated_text.treeMoved(document, node);
     changed(element, .style);
 }
 

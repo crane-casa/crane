@@ -535,18 +535,30 @@ pub const BrowserHost = struct {
     /// the nested loop runs it, in order, so Debugger.resume and the
     /// inspector's other methods are answered there. During a dialog's pause
     /// it waits, as Chrome's page messages wait for a renderer blocked on a
-    /// dialog. Exactly one of `run` and `drop` runs; false when the Browser
-    /// has ended (`drop` already ran).
+    /// dialog (`postSessionMessageBesideDialogs` does not). Exactly one of
+    /// `run` and `drop` runs; false when the Browser has ended (`drop` already
+    /// ran).
     pub fn postSessionMessage(self: *BrowserHost, ctx: ?*anyopaque, run: *const fn (ctx: ?*anyopaque, b: *Browser) void, drop: *const fn (ctx: ?*anyopaque) void) bool {
-        if (self.isBrowserThread()) return self.postSessionMessageLocked(ctx, run, drop);
+        if (self.isBrowserThread()) return self.postSessionMessageLocked(ctx, run, drop, false);
         self.lockEnd();
         defer self.unlockEnd();
-        return self.postSessionMessageLocked(ctx, run, drop);
+        return self.postSessionMessageLocked(ctx, run, drop, false);
+    }
+
+    /// `postSessionMessage` for one that asks nothing of the page, which
+    /// Chrome's browser process answers by itself: an open dialog does not
+    /// hold it up (runtime.BrowserPause). `run` runs no script and changes
+    /// nothing of the page.
+    pub fn postSessionMessageBesideDialogs(self: *BrowserHost, ctx: ?*anyopaque, run: *const fn (ctx: ?*anyopaque, b: *Browser) void, drop: *const fn (ctx: ?*anyopaque) void) bool {
+        if (self.isBrowserThread()) return self.postSessionMessageLocked(ctx, run, drop, true);
+        self.lockEnd();
+        defer self.unlockEnd();
+        return self.postSessionMessageLocked(ctx, run, drop, true);
     }
 
     /// `postSessionMessage` with `pause` stable: on the Browser's thread, or
     /// under `end_lock`.
-    fn postSessionMessageLocked(self: *BrowserHost, ctx: ?*anyopaque, run: *const fn (ctx: ?*anyopaque, b: *Browser) void, drop: *const fn (ctx: ?*anyopaque) void) bool {
+    fn postSessionMessageLocked(self: *BrowserHost, ctx: ?*anyopaque, run: *const fn (ctx: ?*anyopaque, b: *Browser) void, drop: *const fn (ctx: ?*anyopaque) void, beside_dialogs: bool) bool {
         const pause = self.pause orelse return self.post(ctx, run, drop);
         const sink = self.sink orelse {
             drop(ctx);
@@ -557,7 +569,8 @@ pub const BrowserHost = struct {
             return false;
         };
         command.* = .{ .host = self, .ctx = ctx, .run = run, .drop = drop };
-        if (!pause.postMessage(.{ .run = PostedCommand.runTask, .drop = PostedCommand.dropTask, .data = command, .source = .internal })) return false;
+        const message: runtime.task_sink.CrossThreadTask = .{ .run = PostedCommand.runTask, .drop = PostedCommand.dropTask, .data = command, .source = .internal };
+        if (!(if (beside_dialogs) pause.postMessageBesideDialogs(message) else pause.postMessage(message))) return false;
         // The loop's turn for it: runs the oldest queued session message,
         // unless the nested loop of a pause already ran it.
         _ = sink.post(.{ .run = runNextSessionMessage, .drop = ignoreDrop, .data = self, .source = .internal });

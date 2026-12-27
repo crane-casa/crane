@@ -114,18 +114,20 @@ fn toldOfNoneThatIsDead() !void {
     const start = Reader.books(page.browser);
     // A look at a few says what lone nodes hold; of trees that several wrappers hold the end of a full collection's marking says it, and
     // a look that knows less takes nothing back.
-    const kinds = [_][2][]const u8{
-        .{ "setTimeout(() => { make(20000); console.log('made'); }, 0);", "setTimeout(() => { young(); console.log('found'); make(8000); young(); console.log('again'); make(8000); young(); console.log('again'); }, 0);" },
-        .{ "setTimeout(() => { makeTrees(10000); console.log('made'); }, 0);", "setTimeout(() => { TestUtils.gc(); returns(); console.log('found'); makeTrees(4000); TestUtils.gc(); returns(); console.log('again'); make(8000); young(); console.log('again'); }, 0);" },
+    const kinds = [_][]const u8{
+        "setTimeout(() => { make(20000); console.log('made'); }, 0); setTimeout(() => { young(); console.log('found'); make(8000); young(); console.log('again'); make(8000); young(); console.log('again'); }, 0);",
+        "setTimeout(() => { makeTrees(10000); console.log('made'); }, 0); setTimeout(() => { TestUtils.gc(); returns(); console.log('found'); makeTrees(4000); TestUtils.gc(); returns(); console.log('again'); make(8000); young(); console.log('again'); }, 0);",
     };
     for (0..6) |round| {
         // A task that drops many and ends, and one whose collections find them, and what it dropped itself: the others wait for its end.
-        try page.run(kinds[round % 2][0]);
-        const made = (try reader.wait(1))[0];
+        // Both are queued at once: a loop that has nothing to do between them has a page at rest once 100 ms are over, on a slow host
+        // too, and what the first one dropped goes then.
+        try page.run(kinds[round % 2]);
+        const said = try reader.wait(4);
+        const made = said[0];
         const theirs = made.held - start.held;
         try testing.expect(theirs >= 20_000 * 100);
-        try page.run(kinds[round % 2][1]);
-        for (try reader.wait(3), 0..) |found, collection| {
+        for (said[1..], 0..) |found, collection| {
             errdefer std.debug.print("round {d}, collection {d}: told {d} at the start, {d} with them made, {d} with them found; held {d}, {d}, {d}; {d} predicted\n", .{ round, collection, start.told, made.told, found.told, start.held, made.held, found.held, found.predicted });
             // They are there still, but for those that a collection found sooner, and known to be dead: about what they hold.
             const wait = found.held - start.held;

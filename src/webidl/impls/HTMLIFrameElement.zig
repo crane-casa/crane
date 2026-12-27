@@ -10341,7 +10341,8 @@ const KeptDocument = struct {
 ///   frame (pagereveal/order-in-bfcache-restore-iframe.html, wpt.fyi stable
 ///   at 2358bd4835).
 /// - Its document came from a GET of an HTTP(S) URL, not a network error,
-///   whatever its status (`keepableResponse`, recorded at its commit).
+///   whatever its status, and did not say no-store (`keepableResponse`,
+///   recorded at its commit).
 /// - Its Browser's cache keeps pages (BrowserConfig.back_forward_cache_size).
 ///
 /// Unload listeners do not keep a page out: HTML leaves the choice to the
@@ -10394,16 +10395,32 @@ fn refuse(document: *runtime.Instance, reason: dom_module.bfcache.Reason) bool {
 /// (specs/whatwg/html.md, "nrr-details-reason"): a network error's error
 /// page ("navigation-failure"), a request that was not a GET
 /// ("request-method-not-get"), a response whose URL is not HTTP(S)
-/// ("response-scheme-not-http-or-https"); a srcdoc or javascript: URL
+/// ("response-scheme-not-http-or-https"), a response that said it is not to
+/// be stored ("response-cache-control-no-store"); a srcdoc or javascript: URL
 /// document "masked". Null: keepable (`keepableResponse`). A non-OK status
 /// is no reason: such a page is kept (the integrator's ruling of
 /// 2026-11-18), so "response-status-not-ok" is never reported.
+///
+/// no-store (GitHub #1550, [ruling cmds1-57]): Back after a log-out showed the
+/// private page that the server had asked nobody to keep. HTML leaves it to
+/// the user agent, and the browsers differ. Firefox keeps no such page
+/// (docshell/base/nsDocShell.cpp ShouldDiscardLayoutState, which
+/// docshell/shistory/nsSHistory.cpp asks as it leaves a page), Safari none
+/// that came over HTTPS (WebCore/history/BackForwardCache.cpp canCacheFrame);
+/// Chrome 160 keeps it and lets go of it once a cookie that it can see
+/// changes. Crane keeps none, whatever the scheme: a session may end by
+/// another thing than a cookie, and on the page of a server of one's own
+/// machine as well. The page's own response decides, as in Firefox and
+/// Safari: a frame is most often another site's, whose no-store would cost
+/// the page around it its way back.
 fn unkeepableResponseReason(record: *const Navigation, response: *const navigation_fetch.NavigationFetchResult, final_url: []const u8) ?dom_module.bfcache.Reason {
     if (response.is_network_error) return .navigation_failure;
     if (record.post_body != null) return .request_method_not_get;
     if (record.srcdoc != null or record.javascript_url != null) return .masked;
     const scheme = navigate_steps.schemeOf(final_url);
     if (!std.mem.eql(u8, scheme, "http") and !std.mem.eql(u8, scheme, "https")) return .response_scheme_not_http_or_https;
+    const cache_control = if (response.headers) |headers| headers.get("cache-control") else null;
+    if (cache_control) |value| if (fetch_mod.cache.Directives.parse(value).no_store) return .response_cache_control_no_store;
     return null;
 }
 
@@ -10431,8 +10448,8 @@ fn aloneInGroup(bc: *html_core.BrowsingContext) bool {
 }
 
 /// Whether the document `response` makes for `record` may be kept: a GET -
-/// no POST resource - of an HTTP(S) URL, not a network error, whatever its
-/// status. Golden rule 2: HTML has no status rule for the back/forward cache,
+/// no POST resource - of an HTTP(S) URL that did not say no-store, not a
+/// network error, whatever its status. Golden rule 2: HTML has no status rule for the back/forward cache,
 /// and the browsers split - Firefox 160 and Safari 27.2 keep a page served
 /// 404, Chrome 157 does not (its "response-status-not-ok" reason):
 /// performance-timeline/not-restored-reasons/navigation-failure.window.js,
@@ -10441,11 +10458,7 @@ fn aloneInGroup(bc: *html_core.BrowsingContext) bool {
 /// kept only 200 responses before, Blink's rule, chosen by an earlier lane;
 /// the integrator's ruling of 2026-11-18.)
 fn keepableResponse(record: *const Navigation, response: *const navigation_fetch.NavigationFetchResult, final_url: []const u8) bool {
-    if (record.post_body != null) return false;
-    if (record.srcdoc != null or record.javascript_url != null) return false;
-    if (response.is_network_error) return false;
-    const scheme = navigate_steps.schemeOf(final_url);
-    return std.mem.eql(u8, scheme, "http") or std.mem.eql(u8, scheme, "https");
+    return unkeepableResponseReason(record, response, final_url) == null;
 }
 
 /// What a kept page needs back on its navigable when it is restored - the

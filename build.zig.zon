@@ -72,8 +72,8 @@
         // Recorded once a day on the commit of the nightly; an asset is never
         // replaced, a new one has the next number. GitHub #790.
         .counted_profile = .{
-            .url = "https://github.com/crane-casa/build-files/releases/download/counted-profile-4/counted-profile-4.tar.gz",
-            .hash = "N-V-__8AADYB6ABmbPlK31K8q_m2g1EoPtwCdhSM2yTZnhWd",
+            .url = "https://github.com/crane-casa/build-files/releases/download/counted-profile-5/counted-profile-5.tar.gz",
+            .hash = "N-V-__8AADIrIwEFWSrsxqTeTDRTR264mVbXzX7RA6MwmjSi",
             .lazy = true,
         },
         // Expat - the XML of an SVG picture, and of nothing else: documents go
