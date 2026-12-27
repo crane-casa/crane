@@ -212,6 +212,43 @@ test "pages in two processes have the browser's cookies and its network" {
     try other.expect(fixture.client, loaded ++ "/^Cookie: (.*)$/m.exec(document.body.textContent)[1])", "sid=secret; seen=1; late=2; made=1; open=1");
 }
 
+test "a client that holds a page's request is not told of a cookie that only its place is known of, and what it gives back goes out with the browser's cookies" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{
+        .{ "/set", "set", "Set-Cookie: sid=secret; HttpOnly\r\n" },
+        .{ "/echo", events.echo, "Content-Type: text/plain\r\n" },
+    });
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const other: Tab = try .open(fixture.client, allocator);
+    defer other.deinit();
+    for ([_][]const u8{ "none", "sid=secret" }) |expected| {
+        const one: Tab = try .open(fixture.client, allocator);
+        defer one.deinit();
+        (try send(fixture.client, "Fetch.enable", "{\"patterns\":[{\"urlPattern\":\"*/echo\"}]}", one.session)).deinit();
+        const url = try std.fmt.allocPrint(allocator, "{{\"url\":\"http://127.0.0.1:{d}/echo\"}}", .{site.listener.port()});
+        defer allocator.free(url);
+        var buffer: [512]u8 = undefined;
+        try fixture.client.sendText(try one.commandText(&buffer, 7000, "Page.navigate", url));
+        const paused = try fixture.client.waitEvent("Fetch.requestPaused");
+        defer paused.deinit();
+        const headers = cdp.at(paused.value, "params.request.headers").?.object;
+        try testing.expectEqual(null, headers.get("Cookie"));
+        // Playwright's and Puppeteer's users give back what they were told, and one more.
+        var text: std.Io.Writer.Allocating = .init(allocator);
+        defer text.deinit();
+        try text.writer.print("{{\"requestId\":\"{s}\",\"headers\":[{{\"name\":\"X-Own\",\"value\":\"1\"}}", .{cdp.stringAt(paused.value, "params.requestId").?});
+        for (headers.keys(), headers.values()) |name, value| try text.writer.print(",{f}", .{std.json.fmt(.{ .name = name, .value = value.string }, .{})});
+        try text.writer.writeAll("]}");
+        (try send(fixture.client, "Fetch.continueRequest", text.written(), one.session)).deinit();
+        (try send(fixture.client, "Fetch.disable", "{}", one.session)).deinit();
+        try one.expect(fixture.client, loaded ++ "/^X-Own: 1$/im.test(document.body.textContent) && (/^Cookie: ?(.*)$/im.exec(document.body.textContent)?.[1] ?? 'none'))", expected);
+        try other.navigateIn(fixture.client, site, "/set");
+    }
+}
+
 test "two pages of a site in two processes have one localStorage, and hear each other's writes" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const allocator = testing.allocator;
@@ -330,7 +367,8 @@ test "a shared worker is one for the pages of a site in all their processes, in 
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const allocator = testing.allocator;
     const site = try events.Site.start(allocator, &.{
-        .{ "/page", "a page", "" },
+        // (No page that the back button could show again: that would keep its worker.)
+        .{ "/page", "a page", "Cache-Control: no-store\r\n" },
         .{ "/shared.js", "let pages = 0; onconnect = (e) => { const port = e.ports[0]; pages++; port.postMessage('page ' + pages); port.onmessage = (m) => port.postMessage(m.data + ' ' + pages); };", "Content-Type: text/javascript\r\n" },
     });
     defer site.stop();
@@ -365,10 +403,19 @@ test "a shared worker is one for the pages of a site in all their processes, in 
     try other.expect(client, "(() => { " ++ connect ++ "})(), " ++ hears, "page 1");
     try testing.expect((try workersProcess(client, fixture.server)).? != home);
 
-    // The last page goes, and its worker with it, and that one's process.
-    try other.navigate(client, "about:blank");
+    // The last page goes, its worker with it, and that one's process: at a reload, and with its tab.
+    try other.expect(client, "globalThis.old = true, 'marked'", "marked");
+    (try send(client, "Page.reload", "{}", other.session)).deinit();
+    try expectNoWorkersProcess(client, fixture.server);
+    try other.expect(client, "new Promise((r) => { const look = () => globalThis.old ? setTimeout(look, 1) : r(); look(); }).then(() => " ++ loaded ++ "(() => { " ++ connect ++ "})()).then(() => " ++ hears ++ "))", "page 1");
+    var buffer: [80]u8 = undefined;
+    (try send(client, "Target.closeTarget", try std.fmt.bufPrint(&buffer, "{{\"targetId\":\"{s}\"}}", .{other.target}), "")).deinit();
+    try expectNoWorkersProcess(client, fixture.server);
+}
+
+fn expectNoWorkersProcess(client: *cdp.Client, server: *devtools.Server) !void {
     const ending: give_up.Deadline = .default();
-    while (try workersProcess(client, fixture.server) != null) if (!ending.on("the end of the workers' process with its last page")) return error.StillThere;
+    while (try workersProcess(client, server) != null) if (!ending.on("the end of the workers' process with its last page")) return error.StillThere;
 }
 
 test "a client's word for a permission is every page's, in whichever process, and a page's own answer too" {
@@ -696,8 +743,13 @@ test "the system's memory runs short: the browser tells its pages, and lets the 
     try testing.expect(fixture.server.ready != null);
     (try send(fixture.client, "Memory.simulatePressureNotification", "{\"level\":\"critical\"}", "")).deinit();
     try tab.expect(fixture.client, "new Promise((r) => { const look = () => weak.deref() ? setTimeout(look, 1) : r('gone'); look(); })", "gone");
-    (try send(fixture.client, "Browser.getVersion", "{}", "")).deinit();
-    try testing.expect(fixture.server.ready == null);
+    // (The browser may hear of it after its page has.)
+    const ending: give_up.Deadline = .default();
+    while (true) {
+        (try send(fixture.client, "Browser.getVersion", "{}", "")).deinit();
+        if (fixture.server.ready == null) break;
+        if (!ending.on("the end of the process that waits ready")) return error.StillThere;
+    }
     // The next tab starts its own, and one waits behind it again.
     const next = try Tab.open(fixture.client, testing.allocator);
     defer next.deinit();
@@ -749,7 +801,8 @@ test "a navigation that a page's process had not answered as it was killed is ca
     const client = fixture.client;
     const tab = try Tab.open(client, testing.allocator);
     defer tab.deinit();
-    // Its thread stands in a script, and takes nothing more of what it is told.
+    // It is there, and its thread stands in a script, and takes nothing more of what it is told.
+    try tab.expect(client, "String(6 * 7)", "42");
     var buffer: [256]u8 = undefined;
     try client.sendText(try tab.commandText(&buffer, 9001, "Runtime.evaluate", "{\"expression\":\"while (true);\"}"));
     try client.sendText(try tab.commandText(&buffer, 9002, "Page.navigate", "{\"url\":\"data:text/html,<title>again</title>\"}"));

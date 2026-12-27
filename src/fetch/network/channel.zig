@@ -133,6 +133,12 @@ pub const NetworkChannel = struct {
         _ = self.tell(.{ .decided = .{ .id = transfer, .keep = is_let_through } });
     }
 
+    /// The answer to `transfer`, which asks for a password, is the page's, or a client has given
+    /// one (`NetworkResponse.untold`).
+    pub fn tellAnswer(self: *NetworkChannel, transfer: messages.Id, is_told: bool) void {
+        _ = self.tell(.{ .told = .{ .id = transfer, .is_told = is_told } });
+    }
+
     /// What a preflight allowed is not to be relied on (http_fetch.zig clearPreflightEntries).
     pub fn forgetPreflight(self: *NetworkChannel, partition: []const u8, origin: []const u8, url: []const u8) void {
         _ = self.tell(.{ .forget_preflight = .{ .partition = partition, .origin = origin, .url = url } });
