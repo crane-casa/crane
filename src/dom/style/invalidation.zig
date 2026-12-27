@@ -1362,9 +1362,11 @@ pub const Features = struct {
                         // invalidate the whole subtree, with a TODO to
                         // extract the compound's features instead (core/css/
                         // invalidation/rule_invalidation_data_visitor.cc,
-                        // chromium e82046791d66): this is that narrowing. A
-                        // sibling position reaches no element `any` does not.
-                        if (relation == .ancestor) try self.addList(list, .ancestor, ctx);
+                        // chromium e82046791d66): this is that narrowing. And
+                        // beside the subject's ancestor too: another element's
+                        // index moves with it, `i:nth-child(odd of .a) + b u`, and
+                        // the one beside that may be the element itself.
+                        if (relation.hasSubtree()) try self.addList(list, .ancestor, ctx);
                     }
                 },
                 // A :host() argument, of the compound that the rule is for (`:host(.open)`) or of an ancestor's
