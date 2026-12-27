@@ -58,6 +58,7 @@ const sticky = @import("sticky.zig");
 const columns = @import("columns.zig");
 const letters = @import("letters.zig");
 const page_text = @import("page_text.zig");
+const scratch_arena = @import("scratch_arena.zig");
 pub const verify = @import("verify.zig");
 
 const LayoutNode = platform.LayoutNode;
@@ -99,7 +100,7 @@ pub const Rechecks = struct {
 pub const DocumentLayout = struct {
     /// What a layout pass reads into and works in: child lists, copies, the
     /// incremental pass's sets. Reset when the pass is done.
-    scratch: std.heap.ArenaAllocator,
+    scratch: scratch_arena.Arena,
     /// The formatting contexts' working arenas (block.Scratch), kept across
     /// passes: a read after a one-line change lays out one context, and
     /// making its arena again would cost more than laying it out.
@@ -1602,6 +1603,7 @@ test {
     _ = @import("grid_test.zig");
     _ = @import("columns_test.zig");
     _ = @import("list_box_test.zig");
+    _ = @import("scratch_arena_test.zig");
     _ = @import("frames.zig");
     _ = @import("foreign.zig");
     _ = @import("ratio_test.zig");
