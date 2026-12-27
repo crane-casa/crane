@@ -64,6 +64,10 @@ const Check = struct {
         return @abs(x - y) <= tolerance;
     }
 
+    fn sameRect(a: platform.Rect, b: platform.Rect) bool {
+        return near(a.x, b.x) and near(a.y, b.y) and near(a.width, b.width) and near(a.height, b.height);
+    }
+
     fn box(self: *Check, ia: Index, ib: Index) ?[]const u8 {
         self.at.* = .{ .incremental = ia, .whole = ib };
         const a = self.a.get(ia);
@@ -77,10 +81,10 @@ const Check = struct {
         if (a.node.id != 0) {
             if (self.a.of(a.node) != ia) return self.say("node {d}: its box is not the one the node maps to", .{node});
         }
-        const ax, const ay = self.a.absolute(ia);
-        const bx, const by = self.b.absolute(ib);
-        if (!near(ax, bx) or !near(ay, by) or !near(a.width, b.width) or !near(a.height, b.height))
-            return self.say("node {d} ({s}): box {d},{d} {d}x{d}, the whole layout {d},{d} {d}x{d}", .{ node, @tagName(a.kind), ax, ay, a.width, a.height, bx, by, b.width, b.height });
+        const at_a = self.a.onPage(ia);
+        const at_b = self.b.onPage(ib);
+        if (!sameRect(at_a, at_b))
+            return self.say("node {d} ({s}): box {d},{d} {d}x{d}, the whole layout {d},{d} {d}x{d}", .{ node, @tagName(a.kind), at_a.x, at_a.y, at_a.width, at_a.height, at_b.x, at_b.y, at_b.width, at_b.height });
         for (0..4) |side| {
             if (!near(a.margin[side], b.margin[side]) or !near(a.padding[side], b.padding[side]))
                 return self.say("node {d}: margin or padding side {d}: {d}/{d}, the whole layout {d}/{d}", .{ node, side, a.margin[side], a.padding[side], b.margin[side], b.padding[side] });
@@ -102,11 +106,13 @@ const Check = struct {
         const frags_b = self.b.fragmentsOf(b);
         if (frags_a.len != frags_b.len) return self.say("node {d}: {d} fragments, the whole layout {d}", .{ node, frags_a.len, frags_b.len });
         if (frags_a.len > 0) {
-            const oax, const oay = self.a.flowOrigin(ia);
-            const obx, const oby = self.b.flowOrigin(ib);
-            for (frags_a, frags_b, 0..) |ra, rb, i| {
-                if (!near(oax + ra.x, obx + rb.x) or !near(oay + ra.y, oby + rb.y) or !near(ra.width, rb.width) or !near(ra.height, rb.height))
-                    return self.say("node {d}: fragment {d} at {d},{d} {d}x{d}, the whole layout {d},{d} {d}x{d}", .{ node, i, oax + ra.x, oay + ra.y, ra.width, ra.height, obx + rb.x, oby + rb.y, rb.width, rb.height });
+            const from_a = self.a.flowOrigin(ia);
+            const from_b = self.b.flowOrigin(ib);
+            for (frags_a, frags_b, 0..) |own_a, own_b, i| {
+                const ra = from_a.rect(own_a);
+                const rb = from_b.rect(own_b);
+                if (!sameRect(ra, rb))
+                    return self.say("node {d}: fragment {d} at {d},{d} {d}x{d}, the whole layout {d},{d} {d}x{d}", .{ node, i, ra.x, ra.y, ra.width, ra.height, rb.x, rb.y, rb.width, rb.height });
             }
         }
         const runs_a = self.a.runsOf(ia);

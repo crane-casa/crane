@@ -141,7 +141,7 @@ fn shiftOf(tree: *Tree, frame: fragments.Frame, index: Index) Point {
     const holder = holderOf(tree, index);
     if (holder == box_tree.none) return .{};
     const around = if (holder == scroller) scrolledArea(tree, scroller) else contentArea(tree, holder);
-    const x, const y = tree.absolute(index);
+    const own = tree.onPage(index);
     var margin: [4]f64 = undefined;
     // (The one that is asked for: a block's used one takes what is left of the
     // width of what it is in.)
@@ -152,8 +152,8 @@ fn shiftOf(tree: *Tree, frame: fragments.Frame, index: Index) Point {
         side.* = style_mod.resolve(style, asked, along.to - along.from);
     }
     return .{
-        .x = Span.of(x, box.width).shift(view[0], .{ inset[left], inset[right] }, around[0], .{ margin[left], margin[right] }),
-        .y = Span.of(y, box.height).shift(view[1], .{ inset[top], inset[bottom] }, around[1], .{ margin[top], margin[bottom] }),
+        .x = Span.of(own.x, own.width).shift(view[0], .{ inset[left], inset[right] }, around[0], .{ margin[left], margin[right] }),
+        .y = Span.of(own.y, own.height).shift(view[1], .{ inset[top], inset[bottom] }, around[1], .{ margin[top], margin[bottom] }),
     };
 }
 
@@ -188,9 +188,9 @@ fn holderOf(tree: *const Tree, index: Index) Index {
 fn contentArea(tree: *const Tree, index: Index) [2]Span {
     const box = tree.get(index);
     const border = box.border();
-    const x, const y = tree.absolute(index);
     const content = if (box.isFrame()) fragments.contentBox(tree, index) else platform.Rect{};
-    return .{ .of(x + border[left] + content.x, content.width), .of(y + border[top] + content.y, content.height) };
+    const own = tree.cornerOf(index).at(border[left], border[top]).rect(content);
+    return .{ .of(own.x, own.width), .of(own.y, own.height) };
 }
 
 /// All that is in scroll container `index`, less its paddings: what a box right in

@@ -1281,14 +1281,13 @@ pub const Layout = struct {
             const box = tree.get(at);
             if (box.parent == box_tree.none and !box.style.paint_containment) break;
             const shown = scroll.shows(tree, at, .{ .width = box.width, .height = box.height }) orelse continue;
-            const x, const y = tree.absolute(at);
             const frame = self.frameOf(document, doc);
-            const by = frame.scrolledBy(tree, at);
+            const corner = tree.cornerOf(at).scrolled(frame.scrolledBy(tree, at));
             const edges = (moved.Matrices{ .tree = tree, .frame = frame }).seenEdges(at, .{
-                .left = x - by.x + shown.edges.left,
-                .top = y - by.y + shown.edges.top,
-                .right = x - by.x + shown.edges.right,
-                .bottom = y - by.y + shown.edges.bottom,
+                .left = corner.x + shown.edges.left,
+                .top = corner.y + shown.edges.top,
+                .right = corner.x + shown.edges.right,
+                .bottom = corner.y + shown.edges.bottom,
             });
             return .{
                 .node = box.node,

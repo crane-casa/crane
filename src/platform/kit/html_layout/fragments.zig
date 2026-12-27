@@ -71,39 +71,35 @@ pub fn clientRects(tree: *const Tree, frame: Frame, index: Index, allocator: All
 fn placesOf(tree: *const Tree, frame: Frame, index: Index, allocator: Allocator) Allocator.Error![]Rect {
     const box = tree.get(index);
     const scroll = frame.scrolledBy(tree, index);
-    if (tree.piecesOf(index)) |pieces| {
-        const x, const y = tree.absolute(index);
-        const out = try allocator.alloc(Rect, pieces.len);
-        for (pieces, out) |r, *o| o.* = .{ .x = x + r.x - scroll.x, .y = y + r.y - scroll.y, .width = r.width, .height = r.height };
-        return out;
-    }
+    if (tree.piecesOf(index)) |pieces| return seenAt(tree.cornerOf(index), pieces, scroll, allocator);
     if (box.kind == .inline_box or box.kind == .text) {
         // Fragments and the box's own position are its frame's.
-        const origin_x, const origin_y = tree.flowOrigin(index);
         const frags = tree.fragmentsOf(box);
-        if (frags.len == 0) {
-            // An inline box on no line (empty, at a line's end): one empty
-            // rect where it is (Blink gives an empty inline its position).
-            const out = try allocator.alloc(Rect, 1);
-            out[0] = .{ .x = origin_x + box.x - scroll.x, .y = origin_y + box.y - scroll.y, .width = 0, .height = 0 };
-            return out;
-        }
-        const out = try allocator.alloc(Rect, frags.len);
-        for (frags, out) |r, *o| o.* = .{ .x = origin_x + r.x - scroll.x, .y = origin_y + r.y - scroll.y, .width = r.width, .height = r.height };
-        return out;
+        // An inline box on no line (empty, at a line's end): one empty
+        // rect where it is (Blink gives an empty inline its position).
+        return seenAt(tree.flowOrigin(index), if (frags.len != 0) frags else &.{.{ .x = box.x, .y = box.y }}, scroll, allocator);
     }
-    const x, const y = tree.absolute(index);
     const out = try allocator.alloc(Rect, 1);
-    out[0] = .{ .x = x - scroll.x, .y = y - scroll.y, .width = box.width, .height = box.height };
+    out[0] = scrolled(tree.onPage(index), scroll);
     return out;
+}
+
+/// `rects`, whose positions are from `origin`, on the page as it is scrolled.
+fn seenAt(origin: box_tree.Origin, rects: []const Rect, scroll: platform.Point, allocator: Allocator) Allocator.Error![]Rect {
+    const out = try allocator.alloc(Rect, rects.len);
+    for (rects, out) |own, *o| o.* = scrolled(origin.rect(own), scroll);
+    return out;
+}
+
+fn scrolled(rect: Rect, by: platform.Point) Rect {
+    return .{ .x = rect.x - by.x, .y = rect.y - by.y, .width = rect.width, .height = rect.height };
 }
 
 /// The corner of `index`'s border box as the layout has it, in viewport
 /// coordinates: of an inline box's first line.
 pub fn cornerOf(tree: *const Tree, frame: Frame, index: Index) platform.Point {
-    const x, const y = firstCorner(tree, index);
-    const by = frame.scrolledBy(tree, index);
-    return .{ .x = x - by.x, .y = y - by.y };
+    const first = scrolled(firstOnPage(tree, index), frame.scrolledBy(tree, index));
+    return .{ .x = first.x, .y = first.y };
 }
 
 /// Whether `index` or one of its ancestors is a fixed box of the viewport's.
@@ -132,7 +128,7 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
     // piece for the other.)
     var offset: Rect = .{ .width = box.width, .height = box.height };
     // (It is as large as its lines together.)
-    const x, const y = firstCorner(tree, index);
+    const own = firstOnPage(tree, index);
     if (box.html_role == .body) {
         // offsetTop and offsetLeft step 1: zero for the body.
     } else if (parent) |p| {
@@ -147,21 +143,21 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
         // (w3c/csswg-drafts#10549, open). Any other offsetParent: from its
         // padding edge.
         if (pb.html_role == .body and pb.style.position == .static) {
-            offset.x = x;
-            offset.y = y;
+            offset.x = own.x;
+            offset.y = own.y;
         } else {
-            const px, const py = firstCorner(tree, p);
+            const its = firstOnPage(tree, p);
             // DEPARTURE from the same step for an inline offsetParent: from its
             // border edge, as Chrome and Safari have it and WPT css/cssom-view/
             // offsetTopLeft-inline-offsetParent.html asks; Firefox has the
             // padding edge (docs/deviations.md).
             const p_border: [4]f64 = if (pb.kind == .inline_box) @splat(0) else pb.edges();
-            offset.x = x - (px + p_border[left]);
-            offset.y = y - (py + p_border[top]);
+            offset.x = own.x - (its.x + p_border[left]);
+            offset.y = own.y - (its.y + p_border[top]);
         }
     } else {
-        offset.x = x;
-        offset.y = y;
+        offset.x = own.x;
+        offset.y = own.y;
     }
     const is_window = standsForWindow(tree, frame, index);
     const client: Rect = if (is_window) .{ .width = frame.viewport.width, .height = frame.viewport.height } else clientBox(tree, index);
@@ -185,17 +181,15 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
     };
 }
 
-/// The corner of the border box of `index`, where the layout has it; of an inline
-/// box where its first line has it, though a later one begins further left ("the
+/// The border box of `index` on the page, where the layout has it; of an inline
+/// box what its first line has of it, though a later one begins further left ("the
 /// first CSS box associated with the element", CSSOM View 7), and of one in several
-/// columns where the first of these has it.
-fn firstCorner(tree: *const Tree, index: Index) struct { f64, f64 } {
+/// columns what the first of these has.
+pub fn firstOnPage(tree: *const Tree, index: Index) Rect {
     const box = tree.get(index);
-    const x, const y = tree.absolute(index);
-    if (tree.piecesOf(index)) |pieces| return .{ x + pieces[0].x, y + pieces[0].y };
-    if (box.fragment_count <= 1) return .{ x, y };
-    const first = tree.fragmentsOf(box)[0];
-    return .{ x + first.x - box.x, y + first.y - box.y };
+    if (tree.piecesOf(index)) |pieces| return tree.cornerOf(index).rect(pieces[0]);
+    if (box.fragment_count <= 1) return tree.onPage(index);
+    return tree.flowOrigin(index).rect(tree.fragmentsOf(box)[0]);
 }
 
 /// The node's sizes (protocol 6.9 boxSize; GitHub #585): what `metrics`
@@ -326,9 +320,9 @@ fn usedInsets(tree: *const Tree, viewport: platform.Size, index: Index, around: 
         },
         .absolute, .fixed => {
             const room = block.roomOf(tree, viewport, index);
-            const x, const y = tree.absolute(index);
-            used[top] = asked[top] orelse y - box.margin[top] - room.y;
-            used[left] = asked[left] orelse x - box.margin[left] - room.x;
+            const own = tree.onPage(index);
+            used[top] = asked[top] orelse own.y - box.margin[top] - room.y;
+            used[left] = asked[left] orelse own.x - box.margin[left] - room.x;
             used[bottom] = asked[bottom] orelse room.height - used[top] - box.margin[top] - box.height - box.margin[bottom];
             used[right] = asked[right] orelse room.width - used[left] - box.margin[left] - box.width - box.margin[right];
         },

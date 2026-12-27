@@ -382,8 +382,8 @@ fn dumpBoxes(tree: *root.box_tree.Tree, index: root.box_tree.Index, depth: usize
     if (index == root.box_tree.none) return;
     const box = tree.get(index);
     for (0..depth) |_| std.debug.print("  ", .{});
-    const ax, const ay = tree.absolute(index);
-    std.debug.print("[{d}] node {d} {s} rel {d},{d} abs {d},{d} {d}x{d} m={d},{d} b={d} laid={} frags={d}", .{ index, box.node.id, @tagName(box.kind), box.x, box.y, ax, ay, box.width, box.height, box.margin[0], box.margin[3], box.baseline, box.flags.laid_out, box.fragment_count });
+    const at = tree.cornerOf(index);
+    std.debug.print("[{d}] node {d} {s} rel {d},{d} abs {d},{d} {d}x{d} m={d},{d} b={d} laid={} frags={d}", .{ index, box.node.id, @tagName(box.kind), box.x, box.y, at.x, at.y, box.width, box.height, box.margin[0], box.margin[3], box.baseline, box.flags.laid_out, box.fragment_count });
     if (box.part() != .none) std.debug.print(" {s}", .{@tagName(box.part())});
     if (box.fragment_count > 0) {
         const r = tree.fragmentsOf(box)[0];
