@@ -1,0 +1,197 @@
+//! What the walk of a page's picture asks its source, in which order, and what each of it is under (paint.zig; GitHub #717): over in-memory trees, with no styles, no colours
+//! and no pixels. The source answers every question with a rectangle whose colour is the node's number, so the lines of the list (display_list/text.zig) say who was painted, where,
+//! and in which clips, transforms and groups.
+
+const std = @import("std");
+const platform = @import("platform");
+const root = @import("root.zig");
+const test_tree = @import("test_tree.zig");
+
+const testing = std.testing;
+const TestTree = test_tree.TestTree;
+const LayoutNode = platform.LayoutNode;
+const LayoutLength = platform.LayoutLength;
+const LayoutStyle = platform.LayoutStyle;
+
+/// A source that writes a mark for each part it is asked for.
+const Painted = struct {
+    tree: TestTree,
+    layout: root.Layout,
+
+    fn init() !Painted {
+        return .{ .tree = try TestTree.init(testing.allocator), .layout = .init(testing.allocator) };
+    }
+
+    fn deinit(self: *Painted) void {
+        self.layout.deinit();
+        self.tree.deinit();
+    }
+
+    fn paint(_: ?*anyopaque, node: LayoutNode, what: *const platform.BoxToPaint, to: *platform.display_list.Builder) callconv(.c) i32 {
+        mark(node, what, to) catch return -1;
+        return 0;
+    }
+
+    fn mark(node: LayoutNode, what: *const platform.BoxToPaint, to: *platform.display_list.Builder) !void {
+        // (The canvas, a group and an outline are asked for of every box: here they would be a line too many for each.)
+        if (what.part != .box and what.part != .contents) return;
+        try to.add(.fill_rect, .{
+            .rect = .of(@floatCast(what.box.x), @floatCast(what.box.y), @floatCast(what.box.width), @floatCast(what.box.height)),
+            .paint = .of(.{ .red = @truncate(node.id), .green = 0, .blue = if (what.part == .contents) 1 else 0 }),
+        });
+    }
+
+    /// The list of the page as it is now, in lines.
+    fn lines(self: *Painted) ![]const u8 {
+        var source = self.tree.source();
+        source.paint = paint;
+        self.layout.setSource(source);
+        var builder: platform.display_list.Builder = .init(testing.allocator);
+        defer builder.deinit();
+        try testing.expect(try self.layout.displayList(TestTree.document, .{ .width = 800, .height = 600 }, &builder));
+        var list = try builder.finish(.{ .x = 800, .y = 600 });
+        defer list.deinit();
+        var out: std.Io.Writer.Allocating = .init(testing.allocator);
+        errdefer out.deinit();
+        try platform.display_list.write(&list.list, &out.writer);
+        return out.toOwnedSlice();
+    }
+
+    /// Whether the nodes `wanted` are painted in that order, one after another or with others between them.
+    fn expectOrder(self: *Painted, wanted: []const u64) !void {
+        const said = try self.lines();
+        defer testing.allocator.free(said);
+        var from: usize = 0;
+        for (wanted) |node| {
+            var buffer: [16]u8 = undefined;
+            const color = try std.fmt.bufPrint(&buffer, "#{x:0>2}0000", .{node});
+            from = std.mem.indexOfPos(u8, said, from, color) orelse {
+                std.debug.print("node {d} is not painted behind the ones before it:\n{s}", .{ node, said });
+                return error.WrongOrder;
+            };
+        }
+    }
+
+    /// What `node`'s mark is in, from the outermost on: the first word of each line above it that is further out.
+    fn around(self: *Painted, node: u64, out: []u8) ![]const u8 {
+        const said = try self.lines();
+        defer testing.allocator.free(said);
+        var buffer: [16]u8 = undefined;
+        const color = try std.fmt.bufPrint(&buffer, "#{x:0>2}0000", .{node});
+        var open: [8][]const u8 = undefined;
+        var it = std.mem.splitScalar(u8, said, '\n');
+        while (it.next()) |line| {
+            const deep = (line.len - std.mem.trimStart(u8, line, " ").len) / 2;
+            const word = std.mem.sliceTo(line[2 * deep ..], ' ');
+            if (deep < open.len) open[deep] = word;
+            if (std.mem.indexOf(u8, line, color) == null) continue;
+            var writer: std.Io.Writer = .fixed(out);
+            for (open[0..deep], 0..) |outer, i| try writer.print("{s}{s}", .{ if (i == 0) "" else " ", outer });
+            return writer.buffered();
+        }
+        return error.NotPainted;
+    }
+};
+
+fn sized(style: LayoutStyle, width: f64, height: f64) LayoutStyle {
+    var out = style;
+    out.width = .fixed(width);
+    out.height = .fixed(height);
+    return out;
+}
+
+fn placed(style: LayoutStyle, z: ?i32) LayoutStyle {
+    var out = style;
+    out.position = .absolute;
+    out.z_index_auto = z == null;
+    out.z_index = z orelse 0;
+    out.stacks = z != null;
+    return out;
+}
+
+test "boxes are painted in the order of CSS 2 Appendix E" {
+    var p: Painted = try .init();
+    defer p.deinit();
+    const tree = &p.tree;
+    _, const body = try test_tree.page(tree);
+    // In the document's order: above, in no order, below, a float, a block, and what is on a line.
+    const over = try tree.element(body, "div", placed(sized(test_tree.block(), 10, 10), 1));
+    const auto = try tree.element(body, "div", placed(sized(test_tree.block(), 10, 10), null));
+    const under = try tree.element(body, "div", placed(sized(test_tree.block(), 10, 10), -1));
+    var beside = sized(test_tree.block(), 10, 10);
+    beside.float = .left;
+    const float = try tree.element(body, "div", beside);
+    const block = try tree.element(body, "div", sized(test_tree.block(), 10, 10));
+    const line = try tree.element(body, "span", sized(test_tree.inlineBlock(), 10, 10));
+    try p.expectOrder(&.{ under, body, block, float, line, auto, over });
+}
+
+test "what overflows a box that clips is under its clip, and what the box does not hold is not" {
+    var p: Painted = try .init();
+    defer p.deinit();
+    const tree = &p.tree;
+    _, const body = try test_tree.page(tree);
+    var clips = sized(test_tree.block(), 50, 50);
+    clips.overflow_x = .hidden;
+    clips.overflow_y = .hidden;
+    const outer = try tree.element(body, "div", clips);
+    const held = try tree.element(outer, "div", sized(test_tree.block(), 100, 100));
+    // The clip is of the boxes whose containing block it is in: this one's is the page.
+    const free = try tree.element(outer, "div", placed(sized(test_tree.block(), 100, 100), null));
+    var buffer: [64]u8 = undefined;
+    try testing.expectEqualStrings("", try p.around(outer, &buffer));
+    try testing.expectEqualStrings("clip_rect", try p.around(held, &buffer));
+    try testing.expectEqualStrings("", try p.around(free, &buffer));
+}
+
+test "nothing is seen of a box that is not visible, and what is in it may be" {
+    var p: Painted = try .init();
+    defer p.deinit();
+    const tree = &p.tree;
+    _, const body = try test_tree.page(tree);
+    var hidden = sized(test_tree.block(), 50, 50);
+    hidden.visibility = .hidden;
+    const outer = try tree.element(body, "div", hidden);
+    const seen = try tree.element(outer, "div", sized(test_tree.block(), 10, 10));
+    var buffer: [64]u8 = undefined;
+    try testing.expectError(error.NotPainted, p.around(outer, &buffer));
+    try testing.expectEqualStrings("", try p.around(seen, &buffer));
+}
+
+test "a page that is scrolled has what is above the window above 0" {
+    var p: Painted = try .init();
+    defer p.deinit();
+    const tree = &p.tree;
+    _, const body = try test_tree.page(tree);
+    const first = try tree.element(body, "div", sized(test_tree.block(), 100, 2000));
+    const said = try p.lines();
+    defer testing.allocator.free(said);
+    var buffer: [64]u8 = undefined;
+    try testing.expect(std.mem.indexOf(u8, said, try std.fmt.bufPrint(&buffer, "fill_rect 0 0 100 2000 #{x:0>2}0000", .{first})) != null);
+}
+
+test "the list of a page is a good one wherever the memory ends" {
+    var p: Painted = try .init();
+    defer p.deinit();
+    const tree = &p.tree;
+    _, const body = try test_tree.page(tree);
+    var clips = sized(test_tree.block(), 50, 50);
+    clips.overflow_x = .hidden;
+    clips.overflow_y = .hidden;
+    const outer = try tree.element(body, "div", clips);
+    _ = try tree.element(outer, "div", sized(test_tree.block(), 100, 100));
+    _ = try tree.text(outer, "XX");
+    const said = try p.lines();
+    testing.allocator.free(said);
+    // (Laid out by now: what is asked for from here on is the picture's.)
+    try testing.checkAllAllocationFailures(testing.allocator, struct {
+        fn ask(allocator: std.mem.Allocator, layout: *root.Layout) !void {
+            var builder: platform.display_list.Builder = .init(allocator);
+            defer builder.deinit();
+            _ = try layout.displayList(TestTree.document, .{ .width = 800, .height = 600 }, &builder);
+            var list = try builder.finish(.{ .x = 800, .y = 600 });
+            defer list.deinit();
+            try platform.display_list.check(&list.list);
+        }
+    }.ask, .{&p.layout});
+}
