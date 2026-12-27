@@ -195,7 +195,7 @@ pub const Painter = struct {
             if (box.kind == .text and box.style.visibility == .visible) {
                 const font: text_metrics.Font = .of(box.style);
                 var text: page_text.Drawn = try .of(asked, at);
-                try self.lettersIn(&text, &font, box.style, &.{}, .{});
+                try self.drawLetters(try self.placeLetters(&text, &font, box.style, &.{}), &.{}, .{});
             }
             if (box.first_child != box_tree.none) {
                 at = box.first_child;
