@@ -48,7 +48,7 @@ pub const Painter = struct {
     patterns: u32 = 0,
 
     /// One element that others are in.
-    const Around = struct { level: Drawing.Level, opened: u32 };
+    const Around = struct { level: Drawing.Level, opened: u32, mask: ?*NodeBase = null };
 
     /// All of the drawing, where its content box is.
     pub fn paint(self: *Painter) Error!void {
@@ -74,6 +74,7 @@ pub const Painter = struct {
             const top = &levels.items[levels.items.len - 1];
             const child = (try drawing.nextDrawn(&top.level, .first_last)) orelse {
                 const done = levels.pop().?;
+                if (done.mask) |mask| try self.cutBy(done.level.node, mask);
                 for (0..done.opened) |_| try to.pop();
                 continue;
             };
@@ -87,14 +88,19 @@ pub const Painter = struct {
                 try self.move(own);
                 opened += 1;
             }
-            if (held.style.display().box != .contents) opened += try self.group(child, kind, held.style, own);
+            var mask: ?*NodeBase = null;
+            if (held.style.display().box != .contents) {
+                opened += try self.group(child, kind, held.style, own);
+                if (self.patterns < dl.max_pattern_level) mask = Drawing.referenced(child, held.style.get(.mask_image), .mask);
+            }
             if (kind.hasChildren()) {
                 // (A list has no more than so many in one another, and nobody sees what is deeper.)
                 if (levels.items.len < 512) {
-                    try levels.append(self.scratch, .{ .level = .{ .node = child, .kind = kind, .matrix = .identity }, .opened = opened });
+                    try levels.append(self.scratch, .{ .level = .{ .node = child, .kind = kind, .matrix = .identity }, .opened = opened, .mask = mask });
                     continue;
                 }
             } else if (held.style.keyword(.visibility) == .visible or kind == .text) try self.shape(child, kind, held.style);
+            if (mask) |its| try self.cutBy(child, its);
             for (0..opened) |_| try to.pop();
         }
     }
@@ -131,6 +137,44 @@ pub const Painter = struct {
         };
         const it: box_picture.Asked = .{ .style = style, .box = .of(.{}), .to = to, .scratch = self.scratch };
         return opened + try it.group();
+    }
+
+    /// What the `mask` element `mask` leaves of `node`, whose group is open (Masking 1 7): as much as its contents are light, where they are.
+    fn cutBy(self: *Painter, node: *NodeBase, mask: *NodeBase) Error!void {
+        const drawing = self.drawing;
+        const to = self.to;
+        const element = mask.instance();
+        const box = ((try drawing.bounds(node, .identity, .{})) orelse return).rect();
+        const chain = [_]*NodeBase{mask};
+        const by_box = !std.mem.eql(u8, svg_reflection.text(element, "maskUnits", .animated) orelse "", "userSpaceOnUse");
+        const contents_by_box = std.mem.eql(u8, svg_reflection.text(element, "maskContentUnits", .animated) orelse "", "objectBoundingBox");
+        const size = if (by_box) [2]f64{ 1, 1 } else try drawing.viewportAround(node);
+        var area: Rect = .{
+            .x = try self.lengthIn(&chain, "x", by_box, size[0], -0.1),
+            .y = try self.lengthIn(&chain, "y", by_box, size[1], -0.1),
+            .width = try self.lengthIn(&chain, "width", by_box, size[0], 1.2),
+            .height = try self.lengthIn(&chain, "height", by_box, size[1], 1.2),
+        };
+        if (by_box) area = .{ .x = box.x + area.x * box.width, .y = box.y + area.y * box.height, .width = area.width * box.width, .height = area.height * box.height };
+        const held = (try drawing.styleOf(mask)) orelse return;
+        defer held.release();
+        const type_of = held.style.get(.mask_type);
+        const by_alpha = type_of == .image_keyword and type_of.image_keyword == .alpha;
+        // (On black, so that what is not there is as dark as black is: the matrix has only the colours then.)
+        const everywhere: dl.Rect = .of(-1e6, -1e6, 2e6, 2e6);
+        try to.add(.layer, .{ .bounds = everywhere, .mode = .destination_in, .filters = if (by_alpha) .{} else try to.filtersOf(&.{.{ .kind = .color_matrix, .numbers = .{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.2125, 0.7154, 0.0721, 0, 0 } }}) });
+        if (!by_alpha) try to.add(.fill_rect, .{ .rect = everywhere, .paint = .of(.black) });
+        if (area.width > 0 and area.height > 0) {
+            try to.add(.clip_rect, .{ .shape = .{ .rect = listed(area) } });
+            if (contents_by_box) try self.move(Matrix.identity.translate(box.x, box.y).scale(box.width, box.height));
+            // (A mask may name itself: as deep as patterns go.)
+            self.patterns += 1;
+            defer self.patterns -= 1;
+            try self.inside(mask, .container);
+            if (contents_by_box) try to.pop();
+            try to.pop();
+        }
+        try to.pop();
     }
 
     /// A clip by the clipPath element that `value` names (CSS Masking 1 6), as one path: false where it names none.
