@@ -4,6 +4,7 @@
 //! browsers do with a family that has no such face.
 
 const std = @import("std");
+const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 
 pub const Face = enum(u8) {
@@ -38,7 +39,7 @@ pub fn data(allocator: Allocator, face: Face) Allocator.Error![]u8 {
     return unpacked(allocator, face.file()) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         // (They are ours, and a test opens each.)
-        error.BadFont => unreachable,
+        error.BadFont => invariant.fail(@src(), "a font of ours is damaged"),
     };
 }
 

@@ -112,7 +112,7 @@ pub const Ligatures = struct {
             if (count < 2 or count > letters.len) continue;
             const others = try bytes.some(ligature, 4, 2 * (count - 1));
             const is_it = for (letters[1..count], 0..) |letter, k| {
-                if (letter != u16At(others, 2 * k) catch unreachable) break false;
+                if (letter != try u16At(others, 2 * k)) break false;
             } else true;
             if (is_it) return .{ .glyph = try u16At(ligature, 0), .count = count };
         }

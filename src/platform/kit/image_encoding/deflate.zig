@@ -17,6 +17,7 @@
 //! picture's size.
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const sorting = @import("sorting");
 const Allocator = std.mem.Allocator;
 
@@ -174,7 +175,7 @@ pub const Deflate = struct {
     const Match = struct { length: u32 = 0, distance: u32 = 0 };
 
     /// The four bytes at `at`, the first one lowest.
-    inline fn four(self: *const Deflate, at: usize) u32 {
+    fn four(self: *const Deflate, at: usize) callconv(hot) u32 {
         return std.mem.readInt(u32, self.buffer[at..][0..4], .little);
     }
 
@@ -183,7 +184,7 @@ pub const Deflate = struct {
     }
 
     /// `at` is in the chains, and what was the last of its own is given.
-    inline fn insert(self: *Deflate, at: usize) u32 {
+    fn insert(self: *Deflate, at: usize) callconv(hot) u32 {
         const place = self.base +% @as(u32, @intCast(at));
         const h = self.hashAt(at);
         const last = self.head[h];
@@ -256,7 +257,7 @@ pub const Deflate = struct {
         try self.token(found.length << 16 | found.distance);
     }
 
-    inline fn token(self: *Deflate, t: Token) Allocator.Error!void {
+    fn token(self: *Deflate, t: Token) callconv(hot) Allocator.Error!void {
         self.tokens[self.token_count] = t;
         self.token_count += 1;
         if (self.token_count == tokens_max) try self.writeBlock(false);
@@ -366,7 +367,7 @@ pub const Deflate = struct {
     const lengths_max = literal_symbols + distance_symbols;
 
     /// `count` bits, 15 at most, the lowest first. There is room for them.
-    inline fn put(self: *Deflate, value: u32, count: u5) void {
+    fn put(self: *Deflate, value: u32, count: u5) callconv(hot) void {
         self.bits |= @as(u64, value) << self.bit_count;
         const total = @as(u32, self.bit_count) + count;
         if (total >= 32) {
@@ -428,7 +429,7 @@ const distance_first = first: {
     break :first table;
 };
 
-inline fn distanceSymbol(distance: u32) u32 {
+fn distanceSymbol(distance: u32) callconv(hot) u32 {
     const d = distance - 1;
     if (d < 4) return d;
     // Two symbols for each power of two: which half of it.

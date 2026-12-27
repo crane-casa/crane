@@ -80,7 +80,7 @@ fn asText(ctx: *Context, page: *Page, asked: Asked) ![]const u8 {
     var params: std.Io.Writer.Allocating = .init(ctx.arena);
     const w = &params.writer;
     try w.print("{{\"format\":{f},\"optimizeForSpeed\":true", .{std.json.fmt(asked.format, .{})});
-    if (asked.quality) |quality| if (!std.mem.eql(u8, asked.format, "png")) try w.print(",\"quality\":{d}", .{@as(u32, @intFromFloat(@round(std.math.clamp(quality, 0, 100))))});
+    if (asked.quality) |quality| if (!std.mem.eql(u8, asked.format, "png")) try w.print(",\"quality\":{d}", .{std.math.lossyCast(u32, @round(std.math.clamp(quality, 0, 100)))});
     if (box) |b| {
         try w.print(",\"captureBeyondViewport\":true,\"clip\":{{\"x\":{d},\"y\":{d},\"width\":{d},\"height\":{d},\"scale\":{d}}}", .{ b.x, b.y, b.width, b.height, scale });
     } else if (asked.full_page) try w.writeAll(",\"captureBeyondViewport\":true");
