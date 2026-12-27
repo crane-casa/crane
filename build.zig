@@ -7247,6 +7247,10 @@ pub fn build(b: *std.Build) void {
             .{ .name = "html_full", .module = testing_graph.html },
             .{ .name = "dom", .module = testing_graph.dom },
             .{ .name = "browser", .module = testing_graph.browser },
+            // The channel to the browser's end of what pages share, and the platform's stream
+            // under it (browser_side_end.zig).
+            .{ .name = "ipc", .module = testing_graph.ipc },
+            .{ .name = "platform", .module = testing_graph.platform },
             .{ .name = "cookiestore", .module = testing_graph.cookiestore },
             .{ .name = "permissions", .module = testing_graph.permissions },
             .{ .name = "credentials", .module = testing_graph.credentials },
@@ -10497,6 +10501,8 @@ fn addWptRunner(b: *std.Build, which: runner_build_mode.RunnerBuild, config: run
         .{ .name = "infra", .module = graph.infra },
         // Browser module for single-isolate WPT execution
         .{ .name = "browser", .module = graph.browser },
+        // The channel to the browser's end of what pages share (browser_side_end.zig)
+        .{ .name = "ipc", .module = graph.ipc },
         // WebIDL module for Optional type wrappers
         .{ .name = "webidl", .module = graph.webidl },
         // Dictionaries module for Event init dictionaries

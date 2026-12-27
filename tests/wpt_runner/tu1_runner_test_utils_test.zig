@@ -52,3 +52,18 @@ test "the bug-finding runner's Browser (poisoned frees) is launched with the sam
     defer wb.deinit();
     try testing.expect(wb.browser.config.enable_test_utils);
 }
+
+test "--process-per-tab: the page has no Profile, and asks the other end for what the Profile has" {
+    if (comptime !@import("browser_side_end.zig").supported) return error.SkipZigTest;
+    const wb = try WptBrowser.initWith(testing.allocator, wpt_root, .{ .poison_freed_state = false, .process_per_tab = true });
+    defer wb.deinit();
+    try testing.expectEqual(null, wb.browser.config.profile);
+    try testing.expectEqual(wb.side_end.?.away, wb.browser.config.away.?);
+    try testing.expect(wb.browser.config.enable_test_utils and wb.profile.scope.test_utils);
+    // It runs a page, and both ends stop with it.
+    try wb.browser.navigate("data:text/html,<title>asks</title>", .window);
+    const page = wb.browser.current_context orelse return error.NoPage;
+    const title = try page.evaluateScriptToString("document.title", testing.allocator);
+    defer testing.allocator.free(title);
+    try testing.expectEqualStrings("asks", title);
+}
