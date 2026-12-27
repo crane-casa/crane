@@ -14,6 +14,7 @@
 //!   taken, how much of that is read       reads on once enough is
 //!   cancel: nothing more is wanted
 //!                                         end, once, the last word
+//!                                         (whole: all three, of a small answer)
 //!   decided, where the head said that
 //!     its store waits for it
 //!
@@ -80,6 +81,9 @@ pub const FromBrowser = union(enum) {
         encoded: u64,
     },
     end: End,
+    /// Head, body and end at once: a small answer that was all there. One message wakes the
+    /// page's process once.
+    whole: struct { head: Head, bytes: []const u8, end: End },
     socket: Socket.News,
 
     pub const End = struct {

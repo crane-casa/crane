@@ -963,6 +963,10 @@ pub const UserAgentStorage = struct {
     /// its localStorage areas are read from it and their changes committed
     /// to it (profile.zig). Null: every area is in memory alone.
     profile: ?*profile_mod.Profile = null,
+    /// In a page's process: the browser's has the areas (away.zig; GitHub #691), and
+    /// this storage none, nor a lock that anybody takes for one. Set before any
+    /// realm asks for one, with `shared`. BORROWED: the process's.
+    away: ?*@import("away.zig").LocalStorageChannel = null,
 
     pub fn init(allocator: std.mem.Allocator) UserAgentStorage {
         return .{
@@ -1068,6 +1072,9 @@ pub const UserAgentStorage = struct {
         /// before it heard, but its copy may predate them (storage.
         /// cached_area; GH #413, #413-5b, [ruling conc1-72]).
         reload: bool = false,
+        /// No change either: the browser's process has applied this page's process's
+        /// own writes up to this number (away.zig). 0: a change.
+        written: u64 = 0,
     };
 
     /// `hearer` is told of every change another Browser makes from now
@@ -1366,6 +1373,7 @@ pub fn obtainLocalStorageBottleMap(
 /// its lock: a Browser's cached area loading (storage.cached_area; GH #413).
 /// False when "obtain a storage key" fails for `key`.
 pub fn copyLocalArea(user_agent_storage: *UserAgentStorage, key: StorageKey, into: *std.StringHashMap([]u8), memory: std.mem.Allocator) !bool {
+    if (user_agent_storage.away) |away| return away.load(obtainStorageKey(key) orelse return false, into, memory);
     user_agent_storage.lock();
     defer user_agent_storage.unlock();
     const shelf = try user_agent_storage.obtainLocalShelfLocked(key) orelse return false;

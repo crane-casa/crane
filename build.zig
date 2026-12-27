@@ -4757,6 +4757,10 @@ pub fn build(b: *std.Build) void {
             .{ .name = "enums", .module = testing_graph.enums },
             // tests/dom/hr_time_coarsen_exactness_test.zig: the coarsening grid's exact arithmetic.
             .{ .name = "hr_time", .module = testing_graph.hr_time },
+            // tests/dom/broadcast_away_test.zig: two processes' BroadcastChannels.
+            .{ .name = "ipc", .module = testing_graph.ipc },
+            .{ .name = "platform", .module = testing_graph.platform },
+            .{ .name = "file", .module = testing_graph.file },
         };
         // runs_engine = true: tests/dom/mutation_test.zig calls dom.mutation.insert
         // and .adopt, and src/dom/mutation.zig reaches the NodeList, Range and
@@ -5042,7 +5046,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "infra", .module = testing_graph.infra },
             .{ .name = "runtime", .module = testing_graph.runtime },
             .{ .name = "platform", .module = testing_graph.platform },
-            // The downloads of a page that is a process of its own (download_channel_test.zig).
+            // The downloads of a page that is a process of its own (download_channel_test.zig), and its locks (web_locks_away_test.zig).
             .{ .name = "ipc", .module = testing_graph.ipc },
             // The engine protocol html already reaches, for tests whose host
             // makes an agent and a realm (the worker-thread tests).
@@ -5357,6 +5361,8 @@ pub fn build(b: *std.Build) void {
             .{ .name = "host", .module = testing_graph.host },
             .{ .name = "clock", .module = testing_graph.clock },
             .{ .name = "permissions", .module = testing_graph.permissions },
+            .{ .name = "ipc", .module = testing_graph.ipc },
+            .{ .name = "platform", .module = testing_graph.platform },
         };
         addTestFilesFromDir(b, test_step, "tests/permissions", target, &permissions_imports, false, test_selection) catch |err| {
             std.debug.print("Warning: Failed to add permissions test files: {}\n", .{err});
@@ -5378,6 +5384,7 @@ pub fn build(b: *std.Build) void {
             // infra.tombstones: the slot counts of storage's long-lived maps.
             .{ .name = "infra", .module = testing_graph.infra },
             .{ .name = "platform", .module = testing_graph.platform },
+            .{ .name = "ipc", .module = testing_graph.ipc },
         };
         if (addTestFilesFromDirCompile(b, test_step, "tests/storage", target, &storage_imports, false, test_selection) catch |err| blk: {
             std.debug.print("Warning: Failed to add storage test files: {}\n", .{err});
@@ -12044,12 +12051,14 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     ipc_mod.addImport("platform", platform_mod);
     fetch_mod.addImport("ipc", ipc_mod);
     cookiestore_mod.addImport("ipc", ipc_mod);
+    storage_mod.addImport("ipc", ipc_mod);
     compression_mod.addImport("platform", platform_mod);
     fetch_mod.addImport("platform", platform_mod);
     // A profile directory's HTTP cache commits on storage's commit timer
     // (fetch/cache/persistence.zig).
     fetch_mod.addImport("storage", storage_mod);
     dom_mod.addImport("platform", platform_mod);
+    dom_mod.addImport("ipc", ipc_mod);
     storage_mod.addImport("platform", platform_mod);
     // A scope with no Browser (a unit test's, the standalone one) reserves
     // its heap at its first object with the platform's address space
@@ -12121,7 +12130,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     });
     // Import html_core as a module (not file import) to avoid file ownership conflicts
     html_mod.addImport("html_core", html_core_mod);
-    html_mod.addImport("ipc", ipc_mod); // the downloads of a page that is a process of its own (GitHub #691)
+    html_mod.addImport("ipc", ipc_mod); // the downloads and the locks of a page that is a process of its own (GitHub #691)
     // Interface access for script execution files (now in src/html/)
     html_mod.addImport("interfaces", interfaces_mod);
     html_mod.addImport("runtime", runtime_mod);
@@ -12259,6 +12268,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
 
     // Add permissions to impls for navigator.permissions implementation
     permissions_mod.addImport("runtime", runtime_mod);
+    permissions_mod.addImport("ipc", ipc_mod);
     impls_mod.addImport("permissions", permissions_mod);
 
     // Credential Management and Web Authentication (src/credentials; lane
@@ -12309,6 +12319,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     browser_mod.addImport("html", html_mod);
     // The platform protocol: the Browser's platform state, clock and seed.
     browser_mod.addImport("platform", platform_mod);
+    browser_mod.addImport("permissions", permissions_mod);
     // A page's process: what the browser keeps of one (page_process.zig).
     browser_mod.addImport("ipc", ipc_mod);
     // A navigation's URL string is parsed and serialized before it is fetched.

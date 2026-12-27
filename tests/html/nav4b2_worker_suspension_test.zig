@@ -483,10 +483,10 @@ const Holder = struct {
 
     fn deinitCtx(_: *anyopaque) void {}
 
-    fn contention(ctx: *anyopaque) bool {
+    fn contention(ctx: *anyopaque, _: []const u8) web_locks.Contention {
         const self: *Holder = @ptrCast(@alignCast(ctx));
         self.contended += 1;
-        return self.doomed;
+        return if (self.doomed) .breaks else .stays;
     }
 };
 

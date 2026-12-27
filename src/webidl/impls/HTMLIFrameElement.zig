@@ -6163,6 +6163,7 @@ fn givePolicyContainer(document: *runtime.Instance, browsing_context: *html_core
 /// whose commit runs now (IFrameIntegration.committing_navigation_id; 0 for
 /// an initial about:blank document), at the URL that commit recorded.
 fn reportCommitted(browsing_context: *html_core.BrowsingContext, document: *runtime.Instance, mime_type: []const u8) void {
+    if (browsing_context.getActiveWindow()) |window| dom_module.storage_events.hearFor(@ptrCast(@alignCast(window)));
     const list = browsing_context.navigables orelse return;
     if (list.observer == null) return;
     const integration = integrationOfBrowsingContext(browsing_context);

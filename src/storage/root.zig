@@ -109,6 +109,10 @@ pub const CachedArea = cached_area.CachedArea;
 /// A traversable navigable's storage shed (session storage), which its tab
 /// holds: on its Browser's window thread.
 pub const initTraversableStorageShed = standard.initTraversableStorageShed;
+/// The localStorage of a page's process and what the browser's has for it (GitHub #691).
+pub const LocalStorageChannel = @import("away.zig").LocalStorageChannel;
+pub const LocalStorageRelay = @import("away.zig").LocalStorageRelay;
+
 /// A Browser's profile directory, as its local storage persists there
 /// (the user's ruling D6, 2026-11-21).
 pub const profile = @import("profile.zig");
