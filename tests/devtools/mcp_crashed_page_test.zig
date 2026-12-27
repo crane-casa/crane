@@ -29,7 +29,7 @@ const fills_it_later = "() => { function step() { const next = Promise.resolve()
 fn call(h: *Harness, name: []const u8, comptime arguments: []const u8, args: anytype, text: []const u8, is_error: bool) !void {
     const r = try h.tool(name, try std.fmt.allocPrint(h.arena.allocator(), "{{\"pageId\":1" ++ arguments ++ "}}", args));
     testing.expectEqualStrings(text, r.text[0..@min(text.len, r.text.len)]) catch |err| {
-        std.debug.print("from {s}\n", .{name});
+        std.debug.print("from {s}: {s}\n", .{ name, r.text });
         return err;
     };
     try testing.expectEqual(is_error, r.is_error);

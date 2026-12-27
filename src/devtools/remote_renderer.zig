@@ -184,7 +184,6 @@ pub const RemoteRenderer = struct {
     /// `process` (Program.startProcess) is `side`'s from here on, of `profile`'s browser context,
     /// with `settings`; where this fails it has been ended. The two references are the
     /// caller's: the record's, and one for who joins its thread (`join`).
-    /// error.BrowserGone: the process had gone.
     pub fn start(allocator: Allocator, side: *BrowserSide, profile: *browser.Profile, process: platform.PageProcess, tells_log: bool, settings: messages.Settings) !*RemoteRenderer {
         const self = allocator.create(RemoteRenderer) catch |err| {
             Program.endProcess(process);
@@ -215,14 +214,15 @@ pub const RemoteRenderer = struct {
             platform.killPageProcess(process.id);
             channel.run();
         }
-        // It is there before the process looks: the channel holds it.
-        if (!channel.tell(.process, messages.Start, .{
+        // It is there before the process looks: the channel holds it. (One that has gone already is
+        // heard of as at any other time: Server.beginsAgain.)
+        _ = channel.tell(.process, messages.Start, .{
             .build = messages.build_id,
             .token = side.token,
             .context_id = side.context_id,
             .tells_log = tells_log,
             .settings = settings,
-        })) return error.BrowserGone;
+        });
         _ = self.retain();
         errdefer _ = self.refs.fetchSub(1, .acq_rel);
         self.reader = try platform.spawnThread(.{ .name = .from("crane-page-in"), .stack_size = 1024 * 1024 }, readerMain, self);

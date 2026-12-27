@@ -98,8 +98,10 @@ test "what a page did to its tab's history in its last moment is there in the ta
     _ = try page.untilEnded(from);
     try page.comesBack("/next?second");
     try testing.expectEqualStrings("?second 3", try page.evaluate("location.search + ' ' + history.length"));
-    _ = try page.evaluate("new Promise((r) => { onpopstate = (e) => r('popped'); history.back(); })");
-    try testing.expectEqualStrings("?first first", try page.evaluate("location.search + ' ' + history.state?.turn"));
+    // The entry before it is a page of its own by now, as in Chrome (crash420_reload_after_crash_test.zig), and has its state.
+    _ = try page.evaluate("setTimeout(() => history.back()), 'asked'");
+    try page.arrived("/next?first");
+    try testing.expectEqualStrings("first 3", try page.evaluate("history.state?.turn + ' ' + history.length"));
 }
 
 test "a popup that its opener can reach shares its process: both end, and each is heard of" {

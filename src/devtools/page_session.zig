@@ -171,7 +171,8 @@ pub const PageSession = struct {
     }
 
     /// The domain whose state `method` may change: none where that domain keeps nothing,
-    /// nor for a command that only asks or does something once, as its name says.
+    /// nor for a command that only asks or does something once, as its name says. (What the engine's
+    /// inspector answers is seen to where it answers: runtime.zig `sendToClient`.)
     fn keptBy(comptime method: []const u8) ?page_domains.Keeps {
         @setEvalBranchQuota(20_000);
         const dot = std.mem.indexOfScalar(u8, method, '.').?;

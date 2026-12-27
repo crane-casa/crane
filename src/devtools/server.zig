@@ -1005,17 +1005,9 @@ pub const Server = struct {
         const tells_log = is_default and self.options.log != null;
         const profile = config.profile.?;
         try profile.configureNetwork(config);
-        const remote = remote: {
-            if (self.ready_process) |ready| {
-                self.ready_process = null;
-                break :remote RemoteRenderer.start(self.allocator, side, profile, ready, tells_log, .of(&config)) catch |err| switch (err) {
-                    // It went while it waited.
-                    error.BrowserGone => break :remote try RemoteRenderer.start(self.allocator, side, profile, try program.startProcess(), tells_log, .of(&config)),
-                    else => return err,
-                };
-            }
-            break :remote try RemoteRenderer.start(self.allocator, side, profile, try program.startProcess(), tells_log, .of(&config));
-        };
+        const process = self.ready_process orelse try program.startProcess();
+        self.ready_process = null;
+        const remote: *RemoteRenderer = try .start(self.allocator, side, profile, process, tells_log, .of(&config));
         self.renderers.appendAssumeCapacity(remote);
         return remote;
     }
