@@ -69,8 +69,8 @@ pub const Asked = struct {
         try testing.expectEqual(next, std.meta.activeTag(try self.job.resumeNetwork(try with.response())));
     }
 
-    /// The connection to its proxy fails, and it goes on to the next one.
-    pub fn loseProxy(self: *Asked) !void {
+    /// It goes by the next proxy from here on.
+    pub fn nextProxy(self: *Asked) !void {
         try testing.expect(try self.job.resumeNetwork(network.NetworkError.ConnectionRefused) == .network);
     }
 

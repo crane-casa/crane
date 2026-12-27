@@ -5943,6 +5943,11 @@ pub extern fn v8_Isolate_YoungSemispace(isolate: *Isolate) usize;
 /// [memory_limit] The bytes of all pages of the isolate's old generation
 /// (HeapSpaceStatistics space_size). On the isolate's thread.
 pub extern fn v8_Isolate_OldGenerationPages(isolate: *Isolate) usize;
+/// [memory_limit] What V8's limit for the isolate's heap has for its young
+/// generation, beside the old one's ceiling: the wrapper asks whether the old
+/// one is near its own (v8_wrapper.cpp hasRoomForCompiles). On the isolate's
+/// thread, once.
+pub extern fn v8_Isolate_SetYoungGenerationMost(isolate: *Isolate, bytes: usize) void;
 /// V8's GCCallbackWithData: (isolate, GCType, GCCallbackFlags, data).
 pub const CollectionEpilogue = *const fn (isolate: *Isolate, gc_type: c_int, flags: c_int, data: ?*anyopaque) callconv(.c) void;
 /// GCType kGCTypeMarkSweepCompact (include/v8-callbacks.h).

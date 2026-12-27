@@ -19,6 +19,7 @@ const fetch = @import("fetch");
 const NetworkContext = fetch.network.NetworkContext;
 
 pub const TabId = host_bridge.TabId;
+const TargetEvent = @import("browser_side.zig").TargetEvent;
 const WorkerDoor = @import("worker_relay.zig").WorkerDoor;
 const WorkerKind = @import("html").worker_inspection.Kind;
 const page_domains = @import("domains/page_domains.zig");
@@ -262,7 +263,7 @@ pub const ToBrowser = union(enum) {
 
     tab_created: struct { tab: TabId, opened_by: ?host_bridge.OpenedBy, has_opener: bool, held: bool },
     tab_destroyed: TabId,
-    navigated: struct { navigable: u64, url: []const u8, cross_document: bool, group: ?u16 },
+    navigated: struct { navigable: u64, url: []const u8, cross_document: bool, page: @FieldType(@FieldType(TargetEvent, "navigated"), "page") },
     title_changed: struct { tab: TabId, title: []const u8 },
     run_if_waiting: struct { tab: TabId, session_id: [32]u8 },
     dialog_opening: TabId,

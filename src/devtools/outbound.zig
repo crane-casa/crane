@@ -378,6 +378,14 @@ pub const SessionLink = struct {
     tracks: bool = false,
     expect_lock: std.Io.Mutex = .init,
     expected: std.ArrayListUnmanaged(i64) = .empty,
+    /// A page half's: its session has sessions on workers, which end on the devtools thread as
+    /// the page is left. Written there.
+    has_workers: std.atomic.Value(bool) = .init(false),
+    /// How many news of its page have to be heard by the devtools thread before anything more goes
+    /// out through this link (`hold`), and what waits for that, in order. Written under `hold_lock`.
+    holds: std.atomic.Value(u32) = .init(0),
+    hold_lock: std.Io.Mutex = .init,
+    held: std.ArrayListUnmanaged([]u8) = .empty,
     /// The navigations of the client's among them, as they came: Chrome's browser carries those
     /// out, and a page that goes before it has answered one takes none with it
     /// (Server.rendererCrashed). OWNED, under the same lock.
@@ -432,6 +440,8 @@ pub const SessionLink = struct {
         self.expected.deinit(self.allocator);
         for (self.navigations.items) |navigation| self.allocator.free(navigation.raw);
         self.navigations.deinit(self.allocator);
+        for (self.held.items) |message| self.allocator.free(message);
+        self.held.deinit(self.allocator);
         self.outbound.release();
         self.allocator.destroy(self);
     }
@@ -474,7 +484,48 @@ pub const SessionLink = struct {
             return if (waiting) |request| away.say_paused(away.context, away.line, message, request) else away.say(away.context, away.line, message);
         }
         if (self.tracks) if (responseId(message)) |id| self.answered(id);
+        if (self.holds.load(.acquire) != 0 and self.keep(message)) return;
         self.outbound.pushLinked(&self.ended, message);
+    }
+
+    /// The page's thread: what it sends from here on waits until `letGo`, which the news of the same moment
+    /// brings once the devtools thread has heard it. That thread and the page's queue side by side, and
+    /// what the one says of a commit comes before what the other says of the new page
+    /// (GitHub #1967). Once for each such news.
+    pub fn hold(self: *SessionLink) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.hold_lock);
+        defer std.Io.Threaded.mutexUnlock(&self.hold_lock);
+        _ = self.holds.fetchAdd(1, .acq_rel);
+    }
+
+    /// `hold` is over: with the last one what has waited goes out. Any thread.
+    pub fn letGo(self: *SessionLink) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.hold_lock);
+        defer std.Io.Threaded.mutexUnlock(&self.hold_lock);
+        const holds = self.holds.load(.monotonic);
+        // (`end` let go before.)
+        if (holds == 0) return;
+        if (holds == 1) self.sendHeld();
+        self.holds.store(holds - 1, .release);
+    }
+
+    /// `hold_lock` held.
+    fn sendHeld(self: *SessionLink) void {
+        for (self.held.items) |message| self.outbound.pushLinked(&self.ended, message);
+        self.held.clearAndFree(self.allocator);
+    }
+
+    /// Whether `message` waits now, taken.
+    fn keep(self: *SessionLink, message: []u8) bool {
+        std.Io.Threaded.mutexLockUncancelable(&self.hold_lock);
+        defer std.Io.Threaded.mutexUnlock(&self.hold_lock);
+        if (self.holds.load(.monotonic) == 0) return false;
+        self.held.append(self.allocator, message) catch {
+            // No memory to wait with: it goes out behind what has waited so far.
+            self.sendHeld();
+            self.outbound.pushLinked(&self.ended, message);
+        };
+        return true;
     }
 
     /// Any thread, before the command goes to whoever answers it: `id`
@@ -547,13 +598,53 @@ pub const SessionLink = struct {
     /// Nothing more is sent. Set under the queue's lock, where `send`
     /// reads it as it queues: a message another thread sends is queued
     /// before what this thread queues after the end - the detachedFromTarget
-    /// that follows a page half's end - or dropped (GH #613).
+    /// that follows a page half's end - or dropped (GH #613). What waits
+    /// (`hold`) was sent before.
     pub fn end(self: *SessionLink) void {
+        {
+            std.Io.Threaded.mutexLockUncancelable(&self.hold_lock);
+            defer std.Io.Threaded.mutexUnlock(&self.hold_lock);
+            self.sendHeld();
+            self.holds.store(0, .release);
+        }
         std.Io.Threaded.mutexLockUncancelable(&self.outbound.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.outbound.mutex);
         self.ended.store(true, .release);
     }
 };
+
+test "what a link sends while it is held comes behind what others send, in order, and at its end at the latest" {
+    const allocator = std.testing.allocator;
+    const out = try Outbound.create(allocator);
+    defer out.release();
+    const half = try SessionLink.create(allocator, out, "S");
+    defer half.release();
+    const session = try SessionLink.create(allocator, out, "S");
+    defer session.release();
+    half.send(try allocator.dupe(u8, "1"));
+    half.hold();
+    half.hold();
+    half.send(try allocator.dupe(u8, "4"));
+    session.send(try allocator.dupe(u8, "2"));
+    half.letGo();
+    half.send(try allocator.dupe(u8, "5"));
+    session.send(try allocator.dupe(u8, "3"));
+    half.letGo();
+    half.send(try allocator.dupe(u8, "6"));
+    half.hold();
+    half.send(try allocator.dupe(u8, "7"));
+    half.end();
+    half.letGo();
+    half.send(try allocator.dupe(u8, "none"));
+    var taken: std.ArrayList(Item) = .empty;
+    defer {
+        for (taken.items) |m| allocator.free(m.bytes);
+        taken.deinit(allocator);
+    }
+    _ = try out.takeAll(&taken);
+    try std.testing.expectEqual(7, taken.items.len);
+    for (taken.items, "1234567") |item, expected| try std.testing.expectEqualStrings(&.{expected}, item.bytes);
+}
 
 test "pushed messages come out in order and a closed queue drops pushes" {
     const out = try Outbound.create(std.testing.allocator);

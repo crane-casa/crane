@@ -748,7 +748,10 @@ pub const RemoteRenderer = struct {
                 defer unlock(&self.lines_lock);
                 (try self.heldOf(w.tab)).window = w.bounds;
             },
-            .navigated => |e| self.post(.{ .navigated = .{ .navigable = e.navigable, .url = try self.allocator.dupe(u8, e.url), .cross_document = e.cross_document, .group = e.group } }),
+            .navigated => |e| {
+                const url = try self.allocator.dupe(u8, e.url);
+                self.post(.{ .navigated = .{ .navigable = e.navigable, .url = url, .cross_document = e.cross_document, .page = e.page, .held = if (e.page != null) self.holdForWorkers(e.navigable) else &.{} } });
+            },
             .title_changed => |e| self.post(.{ .title_changed = .{ .tab = e.tab, .title = try self.allocator.dupe(u8, e.title) } }),
             .run_if_waiting => |e| self.post(.{ .run_if_waiting = .{ .tab = e.tab, .session_id = e.session_id } }),
             .dialog_opening => |tab| self.post(.{ .dialog_opening = .{ .tab = tab, .answer = .{ .context = self, .answer = answeredByTab } } }),
@@ -790,6 +793,27 @@ pub const RemoteRenderer = struct {
                 self.postOfWorker(relay, .{ .destroyed = relay });
             },
         }
+    }
+
+    /// The links of the sessions on `tab` that have sessions on its workers, held until the devtools thread has
+    /// heard which page came: it says first that those have ended (BrowserSide.holdForWorkers). OWNED.
+    fn holdForWorkers(self: *RemoteRenderer, tab: TabId) []*outbound.SessionLink {
+        var links: std.ArrayListUnmanaged(*outbound.SessionLink) = .empty;
+        lock(&self.lines_lock);
+        defer unlock(&self.lines_lock);
+        for (self.lines.values()) |waiting| {
+            if (waiting.tab != tab or !waiting.link.has_workers.load(.acquire)) continue;
+            links.append(self.allocator, waiting.link) catch break;
+            waiting.link.retain().hold();
+        }
+        return links.toOwnedSlice(self.allocator) catch {
+            for (links.items) |link| {
+                link.letGo();
+                link.release();
+            }
+            links.deinit(self.allocator);
+            return &.{};
+        };
     }
 
     /// The history of `tab` as a client lists it, in `arena`: what its page has said, which is never

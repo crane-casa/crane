@@ -131,3 +131,66 @@ test "a client's session on a worker ends as its page is left, and a new one com
     (try fx.awaitEvent("Target.detachedFromTarget", page, null)).deinit();
     (try fx.awaitEvent("Target.targetDestroyed", "", null)).deinit();
 }
+
+test "a client's session on a worker has ended when the next page has loaded, however long the worker takes to end" {
+    var gpa: LeakChecked = .init;
+    defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
+    var fx = try Fixture.open(gpa.allocator(), .{ .page_auto_attach = false });
+    defer fx.close();
+    try fx.ok("Page.enable", "{}", fx.page_session);
+    // (Its page is one that the cache does not keep.) What it does has no place where the engine looks whether it is to end.
+    fx.allocator.free(try fx.evaluate(
+        \\window.w = new Worker(URL.createObjectURL(new Blob(["const text = '[' + '1,'.repeat(2e7) + '1]'; postMessage('in'); for (;;) JSON.parse(text)"])));
+        \\new Promise((done) => { w.onmessage = done; }).then(() => 1)
+    ));
+    var buffer: [64]u8 = undefined;
+    const worker = try attachedOn(&fx, fx.page_session, &buffer);
+    try testing.expect(worker.len != 0);
+    try navigate(&fx, "/idle.html");
+    try testing.expectEqual(1, try taken(&fx, "Target.detachedFromTarget", fx.page_session));
+}
+
+test "a client hears that its session on a worker has ended before the news of the page that came" {
+    var gpa: LeakChecked = .init;
+    defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
+    var fx = try Fixture.open(gpa.allocator(), .{ .page_auto_attach = false });
+    defer fx.close();
+    try fx.ok("Page.enable", "{}", fx.page_session);
+    for (0..4) |_| {
+        fx.allocator.free(try fx.evaluate("window.w = new Worker(URL.createObjectURL(new Blob([\"postMessage('in')\"]))); new Promise((done) => { w.onmessage = done; }).then(() => 1)"));
+        var buffer: [64]u8 = undefined;
+        const worker = try attachedOn(&fx, fx.page_session, &buffer);
+        // The devtools thread has much to do as the page's own goes on: what the two say is in the order of what happened all the same.
+        var address: [96]u8 = undefined;
+        var params: [160]u8 = undefined;
+        _ = try fx.sendOnly("Page.navigate", try std.fmt.bufPrint(&params, "{{\"url\":\"{s}\"}}", .{try fx.url(&address, "/idle.html")}), fx.page_session);
+        for (0..400) |_| _ = try fx.sendOnly("Target.getTargets", "{}", "");
+        (try fx.awaitEvent("Page.loadEventFired", fx.page_session, null)).deinit();
+        try expectOrder(&fx, worker, fx.page_session);
+    }
+}
+
+/// Of what has come and waits to be read: `worker`'s end is before the page's first news of its new document. Both are taken.
+fn expectOrder(fx: *Fixture, worker: []const u8, page: []const u8) !void {
+    (try fx.call("Browser.getVersion", "{}", "")).deinit();
+    var detached: ?usize = null;
+    var navigated: ?usize = null;
+    const queued = &fx.client.?.queued;
+    var i: usize = queued.items.len;
+    while (i > 0) {
+        i -= 1;
+        const message = try std.json.parseFromSlice(std.json.Value, fx.allocator, queued.items[i], .{});
+        defer message.deinit();
+        const method = cdp.stringAt(message.value, "method") orelse continue;
+        const its_place = if (std.mem.eql(u8, method, "Target.detachedFromTarget") and std.mem.eql(u8, cdp.stringAt(message.value, "params.sessionId").?, worker))
+            &detached
+        else if (std.mem.eql(u8, method, "Page.frameNavigated") and std.mem.eql(u8, cdp.stringAt(message.value, "sessionId") orelse "", page))
+            &navigated
+        else
+            continue;
+        its_place.* = i;
+        fx.allocator.free(queued.orderedRemove(i));
+    }
+    // (Counted from the last on, so that each place is that of a list with all before it.)
+    try testing.expect(detached.? < navigated.?);
+}
