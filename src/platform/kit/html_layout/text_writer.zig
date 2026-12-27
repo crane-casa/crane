@@ -38,7 +38,13 @@ pub const Writer = struct {
     /// How the lines lie on the page whose letters are written now, for who turns the list with them (paint.zig `alongLines`): from left to right, or down or up it.
     lies: enum { level, down, up } = .level,
     /// A font of the list: `index`. A page's own is bolder or leans where the style says so and it has no such letters.
-    const Font = struct { index: u32, file: glyphs.Font, drawing: Drawing };
+    const Font = struct {
+        index: u32,
+        file: glyphs.Font,
+        drawing: Drawing,
+        /// A page's font may have something to see for U+0020.
+        shows_spaces: bool = false,
+    };
 
     /// `text` with its lines and its shadows, as `look` has it.
     pub fn write(self: *Writer, text: *page_text.Drawn, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook) Error!void {
@@ -210,6 +216,10 @@ pub const Writer = struct {
         var all: std.ArrayList(Placed) = .empty;
         var row: std.ArrayList(page_text.Drawn.Letter) = .empty;
         var line: usize = 0;
+        if (font.face.page != null) switch (Owner.of(font.face, ' ')) {
+            .page => |own| text.shows_spaces = if (try self.pageFont(own)) |its| its.shows_spaces else false,
+            .installed => {},
+        };
         while (true) {
             const letter = text.next();
             if (letter == null or letter.?.begins_line) {
@@ -652,6 +662,9 @@ pub const Writer = struct {
         };
         const font = try self.scratch.create(Font);
         font.* = .{ .index = 0, .file = own, .drawing = drawing };
+        self.outline.clear();
+        try own.outline(self.scratch, own.glyphOf(' '), 16, .{}, &self.outline);
+        font.shows_spaces = self.outline.points.items.len != 0;
         const same = try self.fonts_by_key.getOrPut(self.scratch, key);
         if (same.found_existing) font.index = same.value_ptr.*.index else {
             same.value_ptr.* = font;

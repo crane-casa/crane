@@ -387,6 +387,7 @@ fn dumpBoxes(tree: *root.box_tree.Tree, index: root.box_tree.Index, depth: usize
     const at = tree.cornerOf(index);
     std.debug.print("[{d}] node {d} {s} rel {d},{d} abs {d},{d} {d}x{d} m={d},{d} b={d} laid={} frags={d}", .{ index, box.node.id, @tagName(box.kind), box.x, box.y, at.x, at.y, box.width, box.height, box.margin[0], box.margin[3], box.baseline, box.flags.laid_out, box.fragment_count });
     if (box.part() != .none) std.debug.print(" {s}", .{@tagName(box.part())});
+    if (tree.itemOf(index)) |item| std.debug.print(" widths={d}..{d} line={d}->{d} room={d} held={}", .{ item.least, item.most, item.across.height, item.across.width, item.measured.available_height, item.widths_hold });
     if (box.fragment_count > 0) {
         const r = tree.fragmentsOf(box)[0];
         std.debug.print(" f0={d},{d} {d}x{d}", .{ r.x, r.y, r.width, r.height });
@@ -6324,6 +6325,27 @@ fn turnPage(tree: *TestTree, by: Turn) void {
             }
         }
     }
+}
+
+test "an item whose lines go down is asked again how wide it is in the room that its container had (GitHub #1431)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var row = sized(test_tree.block(), null, 30);
+    row.display.inner = .flex;
+    row.width = .{ .kind = .min_content };
+    const container = try f.tree.element(body, "div", row);
+    var down = test_tree.block();
+    down.writing_mode = .sideways_lr;
+    const item = try f.tree.element(container, "div", down);
+    const text = try f.tree.text(item, "XX XX");
+    try f.start();
+    // Two lines of 30 px, where one of 50 has no room.
+    try testing.expectEqual(20, (try f.rect(container)).width);
+    f.tree.at(text).text = "XX YY";
+    f.mutated(text, .text);
+    try testing.expectEqual(20, (try f.rect(container)).width);
+    try f.expectWhole();
 }
 
 /// What stands at the one side of a line stands so at the other. (The middle, `sub` and `super` are not as far from the line's own middle on both.)
