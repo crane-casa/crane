@@ -1691,7 +1691,8 @@ const Pass = struct {
         tree.get(index).style = new;
         try self.restyledPart(index, old, new);
         if (tree.get(index).replaced == .select and !style_mod.sameText(old, new)) tree.relabel(index);
-        try self.restyleLevel(index, old, new);
+        const moves_only = isLaidOutAs(old, new);
+        try self.restyleLevel(index, old, new, !moves_only);
         if (old.z_index != new.z_index or old.z_index_auto != new.z_index_auto or old.stacks != new.stacks or old.holds != new.holds or old.order != new.order or old.display.inner != new.display.inner) self.paint_order_stale = true;
         if (new.clip_path) tree.has_clip_paths = true;
         try tree.hearColumns(self.allocator, index, new);
@@ -1701,7 +1702,6 @@ const Pass = struct {
             tree.any_moved = true;
             tree.invalidateOverflow(index);
         }
-        const moves_only = isLaidOutAs(old, new);
         const aligns_anew = old.aligns_blocks != new.aligns_blocks or (new.aligns_blocks and old.text_align != new.text_align);
         tree.styles.release(self.allocator, old);
         if (moves_only) return;
@@ -1767,8 +1767,9 @@ const Pass = struct {
     }
 
     /// The boxes of `index`'s level that hold `old` (its text) or are made
-    /// from it (its anonymous blocks): `new`, or made from it.
-    fn restyleLevel(self: *Pass, index: Index, old: *const LayoutStyle, new: *const LayoutStyle) Error!void {
+    /// from it (its anonymous blocks): `new`, or made from it. `lays_out`: these are laid out again, as `index` is. (One that was marked with nobody told of
+    /// it would answer from its last layout for the boxes around it: `markAround` ends at what is marked.)
+    fn restyleLevel(self: *Pass, index: Index, old: *const LayoutStyle, new: *const LayoutStyle, lays_out: bool) Error!void {
         const tree = self.tree;
         var it = tree.children(index);
         while (it.next()) |child| {
@@ -1786,8 +1787,8 @@ const Pass = struct {
                 tree.get(child).style = anonymous;
                 try self.restyledPart(child, was, anonymous);
                 tree.styles.release(self.allocator, was);
-                tree.mark(child);
-                try self.restyleLevel(child, old, new);
+                if (lays_out) tree.mark(child);
+                try self.restyleLevel(child, old, new, lays_out);
             }
         }
     }
