@@ -58,9 +58,9 @@ pub const argument = "--type=page";
 
 /// The program's part in a page's process.
 pub const Hooks = struct {
-    /// Tell `sink` what the pages of `host` log, as the program would write it: asked for once, before
-    /// any page is there, by a browser that writes it (ServerOptions.log).
-    attach_log: ?*const fn (host: *host_bridge.BrowserHost, sink: LogSink) void = null,
+    /// `host` runs, and no page is there yet. `tells`: the browser writes what its pages log
+    /// (ServerOptions.log), and is told it, as the program would write it.
+    started: ?*const fn (host: *host_bridge.BrowserHost, tells: ?LogSink) void = null,
 };
 
 /// Where a page's process says what its pages log.
@@ -186,7 +186,7 @@ const RendererProcess = struct {
         self.door = try .create(self.allocator, .{ .context = self, .post = postWorkerEvent }, start.token, self.fetches.?);
         side.worker_door = self.door.?.retain();
         try browser_side.InstallTask.post(side);
-        if (start.tells_log) if (self.hooks.attach_log) |attachTo| attachTo(host, .{ .context = self, .say = sayLog });
+        if (self.hooks.started) |tell_program| tell_program(host, if (start.tells_log) .{ .context = self, .say = sayLog } else null);
     }
 
     // ------------------------------------------------------------------

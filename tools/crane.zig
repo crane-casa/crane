@@ -327,8 +327,11 @@ pub fn formatNavigationEvent(
 
 const PageLogSink = if (browser_cli.page_processes_built_in) devtools.renderer_process.LogSink else void;
 
-/// devtools.renderer_process.Hooks.attach_log: a page's process logs as this one does, and tells it.
-fn attachPageLog(host: *BrowserHost, sink: devtools.renderer_process.LogSink) void {
+/// devtools.renderer_process.Hooks.started: a page's process counts its tabs for its crash
+/// report, and logs as this one does, but tells it.
+fn pageProcessStarted(host: *BrowserHost, tells: ?devtools.renderer_process.LogSink) void {
+    browser_cli.countTabsOf(host);
+    const sink = tells orelse return;
     const allocator = std.heap.c_allocator;
     // For the process's life.
     const logger = allocator.create(Logger) catch return;
@@ -874,7 +877,7 @@ pub fn main(init: std.process.Init) !u8 {
     if (comptime browser_cli.page_processes_built_in) if (rest.len == 1 and std.mem.eql(u8, rest[0], devtools.renderer_process.argument)) {
         crash_handler.setEntry(.page);
         browser_cli.setUpCrashLogOf(.page, init.arena.allocator(), logDirectoryName(channel), reports);
-        devtools.renderer_process.main(std.heap.c_allocator, .{ .attach_log = attachPageLog }) catch |err| {
+        devtools.renderer_process.main(std.heap.c_allocator, .{ .started = pageProcessStarted }) catch |err| {
             try err_out.print("crane: {s} is for crane itself to start: {t}\n", .{ devtools.renderer_process.argument, err });
             try err_out.flush();
             return 2;
