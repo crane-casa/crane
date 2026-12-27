@@ -1,7 +1,7 @@
 //! Columns (columns.zig, column_breaks.zig) against the browsers: the client rectangles that each page has, one for each column that a box is in. The three are
-//! far from one another here. Of the first 996 of these pages Chrome 160.0.8195.19, Firefox 162.0 and Safari 27.3 have the same boxes on 283 (within a pixel: the two last
-//! make balanced columns whole pixels high, where the text says "equally"), Chrome and Firefox on 213 more, Chrome and Safari on 109, Firefox and Safari
-//! on 96. The numbers are Chrome's but for 16 pages, which say whose they are. Where Chrome is alone with them it is with the text: `orphans` and `widows` are
+//! far from one another here. Of these 1,043 pages Chrome 160.0.8195.19, Firefox 162.0 and Safari 27.3 have the same boxes on 290 (within a pixel: the two last
+//! make balanced columns whole pixels high, where the text says "equally"), Chrome and Firefox on 223 more, Chrome and Safari on 121, Firefox and Safari
+//! on 102. The numbers are Chrome's but for 18 pages, which say whose they are. Where Chrome is alone with them it is with the text: `orphans` and `widows` are
 //! 2 where a page says nothing (Firefox has neither, Safari looks at them where they are said), a break may be asked for and unwanted at the items of a flex
 //! container and a grid and at the rows of a table (CSS Flexbox 1 10, CSS Grid 2 13, CSS Tables 3 6.1; Firefox and Safari know none of these there), and no
 //! column ends in the margin above the first box in one (CSS Fragmentation 3 4.1).
@@ -8569,7 +8569,7 @@ test "blocks one behind the other in an inline box keep their places where the l
 }
 
 test "lines that are no pixel high have a baseline, and their container has it (CSS 2 10.8.1, CSS Multicol 1 5; CSS Align 3 9.1)" {
-    // (Chrome 160 and Firefox 162. In Safari 27.3 the first and the last stand at the top of the line.)
+    // (Chrome 160 and Firefox 162. In Safari 27.3 each of them stands on its bottom edge.)
     try test_page.expectPieces(&.{
         .{
             .what = "one line",
