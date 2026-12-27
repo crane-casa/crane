@@ -1367,14 +1367,20 @@ pub fn writeHeader(writer: *std.Io.Writer, info: BuildInfo, kind: CrashKind) std
 /// What a program without debug information says beside its trace: a Debug build has none
 /// by default where LLVM makes its code (GitHub #1818).
 const no_names = "built without debug information. -Dstrip-programs=false builds it with them, and takes longer";
-/// Whether this program has no debug information. Asked when it crashes, of its data: a program
-/// with it and the same one without have the same machine code, by which the one can name the
-/// other's frames (tools/crash_lines.zig, `--crashed`).
+/// Whether this program has no debug information. Asked when it crashes, and of its data: a
+/// program with it and the same one without have the same machine code, by which the one can
+/// name the other's frames (tools/crash_lines.zig, `--crashed`). So the compiler must not know
+/// the answer. It reads a constant through any pointer that it can follow, a volatile one too;
+/// this one may have been changed, for all that it can tell.
 fn withoutNames() bool {
-    const value: *const volatile bool = &without_names;
-    return value.*;
+    var said: *const [17]u8 = &names_said;
+    std.mem.doNotOptimizeAway(&said);
+    return said[0] == '-';
 }
-const without_names: bool = builtin.strip_debug_info;
+/// Everything else lies where it does in the other program: the two texts are of one length, no
+/// other constant is like either, and it is not of 4, 8, 16 or 32 bytes, which a linker puts in
+/// an order that their bytes decide.
+const names_said: [17]u8 = (if (builtin.strip_debug_info) "- no names in it " else "+ names are in it").*;
 
 fn writeTraceHeading(writer: *std.Io.Writer) std.Io.Writer.Error!void {
     try writer.writeAll("------------------------------------------------------------------------\n");
