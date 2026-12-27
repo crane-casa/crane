@@ -585,7 +585,7 @@ pub const Modules = struct {
     /// The kit parts whose own test blocks the platform tests run, each the
     /// root of a test executable of its own (lane core1: posix and
     /// image_encoding had tests no step collected).
-    tested: [tested_parts.len + 1]Tested,
+    tested: [tested_parts.len + 2]Tested,
     /// <time.h> translated (`cImport`), which kit/posix imports as `c_time`;
     /// tests/platform takes the same module (one per header set per graph).
     c_time: *std.Build.Module,
@@ -600,7 +600,7 @@ pub const Modules = struct {
 pub const Tested = struct { name: []const u8, module: *std.Build.Module };
 
 /// The kit parts with test blocks of their own (`Modules.tested`).
-const tested_parts = [_][]const u8{ "brotli", "sfnt", "inflate", "media_decoding", "posix", "image_encoding", "html_layout", "image_codecs" };
+const tested_parts = [_][]const u8{ "sfnt", "inflate", "media_decoding", "posix", "image_encoding", "html_layout", "image_codecs" };
 
 pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, prepare: ?PrepareC, request: ModulesRequest) Modules {
     // The kit: one module per part, each importing the facade for its types;
@@ -632,13 +632,11 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, prepare: ?Prepar
     // `brotli` capability is compiled in (decision 20, Q3): kit/sfnt reaches
     // kit/brotli by its own import, which only a font decode calls.
     if (brotli_enabled or font_decoding_enabled) if (request.libraries.brotli) |codec| {
-        kit_modules[7].linkLibrary(codec.decoder);
         kit_modules[7].linkLibrary(codec.encoder);
-        kit_modules[7].addImport("brotli_c", cImport(b, "brotli_c", target, prepare, .{ .includes = &.{ "brotli/decode.h", "brotli/encode.h" }, .libs = &.{ codec.decoder, codec.encoder } }));
+        kit_modules[7].addImport("brotli_c", cImport(b, "brotli_c", target, prepare, .{ .includes = &.{"brotli/encode.h"}, .libs = &.{codec.encoder} }));
     };
     // The decoder, Crane's own, which kit/curl's TLS has too; the library
-    // gives it the dictionary's words. (The library's decoder is what its test
-    // holds it to, and in no program: nothing there calls it.)
+    // gives it the dictionary's words.
     const kit_brotli_decode = b.createModule(.{
         .root_source_file = b.path("src/platform/kit/brotli/decode.zig"),
         .target = target,
@@ -646,6 +644,18 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, prepare: ?Prepar
     });
     if (request.libraries.brotli) |codec| kit_brotli_decode.linkLibrary(codec.common);
     kit_modules[7].addImport("kit_brotli_decode", kit_brotli_decode);
+    // The library's decoder is what a test holds it to, and in no program.
+    const kit_brotli_compare = b.createModule(.{
+        .root_source_file = b.path("src/platform/kit/brotli/compare_test.zig"),
+        .target = target,
+        .link_libc = true,
+    });
+    kit_brotli_compare.addImport("kit_brotli_decode", kit_brotli_decode);
+    if (request.libraries.brotli) |codec| if (brotli.buildDecoder(b, target, codec, prepare)) |decoder| {
+        kit_brotli_compare.linkLibrary(decoder);
+        kit_brotli_compare.linkLibrary(codec.encoder);
+        kit_brotli_compare.addImport("brotli_c", cImport(b, "brotli_compare_c", target, prepare, .{ .includes = &.{ "brotli/decode.h", "brotli/encode.h" }, .libs = &.{ decoder, codec.encoder } }));
+    };
     // kit/sfnt (decision 20): WOFF through kit/inflate, WOFF2 through
     // kit/brotli - headless's NotSupported when no Brotli library is built.
     kit_modules[10].addImport("kit_inflate", kit_modules[9]);
@@ -760,8 +770,8 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, prepare: ?Prepar
         kit_modules[3].linkSystemLibrary("curl", .{});
         kit_modules[3].addImport("curl_c", cImport(b, "curl_c", target, prepare, .{ .includes = kit_curl_includes, .system_libs = &.{"curl"} }));
     }
-    var tested: [tested_parts.len + 1]Tested = undefined;
-    tested[tested_parts.len] = .{ .name = "brotli_decode", .module = kit_brotli_decode };
+    var tested: [tested_parts.len + 2]Tested = undefined;
+    tested[tested_parts.len..].* = .{ .{ .name = "brotli_decode", .module = kit_brotli_decode }, .{ .name = "brotli_compare", .module = kit_brotli_compare } };
     inline for (tested_parts, 0..) |name, t| {
         const at = comptime for (kit_parts, 0..) |part, i| {
             if (std.mem.eql(u8, part, name)) break i;

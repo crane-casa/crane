@@ -4,10 +4,10 @@
 //! stream: a `Content-Encoding: br` response body, a WOFF2 font, the
 //! brotli-compressed certificate chain a TLS server may send, and
 //! `DecompressionStream("brotli")`. None of those is privileged. The decoder is
-//! Crane's own (kit/brotli/decode.zig); Google's, whose encoder Crane links and
-//! which kit/brotli's own test compares it with, had an out-of-bounds write
-//! until 1.2.1 (CVE-2026-111497, GHSA-9v8h-qqgm-4m35), so that the library that
-//! is linked must be at or past the fix.
+//! Crane's own (kit/brotli/decode.zig); Google's, which kit/brotli's test
+//! compares it with, had an out-of-bounds write until 1.2.1 (CVE-2026-111497,
+//! GHSA-9v8h-qqgm-4m35): the library that Crane has its encoder from must be at
+//! or past the fix.
 const std = @import("std");
 const platform = @import("platform");
 const testing = std.testing;
@@ -15,17 +15,17 @@ const testing = std.testing;
 /// A valid Brotli stream whose contents are "foo" (RFC 7932 literal block).
 const foo = [_]u8{ 0x21, 0x08, 0x00, 0x04, 0x66, 0x6f, 0x6f, 0x03 };
 
-/// `BrotliDecoderVersion()` from the linked Brotli C library (c/dec/decode.c):
+/// `BrotliEncoderVersion()` from the linked Brotli C library (c/enc/encode.c):
 /// the version that its code reports, not a string in a doc or in the pin
 /// file.
-extern fn BrotliDecoderVersion() callconv(.c) u32;
+extern fn BrotliEncoderVersion() callconv(.c) u32;
 
 test "the linked Brotli library is at or past 1.2.1 (CVE-2026-111497 fixed)" {
     if (comptime platform.capabilities.brotli == .unsupported) return;
     // Brotli encodes its version as (MAJOR << 24) | (MINOR << 12) | PATCH,
     // so 1.2.0 is 0x1002000 and the fixed 1.2.1 is 0x1002001.
     const fixed: u32 = (1 << 24) | (2 << 12) | 1;
-    const linked = BrotliDecoderVersion();
+    const linked = BrotliEncoderVersion();
     testing.expect(linked >= fixed) catch |err| {
         std.debug.print(
             "linked Brotli library is 0x{x}, needs >= 0x{x} (1.2.1) for CVE-2026-111497\n",

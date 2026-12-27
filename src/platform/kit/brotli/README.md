@@ -12,9 +12,10 @@ Version: **v1.2.1**, commit **db24a98aed38a16de78cc05ca15cdd8dc2a0d92d**.
 Licence: MIT (unmodified upstream text in LICENSE).
 
 Following Crane's nghttp2 vendoring, build.zig.zon pins the source package by
-content hash. brotli_build.zig compiles only c/common, c/dec and c/enc; no tools or
-test corpus is copied into this repository. Source is unchanged. The header and
-library always come from the same package. No program calls c/dec: the tests do.
+content hash. brotli_build.zig compiles only c/common and c/enc, and c/dec for
+`compare_test.zig` alone: no program has it. No tools or test corpus is copied into
+this repository. Source is unchanged. The header and library always come from the
+same package.
 
 The testing, Darwin (including iOS) and Linux platforms use this implementation.
 The streaming interface exposes consumed and produced bytes, complete/error

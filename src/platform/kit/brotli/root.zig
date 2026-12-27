@@ -132,7 +132,3 @@ pub fn compressBrotli(handle: *platform.BrotliEncoder, input: platform.Bytes, ou
         .need_input;
     return .{ .consumed = input.len - available_in, .produced = output.len - available_out, .status = status };
 }
-
-test {
-    _ = @import("compare_test.zig");
-}
