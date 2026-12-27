@@ -350,6 +350,10 @@ pub const EventLoop = struct {
     /// When the next page's rest is over, in real monotonic ns; null for none.
     layouts_due_ns: ?i64 = null,
 
+    /// What the loop's owner has to do once the loop has had nothing to run for memory_release.idle_delay_ns: asked once, and
+    /// forgotten then (`releaseMemoryWhenIdle`). A Browser whose last tab closed sets it (Browser.releaseIfNoTabLeft).
+    when_idle: ?WhenIdle = null,
+
     /// The gate the loop asks through: the process's
     /// (memory_release.processGate, over the process's own record), since
     /// the allocator is the process's. A test gives its loop a gate over a
@@ -1304,6 +1308,10 @@ pub const EventLoop = struct {
         // Work waiting for the next turn: not idle.
         if (self.runnableQueued() or self.sink.hasPosted() or self.deferredPending()) return self.memory_idle.worked();
         if (!self.memory_idle.idleTurn(if (self.browser_clock.isReal()) turn_now else realMonotonicNs())) return;
+        if (self.when_idle) |steps| {
+            self.when_idle = null;
+            steps.run(steps.context);
+        }
         // The storage of dead elements goes whatever the gate says: it is megabytes where a page made many.
         if (self.heap) |heap| dom.prepared_elements.letGoOfStorage(runtime.BrowserScope.ofHeap(heap.heap));
         // And of its other objects: the agent's, a worker's too.
@@ -1323,6 +1331,12 @@ pub const EventLoop = struct {
         const heap = self.heap orelse return;
         dom.prepared_elements.forgetAll(runtime.BrowserScope.ofHeap(heap.heap));
     }
+
+    /// Steps on the loop's thread, and what they are for.
+    pub const WhenIdle = struct {
+        context: *anyopaque,
+        run: *const fn (context: *anyopaque) void,
+    };
 
     /// Step 6, the pages' part: the boxes of each one that nobody has asked about
     /// for `layout_rest_ns` go (GitHub #1529), whatever else it does meanwhile, and
