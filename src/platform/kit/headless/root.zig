@@ -154,6 +154,13 @@ pub fn textRects(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNo
     return allocator.alloc(platform.Rect, 0);
 }
 
+pub fn displayList(browser: *BrowserPlatform, document: LayoutNode, canvas: platform.Rect, to: *platform.display_list.Builder) Error!bool {
+    _ = browser;
+    _ = document;
+    _ = canvas;
+    _ = to;
+    return false;
+}
 pub fn textBoxes(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, allocator: std.mem.Allocator) Error![]platform.TextBox {
     _ = .{ browser, document, node };
     return allocator.alloc(platform.TextBox, 0);

@@ -126,11 +126,11 @@ pub const Matrices = struct {
         }
     }
 
-    const Which = enum { own, contents };
+    pub const Which = enum { own, contents };
 
     /// One of the two matrices of `index`'s box, about its corner in the plane;
     /// null where the box has none.
-    fn around(self: Matrices, index: Index, which: Which) ?Matrix {
+    pub fn around(self: Matrices, index: Index, which: Which) ?Matrix {
         const both = transformsOf(self.tree, index) orelse return null;
         const matrix = switch (which) {
             .own => &both.own,
@@ -146,7 +146,7 @@ pub const Matrices = struct {
     /// Whether box `index` shows its back, with `backface-visibility: hidden`
     /// (CSS Transforms 2 5): the plane that it is drawn flat on sees it from
     /// behind.
-    fn isTurnedAway(self: Matrices, index: Index) bool {
+    pub fn isTurnedAway(self: Matrices, index: Index) bool {
         const box = self.tree.get(index);
         if (!box.style.hides_back or !box.isTransformable()) return false;
         const matrix = self.upTo(index, .flat) orelse return false;
@@ -421,7 +421,7 @@ fn flatten(matrix: *Matrix) void {
 
 /// The part of `matrix` that takes a point of a plane to where it is seen, row
 /// by row: of x, y and w, from x, y and 1.
-fn seenOf(matrix: *const Matrix) [9]f64 {
+pub fn seenOf(matrix: *const Matrix) [9]f64 {
     return .{ matrix[0], matrix[4], matrix[12], matrix[1], matrix[5], matrix[13], matrix[3], matrix[7], matrix[15] };
 }
 

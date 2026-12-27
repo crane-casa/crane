@@ -3594,6 +3594,11 @@ fn addPictureParts(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
     }
 }
 
+/// Give every module reachable from `roots` the parts of a page's picture (`picture_parts`), which `of` has in fields of their names.
+fn importPicture(b: *std.Build, roots: []const *std.Build.Module, of: anytype) void {
+    inline for (.{ "display_list", "glyphs", "plain" }) |name| importInEveryModule(b, roots, name, @field(of, name));
+}
+
 /// tools/release/steps.zig: a release's steps in their order, which take from tools/docs_paths.zig what a document is.
 fn releaseSteps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
     const docs_paths = b.createModule(.{ .root_source_file = b.path("tools/docs_paths.zig"), .target = target, .optimize = optimize });
@@ -5643,6 +5648,7 @@ pub fn build(b: *std.Build) void {
         // the testing graph's, which its clock and host already import.
         importInEveryModule(b, &.{old_platform}, "sorting", testing_graph.sorting);
         importInEveryModule(b, &.{old_platform}, "calculation", testing_graph.calculation);
+        importPicture(b, &.{old_platform}, &testing_graph);
         importInEveryModule(b, &.{old_platform}, "invariant", testing_graph.invariant);
         const retained_old_platform = b.addTest(.{
             .name = "retained_old_platform",
@@ -5676,10 +5682,12 @@ pub fn build(b: *std.Build) void {
             // own, which its clock, host and mimesniff already import.
             importInEveryModule(b, &.{bound.facade}, "sorting", testing_graph.sorting);
             importInEveryModule(b, &.{bound.facade}, "calculation", testing_graph.calculation);
+            importPicture(b, &.{bound.facade}, &testing_graph);
             importInEveryModule(b, &.{bound.facade}, "invariant", testing_graph.invariant);
             for (bound.kit_tested) |part| {
                 importInEveryModule(b, &.{part.module}, "sorting", testing_graph.sorting);
                 importInEveryModule(b, &.{part.module}, "calculation", testing_graph.calculation);
+                importPicture(b, &.{part.module}, &testing_graph);
                 importInEveryModule(b, &.{part.module}, "invariant", testing_graph.invariant);
             }
             const conformance = b.addTest(.{
@@ -10361,6 +10369,9 @@ const CraneModules = struct {
     /// src/base/invariant.zig: the checks that name their own site.
     invariant: *std.Build.Module,
     /// src/base/sorting.zig: Crane's own sorts (GitHub #302).
+    display_list: *std.Build.Module,
+    glyphs: *std.Build.Module,
+    plain: *std.Build.Module,
     sorting: *std.Build.Module,
     /// src/base/calculation.zig: the functions of CSS's calculations, which its
     /// values and the layout both work out (GitHub #1047).
@@ -11011,6 +11022,11 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .root_source_file = b.path("src/base/calculation.zig"),
         .target = target,
     });
+
+    // What a page's picture is made of (`picture_parts`; GitHub #717): what the layout writes, what is read of a font, and what draws it.
+    const display_list_mod = graphModule(b, public, "display_list", .{ .root_source_file = b.path("src/picture/display_list/root.zig"), .target = target });
+    const glyphs_mod = graphModule(b, public, "glyphs", .{ .root_source_file = b.path("src/picture/glyphs/root.zig"), .target = target });
+    const plain_mod = graphModule(b, public, "plain", .{ .root_source_file = b.path("src/picture/plain/root.zig"), .target = target });
 
     const infra_mod = graphModule(b, public, "infra", .{
         .root_source_file = b.path("src/infra/root.zig"),
@@ -12447,6 +12463,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // before the impls share their imports, so each impl has them too.
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "sorting", sorting_mod);
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "calculation", calculation_mod);
+    importPicture(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, &.{ .display_list = display_list_mod, .glyphs = glyphs_mod, .plain = plain_mod });
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "invariant", invariant_mod);
 
     // Last: every import the impls share is known, so each impl becomes a
@@ -12462,6 +12479,9 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .invariant = invariant_mod,
         .sorting = sorting_mod,
         .calculation = calculation_mod,
+        .display_list = display_list_mod,
+        .glyphs = glyphs_mod,
+        .plain = plain_mod,
         .infra = infra_mod,
         .webidl = webidl_mod,
         .storage = storage_mod,
@@ -12532,6 +12552,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     inline for (field_names, &roots) |name, *root| root.* = @field(result, name);
     importInEveryModule(b, &roots, "sorting", sorting_mod);
     importInEveryModule(b, &roots, "calculation", calculation_mod);
+    importPicture(b, &roots, &result);
     importInEveryModule(b, &roots, "invariant", invariant_mod);
     if (config.module_mode) |mode| {
         var seen: std.array_hash_map.Auto(*std.Build.Module, void) = .empty;

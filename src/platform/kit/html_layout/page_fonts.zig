@@ -18,7 +18,7 @@ const LayoutFonts = platform.LayoutFonts;
 const units_per_em = text_metrics.units_per_em;
 
 /// A font of the list.
-const Font = union(enum) {
+pub const Font = union(enum) {
     page: *const platform.LayoutFace,
     installed: *const Face,
 };
@@ -210,6 +210,14 @@ pub const PageFonts = struct {
                 break :of if (face.scale == 1) units else scaledBetween(face, units);
             },
         };
+    }
+
+    /// The font that `character` is shown in: the last one of the list where none has it.
+    pub fn fontOf(self: *PageFonts, character: u21) Font {
+        const last = self.list[self.list.len - 1];
+        const page = self.pageOf(@intCast(character >> 8)) catch return last;
+        const owner = page.owners[character & 0xFF];
+        return if (owner == nobody) last else self.list[owner];
     }
 
     fn pageOf(self: *PageFonts, number: u16) Allocator.Error!*const Page {

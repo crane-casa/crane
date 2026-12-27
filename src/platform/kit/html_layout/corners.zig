@@ -58,10 +58,16 @@ pub const Corners = struct {
         return self.cutOffAt(index, edges, x, y);
     }
 
-    /// Whether the point, which is within `edges` of box `index`, all of them from the corner of its border box, is outside of their curve.
-    pub fn cutOffAt(self: *Corners, index: Index, edges: scroll_mod.Edges, x: f64, y: f64) bool {
+    /// The corners of what box `index` shows of the boxes in it; null where they are right angles.
+    pub fn inside(self: *Corners, index: Index, shown: scroll_mod.Shows) ?BoxCorners {
+        const edges = shown.edges;
+        if (!std.math.isFinite(edges.right - edges.left) or !std.math.isFinite(edges.bottom - edges.top)) return null;
+        return self.insideOf(index, edges);
+    }
+
+    fn insideOf(self: *Corners, index: Index, edges: scroll_mod.Edges) ?BoxCorners {
         const size = self.tree.sizeOf(index);
-        var own = self.of(index, size.width, size.height) orelse return false;
+        var own = self.of(index, size.width, size.height) orelse return null;
         const sides = [2]f64{ edges.left, size.width - edges.right };
         const ends = [2]f64{ edges.top, size.height - edges.bottom };
         for (&own.radii, 0..) |*radius, corner| {
@@ -69,6 +75,12 @@ pub const Corners = struct {
             const down = ends[@intFromBool(corner == bottom_right or corner == bottom_left)];
             radius.* = insetBy(radius.*, .{ size.width, size.height }, .{ across, down });
         }
+        return own;
+    }
+
+    /// Whether the point, which is within `edges` of box `index`, all of them from the corner of its border box, is outside of their curve.
+    pub fn cutOffAt(self: *Corners, index: Index, edges: scroll_mod.Edges, x: f64, y: f64) bool {
+        const own = self.insideOf(index, edges) orelse return false;
         return isOutside(&own, edges.right - edges.left, edges.bottom - edges.top, x - edges.left, y - edges.top);
     }
 

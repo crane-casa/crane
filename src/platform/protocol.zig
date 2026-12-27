@@ -57,6 +57,8 @@
 //! src/platform/ calls it yet - step 1 moves the first callers.
 
 const std = @import("std");
+/// What is seen of a page, as a list of commands (src/picture/display_list): `displayList` writes one.
+pub const display_list = @import("display_list");
 const calculation = @import("calculation");
 const impl = @import("platform_impl").protocol;
 const platform_options = @import("platform_options");
@@ -2991,7 +2993,62 @@ pub const LayoutSource = extern struct {
     /// is another: a change of anything that they are read from is reported of its
     /// element, which has no box. Optional: what is in one has no box.
     foreignObjects: ?*const fn (context: ?*anyopaque, svg: LayoutNode, size: Size, out: [*]ForeignBox, capacity: u32) callconv(.c) u32 = null,
+    /// What is seen of the box of `node`, or of a piece of it, written into `to` where `what` has it (`displayList`; GitHub #717): its shadows, backgrounds and borders,
+    /// the picture that stands in it, its outline, or what all that is in it is seen through (an opacity, a filter, a clip path). What CSS says of those is the source's to know, as an SVG
+    /// drawing is: so a renderer that draws by itself, and one that writes a list, ask here where a box is, and neither learns what a gradient is.
+    ///
+    /// Asked when a picture is made, of each box that is in it, and never for a layout; nothing of the answer is kept. How many commands of `to` it left open, which the renderer closes
+    /// with as many `pop`: of `.group` alone. Less than 0: there was no memory for it. Optional: no box is seen.
+    paint: ?*const fn (context: ?*anyopaque, node: LayoutNode, what: *const BoxToPaint, to: *display_list.Builder) callconv(.c) i32 = null,
+    /// How the letters look that `node` shows, a Text or a box with generated text; false where nobody sees them (`visibility`). Asked as `paint` is. Optional: black.
+    textLook: ?*const fn (context: ?*anyopaque, node: LayoutNode, out: *TextLook) callconv(.c) bool = null,
+    /// The file of a page's font (`LayoutFace.font`), as an OpenType one. It stands as long as the font does. Optional, and null for one that has not been kept: its letters are not drawn.
+    fontFile: ?*const fn (context: ?*anyopaque, font: *const anyopaque, out: *FontFile) callconv(.c) bool = null,
 };
+
+/// A box, or one piece of it, that is to be seen (LayoutSource.paint). Everything in it is where the display list has it: in the viewport's coordinates, without what a transform does.
+pub const BoxToPaint = extern struct {
+    part: Part,
+    /// Whether this piece has the box's beginning, and its end: its left and its right side where the box is on several lines, its top and its bottom in several columns.
+    begins: bool = true,
+    ends: bool = true,
+    /// Whether the pieces are beside one another, as on lines, or one below the other.
+    on_lines: bool = false,
+    /// The border box of the piece.
+    box: Rect,
+    /// How thick are its borders and its paddings, from the top one round: of all four sides, whichever this piece has.
+    border: [4]f64 = @splat(0),
+    padding: [4]f64 = @splat(0),
+    /// All pieces in one row, or in one column: what a background is placed in, and corners are of (`box-decoration-break: slice`). `box` where there is one alone.
+    whole: Rect,
+    /// The window, which a fixed background stays with.
+    viewport: Rect,
+
+    pub const Part = enum(u8) {
+        /// The background of the whole page (CSS Backgrounds 3 2.11.1), of the root's box: `box` is all of the canvas, `whole` the root's own box.
+        canvas = 0,
+        /// Outer shadows, backgrounds, inner shadows, borders.
+        box = 1,
+        /// What stands in the content box of a replaced element.
+        contents = 2,
+        outline = 3,
+        /// What is in the box's stacking context is seen through: opened here.
+        group = 4,
+        /// The same, before it is closed: a mask.
+        group_end = 5,
+    };
+};
+
+/// How letters look (LayoutSource.textLook).
+pub const TextLook = extern struct {
+    color: display_list.Color = .black,
+    /// `-webkit-text-stroke`: how wide, 0 for none.
+    stroke: f64 = 0,
+    stroke_color: display_list.Color = .black,
+};
+
+/// A font's file (LayoutSource.fontFile).
+pub const FontFile = struct { data: []const u8, face: u32 = 0, key: u64 = 0 };
 
 /// A text and what is shown for it (LayoutSource.shownText).
 pub const LayoutShownText = extern struct {
@@ -3312,6 +3369,14 @@ pub inline fn textRects(browser: *BrowserPlatform, document: LayoutNode, node: L
 pub inline fn textBoxes(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, allocator: std.mem.Allocator) Error![]TextBox {
     comptime gate(.layout, "textBoxes");
     return impl.textBoxes(browser, document, node, allocator);
+}
+
+/// What there is to be seen of `document` as it is now, laid out where that is to do, written into `to` (GitHub #717): in the viewport's coordinates, so that what is scrolled away is above and to the
+/// left of 0. The page's canvas is `canvas`, which is the viewport for the window alone and all of the page for a picture of that. True from a renderer that wrote it; false: it has no layout to say
+/// anything of, or nothing is written. The caller says how large the list is, and what is under it.
+pub inline fn displayList(browser: *BrowserPlatform, document: LayoutNode, canvas: Rect, to: *display_list.Builder) Error!bool {
+    comptime gate(.layout, "displayList");
+    return impl.displayList(browser, document, canvas, to);
 }
 
 /// The metrics of the font that the renderer measures the text of a family

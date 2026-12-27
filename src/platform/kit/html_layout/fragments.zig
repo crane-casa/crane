@@ -68,7 +68,7 @@ pub fn clientRects(tree: *const Tree, frame: Frame, index: Index, allocator: All
 }
 
 /// `clientRects` as the layout has them.
-fn placesOf(tree: *const Tree, frame: Frame, index: Index, allocator: Allocator) Allocator.Error![]Rect {
+pub fn placesOf(tree: *const Tree, frame: Frame, index: Index, allocator: Allocator) Allocator.Error![]Rect {
     const box = tree.get(index);
     const scroll = frame.scrolledBy(tree, index);
     if (tree.piecesOf(index)) |pieces| {
