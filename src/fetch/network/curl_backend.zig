@@ -579,22 +579,26 @@ pub const LibcurlBackend = struct {
         var has_accept = false;
         var has_content_type = false;
         var has_content_length = false;
+        // Each line in turn: curl copies what it is handed.
+        var line: std.ArrayList(u8) = .empty;
+        defer line.deinit(ctx.allocator);
         for (request.headers) |header| {
+            line.clearRetainingCapacity();
+            const empty = header.value.len == 0 and !std.ascii.eqlIgnoreCase(header.name, "proxy-authorization");
+            try line.ensureTotalCapacity(ctx.allocator, header.name.len + ": ".len + header.value.len + 1);
+            line.appendSliceAssumeCapacity(header.name);
+            line.appendSliceAssumeCapacity(if (empty) ";" else ": ");
+            line.appendSliceAssumeCapacity(header.value);
+            line.appendAssumeCapacity(0);
+            const line_z: [*:0]const u8 = @ptrCast(line.items.ptr);
             if (std.ascii.eqlIgnoreCase(header.name, "accept")) has_accept = true;
             if (std.ascii.eqlIgnoreCase(header.name, "proxy-authorization")) {
-                const line = try std.fmt.allocPrintSentinel(ctx.allocator, "{s}: {s}", .{ header.name, header.value }, 0);
-                defer ctx.allocator.free(line);
-                ctx.proxy_header_list = curl.slist_append(ctx.proxy_header_list, line.ptr);
+                ctx.proxy_header_list = curl.slist_append(ctx.proxy_header_list, line_z);
                 continue;
             }
             if (std.ascii.eqlIgnoreCase(header.name, "content-type")) has_content_type = true;
             if (std.ascii.eqlIgnoreCase(header.name, "content-length")) has_content_length = true;
-            const header_z = if (header.value.len == 0)
-                try std.fmt.allocPrintSentinel(ctx.allocator, "{s};", .{header.name}, 0)
-            else
-                try std.fmt.allocPrintSentinel(ctx.allocator, "{s}: {s}", .{ header.name, header.value }, 0);
-            defer ctx.allocator.free(header_z);
-            ctx.header_list = curl.slist_append(ctx.header_list, header_z.ptr);
+            ctx.header_list = curl.slist_append(ctx.header_list, line_z);
         }
         if (!has_accept) ctx.header_list = curl.slist_append(ctx.header_list, "Accept:");
         if (request.body != null) {
