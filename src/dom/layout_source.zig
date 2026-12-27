@@ -729,8 +729,9 @@ fn tell(document: *Instance, base: *NodeBase, node: *Instance, reason: platform.
     }
     const send = style_hooks.layoutChanged() orelse return;
     switch (reason) {
-        .tree, .inserted, .removed, .text, .attribute => if (selectOf(document, base)) |select| {
-            _ = send(document, select, .tree, null);
+        .tree, .inserted, .removed, .text, .attribute => {
+            var around: Labelled = .of(document, base);
+            while (around.next()) |shows| _ = send(document, shows, .tree, null);
         },
         .style, .inherited, .adopted, .transform => {},
     }
@@ -745,16 +746,45 @@ fn tell(document: *Instance, base: *NodeBase, node: *Instance, reason: platform.
     base.child_facts.layout_told = true;
 }
 
-/// The select that `base` is in, if the layout has read what a select has in it (`labelsRead`). A layout that is told of a node goes up the flat
-/// tree to the box that the change is for, but the labels are read from the select's own tree: from the child of a shadow host that no slot has, or
-/// of a slot that has other nodes, there is no way up (GitHub #1620). Nor may there be one any more when the layout looks for it, where there was
-/// one when it was told; so the select is always named. (Firefox 162 measures each of these texts again. Chrome 160 and Safari 27.3 miss any that
-/// is not the option's own child.)
-fn selectOf(document: *Instance, base: *NodeBase) ?*Instance {
-    const counts = refcount.countsOfDocumentNode(bridge.getNodeBase(document) orelse return null) orelse return null;
-    if (!counts.readsLabels()) return null;
-    return (refcount.styledSelectAround(base) orelse return null).registeredInstance();
-}
+/// What shows the labels that `base` may be a part of, if the layout has read those of a select (`labelsRead`): each select that it is in, or in a list
+/// box the option, which is a row of its own there. A layout that is told of a node goes up the flat tree to the box that the change is for, but the
+/// labels are read from the select's own tree: from the child of a shadow host that no slot has, or of a slot that has other nodes, there is no way up
+/// (GitHub #1620). Nor may there be one any more when the layout looks for it, where there was one when it was told; so these are always named. (Firefox
+/// 162 measures each of these texts again. Chrome 160 and Safari 27.3 miss any that is not the option's own child.)
+const Labelled = struct {
+    base: *NodeBase,
+    /// Where the next select is looked for from; null once there is none.
+    at: ?*NodeBase,
+
+    fn of(document: *Instance, base: *NodeBase) Labelled {
+        const counts = refcount.countsOfDocumentNode(bridge.getNodeBase(document) orelse return .{ .base = base, .at = null });
+        return .{ .base = base, .at = if (counts != null and counts.?.readsLabels()) base else null };
+    }
+
+    fn next(self: *Labelled) ?*Instance {
+        while (self.at) |at| {
+            // (One in an option may have a style from where it was before, and no box: the one around that has.)
+            self.at = refcount.styledSelectAround(at);
+            const select = self.at orelse return self.inShadow();
+            if (selector_matching.selectKindOf(element_data.ofElement(select)) != .list_box) return select.registeredInstance() orelse continue;
+            const option = option_list.optionAround(self.base, select) orelse continue;
+            if (isRow(option)) return option.registeredInstance() orelse continue;
+        }
+        return null;
+    }
+
+    /// The option in a shadow tree: a row too, where what the tree is of is in a list box.
+    fn inShadow(self: *const Labelled) ?*Instance {
+        const option = option_list.optionAround(self.base, null) orelse return null;
+        return if (isInShadow(option)) option.registeredInstance() else null;
+    }
+
+    fn isInShadow(node: *NodeBase) bool {
+        var root = node;
+        while (root.parent_node) |above| root = above;
+        return root.node_type == NodeBase.DOCUMENT_FRAGMENT_NODE and root.rc_flags.hosted;
+    }
+};
 
 /// The layout has read the child list of `base`, or its data if it is a Text: it is told of the next change there again.
 pub inline fn readNow(base: *NodeBase) void {

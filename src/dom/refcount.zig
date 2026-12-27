@@ -769,7 +769,7 @@ pub fn styledSelectAround(node: *const NodeBase) ?*NodeBase {
     while (at) |above| : (at = above.parent_node) {
         if (above.node_type != NodeBase.ELEMENT_NODE) return null;
         const data = @import("element_data.zig").ofNode(above) orelse return null;
-        if (DocumentCounts.kindBit(data.name) == select_kind and data.name.is(.html, "select")) return if (above.child_facts.styled) above else null;
+        if (above.child_facts.styled and DocumentCounts.kindBit(data.name) == select_kind and data.name.is(.html, "select")) return above;
     }
     return null;
 }
