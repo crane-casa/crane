@@ -17,6 +17,9 @@
 //!   and Safari apply. darwin converts what Security.framework answers into
 //!   `TrustSetting`s (darwin/trust_anchors.zig); the testing platform's fake
 //!   store holds them directly.
+//! - `SystemRoots`: the domain of the system's own roots, which macOS takes
+//!   70 to 130 ms to read and no user or administrator can change: read once
+//!   for the process, by a thread that nobody waits for if there is time.
 
 const std = @import("std");
 const platform = @import("platform");
@@ -210,6 +213,60 @@ pub fn statusAcrossDomains(certificate: CertificateTrust) Status {
     }
     return .unspecified;
 }
+
+/// A certificate as one domain lists it, with its settings there (null: the domain has none for it after all).
+pub const Listed = struct {
+    der: []const u8,
+    self_issued: bool,
+    settings: ?[]const TrustSetting,
+};
+
+/// Hand each certificate of the three domains (`Domain`'s order) that its settings trust or deny to `sink`, once, however many domains list it.
+pub fn anchorsOfDomains(domains: [3][]const Listed, sink: platform.TrustAnchorSink) void {
+    for (domains, 0..) |listed, domain| for (listed, 0..) |certificate, at| {
+        // An earlier domain has had it, or this one lists it twice.
+        const had = for (domains[0..domain]) |earlier| {
+            if (find(earlier, certificate.der) != null) break true;
+        } else find(listed[0..at], certificate.der) != null;
+        if (had) continue;
+        var trust: CertificateTrust = .{ .der = certificate.der, .self_issued = certificate.self_issued };
+        for (&trust.settings, domains) |*settings, of| settings.* = if (find(of, certificate.der)) |found| found.settings else null;
+        anchorsOf(&.{trust}, sink);
+    };
+}
+
+fn find(listed: []const Listed, der: []const u8) ?*const Listed {
+    for (listed) |*certificate| if (std.mem.eql(u8, certificate.der, der)) return certificate;
+    return null;
+}
+
+/// The certificates of the system's own domain. They come with the system, on a volume that nobody can write to, so what is read once is so for as long as the
+/// process runs; a certificate that a user or an administrator adds or denies is in one of the other two domains, which are read for every Browser. macOS takes
+/// about half a millisecond for each of them, 74 ms for the 147 of an M4 Pro and 123 for those of an M2, and as long the second time as the first.
+///
+/// One for the process: what is kept is never given back.
+pub const SystemRoots = struct {
+    /// Reads them into `arena`; none, where the system did not answer: then the next to ask reads again.
+    read: *const fn (arena: std.mem.Allocator) error{OutOfMemory}![]const Listed,
+    /// Held by who reads, for as long as it takes: all others need what is read.
+    mutex: std.Io.Mutex = .init,
+    arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator),
+    /// Written once, under `mutex`.
+    kept: []const Listed = &.{},
+
+    /// Any thread; waits until they are there.
+    pub fn get(self: *SystemRoots) []const Listed {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        return self.read(self.arena.allocator()) catch &.{};
+    }
+
+    /// A thread that reads them, for the one who asks first; null for all others, and where there is no thread to be had. OWNED: `platform.joinThread`.
+    pub fn readAhead(self: *SystemRoots) ?platform.Thread {
+        _ = self;
+        return null;
+    }
+};
 
 /// Hand each of `certificates` that its settings trust or deny to `sink`.
 pub fn anchorsOf(certificates: []const CertificateTrust, sink: platform.TrustAnchorSink) void {

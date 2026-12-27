@@ -31,6 +31,7 @@ const platform = @import("platform");
 const kit_curl = @import("kit_curl_share");
 const scheduler = @import("scheduler.zig");
 const network_context = @import("network_context.zig");
+const trust_ahead = @import("trust_ahead.zig");
 const content_coding = @import("../content_coding/root.zig");
 const BlockingWait = @import("../internal/blocking_wait.zig").BlockingWait;
 
@@ -90,7 +91,10 @@ pub fn globalCleanup() void {
 
     if (global_init_count > 0) {
         global_init_count -= 1;
-        if (global_init_count == 0) curl.global_cleanup();
+        if (global_init_count == 0) {
+            trust_ahead.settle();
+            curl.global_cleanup();
+        }
     } else {
         log.warn("globalCleanup called with the reference count already 0", .{});
     }

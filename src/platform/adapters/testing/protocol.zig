@@ -501,6 +501,24 @@ fn clipboardWrite(browser: *platform.BrowserPlatform, requester: *const platform
     extra.clipboard.write(requester.origin.slice(), items, reply);
 }
 
+/// The system's own domain, where a test reads it as darwin does.
+// process-wide: what the fake Browsers of one test share, as macOS's roots are the process's (darwin/trust_anchors.zig); a test that sets it takes it out again
+var system_roots: ?*system_trust.SystemRoots = null;
+
+/// `certificates`, a fake store's, in the user's and the administrator's domain, with `roots` in the system's.
+fn anchorsBesideRoots(allocator: std.mem.Allocator, certificates: []const system_trust.CertificateTrust, roots: []const system_trust.Listed, sink: platform.TrustAnchorSink) error{OutOfMemory}!void {
+    var domains: [2]std.ArrayList(system_trust.Listed) = @splat(.empty);
+    defer for (&domains) |*domain| domain.deinit(allocator);
+    for (certificates) |certificate| for (&domains, certificate.settings[0..2]) |*domain, settings| {
+        if (settings != null) try domain.append(allocator, .{ .der = certificate.der, .self_issued = certificate.self_issued, .settings = settings });
+    };
+    system_trust.anchorsOfDomains(.{ domains[0].items, domains[1].items, roots }, sink);
+}
+
+fn trustAnchorsAhead() ?platform.Thread {
+    return (system_roots orelse return null).readAhead();
+}
+
 /// systemTrustAnchors: the Browser's fake trust store when a test set one
 /// (`setTrustStore`), judged by the kit's rules as darwin judges macOS's;
 /// otherwise the host's bundle file, as linux answers.
@@ -508,7 +526,10 @@ fn trustAnchors(allocator: std.mem.Allocator, browser: ?*platform.BrowserPlatfor
     if (browser) |b| {
         const store = &State.of(b).extra.trust_store;
         _ = store.calls.fetchAdd(1, .monotonic);
-        if (store.certificates) |certificates| return system_trust.anchorsOf(certificates, sink);
+        if (store.certificates) |certificates| {
+            const roots = system_roots orelse return system_trust.anchorsOf(certificates, sink);
+            return anchorsBesideRoots(allocator, certificates, roots.get(), sink) catch {};
+        }
     }
     system_trust.bundleTrustAnchors(allocator, sink);
 }
@@ -690,6 +711,14 @@ pub const protocol = struct {
         try State.of(browser).extra.trust_store.set(entries);
     }
 
+    pub const SystemRoots = system_trust.SystemRoots;
+    pub const ListedCertificate = system_trust.Listed;
+
+    /// The system's own roots, beside every Browser's fake trust store; null puts none there again. A test that sets some takes them out.
+    pub fn setSystemRoots(roots: ?*SystemRoots) void {
+        system_roots = roots;
+    }
+
     /// How many times the Browser's platform trust store was asked for its
     /// anchors (systemTrustAnchors).
     pub fn trustAnchorCalls(browser: *platform.BrowserPlatform) u32 {
@@ -835,6 +864,7 @@ pub const protocol = struct {
     pub const pauseTransfer = curl.pauseTransfer;
     pub const resumeTransfer = curl.resumeTransfer;
     pub const systemTrustAnchors = trustAnchors;
+    pub const readTrustAnchorsAhead = trustAnchorsAhead;
     pub const openWebSocket = curl.openWebSocket;
     pub const pollWebSocketHandshake = curl.pollWebSocketHandshake;
     pub const webSocketHandshakeText = curl.webSocketHandshakeText;
