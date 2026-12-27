@@ -1663,8 +1663,9 @@ pub const Manager = struct {
         /// stale.
         functional_done: struct { worker: u64, generation: u64, registration: u64 },
         /// The service worker's thread, in a process of its site's workers, has
-        /// ended, or that process has (`reportEnded`).
-        ended: u64,
+        /// ended, or that process has (`reportEnded`). `handle`: which of its
+        /// runs, compared alone (`Started.handle`).
+        ended: struct { worker: u64, handle: *const anyopaque },
 
         pub fn deinit(self: *Report) void {
             switch (self.*) {
@@ -1756,9 +1757,13 @@ pub const Manager = struct {
                 // Fire Functional Event step 8.
                 self.softUpdateIfStale(r.registration);
             },
-            .ended => |worker| {
-                self.forgetRunning(worker);
-                try self.registry.workerEnded(worker);
+            .ended => |r| {
+                // Its thread and its process may both have said so.
+                const entry = self.findRunning(r.worker) orelse return;
+                const started = entry.started orelse return;
+                if (started.handle != r.handle) return;
+                self.forgetRunning(r.worker);
+                try self.registry.workerEnded(r.worker);
             },
         }
     }

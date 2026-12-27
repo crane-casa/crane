@@ -343,6 +343,14 @@ const Made = struct {
     }
 };
 
+/// Which field of the union `T` a message has: the first two bytes of it.
+pub fn tagOf(comptime T: type, bytes: []const u8) error{Malformed}!std.meta.Tag(T) {
+    if (bytes.len < 2) return error.Malformed;
+    const place = std.mem.readInt(u16, bytes[0..2], .little);
+    inline for (@typeInfo(T).@"union".field_names, 0..) |name, i| if (place == i) return @field(std.meta.Tag(T), name);
+    return error.Malformed;
+}
+
 /// The tagged union `Union` without the fields `left_out`, which mean something in one process alone:
 /// `partOf` and `wholeOf` go from the one to the other.
 pub fn Part(comptime Union: type, comptime left_out: []const []const u8) type {

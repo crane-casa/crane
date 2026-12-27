@@ -869,6 +869,7 @@ pub const Browser = struct {
             away.web_locks.serve(try scope.of(@import("html").web_locks.Registry));
             away.blob_urls.serve(try scope.of(@import("dom").browser_state.BlobURLStore));
             away.shared_workers.serve(try scope.of(@import("html").worker_host.SharedWorkerManager), scope, event_loop.taskSink(), event_loop.timerInterface());
+            try away.service_workers.serve(try scope.of(@import("service_worker").Manager), scope);
         }
         // The Browser's network: its connections, its TLS options, its
         // WebSocket gate - every request of its realms carries it. A

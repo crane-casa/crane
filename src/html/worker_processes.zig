@@ -29,6 +29,18 @@ pub const WorkerProcesses = struct {
     ends: std.AutoArrayHashMapUnmanaged(u64, *SharedWorkerRelay) = .empty,
     last_number: u64 = 0,
     maker: ?Maker = null,
+    /// Who has workers in the same homes: a site's service workers are their
+    /// Manager's, which this module does not know (service_worker/away_host.zig).
+    others: ?Others = null,
+
+    /// Both are called with the lock held.
+    pub const Others = struct {
+        context: *anyopaque,
+        /// `home`'s process is there.
+        began: *const fn (context: *anyopaque, home: *Home) void,
+        /// `home` goes, and all that ran in it.
+        ended: *const fn (context: *anyopaque, home: *Home) void,
+    };
 
     /// Who starts processes: the remote end's server.
     pub const Maker = struct {
@@ -49,8 +61,11 @@ pub const WorkerProcesses = struct {
         waiting: std.ArrayListUnmanaged(SharedWorkerRelay.Waiting) = .empty,
         /// Who has asked it for a worker, and has no answer.
         unanswered: std.ArrayListUnmanaged(Asked) = .empty,
-        /// How often it was asked.
+        /// How often it was asked, and whether it has said since that no shared worker is in it.
         asked: u64 = 0,
+        has_shared: bool = false,
+        /// How many service workers run in it, or are on their way there.
+        service_workers: u32 = 0,
 
         pub const Asked = struct { client: u64, number: u64 };
 
@@ -114,6 +129,7 @@ pub const WorkerProcesses = struct {
         defer self.unlock();
         const home = self.homes.get(number) orelse return false;
         relay.beHome(home);
+        if (self.others) |others| others.began(others.context, home);
         return true;
     }
 
@@ -127,14 +143,23 @@ pub const WorkerProcesses = struct {
     /// The lock held: nothing is in `home` any more, however that is.
     pub fn homeEnded(self: *WorkerProcesses, home: *Home) void {
         _ = self.homes.swapRemove(home.number);
+        if (home.relay) |relay| relay.home = null;
+        if (self.others) |others| others.ended(others.context, home);
         for (home.unanswered.items) |asked| if (self.ends.get(asked.client)) |page| page.couldNotStart(asked.number);
         home.destroy(self.allocator);
     }
 
-    /// The lock held: `home` says that nothing runs in it, and that it was asked `asked` times.
+    /// The lock held: `home` says that no shared worker runs in it, and that it was asked for one `asked` times.
     pub fn homeIsIdle(self: *WorkerProcesses, home: *Home, asked: u64) void {
         // Something is on its way there: it will say so again.
         if (home.asked != asked) return;
+        home.has_shared = false;
+        self.endIfIdle(home);
+    }
+
+    /// The lock held: `home` ends if nothing runs in it.
+    pub fn endIfIdle(self: *WorkerProcesses, home: *Home) void {
+        if (home.has_shared or home.service_workers != 0) return;
         const number = home.number;
         self.homeEnded(home);
         if (self.maker) |maker| maker.end(maker.context, self, number);

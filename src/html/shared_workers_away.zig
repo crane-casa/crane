@@ -254,10 +254,7 @@ pub const SharedWorkerRelay = struct {
             .idle => |asked| {
                 processes.lock();
                 defer processes.unlock();
-                const home = self.home orelse return;
-                if (home.asked != asked) return;
-                self.home = null;
-                processes.homeIsIdle(home, asked);
+                processes.homeIsIdle(self.home orelse return, asked);
             },
         }
     }
@@ -273,6 +270,7 @@ pub const SharedWorkerRelay = struct {
             break :home home;
         };
         home.asked += 1;
+        home.has_shared = true;
         self.tellHome(home, .{ .connect = .{ .client = self.number, .number = number, .what = what } }, end);
     }
 };

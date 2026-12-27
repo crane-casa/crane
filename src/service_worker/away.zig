@@ -145,10 +145,11 @@ pub const ServiceWorkerChannel = struct {
     pub fn addEnvironment(self: *ServiceWorkerChannel, values: Registry.EnvironmentInit) Allocator.Error!u64 {
         const storage_key = values.storage_key orelse values.origin;
         const number = self.newNumber();
-        const here = try self.add(number, newClientId(), @ptrCast(@alignCast(values.endpoint.?)), storage_key, null);
+        const client_id = newClientId();
+        try self.add(number, client_id, @ptrCast(@alignCast(values.endpoint.?)), storage_key, null);
         self.tell(.{ .environment = .{
             .number = number,
-            .client_id = here,
+            .client_id = client_id,
             .kind = values.kind,
             .origin = values.origin,
             .storage_key = storage_key,
@@ -161,8 +162,8 @@ pub const ServiceWorkerChannel = struct {
         return number;
     }
 
-    /// It is there for what the browser says of it, before that hears of it. `controller` is taken where this succeeds. Its client id.
-    fn add(self: *ServiceWorkerChannel, number: Number, client_id: ClientId, endpoint: *Endpoint, storage_key: []const u8, controller: ?Controller) Allocator.Error!ClientId {
+    /// It is there for what the browser says of it, before that hears of it. `controller` is taken where this succeeds.
+    fn add(self: *ServiceWorkerChannel, number: Number, client_id: ClientId, endpoint: *Endpoint, storage_key: []const u8, controller: ?Controller) Allocator.Error!void {
         const here = try self.allocator.create(Here);
         errdefer self.allocator.destroy(here);
         here.* = .{ .client_id = client_id, .endpoint = endpoint, .storage_key = try self.allocator.dupe(u8, storage_key), .controller = controller };
@@ -170,7 +171,6 @@ pub const ServiceWorkerChannel = struct {
         lock(&self.mutex);
         defer unlock(&self.mutex);
         try self.environments.putNoClobber(self.allocator, number, here);
-        return client_id;
     }
 
     fn newClientId() ClientId {
@@ -262,25 +262,16 @@ pub const ServiceWorkerChannel = struct {
     pub fn createClient(self: *ServiceWorkerChannel, values: Manager.ClientValues) Allocator.Error!Manager.CreatedClient {
         const storage_key = values.storage_key orelse values.origin;
         const number = self.newNumber();
-        const begins: ?Controller = try self.controllerAtCreation(&values, storage_key);
-        const shown: ?WorkerInfo = if (begins) |*its| shown: {
-            errdefer {
-                var unused = its.*;
-                unused.deinit(self.allocator);
-            }
-            break :shown (try its.clone(self.allocator)).worker;
-        } else null;
-        errdefer if (shown) |its| {
-            var unused = its;
-            unused.deinit(self.allocator);
-        };
-        const client_id = client_id: {
-            errdefer if (begins) |its| {
-                var unused = its;
-                unused.deinit(self.allocator);
-            };
-            break :client_id try self.add(number, newClientId(), values.endpoint, storage_key, begins);
-        };
+        const client_id = newClientId();
+        // One for its realm, and one for whoever inherits it here.
+        var shown: ?WorkerInfo = null;
+        errdefer if (shown) |*its| its.deinit(self.allocator);
+        {
+            var begins = try self.controllerAtCreation(&values, storage_key);
+            errdefer if (begins) |*its| its.deinit(self.allocator);
+            if (begins) |*its| shown = (try its.clone(self.allocator)).worker;
+            try self.add(number, client_id, values.endpoint, storage_key, begins);
+        }
         self.tell(.{ .environment = .{
             .number = number,
             .client_id = client_id,
@@ -472,19 +463,18 @@ pub const ServiceWorkerChannel = struct {
         const self: *ServiceWorkerChannel = @ptrCast(@alignCast(context));
         var arena: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena.deinit();
-        const said = try ipc.wire.decode(message.bytes, arena.allocator(), ToProcess);
-        if (said == .has_registrations) return self.has_registrations.store(said.has_registrations, .release);
-        // (Nothing else comes before there is a page, or a worker is asked for: the Browser is there.)
-        const manager = self.manager.load(.acquire) orelse return error.Malformed;
-        switch (said) {
-            .has_registrations => {},
-            .hand => |its| {
-                const what = try ipc.wire.cloneOwned(self.allocator, messages.Handed, its.what);
-                self.hear(manager, its.environment, ipc.wire.wholeOf(Delivery, what));
-            },
+        // (But for the first, nothing comes before there is a page, or a worker is asked for: the Browser is there.)
+        const manager: ?*Manager = self.manager.load(.acquire);
+        if (try ipc.wire.tagOf(ToProcess, message.bytes) == .hand) {
+            const its = (try ipc.wire.decodeOwned(message.bytes, self.allocator, ToProcess)).hand;
+            return self.hear(manager.?, its.environment, ipc.wire.wholeOf(Delivery, its.what));
+        }
+        switch (try ipc.wire.decode(message.bytes, arena.allocator(), ToProcess)) {
+            .has_registrations => |any| self.has_registrations.store(any, .release),
+            .hand => {},
             .controller => |its| {
                 const known: ?Controller = if (its.controller) |*controller| try controller.clone(self.allocator) else null;
-                self.controlled(manager, its.environment, known);
+                self.controlled(manager.?, its.environment, known);
             },
             .window_data => |its| {
                 const sink = sink: {
@@ -494,11 +484,11 @@ pub const ServiceWorkerChannel = struct {
                     break :sink here.endpoint.sink.?.retain();
                 } orelse return self.windowDataFound(its.query, its.slot, null);
                 defer sink.release();
-                try manager_mod.WindowDataTask.post(manager, its.environment, sink, its.query, its.slot);
+                try manager_mod.WindowDataTask.post(manager.?, its.environment, sink, its.query, its.slot);
             },
-            .start => |*start| try manager.startHere(start),
-            .terminate => |worker| manager.terminateHere(worker),
-            .lifecycle => |its| manager.dispatchHere(its.worker, its.event, its.op),
+            .start => |*start| try manager.?.startHere(start),
+            .terminate => |worker| manager.?.terminateHere(worker),
+            .lifecycle => |its| manager.?.dispatchHere(its.worker, its.event, its.op),
         }
     }
 
@@ -600,7 +590,7 @@ pub const ServiceWorkerRelay = struct {
         errdefer allocator.destroy(self);
         self.* = .{ .allocator = allocator, .manager = manager, .processes = processes, .shared = shared, .ports = ports, .channel = channel };
         channel.listen(.service_workers, .{ .context = self, .heard = heard });
-        try processes.add(manager, self);
+        try manager.useProcesses(processes, self);
         return self;
     }
 
@@ -686,10 +676,7 @@ pub const ServiceWorkerRelay = struct {
                 try self.checkReport(said);
                 manager.report(ipc.wire.wholeOf(Manager.Report, said));
             },
-            .ended => |worker| {
-                try self.checkRunsHere(worker);
-                manager.report(.{ .ended = worker });
-            },
+            .ended => |worker| if (!self.processes.hasEnded(worker, self.processNumber())) return strange("a service worker that it does not run"),
             .skip_waiting => |its| {
                 const by = try self.workerOf(its.environment);
                 manager.report(.{ .skip_waiting = .{ .worker = by.worker, .environment = by.there.id, .promise = its.promise } });
