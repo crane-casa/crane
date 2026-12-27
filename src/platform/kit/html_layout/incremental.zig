@@ -37,6 +37,7 @@ const builtin = @import("builtin");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const columns = @import("columns.zig");
+const Few = @import("few.zig").Few;
 const block = @import("block.zig");
 const flex = @import("flex.zig");
 const table = @import("table.zig");
@@ -154,14 +155,14 @@ const Pass = struct {
     /// The boxes to lay out again (each `needs_layout`), each once, and
     /// which those are (`markLayout`).
     roots: std.ArrayList(Index) = .empty,
-    rooted: std.AutoHashMapUnmanaged(Index, void) = .empty,
+    rooted: Few(Index) = .{},
     /// The boxes that are marked for a root in them alone, which waits (`markAround`), once
     /// a climb went on while some did.
     around: std.AutoArrayHashMapUnmanaged(Index, void) = .empty,
     marked_around: bool = false,
     /// The elements and pseudo-element boxes whose style this pass read
     /// again, for a report or for the level they are in: once each.
-    checked: std.AutoHashMapUnmanaged(u64, void) = .empty,
+    checked: Few(u64) = .{},
     /// The styles it read, until it ends.
     read: box_tree.ReadStyles = .{},
     paint_order_stale: bool = false,
@@ -311,8 +312,7 @@ const Pass = struct {
             const node = tree.get(child).node;
             // (Not of one that is elsewhere by now, whose style is that of its box there.)
             if (self.stale(child) or !self.lists(index, child)) continue;
-            const seen = try self.checked.getOrPut(self.scratch, node.id);
-            if (!seen.found_existing and try self.check(child)) try self.remade.put(self.scratch, node);
+            if (try self.checked.add(self.scratch, node.id) and try self.check(child)) try self.remade.put(self.scratch, node);
         }
         var state = try foreign.stateOf(tree, self.reader, index, if (self.lists_moved) &self.builder.unreached else null);
         it = tree.children(index);
@@ -361,8 +361,7 @@ const Pass = struct {
         // object and all its containers (LayoutObject::MarkContainerChainForLayout,
         // RenderObject::markContainingBlocksForLayout), and lay out from the top.
         tree.mark(at);
-        const rooted = try self.rooted.getOrPut(self.scratch, at);
-        if (!rooted.found_existing) try self.roots.append(self.scratch, at);
+        if (try self.rooted.add(self.scratch, at)) try self.roots.append(self.scratch, at);
     }
 
     /// The box whose generated level `index` is part of: the one whose
@@ -550,27 +549,33 @@ const Pass = struct {
     fn planChildChanges(self: *Pass) Error!void {
         const reports = self.doc.reports.items;
         var any = false;
-        for (reports) |report| switch (report.reason) {
-            .tree => self.doc.lists_moved = true,
-            .inserted, .removed => {
-                self.doc.lists_moved = true;
-                if (report.child.id != 0) any = true;
+        // How many are of a child list, and the last of them.
+        var of_lists: usize = 0;
+        var last: *root_mod.Report = undefined;
+        for (reports) |*report| switch (report.reason) {
+            .tree, .inserted, .removed => {
+                of_lists += 1;
+                last = report;
+                if (report.reason != .tree and report.child.id != 0) any = true;
             },
             else => {},
         };
+        if (of_lists != 0) self.doc.lists_moved = true;
         self.lists_moved = self.doc.lists_moved;
         if (!any or self.doc.children_planned) return;
         self.doc.children_planned = true;
+        // One change alone, which most batches are, has no other to be told from.
+        if (of_lists == 1) {
+            const level = self.levelNamed(last.*);
+            for (reports) |*report| report.alone = false;
+            last.alone = (level.box != none or level.node != 0) and self.isAttachedOrOut(last.*);
+            return;
+        }
         const levels = try self.scratch.alloc(Level, reports.len);
         var changes: std.AutoHashMapUnmanaged(Level, u32) = .empty;
         var named: std.AutoHashMapUnmanaged(u64, u32) = .empty;
         for (reports, levels) |report, *level| {
-            level.* = switch (report.reason) {
-                .inserted => if (report.child.id == 0) .{} else self.insertionLevel(report),
-                .removed => if (report.child.id == 0) .{} else self.removalLevel(report),
-                .tree => self.levelOf(report.node),
-                else => .{},
-            };
+            level.* = self.levelNamed(report);
             if (level.box == none and level.node == 0) continue;
             const count = try changes.getOrPut(self.scratch, level.*);
             count.value_ptr.* = if (count.found_existing) count.value_ptr.* + 1 else 1;
@@ -579,10 +584,24 @@ const Pass = struct {
             times.value_ptr.* = if (times.found_existing) times.value_ptr.* + 1 else 1;
         }
         for (reports, levels) |*report, level| report.alone = switch (report.reason) {
-            .inserted, .removed => report.child.id != 0 and (changes.get(level) orelse 0) == 1 and (named.get(report.child.id) orelse 0) == 1 and
-                (report.reason == .inserted or !self.isUnderBox(report.child)),
+            .inserted, .removed => report.child.id != 0 and (changes.get(level) orelse 0) == 1 and (named.get(report.child.id) orelse 0) == 1 and self.isAttachedOrOut(report.*),
             else => false,
         };
+    }
+
+    /// The level whose children `report` changes; none for one that changes no child list, or names no child.
+    fn levelNamed(self: *Pass, report: root_mod.Report) Level {
+        return switch (report.reason) {
+            .inserted => if (report.child.id == 0) .{} else self.insertionLevel(report),
+            .removed => if (report.child.id == 0) .{} else self.removalLevel(report),
+            .tree => self.levelOf(report.node),
+            else => .{},
+        };
+    }
+
+    /// Whether the child of `report` came, or went and is in nothing that has a box now.
+    fn isAttachedOrOut(self: *Pass, report: root_mod.Report) bool {
+        return report.reason == .inserted or !self.isUnderBox(report.child);
     }
 
     // ------------------------------------------------------------------
@@ -1189,8 +1208,7 @@ const Pass = struct {
     /// box value (a colour) changes nothing; what decides the box
     /// generates it again; the rest lays it out again.
     fn recheck(self: *Pass, node: LayoutNode) Error!void {
-        const seen = try self.checked.getOrPut(self.scratch, node.id);
-        if (seen.found_existing) return;
+        if (!try self.checked.add(self.scratch, node.id)) return;
         const index = self.tree.of(node) orelse return self.unboxedChanged(node, .style);
         if (!try self.stands(index)) return;
         if (try self.check(index)) try self.regenerate(index);
@@ -1954,7 +1972,7 @@ const Pass = struct {
                 if (other.id == 0 or !self.isMadeWith(index, self.reader.parent(other))) continue;
                 slot.* = .none;
                 const at = tree.of(other) orelse continue;
-                if ((try self.checked.getOrPut(self.scratch, other.id)).found_existing or !try self.check(at)) continue;
+                if (!try self.checked.add(self.scratch, other.id) or !try self.check(at)) continue;
                 try self.remade.put(self.scratch, other);
                 again = true;
             }
@@ -2007,8 +2025,7 @@ const Pass = struct {
             if (!read.found_existing) another = try self.anotherByAttributes(index);
         }
         if (!self.restyled.contains(node.id)) return another;
-        const seen = try self.checked.getOrPut(self.scratch, node.id);
-        if (seen.found_existing) return another;
+        if (!try self.checked.add(self.scratch, node.id)) return another;
         return try self.check(index) or another;
     }
 

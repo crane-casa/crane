@@ -65,6 +65,7 @@ const replaced_mod = @import("replaced.zig");
 const text_metrics = @import("text_metrics.zig");
 const grid_mod = @import("grid.zig");
 const columns_mod = @import("columns.zig");
+const Few = @import("few.zig").Few;
 const date_fields = replaced_mod.date_fields;
 const style_mod = @import("style.zig");
 const moved_mod = @import("moved.zig");
@@ -2586,7 +2587,7 @@ pub const Builder = struct {
     read: ?*ReadStyles = null,
     /// Takes each node whose style is read for a level: a report of its style
     /// has nothing more to say in the pass (incremental.zig `Pass.checked`).
-    seen: ?*std.AutoHashMapUnmanaged(u64, void) = null,
+    seen: ?*Few(u64) = null,
     /// Something went elsewhere in the batch that the pass reads (`foreignIn`).
     moved: bool = false,
     /// A foreignObject was left out of its drawing, since an element around it has a box
@@ -3284,7 +3285,7 @@ pub const Builder = struct {
                 const read = try self.styleOf(child);
                 if (self.seen) |seen| {
                     errdefer if (read) |style| self.tree.styles.release(self.allocator, style);
-                    try seen.put(self.reader.scratch, child.id, {});
+                    _ = try seen.add(self.reader.scratch, child.id);
                 }
                 const style = read orelse {
                     self.noBox(child);
