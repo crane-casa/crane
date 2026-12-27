@@ -37,8 +37,9 @@ pub const Zones = struct {
         var room: Outline = .{};
         defer room.deinit(allocator);
         var edge: Edge = .{ .allocator = allocator, .font = font, .room = &room };
-        if (font.glyphOf(0x4E00) != 0) return .{ .kind = .ideographs };
         const x = try edge.of('x', .top);
+        // (A font of boxes, such as Ahem, has the same box there: a line in the middle is what an ideograph is.)
+        if (font.glyphOf(0x4E00) != 0 and (x == 0 or @abs(try edge.of(0x4E00, .top) - x) > 0.001 or @abs(try edge.of(0x4E00, .bottom) - try edge.of('x', .bottom)) > 0.001)) return .{ .kind = .ideographs };
         if (x == 0) {
             // Letters that stand for the others of their script: Georgian, Armenian, Ethiopic, Tamil, Telugu, Bengali, Devanagari, Thai, Khmer and Myanmar.
             for ([_]u21{ 0x10D0, 0x561, 0x1200, 0x0B95, 0x0C05, 0x995, 0x915, 0xE01, 0x1780, 0x1000 }) |character| {

@@ -126,7 +126,7 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platfo
     reader.boxesMade(document);
     // (Nobody has said where the lines are of what was laid out while there were no columns:
     // columns.zig.)
-    if (pass.tree.has_columns and !had_columns or pass.tree.has_run_ins) return error.Whole;
+    if (pass.tree.has_columns and !had_columns or pass.tree.has_run_ins or pass.tree.has_rubies) return error.Whole;
     for (try table_borders.resolveAll(pass.tree, allocator, scratch)) |index| try pass.markLayout(index);
     // The fragments of the boxes that went, before the new ones' are added.
     try pass.tree.compactFragments(allocator);

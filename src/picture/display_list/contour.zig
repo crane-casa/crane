@@ -9,6 +9,10 @@ const Error = @import("builder.zig").Error;
 const V = [2]f64;
 
 const inf = std.math.inf(f64);
+const tiny = 1e-6;
+
+/// A corner's curve has no more pieces.
+const most_steps = 96;
 
 pub const Contour = struct {
     /// The border box, and its radii as they are used.
@@ -24,7 +28,7 @@ pub const Contour = struct {
         return out;
     }
 
-    /// 3.9.4.2, "the border contour path", added to the path that is being made.
+    /// 3.9.4.2, "the border contour path", added to the path that is being made: the edge's rectangle without what each corner cuts out of it.
     pub fn addTo(self: *const Contour, to: *root.Builder) Error!void {
         const r = &self.outer.rect;
         const top = r.y + self.insets[0];
@@ -32,7 +36,6 @@ pub const Contour = struct {
         const bottom = @as(f64, r.y) + r.height - self.insets[2];
         const left = r.x + self.insets[3];
         if (right <= left or bottom <= top) return;
-        var pen: Pen = .{ .to = to };
         const size: V = .{ r.width, r.height };
         // Each corner from where it begins, with the clock: which way its first side comes from, and which way its second one goes.
         const corners = [4]struct { usize, V, V, V }{
@@ -41,18 +44,29 @@ pub const Contour = struct {
             .{ 3, .{ left, bottom }, .{ 1, 0 }, .{ 0, -1 } },
             .{ 0, .{ left, top }, .{ 0, 1 }, .{ 1, 0 } },
         };
-        for (corners) |one| {
+        var pens: [4]Pen = undefined;
+        for (corners, &pens) |one, *pen| {
             const which, const corner, const v3, const v2 = one;
             const radius: V = .{ self.outer.radii[which].x, self.outer.radii[which].y };
             const across = self.insets[if (which == 0 or which == 3) 3 else 1];
             const down = self.insets[if (which < 2) 0 else 2];
             // "adjustedInset": what the radius is less there than it was, for an edge outside of the border's with a corner that is hardly round.
             const adjusted: V = .{ radius[0] - grown(radius, 0, size, -across), radius[1] - grown(radius, 1, size, -down) };
-            const starts_down = v3[0] == 0;
-            const start: usize = if (starts_down) 0 else 1;
-            try pen.corner(radius[start], radius[start ^ 1], adjusted[start], adjusted[start ^ 1], corner, v3, v2, self.shapes[which]);
+            const start: usize = if (v3[0] == 0) 0 else 1;
+            pen.* = .{};
+            pen.corner(radius[start], radius[start ^ 1], adjusted[start], adjusted[start ^ 1], corner, v3, v2, self.shapes[which]);
+            pen.keepInside(corner, v3, v2);
         }
-        if (pen.is_open) try to.close();
+        // (Two corners that meet are cut where they do.)
+        for (0..4) |i| pens[i].join(&pens[(i + 1) % 4]);
+        var is_open = false;
+        for (&pens) |*pen| for (pen.points[pen.first..pen.count]) |p| {
+            const x: f32 = @floatCast(p[0]);
+            const y: f32 = @floatCast(p[1]);
+            if (is_open) try to.lineTo(x, y) else try to.moveTo(x, y);
+            is_open = true;
+        };
+        if (is_open) try to.close();
     }
 };
 
@@ -74,19 +88,82 @@ pub fn halfCorner(k: f64) f64 {
     return if (k < 0) 1 - convex else convex;
 }
 
+/// The edge of one corner, from the side before it to the one behind it.
 const Pen = struct {
-    to: *root.Builder,
-    is_open: bool = false,
+    points: [most_steps + 12]V = undefined,
+    first: usize = 0,
+    count: usize = 0,
 
-    fn line(self: *Pen, p: V) Error!void {
-        const x: f32 = @floatCast(p[0]);
-        const y: f32 = @floatCast(p[1]);
-        if (self.is_open) try self.to.lineTo(x, y) else try self.to.moveTo(x, y);
-        self.is_open = true;
+    fn line(self: *Pen, p: V) void {
+        if (self.count != 0 and self.points[self.count - 1][0] == p[0] and self.points[self.count - 1][1] == p[1]) return;
+        self.points[self.count] = p;
+        self.count += 1;
+    }
+
+    /// Leaves of it what is within the two sides that meet in `corner`: from where it comes in over the first one to where it goes out over the second.
+    fn keepInside(self: *Pen, corner_: V, v3: V, v2: V) void {
+        const points = self.points[0..self.count];
+        // How far from the first side each is, to the inside, and how far from the second.
+        const deep = struct {
+            fn deep(p: V, from: V, way: V) f64 {
+                return (p[0] - from[0]) * way[0] + (p[1] - from[1]) * way[1];
+            }
+        }.deep;
+        var begin: usize = 0;
+        for (points, 0..) |p, i| if (deep(p, corner_, v2) < -tiny) {
+            begin = i + 1;
+        };
+        if (begin >= points.len) return self.only(corner_);
+        if (begin != 0) {
+            begin -= 1;
+            const a = points[begin];
+            const b = points[begin + 1];
+            const from = deep(a, corner_, v2);
+            const to = deep(b, corner_, v2);
+            points[begin] = plus(a, .{ b[0] - a[0], b[1] - a[1] }, -from / (to - from));
+        }
+        var end = points.len;
+        for (points[begin..], begin..) |p, i| if (deep(p, corner_, v3) < -tiny) {
+            end = i;
+            break;
+        };
+        if (end == begin) return self.only(corner_);
+        if (end != points.len) {
+            const a = points[end - 1];
+            const b = points[end];
+            const from = deep(a, corner_, v3);
+            const to = deep(b, corner_, v3);
+            points[end] = plus(a, .{ b[0] - a[0], b[1] - a[1] }, from / (from - to));
+            end += 1;
+        }
+        self.first = begin;
+        self.count = end;
+    }
+
+    fn only(self: *Pen, p: V) void {
+        self.points[0] = p;
+        self.first = 0;
+        self.count = 1;
+    }
+
+    /// Where the edges of two corners beside one another cross, the one ends and the other begins.
+    fn join(self: *Pen, next: *Pen) void {
+        const a = self.points[self.first..self.count];
+        const b = next.points[next.first..next.count];
+        if (a.len < 2 or b.len < 2) return;
+        for (0..a.len - 1) |i| for (0..b.len - 1) |k| {
+            const j = b.len - 2 - k;
+            const at = segments(a[i], a[i + 1], b[j], b[j + 1]) orelse continue;
+            self.points[self.first + i + 1] = at;
+            self.count = self.first + i + 2;
+            next.first += j;
+            next.points[next.first] = at;
+            return;
+        };
     }
 
     /// "The border-aligned corner clip-out path": what is outside of the corner, of which the edge goes along the inner side. The names are the text's.
-    fn corner(self: *Pen, start_radius: f64, end_radius: f64, start_inset: f64, end_inset: f64, target: V, v3: V, v2: V, k: f64) Error!void {
+    fn corner(self: *Pen, start_radius: f64, end_radius: f64, start_inset: f64, end_inset: f64, target: V, v3: V, v2: V, k: f64) void {
         if (start_radius <= 0 or end_radius <= 0 or k == inf) return self.line(target);
         const original = plus(plus(target, v3, -end_inset), v2, -start_inset);
         const original_start = plus(original, v3, end_radius);
@@ -128,42 +205,42 @@ const Pen = struct {
             if (-end_inset >= start_radius) own = onSegment(miter_start, start, miter_end, end);
             if (-start_inset >= end_radius and own == null) own = onSegment(miter_end, end, miter_start, start);
         }
-        try self.line(miter_start);
+        self.line(miter_start);
         if (own) |at| {
-            try self.line(at);
+            self.line(at);
         } else if (k == -inf) {
-            try self.line(start);
-            try self.line(center);
-            try self.line(end);
+            self.line(start);
+            self.line(center);
+            self.line(end);
         } else if (k > 0 or k <= -1) {
-            try self.line(start);
+            self.line(start);
             const n = std.math.pow(f64, 2, @abs(k));
             const middle = if (k < 0) outer else center;
             const steps = stepsOf(start, end);
             for (1..steps) |i| {
                 // (By the angle, so that no two of them are far from one another where it turns.)
                 const angle = std.math.pi / 2.0 * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(steps));
-                try self.line(mapped(std.math.pow(f64, @sin(angle), 2 / n), std.math.pow(f64, @cos(angle), 2 / n), start, end, middle));
+                self.line(mapped(std.math.pow(f64, @sin(angle), 2 / n), std.math.pow(f64, @cos(angle), 2 / n), start, end, middle));
             }
-            try self.line(end);
+            self.line(end);
         } else {
-            try self.line(start);
+            self.line(start);
             if (k < 0) {
                 const middle = crossing(start, start_tangent, end, end_tangent) orelse start;
                 const steps = stepsOf(start, end);
                 for (1..steps) |i| {
                     const t = @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(steps));
-                    try self.line(mapped(1 - @sqrt(1 - t), 1 - @sqrt(t), start, end, middle));
+                    self.line(mapped(1 - @sqrt(1 - t), 1 - @sqrt(t), start, end, middle));
                 }
             }
-            try self.line(end);
+            self.line(end);
         }
-        try self.line(miter_end);
+        self.line(miter_end);
     }
 };
 
 fn stepsOf(a: V, b: V) usize {
-    return @intFromFloat(std.math.clamp(@ceil(@sqrt(std.math.hypot(b[0] - a[0], b[1] - a[1])) * 3), 8, 96));
+    return @intFromFloat(std.math.clamp(@ceil(@sqrt(std.math.hypot(b[0] - a[0], b[1] - a[1])) * 3), 8, most_steps));
 }
 
 /// "mapPointToCorner".
@@ -194,6 +271,16 @@ fn crossing(p: V, u: V, q: V, v: V) ?V {
     if (@abs(d) < 1e-9) return null;
     const t = ((q[0] - p[0]) * v[1] - (q[1] - p[1]) * v[0]) / d;
     return plus(p, u, t);
+}
+
+/// Where the piece from `a` to `b` meets that from `c` to `d`.
+fn segments(a: V, b: V, c: V, d: V) ?V {
+    const at = onSegment(a, b, c, d) orelse return null;
+    const u: V = .{ d[0] - c[0], d[1] - c[1] };
+    const long = dot(u, u);
+    if (long == 0) return null;
+    const t = dot(.{ at[0] - c[0], at[1] - c[1] }, u) / long;
+    return if (t >= 0 and t <= 1) at else null;
 }
 
 /// Where the piece from `a` to `b` meets the line through `c` and `d`.
