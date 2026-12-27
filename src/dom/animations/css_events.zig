@@ -219,10 +219,11 @@ pub fn isToTell(animation: *const model.Animation) bool {
 /// Whether `update` has an event to queue, but that of a cancel, or `finished` is to be resolved.
 fn hasNews(animation: *const model.Animation, state: *const State) bool {
     if (state.kind == .animation and animation.hasPendingTask()) return false;
-    const now = currentPhase(animation, state);
+    const at = if (animation.effectModel()) |effect| effect.computed() else null;
+    const now = currentPhase(animation, state, if (at) |found| found.phase else null);
     if (now == .idle) return false;
     if (now != state.previous_phase) return true;
-    if (now == .active) return state.previous_iteration != if (animation.effectModel()) |effect| effect.computed().current_iteration else null;
+    if (now == .active) return state.previous_iteration != if (at) |found| found.current_iteration else null;
     return animation.playState() == .finished and !animation.finished.isResolved();
 }
 
