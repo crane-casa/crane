@@ -145,7 +145,7 @@ pub const Asked = struct {
         box.whole = rectOf(what.whole);
         box.is_cut = if (what.on_lines) .{ false, !what.ends, false, !what.begins } else .{ !what.begins, false, !what.ends, false };
         box.window = rectOf(what.viewport);
-        return .{ .style = style, .box = box, .to = self.to, .scratch = self.scratch, .gap = rectOf(what.gap), .pictures = .{ .context = @constCast(self), .find = findPicture, .draw = drawPicture } };
+        return .{ .style = style, .box = box, .to = self.to, .scratch = self.scratch, .gap = rectOf(what.gap), .has_edges = what.has_edges, .pictures = .{ .context = @constCast(self), .find = findPicture, .draw = drawPicture } };
     }
 
     fn findPicture(context: ?*anyopaque, url: *const css.style_values.ResourceUrl, to: *dl.Builder) box_picture.Error!?box_picture.Picture {
@@ -207,6 +207,7 @@ pub fn paint(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
         .outline => try it.outline(),
         .contents => if (control) |kind| try control_paint.contents(&it, asked.node, kind) else try contents(asked, style),
         .marker => try besideItem(asked, &it),
+        .edge => try it.side(asked.what.side),
         .group => {
             const cut = try clip(asked, style);
             return cut + try it.group();

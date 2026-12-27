@@ -22,6 +22,7 @@ const page_text = @import("page_text.zig");
 const replaced = @import("replaced.zig");
 const scroll_mod = @import("scroll.zig");
 const style_mod = @import("style.zig");
+const table_borders = @import("table_borders.zig");
 const text_metrics = @import("text_metrics.zig");
 const Corners = @import("corners.zig").Corners;
 const DocumentLayout = @import("root.zig").DocumentLayout;
@@ -94,12 +95,54 @@ pub const Painter = struct {
         if (self.tree.root == box_tree.none) return;
         const root = self.tree.root;
         _ = try self.ask(root, .canvas, self.canvas, .{ .whole = try self.placeOf(root) });
-        for (order) |index| try self.one(index);
+        const last = try self.lastCells(order);
+        for (order, 0..) |index, at| {
+            try self.one(index);
+            // The borders that two cells share are over the backgrounds of both, and under what is in them.
+            if (last.get(at)) |table| try self.tableEdges(table);
+        }
         for (self.outlines.items) |index| {
             try self.open(try self.under(index));
             try self.decorate(index, .outline);
         }
         try self.close(0);
+    }
+
+    /// The tables whose borders collapse (table_borders.zig), each by the place in `order` of the last of its cells.
+    fn lastCells(self: *Painter, order: []const Index) Allocator.Error!std.AutoHashMapUnmanaged(usize, Index) {
+        var out: std.AutoHashMapUnmanaged(usize, Index) = .empty;
+        const tree = self.tree;
+        if (tree.collapsing.count() == 0) return out;
+        var last: std.AutoHashMapUnmanaged(Index, usize) = .empty;
+        for (order, 0..) |index, at| if (tree.get(index).part() == .cell) {
+            const table = tree.tableOf(index) orelse continue;
+            if (tree.collapsing.contains(table)) try last.put(self.scratch(), table, at);
+        };
+        var it = last.iterator();
+        while (it.next()) |entry| try out.put(self.scratch(), entry.value_ptr.*, entry.key_ptr.*);
+        return out;
+    }
+
+    fn tableEdges(self: *Painter, table: Index) Error!void {
+        const Places = struct {
+            painter: *const Painter,
+
+            pub fn of(places: @This(), index: Index) Allocator.Error!Rect {
+                return places.painter.placeOf(index);
+            }
+        };
+        for (try table_borders.strips(self.tree, self.doc_allocator, self.scratch(), table, Places{ .painter = self })) |*strip| {
+            const node = self.tree.get(strip.box).node;
+            if (node.id == 0) continue;
+            _ = try self.askOf(node, .{ .part = .edge, .box = strip.rect, .whole = strip.rect, .viewport = self.window(), .side = strip.side });
+        }
+    }
+
+    /// Whether the borders of box `index` are drawn with its table's (`tableEdges`).
+    fn hasEdges(self: *const Painter, index: Index) bool {
+        if (self.tree.collapsing.count() == 0) return false;
+        if (self.tree.collapsing.contains(index)) return true;
+        return self.tree.get(index).part() == .cell and self.tree.collapsing.contains(self.tree.tableOf(index) orelse return false);
     }
 
     fn one(self: *Painter, index: Index) Error!void {
@@ -226,6 +269,7 @@ pub const Painter = struct {
             .ends = piece.ends,
             .on_lines = piece.on_lines,
             .gap = piece.gap,
+            .has_edges = part == .box and self.hasEdges(index),
             .viewport = self.window(),
         };
         return self.askOf(box.node, what);
