@@ -7,6 +7,7 @@ const geometry = @import("geometry.zig");
 const canvases = @import("canvas.zig");
 const pictures = @import("pictures.zig");
 const pixels = @import("pixels.zig");
+const changesBeside = @import("modes.zig").changesBeside;
 const Allocator = std.mem.Allocator;
 const Box = geometry.Box;
 const Matrix = geometry.Matrix;
@@ -85,6 +86,12 @@ pub const Player = struct {
                     if (canvas.isAllClipped()) hidden = 1;
                 },
                 .layer => |layer| {
+                    if (layer.opacity == 0 and !changesBeside(layer.mode)) {
+                        // An overlay that waits to be seen.
+                        try canvas.save();
+                        hidden = 1;
+                        continue;
+                    }
                     try canvas.beginLayer(&.{ .bounds = layer.bounds, .opacity = layer.opacity, .mode = layer.mode, .filters = dl.some(t.filters, layer.filters), .backdrop = dl.some(t.filters, layer.backdrop_filters) });
                     if (canvas.isAllClipped()) hidden = 1;
                 },

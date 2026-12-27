@@ -7,6 +7,7 @@ const std = @import("std");
 const dl = @import("display_list");
 const geometry = @import("geometry.zig");
 const blurs = @import("blur.zig");
+const pixels = @import("pixels.zig");
 const Canvas = @import("canvas.zig").Canvas;
 const Pen = @import("shapes.zig").Pen;
 const Allocator = std.mem.Allocator;
@@ -28,7 +29,7 @@ pub const Dark = union(enum) {
                 most = @max(most, r.x * @abs(m[0] + m[1]), r.y * @abs(m[3] + m[4]));
             };
             // Corners that are small against the blur are nothing to it: less than 1 of 255.
-            if (most <= 0.3 * sigma or most == 0) return .{ .straight = .{
+            if (most <= 0.3 * sigma or most == 0 or box.isEmpty()) return .{ .straight = .{
                 .across = try sums(scratch, box.left, box.right, area.left, area.width(), sigma),
                 .down = try sums(scratch, box.top, box.bottom, area.top, area.height(), sigma),
                 .left = area.left,
@@ -64,8 +65,8 @@ pub const Dark = union(enum) {
     pub fn row(self: *const Dark, y: i32, x: i32, out: []u8) void {
         switch (self.*) {
             .straight => |*s| {
-                const down = s.down[@intCast(y - s.top)] * 255;
-                for (out, s.across[@intCast(x - s.left)..][0..out.len]) |*to, across| to.* = @intFromFloat(@max(0, @min(255, across * down)) + 0.5);
+                const down = s.down[@intCast(y - s.top)];
+                for (out, s.across[@intCast(x - s.left)..][0..out.len]) |*to, across| to.* = pixels.byteOf(across * down);
             },
             .picture => |*p| p.row(y, x, out),
         }
@@ -158,7 +159,7 @@ const Picture = struct {
         var bytes: []u8 = &.{};
         if (times == 1) {
             bytes = try scratch.alloc(u8, amounts.len);
-            for (bytes, amounts) |*to, amount| to.* = byteOf(amount);
+            for (bytes, amounts) |*to, amount| to.* = pixels.byteOf(amount);
         }
         return .{ .amounts = amounts, .bytes = bytes, .width = width, .height = height, .left = area.left, .top = area.top, .times = times };
     }
@@ -204,7 +205,7 @@ const Picture = struct {
             const k: i32 = @intFromFloat(before);
             const one = self.pick(k, j) + (self.pick(k + 1, j) - self.pick(k, j)) * (across - before);
             const two = self.pick(k, j + 1) + (self.pick(k + 1, j + 1) - self.pick(k, j + 1)) * (across - before);
-            to.* = byteOf(one + (two - one) * (down - above));
+            to.* = pixels.byteOf(one + (two - one) * (down - above));
         }
     }
 
@@ -226,9 +227,5 @@ const Picture = struct {
     fn pick(self: *const Picture, x: i32, y: i32) f32 {
         if (x < 0 or y < 0 or x >= self.width or y >= self.height) return 0;
         return self.amounts[@as(usize, @intCast(y)) * self.width + @as(usize, @intCast(x))];
-    }
-
-    fn byteOf(amount: f32) u8 {
-        return @intFromFloat(@max(0, @min(1, amount)) * 255 + 0.5);
     }
 };

@@ -62,14 +62,9 @@ pub const Source = struct {
     inline fn pixelAt(self: *const Source, x: i32, y: i32) Pixel {
         const bytes = self.bytesAt(x, y);
         if (self.is_opaque or self.is_multiplied or bytes[3] == 255) return @bitCast(bytes);
-        return narrow(self.partsOf(bytes));
+        return pixels.narrowed(self.partsOf(bytes));
     }
 };
-
-inline fn narrow(parts: Exact) Pixel {
-    const whole: @Vector(4, i32) = @intFromFloat(parts + @as(Exact, @splat(0.5)));
-    return @bitCast(@as(@Vector(4, u8), @intCast(whole)));
-}
 
 /// A picture that lies straight: each row of it is a row of the picture made shorter or longer, or some of them together.
 pub const Straight = struct {
@@ -112,7 +107,7 @@ pub const Straight = struct {
                 @memcpy(std.mem.sliceAsBytes(out), bytes);
                 if (!source.is_opaque and !source.is_multiplied) for (out) |*to| {
                     const own: [4]u8 = @bitCast(to.*);
-                    if (own[3] != 255) to.* = narrow(source.partsOf(own));
+                    if (own[3] != 255) to.* = pixels.narrowed(source.partsOf(own));
                 };
                 return out;
             }
@@ -121,7 +116,7 @@ pub const Straight = struct {
         }
         const down = self.down.of(below);
         if (down.weights.len == 1) {
-            for (out, self.line(down.first)[first..][0..out.len]) |*to, parts| to.* = narrow(parts);
+            for (out, self.line(down.first)[first..][0..out.len]) |*to, parts| to.* = pixels.narrowed(parts);
             return out;
         }
         const sum = self.sum[first..][0..out.len];
@@ -133,7 +128,7 @@ pub const Straight = struct {
             } else if (i + 1 < down.weights.len) {
                 for (sum, parts) |*to, p| to.* += p * w;
             } else for (out, sum, parts) |*to, s, p| {
-                to.* = narrow(s + p * w);
+                to.* = pixels.narrowed(s + p * w);
             }
         }
         return out;
@@ -147,30 +142,29 @@ pub const Straight = struct {
         to.row = at;
         const source = &self.source;
         const long = @as(usize, source.width) * 4;
-        const bytes = source.bytes[@as(usize, @intCast(at)) * long ..][0..long];
-        if (source.is_opaque or source.is_multiplied) summed(true, &self.across, bytes, to.parts) else summed(false, &self.across, bytes, to.parts);
+        const row_of_it = std.mem.bytesAsSlice([4]u8, source.bytes[@as(usize, @intCast(at)) * long ..][0..long]);
+        if (source.is_opaque or source.is_multiplied) summed(true, &self.across, row_of_it, to.parts) else summed(false, &self.across, row_of_it, to.parts);
         return to.parts;
     }
 
-    fn summed(comptime as_it_is: bool, taps: *const Taps, bytes: []const u8, out: []Exact) void {
+    fn summed(comptime as_it_is: bool, taps: *const Taps, own: []const [4]u8, out: []Exact) void {
         const part = struct {
-            inline fn part(own: [4]u8) Exact {
-                const parts: Exact = @floatFromInt(@as(@Vector(4, u8), own));
+            inline fn part(bytes: [4]u8) Exact {
+                const parts: Exact = @floatFromInt(@as(@Vector(4, u8), bytes));
                 if (as_it_is) return parts;
                 const alpha = parts[3] * (1.0 / 255.0);
                 return parts * Exact{ alpha, alpha, alpha, 1 };
             }
         }.part;
         if (taps.is_nearest) {
-            for (out, taps.first) |*to, x| to.* = part(bytes[@as(usize, @intCast(x)) * 4 ..][0..4].*);
+            for (out, taps.first) |*to, x| to.* = part(own[@intCast(x)]);
             return;
         }
         var begin: usize = 0;
         for (out, taps.first, taps.starts[1..]) |*to, first, end| {
             const weights = taps.weights[begin..end];
-            const own = bytes[@as(usize, @intCast(first)) * 4 ..][0 .. weights.len * 4];
             var sum: Exact = @splat(0);
-            for (weights, 0..) |weight, i| sum += part(own[i * 4 ..][0..4].*) * @as(Exact, @splat(weight));
+            for (weights, own[@intCast(first)..][0..weights.len]) |weight, bytes| sum += part(bytes) * @as(Exact, @splat(weight));
             to.* = sum;
             begin = end;
         }
@@ -299,7 +293,7 @@ pub const Aslant = struct {
             }
             if (self.sampling == .nearest) n = 1;
             if (n == 1) {
-                to.* = narrow(self.sample(self.back.apply(middle)));
+                to.* = pixels.narrowed(self.sample(self.back.apply(middle)));
                 continue;
             }
             var sum: Exact = @splat(0);
@@ -307,7 +301,7 @@ pub const Aslant = struct {
             for (0..n) |k| for (0..n) |l| {
                 sum += self.sample(self.back.apply(.{ .x = middle.x - 0.5 + (@as(f64, @floatFromInt(l)) + 0.5) * each, .y = middle.y - 0.5 + (@as(f64, @floatFromInt(k)) + 0.5) * each }));
             };
-            to.* = narrow(sum * @as(Exact, @splat(@floatCast(each * each))));
+            to.* = pixels.narrowed(sum * @as(Exact, @splat(@floatCast(each * each))));
         }
     }
 

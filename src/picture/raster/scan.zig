@@ -12,6 +12,7 @@ const std = @import("std");
 const sorting = @import("sorting");
 const dl = @import("display_list");
 const geometry = @import("geometry.zig");
+const pixels = @import("pixels.zig");
 const Allocator = std.mem.Allocator;
 const Box = geometry.Box;
 const P = geometry.P;
@@ -475,8 +476,8 @@ pub const Scan = struct {
     }
 };
 
-fn amountOf(sum: f32) u8 {
-    return @intFromFloat(@min(@abs(sum), 1) * 255 + 0.5);
+inline fn amountOf(sum: f32) u8 {
+    return pixels.byteOf(@abs(sum));
 }
 
 const testing = std.testing;

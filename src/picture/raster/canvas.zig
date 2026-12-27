@@ -340,7 +340,8 @@ pub const Canvas = struct {
         const tiles: Tiles = .{ .pixels = other.pixels, .box = other.box, .repeats = false };
         self.scan.begin(box);
         try self.addRoundRect(&.{ .rect = how.bounds }, .snapped);
-        var own: Brush = .{ .canvas = self, .source = .{ .instead = &tiles } };
+        // (As far as the sheet itself is seen: Filter Effects 2.)
+        var own: Brush = .{ .canvas = self, .source = .{ .instead = &tiles }, .amount = amountOf(how.opacity) };
         return self.scan.finish(.nonzero, &own);
     }
 
