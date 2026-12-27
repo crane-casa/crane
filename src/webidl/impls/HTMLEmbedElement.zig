@@ -54,6 +54,11 @@ fn getInternal(instance: *runtime.Instance) ?*InternalState {
     return Own.get(instance);
 }
 
+/// dom.image_sources: the image that the embed represents.
+fn pictureOf(instance: *runtime.Instance) ?*const dom.style.engine.available_images.Image {
+    return (getInternal(instance) orelse return null).content.image;
+}
+
 /// `dom.teardown_sweeps`: the record of every embed element of `scope` no
 /// deinit reached.
 fn sweepRemaining(scope: *runtime.BrowserScope) void {
@@ -66,6 +71,7 @@ pub fn installHooks() void {
     // "Has its src attribute set, changed, or removed or its type attribute
     // set, changed, or removed".
     dom.attribute_change_steps.install("embed", InternalState.node_steps.attribute_changed.?);
+    dom.image_sources.installEmbedded(.embed_picture, &pictureOf);
     dom.teardown_sweeps.install(.element_types, &sweepRemaining);
 }
 

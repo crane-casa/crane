@@ -132,6 +132,9 @@ pub const Implementation = struct {
     /// HTMLInputElement: the same of an image button (HTML 4.10.5.1.19).
     button_picture_size: ?*const fn (input: *runtime.Instance) ?Picture = null,
     button_instead: ?*const fn (input: *runtime.Instance) Instead = null,
+    /// HTMLObjectElement and HTMLEmbedElement: the image that one of them represents (HTML 4.8.6, 4.8.7).
+    object_picture: ?*const fn (object: *runtime.Instance) ?*const available_images.Image = null,
+    embed_picture: ?*const fn (embed: *runtime.Instance) ?*const available_images.Image = null,
     /// HTMLVideoElement: the same of a poster frame (HTML 4.8.8).
     poster_size: ?*const fn (video: *runtime.Instance) ?Picture = null,
     /// HTMLCanvasElement: its usability as an image source - its bitmap.
@@ -235,6 +238,17 @@ pub fn svgPictureSize(image: *runtime.Instance) ?[2]u32 {
 pub fn installImageButton(picture_size: *const fn (*runtime.Instance) ?Picture, instead: *const fn (*runtime.Instance) Instead) void {
     implementation.installField("button_instead", instead);
     implementation.installField("button_picture_size", picture_size);
+}
+
+/// HTMLObjectElement's installHooks, and HTMLEmbedElement's.
+pub fn installEmbedded(comptime which: enum { object_picture, embed_picture }, picture: *const fn (*runtime.Instance) ?*const available_images.Image) void {
+    implementation.installField(@tagName(which), picture);
+}
+
+/// The image that `element`, an object or an embed element, represents, BORROWED; null for one that shows something else.
+pub fn embeddedPicture(element: *runtime.Instance, comptime which: enum { object, embed }) ?*const available_images.Image {
+    const step = (if (which == .object) implementation.read().object_picture else implementation.read().embed_picture) orelse return null;
+    return step(element);
 }
 
 pub fn installVideoElement(poster_size: *const fn (video: *runtime.Instance) ?Picture) void {

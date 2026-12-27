@@ -2047,7 +2047,12 @@ fn naturalSize(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Natur
     if (resolved.pseudo != .none) return .{};
     noteAttributesRead(resolved);
     const data = element_data.of(resolved.node) orelse return .{};
-    if (std.mem.eql(u8, data.localName(), "object")) return .{ .nested_content = embedded_rendering.representsNestedContent(resolved.node) };
+    // HTML 15.4.1: "An object element that represents an image [...] is expected to be treated as a replaced element", and so is an embed.
+    if (data.name.is(.html, "object")) {
+        if (embedded_rendering.representsNestedContent(resolved.node)) return .{ .nested_content = true };
+        return image_sources.Picture.of(image_sources.embeddedPicture(resolved.node, .object) orelse return .{}).natural();
+    }
+    if (data.name.is(.html, "embed")) return image_sources.Picture.of(image_sources.embeddedPicture(resolved.node, .embed) orelse return .{}).natural();
     // HTML 15.5.12: an image button whose image is there "is expected to be
     // treated as a replaced element", with that image's natural dimensions.
     if (std.mem.eql(u8, data.localName(), "input")) {

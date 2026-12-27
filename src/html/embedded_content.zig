@@ -75,6 +75,8 @@ const IFrameIntegration = html_core.IFrameIntegration;
 const AsyncFetch = fetch.algorithms.AsyncFetch;
 const LiveContents = @FieldType(html_core.agent_host.AgentHost, "embedded_contents");
 
+const Image = dom.style.engine.available_images.Image;
+
 const log = std.log.scoped(.embedded_content);
 
 /// Which element.
@@ -117,6 +119,8 @@ pub const Content = struct {
     /// again (joint_history.NestedHistory).
     place: html_core.navigation.joint_history.FramePlace = .by_script,
     represents: Represents = .nothing,
+    /// The image that it represents, held; null for one that nothing here can read, which has no size of its own.
+    image: ?*Image = null,
     /// (object) What it represents is what its steps made of it, with no
     /// resource on its way that may change that (`showsContents`).
     decided: bool = false,
@@ -183,6 +187,7 @@ pub fn create(allocator: std.mem.Allocator, element: *runtime.Instance, kind: Ki
 /// holds it.
 pub fn elementGone(content: *Content) void {
     content.element_gone = true;
+    show(content, null);
     advanceProcessing(content);
     unregister(content);
     terminateFetch(content);
@@ -208,6 +213,7 @@ pub fn elementGone(content: *Content) void {
 /// which ends with it.
 pub fn orphaned(content: *Content) void {
     content.element_gone = true;
+    show(content, null);
     content.delayed_document = null;
     advanceProcessing(content);
     unregister(content);
@@ -305,12 +311,22 @@ pub fn showsContents(content: *const Content) bool {
 /// What is in it is rendered from then on, or is not, which the end of the task
 /// looks at as at a style that moved: the focus may have to go (GitHub #1592).
 fn setRepresents(content: *Content, represents: Represents) void {
+    if (represents != .image) show(content, null);
     if (content.represents == represents) return;
     content.represents = represents;
     if (content.kind != .object or content.element_gone) return;
     @import("layout_reads.zig").invalidate(content.element);
     if (represents == .fallback) dom.style.engine.resource_loading.contentsShown(content.element);
     if (interfaces.Node.get_ownerDocument(content.element) catch null) |document| dom.style.engine.stylesStillMoved(document);
+}
+
+/// `image` is the one that the element represents from here on; its box is as large as that (HTML 15.4.1; GitHub #1298).
+fn show(content: *Content, image: ?*Image) void {
+    const before = content.image;
+    if (before == null and image == null) return;
+    content.image = if (image) |its| its.retain() else null;
+    if (before) |its| its.release();
+    if (!content.element_gone) @import("layout_reads.zig").invalidate(content.element);
 }
 
 /// The element's attribute change steps for `local_name` (no namespace).
@@ -399,8 +415,11 @@ const ResponseSummary = struct {
     head: []u8 = &.{},
     /// The response's URL, after redirects. Owned.
     url: []u8 = &.{},
+    /// The image that it brought, held.
+    image: ?*Image = null,
 
     fn deinit(self: *ResponseSummary, allocator: std.mem.Allocator) void {
+        if (self.image) |image| image.release();
         if (self.content_type) |t| allocator.free(t);
         allocator.free(self.head);
         allocator.free(self.url);
@@ -635,6 +654,7 @@ fn objectResponse(content: *Content, response: *const ResponseSummary) void {
             // object element represents the specified image."
             destroyNavigable(content);
             setRepresents(content, .image);
+            show(content, response.image);
             // Step 11: "If the object element does not represent its content
             // navigable, then once the resource is completely loaded, queue
             // an element task on the DOM manipulation task source given the
@@ -730,6 +750,7 @@ fn embedResponse(content: *Content, response: *const ResponseSummary) void {
         .image => {
             destroyNavigable(content);
             setRepresents(content, .image);
+            show(content, response.image);
             queueTask(content, .fire_load, content.current, null);
         },
     }
@@ -883,6 +904,10 @@ const Fetch = struct {
         defer if (result) |*r| r.deinit();
         if (!content.elementIsLive() or self.id != content.current) return;
         var summary = summarize(content.allocator, if (result) |*r| r else null, self.url) catch return;
+        // (The response ends with this: the image has its bytes.)
+        if (result) |*r| if (summary.ok) {
+            summary.image = dom.style.engine.available_images.decodeResponse(r.response, content.element);
+        };
         queueTask(content, .response, self.id, summary);
         summary = undefined;
     }
