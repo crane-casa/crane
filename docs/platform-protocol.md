@@ -78,8 +78,9 @@ Browser (D2), as the testing platform does. Linking one out to the OS
   generic) - a missing or mis-typed operation is a compile error naming it, whether or not anything
   calls it (docs/lessons/architecture-a-forwarding-facade-checks-only-what-gets-called.md). It also
   requires the declarations of section 1.3. Helpers built over operations (`monotonicMillis`,
-  `Stopwatch`) are plain `pub fn`s. In a test build the implementation's functions are compiled whole,
-  so a stub nothing calls still type-checks.
+  `Stopwatch`) are plain `pub fn`s. The contract's own tests compile the implementation's functions
+  whole, once for each platform, so a stub nothing calls still type-checks; a program has the code of
+  what it calls and no more.
 - **`platform` is a leaf.** The facade imports only std, `platform_impl` and `platform_options` - the
   binding's -Dplatform-* choices, a module of each graph's own, since two graphs in one invocation
   differ in them (corrected in step 0: this said `build_options`, which every graph shares). Until
