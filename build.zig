@@ -5042,6 +5042,8 @@ pub fn build(b: *std.Build) void {
             .{ .name = "infra", .module = testing_graph.infra },
             .{ .name = "runtime", .module = testing_graph.runtime },
             .{ .name = "platform", .module = testing_graph.platform },
+            // The downloads of a page that is a process of its own (download_channel_test.zig).
+            .{ .name = "ipc", .module = testing_graph.ipc },
             // The engine protocol html already reaches, for tests whose host
             // makes an agent and a realm (the worker-thread tests).
             .{ .name = "engine", .module = testing_graph.engine },
@@ -12119,6 +12121,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     });
     // Import html_core as a module (not file import) to avoid file ownership conflicts
     html_mod.addImport("html_core", html_core_mod);
+    html_mod.addImport("ipc", ipc_mod); // the downloads of a page that is a process of its own (GitHub #691)
     // Interface access for script execution files (now in src/html/)
     html_mod.addImport("interfaces", interfaces_mod);
     html_mod.addImport("runtime", runtime_mod);

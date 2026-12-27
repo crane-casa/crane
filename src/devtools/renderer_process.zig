@@ -33,6 +33,7 @@ const fetch_interception = @import("fetch_interception.zig");
 const worker_relay = @import("worker_relay.zig");
 const worker_session = @import("worker_session.zig");
 const worker_fetch_observer = @import("worker_fetch_observer.zig");
+const downloads_domain = @import("domains/downloads.zig");
 const WorkerRelay = worker_relay.WorkerRelay;
 const WorkerSession = worker_session.WorkerSession;
 const BrowserSide = browser_side.BrowserSide;
@@ -274,6 +275,7 @@ const RendererProcess = struct {
             .window => |w| try self.window(side, w.answer, w.tab, w.window_id, w.what),
             .resize => |r| try Resize.post(self, host, r.tab, r.change),
             .memory_pressure => |level| MemoryPressure.post(self, host, level),
+            .cancel_download => |guid| try downloads_domain.CancelTask.post(self.side.?, guid),
         }
     }
 
@@ -461,8 +463,11 @@ const RendererProcess = struct {
             .dialog_closed => |e| self.tell(.{ .dialog_closed = e.tab }),
             // The browser's words to itself (`MakeTab` says the first of them here).
             .tab_made, .log, .process_gone => invariant.fail(@src(), "these are the browser's own"),
-            // TODO(#691, downloads): the browser's process has the folder and the clients.
-            .download => |change| change.destroy(),
+            .download => |change| {
+                defer change.destroy();
+                const told = &change.told;
+                self.tell(.{ .download = .{ .guid = told.guid[0..36].*, .navigable = told.navigable, .tab = told.tab, .url = told.url, .suggested_filename = told.suggested_filename, .state = told.state, .received = told.received, .total = told.total, .refused = told.refused } });
+            },
             .crashed => |keep| {
                 if (self.own_process) platform.endProcess(crashed_exit);
                 if (keep) |k| k.destroy();

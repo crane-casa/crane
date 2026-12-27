@@ -77,10 +77,18 @@ const RuntimeDevtoolsHandlers = struct {
 };
 
 /// What is answered here on the session of a page that has a process of its own, because the
-/// network is this process's (domains/security.zig, network.zig).
-const NetworkDevtoolsHandlers = struct {
+/// network and the folder for downloads are this process's (domains/security.zig, network.zig,
+/// downloads.zig).
+const SharedDevtoolsHandlers = struct {
     pub const Security = @import("domains/security.zig").DevtoolsThread;
     pub const Network = network_domain.DevtoolsThread;
+    pub const Page = downloads_domain.DevtoolsThread;
+
+    fn has(method: []const u8) bool {
+        return std.mem.eql(u8, method, protocol.Security.setIgnoreCertificateErrors.method) or
+            std.mem.eql(u8, method, protocol.Network.clearBrowserCache.method) or
+            std.mem.eql(u8, method, protocol.Page.setDownloadBehavior.method);
+    }
 };
 
 /// How long a context's uninstall waits on a page's script before stopping
@@ -961,7 +969,7 @@ pub const Server = struct {
         try self.renderers.ensureUnusedCapacity(self.allocator, 1);
         const tells_log = is_default and self.options.log != null;
         const profile = config.profile.?;
-        try profile.configureNetwork(config);
+        try profile.configureForProcesses(config);
         const remote = remote: {
             if (self.ready_process) |ready| {
                 self.ready_process = null;
@@ -2463,11 +2471,11 @@ pub const Server = struct {
                 fetch_interception.letGoWorkerHolds(t.context.side, page);
             };
         }
-        // Which certificates the network takes, and what its cache keeps, is for the
-        // process to say that has it (GitHub #691). Chrome's SecurityHandler and
-        // NetworkHandler are in the browser's for every page.
-        if (session.kind == .page and (std.mem.eql(u8, command.method, protocol.Security.setIgnoreCertificateErrors.method) or std.mem.eql(u8, command.method, protocol.Network.clearBrowserCache.method))) {
-            if (session.target) |t| if (t.context.side.remote != null) return dispatch.dispatch(NetworkDevtoolsHandlers, session, arena, &command);
+        // Which certificates the network takes, what its cache keeps and where a download goes
+        // is for the process to say that has it (GitHub #691). Chrome's SecurityHandler,
+        // NetworkHandler and PageHandler are in the browser's for every page.
+        if (session.kind == .page and SharedDevtoolsHandlers.has(command.method)) {
+            if (session.target) |t| if (t.context.side.remote != null) return dispatch.dispatch(SharedDevtoolsHandlers, session, arena, &command);
         }
         // Runtime.terminateExecution: answered here, as Chrome sends it on
         // the IO thread to a renderer whose script may never return; it

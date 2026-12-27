@@ -25,9 +25,9 @@ pub const BrowserSideEnd = struct {
     other: *ipc.Channel,
     threads: [2]std.Thread,
 
-    /// From `profile`, which outlives this, its network configured as `config` says.
+    /// From `profile`, which outlives this, configured as `config` says.
     pub fn start(allocator: Allocator, profile: *browser.Profile, config: browser.BrowserConfig) !*BrowserSideEnd {
-        try profile.configureNetwork(config);
+        try profile.configureForProcesses(config);
         const self = try allocator.create(BrowserSideEnd);
         errdefer allocator.destroy(self);
         const ends = try platform.newPageChannelPair();

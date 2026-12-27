@@ -106,6 +106,16 @@ pub fn suitable(allocator: Allocator, name: []const u8) Allocator.Error!?[]u8 {
     return try shortened(allocator, taken);
 }
 
+/// Whether `name` can be what `suggested` gives: another process says that it is
+/// (away.zig).
+pub fn isSuitable(name: []const u8) bool {
+    if (name.len == 0 or name.len > max_bytes + 32 or std.mem.trim(u8, name, " .").len != name.len) return false;
+    const text = std.unicode.Utf8View.init(name) catch return false;
+    var characters = text.iterator();
+    while (characters.nextCodepoint()) |character| if (kindOf(character) != .name) return false;
+    return true;
+}
+
 const Kind = enum { name, illegal, nothing };
 
 fn kindOf(character: u21) Kind {

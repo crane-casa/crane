@@ -413,6 +413,11 @@ pub const RemoteRenderer = struct {
                 if (self.markers.fetchSwapRemove(number)) |marker| marker.value.store(true, .release);
             },
             .tab_made => |e| self.post(.{ .tab_made = .{ .tab = e.tab, .made = e.made } }),
+            .download => |d| {
+                const path = if (d.state == .completed) self.relays.downloads.takePath(&d.guid) else null;
+                defer if (path) |one| self.allocator.free(one);
+                self.post(.{ .download = try .copy(self.allocator, &.{ .guid = &d.guid, .navigable = d.navigable, .tab = d.tab, .url = d.url, .suggested_filename = d.suggested_filename, .state = d.state, .received = d.received, .total = d.total, .path = path, .refused = d.refused }) });
+            },
             .tab_created => |e| self.post(.{ .tab_created = .{ .tab = e.tab, .opened_by = e.opened_by, .has_opener = e.has_opener, .held = e.held } }),
             .tab_destroyed => |tab| self.post(.{ .tab_destroyed = .{ .tab = tab } }),
             .navigated => |e| self.post(.{ .navigated = .{ .navigable = e.navigable, .url = try self.allocator.dupe(u8, e.url), .cross_document = e.cross_document } }),

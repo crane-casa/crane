@@ -204,16 +204,18 @@ pub const Profile = struct {
         return profile;
     }
 
-    /// Its network as `config` asks for it, which the first Browser of a Profile says as it
-    /// starts: where its pages are processes of their own (GitHub #691) it has none, and the
-    /// network is this process's.
-    pub fn configureNetwork(self: *Profile, config: @import("Browser.zig").BrowserConfig) !void {
+    /// What `config` says of what is this process's where the Profile's pages are processes of
+    /// their own (GitHub #691): the network's configuration, which the first Browser of a Profile says as it
+    /// starts elsewhere, and the folder for downloads.
+    pub fn configureForProcesses(self: *Profile, config: @import("Browser.zig").BrowserConfig) !void {
         switch (config.proxy) {
             .system, .direct, .manual, .rules => {},
             .pac, .autodetect => return error.NotSupported,
         }
         const network = try self.scope.of(fetch.network.NetworkContext);
         try network.configureShared(@import("Browser.zig").Browser.networkOptions(config, null));
+        // And the host's folder for what they download.
+        if (config.downloads) |own| try (try self.scope.of(html.downloads.Store)).setOwn(own, null);
     }
 
     /// Whether `dir` names this Profile's own profile directory: a Browser

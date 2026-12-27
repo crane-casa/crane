@@ -288,6 +288,70 @@ test "what a page's thread stands in is answered in its process: a held request,
     try popup.expect(client, loaded ++ "document.body.textContent + (opener !== null))", "a popuptrue");
 }
 
+test "what a page downloads is the browser's to save: its client hears of it, cancels it, and hears of its end when the process goes" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{ .{ "/", "a page", "" }, .{ "/long.bin", "twenty bytes and more of them", "Content-Disposition: attachment\r\n" } });
+    defer site.stop();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const folder = try tmp.dir.realPathFileAlloc(testing.io, ".", allocator);
+    defer allocator.free(folder);
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const client = fixture.client;
+    const tab = try Tab.open(client, allocator);
+    defer tab.deinit();
+    try tab.navigateIn(client, site, "/");
+    const allow = try std.fmt.allocPrint(allocator, "{{\"behavior\":\"allowAndName\",\"eventsEnabled\":true,\"downloadPath\":{f}}}", .{std.json.fmt(folder, .{})});
+    defer allocator.free(allow);
+    (try send(client, "Browser.setDownloadBehavior", allow, "")).deinit();
+    try tab.expect(client, "globalThis.save = (href, download) => Object.assign(document.createElement('a'), { href, download }).click(), 'there'", "there");
+
+    // All of it there at once.
+    try tab.expect(client, "save('data:text/plain,hello', 'hello.txt'), 'clicked'", "clicked");
+    const begun = try client.waitEvent("Browser.downloadWillBegin");
+    defer begun.deinit();
+    const guid = cdp.stringAt(begun.value, "params.guid").?;
+    try testing.expectEqualStrings("hello.txt", cdp.stringAt(begun.value, "params.suggestedFilename").?);
+    const done = try waitDownload(client, guid, "completed");
+    defer done.deinit();
+    const path = try std.fs.path.join(allocator, &.{ folder, guid });
+    defer allocator.free(path);
+    try testing.expectEqualStrings(path, cdp.stringAt(done.value, "params.filePath").?);
+    const saved = try tmp.dir.readFileAlloc(testing.io, guid, allocator, .unlimited);
+    defer allocator.free(saved);
+    try testing.expectEqualStrings("hello", saved);
+
+    // Two that are on their way: a client cancels the one, and the other ends with its process.
+    site.holdHalf("/long.bin", false);
+    for ([_]bool{ true, false }) |cancels| {
+        try tab.expect(client, "save('/long.bin', ''), 'clicked'", "clicked");
+        const long = try client.waitEvent("Browser.downloadWillBegin");
+        defer long.deinit();
+        const its = cdp.stringAt(long.value, "params.guid").?;
+        var buffer: [96]u8 = undefined;
+        if (cancels) {
+            (try send(client, "Browser.cancelDownload", try std.fmt.bufPrint(&buffer, "{{\"guid\":\"{s}\"}}", .{its}), "")).deinit();
+        } else platform.killPageProcess(try processOf(fixture.server, tab.target));
+        (try waitDownload(client, its, "canceled")).deinit();
+    }
+    // Nothing is left of either.
+    var files: usize = 0;
+    var entries = tmp.dir.iterate();
+    while (try entries.next(testing.io)) |_| files += 1;
+    try testing.expectEqual(1, files);
+}
+
+/// The Browser.downloadProgress of `guid` that has `state`. OWNED.
+fn waitDownload(client: *cdp.Client, guid: []const u8, state: []const u8) !Parsed {
+    while (true) {
+        const event = try client.waitEvent("Browser.downloadProgress");
+        if (std.mem.eql(u8, cdp.stringAt(event.value, "params.guid").?, guid) and std.mem.eql(u8, cdp.stringAt(event.value, "params.state").?, state)) return event;
+        event.deinit();
+    }
+}
+
 test "a process waits ready for the next tab, and one that was killed as it waited is not missed" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const fixture = try Fixture.startWith(testing.allocator, .{ .keeps_one_ready = true });

@@ -392,7 +392,7 @@ pub const WptBrowser = struct {
         if (self.test_wait_js) |js| self.allocator.free(js);
         if (self.resume_js) |js| self.allocator.free(js);
         self.allocator.free(self.wpt_root);
-        const downloads: ?[]u8 = if (self.browser.scope.existing(html.downloads.Store)) |store| if (store.temporary) |folder| self.allocator.dupe(u8, folder) catch null else null else null;
+        const downloads: ?[]u8 = if (self.profile.scope.existing(html.downloads.Store)) |store| if (store.temporary) |folder| self.allocator.dupe(u8, folder) catch null else null else null;
         self.browser.deinit();
         if (self.side_end) |end| end.stop();
         self.profile.release();
