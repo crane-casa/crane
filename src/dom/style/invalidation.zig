@@ -133,6 +133,7 @@ const painted = @import("painted.zig");
 const engine_mod = @import("engine.zig");
 const generated_text = @import("generated_text.zig");
 const form_invalidation = @import("form_invalidation.zig");
+const margin_quirks = @import("margin_quirks.zig");
 const layout_source = @import("../layout_source.zig");
 
 /// How often a change asked the invalidation about a name or a value as text: an element's or an attribute's name compared,
@@ -4078,10 +4079,15 @@ fn childListInvalidation(features: *Features, parent: *NodeBase, of_parent: OfPa
     if (!inserted) if (summaryNowShown(parent, node)) |shown| {
         if (!markInserted(shown)) return false;
     };
-    // :empty: the parent's state flips when the node was its only element
-    // or text with data (Blink's Element::CheckForEmptyStyleChange).
-    if (flags.empty and isContent(node) and !hasContentChild(parent, if (inserted) node else null)) {
-        if (!invalidateStructural(parent, features.structural.empty)) return false;
+    if (flags.goByContents()) {
+        // :empty: the parent's state flips when the node was its only element
+        // or text with data (Blink's Element::CheckForEmptyStyleChange).
+        if (flags.empty and isContent(node) and !hasContentChild(parent, if (inserted) node else null)) {
+            if (!invalidateStructural(parent, features.structural.empty)) return false;
+        }
+        // HTML 15.3.9: in quirks mode what is first or last in a body or a cell, and what has nothing in
+        // it, has other margins of the sheet's, where a style match asked (html-quirks.css).
+        if ((flags.edge_nodes or flags.blank) and margin_quirks.isSubstantial(node) and !quirkMarginsMoved(parent, flags, previous, next)) return false;
     }
     // The sibling checks see elements only (an element was inserted or
     // removed; a text or comment child moves no element's position).
@@ -4149,6 +4155,20 @@ fn childListInvalidation(features: *Features, parent: *NodeBase, of_parent: OfPa
     return true;
 }
 
+/// What counts for the margins of quirks mode (margin_quirks.zig) came or went between `previous` and
+/// `next`, children of `parent`: the styles that a match asked it for are stale. The first element is
+/// the one that may have been first, or is now, and the last one the last. None of them is for
+/// anything but its own margins: nothing inherits these.
+noinline fn quirkMarginsMoved(parent: *NodeBase, asked: element_style.ElementStyle.Structure, previous: ?*NodeBase, next: ?*NodeBase) bool {
+    if (asked.blank and !invalidate(parent, true)) return false;
+    if (!asked.edge_nodes) return true;
+    const before = elementAtOrBefore(previous);
+    const after = elementAtOrAfter(next);
+    if (before == null) if (after) |first| if (!invalidate(first, true)) return false;
+    if (after == null) if (before) |last| if (!invalidate(last, true)) return false;
+    return true;
+}
+
 /// DOM "replace data" for `node`, just after its node document's tree
 /// version moved for the change (refcount.characterDataChanged): a text's
 /// data reaches the selectors Crane matches through the readers of
@@ -4195,9 +4215,12 @@ pub fn textChanged(node: *NodeBase, was_empty: bool, document: *NodeBase, compti
     }
     const emptied = was_empty == isContent(node);
     if (emptied and !emptinessChanged(engine, document, parent, node)) return;
+    // In quirks mode it may be white space now, or be that no more: margins go by it.
+    const asked = engine.inQuirksMode() and if (styleOf(parent)) |state| state.structure.edge_nodes or state.structure.blank else false;
+    if (asked and !quirkMarginsMoved(parent, styleOf(parent).?.structure, node.previousSibling(), node.next_sibling)) return;
     engine.domChangesHandled(moves);
     // Most text is read by no style.
-    if (readers.isNone() and !emptied) engine.handledUnread(moves);
+    if (readers.isNone() and !emptied and !asked) engine.handledUnread(moves);
 }
 
 /// `node`, a text in `parent`, got its first data or lost all it had: with no other child that counts, `parent` is :empty now

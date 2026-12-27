@@ -228,10 +228,17 @@ fn prefersLanguage(element: *runtime.Instance, tag: []const u8) bool {
 /// The element's layout box (offset, client and scroll metrics), or null when
 /// it has none - always, with no renderer.
 pub fn layoutBox(element: *runtime.Instance) ?BoxMetrics {
+    if (platform.capabilities.layout == .unsupported) return null;
+    return layoutBoxOf(element, dom.instance_bridge.getNodeBase(element) orelse return null);
+}
+
+/// `layoutBox` for who has `element`'s node already, as a direct member does: the way from the
+/// object to its node is not gone again.
+pub fn layoutBoxOf(element: *runtime.Instance, node: *const dom.NodeBase) ?BoxMetrics {
     if (platform.capabilities.layout == .unsupported) {
         return null;
     } else {
-        const browser, const document = laidOut(element, .size) orelse return null;
+        const browser, const document = laidOutNode(node, .size) orelse return null;
         return platform.layoutBox(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element));
     }
 }
@@ -264,10 +271,16 @@ pub fn isShown(element: *runtime.Instance) bool {
 /// answers them with no position, offsetParent or scroll extent (protocol
 /// 6.9 boxSize; GitHub #585): a size read needs none.
 pub fn boxSize(element: *runtime.Instance) ?platform.BoxSize {
+    if (platform.capabilities.layout == .unsupported) return null;
+    return boxSizeOf(element, dom.instance_bridge.getNodeBase(element) orelse return null);
+}
+
+/// `boxSize` for who has `element`'s node already (`layoutBoxOf`).
+pub fn boxSizeOf(element: *runtime.Instance, node: *const dom.NodeBase) ?platform.BoxSize {
     if (platform.capabilities.layout == .unsupported) {
         return null;
     } else {
-        const browser, const document = laidOut(element, .size) orelse return null;
+        const browser, const document = laidOutNode(node, .size) orelse return null;
         return platform.boxSize(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element));
     }
 }
@@ -377,13 +390,18 @@ const Asks = enum { size, place };
 
 /// The Browser and the document `node` is laid out in: a connected node of
 /// the document its Window shows.
-fn laidOut(node: *runtime.Instance, comptime asks: Asks) ?struct { *platform.BrowserPlatform, *runtime.Instance } {
+fn laidOut(node: *runtime.Instance, comptime asks: Asks) ?LaidOut {
+    return laidOutNode(dom.instance_bridge.getNodeBase(node) orelse return null, asks);
+}
+
+const LaidOut = struct { *platform.BrowserPlatform, *runtime.Instance };
+
+fn laidOutNode(base: *const dom.NodeBase, comptime asks: Asks) ?LaidOut {
     // The node's own state, not its getters (isConnected, ownerDocument): a
     // read pays these on every call (GitHub #547). A Document has no owner
     // document: it is laid out by no read of its own.
-    const base = dom.instance_bridge.getNodeBase(node) orelse return null;
     if (!base.is_connected or base.node_type == dom.NodeBase.DOCUMENT_NODE) return null;
-    const document = (base.getNodeDocument() orelse return null).registeredInstance() orelse return null;
+    const document = @constCast(base.getNodeDocumentConst() orelse return null).registeredInstance() orelse return null;
     const browser = shownDocument(document, asks) orelse return null;
     return .{ browser, document };
 }

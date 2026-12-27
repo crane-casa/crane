@@ -763,8 +763,9 @@ fn cacheHit(ctx: *const Context, index: Index, available: Available, mode: Width
     if (ctx.tree.itemOf(index)) |item| if (!item.given.eql(&item.offered)) return false;
     if (ctx.quirks == .quirks) {
         if (!sameOptional(cache.quirk_height, available.quirk_height)) return false;
-        // Quirks Mode 3.7: the body's fill reads its parent's frame.
-        if (box.html_role == .body) return false;
+        // Quirks Mode 3.7: the body's fill reads its parent's frame. What is stretched down in the body or
+        // the html element reads both (`quirkRoom`).
+        if (box.html_role == .body or style_mod.stretchesDown(box.style)) return false;
     }
     // A box in its parent's formatting context, beside floats or placing
     // some: where they are moves it.
@@ -1111,7 +1112,7 @@ pub const Midway = struct {
         // what the box is in.)
         const ignored = box.kind == .anonymous_block;
         const around: [2]?f64 = .{ available.width, available.height };
-        const known: Known = if (ignored) .{ .box = index, .around = around, .height = available.height, .quirk_height = available.quirk_height } else .{ .box = index, .around = around, .height = known_height, .quirk_height = known_height orelse if (passesQuirkHeight(box)) available.quirk_height else null };
+        const known: Known = if (ignored) .{ .box = index, .around = around, .height = available.height, .quirk_height = available.quirk_height } else .{ .box = index, .around = around, .height = known_height, .quirk_height = known_height orelse if (ctx.quirks == .quirks and passesQuirkHeight(box)) passedHeight(tree, index, available.quirk_height, margins, frame_v) else null };
         const sizes: ?Intrinsic = if (box.replaced == .no and !is_cell and isHeldByContents(style) and (given_width == null or part == .table))
             // (What its contents take where its height is known is what the ratio says.)
             (if (style.aspect_ratio > 0 and known_height != null) evenly(ratioWidth(style, known_height.?, extra_h, extra_v)) else bothByRatio(style, try widthsAs(ctx, known), height_basis, extra_h, extra_v))
@@ -1385,7 +1386,9 @@ pub const Midway = struct {
         // differs from the intrinsic size", Blink's BlockLayoutAlgorithm::
         // FinishLayout); Safari with min-height alone. (CSS 2 10.7 has them no part
         // in which margins adjoin: docs/deviations.md. GitHub #1155.)
-        if (!level.bottom_separated and (content_height != contained_height or level.ratio_height != null)) result.bottom = .of(box.margin[bottom]);
+        // (Those of a body that fills the page in quirks mode are taken off its height: they are below it.)
+        if (!level.bottom_separated and (content_height != contained_height or level.ratio_height != null) and !(ctx.quirks == .quirks and level.fillsPage(ctx, index, offered, content_height)))
+            result.bottom = .of(box.margin[bottom]);
         // Button layout (HTML 15.5.3), of which the text says that the contents are
         // in a box of their own, and nothing of where that is: in the middle of the
         // button where it leaves them room, in Chrome, Firefox and Safari, all of
@@ -1456,8 +1459,17 @@ pub const Midway = struct {
         height = withinHeight(style, height, available.height, level.extra_v, level.ofItself(box, contents));
         // Quirks Mode 3.6 and 3.7: the root fills the viewport, the body the
         // root - each at least its normal size.
-        if (quirkFill(ctx, index, available.*)) |high| height = @max(height, high - level.frame_v);
+        if (ctx.quirks == .quirks) if (quirkFill(ctx, index, available.*, level)) |high| {
+            height = @max(height, high - level.frame_v);
+        };
         return height;
+    }
+
+    /// Whether the content box is `height` high because it is the body's, or the html element's, that
+    /// fills the page (`quirkFill`), and some margin of its contents may be below it.
+    noinline fn fillsPage(level: *const Midway, ctx: *const Context, index: Index, available: *const Available, height: f64) bool {
+        if (level.result.collapses_through) return false;
+        return if (quirkFill(ctx, index, available.*, level)) |high| height == high - level.frame_v else false;
     }
 
     /// What `min-content` and its like say of its least or its largest height, null for a
@@ -1590,16 +1602,17 @@ fn elementAround(tree: *const Tree, index: Index) ?Index {
     return null;
 }
 
-/// Quirks Mode 3.6 and 3.7 for what is stretched in the root or in the body: they are as high as
-/// the window then, though what their height says is `auto` (Chrome; WPT css-sizing/stretch/
-/// stretch-quirk-001.html and -002.html).
+/// Quirks Mode 3.6 and 3.7 for what is stretched in the root or in the body: they fill the window, or
+/// the body the html element that says how high it is, though what their own height says is `auto`; and
+/// no less and no more of it than their least and largest heights say (Chrome 160, Safari 27.3; Firefox
+/// 162 has no such size of a height; WPT css-sizing/stretch/stretch-quirk-001.html and -002.html).
 fn quirkRoom(ctx: *const Context, index: Index) ?f64 {
     if (ctx.quirks != .quirks) return null;
     const around = elementAround(ctx.tree, index) orelse return null;
     const box = ctx.tree.get(around);
-    const high = quirkFill(ctx, around, .{ .width = 0, .height = null }) orelse return null;
-    const border = box.border();
-    return @max(0, high - border[top] - border[bottom] - box.padding[top] - box.padding[bottom]);
+    const outside = if (box.html_role == .body and box.parent != box_tree.none) definiteHeight(ctx, box.parent) else null;
+    const high = quirkFill(ctx, around, .{ .width = 0, .height = outside }, null) orelse return null;
+    return heldInside(box, high - frameDown(box), null);
 }
 
 /// The baseline of scroll container `box`, whose first or last line is at `baseline`: it
@@ -1670,11 +1683,29 @@ fn passesQuirkHeight(box: *const Box) bool {
     return box.style.display.inner == .flow or box.style.display.inner == .flow_root;
 }
 
+/// What of `height`, which a percentage in auto-height box `index` is of in quirks mode, goes on to
+/// what is in the box (Quirks Mode 3.5). What the html element and its body have around their
+/// contents - margins, borders, paddings - is taken off it, so that a box of 100% fills the page
+/// and makes it no higher. The text says which box a percentage is of, and nothing of these. Chrome
+/// 160 and Safari 27.3 have it so, and Firefox 162 for the two outermost blocks, whatever elements
+/// they are (WPT quirks/percentage-height-calculation.html; GitHub #1746).
+fn passedHeight(tree: *const Tree, index: Index, height: ?f64, margins: [4]?f64, frame_v: f64) ?f64 {
+    const all = height orelse return null;
+    const box = tree.get(index);
+    const is_page = switch (box.html_role) {
+        .root => true,
+        .body => box.kind == .block and box.out_of_flow == .no and tree.get(box.parent).html_role == .root,
+        else => false,
+    };
+    return if (is_page) @max(0, all - (margins[top] orelse 0) - (margins[bottom] orelse 0) - frame_v) else all;
+}
+
 /// The border-box height Quirks Mode 3.6 or 3.7 gives box `index` (its
 /// margins already resolved), or null where neither applies. Horizontal
 /// writing modes only: a vertical one would fill the width (TODO: phase 3
-/// lays out vertical writing modes).
-fn quirkFill(ctx: *const Context, index: Index, available: Available) ?f64 {
+/// lays out vertical writing modes). `laid_out`: the box, once its contents have
+/// their places.
+fn quirkFill(ctx: *const Context, index: Index, available: Available, laid_out: ?*const Midway) ?f64 {
     if (ctx.quirks != .quirks) return null;
     const tree = ctx.tree;
     const box = tree.get(index);
@@ -1697,21 +1728,42 @@ fn quirkFill(ctx: *const Context, index: Index, available: Available) ?f64 {
             // them - the root's, which is its own quirk's fill, else its
             // definite height; 3. the caller's max.
             const parent = tree.get(box.parent);
-            const parent_border = parent.border();
-            const parent_frame = parent.padding[top] + parent.padding[bottom] + parent_border[top] + parent_border[bottom];
-            const parent_content = if (rootFill(ctx, parent)) |fill| fill - parent_frame else available.height orelse return null;
-            return parent_content - box.margin[top] - box.margin[bottom];
+            const parent_content = available.height orelse (rootFill(ctx, parent) orelse return null) - frameDown(parent);
+            // DEPARTURE from step 1, whose margins are "the used values of the margin-top and
+            // margin-bottom properties of body": those of its contents that came through it are
+            // taken off too (Chrome 160, Safari 27.3; Firefox 162 does not have the quirk). With
+            // them the page would be higher than its window, and could be scrolled where nothing
+            // is (docs/deviations.md; GitHub #1732).
+            const level = laid_out orelse return parent_content - box.margin[top] - box.margin[bottom];
+            // (None goes through it once it is as high as this.)
+            const below = if (level.result.collapses_through) box.margin[bottom] else level.result.bottom.sum();
+            return parent_content - level.result.top.sum() - below;
         },
         else => return null,
     }
 }
 
-/// Quirks Mode 3.6's size for the root `box`, when it applies.
+/// How much of `box`'s height its paddings and borders are.
+fn frameDown(box: *const Box) f64 {
+    const border = box.border();
+    return border[top] + border[bottom] + box.padding[top] + box.padding[bottom];
+}
+
+/// `height`, that of `box`'s content box, no less and no more than its style says; a percentage in that
+/// is of `basis`.
+fn heldInside(box: *const Box, height: f64, basis: ?f64) f64 {
+    const style = box.style;
+    return style_mod.clamp(style, @max(0, height), style.min_height, style.max_height, basis, style_mod.sizingExtra(style, box.padding, box.border(), false));
+}
+
+/// Quirks Mode 3.6's size for the root `box`, when it applies, no less and no more than its own style
+/// says: what is in it has the room of its content box (3.7 step 2; Chrome 160).
 fn rootFill(ctx: *const Context, box: *const Box) ?f64 {
     if (ctx.quirks != .quirks or box.html_role != .root) return null;
     // Nor one that is absolutely positioned (Chrome 160).
     if (box.style.height.kind != .auto or box.style.writing_mode != .horizontal_tb or box.out_of_flow.isPositioned()) return null;
-    return ctx.viewport.height - box.margin[top] - box.margin[bottom];
+    const frame = frameDown(box);
+    return frame + heldInside(box, ctx.viewport.height - box.margin[top] - box.margin[bottom] - frame, ctx.viewport.height);
 }
 
 /// What the end of the blocks in a box gives it: how high its content is, and
@@ -2387,7 +2439,8 @@ fn heightsOf(ctx: *const Context, index: Index) box_tree.Item.Heights {
 
 noinline fn heightOf(ctx: *const Context, index: Index, passes: bool) ?f64 {
     const tree = ctx.tree;
-    // Those whose height is of what is around them, up to the first whose is not.
+    // Those whose height is of what is around them, up to the first whose is not; and in quirks mode
+    // the html element and its body, which take something off it (`passedHeight`).
     var inside: [64]Index = undefined;
     var count: usize = 0;
     var at = index;
@@ -2404,7 +2457,13 @@ noinline fn heightOf(ctx: *const Context, index: Index, passes: bool) ?f64 {
             const frame = Frame.of(style, 0);
             const own = style_mod.contentSize(style, style.height, null, frame.extra) orelse {
                 // Quirks Mode 3.5: a percentage goes past a block with none.
-                if ((passes or count != 0) and ctx.quirks == .quirks and passesQuirkHeight(box)) continue;
+                if ((passes or count != 0) and ctx.quirks == .quirks and passesQuirkHeight(box)) {
+                    if (box.html_role != .root and box.html_role != .body) continue;
+                    if (count == inside.len) break null;
+                    inside[count] = at;
+                    count += 1;
+                    continue;
+                }
                 break null;
             };
             // (Else what is around it says how low or how high that may be.)
@@ -2422,6 +2481,10 @@ noinline fn heightOf(ctx: *const Context, index: Index, passes: bool) ?f64 {
         const style = box.style;
         const width = if (box.parent == ctx.known.box) ctx.known.width orelse 0 else 0;
         const frame = Frame.of(style, width);
+        if (style.height.kind == .auto and !isStretched(tree, inside[count]) and (box.html_role == .root or box.html_role == .body)) {
+            height = passedHeight(tree, inside[count], height, style_mod.margins(style, width), frame.height);
+            continue;
+        }
         // What there is for it, where it is stretched.
         const fill: ?f64 = if (height) |room| fill: {
             const margins = style_mod.margins(style, width);
