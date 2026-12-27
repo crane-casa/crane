@@ -991,8 +991,8 @@ pub fn waitForPageCopy(copier: platform.PageChannel) Error!platform.PageChannel 
     return error.NotSupported;
 }
 
-pub fn copyThisProcess(copier: platform.PageChannel, channel: platform.PageChannel) Error!bool {
-    _ = .{ copier, channel };
+pub fn copyThisProcess(copier: platform.PageChannel, channel: platform.PageChannel, threads: u32) Error!bool {
+    _ = .{ copier, channel, threads };
     return error.NotSupported;
 }
 

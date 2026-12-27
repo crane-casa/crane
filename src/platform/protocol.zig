@@ -6140,12 +6140,13 @@ pub inline fn waitForPageCopy(copier: PageChannel) Error!PageChannel {
 }
 
 /// This process a second time: true in the copy, which has the calling thread alone and
-/// `channel` in the place of its own; false in this one, which goes on as it was. No other
-/// thread may hold a lock, or be in the middle of anything, that the copy will need. What was
-/// drawn at random before it is the same in both.
-pub inline fn copyThisProcess(copier: PageChannel, channel: PageChannel) Error!bool {
+/// `channel` in the place of its own; false in this one, which goes on as it was. `threads`: how
+/// many it has, the calling one among them, by what the caller knows. Those others stand still: they
+/// hold no lock, and are in the middle of nothing, that the copy will need. `error.Busy` where there
+/// is one more. What was drawn at random before is the same in both.
+pub inline fn copyThisProcess(copier: PageChannel, channel: PageChannel, threads: u32) Error!bool {
     comptime gate(.page_process_copies, "copyThisProcess");
-    return impl.copyThisProcess(copier, channel);
+    return impl.copyThisProcess(copier, channel, threads);
 }
 
 /// Wait until process `id` has ended and let go of it: how it ended. Once for each

@@ -308,9 +308,9 @@ fn sayCopied(copier: PageChannel, id: i32) void {
     _ = c.send(fdOf(copier), std.mem.asBytes(&id), @sizeOf(i32), no_signal);
 }
 
-pub fn copyThisProcess(copier: PageChannel, channel: PageChannel) Error!bool {
+pub fn copyThisProcess(copier: PageChannel, channel: PageChannel, threads: u32) Error!bool {
     if (comptime page_process_copies == .unsupported) return error.NotSupported;
-    const copy = copyForTheBrowser() catch |err| {
+    const copy = copyWith(threads) catch |err| {
         sayCopied(copier, 0);
         return err;
     };
@@ -324,6 +324,27 @@ pub fn copyThisProcess(copier: PageChannel, channel: PageChannel) Error!bool {
     _ = c.close(fdOf(channel));
     nameItself();
     return true;
+}
+
+/// A copy, if no thread is there that nobody knows of. (A lock that such a one held would be held in the
+/// copy for good.)
+fn copyWith(threads: u32) Error!c.pid_t {
+    return if (try threadCount() != threads) error.Busy else copyForTheBrowser();
+}
+
+/// How many threads this process has: proc_pid_stat(5), field 20.
+fn threadCount() Error!u32 {
+    var buffer: [1024]u8 = undefined;
+    const fd = c.open("/proc/self/stat", c.O{ .ACCMODE = .RDONLY, .CLOEXEC = true });
+    if (fd < 0) return mapError(lastError());
+    defer _ = c.close(fd);
+    const got = c.read(fd, &buffer, buffer.len);
+    if (got <= 0) return error.Io;
+    const text = buffer[0..@intCast(got)];
+    // The second field is a name in parentheses, and may have any byte in it.
+    var fields = std.mem.tokenizeScalar(u8, text[(std.mem.lastIndexOfScalar(u8, text, ')') orelse return error.Io) + 1 ..], ' ');
+    for (3..20) |_| _ = fields.next();
+    return std.fmt.parseInt(u32, fields.next() orelse return error.Io, 10) catch error.Io;
 }
 
 /// fork(2), whose child is the browser's and not this process's (CLONE_PARENT): the browser waits for a

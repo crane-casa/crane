@@ -214,7 +214,10 @@ const RendererProcess = struct {
     // its channel and stands still but for this: its reading thread waits to be asked, and its Browser's
     // thread makes the copy, for a copy has the one thread that makes it, and the engine and all that is
     // the Browser's belong to that one. Nothing of theirs is under way then, and no lock is held: the
-    // engine has no thread (`engine.holdThreads`), and the reading thread waits for this one.
+    // engine has no thread (`engine.holdThreads`), and the reading thread waits for this one (`copying_threads`).
+
+    /// The Browser's and the reading one. With any other there is no copy.
+    const copying_threads = 2;
 
     fn serveCopies(self: *RendererProcess) noreturn {
         while (platform.waitForPageCopy(self.copier.?)) |stream| {
@@ -233,7 +236,7 @@ const RendererProcess = struct {
         fn run(context: ?*anyopaque, b: *host_bridge.Browser) void {
             const self: *Copy = @ptrCast(@alignCast(context.?));
             const process = self.process;
-            const is_copy = platform.copyThisProcess(process.copier.?, self.stream) catch |err| return log.warn("a page's process could not be copied: {t}", .{err});
+            const is_copy = platform.copyThisProcess(process.copier.?, self.stream, copying_threads) catch |err| return log.warn("a page's process could not be copied: {t}", .{err});
             if (!is_copy) return;
             // From here on this is a page's process as any other, prepared, with one thread. Its channel is where the
             // other's was.

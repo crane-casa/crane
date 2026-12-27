@@ -176,24 +176,28 @@ test "a program that is not there is an error, and starts nothing" {
     try testing.expectError(error.NotFound, platform.startPageProcess(&.{ .program = .from("/nowhere/at/all") }));
 }
 
+const Copy = struct {
+    id: i64,
+    channel: platform.PageChannel,
+
+    fn of(copier: platform.PageChannel) !Copy {
+        const ends = try platform.newPageChannelPair();
+        defer platform.pageChannelClose(ends[1]);
+        errdefer platform.pageChannelClose(ends[0]);
+        return .{ .id = try platform.copyPageProcess(copier, ends[1]), .channel = ends[0] };
+    }
+};
+
+fn startCopied(what: []const u8) !platform.PageProcess {
+    return platform.startPageProcess(&.{ .program = .from(fixture), .arguments = .from(&.{platform.Str.from(what)}), .is_copied = true });
+}
+
 test "a process that is copied gives one as it is by then, with a channel of its own, whose end the browser hears" {
-    const options: platform.PageProcessOptions = .{ .program = .from(fixture), .arguments = .from(&.{platform.Str.from("copied")}), .is_copied = true };
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
-    if (comptime platform.capabilities.page_process_copies == .unsupported) return testing.expectError(error.NotSupported, platform.startPageProcess(&options));
-    const process = try platform.startPageProcess(&options);
+    if (comptime platform.capabilities.page_process_copies == .unsupported) return testing.expectError(error.NotSupported, startCopied("copied"));
+    const process = try startCopied("copied");
     defer platform.pageChannelClose(process.channel);
     defer platform.pageChannelClose(process.copier);
-    const Copy = struct {
-        id: i64,
-        channel: platform.PageChannel,
-
-        fn of(copier: platform.PageChannel) !@This() {
-            const ends = try platform.newPageChannelPair();
-            defer platform.pageChannelClose(ends[1]);
-            errdefer platform.pageChannelClose(ends[0]);
-            return .{ .id = try platform.copyPageProcess(copier, ends[1]), .channel = ends[0] };
-        }
-    };
     var copies: [3]Copy = undefined;
     for (&copies, 0..) |*copy, before| {
         copy.* = try .of(process.copier);
@@ -218,6 +222,15 @@ test "a process that is copied gives one as it is by then, with a channel of its
     platform.pageChannelShutdown(process.copier);
     try testing.expectEqual(platform.PageProcessEnd{ .how = .exited, .code = 5 }, platform.waitPageProcess(process.id));
     try testing.expectError(error.Io, Copy.of(process.copier));
+}
+
+test "a process with a thread that it does not know of is not copied" {
+    if (comptime platform.capabilities.page_process_copies == .unsupported) return error.SkipZigTest;
+    const process = try startCopied("busy");
+    defer platform.pageChannelClose(process.channel);
+    defer platform.pageChannelClose(process.copier);
+    try testing.expectError(error.OutOfMemory, Copy.of(process.copier));
+    try testing.expectEqual(platform.PageProcessEnd{ .how = .exited, .code = 6 }, platform.waitPageProcess(process.id));
 }
 
 test "a write that does not wait takes what there is room for" {
