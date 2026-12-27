@@ -1,0 +1,214 @@
+//! Fonts for the tests, made of the display list's sample font with other tables, so that every number in them is known.
+
+const std = @import("std");
+const list = @import("display_list");
+const Allocator = std.mem.Allocator;
+
+pub const Table = struct { *const [4]u8, []const u8 };
+
+/// Bytes that grow, in an arena.
+pub const Bytes = struct {
+    arena: Allocator,
+    all: std.ArrayList(u8) = .empty,
+
+    pub fn int(self: *Bytes, comptime T: type, values: []const T) !void {
+        for (values) |value| std.mem.writeInt(T, try self.all.addManyAsArray(self.arena, @divExact(@bitSizeOf(T), 8)), value, .big);
+    }
+
+    pub fn put(self: *Bytes, bytes: []const u8) !void {
+        try self.all.appendSlice(self.arena, bytes);
+    }
+};
+
+/// The sample font with `tables` in the place of its own of the same name, and without `glyf` and `loca` where one of them has outlines of another kind.
+pub fn with(arena: Allocator, tables: []const Table) ![]const u8 {
+    const base = list.samples.font.data;
+    var all: std.ArrayList(Table) = .empty;
+    const has_others = for (tables) |table| {
+        if (std.mem.startsWith(u8, table[0], "CFF")) break true;
+    } else false;
+    for (0..std.mem.readInt(u16, base[4..6], .big)) |i| {
+        const record = base[12 + 16 * i ..][0..16];
+        if (has_others and (std.mem.eql(u8, record[0..4], "glyf") or std.mem.eql(u8, record[0..4], "loca"))) continue;
+        const own = base[std.mem.readInt(u32, record[8..12], .big)..][0..std.mem.readInt(u32, record[12..16], .big)];
+        const data = for (tables) |table| {
+            if (std.mem.eql(u8, table[0], record[0..4])) break null;
+        } else own;
+        if (data) |bytes| try all.append(arena, .{ record[0..4], bytes });
+    }
+    try all.appendSlice(arena, tables);
+    var out: Bytes = .{ .arena = arena };
+    try out.int(u32, &.{if (has_others) 0x4F54544F else 0x00010000});
+    try out.int(u16, &.{ @intCast(all.items.len), 0, 0, 0 });
+    var at: u32 = @intCast(12 + 16 * all.items.len);
+    for (all.items) |table| {
+        try out.put(table[0]);
+        try out.int(u32, &.{ 0, at, @intCast(table[1].len) });
+        at += @intCast(std.mem.alignForward(usize, table[1].len, 4));
+    }
+    for (all.items) |table| {
+        try out.put(table[1]);
+        try out.all.appendNTimes(arena, 0, std.mem.alignForward(usize, table[1].len, 4) - table[1].len);
+    }
+    return out.all.items;
+}
+
+/// A program of a letter from its words: numbers, and operators by their names in Adobe's notes.
+pub fn program(arena: Allocator, text: []const u8) ![]const u8 {
+    const operators = [_]struct { []const u8, []const u8 }{
+        .{ "hstem", "\x01" },     .{ "vstem", "\x03" },     .{ "vmoveto", "\x04" },    .{ "rlineto", "\x05" },    .{ "hlineto", "\x06" },    .{ "vlineto", "\x07" },    .{ "rrcurveto", "\x08" },
+        .{ "callsubr", "\x0A" },  .{ "return", "\x0B" },    .{ "endchar", "\x0E" },    .{ "vsindex", "\x0F" },    .{ "blend", "\x10" },      .{ "hstemhm", "\x12" },    .{ "hintmask", "\x13" },
+        .{ "rmoveto", "\x15" },   .{ "hmoveto", "\x16" },   .{ "vstemhm", "\x17" },    .{ "rcurveline", "\x18" }, .{ "rlinecurve", "\x19" }, .{ "vvcurveto", "\x1A" },  .{ "hhcurveto", "\x1B" },
+        .{ "callgsubr", "\x1D" }, .{ "vhcurveto", "\x1E" }, .{ "hvcurveto", "\x1F" },  .{ "hflex", "\x0C\x22" },  .{ "flex", "\x0C\x23" },   .{ "hflex1", "\x0C\x24" }, .{ "flex1", "\x0C\x25" },
+        .{ "add", "\x0C\x0A" },   .{ "sub", "\x0C\x0B" },   .{ "div", "\x0C\x0C" },    .{ "mul", "\x0C\x18" },    .{ "neg", "\x0C\x0E" },    .{ "dup", "\x0C\x1B" },    .{ "exch", "\x0C\x1C" },
+        .{ "index", "\x0C\x1D" }, .{ "roll", "\x0C\x1E" },  .{ "ifelse", "\x0C\x16" }, .{ "put", "\x0C\x14" },    .{ "get", "\x0C\x15" },    .{ "drop", "\x0C\x12" },   .{ "mask1", "\xFF" },
+    };
+    var out: Bytes = .{ .arena = arena };
+    var words = std.mem.tokenizeScalar(u8, text, ' ');
+    words: while (words.next()) |word| {
+        for (operators) |one| if (std.mem.eql(u8, one[0], word)) {
+            try out.put(one[1]);
+            continue :words;
+        };
+        // Each number in the shortest way that there is for it, so that all of them are read.
+        const number = try std.fmt.parseFloat(f64, word);
+        if (@round(number) != number) {
+            try out.put("\xFF");
+            try out.int(i32, &.{@intFromFloat(number * 65536)});
+        } else if (@abs(number) <= 107) {
+            try out.put(&.{@intFromFloat(number + 139)});
+        } else if (@abs(number) <= 1131) {
+            const over: u16 = @intFromFloat(@abs(number) - 108);
+            try out.put(&.{ @intCast((if (number > 0) @as(u16, 247) else 251) + over / 256), @intCast(over % 256) });
+        } else {
+            try out.put("\x1C");
+            try out.int(i16, &.{@intFromFloat(number)});
+        }
+    }
+    return out.all.items;
+}
+
+/// Pieces of data one after the other, as both formats of PostScript have them.
+fn index(out: *Bytes, pieces: []const []const u8, is_second: bool) !void {
+    if (is_second) try out.int(u32, &.{@intCast(pieces.len)}) else try out.int(u16, &.{@intCast(pieces.len)});
+    if (pieces.len == 0) return;
+    try out.put("\x02");
+    var at: u16 = 1;
+    try out.int(u16, &.{at});
+    for (pieces) |piece| {
+        at += @intCast(piece.len);
+        try out.int(u16, &.{at});
+    }
+    for (pieces) |piece| try out.put(piece);
+}
+
+/// A number of a description that takes five bytes whatever it is.
+fn wide(out: *Bytes, number: usize) !void {
+    try out.put("\x1D");
+    try out.int(i32, &.{@intCast(number)});
+}
+
+pub const Cff = struct {
+    letters: []const []const u8,
+    global: []const []const u8 = &.{},
+    local: []const []const u8 = &.{},
+    /// The names of the letters after the first, by their numbers.
+    names: []const u16 = &.{},
+    /// "0.001 0 0 0.001 0 0" as the font has it: nibbles, for a font whose letters have other units.
+    matrix: []const u8 = "",
+};
+
+/// `CFF `.
+pub fn cff(arena: Allocator, font: *const Cff) ![]const u8 {
+    var out: Bytes = .{ .arena = arena };
+    // Twice: the places are known when all of it has been written once.
+    var places: [4]usize = @splat(0);
+    for (0..2) |_| {
+        out.all.clearRetainingCapacity();
+        try out.put("\x01\x00\x04\x02");
+        try index(&out, &.{"Made"}, false);
+        var top: Bytes = .{ .arena = arena };
+        try top.put(font.matrix);
+        try wide(&top, places[0]);
+        try top.put("\x11");
+        try wide(&top, places[1]);
+        try wide(&top, places[2]);
+        try top.put("\x12");
+        if (font.names.len != 0) {
+            try wide(&top, places[3]);
+            try top.put("\x0F");
+        }
+        try index(&out, &.{top.all.items}, false);
+        try index(&out, &.{}, false);
+        try index(&out, font.global, false);
+        places[0] = out.all.items.len;
+        try index(&out, font.letters, false);
+        places[2] = out.all.items.len;
+        // The parts that letters share begin behind the description that says so, which is six bytes long.
+        if (font.local.len != 0) {
+            try wide(&out, 6);
+            try out.put("\x13");
+        }
+        places[1] = out.all.items.len - places[2];
+        if (font.local.len != 0) try index(&out, font.local, false);
+        places[3] = out.all.items.len;
+        if (font.names.len != 0) {
+            try out.put("\x00");
+            try out.int(u16, font.names);
+        }
+    }
+    return out.all.items;
+}
+
+/// `CFF2` with one region of one axis, which counts whole at its end.
+pub fn cff2(arena: Allocator, letters: []const []const u8) ![]const u8 {
+    var out: Bytes = .{ .arena = arena };
+    var places: [4]usize = @splat(0);
+    for (0..2) |_| {
+        out.all.clearRetainingCapacity();
+        var top: Bytes = .{ .arena = arena };
+        try wide(&top, places[0]);
+        try top.put("\x11");
+        try wide(&top, places[1]);
+        try top.put("\x0C\x24");
+        try wide(&top, places[2]);
+        try top.put("\x18");
+        try out.put("\x02\x00\x05");
+        try out.int(u16, &.{@intCast(top.all.items.len)});
+        try out.put(top.all.items);
+        try index(&out, &.{}, true);
+        places[0] = out.all.items.len;
+        try index(&out, letters, true);
+        places[1] = out.all.items.len;
+        // One part, whose own description is empty.
+        try index(&out, &.{"\x8B\x8B\x12"}, true);
+        places[2] = out.all.items.len;
+        const rows = try store(arena, &.{});
+        try out.int(u16, &.{@intCast(rows.len)});
+        try out.put(rows);
+    }
+    return out.all.items;
+}
+
+/// Rows of numbers that the end of the one axis adds: an item variation store.
+pub fn store(arena: Allocator, rows: []const i16) ![]const u8 {
+    var out: Bytes = .{ .arena = arena };
+    try out.int(u16, &.{1});
+    try out.int(u32, &.{12});
+    try out.int(u16, &.{1});
+    try out.int(u32, &.{22});
+    try out.int(u16, &.{ 1, 1, 0, 16384, 16384 });
+    try out.int(u16, &.{ @intCast(rows.len), 1, 1, 0 });
+    try out.int(i16, rows);
+    return out.all.items;
+}
+
+/// `fvar` with `wght` from 100 over 400 to 900.
+pub fn axes(arena: Allocator) ![]const u8 {
+    var out: Bytes = .{ .arena = arena };
+    try out.int(u16, &.{ 1, 0, 16, 2, 1, 20, 0, 0 });
+    try out.put("wght");
+    try out.int(i32, &.{ 100 << 16, 400 << 16, 900 << 16 });
+    try out.int(u16, &.{ 0, 256 });
+    return out.all.items;
+}

@@ -6,6 +6,8 @@
 //! | font.zig | a file that is open: letters by character, widths, outlines |
 //! | characters.zig | `cmap` |
 //! | glyf.zig | outlines of TrueType |
+//! | cff.zig | those of PostScript |
+//! | variations.zig | where a variable font stands, and what that adds to its numbers |
 //! | outline.zig | an outline, and how a bolder and a slanted one is made of it |
 //! | coverage.zig | how much of each pixel an outline covers |
 //! | masks.zig | that of letters, kept for the next one |
@@ -27,4 +29,5 @@ test {
     _ = @import("coverage.zig");
     _ = @import("masks.zig");
     _ = @import("glyphs_test.zig");
+    _ = @import("kinds_test.zig");
 }

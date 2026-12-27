@@ -1,4 +1,5 @@
-//! A font file that is open: which letter it has for a character, how wide that is, and its outline. TrueType's outlines (glyf.zig).
+//! A font file that is open: which letter it has for a character, how wide that is, and its outline: TrueType's (glyf.zig) and PostScript's (cff.zig), of a
+//! variable font as it is at a place on its axes (variations.zig).
 //!
 //! The file is anybody's. What `open` answers may be asked for any letter then: one whose data are broken has no outline, and nothing else happens.
 
@@ -6,6 +7,8 @@ const std = @import("std");
 const bytes = @import("bytes.zig");
 const outlines = @import("outline.zig");
 const Glyf = @import("glyf.zig").Table;
+const Cff = @import("cff.zig").Table;
+const variations = @import("variations.zig");
 const Map = @import("characters.zig").Map;
 const list = @import("display_list");
 const Allocator = std.mem.Allocator;
@@ -24,13 +27,17 @@ pub const Font = struct {
     hmtx: []const u8 = &.{},
     metrics: u32 = 0,
     shapes: Shapes,
+    /// Where a variable font stands on its axes.
+    place: variations.Place = .{},
+    /// What that does to the widths, where a table says it.
+    widths: ?struct { store: variations.Store, map: variations.Map } = null,
 
-    const Shapes = union(enum) { glyf: Glyf };
+    const Shapes = union(enum) { glyf: Glyf, cff: Cff };
 
     /// The face `which` of `data`, a file or a collection of them; of a variable font as it is at `settings`.
     pub fn open(allocator: Allocator, data: []const u8, which: u32, settings: []const list.Axis) (error{BadFont} || Allocator.Error)!Font {
+        // (Nothing has to be made of the file yet. Who opens one closes it, so that something may.)
         _ = allocator;
-        _ = settings;
         const face = try faceOf(data, which);
         const head = try tableOf(data, face, "head");
         const units = try bytes.u16At(head, 18);
@@ -46,15 +53,29 @@ pub const Font = struct {
             } else |_| {}
         } else |_| {}
         if (tableOf(data, face, "cmap")) |cmap| self.characters = .of(cmap) else |_| {}
-        self.shapes = .{ .glyf = .{
-            .glyf = try tableOf(data, face, "glyf"),
+        const none: []const u8 = &.{};
+        if (tableOf(data, face, "fvar")) |fvar| {
+            self.place = .of(fvar, tableOf(data, face, "avar") catch none, settings);
+            if (self.place.isOwn()) {} else if (tableOf(data, face, "HVAR")) |hvar| {
+                self.widths = widthsOf(hvar, self.place.count) catch null;
+            } else |_| {}
+        } else |_| {}
+        self.shapes = if (tableOf(data, face, "glyf")) |glyf| .{ .glyf = .{
+            .glyf = glyf,
             .loca = try tableOf(data, face, "loca"),
             .is_long = try bytes.i16At(head, 50) != 0,
             .count = count,
             .hmtx = self.hmtx,
             .metrics = self.metrics,
-        } };
+            .gvar = tableOf(data, face, "gvar") catch none,
+        } } else |_| .{ .cff = try .of(tableOf(data, face, "CFF2") catch try tableOf(data, face, "CFF "), self.units_per_em, self.place.count) };
         return self;
+    }
+
+    fn widthsOf(hvar: []const u8, axes: usize) bytes.Error!@typeInfo(@FieldType(Font, "widths")).optional.child {
+        const map = try bytes.u32At(hvar, 8);
+        // (Without a map the rows are those of the letters' numbers.)
+        return .{ .store = try .of(hvar, try bytes.u32At(hvar, 4), axes), .map = if (map == 0) .{} else .{ .data = try bytes.from(hvar, map) } };
     }
 
     pub fn deinit(self: *Font, allocator: Allocator) void {
@@ -72,7 +93,20 @@ pub const Font = struct {
     pub fn advanceOf(self: *const Font, glyph: u16) f32 {
         if (self.metrics == 0) return 0;
         const units = bytes.u16At(self.hmtx, 4 * @as(usize, @min(glyph, self.metrics - 1))) catch return 0;
-        return @as(f32, @floatFromInt(units)) / self.units_per_em;
+        return @max(0, @as(f32, @floatFromInt(units)) + @round(self.widthDelta(glyph) catch 0)) / self.units_per_em;
+    }
+
+    fn widthDelta(self: *const Font, glyph: u16) !f32 {
+        if (self.place.isOwn()) return 0;
+        if (self.widths) |widths| {
+            const row = try widths.map.rowOf(glyph);
+            return widths.store.delta(&self.place, row[0], row[1]);
+        }
+        if (self.shapes != .glyf or self.shapes.glyf.gvar.len == 0) return 0;
+        // (Where nothing says how wide the letters are, their outlines do.)
+        var room: [16 * 1024]u8 align(8) = undefined;
+        var few: std.heap.FixedBufferAllocator = .init(&room);
+        return self.shapes.glyf.widthDelta(few.allocator(), glyph, &self.place);
     }
 
     /// The two in units of the font: how wide a letter is, and where its outline begins.
@@ -99,7 +133,8 @@ pub const Font = struct {
         var few: [4096]u8 align(8) = undefined;
         var first: std.heap.BufferFirstAllocator = .init(&few, allocator);
         (switch (self.shapes) {
-            .glyf => |*shapes| shapes.outline(first.allocator(), allocator, glyph, &placing, out),
+            .glyf => |*shapes| shapes.outline(first.allocator(), allocator, glyph, &self.place, &placing, out),
+            .cff => |*shapes| shapes.outline(allocator, glyph, self.units_per_em, &self.place, &placing, out),
         }) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.BadFont => {
