@@ -743,6 +743,9 @@ fn tell(document: *Instance, base: *NodeBase, node: *Instance, reason: platform.
         .text => if (!base.child_facts.leaf) return,
         .style, .attribute, .inherited, .adopted, .transform => return,
     }
+    // The mark says of every child that comes or goes from here on that all who read the list know. What is counted is counted from the elements: a
+    // Text or a comment that comes is nothing to it, and the item that goes after it would be told of no more.
+    if (reason == .inserted or reason == .removed) generated_text.treeMoved(document, base);
     base.child_facts.layout_told = true;
 }
 
