@@ -669,10 +669,12 @@ pub fn windowTemplate(isolate: *ffi.Isolate) *ffi.FunctionTemplate {
         context_manager.windowIndexedPropertyDefiner,
         null,
     );
-    // Every Window realm's members and exposed constructs, once per isolate, as
-    // the snapshot generator puts them on the snapshot's Window template.
-    interface_bindings.Window.installOwnMembersOnTemplate(.Window, instance_template);
+    // Every Window realm's exposed constructs and members, once per isolate, as
+    // the snapshot generator puts them on the snapshot's Window template, and in
+    // its order. It shows in `Object.getOwnPropertyNames(window)` alone: no
+    // standard says one, and no two browsers have the same (GitHub #1979).
     interface_bindings.installExposedConstructs(.Window, instance_template);
+    interface_bindings.Window.installOwnMembersOnTemplate(.Window, instance_template);
     return template;
 }
 
