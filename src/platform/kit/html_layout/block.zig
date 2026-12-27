@@ -1083,13 +1083,14 @@ noinline fn takesHeight(ctx: *Context, index: Index, available: *const Available
     return true;
 }
 
-/// An item of whose height box `index` has a percentage, or is moved by one, is
-/// told so (`takesHeight`).
+/// An item of whose height box `index` has a percentage, or is moved by one, or has lines
+/// that go as far down as there is room (turned.zig), is told so (`takesHeight`).
 pub fn readsHeight(ctx: *const Context, index: Index) void {
     const tree = ctx.tree;
     const style = tree.get(index).style;
     if (!style.height.has_percent and !style.min_height.has_percent and !style.max_height.has_percent and !style_mod.stretchesDown(style) and
-        (style.position != .relative or (!style.inset[top].has_percent and !style.inset[bottom].has_percent))) return;
+        (style.position != .relative or (!style.inset[top].has_percent and !style.inset[bottom].has_percent)) and
+        (style.writing_mode == .horizontal_tb or style.height.kind == .length or !Turn.of(style.writing_mode).crosses)) return;
     var at = tree.get(index).parent;
     while (at != box_tree.none) : (at = tree.get(at).parent) {
         const around = tree.get(at);
@@ -2861,6 +2862,8 @@ noinline fn heightOf(ctx: *const Context, index: Index, passes: bool) ?f64 {
     var at = index;
     var height: ?f64 = while (at != box_tree.none) : (at = tree.get(at).parent) {
         if (tree.itemOf(at)) |item| item.widths_by_height = true;
+        // (Whose lines only begin at other sides is as high as what it is in says.)
+        if (tree.get(at).html_role == .turned and !tree.turnOf(at).crosses) continue;
         if (tree.get(at).html_role == .turned) break if (tree.itemOf(at)) |item| (if (item.offered.definite) numberOrNull(item.offered.height) else null) else null;
         if (at == ctx.known.box) break if ((passes or count != 0) and ctx.quirks == .quirks) ctx.known.quirk_height else ctx.known.height;
         const box = tree.get(at);

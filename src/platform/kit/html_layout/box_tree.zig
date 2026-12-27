@@ -792,7 +792,8 @@ pub const Item = struct {
     };
 
     /// How high an item is that its container gives no height, `width` wide or as
-    /// wide as it makes itself (NaN).
+    /// wide as it makes itself (NaN). (Of a turned box `available_height` alone is said: the room that its lines had, where nothing around it is so high
+    /// for sure: turned.zig.)
     pub const Measure = struct {
         available_width: f64 = nan,
         available_height: f64 = nan,

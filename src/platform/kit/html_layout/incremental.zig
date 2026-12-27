@@ -42,6 +42,7 @@ const block = @import("block.zig");
 const flex = @import("flex.zig");
 const table = @import("table.zig");
 const table_borders = @import("table_borders.zig");
+const turned = @import("turned.zig");
 const foreign = @import("foreign.zig");
 const fragments = @import("fragments.zig");
 const source_mod = @import("source.zig");
@@ -135,6 +136,7 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platfo
     try pass.markBodies();
     try pass.markAcross();
     if (pass.tree.containers_moved) try pass.markNested();
+    if (pass.tree.has_turned and pass.rooms_moved) try pass.markRooms();
     try pass.layOutRoots();
     try block.layoutPositioned(&pass.ctx);
     rechecks.placed += pass.ctx.placed;
@@ -169,6 +171,8 @@ const Pass = struct {
     /// Some box may be another one than before, or elsewhere: something was laid out or
     /// made, or the pass was told of more than a style, or of one that is another to it.
     is_another: bool = false,
+    /// What is around a box whose lines go down says another room for these than it did, or may: its style is another one, or it is another box (`markRooms`).
+    rooms_moved: bool = false,
     /// How many size containers what this call reads is in (`relayout`).
     level: u32 = 0,
     /// The nodes whose level of boxes this pass has generated from the
@@ -1870,6 +1874,7 @@ const Pass = struct {
             tree.invalidateOverflow(index);
         }
         const aligns_anew = old.aligns_blocks != new.aligns_blocks or (new.aligns_blocks and old.text_align != new.text_align);
+        if (tree.has_turned and turned.saysRoom(old, new)) self.rooms_moved = true;
         tree.styles.release(self.allocator, old);
         if (moves_only) return;
         try self.markLayout(index);
@@ -2135,6 +2140,7 @@ const Pass = struct {
             return;
         }
         if (tree.get(index).isChildless() and !(self.reads_drawings and tree.get(index).isDrawing())) return self.relabel(index);
+        self.rooms_moved = true;
         const node = tree.get(index).node;
         // What is in a turned box is by the element's own style, which is read for it here: another one makes the element's box again too.
         if (tree.turnedIn(index) != none and try self.checked.add(self.scratch, node.id) and try self.check(index)) return self.regenerate(index);
@@ -2307,12 +2313,12 @@ const Pass = struct {
             // change that is deeper in the tree may have their container laid out before that.
             if (at != none) tree.outdateAround(at);
             // How long the lines of a turned box are is by what is in it, and asked in the layout of the box around it (turned.zig).
-            var is_turned_so = false;
+            var is_turned_so = tree.get(root).html_role == .turned;
             while (at != none) : (at = tree.get(at).parent) {
                 // (A table hears of what is in a cell from that: `table.answersAsBefore`. Where a column
                 // ends is of all that is in it: columns.zig.)
                 const by_contents = (tree.get(at).flags.shrink or is_turned_so) and tree.get(at).part() != .table;
-                is_turned_so = tree.get(at).html_role == .turned and tree.get(at).flags.shrink;
+                is_turned_so = tree.get(at).html_role == .turned;
                 // (So is a list box, of the highest row that is in it, however deep: list_box.zig.)
                 if (by_contents or tree.get(at).html_role == .list_box or (has_items and flex.isMeasuredOtherwise(tree, at)) or (tree.has_columns and tree.columns.contains(at))) try self.markLayout(at);
             }
@@ -2421,6 +2427,18 @@ const Pass = struct {
         tree.containers_moved = false;
         for (tree.columns.keys(), tree.columns.values()) |index, *kept| {
             if (columns.countAround(tree, index) != kept.around) try self.markLayout(index);
+        }
+    }
+
+    /// The lines of a turned box go as far as the boxes around it say, where nothing there is so high for sure (`turned.roomAround`): one of which they say
+    /// something else now is laid out again.
+    noinline fn markRooms(self: *Pass) Error!void {
+        const tree = self.tree;
+        for (tree.boxes.items) |*box| {
+            if (box.html_role != .turned or box.flags.free) continue;
+            const item = tree.itemOf(tree.turnedIn(box.parent)) orelse continue;
+            const room = item.measured.available_height;
+            if (!std.math.isNan(room) and room != turned.roomAround(tree, self.ctx.viewport, box.parent)) try self.markLayout(box.parent);
         }
     }
 
