@@ -108,8 +108,9 @@ const Field = struct {
     /// For each pixel, and two more of each row, how much more of it is covered than of the one before it.
     cells: []f32,
 
-    /// How far a curve may be from the lines that are drawn for it, in pixels: less than one of 255 steps of a grey, along the side of a pixel.
-    const flat = 1.0 / 300.0;
+    /// How far a curve may be from the lines that are drawn for it, in pixels: three of 255 steps of a grey at most, along the side of a pixel. (A third of that costs a
+    /// letter of 16 pixels half as much again: 16,600 instructions.)
+    const flat = 1.0 / 64.0;
 
     fn quad(self: *Field, a: Point, b: Point, c: Point) Point {
         // A curve of the second order is off its chord by a quarter of how far its bend is off the middle, and parts of it by the square of how many there are.
