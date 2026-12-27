@@ -46,6 +46,13 @@ is docs/research/a-process-for-each-page.md.
   (`cookiesOf`), certificates, the cache - and the headers of the two ExtraInfo events
   (`NetworkTold`). What a page's thread may stand in - a held request, an open dialog - is answered on
   the thread that reads (`ToPage.Order.at_once`).
+- **What a session of the browser's own target holds** (`Fetch.enable` there) is held in each page's
+  process, by a line of its own (`RemoteRenderer.holdFor`), and decided where the request's id was given
+  (`gave`): ids are numbered by process.
+- **Two threads speak to a client:** the channel's, which passes on what a page says, and the devtools
+  thread, which hears of the page. Where the second has to speak first - it ends the sessions on the last page's
+  workers as the next page commits - the page's process says so ahead of its words (`ToBrowser.commits`), and
+  they wait (`SessionLink.hold`).
 - **The browser never waits for a page.** A page may wait for the browser (`ipc.Channel.ask`).
 - **Nothing that a page's process says is trusted:** a type that crosses checks itself (`wireCheck`),
   and what is no message ends the process.
