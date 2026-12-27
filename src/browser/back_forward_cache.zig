@@ -522,6 +522,21 @@ pub const BackForwardCache = struct {
         self.armTtl();
     }
 
+    /// Every page whose traversable `leaves` says yes to leaves now. This goes
+    /// through the cache's own pages, and not through the Browser's
+    /// navigables: a page that leaves takes its frames' out of that list.
+    pub fn evictPagesOf(self: *BackForwardCache, context: *anyopaque, leaves: *const fn (context: *anyopaque, traversable: *anyopaque) bool) void {
+        var index: usize = 0;
+        while (index < self.entries.items.len) {
+            if (!leaves(context, self.entries.items[index].page.traversable)) {
+                index += 1;
+                continue;
+            }
+            self.evictAt(index);
+        }
+        self.armTtl();
+    }
+
     /// Every page of `traversable` whose session history entry is gone -
     /// a push cleared the forward history - leaves now: HTML "clear the
     /// forward session history" destroys each removed entry's document.
