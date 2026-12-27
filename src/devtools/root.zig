@@ -45,6 +45,8 @@ pub const network_resources = @import("network_resources.zig");
 pub const dom_events = @import("dom_events.zig");
 /// A style sheet text's source data, for the CSS domain (css_source.zig).
 pub const css_source = @import("css_source.zig");
+/// What the browser holds of a tab whose page has a process of its own (GitHub #691).
+pub const held_tab = @import("held_tab.zig");
 
 /// The remote end's server: the devtools thread, its listener, pipe and
 /// connections (server.zig).
