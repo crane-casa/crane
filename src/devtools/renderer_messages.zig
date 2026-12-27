@@ -206,6 +206,9 @@ pub const ToBrowser = union(enum) {
     /// A session's answer or event, whole, for its client; or the answer that an
     /// `Answer` was given for.
     said: struct { line: Line, message: []const u8 },
+    /// A Fetch.requestPaused, for its client, without the cookies that go with the request: the
+    /// browser puts them into it (paused_cookies.zig).
+    paused: struct { line: Line, message: []const u8, url: []const u8, cookies: fetch.algorithms.cookies.Facts },
     /// Network.getCookies, `line`'s command `command`, is for these URLs, of a page of that
     /// one: the browser answers it.
     cookies_of: struct { line: Line, command: i64, urls: []const []const u8, top_level_url: ?[]const u8 },

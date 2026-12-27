@@ -18,6 +18,7 @@ const invariant = @import("invariant");
 const platform = @import("platform");
 const ipc = @import("ipc");
 const browser = @import("browser");
+const fetch = @import("fetch");
 const messages = @import("renderer_messages.zig");
 const outbound = @import("outbound.zig");
 const dispatch = @import("dispatch.zig");
@@ -294,7 +295,7 @@ const RendererProcess = struct {
     /// its number there. OWNED.
     fn linkOf(self: *RendererProcess, line: Line, session_id: []const u8, is_local: bool) Allocator.Error!*outbound.SessionLink {
         const link: *outbound.SessionLink = try .create(self.allocator, self.nobody, session_id);
-        link.away = .{ .context = self, .line = line, .say = say, .cookies_of = askCookies, .hears_network = hearNetwork };
+        link.away = .{ .context = self, .line = line, .say = say, .say_paused = sayPaused, .cookies_of = askCookies, .hears_network = hearNetwork };
         link.is_local = is_local;
         return link;
     }
@@ -434,6 +435,12 @@ const RendererProcess = struct {
     fn say(context: *anyopaque, line: Line, message: []const u8) void {
         const self: *RendererProcess = @ptrCast(@alignCast(context));
         self.tell(.{ .said = .{ .line = line, .message = message } });
+    }
+
+    /// SessionLink.away's.
+    fn sayPaused(context: *anyopaque, line: Line, message: []const u8, waiting: *const fetch.network.NetworkRequest) void {
+        const self: *RendererProcess = @ptrCast(@alignCast(context));
+        self.tell(.{ .paused = .{ .line = line, .message = message, .url = waiting.url, .cookies = waiting.cookies.? } });
     }
 
     /// SessionLink.away's.
