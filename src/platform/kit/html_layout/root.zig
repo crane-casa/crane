@@ -44,6 +44,7 @@ pub const table = @import("table.zig");
 const table_borders = @import("table_borders.zig");
 pub const inline_layout = @import("inline.zig");
 pub const text_metrics = @import("text_metrics.zig");
+const text_writer = @import("text_writer.zig");
 pub const replaced = @import("replaced.zig");
 pub const fragments = @import("fragments.zig");
 const grid = @import("grid.zig");
@@ -401,7 +402,7 @@ pub const Layout = struct {
     asking: bool = false,
     would_pass: bool = false,
     /// What pictures of its pages are drawn with (paint.zig).
-    font_files: paint.Files,
+    font_files: text_writer.Files,
 
     pub const CleanCheck = enum { off, count, assert };
 
@@ -1173,7 +1174,7 @@ pub const Layout = struct {
             .reader = reader,
             .cuts = .{ .asked = .{ .tree = &doc.tree, .frame = frame, .reader = reader } },
             .to = to,
-            .files = &self.font_files,
+            .text = .{ .to = to, .scratch = arena.allocator(), .files = &self.font_files, .font_file = src.fontFile, .font_context = src.context },
             .doc = doc,
             .doc_allocator = self.allocator,
             .canvas = canvas,
@@ -1572,6 +1573,16 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
         pub fn textInk(browser: *BrowserPlatform, text_style: *const platform.LayoutStyle, text: []const u8) ?platform.TextInk {
             _ = browser;
             return letters.ink(text_style, text);
+        }
+
+        /// Nor of any document, or a layout's state but the built-in fonts (text_writer.zig `Files`).
+        pub fn textGlyphs(browser: *BrowserPlatform, font_file: @FieldType(platform.LayoutSource, "fontFile"), text_style: *const platform.LayoutStyle, text: []const u8, paint_of: platform.display_list.Paint, outline: f32, to: *platform.display_list.Builder) platform.Error!bool {
+            const files = &layoutOf(browser).font_files;
+            var arena = std.heap.ArenaAllocator.init(files.allocator);
+            defer arena.deinit();
+            var writer: text_writer.Writer = .{ .to = to, .scratch = arena.allocator(), .files = files, .font_file = font_file };
+            writer.oneLine(text_style, text, paint_of, outline) catch return error.OutOfMemory;
+            return true;
         }
 
         pub fn hitTest(browser: *BrowserPlatform, document: LayoutNode, point: platform.Point, targets: platform.HitTargets, allocator: Allocator) platform.Error![]LayoutNode {

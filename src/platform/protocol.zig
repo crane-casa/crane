@@ -3557,6 +3557,15 @@ pub inline fn textInk(browser: *BrowserPlatform, style: *const LayoutStyle, text
     return impl.textInk(browser, style, text);
 }
 
+/// The letters of `text` (UTF-8) in `style`, written into `to` as `GlyphRun`s (GitHub #717): what a canvas's fillText() and strokeText() draw (HTML 4.12.5.1.12). They stand on one line that begins at 0, 0
+/// on the alphabetic baseline, not rounded, each where `textInk` counts it, so that the last one ends at that `width`. `outline` is `GlyphRun.outline`: how wide the line around them is, 0 for the
+/// letters filled. Of `style` the font and the two spacings count. `font_file` has the files of the fonts that a page loaded (LayoutSource.fontFile). Of no document, and from the thread of any agent.
+/// False: the renderer draws no letters, and nothing is written.
+pub inline fn textGlyphs(browser: *BrowserPlatform, font_file: @FieldType(LayoutSource, "fontFile"), style: *const LayoutStyle, text: []const u8, paint: display_list.Paint, outline: f32, to: *display_list.Builder) Error!bool {
+    comptime gate(.layout, "textGlyphs");
+    return impl.textGlyphs(browser, font_file, style, text, paint, outline, to);
+}
+
 /// scrollTop/Left; the viewport's when `node` is the document.
 pub inline fn scrollPosition(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) Point {
     comptime gate(.layout, "scrollPosition");
