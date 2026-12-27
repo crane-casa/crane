@@ -723,3 +723,354 @@ test "a box with a formatting context of its own stands beside each float that i
         },
     });
 }
+
+test "a line is beside each float that it reaches down to with what stands on it, and not beside those at its top alone (CSS 2 9.5; GitHub #1866)" {
+    // (In a box of 400 px. Where the three browsers differ the case says so: how high the line itself is, and not what is on it, decides, and what has no
+    // room beside all the floats that the line would reach with it begins the next one; what is before it stays where it has room.)
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "a picture that reaches the lower one, which is wider",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=p style="display:inline-block;width:150px;height:40px"></span>
+            ,
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | p=200,0,150,40",
+        },
+        .{
+            .what = "it ends above the lower one",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=p style="display:inline-block;width:150px;height:15px"></span>
+            ,
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | p=100,0,150,15",
+        },
+        .{
+            .what = "the line ends where the lower one begins: there are two px of letters below the picture",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=p style="display:inline-block;width:150px;height:18px"></span>
+            ,
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | p=100,0,150,18",
+        },
+        // (Safari: p=100,0,150,20.)
+        .{
+            .what = "the picture ends there, and the line two px below",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=p style="display:inline-block;width:150px;height:20px"></span>
+            ,
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | p=200,0,150,20",
+        },
+        .{
+            .what = "a word, and the picture behind it",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=a>AA</span> <span t=p style="display:inline-block;width:100px;height:40px"></span>
+            ,
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | a=200,32,20,10 | p=230,0,100,40",
+        },
+        .{
+            .what = "a word behind the picture",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=p style="display:inline-block;width:100px;height:40px"></span> <span t=a>AAAAAA</span>
+            ,
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | p=200,0,100,40 | a=310,32,60,10",
+        },
+        .{
+            .what = "it has just the room that there is beside both",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=p style="display:inline-block;width:200px;height:40px"></span>
+            ,
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | p=200,0,200,40",
+        },
+        .{
+            .what = "it has no room beside the lower one, and is below both",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=p style="display:inline-block;width:250px;height:40px"></span>
+            ,
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | p=0,70,250,40",
+        },
+        .{
+            .what = "the same where the lines do not wrap",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=p style="display:inline-block;width:250px;height:40px"></span>
+            ,
+            .in = "white-space:nowrap",
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | p=200,0,250,40",
+        },
+        .{
+            .what = "letters of 40 px",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=a style="font-size:40px">AAAA</span>
+            ,
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | a=200,0,160,40",
+        },
+        .{
+            .what = "a line height of 40 px",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=a style="line-height:40px">AAAA</span>
+            ,
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | a=200,15,40,10",
+        },
+        // (Safari. Chrome and Firefox: a=200,0,170,10.)
+        .{
+            .what = "two words that have room beside both, and letters of 40 px behind them that have none",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=a>AAAAAAAA AAAAAAAA</span> <span t=b style="font-size:40px">AAA</span>
+            ,
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | a=100,0,170,10 | b=200,10,120,40",
+        },
+        .{
+            .what = "the same at the right side",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=a>AAAAAAAA AAAAAAAA</span> <span t=b style="font-size:40px">AAA</span>
+            ,
+            .in = "text-align:right",
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | a=230,0,170,10 | b=280,10,120,40",
+        },
+        // (Safari. Chrome and Firefox: a=215,0,170,10.)
+        .{
+            .what = "the same in the middle",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=a>AAAAAAAA AAAAAAAA</span> <span t=b style="font-size:40px">AAA</span>
+            ,
+            .in = "text-align:center",
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | a=165,0,170,10 | b=240,10,120,40",
+        },
+        // (Safari. Chrome and Firefox: a=0,102,250,10 | p=260,70,40,40.)
+        .{
+            .what = "a word that has room beside the first one alone, and a small picture behind it",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=a>AAAAAAAAAAAAAAAAAAAAAAAAA</span> <span t=p style="display:inline-block;width:40px;height:40px"></span>
+            ,
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | a=100,0,250,10 | p=200,10,40,40",
+        },
+        .{
+            .what = "and one behind the picture",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=p style="display:inline-block;width:40px;height:40px"></span> <span t=a>AAAAAAAAAAAAAAAAAAAAAAAAA</span>
+            ,
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | p=200,0,40,40 | a=0,70,250,10",
+        },
+        .{
+            .what = "words in front of the picture and behind it",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=a>AAAAA AAAAA</span> <span t=p style="display:inline-block;width:40px;height:40px"></span> <span t=b>AAAAA AAAAA</span>
+            ,
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | a=200,32,110,10 | p=320,0,40,40 | b=200,42,110,10",
+        },
+        .{
+            .what = "a box of three lines",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=p style="display:inline-block;width:150px">AAAAAAAAAAAA AAAAAAAAAAAA AAAAAAAAAAAA</span>
+            ,
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | p=200,0,150,30",
+        },
+        .{
+            .what = "at the right side",
+            .page =
+            \\<div t=f style="float:right;width:100px;height:20px"></div><div t=g style="float:right;clear:right;width:200px;height:50px"></div><span t=p style="display:inline-block;width:150px;height:40px"></span>
+            ,
+            .browser = "f=300,0,100,20 | g=200,20,200,50 | p=0,0,150,40",
+        },
+        .{
+            .what = "it has no room there",
+            .page =
+            \\<div t=f style="float:right;width:100px;height:20px"></div><div t=g style="float:right;clear:right;width:200px;height:50px"></div><span t=p style="display:inline-block;width:250px;height:40px"></span>
+            ,
+            .browser = "f=300,0,100,20 | g=200,20,200,50 | p=0,70,250,40",
+        },
+        .{
+            .what = "its line ends at them",
+            .page =
+            \\<div t=f style="float:right;width:100px;height:20px"></div><div t=g style="float:right;clear:right;width:200px;height:50px"></div><span t=p style="display:inline-block;width:150px;height:40px"></span>
+            ,
+            .in = "text-align:right",
+            .browser = "f=300,0,100,20 | g=200,20,200,50 | p=50,0,150,40",
+        },
+        .{
+            .what = "from right to left",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=p style="display:inline-block;width:150px;height:40px"></span>
+            ,
+            .in = "direction:rtl",
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | p=250,0,150,40",
+        },
+        .{
+            .what = "from right to left, and no room",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=a>AA</span> <span t=p style="display:inline-block;width:250px;height:40px"></span>
+            ,
+            .in = "direction:rtl",
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | a=380,0,20,10 | p=150,70,250,40",
+        },
+        .{
+            .what = "one at each side",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:150px;height:50px"></div><div t=h style="float:right;width:50px;height:30px"></div><div t=i style="float:right;clear:right;width:120px;height:50px"></div><span t=p style="display:inline-block;width:140px;height:40px"></span>
+            ,
+            .browser = "f=0,0,100,20 | g=0,20,150,50 | h=350,20,50,30 | i=280,50,120,50 | p=150,0,140,40",
+        },
+        .{
+            .what = "three steps, of which it reaches two",
+            .page =
+            \\<div t=f style="float:left;width:50px;height:20px"></div><div t=g style="float:left;clear:left;width:100px;height:20px"></div><div t=h style="float:left;clear:left;width:200px;height:50px"></div><span t=p style="display:inline-block;width:150px;height:30px"></span>
+            ,
+            .browser = "f=0,0,50,20 | g=0,20,100,20 | h=0,40,200,50 | p=100,0,150,30",
+        },
+        .{
+            .what = "three steps, and it reaches all",
+            .page =
+            \\<div t=f style="float:left;width:50px;height:20px"></div><div t=g style="float:left;clear:left;width:100px;height:20px"></div><div t=h style="float:left;clear:left;width:200px;height:50px"></div><span t=p style="display:inline-block;width:150px;height:45px"></span>
+            ,
+            .browser = "f=0,0,50,20 | g=0,20,100,20 | h=0,40,200,50 | p=200,0,150,45",
+        },
+        .{
+            .what = "two pictures, and the second reaches the third float",
+            .page =
+            \\<div t=f style="float:left;width:50px;height:20px"></div><div t=g style="float:left;clear:left;width:100px;height:20px"></div><div t=h style="float:left;clear:left;width:200px;height:50px"></div><span t=p style="display:inline-block;width:50px;height:30px"></span> <span t=q style="display:inline-block;width:60px;height:50px"></span>
+            ,
+            .browser = "f=0,0,50,20 | g=0,20,100,20 | h=0,40,200,50 | p=200,20,50,30 | q=260,0,60,50",
+        },
+        // (Safari. Chrome and Firefox: p=200,0,50,30.)
+        .{
+            .what = "the second one has no room beside that",
+            .page =
+            \\<div t=f style="float:left;width:50px;height:20px"></div><div t=g style="float:left;clear:left;width:100px;height:20px"></div><div t=h style="float:left;clear:left;width:200px;height:50px"></div><span t=p style="display:inline-block;width:50px;height:30px"></span> <span t=q style="display:inline-block;width:180px;height:50px"></span>
+            ,
+            .browser = "f=0,0,50,20 | g=0,20,100,20 | h=0,40,200,50 | p=100,0,50,30 | q=200,32,180,50",
+        },
+        .{
+            .what = "the line behind a line of text",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=a>AA</span><br><span t=b>AA</span> <span t=p style="display:inline-block;width:100px;height:40px"></span>
+            ,
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | a=100,0,20,10 | b=200,42,20,10 | p=230,10,100,40",
+        },
+        .{
+            .what = "an indent",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=p style="display:inline-block;width:150px;height:40px"></span>
+            ,
+            .in = "text-indent:30px",
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | p=230,0,150,40",
+        },
+        .{
+            .what = "an indent that leaves no room",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=p style="display:inline-block;width:150px;height:40px"></span>
+            ,
+            .in = "text-indent:80px",
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | p=80,70,150,40",
+        },
+        // (Firefox and Safari. Chrome: p=100,0,100,40 | g=0,42,200,50 | a=210,32,20,10.)
+        .{
+            .what = "the lower one stands behind the picture in the text",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><span t=p style="display:inline-block;width:100px;height:40px"></span><div t=g style="float:left;clear:left;width:200px;height:50px"></div> <span t=a>AA</span>
+            ,
+            .browser = "f=0,0,100,20 | p=200,0,100,40 | g=0,20,200,50 | a=310,32,20,10",
+        },
+        .{
+            .what = "one behind the picture has no room beside the lower one",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:350px;height:50px"></div><span t=p style="display:inline-block;width:150px;height:40px"></span><div t=h style="float:left;width:50px;height:10px"></div> <span t=a>AA</span>
+            ,
+            .browser = "f=0,0,100,20 | g=0,20,350,50 | p=50,70,150,40 | h=0,70,50,10 | a=210,102,20,10",
+        },
+        // (Firefox and Safari. Chrome: h=350,42,50,50.)
+        .{
+            .what = "one at the right side behind a word, and a picture",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=a>AA</span><div t=h style="float:right;width:50px;height:50px"></div> <span t=p style="display:inline-block;width:100px;height:40px"></span>
+            ,
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | a=200,32,20,10 | h=350,20,50,50 | p=230,0,100,40",
+        },
+        // (Safari. Firefox: a=200,0,20,10. Chrome: a=200,32,20,10 | h=350,42,50,50 | p=230,0,160,40.)
+        .{
+            .what = "and a picture that has no room",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=a>AA</span><div t=h style="float:right;width:50px;height:50px"></div> <span t=p style="display:inline-block;width:160px;height:40px"></span>
+            ,
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | a=100,0,20,10 | h=350,20,50,50 | p=0,70,160,40",
+        },
+        .{
+            .what = "a picture at the top of its line",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=a>AA</span> <span t=p style="display:inline-block;width:100px;height:40px;vertical-align:top"></span> <span t=b>AA</span>
+            ,
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | a=200,0,20,10 | p=230,0,100,40 | b=340,0,20,10",
+        },
+        .{
+            .what = "a picture with margins",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=p style="display:inline-block;width:150px;height:5px;margin:15px 0"></span>
+            ,
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | p=200,15,150,5",
+        },
+        .{
+            .what = "no room, with a margin",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=p style="display:inline-block;width:180px;height:5px;margin:15px 30px"></span>
+            ,
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | p=30,85,180,5",
+        },
+        .{
+            .what = "in a box with a border, open since the line before",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=a style="border:3px solid">AAAAAAAAAAAAAAAAAAAA <span t=p style="display:inline-block;width:150px;height:40px"></span> AA</span>
+            ,
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | a=100,-3,283,58 | p=200,10,150,40",
+        },
+        .{
+            .what = "in a block of its own",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><div t=b><span t=a>AA</span> <span t=p style="display:inline-block;width:100px;height:40px"></span></div>
+            ,
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | b=0,0,400,42 | a=200,32,20,10 | p=230,0,100,40",
+        },
+        .{
+            .what = "and a line break that clears behind it",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=p style="display:inline-block;width:150px;height:40px"></span><br style="clear:both"><span t=a>AA</span>
+            ,
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | p=200,0,150,40 | a=0,70,20,10",
+        },
+        .{
+            .what = "the lower one begins above the end of the first",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:60px"></div><div t=g style="float:right;width:250px;height:50px"></div><span t=p style="display:inline-block;width:40px;height:40px"></span>
+            ,
+            .browser = "f=0,0,100,60 | g=150,0,250,50 | p=100,0,40,40",
+        },
+        .{
+            .what = "a picture alone on its line is as high as the line, and ends where the lower one begins",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=p style="display:inline-block;width:150px;height:20px"></span>
+            ,
+            .quirks = true,
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | p=100,0,150,20",
+        },
+        .{
+            .what = "one px more",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=p style="display:inline-block;width:150px;height:21px"></span>
+            ,
+            .quirks = true,
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | p=200,0,150,21",
+        },
+        // (Safari: a=100,11,20,10 | p=130,0,100,19.)
+        .{
+            .what = "a word on the line",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=a>AA</span> <span t=p style="display:inline-block;width:100px;height:19px"></span>
+            ,
+            .quirks = true,
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | a=200,11,20,10 | p=230,0,100,19",
+        },
+        // (Safari: p=100,0,100,19 | a=210,11,20,10.)
+        .{
+            .what = "small letters behind it",
+            .page =
+            \\<div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span t=p style="display:inline-block;width:100px;height:19px"></span> <span t=a>AA</span>
+            ,
+            .quirks = true,
+            .browser = "f=0,0,100,20 | g=0,20,200,50 | p=200,0,100,19 | a=310,11,20,10",
+        },
+    });
+}
