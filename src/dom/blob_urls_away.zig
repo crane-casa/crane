@@ -27,6 +27,8 @@ const Others = file.OtherBlobURLs;
 
 /// How much of a blob one message has at most.
 const piece: usize = 4 << 20;
+/// No blob URL that was made is longer: an origin and a UUID. What script calls one may be.
+const longest_url: usize = 64 << 10;
 
 const Key = struct { storage_key: []const u8, origin_nonce: ?u128 };
 
@@ -103,11 +105,13 @@ pub const BlobURLChannel = struct {
     }
 
     fn revoke(context: *anyopaque, url: []const u8, storage_key: []const u8) void {
+        if (url.len > longest_url) return;
         tell(context, .{ .revoke = .{ .url = url, .storage_key = storage_key } });
     }
 
     fn has(context: *anyopaque, url: []const u8) bool {
         const self: *BlobURLChannel = @ptrCast(@alignCast(context));
+        if (url.len > longest_url) return false;
         var arena: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena.deinit();
         return self.channel.ask(.blob_urls, FromPage, .{ .has = url }, bool, arena.allocator()) catch false;
@@ -115,6 +119,7 @@ pub const BlobURLChannel = struct {
 
     fn find(context: *anyopaque, url: []const u8, allocator: Allocator) Allocator.Error!?Others.Found {
         const self: *BlobURLChannel = @ptrCast(@alignCast(context));
+        if (url.len > longest_url) return null;
         var bytes: std.ArrayList(u8) = .empty;
         defer bytes.deinit(allocator);
         while (true) {

@@ -96,6 +96,11 @@ test "a process reads another's blob URL, in its partition alone, and revokes it
     defer allocator.free(other_origin);
     try its.two.expect(other_origin, null);
     try its.two.expect("blob:https://a.test/no-uuid-of-anyones", null);
+    // (Longer than a message may be, by the origin that it says.)
+    const endless = try std.mem.concat(allocator, u8, &.{ "blob:", &@as([70_000]u8, @splat('a')), "/", url[url.len - 36 ..] });
+    defer allocator.free(endless);
+    try its.two.expect(endless, null);
+    its.two.store.revokeObjectURL(endless, own_key);
 
     // The entry is a parsed URL's from then on.
     const kept = its.two.store.capture(url).?;

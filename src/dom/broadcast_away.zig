@@ -39,6 +39,8 @@ const log = std.log.scoped(.broadcast_channel);
 /// How long a message may be, all of it, to go to another process: a quarter of what may wait
 /// for a page's process that does not read (`ipc.Channel`), so that one message cuts none off.
 pub const longest: usize = 128 << 20;
+/// And a channel's name: one longer than that is its process's own.
+const longest_name: usize = 16 << 20;
 
 const Named = struct { name: []const u8, storage_key: []const u8 };
 
@@ -131,12 +133,14 @@ pub const BroadcastLink = struct {
 
     fn noted(context: *anyopaque, name: []const u8, storage_key: []const u8, is_open: bool) void {
         const self: *BroadcastLink = @ptrCast(@alignCast(context));
+        if (name.len > longest_name) return;
         const named: Named = .{ .name = name, .storage_key = storage_key };
         _ = self.channel.tell(.broadcast_channel, FromPage, if (is_open) .{ .open = named } else .{ .closed = named });
     }
 
     fn said(context: *anyopaque, name: []const u8, storage_key: []const u8, message: *const Message) void {
         const self: *BroadcastLink = @ptrCast(@alignCast(context));
+        if (name.len > longest_name) return;
         var arena: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena.deinit();
         const wired = WireMessage.of(arena.allocator(), message) catch return log.warn("no memory for a message to other pages' processes", .{});
