@@ -37,6 +37,22 @@
 //!   process out (kit/posix ProfileLock), and writers never queue (Conflict).
 //! - temp_store=MEMORY: WebKit's SQLiteDatabase::open.
 //!
+//! The write-ahead log: a commit is written there, and copied into the store
+//! by a checkpoint, SQLite's own at the commit that brings the log to 1000
+//! pages (4 MB). Both end where a transaction still reads from the log: what
+//! came after that one began is not copied, and the file is begun again only
+//! once nobody reads from it (sqlite.org/wal.html, "Avoiding Excessively
+//! Large WAL Files": "checkpoint starvation"). It never gets shorter by
+//! itself, not at the Browser's end or at the next start either. So a commit
+//! that finds it over `log_limit` copies it whole and cuts it to nothing
+//! (`PRAGMA wal_checkpoint(TRUNCATE)`), if nobody reads; the protocol's
+//! `compactStore` does it when the store's owner asks, or for every store at
+//! the profile's end and its start (GitHub #1902). WebKit cuts a log at each
+//! commit that finds 1000 pages in it (platform/sql/SQLiteDatabase.cpp,
+//! walAutomaticTruncationHook), Firefox IndexedDB's when its connection is
+//! idle and when it closes (dom/indexedDB/ActorsParent.cpp,
+//! CheckpointMode::Truncate).
+//!
 //! The C API is declared here (`c`): no header is needed on any host, only
 //! the library, which the adapters declare (their platform_build.zig, src/platform/
 //! platform_build_protocol.zig).
@@ -125,6 +141,13 @@ const schema =
     \\CREATE TABLE IF NOT EXISTS kv(key BLOB PRIMARY KEY NOT NULL, value BLOB NOT NULL) WITHOUT ROWID;
 ;
 
+/// How large a store's log stays, on the disk: twice what brings SQLite to
+/// copy it, so that the small commits never come here.
+const log_limit = 8 << 20;
+
+/// How long a connection waits for a lock (the pragmas above).
+const busy_ms = 100;
+
 /// One connection to a store's file.
 const Connection = struct {
     db: *c.sqlite3,
@@ -138,9 +161,18 @@ const Connection = struct {
         }
         const handle = db.?;
         errdefer _ = c.sqlite3_close_v2(handle);
-        _ = c.sqlite3_busy_timeout(handle, 100);
+        _ = c.sqlite3_busy_timeout(handle, busy_ms);
         try check(c.sqlite3_exec(handle, schema, null, null, null));
         return .{ .db = handle };
+    }
+
+    /// Copy the whole log into the store and cut it to nothing: not while a
+    /// transaction reads from it, for whose end this waits `ms` at most.
+    fn emptyLog(self: Connection, ms: c_int) void {
+        _ = c.sqlite3_busy_timeout(self.db, ms);
+        defer _ = c.sqlite3_busy_timeout(self.db, busy_ms);
+        // What it could not do its row says; the file does as well.
+        self.exec("PRAGMA wal_checkpoint(TRUNCATE);") catch {};
     }
 
     fn close(self: Connection) void {
@@ -188,6 +220,9 @@ const StoreData = struct {
     mutex: std.Io.Mutex = .init,
     writer_open: bool = false,
     idle: std.ArrayList(Connection) = .empty,
+    /// The path of its write-ahead log; null for an in_memory store, which
+    /// has none.
+    log: ?[]u8 = null,
     /// An in_memory store's own connection, kept open for the store's life:
     /// a shared-cache memory database lives while one is.
     anchor: ?Connection = null,
@@ -205,10 +240,28 @@ const StoreData = struct {
         self.idle.append(self.allocator, connection) catch connection.close();
     }
 
+    /// Whether its log is as large as one may stay.
+    fn hasLargeLog(self: *const StoreData) bool {
+        const path = self.log orelse return false;
+        const info = std.Io.Dir.cwd().statFile(host.io(), path, .{}) catch return false;
+        return info.size > log_limit;
+    }
+
+    /// Its log is not large, or not any more. False: a transaction reads
+    /// from it, or the disk said no.
+    fn emptyLog(self: *StoreData, readers: platform.StoreReaders) bool {
+        if (!self.hasLargeLog()) return true;
+        const connection = self.take() catch return false;
+        defer self.give(connection);
+        connection.emptyLog(if (readers == .wait) busy_ms else 0);
+        return !self.hasLargeLog();
+    }
+
     fn destroy(self: *StoreData) void {
         for (self.idle.items) |connection| connection.close();
         self.idle.deinit(self.allocator);
         if (self.anchor) |connection| connection.close();
+        if (self.log) |path| self.allocator.free(path);
         self.allocator.free(self.path);
         self.allocator.free(self.name);
         self.allocator.destroy(self);
@@ -270,7 +323,9 @@ pub const Stores = struct {
         if (!options.in_memory and !options.create) {
             std.Io.Dir.cwd().access(host.io(), path, .{}) catch return error.NotFound;
         }
-        data.* = .{ .allocator = self.allocator, .name = owned_name, .path = path };
+        const log: ?[]u8 = if (options.in_memory) null else try std.mem.concat(self.allocator, u8, &.{ path, "-wal" });
+        errdefer if (log) |owned| self.allocator.free(owned);
+        data.* = .{ .allocator = self.allocator, .name = owned_name, .path = path, .log = log };
         // The first connection makes the file and its table now, so a store
         // that cannot be made fails at its open.
         const first = try Connection.open(path);
@@ -281,6 +336,25 @@ pub const Stores = struct {
         errdefer if (data.anchor) |anchor| anchor.close();
         try self.stores.append(self.allocator, data);
         return @ptrCast(&data.engine);
+    }
+
+    /// `emptyLog` for every store of the profile. A log is there before its store is
+    /// opened where the Browser before was ended by force, or was of a
+    /// version that let it grow.
+    pub fn emptyLogs(self: *Stores, readers: platform.StoreReaders) bool {
+        var directory = std.Io.Dir.cwd().openDir(host.io(), self.directory, .{ .iterate = true }) catch return false;
+        defer directory.close(host.io());
+        var entries = directory.iterate();
+        var all = true;
+        while (entries.next(host.io()) catch return false) |entry| {
+            const hex = std.mem.cutSuffix(u8, entry.name, ".sqlite-wal") orelse continue;
+            const name = self.allocator.alloc(u8, hex.len / 2) catch return false;
+            defer self.allocator.free(name);
+            _ = std.fmt.hexToBytes(name, hex) catch continue;
+            const store = self.openStore(.from(name), .{ .create = false }) catch continue;
+            if (!emptyLog(store, readers)) all = false;
+        }
+        return all;
     }
 
     /// The protocol's `deleteStore`: the store and its files go.
@@ -330,6 +404,11 @@ fn storeData(store: *platform.Store) *StoreData {
 /// leaves the data in place, as kit/memory_store's.
 pub fn closeStore(store: *platform.Store) void {
     _ = store;
+}
+
+/// The protocol's `compactStore`, for one store.
+pub fn emptyLog(store: *platform.Store, readers: platform.StoreReaders) bool {
+    return storeData(store).emptyLog(readers);
 }
 
 const Transaction = struct {
@@ -396,11 +475,15 @@ fn end(transaction: *Transaction) void {
 /// synced to the WAL before COMMIT returns.
 pub fn commitTransaction(handle: *platform.StoreTransaction) StoreError!void {
     const transaction = transactionOf(handle);
-    defer end(transaction);
-    transaction.connection.exec("COMMIT;") catch |err| {
-        transaction.connection.exec("ROLLBACK;") catch {};
-        return err;
-    };
+    const data = transaction.data;
+    {
+        defer end(transaction);
+        transaction.connection.exec("COMMIT;") catch |err| {
+            transaction.connection.exec("ROLLBACK;") catch {};
+            return err;
+        };
+    }
+    _ = data.emptyLog(.now);
 }
 
 pub fn abortTransaction(handle: *platform.StoreTransaction) void {

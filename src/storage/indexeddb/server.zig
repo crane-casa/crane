@@ -647,7 +647,7 @@ pub const IDBServer = struct {
         if (std.mem.eql(u8, self.asked_key, serialized)) return serialized;
         if (self.older_names.get(serialized)) |name| return name;
         const allocator = self.allocator;
-        const found = try key.keptName(allocator, txn.snapshot, &.{backing_store.tag_directory});
+        const found = try key.keptName(allocator, try txn.view(), &.{backing_store.tag_directory});
         const kept = found orelse try allocator.dupe(u8, serialized);
         errdefer allocator.free(kept);
         if (std.mem.eql(u8, kept, serialized)) {
