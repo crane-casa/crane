@@ -122,6 +122,8 @@ pub const Unit = struct {
     stays: bool = false,
     /// `.rest`: the margins at the end of what is in the box.
     margin_above: f64 = 0,
+    /// `.solid`: how far below the box the floats in it go that a box around it holds.
+    floats_below: f64 = 0,
     /// That distance is of margins: they are "truncated" at the top of a column (CSS Fragmentation
     /// 3 5.2). Or it is what a float takes that the box is below: that goes on in the next one. So
     /// does the margin of an item of a flex container that begins above the column's end.
@@ -342,7 +344,8 @@ pub const List = struct {
         const what = self.insideOf(index);
         const ends = corner.y + box.height;
         if (what == .whole) {
-            _ = try self.append(.{ .kind = .solid, .appeal = before.appeal, .forced = before.forced, .avoid = avoid, .box = index, .parent = parent, .x = corner.x, .top = corner.y, .bottom = ends, .margin = before.margin });
+            _ = try self.append(.{ .kind = .solid, .appeal = before.appeal, .forced = before.forced, .avoid = avoid, .box = index, .parent = parent, .x = corner.x, .top = corner.y, .bottom = ends, .margin = before.margin, .floats_below = if (box.flags.placed_floats) @max(0, self.lowestFloatIn(index, corner) - ends) else 0 });
+            self.floats_end = @max(self.floats_end, ends + self.units.items[self.units.items.len - 1].floats_below);
             return;
         }
         const border = box.border();
@@ -398,6 +401,21 @@ pub const List = struct {
         // break (CSS Fragmentation 3 4.1), but behind a height that may be parted.
         const end = try self.append(.{ .kind = .end, .fills = rests, .appeal = .last_resort, .avoid = in_it, .box = index, .parent = begin, .link = begin, .top = ends - below, .bottom = ends });
         self.units.items[begin].link = end;
+    }
+
+    /// How far down the floats go that are in box `index`, whose corner is at `corner`, and that are of a formatting context around it: they may stick out of
+    /// it, and what holds them is as high as they are (CSS 2 10.6.7), also where the box is not parted.
+    fn lowestFloatIn(self: *const List, index: Index, corner: Point) f64 {
+        const box = self.tree.get(index);
+        const border = box.border();
+        var out = -std.math.inf(f64);
+        var it = self.tree.children(index);
+        while (it.next()) |child| {
+            const c = self.tree.get(child);
+            const own: Point = .{ .x = corner.x + border[left] + box.padding[left] + c.x, .y = corner.y + border[top] + box.padding[top] + c.y };
+            if (c.out_of_flow.isFloat()) out = @max(out, own.y + c.height + c.margin[bottom]) else if (c.flags.placed_floats) out = @max(out, self.lowestFloatIn(child, own));
+        }
+        return out;
     }
 
     /// How far below the last of its items their margins go in container `index`.
