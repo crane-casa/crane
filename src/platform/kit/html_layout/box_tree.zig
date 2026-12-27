@@ -59,6 +59,7 @@
 //! from the source when laid out, never copied.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const platform = @import("platform");
 const source_mod = @import("source.zig");
 const replaced_mod = @import("replaced.zig");
@@ -2625,11 +2626,15 @@ pub const Builder = struct {
 
     /// `node`'s style read value by value, and the kept one equal to it.
     fn readStyle(self: *Builder, node: LayoutNode) Allocator.Error!?*const LayoutStyle {
-        // (No fill of the thousand bytes that `Reader.style` writes: a release has one for each `undefined`.)
-        @setRuntimeSafety(false);
+        // (The declaration alone, as in `block.layoutBlockLevel`: a thousand bytes, all of which `Reader.style` writes first.)
+        @setRuntimeSafety(builtin.mode == .debug);
         var computed: LayoutStyle = undefined;
-        if (!self.reader.style(node, &computed)) return null;
-        return try self.tree.styles.intern(self.allocator, &computed);
+        return self.readStyleInto(&computed, node);
+    }
+
+    fn readStyleInto(self: *Builder, computed: *LayoutStyle, node: LayoutNode) Allocator.Error!?*const LayoutStyle {
+        if (!self.reader.style(node, computed)) return null;
+        return try self.tree.styles.intern(self.allocator, computed);
     }
 
     /// Whether `node` has the values of `kept`, the style its number says.
