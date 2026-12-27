@@ -1552,6 +1552,7 @@ pub const Server = struct {
         };
         try self.sessions.append(self.allocator, session);
         self.noteAttached(target);
+        if (session.kind == .worker) if (parent.page) |half| half.link.has_workers.store(true, .release);
         if (wait_now) hold.waiting.append(self.allocator, id) catch {};
         // The event that creates the session goes before anything on it.
         parent.emit(protocol.Target.attachedToTarget, .{
@@ -1733,6 +1734,13 @@ pub const Server = struct {
             self.running_halves.letGo();
             self.destroySession(session);
         }
+    }
+
+    /// Whether each session on `page` has sessions on workers, for its page half (`SessionLink.has_workers`).
+    fn noteWorkers(self: *Server, page: *const targets.Target) void {
+        for (self.sessions.items) |s| if (s.target == page) if (s.page) |half| {
+            half.link.has_workers.store(self.lastSessionWhere(s, sessionChildOf) != null, .release);
+        };
     }
 
     /// A session attached to `target`: its first makes it `attached`, which
@@ -2440,6 +2448,7 @@ pub const Server = struct {
                 }
                 if (e.cross_document) {
                     self.rematchWorkers(page);
+                    self.noteWorkers(page);
                     // Its sessions wait for its new origin's service workers.
                     self.updateWorkerHolds();
                 }
@@ -3501,7 +3510,10 @@ const TargetEventTask = struct {
 
     pub fn drop(self: *TargetEventTask, allocator: Allocator) void {
         switch (self.event) {
-            .navigated => |e| allocator.free(e.url),
+            .navigated => |e| {
+                allocator.free(e.url);
+                BrowserSide.letGo(allocator, e.held);
+            },
             .title_changed => |e| allocator.free(e.title),
             .download => |change| change.destroy(),
             else => {},
