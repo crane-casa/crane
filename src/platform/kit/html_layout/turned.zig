@@ -69,8 +69,9 @@ pub noinline fn widths(ctx: *block.Context, index: Index) Allocator.Error!block.
     const style = tree.get(index).style;
     const line = block.definiteHeight(ctx, index) orelse held: {
         const parent = tree.get(index).parent;
-        // (Its own layout asks in what it was offered, and so is as wide as the line that it has then.)
-        const around: [2]?f64 = if (ctx.known.box == index) ctx.known.around else .{ null, if (parent == box_tree.none) tree.page.size(ctx.viewport).height else block.definiteHeight(ctx, parent) };
+        // (Its own layout asks in what it was offered, and so is as wide as the line that it has then.
+        // A cell is asked before its row has a height.)
+        const around: [2]?f64 = if (ctx.known.box == index) ctx.known.around else .{ null, if (parent == box_tree.none) tree.page.size(ctx.viewport).height else if (tree.get(index).part() == .cell) null else block.definiteHeight(ctx, parent) };
         const pad = style_mod.paddings(style, around[0] orelse 0);
         break :held style_mod.clamp(style, try lineWithin(ctx, index, own, around), style.min_height, style.max_height, around[1], style_mod.sizingExtra(style, pad, style.border, false));
     };

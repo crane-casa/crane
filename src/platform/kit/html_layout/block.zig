@@ -1039,10 +1039,16 @@ noinline fn isCurrent(ctx: *Context, index: Index, available: *const Available, 
 }
 
 /// Whether a size of `box`, or of something in it that ignores it, is a part of the height
-/// that it is offered.
+/// that it is offered, or its lines go as far down as that.
 fn isOfHeight(box: *const Box) bool {
     const style = box.style;
-    return style.height.has_percent or style.height.kind == .stretch or style.min_height.has_percent or style.max_height.has_percent or box.kind == .anonymous_block;
+    return style.height.has_percent or style.height.kind == .stretch or style.min_height.has_percent or style.max_height.has_percent or box.kind == .anonymous_block or
+        crossesLines(style);
+}
+
+/// Whether the lines of a box of `style` go down where it stands (turn.zig).
+inline fn crossesLines(style: *const LayoutStyle) bool {
+    return style.writing_mode != .horizontal_tb and Turn.of(style.writing_mode).crosses;
 }
 
 /// Item `index` is given another height than in its last layout, and nothing else:
@@ -1096,7 +1102,7 @@ pub fn readsHeight(ctx: *const Context, index: Index) void {
     const style = tree.get(index).style;
     if (!style.height.has_percent and !style.min_height.has_percent and !style.max_height.has_percent and !style_mod.stretchesDown(style) and
         (style.position != .relative or (!style.inset[top].has_percent and !style.inset[bottom].has_percent)) and
-        (style.writing_mode == .horizontal_tb or style.height.kind == .length or !Turn.of(style.writing_mode).crosses)) return;
+        (style.height.kind == .length or !crossesLines(style))) return;
     var at = tree.get(index).parent;
     while (at != box_tree.none) : (at = tree.get(at).parent) {
         const around = tree.get(at);
@@ -1355,7 +1361,7 @@ pub const Midway = struct {
             // of a flex or a grid container whose lines are vertical: it is how high the lines,
             // or the rows, make it, its "block size" (CSS Writing Modes 4 7.3); and of what is aligned
             // in the room beside it.
-            const of_contents = isOfContents(across) or box.html_role.isButton() or box.html_role == .list_box or (style.writing_mode != .horizontal_tb and Turn.of(style.writing_mode).crosses and (box.isItemContainer() or tree.turnedIn(index) != box_tree.none));
+            const of_contents = isOfContents(across) or box.html_role.isButton() or box.html_role == .list_box or (crossesLines(style) and (box.isItemContainer() or tree.turnedIn(index) != box_tree.none));
             const width_mode: WidthMode = if (part == .table) .shrink else if (stretched != null) .normal else if (of_contents) .shrink else mode;
             // From its content: a change inside it may change its width
             // (incremental.zig lays it out again).
@@ -2905,8 +2911,8 @@ fn heightIn(ctx: *const Context, index: Index) ?f64 {
 /// The two heights that the widths of item `index` may be of.
 fn heightsOf(ctx: *const Context, index: Index) box_tree.Item.Heights {
     const own = optional(definiteHeight(ctx, index));
-    // (Nothing in a grid container has a percentage of what is around that.)
-    if (grid.isByRoom(ctx.tree.get(index), 1)) return .{ .own = own, .passed = optional(definiteHeight(ctx, ctx.tree.get(index).parent)) };
+    // (Nothing in a grid container has a percentage of what is around that. And lines that go down are as long as there is room in that.)
+    if (grid.isByRoom(ctx.tree.get(index), 1) or crossesLines(ctx.tree.get(index).style)) return .{ .own = own, .passed = optional(definiteHeight(ctx, ctx.tree.get(index).parent)) };
     return .{ .own = own, .passed = if (ctx.quirks == .quirks) optional(heightIn(ctx, index)) else own };
 }
 
@@ -3663,8 +3669,8 @@ pub fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
         tree.positioned.getPtr(index).?.room = room;
         box.flags.needs_layout = true;
     }
-    // (Nor of what a height is stretched to.)
-    if (style_mod.stretchesDown(style)) box.flags.needs_layout = true;
+    // (Nor of what a height is stretched to, or lines go down in.)
+    if (style_mod.stretchesDown(style) or crossesLines(style)) box.flags.needs_layout = true;
     const fills_height = down and on_y.isFilledBy(box) and !by_ratio and style.height.kind == .auto;
     // (Nor whether its insets make a size at all.)
     const filled: box_tree.Static.Filled = .{ .across = fills_width, .down = fills_height };
