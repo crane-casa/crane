@@ -963,10 +963,11 @@ pub const IDBServer = struct {
         self.deliver(&deliveries);
     }
 
-    /// ED 5.1 step 10.4 / 5.3 step 6: whether any connection is not yet
-    /// closed (a close-pending one counts until its transactions finish).
-    pub fn hasConnections(self: *IDBServer, database: *UniqueIDBDatabase) bool {
-        if (self.away) |away| return away.hasConnections(database);
+    /// ED 5.1 step 10.4 / 5.3 step 6, every event fired: whether any
+    /// connection is not yet closed (a close-pending one counts until its
+    /// transactions finish), so that request `id` is blocked.
+    pub fn isBlocked(self: *IDBServer, database: *UniqueIDBDatabase, id: Id) bool {
+        if (self.away) |away| return away.isBlocked(id);
         self.lock();
         defer self.unlock();
         return database.connections.items.len != 0;

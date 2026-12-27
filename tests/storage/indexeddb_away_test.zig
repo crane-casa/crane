@@ -329,7 +329,7 @@ test "a page's process that is killed leaves nothing of its transaction, and the
     const next = try theirs.transaction(&.{"s"}, .readwrite, .{});
     defer next.releaseHeapOwnership();
     // (What is said behind it has been heard, and nothing came of it.)
-    try testing.expect(other.server.hasConnections(theirs.server_database.?));
+    try testing.expectEqual(1, other.server.currentVersion(theirs.server_database.?));
     _ = agent.drain();
     try testing.expect(!next.canStart());
     // Behind both an upgrade, of a third request, from the browser's own process.
