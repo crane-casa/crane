@@ -1094,11 +1094,6 @@ pub const Drawn = struct {
         return .{ .text = .same(shown), .style = style, .lines = line[0..1] };
     }
 
-    /// `next` begins at the first letter again.
-    pub fn rewind(self: *Drawn) void {
-        self.* = .{ .text = self.text, .style = self.style, .lines = self.lines };
-    }
-
     pub fn next(self: *Drawn) ?Letter {
         while (true) {
             if (self.line == self.lines.len) return null;
