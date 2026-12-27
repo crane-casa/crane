@@ -10719,17 +10719,21 @@ fn countedFixture(b: *std.Build, tool: *std.Build.Step.Compile, target: std.Buil
     const profile = merge.addPrefixedOutputFileArg("--out=", "counted.profile");
     // What runs until it rests, and what with a page: it sums, and its library
     // does.
-    if (kit_build.arrangesByUse(target.result)) for ([_][]const u8{ "--at-rest=", "--run=" }, [_][]const []const u8{ &.{}, &.{"library"} }) |of, with| {
-        const calls = b.addRunArtifact(tool);
-        calls.addArg("calls");
-        calls.addPrefixedArtifactArg("--program=", recording.exe);
-        merge.addPrefixedFileArg(of, calls.addPrefixedOutputFileArg("--out=", "calls"));
-        // As long as an agent may take in a session (training.zig).
-        calls.addArgs(&.{ "--quiet-ms=60000", "--" });
-        calls.addArgs(with);
-        // What the program prints.
-        _ = calls.captureStdOut(.{});
-    };
+    if (kit_build.arrangesByUse(target.result)) {
+        const lists = b.addWriteFiles();
+        for ([_][]const u8{ "at-rest", "library" }, [_][]const []const u8{ &.{}, &.{"library"} }) |of, with| {
+            const calls = b.addRunArtifact(tool);
+            calls.addArg("calls");
+            calls.addPrefixedArtifactArg("--program=", recording.exe);
+            _ = lists.addCopyFile(calls.addPrefixedOutputFileArg("--out=", "calls"), of);
+            // As long as an agent may take in a session (training.zig).
+            calls.addArgs(&.{ "--quiet-ms=60000", "--" });
+            calls.addArgs(with);
+            // What the program prints.
+            _ = calls.captureStdOut(.{});
+        }
+        merge.addPrefixedDirectoryArg("--lists=", lists.getDirectory());
+    }
     merge.addDirectoryArg(counters);
     // What it says of its work.
     _ = merge.captureStdErr(.{});

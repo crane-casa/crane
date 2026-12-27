@@ -470,7 +470,7 @@ pub fn libraries(b: *std.Build, target: std.Build.ResolvedTarget, mode: std.buil
 ///   every section.
 /// - macOS: no word is needed. In Mach-O each function is a piece of its own.
 pub fn inPieces(target: std.Target, mode: std.builtin.OptimizeMode) bool {
-    return target.ofmt == .elf and mode != .Debug;
+    return target.ofmt == .elf and mode != .debug;
 }
 
 /// Has `library`, and each that it links, built in pieces (`inPieces`).
