@@ -50,6 +50,7 @@ pub const css_source = @import("css_source.zig");
 /// page's process itself.
 pub const remote_renderer = @import("remote_renderer.zig");
 pub const renderer_process = @import("renderer_process.zig");
+pub const paused_cookies = @import("paused_cookies.zig");
 /// The remote end's server: the devtools thread, its listener, pipe and
 /// connections (server.zig).
 pub const Server = @import("server.zig").Server;

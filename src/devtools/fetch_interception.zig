@@ -1253,7 +1253,7 @@ fn emitBrowserPaused(side: *BrowserSide, entry: *const BrowserInterceptor, who: 
         .resource_type = interceptionTypeOf(request),
         .network_id = if (fetch_observer.networkWatched(side, who.tab)) fetch_observer.requestIdTextFor(side.token, request.request_id, &network_buffer) else null,
     }) catch return;
-    entry.emit(F.requestPaused, params);
+    sayPaused(entry.link, params, network_request);
 }
 
 /// Fetch.requestPaused (request stage: `answer` null; response stage: its
@@ -1270,7 +1270,12 @@ fn emitPaused(side: *BrowserSide, holder: *PageSession, who: fetch_observer.Attr
         .resource_type = interceptionTypeOf(request),
         .network_id = fetch_observer.requestIdText(holder, request.request_id, &network_buffer),
     }) catch return;
-    holder.emit(F.requestPaused, params);
+    if (!holder.isGone()) sayPaused(holder.link, params, network_request);
+}
+
+/// Fetch.requestPaused of `waiting` to `link`'s client.
+pub fn sayPaused(link: *outbound.SessionLink, params: F.requestPaused.Params, waiting: *const fetch.network.NetworkRequest) void {
+    link.sendPaused(json_rpc.encodeEvent(link.allocator, F.requestPaused, params, link.sessionId()) catch return, waiting);
 }
 
 /// What names a held request in its Fetch.requestPaused, by holder kind.

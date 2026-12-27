@@ -168,6 +168,8 @@ pub const RemoteRenderer = struct {
     /// channel's thread's.
     workers: std.AutoArrayHashMapUnmanaged(u64, *WorkerRelay) = .empty,
     markers: std.AutoArrayHashMapUnmanaged(u64, *std.atomic.Value(bool)) = .empty,
+    /// The cookies of the requests that clients hold.
+    told_cookies: @import("paused_cookies.zig").Told = .{},
 
     const Waiting = struct {
         /// A reference.
@@ -311,6 +313,7 @@ pub const RemoteRenderer = struct {
         self.dropLines();
         self.lines.deinit(self.allocator);
         self.markers.deinit(self.allocator);
+        self.told_cookies.deinit(self.allocator);
         self.workers.deinit(self.allocator);
         self.channel.release();
         self.allocator.destroy(self);
@@ -378,7 +381,9 @@ pub const RemoteRenderer = struct {
     pub fn message(self: *RemoteRenderer, session: *PageSession, order: messages.ToPage.Order, raw: []const u8) error{BrowserGone}!void {
         // Never attached: its process went first.
         if (session.line == 0) return error.BrowserGone;
-        try self.tell(.{ .message = .{ .line = session.line, .order = order, .raw = raw } });
+        var arena: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena.deinit();
+        try self.tell(.{ .message = .{ .line = session.line, .order = order, .raw = self.told_cookies.untell(self.allocator, arena.allocator(), raw) } });
     }
 
     /// `worker_session.AttachTask`: whether it was said.
@@ -401,7 +406,9 @@ pub const RemoteRenderer = struct {
     /// `worker_session.MessageTask`.
     pub fn workerMessage(self: *RemoteRenderer, session: *WorkerSession, at_once: bool, raw: []const u8) bool {
         if (session.line == 0) return false;
-        self.tell(.{ .worker_message = .{ .line = session.line, .at_once = at_once, .raw = raw } }) catch return false;
+        var arena: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena.deinit();
+        self.tell(.{ .worker_message = .{ .line = session.line, .at_once = at_once, .raw = self.told_cookies.untell(self.allocator, arena.allocator(), raw) } }) catch return false;
         return true;
     }
 
@@ -485,6 +492,7 @@ pub const RemoteRenderer = struct {
                 if (self.lines.getPtr(h.line)) |waiting| waiting.hears_network = h.hears;
             },
             .log => |l| self.post(.{ .log = .{ .tab = l.tab, .text = try self.allocator.dupe(u8, l.text) } }),
+            .paused => |*its| try self.passPaused(arena_state.allocator(), its),
             .cookies_of => |asked| try self.answerCookies(arena_state.allocator(), asked),
             .worker_created => |w| try self.workerCreated(w),
             .worker_started => |w| {
@@ -667,6 +675,16 @@ pub const RemoteRenderer = struct {
         const waiting = self.lines.get(line) orelse return null;
         if (waiting.once) _ = self.lines.swapRemove(line) else _ = waiting.link.retain();
         return waiting.link;
+    }
+
+    /// A request of the page's is held for a client, who hears of the cookies that go with it.
+    fn passPaused(self: *RemoteRenderer, arena: Allocator, its: *const @FieldType(messages.ToBrowser, "paused")) ipc.wire.Error!void {
+        const value = value: {
+            const jar = self.profile.scope.existing(cookiestore.CookieJar) orelse break :value null;
+            break :value fetch.algorithms.cookies.headerOf(arena, jar, &its.cookies, its.url) catch null;
+        };
+        const text = if (value) |own| self.told_cookies.tell(self.allocator, arena, its.message, own) catch its.message else its.message;
+        return self.pass(its.line, text);
     }
 
     /// One message of a session goes to its client.
