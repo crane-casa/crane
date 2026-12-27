@@ -647,6 +647,7 @@ pub const RealmEnvironment = struct {
             // throws, reject; 7.3 navigates the browsing context as its
             // document's Location would.
             .navigate => |m| {
+                self.manager.navigateBegins(m.id);
                 const navigated = blk: {
                     const global = globalOf(self.realm) orelse break :blk false;
                     if (!dom.document_activity.fullyActive(global, runtime.SlabAllocator.generationOf(global))) break :blk false;
@@ -1382,6 +1383,31 @@ pub fn clientCreated(realm: runtime.Context, init: dom.service_worker_clients.Cl
     // Its controller is the active service worker it was made with: the
     // reserved client's, or its creator's (SW 2.5.1-2.5.2).
     self.controller = created.controller;
+}
+
+/// dom.service_worker_clients' `navigation_over`: a navigation of `navigable`
+/// is over, and brings no new client. A `client.navigate()` that waits for one
+/// settles now (GitHub #1970).
+///
+/// Its steps say nothing of such an end: 4.2.11 step 7.4 rejects where navigating
+/// throws, and then resolves with the client that the browsing context has, which
+/// for a navigation that came to nothing is the one that was to go. The browsers
+/// differ (wpt-results/lanes/cmds1/evidence/hunt/swnavigate.txt). Chrome 160
+/// rejects with a TypeError for an address of another program, a 204, a download
+/// and a frame that is removed, and never settles where the page stops the
+/// navigation. WebKit 27.2 rejects in each of these, but resolves with a client of
+/// a download's address. Firefox 162 resolves, with null for `mailto:` and with the
+/// client that was to go for the rest, and rejects an address that it cannot load.
+/// https://github.com/w3c/ServiceWorker/issues/1500 is the open question.
+///
+/// Crane rejects in all of them: whoever asked learns that the page is not where he
+/// sent it, and web-platform-tests asks for a TypeError where there is no such page.
+/// Within the document it resolves with the client that is there, as the steps say
+/// and as Chrome does (WebKit for a fragment alone; Firefox never settles).
+pub fn navigationOver(realm: runtime.Context, navigable: *const anyopaque, how: dom.service_worker_clients.WithoutDocument) void {
+    const manager = Manager.existingOf(realm) orelse return;
+    const environment = if (how == .same_document) if (manager.endpointOf(realm)) |endpoint| RealmEnvironment.ofEndpoint(endpoint).id else null else null;
+    manager.navigateOver(@intFromPtr(navigable), environment);
 }
 
 /// Whether the document of the Window `global` is still loading (its

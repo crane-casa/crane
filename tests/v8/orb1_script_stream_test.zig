@@ -48,13 +48,15 @@ fn settled(stream: *protocol.ScriptStream) protocol.ScriptStreamState {
     return .parsing;
 }
 
-/// The agent's turn until no stream of the process holds a slot, for at most
-/// five seconds; whether none does.
+/// The agent's turn until no stream of the process holds a slot and it has
+/// none left itself, for at most five seconds; whether that is so. (A parse
+/// that stops gives its slot back from its own thread, and the agent's next
+/// turn lets go of the stream: the slot alone may be free before that turn.)
 fn reaped(agent: *protocol.Agent) bool {
     const waiting: give_up.Deadline = .default();
     while (waiting.on("no stream to hold a slot")) {
         _ = protocol.runEngineTasks(agent);
-        if (script_stream.slotsInUse() == 0) return true;
+        if (script_stream.slotsInUse() == 0 and script_stream.liveStreams(agent) == 0) return true;
         std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
     }
     return false;

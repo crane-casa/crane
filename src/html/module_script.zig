@@ -37,6 +37,7 @@ const webidl = @import("webidl");
 const fetch = @import("fetch");
 const script_request = @import("script_request.zig");
 const script_parse = @import("script_parse.zig");
+const encoding_sniffing = @import("html_core").parser.encoding_sniffing;
 const ScriptParse = script_parse.Parse;
 const engine = @import("engine");
 const dictionaries = @import("dictionaries");
@@ -1741,7 +1742,7 @@ pub const AsyncModuleLoader = struct {
             const outcome = self.outcome orelse return false;
             const text = javaScriptOf(outcome.response) orelse return false;
             // What it is parsed from here is its UTF-8 decoding, and the two are one text only where the body is UTF-8.
-            if (text.len < script_parse.shortest or !std.unicode.utf8ValidateSlice(text)) return false;
+            if (text.len < script_parse.shortest or encoding_sniffing.asItIs(text, encoding_sniffing.utf_8) == null) return false;
             self.parse = ScriptParse.begin(realm, .module, text, .{ .context = self, .steps = parsed });
             return self.parse != null;
         }
