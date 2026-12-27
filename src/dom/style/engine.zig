@@ -137,6 +137,8 @@ const ResolveError = Error || error{Unsized};
 pub const MediaQueryLists = @import("../live_range_list.zig").LiveList(*runtime.Instance);
 const media_texts = @import("media_texts.zig");
 const text_sheets = @import("text_sheets.zig");
+const sheet_says = @import("sheet_says.zig");
+const Says = sheet_says.Says;
 
 /// The style sheet of an element or a processing instruction that is in the
 /// document, at its owner's place among the others (GitHub #1119).
@@ -1772,7 +1774,13 @@ pub const StyleEngine = struct {
     /// an element does when it joins (`addOwner`). They have no owner to say it
     /// for them, and where nobody read a style nobody else did (GitHub #1378).
     pub fn sheetsAdopted(self: *StyleEngine, document: *runtime.Instance, records: []const *SheetRecord) void {
-        for (records) |record| self.sheetJoins(document, record);
+        var open = self.notYetSaid();
+        for (records) |record| {
+            const said = record.says(open);
+            if (said.isNone()) continue;
+            self.noteSaid(document, said);
+            open = self.notYetSaid();
+        }
     }
 
     /// The sheets that the shadow root `root` of `document` adopted are others, or
@@ -2469,8 +2477,7 @@ pub const StyleEngine = struct {
         // The net for sheets that join without addOwner (adopted and
         // constructed sheets): an active sheet that declares a transition or
         // an animation opens the gate.
-        if (!self.declaresAnimations()) if (activeSays(active, .mayAnimate)) self.noteAnimationDeclaration(document);
-        if (!self.remembersSizes()) if (activeSays(active, .mayRemember)) self.noteRememberedSizes(document);
+        self.noteSaid(document, activeSays(active, self.notYetSaid()));
         return active;
     }
 
@@ -2643,11 +2650,6 @@ pub const StyleEngine = struct {
         @import("../update_the_rendering.zig").watchStyle(document);
     }
 
-    /// Whether an element of this document remembers how large it was (remembered_sizes.zig).
-    fn remembersSizes(self: *const StyleEngine) bool {
-        return if (self.rare) |rare| rare.remembered != null else false;
-    }
-
     /// A declaration reached this document by which an element remembers how large it was: from now on its boxes are waited for at its rendering
     /// opportunities.
     fn noteRememberedSizes(self: *StyleEngine, document: *runtime.Instance) void {
@@ -2659,8 +2661,19 @@ pub const StyleEngine = struct {
 
     /// `record` is a sheet of this document, or one of its sheets with other rules: what one of them says that only an update of the rendering finds.
     fn sheetJoins(self: *StyleEngine, document: *runtime.Instance, record: *SheetRecord) void {
-        if (!self.declaresAnimations() and record.mayAnimate()) self.noteAnimationDeclaration(document);
-        if (!self.remembersSizes() and record.mayRemember()) self.noteRememberedSizes(document);
+        self.noteSaid(document, record.says(self.notYetSaid()));
+    }
+
+    /// What only an update of the rendering finds of a declaration, as long as none of the document's has said it.
+    fn notYetSaid(self: *const StyleEngine) Says {
+        const rare = self.rare orelse return .{ .animates = true, .remembers = true };
+        return .{ .animates = !rare.animations.declares, .remembers = rare.remembered == null };
+    }
+
+    /// A declaration of `document`, whose engine this is, said so.
+    inline fn noteSaid(self: *StyleEngine, document: *runtime.Instance, said: Says) void {
+        if (said.animates) self.noteAnimationDeclaration(document);
+        if (said.remembers) self.noteRememberedSizes(document);
     }
 
     fn noteAnimationNames(self: *StyleEngine, style: *const ComputedStyle) void {
@@ -9815,13 +9828,15 @@ pub fn reparseInline(element: *runtime.Instance, state: *ElementStyle, value: []
 /// engine to tell: a parsed inline block that declares a transition or
 /// an animation opens the gate, and one that has a size remembered says so.
 fn noteParsedAnimations(element: *runtime.Instance, block: *const css.declarations.DeclarationBlock) void {
-    const animates = blockDeclaresAnimations(block);
-    const remembers = blockRemembers(block);
-    if (!animates and !remembers) return;
+    noteElementSaid(element, sheet_says.ofBlock(block, .{ .animates = true, .remembers = true }));
+}
+
+/// `StyleEngine.noteSaid` for the style attribute of `element`.
+fn noteElementSaid(element: *runtime.Instance, said: Says) void {
+    if (said.isNone()) return;
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
     const engine = hooks.engineOf(document) orelse return;
-    if (animates) engine.noteAnimationDeclaration(document);
-    if (remembers) engine.noteRememberedSizes(document);
+    engine.noteSaid(document, said);
 }
 
 // ============================================================================
@@ -10012,65 +10027,6 @@ fn viewportRules(active: *Active) bool {
     return found;
 }
 
-/// Whether `block` has a declaration of transition-* or animation-*.
-fn blockDeclaresAnimations(block: *const css.declarations.DeclarationBlock) bool {
-    for (block.entries.items) |*entry| if (entry.animates()) return true;
-    return false;
-}
-
-/// Whether `block` has a declaration by which an element remembers how large it was.
-fn blockRemembers(block: *const css.declarations.DeclarationBlock) bool {
-    for (block.entries.items) |*entry| if (entry.remembers()) return true;
-    return false;
-}
-
-/// What is asked of the declarations of every rule: of a block, and of the text of one that nobody read yet.
-const AskedOfRules = struct {
-    block: fn (*const css.declarations.DeclarationBlock) bool,
-    text: fn ([]const u8) bool,
-
-    const animations_declared: AskedOfRules = .{ .block = blockDeclaresAnimations, .text = css.block_text.mayAnimate };
-    const sizes_remembered: AskedOfRules = .{ .block = blockRemembers, .text = css.block_text.mayRemember };
-    const scroll_sides_set: AskedOfRules = .{ .block = setsScrollSides, .text = css.block_text.mayPutScrollSides };
-
-    /// Whether `rule` says it, one in it, or one of the sheet that it imports.
-    fn ofRule(comptime asked: AskedOfRules, rule: *style_rules.Rule) bool {
-        if (rule.blockPlace()) |block| if (if (block.kind.unread) asked.text(rule.unreadText()) else asked.block(block)) return true;
-        if (rule.data == .import) if (rule.data.import.child) |child| {
-            if (asked.ofSheet(child)) return true;
-        };
-        if (rule.children()) |children| for (children.items) |child| {
-            if (asked.ofRule(child)) return true;
-        };
-        return false;
-    }
-
-    /// Every rule asked: the `SheetRecord` keeps the answer.
-    fn ofSheet(comptime asked: AskedOfRules, record: *SheetRecord) bool {
-        const list = if (record.rules) |rules| rules.items else return if (record.text) |text| asked.text(text) else false;
-        for (list) |rule| if (asked.ofRule(rule)) return true;
-        return false;
-    }
-};
-
-pub fn ruleDeclaresAnimations(rule: *style_rules.Rule) bool {
-    return AskedOfRules.animations_declared.ofRule(rule);
-}
-
-/// Every rule asked: `SheetRecord.mayAnimate` keeps the answer.
-pub fn sheetDeclaresAnimations(record: *SheetRecord) bool {
-    return AskedOfRules.animations_declared.ofSheet(record);
-}
-
-pub fn ruleRemembers(rule: *style_rules.Rule) bool {
-    return AskedOfRules.sizes_remembered.ofRule(rule);
-}
-
-/// Every rule asked: `SheetRecord.mayRemember` keeps the answer.
-pub fn sheetRemembers(record: *SheetRecord) bool {
-    return AskedOfRules.sizes_remembered.ofSheet(record);
-}
-
 /// What the elements of `document` remember of how large they were (remembered_sizes.zig); null where nothing in it asks for it.
 pub fn rememberedSizes(document: *runtime.Instance) ?*remembered_sizes.RememberedSizes {
     const engine = hooks.engineOf(document) orelse return null;
@@ -10085,11 +10041,21 @@ pub fn rememberSizes(document: *runtime.Instance) ?*remembered_sizes.RememberedS
     return rememberedSizes(document);
 }
 
-fn activeSays(active: *const Active, comptime question: text_sheets.TextSheet.Question) bool {
-    const ask = @field(SheetRecord, @tagName(question));
-    for (active.sheets.items) |sheet| if (ask(sheet.record)) return true;
-    for (active.scopes.values()) |*scope| for (scope.sheets.items) |sheet| if (ask(sheet.record)) return true;
-    return false;
+/// What of `open` a rule of one of the sheets of `active` says.
+fn activeSays(active: *const Active, open: Says) Says {
+    var found: Says = .{};
+    var left = open;
+    for (active.sheets.items) |sheet| {
+        if (left.isNone()) return found;
+        found = found.with(sheet.record.says(left));
+        left = open.without(found);
+    }
+    for (active.scopes.values()) |*scope| for (scope.sheets.items) |sheet| {
+        if (left.isNone()) return found;
+        found = found.with(sheet.record.says(left));
+        left = open.without(found);
+    };
+    return found;
 }
 
 /// Whether `target` may have a scroll-margin or a scroll-padding: it is an element, and
@@ -10107,32 +10073,12 @@ pub fn maySetScrollSides(target: *runtime.Instance) bool {
     const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return true;
     const engine = hooks.engineOf(document) orelse return true;
     const active = engine.ensureActive(document) catch return true;
-    for (active.sheets.items) |sheet| if (sheet.record.maySetScrollSides()) return true;
-    for (active.scopes.values()) |scope| for (scope.sheets.items) |sheet| if (sheet.record.maySetScrollSides()) return true;
+    if (activeSays(active, .{ .scroll_sides = true }).scroll_sides) return true;
     const registry = @import("../animations/registry.zig").of(document.ctx) orelse return true;
     if (registry.animations.items.len != 0) return true;
     const state = element_style.existingOfNode(node) orelse return element_style.hasStyleAttribute(target);
     if (state.inline_state != .parsed) return element_style.hasStyleAttribute(target);
-    return if (state.inline_block) |*block| setsScrollSides(block) else false;
-}
-
-/// Whether `block` has a scroll-margin or a scroll-padding. A CSS-wide keyword is
-/// none (`all: unset`): it takes the initial value, the parent's or another rule's.
-pub fn setsScrollSides(block: *const css.declarations.DeclarationBlock) bool {
-    for (block.entries.items) |*entry| if (entry.* == .typed and entry.typed.value != .css_wide) switch (entry.typed.longhand) {
-        .scroll_margin_top, .scroll_margin_right, .scroll_margin_bottom, .scroll_margin_left, .scroll_margin_block_start, .scroll_margin_block_end, .scroll_margin_inline_start, .scroll_margin_inline_end, .scroll_padding_top, .scroll_padding_right, .scroll_padding_bottom, .scroll_padding_left, .scroll_padding_block_start, .scroll_padding_block_end, .scroll_padding_inline_start, .scroll_padding_inline_end => return true,
-        else => {},
-    };
-    return false;
-}
-
-pub fn ruleSetsScrollSides(rule: *style_rules.Rule) bool {
-    return AskedOfRules.scroll_sides_set.ofRule(rule);
-}
-
-/// Every rule asked: `SheetRecord.maySetScrollSides` keeps the answer.
-pub fn sheetSetsScrollSides(record: *SheetRecord) bool {
-    return AskedOfRules.scroll_sides_set.ofSheet(record);
+    return if (state.inline_block) |*block| sheet_says.ofBlock(block, .{ .scroll_sides = true }).scroll_sides else false;
 }
 
 /// The document a change to `record` is reported to (animationsSheetChanged
@@ -10208,25 +10154,23 @@ pub fn inlineStyleChanged(write: *const @import("../element_attributes.zig").Sty
     if (write.node.is_connected) resource_loading.inlineStyleWritten(engine, write, plain);
     const state = write.style.* orelse return;
     if (write.document.documentBits().styles_read) invalidation.inlineStyleChanged(write.node, write.document, engine, state, old);
-    const animates = engine.declaresAnimations();
-    const remembers = engine.remembersSizes();
-    if (animates and remembers) return;
+    const open = engine.notYetSaid();
+    if (open.isNone()) return;
     const block = if (state.inline_block) |*b| b else return;
     if (!block.kind.animated) {
-        if (builtin.mode == .debug and (blockDeclaresAnimations(block) or blockRemembers(block))) invariant.fail(@src(), "a block with a declaration that animates, or has a size remembered, does not say so");
+        if (builtin.mode == .debug and !sheet_says.ofBlock(block, .{ .animates = true, .remembers = true }).isNone()) invariant.fail(@src(), "a block with a declaration that animates, or has a size remembered, does not say so");
         return;
     }
     const document = write.document.registeredInstance() orelse return;
-    if (!animates and blockDeclaresAnimations(block)) engine.noteAnimationDeclaration(document);
-    if (!remembers and blockRemembers(block)) engine.noteRememberedSizes(document);
+    engine.noteSaid(document, sheet_says.ofBlock(block, open));
 }
 
 /// Debug: what `inlineStyleChanged` and resource_loading's read off `block`,
 /// `element`'s, is what the steps of a changed style attribute read in its
 /// `text`, asked where the text is made.
 pub fn checkInlineText(element: *runtime.Instance, block: *const css.declarations.DeclarationBlock, text: []const u8) void {
-    if (blockDeclaresAnimations(block) and !css.block_text.mayAnimate(text)) invariant.fail(@src(), "a style attribute's declarations animate, and its text does not say so");
-    if (blockRemembers(block) and !css.block_text.mayRemember(text)) invariant.fail(@src(), "a style attribute's declarations have a size remembered, and its text does not say so");
+    const asked: Says = .{ .animates = true, .remembers = true };
+    if (!sheet_says.ofBlock(block, asked).without(css.block_text.says(text, asked)).isNone()) invariant.fail(@src(), "a style attribute's declarations animate, or have a size remembered, and its text does not say so");
     if (resource_loading.namesResource(text) and !resource_loading.inlineMayHaveResources(element)) invariant.fail(@src(), "a style attribute's text names a resource that its declarations do not");
 }
 
@@ -10287,17 +10231,9 @@ pub fn textReplaced(node: *NodeBase, old: *const NodeBase, document: *NodeBase) 
 
 /// A style attribute whose value mentions a transition or an animation
 /// opens its node document's gate, and one that may have a size remembered says
-/// so. A scan for each, of style attribute values only, and the second of the
-/// long ones alone.
+/// so. One scan, of style attribute values only.
 fn styleAttributeChanged(element: *runtime.Instance, value: ?[]const u8) void {
-    const text = value orelse return;
-    const animates = css.block_text.mayAnimate(text);
-    const remembers = css.block_text.mayRemember(text);
-    if (!animates and !remembers) return;
-    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
-    const engine = hooks.engineOf(document) orelse return;
-    if (animates) engine.noteAnimationDeclaration(document);
-    if (remembers) engine.noteRememberedSizes(document);
+    noteElementSaid(element, css.block_text.says(value orelse return, .{ .animates = true, .remembers = true }));
 }
 
 /// The generation a style read keys its cached styles on: the engine's,
