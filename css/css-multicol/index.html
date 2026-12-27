@@ -22,7 +22,7 @@
 <h1 class="page-title"><span class="secno">18.35</span><code>css/<wbr>css-<wbr>multicol/</code></h1>
 <div class="figures" role="group" aria-label="css/css-multicol/">
 <p class="figures-main"><span class="fg-pass">1,488</span><span class="fg-of"> / 1,613</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>125</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>258</dd></div><div class="blk"><dt>Blocking files</dt><dd>10</dd></div></dl>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>125</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>258</dd></div><div class="blk"><dt>Blocking files</dt><dd>7</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>178</b> / 184 WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">226 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of css/css-multicol/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">258 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="238 clean, 10 with failures, 10 blocking, 0 with no subtests, 0 not run, of 258 files"><span class="m-clean" style="width:92.248%"></span><span class="m-partial" style="width:3.876%"></span><span class="m-blocking" style="width:3.876%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>238</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>10</dd></div><div class="blk"><dt><span class="key key-blocking"></span>Blocking</dt><dd>10</dd></div><p class="kinds"><b>10</b> NONE-PASSED</p></dl>
+<div class="meter" role="img" aria-label="238 clean, 10 with failures, 7 blocking, 0 with no subtests, 0 not run, 3 exempt, of 258 files"><span class="m-clean" style="width:92.248%"></span><span class="m-partial" style="width:3.876%"></span><span class="m-exempt" style="width:1.163%"></span><span class="m-blocking" style="width:2.713%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>238</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>10</dd></div><div class="blk"><dt><span class="key key-blocking"></span>Blocking</dt><dd>7</dd></div><p class="kinds"><b>7</b> NONE-PASSED</p><div><dt><span class="key key-exempt"></span>Exempt</dt><dd>3</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -42,7 +42,7 @@
 <tr><th scope="row"><a href="../../css/css-multicol/animation/"><code>animation/</code></a></th><td class="n" data-v="1198" data-of="1273"><b>1,198</b> / 1,273</td><td class="n"><span class="quiet">&mdash;</span></td><td class="n" data-v="7">7</td><td data-v="1"><span class="tally"><span class="blk">1 blocking</span><span class="mini" aria-hidden="true"><span class="m-clean" style="width:42.857%"></span><span class="m-partial" style="width:42.857%"></span><span class="m-blocking" style="width:14.286%"></span></span></span></td></tr>
 <tr><th scope="row"><a href="../../css/css-multicol/crashtests/"><code>crashtests/</code></a></th><td class="n" data-v="0" data-of="0"><span class="quiet">none reported</span></td><td class="n"><span class="quiet">&mdash;</span></td><td class="n" data-v="134">134</td><td data-v="0"><span class="tally"><span class="quiet">none blocking</span><span class="mini" aria-hidden="true"><span class="m-clean" style="width:100.000%"></span></span></span></td></tr>
 <tr><th scope="row"><a href="../../css/css-multicol/parsing/"><code>parsing/</code></a></th><td class="n" data-v="178" data-of="183"><b>178</b> / 183</td><td class="n" data-v="177" data-of="183"><b>177</b> / 183</td><td class="n" data-v="31">31</td><td data-v="0"><span class="tally"><span class="quiet">none blocking</span><span class="mini" aria-hidden="true"><span class="m-clean" style="width:90.323%"></span><span class="m-partial" style="width:9.677%"></span></span></span></td></tr>
-<tr><th scope="row"><a href="../../css/css-multicol/table/"><code>table/</code></a></th><td class="n" data-v="1" data-of="2"><b>1</b> / 2</td><td class="n"><span class="quiet">&mdash;</span></td><td class="n" data-v="3">3</td><td data-v="1"><span class="tally"><span class="blk">1 blocking</span><span class="mini" aria-hidden="true"><span class="m-clean" style="width:66.667%"></span><span class="m-blocking" style="width:33.333%"></span></span></span></td></tr>
+<tr><th scope="row"><a href="../../css/css-multicol/table/"><code>table/</code></a></th><td class="n" data-v="1" data-of="2"><b>1</b> / 2</td><td class="n"><span class="quiet">&mdash;</span></td><td class="n" data-v="3">3</td><td data-v="0"><span class="tally"><span class="quiet">none blocking</span><span class="mini" aria-hidden="true"><span class="m-clean" style="width:66.667%"></span><span class="m-exempt" style="width:33.333%"></span></span></span></td></tr>
 </tbody>
 </table>
 <div class="tf-list has-ref">
@@ -86,13 +86,17 @@
 </div>
 </div>
 </details>
-<details class="tf" id="block-in-inline-after-column-break-001.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>block-<wbr>in-<wbr>inline-<wbr>after-<wbr>column-<wbr>break-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="block-in-inline-after-column-break-001.html" data-gate="exempt" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>block-<wbr>in-<wbr>inline-<wbr>after-<wbr>column-<wbr>break-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-exempt">Exempt</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-exempt">Exempt</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-multicol/block-in-inline-after-column-break-001.html"><code>css/<wbr>css-<wbr>multicol/<wbr>block-<wbr>in-<wbr>inline-<wbr>after-<wbr>column-<wbr>break-<wbr>001.<wbr>html</code></a></dd></div>
 </dl>
+<div class="note" role="note"><p class="note-label">Exempt from the 0.1 gate: Crane follows the browser majority</p>
+<p>the test takes the height of a font for that of a line of `line-height: normal`, which the two need not share: Crane is 0.06 px off, Firefox 162 half a pixel (26.5 and 26) and Safari half a pixel (27 and 26.5); Chrome passes because it rounds both</p>
+<dl class="evidence"><div><dt>Crane matches</dt><dd>Firefox, Safari</dd></div><div><dt>Chrome</dt><dd>wpt.fyi run 4786307730243584: 1/1 (Chrome 157, 2358bd4835; Chrome 160 the same)</dd></div><div><dt>Firefox</dt><dd>wpt.fyi run 4877168468033536: 0/1 (Firefox 160, 2358bd4835; Firefox 162 the same)</dd></div><div><dt>Safari</dt><dd>wpt.fyi run 6479119966273536: 0/1 (Safari 27.2, 2358bd4835)</dd></div><div><dt>Ruling</dt><dd>the integrator&#39;s ruling [ruling train-177], 2026-12-27 12:30 AM ET, lanes flex512 and evt657: Firefox and Safari fail the same subtest for the same reason; a report to web-platform-tests is written</dd></div><div><dt>Revisit</dt><dd>when Chrome, Firefox or Safari changes its result on a newer aligned wpt.fyi run, or Crane&#39;s result moves</dd></div></dl>
+</div>
 <div class="run">
 <ol class="subtests">
 <li class="sub s-fail" id="s-16a48ea3b574"><details><summary><span class="mark">FAIL</span><span class="sub-name">A block level box starts where the line before it ends, in the column that line was moved to</span></summary><pre class="msg">assert_equals: top edge expected 26.3125 but got 26</pre></details><a class="self" href="#s-16a48ea3b574" aria-label="Link to this subtest">&para;</a></li>
@@ -828,13 +832,17 @@
 </div>
 </div>
 </details>
-<details class="tf" id="multicol-span-all-016.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>multicol-<wbr>span-<wbr>all-<wbr>016.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="multicol-span-all-016.html" data-gate="exempt" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>multicol-<wbr>span-<wbr>all-<wbr>016.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-exempt">Exempt</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-exempt">Exempt</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-multicol/multicol-span-all-016.html"><code>css/<wbr>css-<wbr>multicol/<wbr>multicol-<wbr>span-<wbr>all-<wbr>016.<wbr>html</code></a></dd></div>
 </dl>
+<div class="note" role="note"><p class="note-label">Exempt from the 0.1 gate: Crane follows the browser majority</p>
+<p>the box has three rectangles, each 0 wide. CSSOM View, getBoundingClientRect() 3: &quot;If all rectangles in list have zero width or height, return the first rectangle in list&quot;, which is 0 wide in Crane and Firefox; Chrome and Safari unite them and give the 50 that the test wants</p>
+<dl class="evidence"><div><dt>Crane matches</dt><dd>Firefox</dd></div><div><dt>Chrome</dt><dd>wpt.fyi run 4786307730243584: 1/1 (Chrome 157, 2358bd4835; Chrome 160 the same)</dd></div><div><dt>Firefox</dt><dd>wpt.fyi run 4877168468033536: 0/1 (Firefox 160, 2358bd4835; Firefox 162 the same)</dd></div><div><dt>Safari</dt><dd>wpt.fyi run 6479119966273536: 1/1 (Safari 27.2, 2358bd4835)</dd></div><div><dt>Ruling</dt><dd>the integrator&#39;s ruling [ruling train-177], 2026-12-27 12:30 AM ET, lanes flex512 and evt657: the specification&#39;s own words decide, which Firefox has</dd></div><div><dt>Revisit</dt><dd>when Chrome, Firefox or Safari changes its result on a newer aligned wpt.fyi run, or Crane&#39;s result moves</dd></div></dl>
+</div>
 <div class="run">
 <ol class="subtests">
 <li class="sub s-fail" id="s-5a75deb3f93c"><details><summary><span class="mark">FAIL</span><span class="sub-name">#container 1</span></summary><pre class="msg">assert_equals: 
