@@ -2344,7 +2344,7 @@ fn pageDump(allocator: std.mem.Allocator, browser: *Browser, options: *const Opt
 }
 
 /// The name `--json` gives a dump's own error (html.document_dump.Error).
-fn dumpErrorName(err: anyerror) []const u8 {
+pub fn dumpErrorName(err: anyerror) []const u8 {
     return switch (err) {
         error.NoMatch => "html-dump-selector: no element matches",
         error.InvalidSelector => "html-dump-selector: not a valid CSS selector",
@@ -2353,7 +2353,7 @@ fn dumpErrorName(err: anyerror) []const u8 {
     };
 }
 
-fn writeDumpError(err_out: *std.Io.Writer, program: []const u8, options: *const Options, url: []const u8, format: DumpFormat, err: anyerror) !void {
+pub fn writeDumpError(err_out: *std.Io.Writer, program: []const u8, options: *const Options, url: []const u8, format: DumpFormat, err: anyerror) !void {
     switch (err) {
         error.NoMatch => try err_out.print("{s}: --html-dump-selector={s}: no element matches\n", .{ program, options.html_dump_selector orelse "" }),
         error.InvalidSelector => try err_out.print("{s}: --html-dump-selector={s}: not a valid CSS selector\n", .{ program, options.html_dump_selector orelse "" }),
@@ -2364,18 +2364,22 @@ fn writeDumpError(err_out: *std.Io.Writer, program: []const u8, options: *const 
 
 /// A failed page's `--json` object: its names, no dump.
 fn writeJsonFailure(out: *std.Io.Writer, page: *const DumpPage, name: []const u8) !void {
+    return writeJsonFailureOf(out, page.requested, page.timed_out, name);
+}
+
+pub fn writeJsonFailureOf(out: *std.Io.Writer, requested: []const u8, timed_out: bool, name: []const u8) !void {
     var s: std.json.Stringify = .{ .writer = out };
     try s.beginObject();
     try s.objectField("url");
-    try s.write(page.requested);
+    try s.write(requested);
     try s.objectField("requested_url");
-    try s.write(page.requested);
+    try s.write(requested);
     try s.objectField("status");
     try s.write(@as(u16, 0));
     try s.objectField("error");
     try s.write(name);
     try s.objectField("timed_out");
-    try s.write(page.timed_out);
+    try s.write(timed_out);
     try s.endObject();
     try out.writeByte('\n');
 }
@@ -2414,20 +2418,51 @@ fn writeJsonPage(allocator: std.mem.Allocator, browser: *Browser, out: *std.Io.W
     // The page's crawl signals, whatever the formats.
     const record_text = if (handed_off) null else browser_mod.page_dump.pageRecord(browser, tab, arena) catch null;
     const record: ?std.json.Value = if (record_text) |text| (std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{}) catch null) else null;
+    try writeJsonObject(arena, out, formats, &.{
+        .url = final_url,
+        .requested = page.requested,
+        .status = status,
+        .dump_error = dump_error,
+        .timed_out = page.timed_out,
+        .record = record,
+        .texts = &texts,
+        .markdown_source = @tagName(page.markdown_source),
+        .truncated = truncated,
+        .fell_back = fell_back,
+    });
+    return dump_error == null;
+}
 
+/// What a loaded page's `--json` object holds (runDump's doc comment).
+pub const JsonPage = struct {
+    url: []const u8,
+    requested: []const u8,
+    status: u16,
+    dump_error: ?[]const u8,
+    timed_out: bool,
+    /// The links dump's page record.
+    record: ?std.json.Value,
+    /// Of each format, null for one that has no document.
+    texts: []const ?[]const u8,
+    markdown_source: []const u8 = "converted",
+    truncated: bool,
+    fell_back: bool,
+};
+
+pub fn writeJsonObject(arena: std.mem.Allocator, out: *std.Io.Writer, formats: []const DumpFormat, page: *const JsonPage) !void {
     var s: std.json.Stringify = .{ .writer = out };
     try s.beginObject();
     try s.objectField("url");
-    try s.write(final_url);
+    try s.write(page.url);
     try s.objectField("requested_url");
     try s.write(page.requested);
     try s.objectField("status");
-    try s.write(status);
+    try s.write(page.status);
     try s.objectField("error");
-    try s.write(dump_error);
+    try s.write(page.dump_error);
     try s.objectField("timed_out");
     try s.write(page.timed_out);
-    if (record) |value| if (value == .object) {
+    if (page.record) |value| if (value == .object) {
         var it = value.object.iterator();
         while (it.next()) |entry| {
             const name = entry.key_ptr.*;
@@ -2437,7 +2472,7 @@ fn writeJsonPage(allocator: std.mem.Allocator, browser: *Browser, out: *std.Io.W
         }
     };
     for (formats, 0..) |format, i| {
-        const text = texts[i] orelse continue;
+        const text = page.texts[i] orelse continue;
         switch (format) {
             .html, .markdown => {
                 try s.objectField(@tagName(format));
@@ -2464,19 +2499,18 @@ fn writeJsonPage(allocator: std.mem.Allocator, browser: *Browser, out: *std.Io.W
     }
     if (std.mem.indexOfScalar(DumpFormat, formats, .markdown) != null) {
         try s.objectField("markdown_source");
-        try s.write(@tagName(page.markdown_source));
+        try s.write(page.markdown_source);
     }
     if (formats.len > 0) {
         try s.objectField("truncated");
-        try s.write(truncated);
+        try s.write(page.truncated);
     }
-    if (fell_back) {
+    if (page.fell_back) {
         try s.objectField("fit_fell_back_to_raw");
         try s.write(true);
     }
     try s.endObject();
     try out.writeByte('\n');
-    return dump_error == null;
 }
 
 /// `--mcp`: Crane's own MCP server on stdin/stdout - what an agent's MCP
