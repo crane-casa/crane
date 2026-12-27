@@ -1375,8 +1375,25 @@ fn giveFunctionsTheirSections(b: *std.Build) void {
     }
 }
 
-/// Has every Debug program with the whole browser in it that LLVM makes - on every
-/// target but x86-64, and with the thread checker there too - made in `parts` parts
+/// Has LLVM make every Debug program and library that has no debug information. The
+/// compiler has a back end of its own for x86-64 (`program_in_parts.byLlvm`), and its
+/// code can take the wrong branch after `a == b` of two floats when the answer is asked
+/// twice: it stores the answer for the second time between the comparison and the
+/// branch, which reads the flags that the storing left (GitHub #1861,
+/// tests/infra/float_comparison_test.zig). In a program with debug information every
+/// answer with a name is stored first, so that one keeps the compiler's own back end,
+/// and so does a program that says who makes it.
+fn makeWithLlvm(b: *std.Build) void {
+    for (b.graph.generated_files.items) |step| {
+        const program = step.cast(std.Build.Step.Compile) orelse continue;
+        const root = program.root_module;
+        if (program.use_llvm != null or root.strip != true or (root.optimize orelse .debug) != .debug) continue;
+        if (!program_in_parts.byLlvm(program)) program.use_llvm = true;
+    }
+}
+
+/// Has every Debug program with the whole browser in it that LLVM makes - on x86-64
+/// one with the thread checker or without debug information - made in `parts` parts
 /// (tools/llvm_parts/program_in_parts.zig): the analysis ends before LLVM begins, and
 /// LLVM gets a part at a time. Read once every step exists, and after every check of
 /// the programs' modules: it changes what they are made from.
@@ -7447,7 +7464,7 @@ pub fn build(b: *std.Build) void {
     // ========================================================================
     // A Debug program through LLVM in parts
     // ========================================================================
-    const llvm_parts = b.option(u32, "llvm-parts", "In how many parts LLVM gets a Debug program with the browser in it, each in a process of its own (default 4; 0: the compiler gives it the whole program, as it does everywhere else). Only where LLVM makes the code of a Debug build: on every target but x86-64, and with -Dsanitize-thread there too") orelse 4;
+    const llvm_parts = b.option(u32, "llvm-parts", "In how many parts LLVM gets a Debug program with the browser in it, each in a process of its own (default 4; 0: the compiler gives it the whole program, as it does everywhere else). Only where LLVM makes the code of a Debug build: everywhere but on x86-64 with debug information and without -Dsanitize-thread") orelse 4;
     const llvm_parts_module = b.createModule(.{
         .root_source_file = b.path("tools/llvm_parts/main.zig"),
         .target = b.graph.host,
@@ -9791,6 +9808,7 @@ pub fn build(b: *std.Build) void {
         };
     }
     giveFunctionsTheirSections(b);
+    makeWithLlvm(b);
     if (llvm_parts > 0) {
         compileInParts(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_exe, llvm_parts);
         checkNoneIsWhole(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_check);

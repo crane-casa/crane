@@ -24,10 +24,11 @@ pub fn byLlvm(program: *Compile) bool {
     return program.use_llvm orelse llvmMakesDebugFor(program.rootModuleTarget());
 }
 
-/// Whether LLVM makes the code of a Debug build for `target`: for x86-64 the compiler
-/// has a back end of its own, and that is its default.
+/// Whether LLVM makes the code of a Debug build for `target` when nobody says who: for
+/// x86-64 the compiler has a back end of its own, and takes that for an ELF program (Zig
+/// 0.17.1, src/target.zig `selfHostedBackendIsAsRobustAsLlvm`).
 pub fn llvmMakesDebugFor(target: std.Target) bool {
-    return !(target.cpu.arch == .x86_64 and (target.ofmt == .elf or target.ofmt == .macho));
+    return !(target.cpu.arch == .x86_64 and target.ofmt == .elf);
 }
 
 /// The programs of one build that are made in parts, and what they have in common.
