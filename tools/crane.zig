@@ -521,7 +521,7 @@ fn writePortInUseHint(err_out: *std.Io.Writer, flag: []const u8, port: ?u16) std
 /// Default daemon mode: shared `BrowserHost` + optional CDP TCP/pipe + optional
 /// Streamable HTTP MCP + live structured logs until `SIGINT`/`SIGTERM` or
 /// `Browser.close`.
-fn serveDaemon(allocator: std.mem.Allocator, options: Options, mcp_token: browser_cli.McpToken, err_out: *std.Io.Writer) !u8 {
+pub fn serveDaemon(allocator: std.mem.Allocator, options: Options, mcp_token: browser_cli.McpToken, err_out: *std.Io.Writer) !u8 {
     if ((options.mcp_cert != null) != (options.mcp_key != null)) {
         try err_out.print("crane: --mcp-cert and --mcp-key must both be given\n", .{});
         try err_out.flush();
