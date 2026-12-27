@@ -57,7 +57,12 @@ pub const NetworkChannel = struct {
     transfers: std.AutoArrayHashMapUnmanaged(messages.Id, *Exchange) = .empty,
     /// And each WebSocket that the page has not let go of.
     sockets: std.AutoArrayHashMapUnmanaged(messages.Id, *FarSocket) = .empty,
+    /// The last number that was given. Under `mutex` and `numbering`: the browser's process
+    /// hears the numbers in their order, whichever threads ask, so whoever takes one has
+    /// `numbering` until that is said. (Not `mutex`, which the reading thread takes: a write
+    /// may wait.) LOCK ORDER: `numbering`, then `mutex`.
     last: messages.Id = 0,
+    numbering: std.Io.Mutex = .init,
     /// Nobody hears what is asked any more.
     is_over: bool = false,
     /// The reading thread's, for one message at a time.
@@ -84,20 +89,24 @@ pub const NetworkChannel = struct {
     /// has the request, as any write does: from then on the browser's process sends it,
     /// whatever becomes of this one.
     pub fn start(self: *NetworkChannel, ex: *Exchange, request: *const NetworkRequest) Allocator.Error!void {
-        {
-            lock(&self.mutex);
-            defer unlock(&self.mutex);
-            self.last += 1;
-            ex.id = self.last;
-            if (!self.is_over) {
-                try self.transfers.put(self.allocator, ex.id, ex);
-                _ = ex.retain();
-            }
-        }
         const body = request.body orelse "";
         var first: messages.Request = .of(request);
         if (first.body) |all| first.body = all[0..@min(all.len, upload_piece)];
-        var is_heard = self.tell(.{ .start = .{ .id = ex.id, .request = first, .body_len = body.len } });
+        var is_heard = is_heard: {
+            lock(&self.numbering);
+            defer unlock(&self.numbering);
+            {
+                lock(&self.mutex);
+                defer unlock(&self.mutex);
+                self.last += 1;
+                ex.id = self.last;
+                if (!self.is_over) {
+                    try self.transfers.put(self.allocator, ex.id, ex);
+                    _ = ex.retain();
+                }
+            }
+            break :is_heard self.tell(.{ .start = .{ .id = ex.id, .request = first, .body_len = body.len } });
+        };
         var at: usize = @min(body.len, upload_piece);
         while (is_heard and at < body.len) {
             const piece = body[at..@min(body.len, at + upload_piece)];
@@ -148,6 +157,8 @@ pub const NetworkChannel = struct {
 
     /// Ask for the connection of `socket`, which hears of it from here on.
     pub fn openSocket(self: *NetworkChannel, socket: *FarSocket, request: messages.Socket.Open) Allocator.Error!void {
+        lock(&self.numbering);
+        defer unlock(&self.numbering);
         {
             lock(&self.mutex);
             defer unlock(&self.mutex);
