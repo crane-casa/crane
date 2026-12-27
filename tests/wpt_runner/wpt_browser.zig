@@ -49,6 +49,7 @@ const clock = @import("clock");
 /// The JavaScript engine, for one operation: abortRunningScript at a run's
 /// ceiling (script_deadline.zig), when the engine has it.
 const engine = @import("engine");
+const cookiestore = @import("cookiestore");
 const runtime = @import("runtime");
 const dom = @import("dom");
 /// The shared workers' manager (html.worker_host.SharedWorkerManager), for
@@ -208,6 +209,7 @@ pub const WptBrowser = struct {
 
         const client = try testdriver_client.Client.create(allocator, browser_instance);
         errdefer client.destroy();
+        if (side_end != null) client.remote.cookies = profile.scope.existing(cookiestore.CookieJar);
 
         self.* = WptBrowser{
             .allocator = allocator,
@@ -236,6 +238,12 @@ pub const WptBrowser = struct {
         self.resume_js = self.loadWptScript("tools/wptrunner/wptrunner/executors/testharness_webdriver_resume.js") catch null;
 
         return self;
+    }
+
+    /// The cookies of what it runs: the Browser's, which are its Profile's, whichever end of a
+    /// channel that is at.
+    fn cookies(self: *WptBrowser) *cookiestore.CookieJar {
+        return if (self.side_end != null) self.profile.scope.existing(cookiestore.CookieJar).? else self.browser.cookie_jar;
     }
 
     /// WPT's window for the file's fresh top-level traversable, before its
@@ -521,7 +529,7 @@ pub const WptBrowser = struct {
 
         // Each test file starts with an empty cookie jar, no permission
         // override and an empty clipboard, as runTest's do.
-        self.browser.cookie_jar.clear();
+        self.cookies().clear();
         resetPermissions(self.browser.scope);
         emptyClipboard(self.browser.scope);
 
@@ -630,7 +638,7 @@ pub const WptBrowser = struct {
         var phase: ?clock.Timer = clock.Timer.start();
 
         self.closeOldWindows();
-        self.browser.cookie_jar.clear();
+        self.cookies().clear();
         resetPermissions(self.browser.scope);
         emptyClipboard(self.browser.scope);
         try self.browser.navigateWithOptions(test_url, .window, .{ .skip_load = true });
