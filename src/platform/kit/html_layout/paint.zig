@@ -605,8 +605,51 @@ pub const Painter = struct {
             }
         }
         if (look.color.alpha != 0 or look.stroke > 0) try self.drawLetters(placed, &inkOf(look), .{});
+        if (look.emphasis != 0 and look.emphasis_color.alpha != 0) try self.emphasize(placed, font, style, look);
         // CSS Text Decoration 3 2.1: "line-through ... drawn over text", and the others below it.
         try self.linesOf(look, text.lines, placed, font, true);
+    }
+
+    /// CSS Text Decoration 4 3: a mark over each letter, or under it, in the middle and outside of what the font takes of the line: half as large as the letter is.
+    ///
+    /// APPROXIMATION: a line whose height leaves no room for them is not higher for them (3.4 has it grow, "as ruby annotations").
+    fn emphasize(self: *Painter, placed: []const Placed, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook) Error!void {
+        const mark: u21 = @intCast(@min(look.emphasis, 0x10FFFF));
+        var bytes: [4]u8 = undefined;
+        const shown = bytes[0 .. std.unicode.utf8Encode(mark, &bytes) catch return];
+        var half = font.*;
+        half.size /= 2;
+        half.letter_spacing = 0;
+        half.word_spacing = 0;
+        const row = [1]page_text.Drawn.Letter{.{ .character = mark, .x = 0, .y = 0, .shown = shown, .begins_line = false }};
+        var one_mark: std.ArrayList(Placed) = .empty;
+        try self.placeRow(&row, 0, &half, style, look, &one_mark);
+        if (one_mark.items.len == 0) return;
+        const wide = half.width(shown);
+        const down = if (look.emphasis_under) font.descent() + half.ascent() else -font.ascent() - half.descent();
+        const ink: Ink = .{ .fill = .of(look.emphasis_color) };
+        var run: Run = .{ .painter = self, .ink = &ink };
+        for (placed) |*letter| {
+            if (isPunctuation(letter.character)) continue;
+            const own = if (letter.font) |of_it| of_it.file.advanceOf(letter.id) * letter.size else letter.size;
+            for (one_mark.items) |*each| {
+                var here = each.*;
+                here.line = letter.line;
+                // (It is no character of the text.)
+                here.shown = "";
+                try run.addPlaced(&here, .{ .x = letter.x + (own - wide) / 2, .y = letter.y + down });
+            }
+        }
+        try run.end();
+    }
+
+    /// Those that have no mark: "punctuation characters", but signs that are read as words.
+    fn isPunctuation(character: u21) bool {
+        return switch (character) {
+            '!', '"', '\'', '(', ')', '*', ',', '-', '.', '/', ':', ';', '?', '[', '\\', ']', '_', '{', '}', 0xA1, 0xAB, 0xB7, 0xBB, 0xBF => true,
+            0x2010...0x2027, 0x2030...0x205E, 0x3001...0x3003, 0x3008...0x3011, 0x3014...0x301F, 0xFF01, 0xFF08, 0xFF09, 0xFF0C, 0xFF0E, 0xFF1A, 0xFF1B, 0xFF1F => true,
+            else => false,
+        };
     }
 
     /// Where a group's contents are: anywhere.

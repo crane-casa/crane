@@ -316,7 +316,7 @@ const Painter = struct {
                         var pixels = inside.pixels();
                         while (pixels.next()) |p| {
                             const i = p.y * self.width + p.x;
-                            now.sheet[i] = mix(now.sheet[i], behind[i], p.amount * at(now.clip, p.x, p.y));
+                            now.sheet[i] = mix(now.sheet[i], behind[i], p.amount * layer.opacity * at(now.clip, p.x, p.y));
                         }
                     }
                     now.layer = .{ .of = layer, .under = now.sheet, .clip = now.clip };
@@ -1041,4 +1041,22 @@ test "no memory at any moment: nothing is left of what was drawn" {
             allocator.free(try draw(allocator, list, 40, 20, .{ .scale = 0.2 }));
         }
     }.drawn, .{&owned.list});
+}
+
+test "what is behind a sheet is filtered as far as the sheet is seen" {
+    const allocator = std.testing.allocator;
+    for ([_]struct { f32, [3]u8 }{ .{ 1, .{ 0, 255, 255 } }, .{ 0, .{ 255, 0, 0 } }, .{ 0.5, .{ 128, 128, 128 } } }) |row| {
+        var b: dl.Builder = .init(allocator);
+        defer b.deinit();
+        try b.add(.fill_rect, .{ .rect = .of(0, 0, 40, 40), .paint = .of(.hex(0xFF0000)) });
+        const inverts = try b.filtersOf(&.{.{ .kind = .color_matrix, .numbers = .{ -1, 0, 0, 0, 1, 0, -1, 0, 0, 1, 0, 0, -1, 0, 1, 0, 0, 0, 1, 0 } }});
+        try b.add(.layer, .{ .bounds = .of(10, 10, 20, 20), .opacity = row[0], .backdrop_filters = inverts });
+        try b.pop();
+        var list = try b.finish(.{ .x = 40, .y = 40 });
+        defer list.deinit();
+        const pixels = try draw(allocator, &list.list, 40, 40, .{ .background = .white });
+        defer allocator.free(pixels);
+        for (pixels[(20 * 40 + 20) * 4 ..][0..3], row[1]) |own, want| try std.testing.expectApproxEqAbs(@as(f32, @floatFromInt(want)), @as(f32, @floatFromInt(own)), 1);
+        try std.testing.expectEqualSlices(u8, &.{ 255, 0, 0, 255 }, pixels[(5 * 40 + 5) * 4 ..][0..4]);
+    }
 }

@@ -3116,6 +3116,10 @@ pub const TextLook = extern struct {
     /// `font-synthesis-weight` and `-style`: letters are made bolder, or lean, where no font has them so.
     may_embolden: bool = true,
     may_lean: bool = true,
+    /// `text-emphasis`: a character that stands over each letter, half as large as they are, 0 for none; and whether it stands under them.
+    emphasis: u32 = 0,
+    emphasis_color: display_list.Color = .black,
+    emphasis_under: bool = false,
     /// Of a block: a line of it that is longer than the block, which cuts it off, ends with "…" (`text-overflow`); and so does the last line of those that it shows
     /// (`block-ellipsis`, `-webkit-line-clamp`).
     ends_cut: bool = false,

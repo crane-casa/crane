@@ -590,6 +590,14 @@ pub fn textLook(source: *Source, picturing: *Picturing, scratch: Allocator, elem
     };
     out.may_embolden = style.keyword(.font_synthesis_weight) != .none;
     out.may_lean = style.keyword(.font_synthesis_style) != .none;
+    out.emphasis = emphasisOf(style.get(.text_emphasis_style));
+    if (out.emphasis != 0) {
+        out.emphasis_color = box_picture.color.used(style, .text_emphasis_color);
+        const place = style.get(.text_emphasis_position);
+        if (place == .decoration_keywords) for (place.decoration_keywords.items[0..place.decoration_keywords.count]) |keyword| if (keyword == .under) {
+            out.emphasis_under = true;
+        };
+    }
     // (Of two values the second one is for the end; the words of its own that a page may have there are Firefox's alone, and "…" stands for them.)
     out.ends_cut = !style.get(.text_overflow).isKeyword(.clip);
     out.ends_clamped = !style.get(.block_ellipsis).isKeyword(.no_ellipsis);
@@ -626,6 +634,37 @@ pub fn controlLabel(source: *Source, picturing: *Picturing, scratch: Allocator, 
     }
     out.text = .from(into.items);
     return true;
+}
+
+/// CSS Text Decoration 4 3.1: `filled` where nothing is said of that, and a `circle` where no shape is (in a horizontal text). Of a string its first character.
+fn emphasisOf(value: css.style_values.Value) u21 {
+    var is_open = false;
+    var shape: css.style_values.Keyword = .circle;
+    switch (value) {
+        .text => |text| {
+            var letters = std.unicode.Utf8View.initUnchecked(std.mem.trim(u8, text.bytes, "\"")).iterator(); // utf-8: a token of a style sheet
+            return letters.nextCodepoint() orelse 0;
+        },
+        .keyword => |keyword| if (keyword == .none) return 0 else if (keyword == .open) {
+            is_open = true;
+        } else if (keyword != .filled) {
+            shape = keyword;
+        },
+        .decoration_keywords => |all| for (all.items[0..all.count]) |keyword| switch (keyword) {
+            .open => is_open = true,
+            .filled => {},
+            else => shape = keyword,
+        },
+        else => return 0,
+    }
+    const marks: [2]u21 = switch (shape) {
+        .dot => .{ 0x2022, 0x25E6 },
+        .double_circle => .{ 0x25C9, 0x25CE },
+        .triangle => .{ 0x25B2, 0x25B3 },
+        .sesame => .{ 0xFE45, 0xFE46 },
+        else => .{ 0x25CF, 0x25CB },
+    };
+    return marks[@intFromBool(is_open)];
 }
 
 fn shadowsOf(picturing: *Picturing, scratch: Allocator, style: *const ComputedStyle) Error!void {
