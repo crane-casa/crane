@@ -9,7 +9,15 @@ const ua_sheet = dom.style.ua_sheet;
 
 const base_url = "https://start1.test/page.html";
 
+/// The sheets are the process's: another test's Browser may have asked for them already. From here on it is as in a process that has
+/// started, and none of whose Browsers has asked yet.
+fn asInANewProcess() void {
+    ua_sheet.release();
+    ua_sheet.expect();
+}
+
 test "the user agent's style sheets are made when a page's first style is asked for, and not before" {
+    asInANewProcess();
     const browser = try Browser.init(testing.allocator, .{ .snapshot_path = "" });
     defer browser.deinit();
     try browser.navigateWithOptions(base_url, .window, .{ .skip_load = true });
@@ -39,9 +47,7 @@ test "threads that ask for the first style at once have the same sheets, made on
             self.answers[i] = ua_sheet.get();
         }
     };
-    // As a process that has started, and none of whose Browsers has asked yet.
-    ua_sheet.release();
-    ua_sheet.expect();
+    asInANewProcess();
     try testing.expect(!ua_sheet.areMade());
     var asking: Asking = .{};
     var threads: [asking.answers.len]std.Thread = undefined;
