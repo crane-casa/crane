@@ -52,7 +52,15 @@ test "so it is for the pseudo-elements that a rule makes" {
 }
 
 test "each rule is still found on an element that has its classes, however they are written, in quirks mode too" {
-    const contents = try Contents.parse(testing.allocator,
+    // In a sheet of few rules, whose classes nobody counts, and with a hundred rules of others behind them.
+    try findsEach(0);
+    try findsEach(100);
+}
+
+fn findsEach(others: usize) !void {
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    try text.appendSlice(testing.allocator,
         \\.a.b { color: red }
         \\.b.a { color: red }
         \\.A.b { color: red }
@@ -61,7 +69,10 @@ test "each rule is still found on an element that has its classes, however they 
         \\.a { color: red }
         \\#i.a.b { color: red }
         \\.a.b.c { color: red }
-    , .{ .quirks = true });
+        \\
+    );
+    for (0..others) |_| try text.appendSlice(testing.allocator, ".x.y { color: red }\n");
+    const contents = try Contents.parse(testing.allocator, text.items, .{ .quirks = true });
     defer contents.destroy();
     var out: std.ArrayList(u32) = .empty;
     defer out.deinit(testing.allocator);

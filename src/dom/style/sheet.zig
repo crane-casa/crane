@@ -2169,11 +2169,17 @@ const Filing = struct {
 
         const Map = std.StringHashMapUnmanaged(std.ArrayList(u32));
 
+        /// In a sheet of no more rules than these the first class is taken, uncounted: a component's own sheet has some tens of rules and one element or two to ask
+        /// them, and there the counting takes longer than what it saves. (Of a public component library's button, 31 rules in each component's own `<style>`: 6 in a
+        /// hundred of all the instructions of a component that comes into the page.)
+        const few_rules = 50;
+
         fn meet(self: *RarestClass, contents: *const Contents, map: *const Map, class: []const u8) void {
             const known = self.name orelse {
                 self.name = class;
                 return;
             };
+            if (contents.rules.items.len <= few_rules) return;
             const before = self.filed orelse filedUnder(contents, map, known);
             const now = filedUnder(contents, map, class);
             self.* = if (now < before) .{ .name = class, .filed = now } else .{ .name = known, .filed = before };
