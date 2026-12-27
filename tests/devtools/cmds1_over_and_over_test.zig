@@ -1,5 +1,5 @@
-//! What a page or a client does over and over, thousands of times in the life of a browser that serves tools, leaves nothing behind that the system counts: as
-//! many threads and as many open files as before (GitHub #1885, where a browser context left two of the one and three of the other).
+//! What a page or a client does over and over, thousands of times in the life of a browser that serves tools, leaves nothing behind that the system counts: no
+//! thread and no open file (GitHub #1885, where a browser context left two of the one and three of the other).
 //! Not here, since it does leave them: a WebSocket whose server does not answer when the page closes it (GitHub #1893).
 
 const std = @import("std");
@@ -101,7 +101,13 @@ fn once(page: Tab, thing: Thing) !void {
     }
 }
 
-test "what a page or a client does over and over leaves as many threads and open files as before" {
+/// How often each thing is done between the two counts, and how many threads or files more the later one may have: a thing that leaves one behind
+/// leaves `times`. The process is never quite still: a connection of the test's site is counted before its thread runs, and the browser keeps
+/// one open to a server or lets go of it.
+const times = 10;
+const unsteady = 4;
+
+test "what a page or a client does over and over leaves no thread and no open file behind" {
     var fx: events.Fixture = .{};
     try fx.start(.{}, &pages);
     defer fx.stop();
@@ -111,13 +117,13 @@ test "what a page or a client does over and over leaves as many threads and open
         errdefer std.debug.print("{s}\n", .{thing.name});
         // What the process or the browser makes once, it makes with the first.
         for (0..3) |_| try once(page, thing);
-        const threads = try process.threads(&fx);
-        const files = process.files();
-        for (0..10) |_| try once(page, thing);
+        const threads = try process.threads(&fx) + unsteady;
+        const files = process.files() + unsteady;
+        for (0..times) |_| try once(page, thing);
         const waiting: give_up.Deadline = .default();
         while (try process.threads(&fx) > threads or process.files() > files) {
-            waiting.check("what ten of them had") catch |err| {
-                std.debug.print("{d} threads and {d} files before, {d} and {d} after\n", .{ threads, files, try process.threads(&fx), process.files() });
+            waiting.check("what they left to end") catch |err| {
+                std.debug.print("{d} threads and {d} files before, {d} and {d} after\n", .{ threads - unsteady, files - unsteady, try process.threads(&fx), process.files() });
                 process.sayThreads();
                 return err;
             };
