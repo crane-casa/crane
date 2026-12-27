@@ -16,6 +16,7 @@ const control_paint = @import("control_paint.zig");
 const element_data = @import("element_data.zig");
 const html_pseudo_classes = @import("html_pseudo_classes.zig");
 const image_sources = @import("image_sources.zig");
+const media_elements = @import("media_elements.zig");
 const node_holds = @import("node_holds.zig");
 const layout_source = @import("layout_source.zig");
 const generated_pictures = @import("style/generated_pictures.zig");
@@ -173,7 +174,11 @@ pub const Asked = struct {
         box.whole = rectOf(what.whole);
         box.is_cut = if (what.on_lines) .{ false, !what.ends, false, !what.begins } else .{ !what.begins, false, !what.ends, false };
         box.window = rectOf(what.viewport);
-        return .{ .style = style, .box = box, .to = self.to, .scratch = self.scratch, .gap = rectOf(what.gap), .has_edges = what.has_edges, .pictures = .{ .context = @constCast(self), .find = findPicture, .draw = drawPicture } };
+        return .{ .style = style, .box = box, .to = self.to, .scratch = self.scratch, .gap = rectOf(what.gap), .has_edges = what.has_edges, .pictures = self.pictures() };
+    }
+
+    pub fn pictures(self: *const Asked) box_picture.Pictures {
+        return .{ .context = @constCast(self), .find = findPicture, .draw = drawPicture };
     }
 
     fn findPicture(context: ?*anyopaque, url: *const css.style_values.ResourceUrl, to: *dl.Builder) box_picture.Error!?box_picture.Picture {
@@ -206,7 +211,7 @@ pub const Asked = struct {
         defer its.end();
         try to.add(.clip_rect, .{ .shape = .{ .rect = at } });
         try to.add(.transform, .translation(at.x, at.y));
-        var painter: svg_picture.Painter = .{ .drawing = its, .to = to, .scratch = self.scratch };
+        var painter: svg_picture.Painter = .{ .drawing = its, .to = to, .scratch = self.scratch, .writer = self.what.letters, .asked = self };
         painter.paint() catch |err| return if (err == error.TooLarge) error.TooLarge else error.OutOfMemory;
         try to.pop();
         try to.pop();
@@ -330,7 +335,17 @@ fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
     const data = element_data.of(asked.node) orelse return;
     if (data.name.is(.svg, "svg")) return drawing(asked);
     if (data.name.is(.html, "iframe") or data.name.is(.html, "frame") or data.name.is(.html, "object") or data.name.is(.html, "embed")) if (asked.picturing.documentIn(asked.node)) |document| return page(asked, style, document);
+    if (data.name.is(.html, "video")) {
+        // HTML 15.4.1: "expected to be treated as a replaced element" that shows its poster frame, or the frame of the video that is due. (No frame of a video is kept anywhere yet.)
+        const video = media_elements.videoSize(asked.node);
+        if (video.width != 0 and video.height != 0 and !video.under_poster) return;
+        return loaded(asked, style, image_sources.poster(asked.node) orelse return);
+    }
+    if (data.name.is(.html, "input")) {
+        return if (image_sources.buttonPicture(asked.node)) |image| loaded(asked, style, image) else missing(asked, style, image_sources.buttonInstead(asked.node));
+    }
     const is_image = data.name.is(.html, "img");
+    if (is_image and image_sources.imageSize(asked.node) == null) return missing(asked, style, image_sources.imageInstead(asked.node));
     if (is_image) if (image_sources.imageDrawing(asked.node)) |encoded| {
         const natural = (image_sources.imageSize(asked.node) orelse return).natural();
         const file = try asked.picturing.drawingFile(encoded, documentOf(asked.node) orelse return) orelse return;
@@ -351,6 +366,42 @@ fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
     } else .{ .width = @floatFromInt(usability.good.width), .height = @floatFromInt(usability.good.height) };
     var it = asked.styled(style);
     return it.object(.{ .picture = .{ .width = natural.width, .height = natural.height, .ratio = natural.ratio, .what = .{ .pixels = .{ .image = image, .width = usability.good.width, .height = usability.good.height } } } });
+}
+
+/// The picture that an element fetched for itself, in its content box.
+fn loaded(asked: *const Asked, style: *const ComputedStyle, its: *available_images.Image) Error!void {
+    var it = asked.styled(style);
+    return it.object(try pictureOf(asked, its) orelse return);
+}
+
+/// `its` as it is drawn: its pixels, or its file where that is a drawing. Null while nothing can be drawn of it.
+pub fn pictureOf(asked: *const Asked, its: *available_images.Image) Error!?box_picture.Image {
+    const natural = image_sources.Picture.of(its).natural();
+    var picture: box_picture.Picture = .{
+        .width = if (natural.has_width) natural.width else null,
+        .height = if (natural.has_height) natural.height else null,
+        .ratio = if (natural.ratio > 0) natural.ratio else null,
+        .what = undefined,
+    };
+    if (its.vector) {
+        picture.what = .{ .drawing = try asked.picturing.drawingFile(its.encoded orelse return null, documentOf(asked.node) orelse return null) orelse return null };
+        return .{ .picture = picture };
+    }
+    if (!its.decodeNow(runtime.BrowserScope.ofInstance(asked.node))) return null;
+    const source: image_sources.ImageSource = .{ .width = its.width, .height = its.height, .pixels = its.pixels, .alpha = .straight, .origin_clean = true };
+    picture.what = .{ .pixels = .{ .image = try asked.picturing.image(its, &source, asked.to) orelse return null, .width = its.width, .height = its.height } };
+    return .{ .picture = picture };
+}
+
+/// What stands where an element's picture is not (HTML 15.4.2).
+fn missing(asked: *const Asked, style: *const ComputedStyle, instead: image_sources.Instead) Error!void {
+    const it = asked.styled(style);
+    switch (instead) {
+        .nothing => {},
+        // (The layout has the text, and beside it a box for the sign, which is asked for here.)
+        .text => try box_picture.missing.sign(&it, it.box.border),
+        .sign => try box_picture.missing.box(&it),
+    }
 }
 
 /// One of the pictures in what a pseudo-element's `content` has, or a marker's (dom.layout_source `picturesIn`, which counts them so).
@@ -435,7 +486,7 @@ fn drawing(asked: *const Asked) Error!void {
     defer its.end();
     const snap = onPixels(place);
     if (snap) |matrix| try asked.to.add(.transform, matrix);
-    var painter: svg_picture.Painter = .{ .drawing = its, .to = asked.to, .scratch = asked.scratch, .writer = asked.what.letters };
+    var painter: svg_picture.Painter = .{ .drawing = its, .to = asked.to, .scratch = asked.scratch, .writer = asked.what.letters, .asked = asked };
     try painter.paint();
     if (snap != null) try asked.to.pop();
 }

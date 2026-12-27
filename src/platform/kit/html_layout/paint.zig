@@ -158,7 +158,7 @@ pub const Painter = struct {
         if (box.style.visibility != .visible) return;
         if (box.kind == .text) return self.letters(index);
         // (An anonymous box is no element: nothing is seen of it, but for a picture in what is generated.)
-        if (box.node.id == 0) return if (box.replaced == .image) self.generatedPicture(index);
+        if (box.node.id == 0) return if (box.replaced == .image) self.generatedPicture(index) else if (box.kind == .block) self.missingPicture(index);
         try self.decorate(index, .box);
         if (box.style.display.list_item) try self.marker(index);
         if (self.tree.columns.getPtr(index)) |kept| {
@@ -291,7 +291,8 @@ pub const Painter = struct {
         const paint = self.reader.source.paint orelse return 0;
         var asked = what;
         const writer: platform.LetterWriter = .{ .context = self, .write = &writeLetters };
-        if (what.part == .contents) asked.letters = &writer;
+        // (A drawing with letters may be in the background too.)
+        asked.letters = &writer;
         const opened = paint(self.reader.source.context, node, &asked, self.to);
         return if (opened < 0) error.OutOfMemory else @intCast(opened);
     }
@@ -436,6 +437,14 @@ pub const Painter = struct {
         }
         const place = try self.placeOf(index);
         _ = try self.askOf(node, .{ .part = .contents, .box = place, .whole = place, .viewport = self.window(), .picture = which });
+    }
+
+    /// The sign beside the text of a picture that is not there (box_tree.zig `signIn`).
+    fn missingPicture(self: *Painter, index: Index) Error!void {
+        const parent = self.tree.get(index).parent;
+        if (parent == box_tree.none or self.tree.get(parent).html_role != .alternative) return;
+        const place = try self.placeOf(index);
+        _ = try self.askOf(self.tree.get(parent).node, .{ .part = .contents, .box = place, .whole = place, .viewport = self.window() });
     }
 
     // What stands beside a list item, and in a control.
@@ -1002,7 +1011,7 @@ pub const Painter = struct {
             return .{
                 .face = own,
                 .slant = if (style.font_italic and !leans) lean else 0,
-                .embolden = if (style.font_weight >= 600 and (own == .mono or own == .dejavu_sans_mono)) bolder else 0,
+                .embolden = if (text_metrics.Cut.isBold(style.font_weight) and (own == .mono or own == .dejavu_sans_mono)) bolder else 0,
             };
         }
 

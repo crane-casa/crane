@@ -414,6 +414,34 @@ test "the look of controls that the page leaves to the browser" {
     try seen.expect(80, 9, white);
 }
 
+test "the sign for a picture that is not there, and the frame of its box" {
+    const allocator = testing.allocator;
+    const style = try css.computed_style.ComputedStyle.initial(allocator);
+    defer style.destroy();
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    var to: dl.Builder = .init(allocator);
+    defer to.deinit();
+    // Beside a text; in a box that says no size, in one with room for a frame, in one with none for the sign, and in one that is nothing but a line.
+    try root.missing.sign(&.{ .style = style, .box = .of(.{}), .to = &to, .scratch = arena.allocator() }, .of(0, 0, 16, 16));
+    for ([_]dl.Rect{ .of(20, 0, 16, 16), .of(40, 0, 30, 30), .of(75, 0, 10, 30), .of(88, 0, 10, 2) }) |at| try root.missing.box(&.{ .style = style, .box = .of(at), .to = &to, .scratch = arena.allocator() });
+    var list = try to.finish(.{ .x = 100, .y = 30 });
+    defer list.deinit();
+    const seen: Shown = .{ .pixels = try plain.draw(allocator, &list.list, 100, 30, .{ .background = .hex(0x000080) }), .list = undefined };
+    defer allocator.free(seen.pixels);
+    for ([_]u32{ 0, 20, 44 }, [_]u32{ 0, 0, 4 }) |x, y| {
+        try seen.expect(x + 1, y + 6, 0x8A8F98);
+        try seen.expect(x + 3, y + 5, white);
+        try seen.expect(x + 12, y + 12, 0x7FA98B);
+        try seen.expectNear(x + 8, y + 7, 0xC5483F, 30);
+    }
+    try seen.expect(40, 15, 0xC4C7CC);
+    try seen.expect(69, 15, 0xC4C7CC);
+    try seen.expect(75, 15, 0xC4C7CC);
+    try seen.expect(80, 15, 0x000080);
+    try seen.expect(92, 1, 0x000080);
+}
+
 test "whatever memory there is not, nothing is lost" {
     const text = "background: linear-gradient(red, blue) 0 0 / 7px 7px, conic-gradient(red, blue); border: 5px solid red; border-top: 5px dashed blue; border-radius: 9px; box-shadow: 1px 1px red";
     try testing.checkAllAllocationFailures(testing.allocator, struct {

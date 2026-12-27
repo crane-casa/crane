@@ -129,13 +129,13 @@ pub const Implementation = struct {
     update_image_data: ?*const fn (image: *runtime.Instance) void = null,
     /// HTMLImageElement: its dimension attribute source, where that is not the element itself.
     dimension_source: ?*const fn (image: *runtime.Instance) ?*runtime.Instance = null,
-    /// SVGImageElement: the width and the height of its picture, once that is there.
-    svg_picture_size: ?*const fn (image: *runtime.Instance) ?[2]u32 = null,
+    /// SVGImageElement: its picture, once that is there.
+    svg_picture: ?*const fn (image: *runtime.Instance) ?*available_images.Image = null,
     /// HTMLInputElement: the same of an image button (HTML 4.10.5.1.19).
-    button_picture_size: ?*const fn (input: *runtime.Instance) ?Picture = null,
+    button_picture: ?*const fn (input: *runtime.Instance) ?*available_images.Image = null,
     button_instead: ?*const fn (input: *runtime.Instance) Instead = null,
     /// HTMLVideoElement: the same of a poster frame (HTML 4.8.8).
-    poster_size: ?*const fn (video: *runtime.Instance) ?Picture = null,
+    poster: ?*const fn (video: *runtime.Instance) ?*available_images.Image = null,
     /// HTMLCanvasElement: its usability as an image source - its bitmap.
     canvas_usability: ?*const fn (canvas: *runtime.Instance) Usability = null,
     /// ImageBitmap: its usability as an image source - its bitmap data.
@@ -231,36 +231,52 @@ pub fn dimensionSource(image: *runtime.Instance) ?*runtime.Instance {
 }
 
 /// SVGImageElement's installHooks.
-pub fn installSvgImageElement(picture_size: *const fn (*runtime.Instance) ?[2]u32) void {
-    implementation.installField("svg_picture_size", picture_size);
+pub fn installSvgImageElement(picture: *const fn (*runtime.Instance) ?*available_images.Image) void {
+    implementation.installField("svg_picture", picture);
+}
+
+/// The picture of `image`, an SVG image element, BORROWED until its next one; null while it has none.
+pub fn svgPicture(image: *runtime.Instance) ?*available_images.Image {
+    const step = implementation.read().svg_picture orelse return null;
+    return step(image);
 }
 
 /// The size of the picture of `image`, an SVG image element (dom.svg_geometry); null while it has none.
 pub fn svgPictureSize(image: *runtime.Instance) ?[2]u32 {
-    const step = implementation.read().svg_picture_size orelse return null;
-    return step(image);
+    const picture = svgPicture(image) orelse return null;
+    return .{ picture.width, picture.height };
 }
 
 /// HTMLInputElement's installHooks.
-pub fn installImageButton(picture_size: *const fn (*runtime.Instance) ?Picture, instead: *const fn (*runtime.Instance) Instead) void {
+pub fn installImageButton(picture: *const fn (*runtime.Instance) ?*available_images.Image, instead: *const fn (*runtime.Instance) Instead) void {
     implementation.installField("button_instead", instead);
-    implementation.installField("button_picture_size", picture_size);
+    implementation.installField("button_picture", picture);
 }
 
-pub fn installVideoElement(poster_size: *const fn (video: *runtime.Instance) ?Picture) void {
-    implementation.installField("poster_size", poster_size);
+pub fn installVideoElement(poster_of: *const fn (video: *runtime.Instance) ?*available_images.Image) void {
+    implementation.installField("poster", poster_of);
 }
 
-/// The size of the poster frame of `video`; null while it has none.
-pub fn posterSize(video: *runtime.Instance) ?Picture {
-    const step = implementation.read().poster_size orelse return null;
+/// The poster frame of `video`, BORROWED until its next one; null while it has none.
+pub fn poster(video: *runtime.Instance) ?*available_images.Image {
+    const step = implementation.read().poster orelse return null;
     return step(video);
 }
 
-/// The size of the picture of `input`; null while it has none, and for an input that is no image button.
-pub fn buttonPictureSize(input: *runtime.Instance) ?Picture {
-    const step = implementation.read().button_picture_size orelse return null;
+/// Its size.
+pub fn posterSize(video: *runtime.Instance) ?Picture {
+    return .of(poster(video) orelse return null);
+}
+
+/// The picture of `input`, BORROWED until its next one; null while it has none, and for an input that is no image button.
+pub fn buttonPicture(input: *runtime.Instance) ?*available_images.Image {
+    const step = implementation.read().button_picture orelse return null;
     return step(input);
+}
+
+/// Its size.
+pub fn buttonPictureSize(input: *runtime.Instance) ?Picture {
+    return .of(buttonPicture(input) orelse return null);
 }
 
 /// What stands in the place of the picture of `input` where `buttonPictureSize` is null.

@@ -10,6 +10,7 @@ const box_picture = @import("box_picture");
 const canvas_path = @import("canvas_path.zig");
 const character_data = @import("character_data.zig");
 const element_data = @import("element_data.zig");
+const image_sources = @import("image_sources.zig");
 const layout_source = @import("layout_source.zig");
 const path_length = @import("path_length.zig");
 const selector_matching = @import("selector_matching.zig");
@@ -41,6 +42,8 @@ pub const Painter = struct {
     corner: [2]f64 = .{ 0, 0 },
     /// Who has the fonts.
     writer: ?*const platform.LetterWriter = null,
+    /// Whose box shows the drawing, which has the pictures of the page.
+    asked: ?*const box_paint.Asked = null,
 
     /// One element that others are in.
     const Around = struct { level: Drawing.Level, opened: u32 };
@@ -153,6 +156,7 @@ pub const Painter = struct {
     fn shape(self: *Painter, node: *NodeBase, kind: svg_geometry.Kind, style: *const ComputedStyle) Error!void {
         const drawing = self.drawing;
         if (kind == .text) return self.letters(node);
+        if (kind == .image) return self.image(node, style);
         // (What is in a foreignObject are boxes of the layout's.)
         if (!kind.isShape()) return;
         var room: canvas_path.Path = .{};
@@ -167,6 +171,22 @@ pub const Painter = struct {
             try self.to.add(.fill_path, .{ .path = path, .rule = if (style.keyword(.fill_rule) == .evenodd) .evenodd else .nonzero, .paint = with });
         };
         if (!stroke_first) try self.stroke(node, style, commands);
+    }
+
+    /// A picture in a drawing (12.3): as large as `preserveAspectRatio` has it in the place that the element has, and nothing beyond that.
+    fn image(self: *Painter, node: *NodeBase, style: *const ComputedStyle) Error!void {
+        const asked = self.asked orelse return;
+        const its = image_sources.svgPicture(node.instance()) orelse return;
+        const place = (try self.drawing.rectOf(node, .image, style)) orelse return;
+        const picture = try box_paint.pictureOf(asked, its) orelse return;
+        const natural = image_sources.Picture.of(its);
+        const fit = svg_geometry.fitted(svg_reflection.preserveAspectRatio(node.instance(), .animated), .{ .x = 0, .y = 0, .width = natural.width, .height = natural.height }, place.width, place.height);
+        const at: dl.Rect = .of(number(place.x + fit.e), number(place.y + fit.f), number(natural.width * fit.a), number(natural.height * fit.d));
+        const is_cut = style.keyword(.overflow_x) != .visible and (fit.e < 0 or fit.f < 0 or at.width > number(place.width) or at.height > number(place.height));
+        if (is_cut) try self.to.add(.clip_rect, .{ .shape = .{ .rect = listed(place) } });
+        const it: box_picture.Asked = .{ .style = style, .box = .of(.{}), .to = self.to, .scratch = self.scratch, .pictures = asked.pictures() };
+        try picture.draw(&it, at);
+        if (is_cut) try self.to.pop();
     }
 
     /// A text (11.2): each letter where svg_text.zig has it, in the font and with the paint of the element that it is in.
