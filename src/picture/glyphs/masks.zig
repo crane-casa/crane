@@ -5,6 +5,7 @@ const std = @import("std");
 const list = @import("display_list");
 const outlines = @import("outline.zig");
 const coverage = @import("coverage.zig");
+const fitting = @import("fitting.zig");
 const Font = @import("font.zig").Font;
 const Allocator = std.mem.Allocator;
 const Mask = coverage.Mask;
@@ -15,6 +16,8 @@ pub const Masks = struct {
     most_bytes: usize,
     bytes: usize = 0,
     kept: std.AutoArrayHashMapUnmanaged(Key, Kept) = .empty,
+    /// Where the letters of each font end, by its key.
+    zones: std.AutoHashMapUnmanaged(u64, fitting.Zones) = .empty,
     /// Where the next look for one that nobody asked for begins.
     hand: usize = 0,
     /// The last one of a font that nobody can name again.
@@ -32,6 +35,7 @@ pub const Masks = struct {
     pub fn deinit(self: *Masks) void {
         for (self.kept.values()) |*one| self.allocator.free(one.mask.coverage);
         self.kept.deinit(self.allocator);
+        self.zones.deinit(self.allocator);
         if (self.loose) |mask| self.allocator.free(mask.coverage);
         self.* = undefined;
     }
@@ -74,11 +78,21 @@ pub const Masks = struct {
         var outline: outlines.Outline = .{};
         defer outline.deinit(self.allocator);
         try font.outline(self.allocator, key.glyph, @bitCast(key.size), .{ .slant = @bitCast(key.slant), .embolden = @bitCast(key.embolden) }, &outline);
+        const zones = try self.zonesOf(font, key.font);
+        fitting.fit(&outline, &zones, @bitCast(key.size));
         const shift = @as(f32, @floatFromInt(key.quarter)) / 4;
         if (shift != 0) for (outline.points.items) |*p| {
             p.x += shift;
         };
         return coverage.cover(self.allocator, &outline, .nonzero);
+    }
+
+    fn zonesOf(self: *Masks, font: *const Font, key: u64) Allocator.Error!fitting.Zones {
+        if (key == 0) return .of(self.allocator, font);
+        if (self.zones.get(key)) |known| return known;
+        const own: fitting.Zones = try .of(self.allocator, font);
+        try self.zones.put(self.allocator, key, own);
+        return own;
     }
 
     fn weight(mask: *const Mask) usize {

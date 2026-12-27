@@ -1220,6 +1220,19 @@ const low_priority: LonghandSet = blk: {
     break :blk set;
 };
 
+/// CSS UI 4 7.2: "background-color, background-image, background-attachment, background-position, background-clip, background-origin, background-size, border-*".
+const appearance_disabling: LonghandSet = blk: {
+    @setEvalBranchQuota(100_000);
+    var set: LonghandSet = .empty;
+    for (0..Longhand.count) |i| {
+        const l: Longhand = @fromBackingInt(@intCast(i));
+        if (l.logical() != null or l == .border_collapse or l == .border_spacing) continue;
+        const name = @tagName(l);
+        if (std.mem.startsWith(u8, name, "border_") or (std.mem.startsWith(u8, name, "background_") and l != .background_blend_mode)) set.insert(l);
+    }
+    break :blk set;
+};
+
 /// What chooses the font of an element, beside its size: computed with that
 /// where it is declared (`Builder.ensureFontSize`), for a length in ex, cap or
 /// ch is made of it (CSS Values 4 6.1.1). The last of them may ask the font
@@ -2317,6 +2330,31 @@ const Builder = struct {
         self.appearance_state = .resolving;
         _ = try self.computeAndStore(.appearance);
         self.appearance_state = .done;
+    }
+
+    /// Whether an "appearance disabling property" (CSS UI 4 7.2) has the page's value: Blink's HasAuthorBackground and HasAuthorBorder. Values that `revert` leaves
+    /// to the browser's sheet are not the page's.
+    noinline fn declaresLook(self: *Builder) bool {
+        var declared = self.index.declared;
+        declared.setIntersection(appearance_disabling);
+        var it = declared.iterator();
+        while (it.next()) |l| {
+            var excluded = Exclusions{};
+            defer excluded.positions.deinit(self.ctx.allocator);
+            while (true) {
+                const picked = (self.pick(l, &excluded) catch return true) orelse break;
+                const winner = picked.candidate;
+                if (winner.source.origin == .user_agent) break;
+                if (picked.assigned != .css_wide) return true;
+                switch (picked.assigned.css_wide) {
+                    .initial, .inherit, .unset => return true,
+                    .revert => break,
+                    .revert_layer => excluded.add(winner),
+                    .revert_rule => excluded.addRule(winner.source),
+                }
+            }
+        }
+        return false;
     }
 
     /// Whether the element has base appearance, once `appearance` is
@@ -3675,6 +3713,7 @@ const Builder = struct {
         // an element that supports base appearance and has it, inherited,
         // cleared on one that supports it and does not).
         s.flags.in_base_appearance = self.hasBaseAppearance();
+        s.flags.has_own_look = s.keyword(.appearance) != .none and self.declaresLook();
 
         // A drop-down box with native appearance has the line of its font,
         // whatever the page says: its `line-height` computes to `normal` in

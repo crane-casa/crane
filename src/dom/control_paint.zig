@@ -47,8 +47,18 @@ pub fn kindOf(element: *Instance) ?Kind {
     return null;
 }
 
-/// Whether the page leaves its look to the browser.
-pub fn isNative(style: *const ComputedStyle) bool {
+/// Whether the page leaves its look to the browser (CSS UI 4 7.2: a "devolvable widget" is none once the page says something of its background or its borders).
+pub fn isNative(style: *const ComputedStyle, kind: Kind) bool {
+    if (!hasParts(style)) return false;
+    return switch (kind) {
+        .checkbox, .radio, .range => true,
+        // (`menulist-button` is a drop-down box in a frame of the page's.)
+        else => !style.flags.has_own_look and style.keyword(.appearance) != .menulist_button,
+    };
+}
+
+/// Whether the parts of it that the browser draws are there, whatever frame they are in.
+fn hasParts(style: *const ComputedStyle) bool {
     const value = style.keyword(.appearance);
     return value != .none and value != .base_select;
 }
@@ -70,18 +80,18 @@ pub fn contents(it: *const box_picture.Asked, element: *Instance, kind: Kind) Er
             const most = numberOf(element, "max") orelse 100;
             try controls.slider(it, if (most > least) (now - least) / (most - least) else 0, .{ .is_disabled = state.is_disabled });
         },
-        .progress => if (it.is_native) {
+        .progress => {
             const position = interfaces.HTMLProgressElement.get_position(element) catch -1;
             try controls.progress(it, if (position < 0) null else position);
         },
-        .meter => if (it.is_native) try meter(it, element),
+        .meter => try meter(it, element),
         .color => {
             var value = interfaces.HTMLInputElement.get_value(element) catch return;
             defer value.deinit(element.ctx.allocator);
             const text = value.asSlice();
             if (text.len == 7 and text[0] == '#') if (std.fmt.parseInt(u24, text[1..], 16)) |rgb| try controls.swatch(it, .hex(rgb)) else |_| {};
         },
-        .select => if (it.is_native and !isListBox(element)) try controls.arrow(it, it.style.keyword(.direction) == .rtl, is_disabled),
+        .select => if (hasParts(it.style) and !isListBox(element)) try controls.arrow(it, it.style.keyword(.direction) == .rtl, is_disabled),
         .area => if (it.style.keyword(.resize) != .none) try controls.grip(it),
         else => {},
     }

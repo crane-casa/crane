@@ -30,6 +30,7 @@ test {
     _ = @import("characters.zig");
     _ = @import("coverage.zig");
     _ = @import("masks.zig");
+    _ = @import("fitting.zig");
     _ = @import("glyphs_test.zig");
     _ = @import("kinds_test.zig");
     _ = @import("damage_test.zig");

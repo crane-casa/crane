@@ -164,16 +164,35 @@ pub fn slider(asked: *const Asked, given: f64, state: State) Error!void {
 
 /// How far something has come: 0 to 1, or null where nobody knows.
 pub fn progress(asked: *const Asked, given: ?f64) Error!void {
+    if (!asked.is_native) return plainBar(asked, given, 1, .hex(0x808080), .hex(0x008000));
     return bar(asked, given, Palette.of(asked, false).accent);
 }
 
 /// How much there is of something, and whether that is good.
 pub fn meter(asked: *const Asked, given: f64, how: enum { good, so_so, bad }) Error!void {
+    if (!asked.is_native) return plainBar(asked, given, 0.5, .hex(0xCCCCCC), .hex(switch (how) {
+        .good => 0x77AA33,
+        .so_so => 0xDDBB33,
+        .bad => 0xDD4444,
+    }));
     return bar(asked, given, .hex(switch (how) {
         .good => 0x107C10,
         .so_so => 0xFFB900,
         .bad => 0xD83B01,
     }));
+}
+
+/// One whose look the page has taken over: a bar without a frame, whose colours are about those that Chrome and Safari have there.
+fn plainBar(asked: *const Asked, given: ?f64, share: f32, under: dl.Color, color: dl.Color) Error!void {
+    const area = (try shapes.Shapes.of(asked)).content.rect;
+    if (area.width <= 0 or area.height <= 0) return;
+    var part: dl.Rect = .of(area.x, area.y + area.height * (1 - share) / 2, area.width, area.height * share);
+    try asked.to.add(.fill_rect, .{ .rect = part, .paint = .of(under) });
+    const done = given orelse return;
+    const wide = part.width;
+    part.width *= @floatCast(std.math.clamp(done, 0, 1));
+    if (asked.style.keyword(.direction) == .rtl) part.x += wide - part.width;
+    try asked.to.add(.fill_rect, .{ .rect = part, .paint = .of(color) });
 }
 
 fn bar(asked: *const Asked, given: ?f64, color: dl.Color) Error!void {

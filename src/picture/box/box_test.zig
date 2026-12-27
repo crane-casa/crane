@@ -384,7 +384,7 @@ test "the look of controls that the page leaves to the browser" {
     defer to.deinit();
     const at = struct {
         fn at(s: *const css.computed_style.ComputedStyle, t: *dl.Builder, scratch: Allocator, x: f32, y: f32, w: f32, h: f32) root.Asked {
-            return .{ .style = s, .box = .of(.of(x, y, w, h)), .to = t, .scratch = scratch };
+            return .{ .style = s, .box = .of(.of(x, y, w, h)), .to = t, .scratch = scratch, .is_native = true };
         }
     }.at;
     const scratch = arena.allocator();
