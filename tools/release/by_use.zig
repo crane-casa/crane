@@ -430,12 +430,13 @@ const Object = struct {
         };
     }
 
-    /// Whether the section holds constants that stand where they are put: not
-    /// those that the linker joins to one of each, nor what a program writes to
-    /// at its start.
+    /// Whether the section holds constants, and not what a program writes to at
+    /// its start. Texts of which the linker keeps one of each (`SHF_MERGE`) are
+    /// among them: every one has a section, and the linker keeps one of each in
+    /// each group.
     fn isConstant(object: *const Object, index: u32) bool {
         const section = object.sections[index];
-        const others = elf.SHF_WRITE | elf.SHF_EXECINSTR | elf.SHF_MERGE | elf.SHF_TLS;
+        const others = elf.SHF_WRITE | elf.SHF_EXECINSTR | elf.SHF_TLS;
         if (section.sh_type != elf.SHT_PROGBITS or section.sh_flags & (elf.SHF_ALLOC | others) != elf.SHF_ALLOC or section.sh_name >= object.names.len) return false;
         const name = std.mem.sliceTo(object.names[section.sh_name..], 0);
         return std.mem.eql(u8, name, ".rodata") or std.mem.startsWith(u8, name, ".rodata.");
