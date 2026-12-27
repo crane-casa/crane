@@ -120,6 +120,8 @@ pub const Options = struct {
     /// that process ends no other tab. Not the default yet: what those tabs share is
     /// their cookies alone (docs/research/a-process-for-each-page.md).
     process_per_tab: bool = false,
+    /// No option: the first page's process, which `main` has started before its own start.
+    page_process: ?@import("platform").PageProcess = null,
     /// `--enable-test-utils` (GitHub #601): every Browser the command line
     /// makes exposes the testing APIs - the TestUtils Standard's TestUtils
     /// namespace, TestUtils.gc() - which a shipping configuration must not
@@ -2216,7 +2218,7 @@ fn runDumpOfProcesses(allocator: std.mem.Allocator, program: []const u8, options
     const default_profile = defaultProfile(allocator, options) catch |err| return couldNotStart(allocator, program, options, err, err_out);
     defer if (default_profile) |p| options.ending.ofProfile(p);
     const server = devtools.Server.start(allocator, .{
-        .page_processes = .{},
+        .page_processes = .{ .started = options.page_process },
         .context_config = browserConfigWith(options, if (proxy_rules) |*rules| rules else null, default_profile),
         .default_profile = default_profile,
         .renderer_limit = options.renderer_process_limit,
@@ -2568,7 +2570,7 @@ pub fn serveMcpStdio(allocator: std.mem.Allocator, program: []const u8, options:
         .user_data_dir = options.user_data_dir,
         .user_agent = options.user_agent orelse "",
         .default_host = own_host,
-        .page_processes = if (processes) .{ .keeps_one_ready = true } else null,
+        .page_processes = if (processes) .{ .keeps_one_ready = true, .started = options.page_process } else null,
         .first_window = firstWindow(&options),
         .context_config = config,
         .default_profile = default_profile,

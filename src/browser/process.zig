@@ -52,6 +52,11 @@ pub const Options = struct {
     /// blob. Never a file found from the working directory or beside the
     /// program.
     snapshot_path: ?[]const u8 = null,
+    /// Whether a page may run in this process. False for a browser's process whose pages are
+    /// processes of their own (GitHub #691): its engine is never started, nor is anything made
+    /// that only documents read, and it has no Browser. (The engine's first step, before
+    /// the process's first thread, is not for it either: engine.initializeBeforeThreadCreation.)
+    runs_pages: bool = true,
 };
 
 pub const Error = error{
@@ -124,6 +129,8 @@ pub const Process = struct {
     /// engine started from the snapshot built into the program (static data
     /// nobody frees) or from none.
     snapshot: ?[]u8,
+    /// Options.runs_pages.
+    runs_pages: bool,
 
     /// The process's own allocations (a snapshot file's bytes): not any
     /// Browser's.
@@ -143,14 +150,16 @@ pub const Process = struct {
             return error.PlatformStartFailed;
         };
         var start: EngineStart = .{};
-        startEngine(&start, options.snapshot_path) catch |err| {
-            process_start.end();
-            return err;
-        };
-        if (!start.taken) engine.initializeEngine(.{}) catch {
-            process_start.end();
-            return error.EngineStartFailed;
-        };
+        if (options.runs_pages) {
+            startEngine(&start, options.snapshot_path) catch |err| {
+                process_start.end();
+                return err;
+            };
+            if (!start.taken) engine.initializeEngine(.{}) catch {
+                process_start.end();
+                return error.EngineStartFailed;
+            };
+        }
         // curl's global state, held until `deinit`.
         @import("fetch").network.globalInit() catch {
             process_start.end();
@@ -159,17 +168,19 @@ pub const Process = struct {
         installHooks();
         // The UA style sheet's rule sets, which every Browser reads (dom.style;
         // ruling Q2 of the style design).
-        @import("dom").style.ua_sheet.build();
+        if (options.runs_pages) @import("dom").style.ua_sheet.build();
         process_start.finish(start.taken);
-        return .{ .snapshot = start.owned };
+        return .{ .snapshot = start.owned, .runs_pages = options.runs_pages };
     }
 
     /// End the process, after its last Browser: the engine forgets the
     /// snapshot, which is freed. V8 keeps its platform until exit.
     pub fn deinit(self: *Process) void {
         @import("fetch").network.globalCleanup();
-        @import("dom").style.ua_sheet.release();
-        engine.deinitializeEngine();
+        if (self.runs_pages) {
+            @import("dom").style.ua_sheet.release();
+            engine.deinitializeEngine();
+        }
         // A release of the allocator's free memory still running on its
         // detached thread ends first (memory_release.zig): nothing of the
         // process's is written after its end.

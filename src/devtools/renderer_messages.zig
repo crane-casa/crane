@@ -31,20 +31,27 @@ pub const Line = u64;
 /// none is the id of a tab that the browser names before it is made.
 pub const first_own_id: u64 = 1 << 40;
 
-/// The first message: all that a page's process is given.
-pub const Start = struct {
-    /// The program that says it: the same one that hears it, or neither knows what
-    /// the other means (`build_id`).
-    build: []const u8,
-    /// Its half of every frame id (ids.zig), and the browser context it is of.
-    token: u64,
-    context_id: [32]u8,
-    /// Whether the browser writes what its pages log (`ToBrowser.log`).
-    tells_log: bool,
-    settings: Settings,
+/// The start of a page's process (service `.process`): all that it is given, in two messages.
+pub const ToProcess = union(enum) {
+    /// Make a Browser. One that waits ready has heard this and no more: a new tab then costs what
+    /// a tab costs (RemoteRenderer.Started).
+    prepare: struct {
+        /// The program that says it: the same one that hears it, or neither knows what
+        /// the other means (`build_id`).
+        build: []const u8,
+        settings: Settings,
+    },
+    /// It is a renderer of the browser's from now on, and tabs come.
+    begin: struct {
+        /// Its half of every frame id (ids.zig), and the browser context it is of.
+        token: u64,
+        context_id: [32]u8,
+        /// Whether the browser writes what its pages log (`ToBrowser.log`).
+        tells_log: bool,
+    },
 };
 
-/// Which program this is, in the first message.
+/// Which program this is.
 pub const build_id = @import("build_options").crane_version ++ "+" ++ @import("build_options").crane_git_sha;
 
 /// A BrowserConfig as it crosses: what a page may see of how its browser was
@@ -244,10 +251,9 @@ test "a configuration crosses whole" {
         .js_memory_limit = 123456789,
         .enable_automation = true,
     };
-    const start: Start = .{ .build = build_id, .token = 7, .context_id = @splat('A'), .tells_log = false, .settings = .of(&given) };
-    const bytes = try ipc.wire.encode(arena, Start, start);
-    const heard = try ipc.wire.decode(bytes, arena, Start);
-    const config = heard.settings.config();
+    const bytes = try ipc.wire.encode(arena, ToProcess, .{ .prepare = .{ .build = build_id, .settings = .of(&given) } });
+    const heard = try ipc.wire.decode(bytes, arena, ToProcess);
+    const config = heard.prepare.settings.config();
     try std.testing.expectEqualStrings("Somebody/1.0", config.user_agent.?);
     try std.testing.expectEqualStrings("127.0.0.1:80=public", config.address_space_overrides);
     try std.testing.expect(config.enable_automation and !config.first_page);

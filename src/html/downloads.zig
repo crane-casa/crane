@@ -485,7 +485,8 @@ const Download = struct {
             log.debug("a download of {s} is canceled: {t}", .{ self.url, err });
             return self.cancel();
         };
-        defer if (path) |one| self.live.allocator.free(one);
+        const allocator = self.live.allocator;
+        defer if (path) |one| allocator.free(one);
         self.tell(.completed, path);
         self.destroy();
     }

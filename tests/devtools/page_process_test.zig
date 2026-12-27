@@ -362,7 +362,7 @@ test "a process waits ready for the next tab, and one that was killed as it wait
         try tab.expect(fixture.client, "String(6 * 7)", "42");
         // The devtools thread has heard by now that the tab was made, and has nothing to do.
         (try send(fixture.client, "Browser.getVersion", "{}", "")).deinit();
-        const ready = fixture.server.ready_process.?.id;
+        const ready = fixture.server.ready.?.process;
         if (killed) platform.killPageProcess(ready);
         const next = try Tab.open(fixture.client, testing.allocator);
         defer next.deinit();
@@ -380,17 +380,17 @@ test "the system's memory runs short: the browser tells its pages, and lets the 
     // Nothing else holds it: a page that is told collects it.
     try tab.expect(fixture.client, "globalThis.weak = new WeakRef({}), 'held'", "held");
     (try send(fixture.client, "Browser.getVersion", "{}", "")).deinit();
-    try testing.expect(fixture.server.ready_process != null);
+    try testing.expect(fixture.server.ready != null);
     (try send(fixture.client, "Memory.simulatePressureNotification", "{\"level\":\"critical\"}", "")).deinit();
     try tab.expect(fixture.client, "new Promise((r) => { const look = () => weak.deref() ? setTimeout(look, 1) : r('gone'); look(); })", "gone");
     (try send(fixture.client, "Browser.getVersion", "{}", "")).deinit();
-    try testing.expectEqual(null, fixture.server.ready_process);
+    try testing.expect(fixture.server.ready == null);
     // The next tab starts its own, and one waits behind it again.
     const next = try Tab.open(fixture.client, testing.allocator);
     defer next.deinit();
     try next.expect(fixture.client, "String(6 * 7)", "42");
     (try send(fixture.client, "Browser.getVersion", "{}", "")).deinit();
-    try testing.expect(fixture.server.ready_process != null);
+    try testing.expect(fixture.server.ready != null);
 }
 
 test "a server that cannot start leaves no page's process behind" {

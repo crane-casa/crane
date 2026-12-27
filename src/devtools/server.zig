@@ -329,12 +329,15 @@ pub const Server = struct {
     renderers: std.ArrayList(*RemoteRenderer) = .empty,
     /// The process that waits for the next renderer (Program.keeps_one_ready). As
     /// `renderers`.
-    ready_process: ?platform.PageProcess = null,
+    ready: ?remote_renderer.Started = null,
 
     /// Start the server: its listener and/or pipe, the devtools thread, and
     /// the default browser context's record on its Browser. OWNED by the
     /// caller until `stop`.
     pub fn start(allocator: Allocator, options: Options) !*Server {
+        // One that the program has started ends with whatever fails before it has its place.
+        var started = if (options.page_processes) |program| program.started else null;
+        errdefer if (started) |process| remote_renderer.Program.endProcess(process);
         var random_bytes: [16]u8 = undefined;
         platform.fillRandom(&random_bytes);
         const self = try allocator.create(Server);
@@ -366,6 +369,10 @@ pub const Server = struct {
             self.contexts.deinit(allocator);
             self.joinRenderers();
         };
+        if (started) |process| {
+            started = null;
+            try self.prepareOne(process);
+        }
         // The default context: the embedder's Browser, installed before a
         // connection can come, with its tabs announced
         // (browser_side.installAndWait).
@@ -970,17 +977,19 @@ pub const Server = struct {
         const tells_log = is_default and self.options.log != null;
         const profile = config.profile.?;
         try profile.configureForProcesses(config);
-        const remote = remote: {
-            if (self.ready_process) |ready| {
-                self.ready_process = null;
-                break :remote RemoteRenderer.start(self.allocator, side, profile, ready, tells_log, .of(&config)) catch |err| switch (err) {
-                    // It went while it waited.
-                    error.BrowserGone => break :remote try RemoteRenderer.start(self.allocator, side, profile, try program.startProcess(), tells_log, .of(&config)),
-                    else => return err,
-                };
+        const settings: remote_renderer.Settings = .of(&config);
+        if (self.ready) |ready| if (try ready.fits(self.allocator, settings)) {
+            self.ready = null;
+            if (RemoteRenderer.start(self.allocator, side, profile, ready, tells_log)) |remote| {
+                self.renderers.appendAssumeCapacity(remote);
+                return remote;
+            } else |err| switch (err) {
+                // It went while it waited.
+                error.BrowserGone => {},
+                else => return err,
             }
-            break :remote try RemoteRenderer.start(self.allocator, side, profile, try program.startProcess(), tells_log, .of(&config));
         };
+        const remote: *RemoteRenderer = try .start(self.allocator, side, profile, try .of(self.allocator, try program.startProcess(), settings), tells_log);
         self.renderers.appendAssumeCapacity(remote);
         return remote;
     }
@@ -988,16 +997,19 @@ pub const Server = struct {
     /// A page's process has its tab: the next one can start without being in its way.
     fn keepOneReady(self: *Server) void {
         const program = self.options.page_processes orelse return;
-        if (!program.keeps_one_ready or self.ready_process != null) return;
-        self.ready_process = program.startProcess() catch |err| {
-            log.warn("devtools: no page's process waits ready: {t}", .{err});
-            return;
-        };
+        if (!program.keeps_one_ready or self.ready != null) return;
+        self.prepareOne(program.startProcess()) catch |err| log.warn("devtools: no page's process waits ready: {t}", .{err});
+    }
+
+    /// `process` is the one that waits. With what every browser context's pages have in common, as
+    /// a rule: a page that has something else gets a process of its own (`startRemote`).
+    fn prepareOne(self: *Server, process: platform.Error!platform.PageProcess) !void {
+        self.ready = try .of(self.allocator, try process, .of(&self.options.context_config));
     }
 
     fn endReadyProcess(self: *Server) void {
-        if (self.ready_process) |ready| remote_renderer.Program.endProcess(ready);
-        self.ready_process = null;
+        if (self.ready) |ready| ready.end(self.allocator);
+        self.ready = null;
     }
 
     /// The server ends: every page's process has gone after this, and the thread that heard it.

@@ -110,6 +110,7 @@ pub fn suitable(allocator: Allocator, name: []const u8) Allocator.Error!?[]u8 {
 /// (away.zig).
 pub fn isSuitable(name: []const u8) bool {
     if (name.len == 0 or name.len > max_bytes + 32 or std.mem.trim(u8, name, " .").len != name.len) return false;
+    // utf-8: `suitable` leaves nothing in a name that is none.
     const text = std.unicode.Utf8View.init(name) catch return false;
     var characters = text.iterator();
     while (characters.nextCodepoint()) |character| if (kindOf(character) != .name) return false;

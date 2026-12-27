@@ -159,34 +159,45 @@ const RendererProcess = struct {
 
     fn started(context: *anyopaque, _: *ipc.Channel, message: ipc.Message) ipc.wire.Error!void {
         const self: *RendererProcess = @ptrCast(@alignCast(context));
-        if (self.host != null) return error.Malformed;
         const arena = self.settings.allocator();
         // It lives as long as the process: the settings' texts stand in it.
         const bytes = try arena.dupe(u8, message.bytes);
-        const start = try ipc.wire.decode(bytes, arena, messages.Start);
-        if (!std.mem.eql(u8, start.build, messages.build_id)) {
-            log.err("this program is {s} and its browser {s}: it was replaced while the browser ran", .{ messages.build_id, start.build });
-            return error.Malformed;
-        }
-        self.begin(&start) catch |err| {
+        const done = switch (try ipc.wire.decode(bytes, arena, messages.ToProcess)) {
+            .prepare => |p| prepared: {
+                if (self.host != null) return error.Malformed;
+                if (!std.mem.eql(u8, p.build, messages.build_id)) {
+                    log.err("this program is {s} and its browser {s}: it was replaced while the browser ran", .{ messages.build_id, p.build });
+                    return error.Malformed;
+                }
+                break :prepared self.prepare(&p.settings);
+            },
+            .begin => |b| begun: {
+                if (self.host == null or self.side != null) return error.Malformed;
+                break :begun self.begin(b.token, b.context_id, b.tells_log);
+            },
+        };
+        done catch |err| {
             log.err("a page's process could not start its Browser: {t}", .{err});
             return error.Malformed;
         };
     }
 
-    fn begin(self: *RendererProcess, start: *const messages.Start) !void {
+    fn prepare(self: *RendererProcess, settings: *const messages.Settings) !void {
         @import("html").window.browsing_context.startContextIdsAt(messages.first_own_id);
-        var config = start.settings.config();
+        var config = settings.config();
         config.away = self.away;
-        const host = try host_bridge.BrowserHost.start(self.allocator, config);
-        self.host = host;
-        const side = try BrowserSide.create(self.allocator, host, start.token, start.context_id, .{ .context = self, .post = postEvent });
+        self.host = try host_bridge.BrowserHost.start(self.allocator, config);
+    }
+
+    fn begin(self: *RendererProcess, token: u64, context_id: [32]u8, tells_log: bool) !void {
+        const host = self.host.?;
+        const side = try BrowserSide.create(self.allocator, host, token, context_id, .{ .context = self, .post = postEvent });
         self.side = side;
-        self.fetches = try .create(self.allocator, start.token);
-        self.door = try .create(self.allocator, .{ .context = self, .post = postWorkerEvent }, start.token, self.fetches.?);
+        self.fetches = try .create(self.allocator, token);
+        self.door = try .create(self.allocator, .{ .context = self, .post = postWorkerEvent }, token, self.fetches.?);
         side.worker_door = self.door.?.retain();
         try browser_side.InstallTask.post(side);
-        if (self.hooks.started) |tell_program| tell_program(host, if (start.tells_log) .{ .context = self, .say = sayLog } else null);
+        if (self.hooks.started) |tell_program| tell_program(host, if (tells_log) .{ .context = self, .say = sayLog } else null);
     }
 
     // ------------------------------------------------------------------
