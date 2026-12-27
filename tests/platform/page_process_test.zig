@@ -138,6 +138,16 @@ test "where memory is out, Linux ends a page's process before the browser's" {
     try testing.expect(try std.fmt.parseInt(i32, said, 10) >= 300);
 }
 
+test "a page's process has its program's name in the system's lists, and that it is a page's" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const process = try start("name");
+    defer platform.pageChannelClose(process.channel);
+    defer _ = platform.waitPageProcess(process.id);
+    var buffer: [4096]u8 = undefined;
+    try testing.expectEqualStrings("page_proce-page\n" ++ fixture, try readAll(process.channel, &buffer));
+}
+
 test "a browser that was updated while it runs starts its pages from the program that it is" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{});

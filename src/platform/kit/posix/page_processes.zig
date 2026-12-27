@@ -173,7 +173,7 @@ pub fn startPageProcess(options: *const platform.PageProcessOptions) Error!platf
     } else try copyText(&text, &used, options.program.slice());
 
     var argv: [max_arguments + 2]?[*:0]const u8 = @splat(null);
-    argv[0] = program.ptr;
+    argv[0] = if (is_linux and options.program.len == 0) (try whereOwnProgramIs(&text, &used)).ptr else program.ptr;
     const arguments = options.arguments.slice();
     if (arguments.len > max_arguments) return error.OutOfMemory;
     for (arguments, 1..) |argument, i| argv[i] = (try copyText(&text, &used, argument.slice())).ptr;
@@ -208,6 +208,15 @@ pub fn startPageProcess(options: *const platform.PageProcessOptions) Error!platf
     return .{ .id = pid, .channel = pair[0] };
 }
 
+/// Linux: where this program's file is, for whoever reads a list of processes. (What starts it is
+/// the link, which means the same file wherever that is by now.)
+fn whereOwnProgramIs(text: []u8, used: *usize) Error![:0]const u8 {
+    var buffer: [4096]u8 = undefined;
+    const length = c.readlink("/proc/self/exe", &buffer, buffer.len);
+    if (length <= 0) return copyText(text, used, "/proc/self/exe");
+    return copyText(text, used, buffer[0..@intCast(length)]);
+}
+
 fn copyText(text: []u8, used: *usize, value: []const u8) Error![:0]const u8 {
     if (std.mem.indexOfScalar(u8, value, 0) != null) return error.NotFound;
     if (value.len + 1 > text.len - used.*) return error.OutOfMemory;
@@ -228,6 +237,7 @@ pub fn inheritedPageChannel() Error!PageChannel {
     // base/posix/unix_domain_socket.cc and process/launch_posix.cc, CloseSuperfluousFds.)
     if (is_linux) closeFrom(channel_descriptor + 1);
     if (is_linux) standBeforeTheBrowser();
+    if (is_linux) nameItself();
     // Who asks for the end asks all of the browser's processes at once: a terminal at Ctrl-C and
     // when it goes away, a service manager with SIGTERM (systemd's KillMode=control-group,
     // its default). It is the browser's to answer: it ends its pages in their order, and what
@@ -255,6 +265,24 @@ fn standBeforeTheBrowser() void {
 }
 
 const oom_score = "300";
+
+/// Linux has a name of 15 bytes for each process, that of the file that it was started from: here a
+/// link's, "exe". A page's has its program's, and that it is a page's.
+fn nameItself() void {
+    var line: [1024]u8 = undefined;
+    const fd = c.open("/proc/self/cmdline", c.O{ .ACCMODE = .RDONLY, .CLOEXEC = true });
+    if (fd < 0) return;
+    defer _ = c.close(fd);
+    const got = c.read(fd, &line, line.len);
+    if (got <= 0) return;
+    const program = std.fs.path.basename(std.mem.sliceTo(line[0..@intCast(got)], 0));
+    const suffix = "-page";
+    var name: [16]u8 = @splat(0);
+    const own = program[0..@min(program.len, name.len - 1 - suffix.len)];
+    @memcpy(name[0..own.len], own);
+    @memcpy(name[own.len..][0..suffix.len], suffix);
+    _ = std.os.linux.prctl(@backingInt(std.os.linux.PR.SET_NAME), @intFromPtr(&name), 0, 0, 0);
+}
 
 /// Every descriptor from `first` on, closed. Before any thread.
 fn closeFrom(first: c.fd_t) void {
