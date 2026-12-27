@@ -82,13 +82,10 @@ fn settle(ctx: *Context, page: *Page) !void {
         \\})()
     ;
     // In a world of the client's own: the page's may have other functions there.
-    var worlds: std.ArrayList(i64) = .empty;
-    for (page.contexts.items) |context| if (context.world == .utility) try worlds.append(ctx.arena, context.id);
-    for (worlds.items) |world| {
-        const params = try std.fmt.allocPrint(ctx.arena, "{{\"expression\":{f},\"contextId\":{d},\"awaitPromise\":true}}", .{ std.json.fmt(source, .{}), world });
-        var r = try ctx.session.client.call("Runtime.evaluate", params, page.session_id, session_mod.command_timeout_ms);
-        r.deinit();
-    }
+    const world = (try @import("snapshot.zig").utilityContext(ctx, page, page.mainFrameId())) orelse return;
+    const params = try std.fmt.allocPrint(ctx.arena, "{{\"expression\":{f},\"contextId\":{d},\"awaitPromise\":true}}", .{ std.json.fmt(source, .{}), world });
+    var r = try ctx.session.client.call("Runtime.evaluate", params, page.session_id, session_mod.command_timeout_ms);
+    r.deinit();
 }
 
 /// The picture's file, in base64.

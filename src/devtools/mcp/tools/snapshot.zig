@@ -97,9 +97,9 @@ const Utility = struct {
 };
 
 /// The frame's utility world (Puppeteer's PUPPETEER_WORLD, which it makes
-/// in every frame), with the injected text query and the document in it;
-/// made the first time a frame needs it. Null when the frame has none.
-fn utilityWorld(ctx: *Context, page: *Page, frame_id: []const u8) !?Utility {
+/// in every frame), made the first time a frame needs it: its execution
+/// context. Null when the frame has none.
+pub fn utilityContext(ctx: *Context, page: *Page, frame_id: []const u8) !?i64 {
     if (page.contextOf(frame_id, .utility) == null) {
         const params = try std.fmt.allocPrint(ctx.arena, "{{\"frameId\":{f},\"worldName\":\"{s}\",\"grantUniveralAccess\":true}}", .{ std.json.fmt(frame_id, .{}), session_mod.utility_world_name });
         var r = ctx.session.client.call("Page.createIsolatedWorld", params, page.session_id, ctx.look_timeout_ms) catch |err| switch (err) {
@@ -115,7 +115,12 @@ fn utilityWorld(ctx: *Context, page: *Page, frame_id: []const u8) !?Utility {
         if (id != .integer) return null;
         try ctx.session.addContext(page, id.integer, frame_id, .utility);
     }
-    const context_id = (page.contextOf(frame_id, .utility) orelse return null).id;
+    return (page.contextOf(frame_id, .utility) orelse return null).id;
+}
+
+/// `utilityContext` with the injected text query and the document in it.
+fn utilityWorld(ctx: *Context, page: *Page, frame_id: []const u8) !?Utility {
+    const context_id = (try utilityContext(ctx, page, frame_id)) orelse return null;
     if (page.contextOf(frame_id, .utility).?.util_object == null) {
         const util = (try objectIn(ctx, page, context_id, query.text_query_source)) orelse return null;
         // The context may have gone while the answer came.
