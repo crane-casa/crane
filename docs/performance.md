@@ -2215,6 +2215,22 @@ figure stays macOS's**:
 - `perf_bench gc-bench` runs each row under GNU time (`/usr/bin/time -v`): wall time and the
   largest resident size, which stands for the row's memory; no instructions.
 
+**The memory of a whole program, its file included** (GitHub #1868). Memory of its own (`RssAnon`, the suite's rows) does not
+depend on how the program's file came into the page cache. What it holds of that file does, so a figure that has it - `VmRSS`,
+or the proportional size (PSS) of `/proc/<pid>/smaps_rollup` - compares two programs only when both files came in the same way.
+One crane, arm64 Linux, kernel 7.0, December 27, 2026, PSS in MB:
+
+| its file | at rest | with a small page |
+|---|---|---|
+| read by the program's own page faults, as a user's is | 15.6 | 33.4 |
+| written by a copy just before | 15.8 | 33.8 |
+| read in one go (`cat`) | 24.4 | 54.2 |
+
+Read in one go, the file stands in large pieces in the cache, and the first touch maps a whole one. A file of which only a part
+is in the cache shows less than it holds. Two tables were wrong on that day, one for each reason. So, for every program of a
+comparison: its file out of the cache (`posix_fadvise` with `POSIX_FADV_DONTNEED`, after an `fsync`), then a few runs of what is
+to be measured, then the measurement.
+
 **A Linux pair's memory rows are noisier than macOS's** (linux-1, 2026-11-17, one console as both
 sides, the attributes and streams pages, 7 launches a side, a plain and a `--collected` pass, 210
 of 210 records ok in each): time read 0.973 to 1.015 and the streams rows' memory 0.978 to 1.001
