@@ -642,7 +642,8 @@ fn emphasisOf(value: css.style_values.Value) u21 {
     var shape: css.style_values.Keyword = .circle;
     switch (value) {
         .text => |text| {
-            var letters = std.unicode.Utf8View.initUnchecked(std.mem.trim(u8, text.bytes, "\"")).iterator(); // utf-8: a token of a style sheet
+            // utf-8: a token of a style sheet
+            var letters = std.unicode.Utf8View.initUnchecked(std.mem.trim(u8, text.bytes, "\"")).iterator();
             return letters.nextCodepoint() orelse 0;
         },
         .keyword => |keyword| if (keyword == .none) return 0 else if (keyword == .open) {
