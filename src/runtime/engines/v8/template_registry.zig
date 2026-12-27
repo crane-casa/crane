@@ -111,7 +111,12 @@ pub fn registeredCount(isolate: *v8.Isolate) usize {
 /// **Snapshot Mode**: When `snapshot_mode` is true, templates ARE still registered
 /// for deduplication purposes (ensuring parent templates are reused). The Global
 /// handles will be cleared by v8_Snapshot_ClearGlobalHandles() before CreateBlob().
-pub fn register(
+///
+/// Never inline: the maker of every interface's object calls it, and each copy
+/// has the warning in it, with std.log's formatting and terminal. The optimizer
+/// goes by the counted profile, and by an old one it made the 1,083 copies:
+/// 27 MB of a release (GitHub #1841).
+pub noinline fn register(
     interface_name: []const u8,
     template: *v8.FunctionTemplate,
     isolate: *v8.Isolate,
