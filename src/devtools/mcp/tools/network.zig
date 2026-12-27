@@ -19,6 +19,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const fetch = @import("fetch");
 const url_mod = @import("url");
+const json_value = @import("../json_value.zig");
 const registry = @import("../tools.zig");
 const Context = registry.Context;
 const Tool = registry.Tool;
@@ -96,7 +97,7 @@ fn getNetworkRequest(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, resp
     }
     // Looked up in McpResponse.handle: its failure is the message alone.
     if (reqid < 0 or reqid != @floor(reqid) or reqid > std.math.maxInt(u32)) return ctx.failPlain("Request not found for selected page", .{});
-    const request = try target.network.requests.copyOf(ctx.arena, @intFromFloat(reqid)) orelse return ctx.failPlain("Request not found for selected page", .{});
+    const request = try target.network.requests.copyOf(ctx.arena, json_value.whole(u32, reqid)) orelse return ctx.failPlain("Request not found for selected page", .{});
     const formatted = try detailed(ctx, target, request, .{
         .request = registry.stringArg(args, "requestFilePath"),
         .response = registry.stringArg(args, "responseFilePath"),

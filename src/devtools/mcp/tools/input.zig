@@ -26,6 +26,7 @@
 //! what an agent sees.
 
 const std = @import("std");
+const json_value = @import("../json_value.zig");
 const registry = @import("../tools.zig");
 const Context = registry.Context;
 const Tool = registry.Tool;
@@ -73,7 +74,7 @@ const locator_timeout_reason = "The element did not become interactive within th
 /// `extra_ms`.
 pub fn locatorTimeoutMs(cpu_throttling_rate: f64, extra_ms: u64) u64 {
     const rate = if (cpu_throttling_rate > 1) cpu_throttling_rate else 1;
-    return @as(u64, @intFromFloat(default_timeout_ms * rate)) + extra_ms;
+    return json_value.whole(u64, default_timeout_ms * rate) + extra_ms;
 }
 
 /// Puppeteer's locator retry (puppeteer-core 25.17.0

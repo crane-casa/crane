@@ -17,6 +17,7 @@ const dom = @import("dom");
 const browser_mod = @import("browser");
 const PageSession = @import("../page_session.zig").PageSession;
 const protocol = @import("../protocol/root.zig");
+const params_reader = @import("../params.zig");
 const frames = @import("../frames.zig");
 const E = protocol.Emulation;
 
@@ -73,7 +74,7 @@ pub fn changesNothing(session: *const PageSession, method: []const u8, params: s
     if (!std.mem.eql(u8, method, "Emulation.setDeviceMetricsOverride")) return false;
     if (!s.device_emulation_enabled) return false;
     const stored = s.device_emulation_params orelse return false;
-    const given = std.json.parseFromValueLeaky(E.setDeviceMetricsOverride.Params, arena, params, .{ .ignore_unknown_fields = true }) catch return false;
+    const given = params_reader.read(E.setDeviceMetricsOverride.Params, arena, params) catch return false;
     return std.meta.eql(emulationParamsOf(given), stored);
 }
 
@@ -177,8 +178,8 @@ pub fn setDeviceMetricsOverride(session: *PageSession, params: E.setDeviceMetric
     };
     const size: ?frames.ViewportSize = if (params.width == 0 and params.height == 0) null else blk: {
         const window = bc.viewport;
-        const width: i32 = if (params.width > 0) @intCast(@min(params.width, std.math.maxInt(i32))) else if (window) |w| w.width else 0;
-        const height: i32 = if (params.height > 0) @intCast(@min(params.height, std.math.maxInt(i32))) else if (window) |w| w.height else 0;
+        const width: i32 = if (params.width > 0) std.math.lossyCast(i32, params.width) else if (window) |w| w.width else 0;
+        const height: i32 = if (params.height > 0) std.math.lossyCast(i32, params.height) else if (window) |w| w.height else 0;
         break :blk .{ .width = width, .height = height };
     };
     if (!browser_mod.viewport.setDevice(browser.scope, session.tab, size, params.mobile)) return session.fail("Target is not a page");

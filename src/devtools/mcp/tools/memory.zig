@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const sorting = @import("sorting");
+const json_value = @import("../json_value.zig");
 const registry = @import("../tools.zig");
 const Context = registry.Context;
 const Tool = registry.Tool;
@@ -174,9 +175,7 @@ fn takeHeapSnapshot(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, respo
 // ---------------------------------------------------------------------------
 
 fn maxNameLengthArg(args: std.json.ObjectMap) usize {
-    const n = registry.numberArg(args, "maxNameLength") orelse return formatter.max_name_length;
-    if (n < 1) return 1;
-    return @intFromFloat(n);
+    return @max(1, registry.wholeArg(usize, args, "maxNameLength") orelse return formatter.max_name_length);
 }
 
 fn heapPageSizeArg(args: std.json.ObjectMap) usize {
@@ -190,7 +189,7 @@ fn heapPageIdxArg(args: std.json.ObjectMap) i64 {
 fn u64Arg(args: std.json.ObjectMap, key: []const u8) ?u64 {
     const n = registry.numberArg(args, key) orelse return null;
     if (n < 0 or !std.math.isFinite(n)) return null;
-    return @intFromFloat(n);
+    return json_value.whole(u64, n);
 }
 
 fn loadSnapshot(ctx: *Context, args: std.json.ObjectMap) anyerror!*heap.HeapSnapshot {
@@ -346,9 +345,9 @@ fn getHeapSnapshotClassNodes(ctx: *Context, args: std.json.ObjectMap, _: ?*Page,
                 return ctx.fail("objectId is required when filterName is attributedToSpecificNativeContext", .{});
             }
         }
-        return ctx.fail("Class with ID {d} not found in heap snapshot", .{@as(i64, @intFromFloat(raw_id))});
+        return ctx.fail("Class with ID {d} not found in heap snapshot", .{json_value.whole(i64, raw_id)});
     }
-    const class_id: u32 = @intFromFloat(raw_id);
+    const class_id = json_value.whole(u32, raw_id);
     const nodes = snap.getClassNodes(ctx.arena, class_id, filter_name, object_id) catch |err| return mapQueryError(ctx, err, object_id, class_id);
 
     var pagination_lines: std.ArrayList([]const u8) = .empty;
@@ -364,7 +363,7 @@ fn getHeapSnapshotObjectDetails(ctx: *Context, args: std.json.ObjectMap, _: ?*Pa
     if (raw_id < 0 or raw_id != @floor(raw_id)) {
         return ctx.fail("Node with ID {d} not found", .{raw_id});
     }
-    const node_id: u64 = @intFromFloat(raw_id);
+    const node_id = json_value.whole(u64, raw_id);
     const info = snap.getObjectInfo(ctx.arena, node_id) catch |err| return mapQueryError(ctx, err, node_id, null);
 
     var section = try HeapSection.init(ctx);
@@ -390,7 +389,7 @@ fn getHeapSnapshotEdges(ctx: *Context, args: std.json.ObjectMap, _: ?*Page, resp
     if (raw_id < 0 or raw_id != @floor(raw_id)) {
         return ctx.fail("Node with ID {d} not found", .{raw_id});
     }
-    const node_id: u64 = @intFromFloat(raw_id);
+    const node_id = json_value.whole(u64, raw_id);
 
     const sort_by: heap.EdgeSortBy = if (registry.stringArg(args, "sortBy")) |sb| blk: {
         if (std.mem.eql(u8, sb, "selfSize")) break :blk .self_size;
@@ -418,7 +417,7 @@ fn getHeapSnapshotRetainers(ctx: *Context, args: std.json.ObjectMap, _: ?*Page, 
     if (raw_id < 0 or raw_id != @floor(raw_id)) {
         return ctx.fail("Node with ID {d} not found", .{raw_id});
     }
-    const node_id: u64 = @intFromFloat(raw_id);
+    const node_id = json_value.whole(u64, raw_id);
     const retainers = snap.getRetainers(ctx.arena, node_id) catch |err| return mapQueryError(ctx, err, node_id, null);
 
     var pagination_lines: std.ArrayList([]const u8) = .empty;
@@ -434,7 +433,7 @@ fn getHeapSnapshotDominators(ctx: *Context, args: std.json.ObjectMap, _: ?*Page,
     if (raw_id < 0 or raw_id != @floor(raw_id)) {
         return ctx.fail("Node with ID {d} not found", .{raw_id});
     }
-    const node_id: u64 = @intFromFloat(raw_id);
+    const node_id = json_value.whole(u64, raw_id);
     const dominators = snap.getDominatorsOf(ctx.arena, node_id) catch |err| return mapQueryError(ctx, err, node_id, null);
 
     var section = try HeapSection.init(ctx);
@@ -485,7 +484,7 @@ fn closeHeapSnapshot(ctx: *Context, args: std.json.ObjectMap, _: ?*Page, respons
 fn usizeArg(args: std.json.ObjectMap, key: []const u8) ?usize {
     const n = registry.numberArg(args, key) orelse return null;
     if (n < 0 or !std.math.isFinite(n)) return null;
-    return @intFromFloat(n);
+    return json_value.whole(usize, n);
 }
 
 fn getHeapSnapshotRetainingPaths(ctx: *Context, args: std.json.ObjectMap, _: ?*Page, response: *Response) anyerror!void {
@@ -495,7 +494,7 @@ fn getHeapSnapshotRetainingPaths(ctx: *Context, args: std.json.ObjectMap, _: ?*P
     if (raw_id < 0 or raw_id != @floor(raw_id)) {
         return ctx.fail("Node with ID {d} not found", .{raw_id});
     }
-    const node_id: u64 = @intFromFloat(raw_id);
+    const node_id = json_value.whole(u64, raw_id);
     const result = snap.getRetainingPaths(
         ctx.arena,
         node_id,
@@ -594,7 +593,7 @@ fn compareHeapSnapshots(ctx: *Context, args: std.json.ObjectMap, _: ?*Page, resp
     const max_len = maxNameLengthArg(args);
 
     if (registry.numberArg(args, "classIndex")) |raw_idx| {
-        const idx: i64 = if (raw_idx == @floor(raw_idx) and std.math.isFinite(raw_idx)) @intFromFloat(raw_idx) else -1;
+        const idx: i64 = if (raw_idx == @floor(raw_idx) and std.math.isFinite(raw_idx)) json_value.whole(i64, raw_idx) else -1;
         switch (try heap.HeapSnapshot.getDetailedClassDiff(ctx.arena, base_snap, cur_snap, idx)) {
             .out_of_range => |total_changed| {
                 if (raw_idx == @floor(raw_idx) and std.math.isFinite(raw_idx)) {

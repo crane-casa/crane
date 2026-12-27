@@ -9,6 +9,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const css = @import("dom").style.css;
+const json_value = @import("json_value.zig");
 const session_mod = @import("session.zig");
 const str = session_mod.str;
 
@@ -1590,10 +1591,5 @@ fn nestedStr(obj: std.json.ObjectMap, outer: []const u8, inner: []const u8) []co
 }
 
 fn intField(obj: std.json.ObjectMap, key: []const u8) ?i64 {
-    const v = obj.get(key) orelse return null;
-    return switch (v) {
-        .integer => v.integer,
-        .float => @intFromFloat(v.float),
-        else => null,
-    };
+    return json_value.integer(obj.get(key));
 }
