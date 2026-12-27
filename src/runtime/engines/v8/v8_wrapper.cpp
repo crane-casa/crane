@@ -10499,6 +10499,56 @@ struct EnteredIsolate {
     Isolate* const entered;
 };
 
+/// For its extent nothing collects on `isolate`, whose thread this is and whose record
+/// is `record`.
+///
+/// V8 collects where it is asked for memory of its own, and where its C++ heap is. That
+/// one is told to wait: it takes from the system what it is asked for, and says nothing
+/// of it to V8, which may collect when it hears it (16.0.141.32 src/heap/cppgc-js/
+/// cpp-heap.cc, ReportBufferedAllocationSizeIfPossible). For its own memory V8 is not
+/// asked: whoever opens the extent answers for that, and the builds that test Crane
+/// look. Each object of V8's is made at the end of one of two blocks, which has moved
+/// then; a handle and an entry of a pointer table are not V8's heap.
+///
+/// So no test's collection has a place in it (collects.h): none could come to a page.
+class NothingCollects {
+public:
+#if CRANE_COLLECTS
+    NothingCollects(Isolate* isolate, IsolateData* record)
+        : waits_(isolate->GetCppHeap()->GetHeapHandle()), isolate_(isolate), record_(record), within_(std::exchange(record->collects.within, true)), blocks_(blocksOf(isolate)) {}
+    ~NothingCollects() {
+        record_->collects.within = within_;
+        if (blocksOf(isolate_) == blocks_) return;
+        fprintf(stderr, "v8_wrapper: V8 was asked for memory where nothing may collect\n");
+        abort();
+    }
+#else
+    NothingCollects(Isolate* isolate, IsolateData*) : waits_(isolate->GetCppHeap()->GetHeapHandle()) {}
+#endif
+    NothingCollects(const NothingCollects&) = delete;
+    NothingCollects& operator=(const NothingCollects&) = delete;
+
+private:
+    cppgc::subtle::NoGarbageCollectionScope waits_;
+#if CRANE_COLLECTS
+    /// V8's src/heap/linear-allocation-area.h: the start, the next object's place and the
+    /// end of the block for new objects, and of the one for those that are old at once.
+    using Blocks = std::array<uintptr_t, 6>;
+    static_assert(internal::Internals::kOldAllocationInfoOffset == internal::Internals::kNewAllocationInfoOffset + sizeof(Blocks) / 2);
+    static Blocks blocksOf(Isolate* isolate) {
+        Blocks blocks;
+        memcpy(&blocks, reinterpret_cast<const char*>(isolate) + internal::Internals::kNewAllocationInfoOffset, sizeof blocks);
+        return blocks;
+    }
+
+    Isolate* const isolate_;
+    IsolateData* const record_;
+    /// Whether this is within a collection that a test has made.
+    const bool within_;
+    const Blocks blocks_;
+#endif
+};
+
 /// The next young collection asks the caches about the agent's young objects. Both
 /// steps here may collect: the caller has nothing that a collection does not know.
 /// False when nothing can be made for it - no realm is entered, no memory - or it
@@ -10609,15 +10659,16 @@ static void holdByTracedReference(Isolate* isolate, Local<Object> object, CraneW
 /// The object of `cell`, a young one's record, gets what it would have had from the
 /// start (`holdPlatformWrapper`): the anchor, its place in V8's pointer table, and the
 /// handle that its interface's are held by, a `traced` one or a weak one; and the
-/// record's words are its own. A handle's memory is malloc'd, and the C++ heap is told
-/// to wait: nothing collects. On the isolate's thread, inside a collection's callbacks
-/// or outside them; it is entered for the call if it is not current.
+/// record's words are its own. Nothing collects before they are. On the isolate's
+/// thread, inside a collection's callbacks or outside them; it is entered for the call
+/// if it is not current.
 extern "C" void v8_WrapperCell_Settle(Isolate* isolate, CraneWrapperCell* cell, bool holds_nodes, bool traced) {
     EnteredIsolate entered(isolate);
     HandleScope scope(isolate);
+    IsolateData* record = isolateData(isolate);
+    NothingCollects whole(isolate, record);
     Local<Object> object = weakHandleOf(cell)->Get(isolate);
-    cppgc::subtle::NoGarbageCollectionScope no_collection(isolate->GetCppHeap()->GetHeapHandle());
-    PlatformAnchor* anchor = linkPlatformWrapper(isolate, isolateData(isolate), object, cell->instance, holds_nodes);
+    PlatformAnchor* anchor = linkPlatformWrapper(isolate, record, object, cell->instance, holds_nodes);
     anchor->attach(cell, true);
     if (traced) {
         holdByTracedReference(isolate, object, cell);
