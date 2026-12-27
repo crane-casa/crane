@@ -1371,6 +1371,11 @@ pub const NetworkThread = struct {
     /// turn): a request of the same race on another new connection is held
     /// back to join it.
     session_race: SessionRace,
+    /// Handed over, not yet taken; and the thread's: what else it looks after
+    /// (`Attendant`).
+    incoming_attendants: std.ArrayListUnmanaged(Attendant) = .empty,
+    attendants: std.ArrayListUnmanaged(Attendant) = .empty,
+    waits: Waits,
     /// An agent asked whether a request has left (NetworkScheduler.
     /// requestHasLeft): each turn looks from then on.
     tells_sent: std.atomic.Value(bool) = .init(false),
@@ -1410,6 +1415,62 @@ pub const NetworkThread = struct {
         pub const never: u64 = std.math.maxInt(u64);
     };
 
+    /// Something of the network's that is no transfer of curl's: a WebSocket of a
+    /// page's process (sockets.zig). The thread asks it at every turn.
+    pub const Attendant = struct {
+        context: *anyopaque,
+        /// Do what can be done now, and add what it waits for to `waits`. When it wants
+        /// to be asked again whatever comes (the monotonic clock, ns; `never`: not by
+        /// the time), or null: it is over.
+        turn: *const fn (context: *anyopaque, now: u64, waits: *Waits) ?u64,
+        /// The thread's last call, once it is over or the thread ends.
+        gone: *const fn (context: *anyopaque) void,
+
+        pub const never: u64 = std.math.maxInt(u64);
+    };
+
+    /// The sockets of the attendants that the thread sleeps on, with curl's own.
+    pub const Waits = struct {
+        allocator: Allocator,
+        list: std.ArrayListUnmanaged(kit_curl.multi.WaitFd) = .empty,
+
+        /// False: no memory for it.
+        pub fn add(self: *Waits, waits: []const platform.WebSocketWait) bool {
+            self.list.ensureUnusedCapacity(self.allocator, waits.len) catch return false;
+            for (waits) |wait| self.list.appendAssumeCapacity(.of(wait.handle, wait.reads, wait.writes));
+            return true;
+        }
+    };
+
+    /// `attendant` is this thread's from here on. Any thread.
+    pub fn attendTo(self: *NetworkThread, attendant: Attendant) Allocator.Error!void {
+        lock(&self.mutex);
+        self.incoming_attendants.append(self.allocator, attendant) catch |err| {
+            unlock(&self.mutex);
+            return err;
+        };
+        unlock(&self.mutex);
+        self.multi.wakeup();
+    }
+
+    /// Ask every attendant. When the first of them wants to be asked again.
+    fn askAttendants(self: *NetworkThread) u64 {
+        var soonest = Attendant.never;
+        self.waits.list.clearRetainingCapacity();
+        var i: usize = 0;
+        while (i < self.attendants.items.len) {
+            const attendant = self.attendants.items[i];
+            const again = attendant.turn(attendant.context, nowNs(), &self.waits) orelse {
+                _ = self.attendants.swapRemove(i);
+                attendant.gone(attendant.context);
+                continue;
+            };
+            soonest = @min(soonest, again);
+            i += 1;
+        }
+        return soonest;
+    }
+
     /// The thread's stack (2 MiB of address space; pages only as touched):
     /// curl's state machines and BoringSSL's handshakes (with kit/curl's
     /// verifier, Chrome's path builder) run on it.
@@ -1423,7 +1484,7 @@ pub const NetworkThread = struct {
         errdefer allocator.destroy(self);
         const multi = Multi.create(options.kept_connections) orelse return error.OutOfMemory;
         errdefer multi.destroy();
-        self.* = .{ .allocator = allocator, .multi = multi, .options = options, .thread = undefined, .session_race = .{ .allocator = allocator } };
+        self.* = .{ .allocator = allocator, .multi = multi, .options = options, .thread = undefined, .session_race = .{ .allocator = allocator }, .waits = .{ .allocator = allocator } };
         self.thread = platform.spawnThread(.{ .name = .from("crane-network"), .stack_size = stack_size, .qos = .user_initiated }, threadMain, self) catch return error.ThreadFailed;
         return self;
     }
@@ -1440,6 +1501,11 @@ pub const NetworkThread = struct {
         for (self.incoming.items) |ex| self.drop(ex);
         self.incoming.deinit(self.allocator);
         self.driving.deinit(self.allocator);
+        for ([_]*std.ArrayListUnmanaged(Attendant){ &self.incoming_attendants, &self.attendants }) |list| {
+            for (list.items) |attendant| attendant.gone(attendant.context);
+            list.deinit(self.allocator);
+        }
+        self.waits.list.deinit(self.allocator);
         self.session_race.deinit();
         self.multi.destroy();
         self.allocator.destroy(self);
@@ -1476,6 +1542,11 @@ pub const NetworkThread = struct {
             const stopping = self.stopping;
             var incoming = self.incoming;
             self.incoming = .empty;
+            if (self.incoming_attendants.items.len != 0) {
+                @branchHint(.unlikely);
+                // (Out of memory they wait for the next turn.)
+                if (self.attendants.appendSlice(self.allocator, self.incoming_attendants.items)) |_| self.incoming_attendants.clearRetainingCapacity() else |_| {}
+            }
             unlock(&self.mutex);
             for (incoming.items) |ex| {
                 self.driving.append(self.allocator, ex) catch {
@@ -1505,7 +1576,14 @@ pub const NetworkThread = struct {
                 const now = nowNs();
                 if (now >= tidier.due_ns.load(.acquire)) tidier.tidy(tidier.context, now);
             }
-            self.multi.poll(self.waitMs(nowNs()));
+            var wait = self.waitMs(nowNs());
+            if (self.attendants.items.len != 0) {
+                @branchHint(.unlikely);
+                const look_at = self.askAttendants();
+                const ms = (look_at -| nowNs()) / std.time.ns_per_ms;
+                wait = @min(wait, std.math.cast(c_int, ms) orelse idle_wait_ms);
+                self.multi.pollWith(self.waits.list.items, wait);
+            } else self.multi.poll(wait);
         }
         // The Browser's end: what is still driven is dropped, with no news.
         for (self.driving.items) |ex| self.drop(ex);

@@ -3,8 +3,6 @@
 
 const std = @import("std");
 const testing = std.testing;
-const clock = @import("clock");
-const give_up = @import("give_up");
 const ipc = @import("ipc");
 const platform = @import("platform");
 const network = @import("fetch").network;
@@ -132,22 +130,3 @@ pub const Heard = struct {
         return self.ended;
     }
 };
-
-/// The page's agent takes what arrives until `reached`.
-pub fn until(scheduler: *network.NetworkScheduler, what: []const u8, context: anytype, comptime reached: fn (@TypeOf(context)) bool) !void {
-    const deadline = give_up.Deadline.default();
-    while (!reached(context)) {
-        try deadline.check(what);
-        _ = scheduler.pump();
-        clock.sleep(std.time.ns_per_ms / 2);
-    }
-}
-
-/// The same with nobody who takes anything.
-pub fn await_(what: []const u8, context: anytype, comptime reached: fn (@TypeOf(context)) bool) !void {
-    const deadline = give_up.Deadline.default();
-    while (!reached(context)) {
-        try deadline.check(what);
-        clock.sleep(std.time.ns_per_ms / 2);
-    }
-}

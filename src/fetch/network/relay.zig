@@ -37,6 +37,8 @@ const NetworkError = backend.NetworkError;
 const Route = backend.Route;
 const FromPage = messages.FromPage;
 const FromBrowser = messages.FromBrowser;
+const sockets = @import("sockets.zig");
+const RelayedSocket = sockets.RelayedSocket;
 
 const log = std.log.scoped(.network_relay);
 
@@ -69,6 +71,8 @@ pub const NetworkRelay = struct {
     port: ?*Port,
     /// Under `mutex`: what is on its way, each with a reference.
     transfers: std.AutoHashMapUnmanaged(messages.Id, *Exchange) = .empty,
+    /// And the page's WebSockets.
+    sockets_open: std.AutoHashMapUnmanaged(messages.Id, *RelayedSocket) = .empty,
     /// Nobody is left to tell anything.
     is_over: std.atomic.Value(bool) = .init(false),
 
@@ -100,20 +104,21 @@ pub const NetworkRelay = struct {
         errdefer allocator.destroy(self);
         const port = try Port.create(allocator);
         self.* = .{ .allocator = allocator, .context = context, .channel = channel.retain(), .port = port, .arena = .init(allocator) };
-        port.taker = .{ .context = self.retain(), .take = take, .release = letGo };
+        port.taker = .{ .context = self.ref(), .take = take, .release = letGo };
         channel.listen(.network, .{ .context = self, .heard = heard, .over = over });
         return self;
     }
 
-    fn retain(self: *NetworkRelay) *NetworkRelay {
+    pub fn ref(self: *NetworkRelay) *NetworkRelay {
         _ = self.refs.fetchAdd(1, .monotonic);
         return self;
     }
 
     pub fn release(self: *NetworkRelay) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
-        std.debug.assert(self.transfers.count() == 0);
+        std.debug.assert(self.transfers.count() == 0 and self.sockets_open.count() == 0);
         self.transfers.deinit(self.allocator);
+        self.sockets_open.deinit(self.allocator);
         self.dropUploads();
         self.uploads.deinit(self.allocator);
         self.arena.deinit();
@@ -124,6 +129,13 @@ pub const NetworkRelay = struct {
     fn letGo(context: *anyopaque) void {
         const self: *NetworkRelay = @ptrCast(@alignCast(context));
         self.release();
+    }
+
+    /// How many WebSockets it has.
+    pub fn socketsOpen(self: *NetworkRelay) usize {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        return self.sockets_open.count();
     }
 
     /// How many transfers the page's process has on their way.
@@ -168,7 +180,89 @@ pub const NetworkRelay = struct {
                 self.dropUpload(id, null);
                 if (self.takeOut(id)) |ex| end(ex);
             },
+            .socket => |*said| try self.askedOfSocket(said),
         }
+    }
+
+    fn askedOfSocket(self: *NetworkRelay, said: *const messages.Socket.Ask) ipc.wire.Error!void {
+        const id = switch (said.*) {
+            .open => |*asked_| return self.openSocket(asked_),
+            .frame => |its| its.id,
+            .taken => |its| its.id,
+            .release => |its| its,
+        };
+        if (id > self.last) return error.Malformed;
+        const thread = self.context.networkThread() orelse return;
+        if (said.* == .release) {
+            const socket = self.takeSocket(id) orelse return;
+            socket.letGo();
+            thread.poke();
+            return socket.unref();
+        }
+        // (One that has ended, or was refused, may have what was on its way.)
+        const socket = self.findSocket(id) orelse return;
+        defer socket.unref();
+        const is_true = switch (said.*) {
+            .frame => |its| socket.frame(its.kind, its.bytes, its.is_last) catch {
+                self.saySocket(.{ .over = .{ .id = id, .lost = false } });
+                socket.letGo();
+                self.forgetSocket(socket);
+                return thread.poke();
+            },
+            .taken => |its| socket.taken(its.bytes),
+            .open, .release => unreachable,
+        };
+        if (!is_true) return error.Malformed;
+        thread.poke();
+    }
+
+    fn openSocket(self: *NetworkRelay, asked_: *const messages.Socket.Open) ipc.wire.Error!void {
+        if (asked_.id <= self.last) return error.Malformed;
+        self.last = asked_.id;
+        if (sockets.refusal(asked_)) |why| {
+            log.warn("a page's process asked for a WebSocket that may not be opened: {s}", .{why});
+            return self.saySocket(.{ .over = .{ .id = asked_.id, .lost = false } });
+        }
+        self.startSocket(asked_) catch self.saySocket(.{ .over = .{ .id = asked_.id, .lost = false } });
+    }
+
+    fn startSocket(self: *NetworkRelay, asked_: *const messages.Socket.Open) !void {
+        const thread = self.context.networkThread() orelse return error.NoNetwork;
+        const socket: *RelayedSocket = try .create(self, asked_);
+        defer socket.unref();
+        {
+            lock(&self.mutex);
+            defer unlock(&self.mutex);
+            try self.sockets_open.put(self.allocator, socket.id, socket);
+            _ = socket.ref();
+        }
+        const attendant = socket.attendant();
+        thread.attendTo(attendant) catch |err| {
+            attendant.gone(attendant.context);
+            self.forgetSocket(socket);
+            return err;
+        };
+    }
+
+    fn findSocket(self: *NetworkRelay, id: messages.Id) ?*RelayedSocket {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        return (self.sockets_open.get(id) orelse return null).ref();
+    }
+
+    fn takeSocket(self: *NetworkRelay, id: messages.Id) ?*RelayedSocket {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        return (self.sockets_open.fetchRemove(id) orelse return null).value;
+    }
+
+    /// `socket` has ended by itself.
+    pub fn forgetSocket(self: *NetworkRelay, socket: *RelayedSocket) void {
+        if (self.takeSocket(socket.id)) |its| its.unref();
+    }
+
+    pub fn saySocket(self: *NetworkRelay, news: messages.Socket.News) void {
+        self.say(.{ .socket = news });
     }
 
     fn asked(self: *NetworkRelay, said: *const FromPage.Start) ipc.wire.Error!void {
@@ -220,7 +314,16 @@ pub const NetworkRelay = struct {
         self.transfers = .empty;
         const port = self.port.?;
         self.port = null;
+        var open = self.sockets_open;
+        self.sockets_open = .empty;
         unlock(&self.mutex);
+        var each_socket = open.valueIterator();
+        while (each_socket.next()) |socket| {
+            socket.*.letGo();
+            socket.*.unref();
+        }
+        if (open.count() != 0) if (self.context.networkThread()) |thread| thread.poke();
+        open.deinit(self.allocator);
         var each = transfers.valueIterator();
         while (each.next()) |one| {
             const ex = one.*;
@@ -429,10 +532,10 @@ pub fn refusal(request: *const messages.Request, body_len: usize) ?[]const u8 {
     // (A URL record's serialization is ASCII without spaces: whatever else is in one is
     // not from a parser.)
     for (url) |byte| if (byte <= 0x20 or byte >= 0x7F) return "a URL with a character that none has";
-    if (!isToken(request.method)) return "a method that is none";
+    if (!messages.isToken(request.method)) return "a method that is none";
     for ([_][]const u8{ "CONNECT", "TRACE", "TRACK" }) |forbidden| if (std.ascii.eqlIgnoreCase(request.method, forbidden)) return "a forbidden method";
     for (request.headers) |header| {
-        if (!isToken(header.name)) return "a header's name that is none";
+        if (!messages.isToken(header.name)) return "a header's name that is none";
         for (header.value) |byte| if (byte == 0 or byte == '\r' or byte == '\n') return "a header's value that has another line";
         for (unsafe_headers) |name| if (std.ascii.eqlIgnoreCase(header.name, name)) return "a header that is the network's";
         if (std.ascii.eqlIgnoreCase(header.name, "connection") and !std.ascii.eqlIgnoreCase(header.value, "keep-alive")) return "a header that is the network's";
@@ -447,15 +550,6 @@ pub fn refusal(request: *const messages.Request, body_len: usize) ?[]const u8 {
 /// Chrome's list (header_util.cc kUnsafeHeaders), but for `Content-Length`, which Fetch adds in the
 /// page's process here.
 const unsafe_headers = [_][]const u8{ "Host", "Trailer", "TE", "Upgrade", "Cookie2", "Keep-Alive", "Transfer-Encoding", "Proxy-Connection" };
-
-fn isToken(text: []const u8) bool {
-    if (text.len == 0) return false;
-    for (text) |byte| switch (byte) {
-        '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~', '0'...'9', 'A'...'Z', 'a'...'z' => {},
-        else => return false,
-    };
-    return true;
-}
 
 test "what a page's process may not ask for" {
     const testing = std.testing;

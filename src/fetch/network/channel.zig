@@ -27,6 +27,7 @@ const NetworkError = backend.NetworkError;
 const BlockingWait = @import("../internal/blocking_wait.zig").BlockingWait;
 const FromPage = messages.FromPage;
 const FromBrowser = messages.FromBrowser;
+const FarSocket = @import("sockets.zig").FarSocket;
 
 fn lock(mutex: *std.Io.Mutex) void {
     std.Io.Threaded.mutexLockUncancelable(mutex);
@@ -54,6 +55,8 @@ pub const NetworkChannel = struct {
     /// Under `mutex`: each transfer that the browser's process has and that has not
     /// ended, with a reference.
     transfers: std.AutoHashMapUnmanaged(messages.Id, *Exchange) = .empty,
+    /// And each WebSocket that the page has not let go of.
+    sockets: std.AutoHashMapUnmanaged(messages.Id, *FarSocket) = .empty,
     last: messages.Id = 0,
     /// Nobody hears what is asked any more.
     is_over: bool = false,
@@ -72,6 +75,7 @@ pub const NetworkChannel = struct {
     pub fn destroy(self: *NetworkChannel) void {
         self.settleAll();
         self.transfers.deinit(self.allocator);
+        self.sockets.deinit(self.allocator);
         self.arena.deinit();
         self.allocator.destroy(self);
     }
@@ -120,6 +124,47 @@ pub const NetworkChannel = struct {
         if (ex.owed < said_from) return;
         _ = self.tell(.{ .taken = .{ .id = ex.id, .bytes = ex.owed } });
         ex.owed = 0;
+    }
+
+    // -- WebSockets -----------------------------------------------------------
+
+    /// Ask for the connection of `socket`, which hears of it from here on.
+    pub fn openSocket(self: *NetworkChannel, socket: *FarSocket, request: messages.Socket.Open) Allocator.Error!void {
+        {
+            lock(&self.mutex);
+            defer unlock(&self.mutex);
+            self.last += 1;
+            socket.id = self.last;
+            if (self.is_over) return socket.end(error.ConnectionLost);
+            try self.sockets.put(self.allocator, socket.id, socket);
+            _ = socket.ref();
+        }
+        var its = request;
+        its.id = socket.id;
+        _ = self.tellSocket(.{ .open = its });
+    }
+
+    pub fn tellSocket(self: *NetworkChannel, said: messages.Socket.Ask) bool {
+        return self.tell(.{ .socket = said });
+    }
+
+    /// The page lets `socket` go.
+    pub fn releaseSocket(self: *NetworkChannel, socket: *FarSocket) void {
+        const its = self.takeSocket(socket.id) orelse return;
+        _ = self.tellSocket(.{ .release = socket.id });
+        its.unref();
+    }
+
+    fn takeSocket(self: *NetworkChannel, id: messages.Id) ?*FarSocket {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        return (self.sockets.fetchRemove(id) orelse return null).value;
+    }
+
+    fn findSocket(self: *NetworkChannel, id: messages.Id) ?*FarSocket {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        return (self.sockets.get(id) orelse return null).ref();
     }
 
     /// `request` and its whole answer, for a thread that has nothing else to do until
@@ -186,7 +231,8 @@ pub const NetworkChannel = struct {
     fn heard(context: *anyopaque, _: *ipc.Channel, message: ipc.Message) ipc.wire.Error!void {
         const self: *NetworkChannel = @ptrCast(@alignCast(context));
         defer _ = self.arena.reset(.{ .retain_with_limit = kept_arena });
-        switch (try ipc.wire.decode(message.bytes, self.arena.allocator(), FromBrowser)) {
+        const all = try ipc.wire.decode(message.bytes, self.arena.allocator(), FromBrowser);
+        switch (all) {
             .head => |said| {
                 const ex = self.find(said.id) orelse return;
                 defer ex.release();
@@ -222,6 +268,15 @@ pub const NetworkChannel = struct {
                 unlock(&ex.mutex);
                 settle(ex, said.result, .{ .at_ns = said.at_ns, .requests_sent = said.requests_sent, .by_proxy = said.by_proxy });
             },
+            .socket => |*news| {
+                const socket = self.findSocket(news.id()) orelse return;
+                defer socket.unref();
+                socket.hear(news) catch {
+                    // It goes no further: what comes next would have a hole before it.
+                    socket.end(error.OutOfMemory);
+                    self.releaseSocket(socket);
+                };
+            },
         }
     }
 
@@ -236,7 +291,15 @@ pub const NetworkChannel = struct {
         self.is_over = true;
         var transfers = self.transfers;
         self.transfers = .empty;
+        var sockets = self.sockets;
+        self.sockets = .empty;
         unlock(&self.mutex);
+        var each_socket = sockets.valueIterator();
+        while (each_socket.next()) |socket| {
+            socket.*.end(error.ConnectionLost);
+            socket.*.unref();
+        }
+        sockets.deinit(self.allocator);
         var each = transfers.valueIterator();
         while (each.next()) |ex| {
             settle(ex.*, NetworkError.ConnectionReset, .{});

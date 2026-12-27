@@ -15,6 +15,8 @@
 //!   cancel: nothing more is wanted
 //!                                         end, once, the last word
 //!
+//! A WebSocket's messages are in `Socket`: the same, with frames both ways.
+//!
 //! How much of a body is under way - sent, and not said to be taken - is bounded
 //! (`scheduler.max_buffered`), as in one process: a page that does not read holds
 //! its server back, and no memory. Nothing else says that a reader stands still.
@@ -30,6 +32,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const platform = @import("platform");
 const backend = @import("backend.zig");
 const NetworkRequest = backend.NetworkRequest;
 const NetworkResponse = backend.NetworkResponse;
@@ -47,6 +50,7 @@ pub const FromPage = union(enum) {
     /// How many bytes of the body the page has read since it last said so.
     taken: struct { id: Id, bytes: u64 },
     cancel: Id,
+    socket: Socket.Ask,
 
     pub const Start = struct {
         id: Id,
@@ -67,6 +71,7 @@ pub const FromBrowser = union(enum) {
         encoded: u64,
     },
     end: End,
+    socket: Socket.News,
 
     pub const End = struct {
         id: Id,
@@ -79,6 +84,65 @@ pub const FromBrowser = union(enum) {
         by_proxy: bool,
     };
 };
+
+/// A WebSocket's (sockets.zig): its number is one of the transfers'.
+pub const Socket = struct {
+    pub const Ask = union(enum) {
+        open: Open,
+        /// The next piece of a frame.
+        frame: struct { id: Id, kind: platform.WebSocketFrameKind, bytes: []const u8, is_last: bool },
+        /// How much of what arrived the page has read since it last said so.
+        taken: struct { id: Id, bytes: u64 },
+        release: Id,
+    };
+
+    pub const Open = struct {
+        id: Id,
+        url: []const u8,
+        headers: []const Request.Header,
+        user_agent: []const u8,
+        reach: Request.Reach,
+        /// The host and port to which one connection may be CONNECTING at a time.
+        gate: ?[]const u8,
+        /// Somebody is shown the handshake.
+        keeps_text: bool,
+    };
+
+    pub const News = union(enum) {
+        /// The request went out: its text.
+        request: struct { id: Id, text: []const u8 },
+        answer: struct {
+            id: Id,
+            status: u16,
+            version: @FieldType(platform.HttpResponseHead, "version"),
+            headers: []const Request.Header,
+            verified: bool,
+            text: []const u8,
+            outcome: platform.TransferOutcome,
+        },
+        chunk: struct { id: Id, kind: platform.WebSocketFrameKind, bytes: []const u8, bytes_left: u64, more_fragments: bool },
+        /// So much more may be sent.
+        took: struct { id: Id, bytes: u64 },
+        /// The connection has ended: lost, or what came was no WebSocket's.
+        over: struct { id: Id, lost: bool },
+
+        pub fn id(self: *const News) Id {
+            return switch (self.*) {
+                inline else => |its| its.id,
+            };
+        }
+    };
+};
+
+/// Whether `text` is an HTTP token (RFC 9110 5.6.2).
+pub fn isToken(text: []const u8) bool {
+    if (text.len == 0) return false;
+    for (text) |byte| switch (byte) {
+        '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~', '0'...'9', 'A'...'Z', 'a'...'z' => {},
+        else => return false,
+    };
+    return true;
+}
 
 /// `NetworkRequest`, as far as a page's process says it. What is not here the
 /// browser's process has its own values for: how long a connection may take, that

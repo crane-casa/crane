@@ -12,13 +12,31 @@ const NetworkScheduler = network.NetworkScheduler;
 const NetworkResponse = network.NetworkResponse;
 const NetworkError = network.NetworkError;
 const messages = network.messages;
-const rig_file = @import("page_network_rig.zig");
+const rig_file = @import("page_network_rig");
 const Rig = rig_file.Rig;
 const Heard = rig_file.Heard;
-const until = rig_file.until;
 const HoldServer = @import("netthread1_hold_server.zig").HoldServer;
 const TestServer = @import("test_server.zig").TestServer;
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
+
+/// The page's agent takes what arrives until `reached`.
+fn until(scheduler: *NetworkScheduler, what: []const u8, context: anytype, comptime reached: fn (@TypeOf(context)) bool) !void {
+    const deadline = give_up.Deadline.default();
+    while (!reached(context)) {
+        try deadline.check(what);
+        _ = scheduler.pump();
+        clock.sleep(std.time.ns_per_ms / 2);
+    }
+}
+
+/// The same with nobody who takes anything.
+fn await_(what: []const u8, context: anytype, comptime reached: fn (@TypeOf(context)) bool) !void {
+    const deadline = give_up.Deadline.default();
+    while (!reached(context)) {
+        try deadline.check(what);
+        clock.sleep(std.time.ns_per_ms / 2);
+    }
+}
 
 fn get(url: []const u8) NetworkRequest {
     return .{ .url = url, .method = "GET", .headers = &.{}, .body = null };
@@ -71,7 +89,7 @@ test "a page hears its response's head before the body, and the body as it arriv
     try testing.expectEqualStrings("first second", heard.body.items);
     try testing.expectEqual(12, heard.encoded);
     try testing.expectEqual(1, heard.requests_sent);
-    try rig_file.await_("the relay to forget it", rig.relay, nothingUnderWay);
+    try await_("the relay to forget it", rig.relay, nothingUnderWay);
 }
 
 test "a whole answer, and one that a thread waits for" {
@@ -237,7 +255,7 @@ test "a body that the page does not read stops at the bound, in both processes t
         }
     };
     const held: Held = .{ .ex = job.exchange };
-    try rig_file.await_("the bound", held, Held.isFull);
+    try await_("the bound", held, Held.isFull);
     clock.sleep(20 * std.time.ns_per_ms);
     // (One write of curl's past it at most.)
     try testing.expect(held.bytes() < network.scheduler.max_buffered + 1024 * 1024);
@@ -274,14 +292,14 @@ test "a transfer that the page cancels is over in the browser's process, wheneve
     // At once, before the browser's process may have it; and once the server has it.
     scheduler.cancel(try scheduler.startStreaming(testing.allocator, &request, &rig.route(), heard.client()));
     const job = try scheduler.startStreaming(testing.allocator, &request, &rig.route(), heard.client());
-    try rig_file.await_("the request", &server, struct {
+    try await_("the request", &server, struct {
         fn f(s: *HoldServer) bool {
             return s.holds.load(.acquire) != 0;
         }
     }.f);
     scheduler.cancel(job);
     try testing.expectEqual(0, scheduler.inFlight());
-    try rig_file.await_("the relay to drop it", rig.relay, nothingUnderWay);
+    try await_("the relay to drop it", rig.relay, nothingUnderWay);
     _ = scheduler.pump();
     try testing.expect(!heard.ended);
     try testing.expectEqual(0, heard.status);
@@ -308,7 +326,7 @@ test "a page's process that goes in the middle of its transfers leaves nothing b
     var heard: [2]Heard = @splat(.{});
     defer for (&heard) |*one| one.deinit();
     _ = try scheduler.startStreaming(testing.allocator, &held, &rig.route(), heard[0].client());
-    try rig_file.await_("the request", &server, struct {
+    try await_("the request", &server, struct {
         fn f(s: *HoldServer) bool {
             return s.holds.load(.acquire) != 0;
         }
@@ -321,7 +339,7 @@ test "a page's process that goes in the middle of its transfers leaves nothing b
     try testing.expect(scheduler.requestHasLeft(job));
     rig.endPage();
     try testing.expectEqual(0, rig.relay.inFlight());
-    try rig_file.await_("the beacon", &server, struct {
+    try await_("the beacon", &server, struct {
         fn f(s: *HoldServer) bool {
             return s.marks.load(.acquire) != 0;
         }
@@ -386,7 +404,7 @@ test "a thread that waits for an answer goes on once its wait is over" {
     waiting.blocking.end();
     thread.join();
     try testing.expectEqual(NetworkError.Aborted, waiting.result.?);
-    try rig_file.await_("the relay to drop it", rig.relay, nothingUnderWay);
+    try await_("the relay to drop it", rig.relay, nothingUnderWay);
 }
 
 /// What a page's process says that is none of Crane's, with the browser's end listening and nobody at this one.
@@ -395,7 +413,7 @@ fn expectCutOff(said: []const messages.FromPage) !void {
     try rig.init(.{});
     defer rig.deinit();
     for (said) |one| _ = rig.page_end.tell(.network, messages.FromPage, one);
-    try rig_file.await_("the channel's end", rig.browser_end, ipcIsOver);
+    try await_("the channel's end", rig.browser_end, ipcIsOver);
     try testing.expectEqual(ipc.End.malformed, rig.browser_end.ended.load(.acquire));
 }
 
@@ -430,7 +448,7 @@ test "more taken than was sent is no word of a page's process" {
     try testing.expect(rig.page_end.tell(.network, messages.FromPage, .{ .start = .{ .id = 1, .request = request, .body_len = 0 } }));
     try server.awaitHolds(1);
     try testing.expect(rig.page_end.tell(.network, messages.FromPage, .{ .taken = .{ .id = 1, .bytes = 1 } }));
-    try rig_file.await_("the channel's end", rig.browser_end, ipcIsOver);
+    try await_("the channel's end", rig.browser_end, ipcIsOver);
     try testing.expectEqual(ipc.End.malformed, rig.browser_end.ended.load(.acquire));
 }
 
@@ -525,5 +543,5 @@ test "many transfers at once, some of them cancelled at random, and each that en
         try testing.expectEqual(null, one.heard.err);
         try testing.expectEqual(one.kib * 1024, one.heard.body.items.len);
     }
-    try rig_file.await_("the relay to forget them", rig.relay, nothingUnderWay);
+    try await_("the relay to forget them", rig.relay, nothingUnderWay);
 }

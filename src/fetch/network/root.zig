@@ -54,6 +54,7 @@ pub const messages = @import("messages.zig");
 pub const NetworkChannel = @import("channel.zig").NetworkChannel;
 pub const relay = @import("relay.zig");
 pub const NetworkRelay = relay.NetworkRelay;
+pub const FarSocket = @import("sockets.zig").FarSocket;
 /// Chrome's wire order for a request's header fields (queue 247).
 pub const wire_order = @import("wire_order.zig");
 /// Local Network Access 2.1: whose network an address is of, and what a
