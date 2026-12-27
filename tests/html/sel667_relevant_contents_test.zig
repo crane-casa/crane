@@ -95,3 +95,35 @@ test "a hundred such elements are looked at where a box may be elsewhere, and no
 test "what an element with `content-visibility: auto` has in it is there while the element is near the window, or has the focus, the selection or an element of the top layer in it" {
     try helpers.onFreshThread(everyOne);
 }
+
+/// What is asked of a section before a layout has read its style is what is asked of it behind one: nobody has seen it yet. Chrome 160, Firefox 162 and Safari 27.3 have no text of
+/// what is in it, and all of them have what is behind it. (`sizes`: one that only remembers its size, and whose contents are there.)
+fn beforeALayout() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(
+        \\document.body.innerHTML = '<p>a text</p>'; document.body.offsetHeight; const wrong = [];
+        \\const put = (style) => { const e = document.createElement('div'); e.innerHTML = `<section style="${style}"><h2>in <b>it</b></h2></section><p>behind</p>`; document.body.append(e); return e; };
+        \\const texts = (e) => [e, e.firstChild, e.querySelector('h2'), e.querySelector('b')].map((x) => JSON.stringify(x.innerText)).join(' ');
+        \\const is = (what, got, want) => { if (got !== want) wrong.push(`${what}: ${got} for ${want}`); };
+        \\const none = '"behind" "" "" ""', all = '"in it\\n\\nbehind" "in it" "in it" "it"';
+        \\const sizes = put('contain-intrinsic-size: auto 10px'); is('one that remembers its size', texts(sizes), all);
+        // The first one of the page, and again; then another one, where there is one that a layout has read.
+        \\const first = put('content-visibility: auto'); is('the first', texts(first), none); is('the first, again', texts(first), none); first.offsetHeight; is('the first, laid out', texts(first), none);
+        \\const other = put('content-visibility: auto'); is('another', texts(other), none); other.offsetHeight; is('another, laid out', texts(other), none);
+        // One that begins to say so, and one that says so no more.
+        \\const plain = put(''); is('a plain one', texts(plain), all); plain.offsetHeight; plain.firstChild.style.contentVisibility = 'auto'; is('one that says so now', texts(plain), none); plain.firstChild.style.contentVisibility = ''; is('and no more', texts(plain), all);
+        \\plain.offsetHeight; plain.firstChild.style.contentVisibility = 'auto'; is('and again', texts(plain), none);
+        // The last of the page goes.
+        \\for (const e of [first, other, plain]) e.remove(); document.body.offsetHeight; const last = put('content-visibility: auto'); is('one alone again', texts(last), none);
+        \\globalThis.said = wrong.join('; ') || 'ok';
+    );
+    const answer = try page.evaluate("said");
+    defer testing.allocator.free(answer);
+    try testing.expectEqualStrings("ok", answer);
+}
+
+test "what is in an element with content-visibility: auto has no text before a layout has read its style either (CSS Contain 2 4; GitHub #1396)" {
+    try helpers.onFreshThread(beforeALayout);
+}
