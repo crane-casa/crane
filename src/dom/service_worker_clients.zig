@@ -55,6 +55,12 @@ pub const Implementation = struct {
     /// OWNS until it hands it to `created` or `release`s it. `url` is the
     /// URL fetched. Null: no Browser's service workers to reserve with.
     reserve: *const fn (creator: runtime.Context, kind: ClientKind, url: []const u8) ?*anyopaque,
+    /// `reserve` in two halves, for a shared worker that runs in another process
+    /// than its owner (html.shared_workers_away, GitHub #691). The first is the
+    /// owner's, on its thread: what the other one reads, OWNED by `allocator`.
+    owner_facts: *const fn (creator: runtime.Context, kind: ClientKind, url: []const u8, allocator: std.mem.Allocator) ?[]u8,
+    /// And the worker's Browser's, whose scope is `scope`.
+    reserve_for: *const fn (scope: *runtime.BrowserScope, kind: ClientKind, owner_facts: []const u8) ?*anyopaque,
     /// The route the reserved client's request takes to Handle Fetch.
     route_of_reserved: *const fn (reserved: *anyopaque) ?fetch.internal.ServiceWorkerRoute,
     /// `realm` is a service worker client from now on, before any of its
@@ -118,6 +124,18 @@ pub fn install(impl: Implementation) void {
 pub fn reserve(creator: runtime.Context, kind: ClientKind, url: []const u8) ?*anyopaque {
     const impl = implementation.get() orelse return null;
     return impl.reserve(creator, kind, url);
+}
+
+/// (`Implementation.owner_facts`.)
+pub fn ownerFacts(creator: runtime.Context, kind: ClientKind, url: []const u8, allocator: std.mem.Allocator) ?[]u8 {
+    const impl = implementation.get() orelse return null;
+    return impl.owner_facts(creator, kind, url, allocator);
+}
+
+/// (`Implementation.reserve_for`.)
+pub fn reserveFor(scope: *runtime.BrowserScope, kind: ClientKind, owner_facts: []const u8) ?*anyopaque {
+    const impl = implementation.get() orelse return null;
+    return impl.reserve_for(scope, kind, owner_facts);
 }
 
 /// The route a request for the reserved client `reserved` takes.

@@ -77,11 +77,22 @@ pub const NewEnvironment = struct {
     },
 };
 
+/// A client that has asked for a shared worker, as the process of that reads it (`Manager.ownerFacts`).
+pub const OwnerFacts = struct {
+    client_id: ?ClientId,
+    /// The one that the worker has; null: none can be obtained.
+    storage_key: ?[]const u8,
+    /// Its own controller, if the worker inherits that (Service Workers 2.5.2).
+    controller: ?Controller,
+};
+
 /// A client reserved for the fetch of its document or script (`Manager.reserveClient`).
 pub const NewReserved = struct {
     number: Number,
     kind: registry_mod.EnvironmentKind,
+    /// One of the process's; 0: none, or the one that has the id `creator_client`, whichever process that is of.
     creator: Number,
+    creator_client: ?ClientId,
     inherited_worker: u64,
     nested_key: ?[]const u8,
     top_level_key: ?[]const u8,

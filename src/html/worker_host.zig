@@ -3066,6 +3066,9 @@ pub const SharedAsk = struct {
     creation_time_ns: ?i64,
     /// urlRecord's blob URL entry. BORROWED.
     blob_entry: ?*workers.FetchedScript,
+    /// Of an owner in another process: what it has said of itself as a service
+    /// worker client (`ownerFacts`). BORROWED.
+    owner_facts: ?[]const u8 = null,
 
     /// The outside settings.
     const Outside = union(enum) {
@@ -3163,6 +3166,12 @@ pub const SharedAsk = struct {
         return self.run(manager, key);
     }
 
+    /// What the process of the worker reads of its owner here as a service worker
+    /// client: its request's, and what a blob: script inherits. The arena's.
+    pub fn ownerFacts(self: *const SharedAsk) ?[]const u8 {
+        return @import("dom").service_worker_clients.ownerFacts(self.realm() orelse return null, .shared_worker, self.url, self.arena);
+    }
+
     fn realm(self: *const SharedAsk) ?runtime.Context {
         return if (self.outside == .here) self.outside.here.realm else null;
     }
@@ -3189,7 +3198,10 @@ pub const SharedAsk = struct {
         // client of (lane conc1 B6a-2, [ruling conc1-51]; the interim of
         // [ruling conc1-46] reserved none).
         const service_worker_clients = @import("dom").service_worker_clients;
-        var reserved_client = if (self.realm()) |its| service_worker_clients.reserve(its, .shared_worker, self.url) else null;
+        var reserved_client = switch (self.outside) {
+            .here => |here| service_worker_clients.reserve(here.realm, .shared_worker, self.url),
+            .elsewhere => if (self.owner_facts) |facts| service_worker_clients.reserveFor(manager.home.?.scope, .shared_worker, facts) else null,
+        };
         defer service_worker_clients.release(reserved_client);
         // The outside settings' Browser's network and cookies: the script
         // response's cookies belong to the creator's jar, before the new

@@ -1839,6 +1839,29 @@ pub const Manager = struct {
     /// owner's active service worker it inherits (a blob: script). OWNED by
     /// the caller (`createClient` or `releaseReserved`).
     pub fn reserveClient(self: *Manager, kind: registry_mod.EnvironmentKind, creator: u64, inherited_worker: u64, keys: ReservedKeys) ?*ReservedClient {
+        return self.reserve(kind, creator, inherited_worker, keys, null);
+    }
+
+    /// `reserveClient`, for a worker here whose owner is a client of another
+    /// process, which has said `facts` (`ownerFacts`) of itself.
+    pub fn reserveFor(self: *Manager, kind: registry_mod.EnvironmentKind, facts: []const u8) ?*ReservedClient {
+        if (self.away == null) return null;
+        var arena: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena.deinit();
+        const owner = ipc.wire.decode(facts, arena.allocator(), away_messages.OwnerFacts) catch return null;
+        return self.reserve(kind, 0, if (owner.controller) |*its| its.worker.id else 0, .{ .nested = owner.storage_key }, &owner);
+    }
+
+    /// The client `id` as the owner of a worker that another process runs:
+    /// `inherited_worker` controls it, and the worker from the beginning (0: none),
+    /// whose storage key is `storage_key`. OWNED; null: each page's process has
+    /// all its workers.
+    pub fn ownerFacts(self: *Manager, allocator: Allocator, id: u64, inherited_worker: u64, storage_key: ?[]const u8) ?[]u8 {
+        const away = self.away orelse return null;
+        return away.ownerFacts(allocator, id, inherited_worker, storage_key) catch null;
+    }
+
+    fn reserve(self: *Manager, kind: registry_mod.EnvironmentKind, creator: u64, inherited_worker: u64, keys: ReservedKeys, owner: ?*const away_messages.OwnerFacts) ?*ReservedClient {
         const handle = self.allocator.create(ReservedClient) catch return null;
         handle.* = .{ .manager = self, .kind = kind, .creator = creator, .inherited_worker = inherited_worker };
         if (creator != 0 and self.away == null) {
@@ -1857,7 +1880,7 @@ pub const Manager = struct {
             self.destroyReserved(handle);
             return null;
         };
-        if (self.away) |away| away.reserve(handle);
+        if (self.away) |away| away.reserve(handle, owner);
         return handle;
     }
 
@@ -1975,9 +1998,12 @@ pub const Manager = struct {
                 .client_id = if (values.elsewhere) |its| its.client_id else null,
                 .endpoint = values.endpoint,
             });
-            const inherited: ?*registry_mod.Worker = if (values.reserved) |reserved|
-                (if (reserved.inherited_worker != 0) self.registry.findWorker(reserved.inherited_worker) else null)
-            else if (values.creator != 0) inherit: {
+            const inherited: ?*registry_mod.Worker = if (values.reserved) |reserved| inherit: {
+                if (reserved.inherited_worker == 0) break :inherit null;
+                // (Of its own origin, whatever process has said so.)
+                const worker = self.registry.findWorker(reserved.inherited_worker) orelse break :inherit null;
+                break :inherit if (std.mem.eql(u8, registry_mod.storageKeyOrigin(worker.registration.storage_key), values.origin)) worker else null;
+            } else if (values.creator != 0) inherit: {
                 const creator = self.registry.findEnvironment(values.creator) orelse break :inherit null;
                 // SW 2.5.1's "same origin", by storage key: a client never
                 // inherits a controller of another partition (a popup a
@@ -3562,6 +3588,13 @@ pub const Manager = struct {
             .registration => |id| self.registry.findRegistration(id) orelse return true,
         };
         return std.mem.eql(u8, registry_mod.storageKeyOrigin(registration.storage_key), origin);
+    }
+
+    /// The client whose id is `client_id`; 0: there is none.
+    pub fn environmentOfClient(self: *Manager, client_id: []const u8) u64 {
+        self.lock();
+        defer self.unlock();
+        return (self.registry.findClient(client_id) orelse return 0).id;
     }
 
     /// The origin of the service worker `id`. OWNED; null when it has gone.

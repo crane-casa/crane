@@ -54,6 +54,8 @@ pub const Connect = struct {
     /// The script of a blob URL, as the constructor's process has it.
     blob: ?struct { source: []const u8, final_url: []const u8, content_type: []const u8, same_origin: bool },
     outside: OutsideSettings,
+    /// (worker_host.SharedAsk.owner_facts.)
+    owner_facts: ?[]const u8 = null,
 };
 
 pub const Outcome = enum {
@@ -395,6 +397,7 @@ pub const SharedWorkerChannel = struct {
             .creation_time_ns = ask.creation_time_ns,
             .blob = if (ask.blob_entry) |script| .{ .source = script.source, .final_url = script.final_url, .content_type = script.content_type, .same_origin = script.same_origin } else null,
             .outside = outside,
+            .owner_facts = ask.ownerFacts(),
         } } });
         return true;
     }
@@ -546,6 +549,7 @@ pub const SharedWorkerChannel = struct {
             .owner = .{ .realm = owner },
             .owner_worker = .ofElsewhere(elsewhere),
             .outside = .{ .elsewhere = &what.outside },
+            .owner_facts = what.owner_facts,
             .inside_end = end,
             .creation_time_ns = what.creation_time_ns,
             .blob_entry = if (blob) |*script| script else null,

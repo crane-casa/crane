@@ -206,6 +206,7 @@ const RendererProcess = struct {
         self.fetches = try .create(self.allocator, start.token);
         self.door = try .create(self.allocator, .{ .context = self, .post = postWorkerEvent }, start.token, self.fetches.?);
         side.worker_door = self.door.?.retain();
+        try host.openWorkerDoor(self.door.?.htmlDoor());
         try browser_side.InstallTask.post(side);
         _ = host.post(self, tellAfterTurns, nothingToDrop);
         if (self.hooks.started) |tell_program| tell_program(host, if (start.tells_log) .{ .context = self, .say = sayLog } else null);

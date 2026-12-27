@@ -102,6 +102,8 @@ pub const ServiceWorkerChannel = struct {
     environments: std.AutoArrayHashMapUnmanaged(Number, *Here) = .empty,
     /// What the answers to their fetches said of its reserved clients, by their numbers.
     reserved: std.AutoArrayHashMapUnmanaged(Number, Reserved) = .empty,
+    /// What controls those of its reserved clients whose owner is another process's, and whose controller they inherit.
+    inherited: std.AutoArrayHashMapUnmanaged(Number, Controller) = .empty,
     last: Number = 0,
     /// The threads that stand still in a fetch, and the window data of theirs that a service worker's matchAll() or get() can have meanwhile.
     blocked: std.ArrayListUnmanaged(Manager.BlockedThread) = .empty,
@@ -152,6 +154,8 @@ pub const ServiceWorkerChannel = struct {
         self.fetches.deinit();
         for (self.reserved.values()) |*its| its.deinit(self.allocator);
         self.reserved.deinit(self.allocator);
+        for (self.inherited.values()) |*its| its.deinit(self.allocator);
+        self.inherited.deinit(self.allocator);
         for (self.environments.values()) |here| here.destroy(self.allocator);
         self.environments.deinit(self.allocator);
         for (self.blocked.items) |*thread| thread.deinit(self.memory);
@@ -294,23 +298,52 @@ pub const ServiceWorkerChannel = struct {
 
     // -- Clients at their creation
 
-    /// `Manager.reserveClient`. The caller has set what it was given.
-    pub fn reserve(self: *ServiceWorkerChannel, reserved: *ReservedClient) void {
+    /// `Manager.reserveClient`. The caller has set what it was given. `owner`: `Manager.reserveFor`'s.
+    pub fn reserve(self: *ServiceWorkerChannel, reserved: *ReservedClient, owner: ?*const messages.OwnerFacts) void {
         reserved.number = self.newNumber();
+        if (owner) |its| if (its.controller) |*controller| self.noteInherited(reserved.number, controller) catch {
+            // (It begins without, and hears of it from the browser.)
+        };
         self.tell(.{ .reserve = .{
             .number = reserved.number,
             .kind = reserved.kind,
             .creator = reserved.creator,
+            .creator_client = if (owner) |its| its.client_id else null,
             .inherited_worker = reserved.inherited_worker,
             .nested_key = reserved.storage_key,
             .top_level_key = reserved.top_level_storage_key,
         } });
     }
 
+    fn noteInherited(self: *ServiceWorkerChannel, number: Number, controller: *const Controller) Allocator.Error!void {
+        var own = try controller.clone(self.allocator);
+        errdefer own.deinit(self.allocator);
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        try self.inherited.put(self.allocator, number, own);
+    }
+
+    fn takeInherited(self: *ServiceWorkerChannel, number: Number) ?Controller {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        return (self.inherited.fetchSwapRemove(number) orelse return null).value;
+    }
+
+    /// `Manager.ownerFacts`. OWNED.
+    pub fn ownerFacts(self: *ServiceWorkerChannel, allocator: Allocator, number: Number, inherited_worker: u64, storage_key: ?[]const u8) Allocator.Error!?[]u8 {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        const here = self.environments.get(number) orelse return null;
+        const controller: ?Controller = if (here.controller) |its| (if (inherited_worker != 0 and its.worker.id == inherited_worker) its else null) else null;
+        return try ipc.wire.encode(allocator, messages.OwnerFacts, .{ .client_id = here.client_id, .storage_key = storage_key, .controller = controller });
+    }
+
     /// `Manager.releaseReserved`.
     pub fn releaseReserved(self: *ServiceWorkerChannel, reserved: *const ReservedClient) void {
         var heard_of = self.takeReserved(reserved.number);
         if (heard_of) |*its| its.deinit(self.allocator);
+        var inherited = self.takeInherited(reserved.number);
+        if (inherited) |*its| its.deinit(self.allocator);
         self.tell(.{ .unreserve = reserved.number });
     }
 
@@ -340,6 +373,8 @@ pub const ServiceWorkerChannel = struct {
         // The one that was reserved, if a service worker's registration matched its fetch and it is what it was reserved for.
         var reserved = if (values.reserved) |its| self.takeReserved(its.number) else null;
         defer if (reserved) |*its| its.deinit(self.allocator);
+        var inherited = if (values.reserved) |its| self.takeInherited(its.number) else null;
+        defer if (inherited) |*its| its.deinit(self.allocator);
         const is_reserved = if (reserved) |*its| std.mem.eql(u8, its.storage_key, storage_key) else false;
         const client_id = if (is_reserved) reserved.?.client_id else newClientId();
         // One for its realm, and one for whoever inherits it here.
@@ -349,6 +384,9 @@ pub const ServiceWorkerChannel = struct {
             var begins: ?Controller = if (is_reserved) begins: {
                 defer reserved.?.controller = null;
                 break :begins reserved.?.controller;
+            } else if (inherited) |its| begins: {
+                inherited = null;
+                break :begins its;
             } else try self.controllerAtCreation(&values, storage_key);
             errdefer if (begins) |*its| its.deinit(self.allocator);
             if (begins) |*its| shown = try its.worker.clone(self.memory);
@@ -1147,7 +1185,7 @@ pub const ServiceWorkerRelay = struct {
         if (new.number == 0 or self.reserved.contains(new.number)) return strange("a reserved client twice");
         if (!new.kind.isClient()) return strange("a reserved client that is a service worker");
         try self.reserved.ensureUnusedCapacity(self.allocator, 1);
-        const creator: u64 = if (new.creator == 0) 0 else if (self.environments.get(new.creator)) |its| its.id else 0;
+        const creator: u64 = if (new.creator_client) |*id| self.manager.environmentOfClient(id) else if (new.creator == 0) 0 else if (self.environments.get(new.creator)) |its| its.id else 0;
         const reserved = self.manager.reserveClient(new.kind, creator, new.inherited_worker, .{ .nested = new.nested_key, .top_level = new.top_level_key }) orelse return error.OutOfMemory;
         self.reserved.putAssumeCapacityNoClobber(new.number, reserved);
     }

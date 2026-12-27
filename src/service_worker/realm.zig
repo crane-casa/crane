@@ -1238,16 +1238,37 @@ pub fn reserveClient(creator: runtime.Context, kind: ClientKind, url: []const u8
     // The creator is a client itself (its navigation request's client).
     const creator_environment = environmentOf(creator, true);
     const creator_id: u64 = if (creator_environment) |e| e.id else 0;
-    var inherited: u64 = 0;
-    if (kind != .window and std.mem.startsWith(u8, url, "blob:")) {
-        if (creator_environment) |owner| {
-            const origin = scope_mod.originOf(manager.allocator, url["blob:".len..]) catch null;
-            defer if (origin) |o| manager.allocator.free(o);
-            if (origin) |o| inherited = manager.controllerOfSameOrigin(owner.id, o);
-        }
-    }
-    const handle = manager.reserveClient(environmentKindOf(kind), creator_id, inherited, .{ .nested = reserved_keys.nested, .top_level = reserved_keys.top_level }) orelse return null;
+    const handle = manager.reserveClient(environmentKindOf(kind), creator_id, inheritedFrom(manager, creator_id, kind, url), .{ .nested = reserved_keys.nested, .top_level = reserved_keys.top_level }) orelse return null;
     return handle;
+}
+
+/// The service worker that a client of `kind` whose document or script is at
+/// `url` inherits from its creator, the environment `creator`: a worker whose
+/// script is a blob: URL of its owner's origin. 0: none.
+fn inheritedFrom(manager: *Manager, creator: u64, kind: ClientKind, url: []const u8) u64 {
+    if (creator == 0 or kind == .window or !std.mem.startsWith(u8, url, "blob:")) return 0;
+    const origin = scope_mod.originOf(manager.allocator, url["blob:".len..]) catch return 0;
+    defer manager.allocator.free(origin);
+    return manager.controllerOfSameOrigin(creator, origin);
+}
+
+/// dom.service_worker_clients' `owner_facts`: what `reserveClient` finds on the
+/// owner's thread, for the process that its shared worker runs in.
+pub fn ownerFacts(creator: runtime.Context, kind: ClientKind, url: []const u8, allocator: Allocator) ?[]u8 {
+    const manager = Manager.of(creator) orelse return null;
+    const keys: ReservedKeys = reservedStorageKeys(manager.allocator, creator, kind, url) catch .{};
+    defer {
+        if (keys.nested) |key| manager.allocator.free(key);
+        if (keys.top_level) |key| manager.allocator.free(key);
+    }
+    const environment = environmentOf(creator, true) orelse return null;
+    return manager.ownerFacts(allocator, environment.id, inheritedFrom(manager, environment.id, kind, url), keys.nested);
+}
+
+/// dom.service_worker_clients' `reserve_for`.
+pub fn reserveFor(scope: *runtime.BrowserScope, kind: ClientKind, facts: []const u8) ?*anyopaque {
+    const manager = scope.existing(Manager) orelse return null;
+    return manager.reserveFor(environmentKindOf(kind), facts);
 }
 
 /// dom.service_worker_clients' `route_of_reserved`.

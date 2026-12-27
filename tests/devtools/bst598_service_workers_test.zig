@@ -325,6 +325,39 @@ test "the clients of a site's pages have its service worker before its script ru
     for ([_]*Page{ one, other }, closed) |page, after| _ = try page.rec.result(try page.rec.send("Runtime.runIfWaitingForDebugger", "{}", try heldWorker(page, after)));
 }
 
+/// A shared worker that says what it is to its service worker: which page has asked for it, its clients of that kind, and its controller, which it has
+/// had from the beginning.
+const shared =
+    \\let changes = 0;
+    \\navigator.serviceWorker.oncontrollerchange = () => changes++;
+    \\onconnect = async (e) => e.ports[0].postMessage([globalThis.by, await (await fetch(new URL('/told', location.origin))).text(), navigator.serviceWorker.controller?.state, changes].join(' '));
+;
+const shares =
+    \\oninstall = () => skipWaiting();
+    \\onactivate = (e) => e.waitUntil(clients.claim());
+    \\onfetch = (e) => {
+    \\  const path = new URL(e.request.url).pathname;
+    \\  if (path === '/told') e.respondWith(clients.matchAll({ type: 'sharedworker' }).then((all) => new Response(all.map((client) => client.id === e.clientId).join())));
+    \\  if (path === '/shared.js') e.respondWith((async () => {
+    \\    const by = await clients.get(e.clientId);
+    \\    return new Response('globalThis.by = ' + JSON.stringify(new URL(by.url).pathname) + ';' + await (await fetch(e.request)).text(), { headers: { 'Content-Type': 'text/javascript' } });
+    \\  })());
+    \\};
+;
+
+test "a shared worker is a client of its site's service worker, whichever processes the two and its page run in" {
+    if (!ends.supported) return error.SkipZigTest;
+    var two: ends.Two = .{};
+    try two.startWith(&.{ .{ "/shares.js", shares, script }, .{ "/shared.js", shared, script } });
+    defer two.stop();
+    _ = try two.other.evaluate("navigator.serviceWorker.register('/shares.js').then(" ++ activated ++ ").then(() => 'activated')");
+    const connect = "new Promise((done) => { globalThis.shared = new SharedWorker(url); shared.port.onmessage = (e) => done(e.data); shared.onerror = () => done('failed'); })";
+    try testing.expectEqualStrings("/plain true activated 0", try two.mine.evaluate("const url = '/shared.js'; " ++ connect));
+    // The script of a blob comes by no service worker: the shared worker has its page's.
+    const blob = try two.format("const url = URL.createObjectURL(new Blob([{f}])); {s}", .{ std.json.fmt(shared, .{}), connect });
+    try testing.expectEqualStrings(" false,true activated 0", try two.other.evaluate(blob));
+}
+
 test "a page that registered a service worker goes, and the site has it still" {
     if (!ends.supported) return error.SkipZigTest;
     var two: ends.Two = .{};
