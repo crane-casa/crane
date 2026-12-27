@@ -2626,7 +2626,7 @@ pub const Builder = struct {
 
     /// `node`'s style read value by value, and the kept one equal to it.
     fn readStyle(self: *Builder, node: LayoutNode) Allocator.Error!?*const LayoutStyle {
-        // (The declaration alone, as in `block.layoutBlockLevel`: a thousand bytes, all of which `Reader.style` writes first.)
+        // (The declaration alone, as in `block.layoutBlockLevel`: 992 bytes a call, all of which `Reader.style` writes before anything reads them.)
         @setRuntimeSafety(builtin.mode == .debug);
         var computed: LayoutStyle = undefined;
         return self.readStyleInto(&computed, node);

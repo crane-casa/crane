@@ -21,7 +21,7 @@ pub const Reader = struct {
     /// The flat-tree children of `node` (pseudo-elements' boxes included),
     /// in the scratch.
     pub fn children(self: Reader, node: LayoutNode) Allocator.Error![]const LayoutNode {
-        // (The declaration alone, as in `block.layoutBlockLevel`: 512 bytes, and most nodes have a child or two.)
+        // (The declaration alone, as in `block.layoutBlockLevel`: 512 bytes a call, where most nodes have a child or two. What is read of them the source wrote before: as many as it answers.)
         @setRuntimeSafety(builtin.mode == .debug);
         var buffer: [64]LayoutNode = undefined;
         return self.childrenWith(&buffer, node);
