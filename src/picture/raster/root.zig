@@ -107,8 +107,8 @@ fn marginOf(allocator: Allocator, list: *const dl.List, scale: f64) Allocator.Er
             .transform => |m| now = now.multiply(&.of(m.*)),
             .projection => |p| now = now.multiply(&.projection(p)),
             .layer => |layer| {
-                const reach = sheets.reachOf(dl.some(t.filters, layer.backdrop_filters), &now);
-                most = @max(most, reach.across, reach.down);
+                const needed = sheets.neededFor(dl.some(t.filters, layer.backdrop_filters), &now, .{ .right = 1, .bottom = 1 });
+                most = @max(most, -needed.left, -needed.top, needed.right, needed.bottom);
             },
             .pop => now = outer.pop().?,
             else => {},
