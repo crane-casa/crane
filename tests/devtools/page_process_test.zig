@@ -320,6 +320,12 @@ test "a Web Lock is held by one page at a time, in whichever process, and a page
         try tab.navigateIn(fixture.client, site, "/");
         try tab.expect(fixture.client, loaded ++ "'loaded')", "loaded");
     }
+    // What is written under a lock is there for whoever has it next.
+    const count = "(async () => { for (let i = 0; i < 40; i++) await navigator.locks.request('count', async () => { const n = Number(localStorage.count ?? 0); await null; localStorage.count = n + 1; }); await new Promise((r) => setTimeout(r)); return 'counted'; })()";
+    try one.expect(fixture.client, "globalThis.counts = " ++ count ++ ", 'counts'", "counts");
+    try two.expect(fixture.client, count, "counted");
+    try one.expect(fixture.client, "counts", "counted");
+    try one.expect(fixture.client, "navigator.locks.request('count', () => localStorage.count)", "80");
     try one.expect(fixture.client, "new Promise((r) => navigator.locks.request('printer', (lock) => { r(lock.mode); return new Promise(() => {}); }))", "exclusive");
     try two.expect(fixture.client, "navigator.locks.request('printer', { ifAvailable: true }, (lock) => String(lock))", "null");
     try two.expect(fixture.client, "(globalThis.waits = navigator.locks.request('printer', () => 'mine'), navigator.locks.query().then((s) => [s.held.length, s.pending.length, s.held[0].name].join()))", "1,1,printer");
