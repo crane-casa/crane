@@ -68,6 +68,101 @@ inline fn shortIsAscii(bytes: []const u8) bool {
     return true;
 }
 
+/// The characters of a string, one after another.
+///
+/// Each is a code point, and half of a surrogate pair is one too, U+D800 to U+DFFF: script may put one anywhere in a string, and no UTF-8 can hold it.
+/// Zig's own iterators are for text that is valid for sure. At such a half `std.unicode.Utf8Iterator.nextCodepoint` ends the process, a release build as
+/// well: a page's `bgcolor` closed the browser (GitHub #1761). Nothing ends this one. A byte that begins no character is U+FFFD by itself.
+///
+/// It is what src/ reads a string of script's with; `zig build lint-code-points` counts the places that still ask std.unicode.
+pub const CodePoints = struct {
+    bytes: []const u8,
+    /// Where the next one begins.
+    at: usize = 0,
+
+    pub inline fn next(self: *CodePoints) ?u21 {
+        if (self.at >= self.bytes.len) return null;
+        const byte = self.bytes[self.at];
+        if (byte >= 0x80) return self.nextLong();
+        self.at += 1;
+        return byte;
+    }
+
+    /// The bytes of the next one.
+    pub fn nextBytes(self: *CodePoints) ?[]const u8 {
+        const from = self.at;
+        _ = self.next() orelse return null;
+        return self.bytes[from..self.at];
+    }
+
+    /// The next one, which is not ASCII.
+    noinline fn nextLong(self: *CodePoints) u21 {
+        const rest = self.bytes[self.at..];
+        const lead = rest[0];
+        self.at += 1;
+        const kind: struct { length: usize, least: u21, own: u8 } = switch (lead) {
+            0xC2...0xDF => .{ .length = 2, .least = 0x80, .own = 0x1F },
+            0xE0...0xEF => .{ .length = 3, .least = 0x800, .own = 0x0F },
+            0xF0...0xF4 => .{ .length = 4, .least = 0x10000, .own = 0x07 },
+            else => return no_character,
+        };
+        if (rest.len < kind.length) return no_character;
+        var point: u21 = lead & kind.own;
+        for (rest[1..kind.length]) |byte| {
+            if (byte & 0xC0 != 0x80) return no_character;
+            point = point << 6 | (byte & 0x3F);
+        }
+        // Longer than it has to be, or past the last one.
+        if (point < kind.least or point > 0x10FFFF) return no_character;
+        self.at += kind.length - 1;
+        return point;
+    }
+};
+
+const no_character: u21 = 0xFFFD;
+
+pub fn codePoints(bytes: []const u8) CodePoints {
+    return .{ .bytes = bytes };
+}
+
+/// How many characters `bytes` has: a surrogate pair is one, and so is half of one.
+pub fn codePointLength(bytes: []const u8) usize {
+    var count: usize = 0;
+    var points = codePoints(bytes);
+    while (points.next() != null) count += 1;
+    return count;
+}
+
+/// The first `most` characters of `bytes`, whole.
+pub fn firstCodePoints(bytes: []const u8, most: usize) []const u8 {
+    var points = codePoints(bytes);
+    for (0..most) |_| if (points.next() == null) break;
+    return bytes[0..points.at];
+}
+
+/// The 16-bit code units of a string, one after another.
+pub const CodeUnits = struct {
+    points: CodePoints,
+    /// The second half of the pair whose first was the last.
+    half: ?u16 = null,
+
+    pub fn next(self: *CodeUnits) ?u16 {
+        if (self.half) |unit| {
+            self.half = null;
+            return unit;
+        }
+        const point = self.points.next() orelse return null;
+        if (point <= 0xFFFF) return @intCast(point);
+        const offset = point - 0x10000;
+        self.half = @intCast(0xDC00 + (offset & 0x3FF));
+        return @intCast(0xD800 + (offset >> 10));
+    }
+};
+
+pub fn codeUnits(bytes: []const u8) CodeUnits {
+    return .{ .points = codePoints(bytes) };
+}
+
 /// Where a code-unit offset falls in the bytes.
 pub const Position = struct {
     /// The byte offset of the code point the code unit starts - or, for
@@ -360,6 +455,89 @@ fn referenceUnits(bytes: []const u8, out: []u16) usize {
         i += width;
     }
     return n;
+}
+
+test "codePoints gives every code point back, the halves of the pairs among them" {
+    // All of them, in one string of each kind of length, and with an "x" on both sides.
+    var cp: u21 = 0;
+    while (cp <= 0x10FFFF) : (cp += 1) {
+        var bytes: [6]u8 = undefined;
+        bytes[0] = 'x';
+        const length = try std.unicode.wtf8Encode(cp, bytes[1..5]);
+        bytes[1 + length] = 'x';
+        var points = codePoints(bytes[0 .. length + 2]);
+        try std.testing.expectEqual(@as(?u21, 'x'), points.next());
+        try std.testing.expectEqual(@as(?u21, cp), points.next());
+        try std.testing.expectEqual(length + 1, points.at);
+        try std.testing.expectEqual(@as(?u21, 'x'), points.next());
+        try std.testing.expectEqual(@as(?u21, null), points.next());
+        try std.testing.expectEqual(@as(?u21, null), points.next());
+    }
+}
+
+test "codePoints ends at no bytes: what begins no character is U+FFFD, and what follows it is read" {
+    for ([_]struct { []const u8, []const u21 }{
+        .{ "", &.{} },
+        .{ "\x80a", &.{ 0xFFFD, 'a' } },
+        .{ "\xFFa", &.{ 0xFFFD, 'a' } },
+        .{ "\xC3a", &.{ 0xFFFD, 'a' } },
+        .{ "\xC3", &.{0xFFFD} },
+        // Cut off: each byte by itself, since the next may begin one.
+        .{ "\xED\xA0", &.{ 0xFFFD, 0xFFFD } },
+        .{ "\xED\xA0a", &.{ 0xFFFD, 0xFFFD, 'a' } },
+        .{ "\xF0\x9F\x98", &.{ 0xFFFD, 0xFFFD, 0xFFFD } },
+        // Longer than it has to be, and past the last code point.
+        .{ "\xC0\x80", &.{ 0xFFFD, 0xFFFD } },
+        .{ "\xE0\x80\x80", &.{ 0xFFFD, 0xFFFD, 0xFFFD } },
+        .{ "\xF4\x90\x80\x80", &.{ 0xFFFD, 0xFFFD, 0xFFFD, 0xFFFD } },
+        // Halves: a first one, a second one, and the two the wrong way round.
+        .{ "\xED\xA0\x80", &.{0xD800} },
+        .{ "a\xED\xB0\x80b", &.{ 'a', 0xDC00, 'b' } },
+        .{ "\xED\xB0\x80\xED\xA0\x80", &.{ 0xDC00, 0xD800 } },
+    }) |case| {
+        var points = codePoints(case[0]);
+        for (case[1]) |expected| try std.testing.expectEqual(@as(?u21, expected), points.next());
+        try std.testing.expectEqual(@as(?u21, null), points.next());
+        try std.testing.expectEqual(case[1].len, codePointLength(case[0]));
+        // The bytes are all of them, whatever they are.
+        var parts = codePoints(case[0]);
+        var bytes: usize = 0;
+        while (parts.nextBytes()) |part| bytes += part.len;
+        try std.testing.expectEqual(case[0].len, bytes);
+    }
+}
+
+test "codePoints reads what is no WTF-8 without an end, whatever the bytes are" {
+    var random = std.Random.DefaultPrng.init(1761);
+    for (0..20_000) |_| {
+        var bytes: [9]u8 = undefined;
+        random.random().bytes(&bytes);
+        // Mostly bytes above ASCII, which is where the sequences are.
+        for (&bytes) |*byte| if (random.random().uintLessThan(u8, 4) != 0) {
+            byte.* |= 0x80;
+        };
+        var points = codePoints(&bytes);
+        var count: usize = 0;
+        while (points.next()) |point| : (count += 1) try std.testing.expect(point <= 0x10FFFF);
+        try std.testing.expect(count <= bytes.len and points.at == bytes.len);
+    }
+}
+
+test "firstCodePoints cuts between two characters, never in one" {
+    const text = "a\u{1F600}\xED\xA0\x80b";
+    for ([_][]const u8{ "", "a", "a\u{1F600}", "a\u{1F600}\xED\xA0\x80", text, text, text }, 0..) |expected, most| try std.testing.expectEqualStrings(expected, firstCodePoints(text, most));
+}
+
+test "codeUnits gives a pair as its two halves" {
+    const text = "a\u{1F600}\xED\xA0\x80\u{FFFF}\u{10FFFF}";
+    var units = codeUnits(text);
+    var count: usize = 0;
+    for ([_]u16{ 'a', 0xD83D, 0xDE00, 0xD800, 0xFFFF, 0xDBFF, 0xDFFF }) |expected| {
+        try std.testing.expectEqual(@as(?u16, expected), units.next());
+        count += 1;
+    }
+    try std.testing.expectEqual(@as(?u16, null), units.next());
+    try std.testing.expectEqual(count, codeUnitLength(text));
 }
 
 test "codeUnitLength counts UTF-16 code units, not bytes or code points" {

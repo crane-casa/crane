@@ -8231,6 +8231,40 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_sorts_module }), "tools-lint_sorts", null).step);
 
     // ========================================================================
+    // LINT: a string of script's is read with infra.wtf8, not with std.unicode
+    // ========================================================================
+    // Any 16-bit unit of a script's string may be half of a surrogate pair,
+    // which no UTF-8 can hold, and std.unicode.Utf8Iterator.nextCodepoint ends
+    // the process at one, a release build as well: a page's `bgcolor` closed the
+    // browser (GitHub #1761). tools/lint_code_points.zig counts the uses of
+    // std.unicode's readers in each file of src/ against
+    // tools/code_points_baseline.txt; a use with a `// utf-8: <why>` line above
+    // it is not counted.
+    const lint_code_points_module = b.createModule(.{
+        .root_source_file = b.path("tools/lint_code_points.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const lint_code_points_exe = b.addExecutable(.{
+        .name = "lint_code_points",
+        .root_module = lint_code_points_module,
+    });
+    const lint_code_points_step = b.step("lint-code-points", "Fail on one more use in a file of src/ of std.unicode's readers of characters: read a string with infra.wtf8.codePoints (use -- --update after taking some away, -- --list to see them)");
+    const lint_code_points = b.addRunArtifact(lint_code_points_exe);
+    // It reads src/, which the build graph does not track, and writes the
+    // baseline.
+    lint_code_points.has_side_effects = true;
+    lint_code_points.setCwd(b.path("."));
+    lint_code_points.addPassthruArgs();
+    lint_code_points_step.dependOn(&lint_code_points.step);
+    // The check takes no arguments: `zig build test -- <args>` are the tests'.
+    const lint_code_points_check = b.addRunArtifact(lint_code_points_exe);
+    lint_code_points_check.has_side_effects = true;
+    lint_code_points_check.setCwd(b.path("."));
+    lints_step.dependOn(&lint_code_points_check.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_code_points_module }), "tools-lint_code_points", null).step);
+
+    // ========================================================================
     // LINT: std.heap.page_allocator stays out of src/
     // ========================================================================
     // Zig's page allocator maps whole pages for every allocation: a small

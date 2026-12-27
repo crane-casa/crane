@@ -739,12 +739,13 @@ fn autoDirectionality(element: *Instance) Auto {
 }
 
 /// The direction of the first code point of bidirectional type L, AL or R
-/// in `text` (UTF-8), or null when it has none - "the text node
-/// directionality" of text with that data.
+/// in `text`, or null when it has none - "the text node directionality" of
+/// text with that data. Half of a surrogate pair is of type L, as every code
+/// point is that has no other (UnicodeData.txt; Chrome 160 and Safari 27.3
+/// read it so, Firefox 162 passes over it).
 pub fn firstStrongDirection(text: []const u8) ?Direction {
-    var view = std.unicode.Utf8View.init(text) catch return null;
-    var it = view.iterator();
-    while (it.nextCodepoint()) |cp| {
+    var it = infra.wtf8.codePoints(text);
+    while (it.next()) |cp| {
         switch (unicode_data.lookupBidiClass(cp)) {
             .L => return .ltr,
             .R, .AL => return .rtl,

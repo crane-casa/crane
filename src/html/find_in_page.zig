@@ -465,10 +465,9 @@ const Collector = struct {
     /// A text node's characters, white space processed per `mode` (CSS Text
     /// 3 section 4.1.1, collapsing across inline element boundaries).
     fn text(self: *Collector, node: *NodeBase, data: []const u8, mode: WhiteSpace) !void {
-        const view = std.unicode.Wtf8View.init(data) catch return;
-        var iterator = view.iterator();
+        var points = infra.wtf8.codePoints(data);
         var unit: u32 = 0;
-        while (iterator.nextCodepoint()) |cp| {
+        while (points.next()) |cp| {
             const width: u32 = if (cp >= 0x10000) 2 else 1;
             const at: Pos = .{ .node = node, .start = unit, .end = unit + width };
             unit += width;
@@ -592,9 +591,8 @@ fn svgRendersChildren(local_name: []const u8) bool {
 /// case folded.
 fn foldPattern(arena: std.mem.Allocator, string: []const u8, case_sensitive: bool) ![]const u21 {
     var out: std.ArrayListUnmanaged(u21) = .empty;
-    const view = std.unicode.Wtf8View.init(string) catch return &.{};
-    var iterator = view.iterator();
-    while (iterator.nextCodepoint()) |cp| {
+    var points = infra.wtf8.codePoints(string);
+    while (points.next()) |cp| {
         if (cp == soft_hyphen) continue;
         try out.append(arena, foldChar(cp, case_sensitive));
     }

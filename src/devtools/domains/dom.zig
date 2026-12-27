@@ -1806,9 +1806,8 @@ fn skipped(session: *const PageSession, node: ?*runtime.Instance) bool {
 /// U+205F, U+3000; wtf/text/ascii_ctype.h, character_names via
 /// u_charDirection).
 fn isBlinkWhitespace(value: []const u8) bool {
-    const view = std.unicode.Wtf8View.init(value) catch return false;
-    var it = view.iterator();
-    while (it.nextCodepoint()) |c| {
+    var it = infra.wtf8.codePoints(value);
+    while (it.next()) |c| {
         const space = switch (c) {
             0x09...0x0D, 0x20, 0x1680, 0x2000...0x200A, 0x2028, 0x205F, 0x3000 => true,
             else => false,
@@ -2257,15 +2256,8 @@ fn truncatedText(arena: Allocator, value: []const u8) Allocator.Error![]const u8
     const max_text_size = 10_000;
     // The limit counts UTF-16 code units in Blink; count code points here,
     // the same for every character in the BMP.
-    const view = std.unicode.Utf8View.init(value) catch return arena.dupe(u8, value);
-    var it = view.iterator();
-    var count: usize = 0;
-    while (it.nextCodepointSlice()) |_| {
-        count += 1;
-        if (count == max_text_size) {
-            return std.mem.concat(arena, u8, &.{ value[0..it.i], "\u{2026}" });
-        }
-    }
+    const kept = infra.wtf8.firstCodePoints(value, max_text_size);
+    if (infra.wtf8.codePointLength(kept) == max_text_size) return std.mem.concat(arena, u8, &.{ kept, "\u{2026}" });
     return arena.dupe(u8, value);
 }
 

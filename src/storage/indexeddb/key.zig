@@ -294,34 +294,12 @@ fn compareDates(va: i64, vb: i64) i16 {
 /// Compare strings by code unit
 /// https://infra.spec.whatwg.org/#code-unit-less-than
 pub fn compareStrings(va: []const u8, vb: []const u8) i16 {
-    // Infra code unit less than steps 1-3: compare UTF-16 units, including
-    // lone surrogates preserved in the engine's WTF-8 strings.
-    var a = CodeUnits{ .points = std.unicode.Wtf8View.initUnchecked(va).iterator() };
-    var b = CodeUnits{ .points = std.unicode.Wtf8View.initUnchecked(vb).iterator() };
-    while (a.next()) |left| {
-        const right = b.next() orelse return 1;
-        if (left < right) return -1;
-        if (left > right) return 1;
-    }
-    return if (b.next() == null) 0 else -1;
+    return switch (@import("infra").wtf8.order(va, vb)) {
+        .lt => -1,
+        .eq => 0,
+        .gt => 1,
+    };
 }
-
-const CodeUnits = struct {
-    points: std.unicode.Wtf8Iterator,
-    trailing: ?u16 = null,
-
-    fn next(self: *CodeUnits) ?u16 {
-        if (self.trailing) |unit| {
-            self.trailing = null;
-            return unit;
-        }
-        const point = self.points.nextCodepoint() orelse return null;
-        if (point <= 0xffff) return @intCast(point);
-        const offset = point - 0x10000;
-        self.trailing = @intCast(0xdc00 + (offset & 0x3ff));
-        return @intCast(0xd800 + (offset >> 10));
-    }
-};
 
 /// Compare binary by byte
 /// https://infra.spec.whatwg.org/#byte-less-than

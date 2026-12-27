@@ -2689,9 +2689,8 @@ fn fireKeyboardEvent(target: *Instance, comptime event_type: []const u8, key: Ke
 
 /// The first code point of `text`.
 fn firstCodePoint(text: []const u8) u32 {
-    const len = std.unicode.utf8ByteSequenceLength(text[0]) catch return text[0];
-    if (len > text.len) return text[0];
-    return std.unicode.utf8Decode(text[0..len]) catch text[0];
+    var points = infra.wtf8.codePoints(text);
+    return points.next() orelse 0;
 }
 
 fn isKey(key: Key, comptime name: []const u8) bool {
