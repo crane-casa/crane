@@ -40,8 +40,8 @@ const log = std.log.scoped(.shared_workers);
 /// How long a site may be: a scheme and a host.
 const longest_site = 1024;
 
-/// The constructor's step 11, for a SharedWorker of a page in another process.
-const Connect = struct {
+/// The constructor's step 11, for a SharedWorker of a page in another process. (Public, with the messages, for the tests of the browser's end.)
+pub const Connect = struct {
     /// The Document that asks, by its process's number for it.
     owner: u64,
     port: WirePort,
@@ -56,7 +56,7 @@ const Connect = struct {
     outside: OutsideSettings,
 };
 
-const Outcome = enum {
+pub const Outcome = enum {
     started,
     start_failed,
     /// It ended before it started, and did not fail.
@@ -71,7 +71,7 @@ const Violation = struct {
     location: ?csp.violation_events.SourceLocation,
 };
 
-const FromProcess = union(enum) {
+pub const FromProcess = union(enum) {
     /// A page's: `number` is its own for the SharedWorker.
     connect: struct { site: []const u8, number: u64, what: Connect },
     owner: struct { owner: u64, state: SharedWorkerManager.OwnerState },
@@ -84,7 +84,7 @@ const FromProcess = union(enum) {
     idle: u64,
 };
 
-const ToProcess = union(enum) {
+pub const ToProcess = union(enum) {
     /// To a home. `client`: the process that asks.
     connect: struct { client: u64, number: u64, what: Connect },
     owner: struct { client: u64, owner: u64, state: SharedWorkerManager.OwnerState },

@@ -530,6 +530,10 @@ pub const RemoteRenderer = struct {
     }
 
     fn postOfWorker(_: *RemoteRenderer, relay: *WorkerRelay, event: worker_relay.WorkerEvent) void {
+        // `destroyed` gives the devtools thread the last reference, and that may be done with it
+        // before this call is.
+        _ = relay.retain();
+        defer relay.release();
         _ = relay.postEvent(event);
     }
 
