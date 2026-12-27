@@ -48,6 +48,8 @@ pub const Known = struct {
         hides: bool = false,
         /// One of the faces has other letters for another size (the axis `opsz`): each size has an entry of its own, and this is of the size that asked first.
         sized: bool = false,
+        /// Since when that is so (`Set.fonts_version`): the texts had this entry before, and what their size's own says of its last change is from the time before that.
+        sized_since: u64 = 0,
 
         /// The same faces in the same places, so the same widths.
         fn isAs(self: *const Entry, other: *const Entry) bool {
@@ -70,6 +72,14 @@ pub const Known = struct {
         var entries = self.entries.valueIterator();
         while (entries.next()) |entry| if (entry.fonts) |fonts| fonts.release();
         self.entries.deinit(allocator);
+    }
+
+    /// Nobody is asked what a style has from here on, so nothing is known of it when it is asked for again.
+    fn forget(self: *Known, allocator: Allocator) void {
+        if (self.entries.count() == 0) return;
+        self.deinit(allocator);
+        self.entries = .empty;
+        self.room = few;
     }
 
     /// Lets go of what no layout has: a page has some dozen lists of fonts, and one that makes them without end keeps none of the old. (What a layout has stays,
@@ -161,8 +171,8 @@ fn setOf(node: *NodeBase) ?*Set {
 /// (Without memory for them the texts are as wide as in the next font of the list.)
 pub fn fill(node: *NodeBase, style: *const ComputedStyle, out: *LayoutStyle) void {
     const set = setOf(node) orelse return;
-    // (Most pages have no font of their own.)
-    if (set.members.items.len == 0) return;
+    // (Most pages have no font of their own. A layout is told of the next one by what its texts have, and they have none now, whatever one like it had before.)
+    if (set.members.items.len == 0) return set.layout_fonts.forget(set.allocator);
     const view = css.font_request.fromComputed(style) orelse return;
     const named = for (view.families) |family| {
         if (family == .named) break true;
@@ -206,17 +216,22 @@ fn entryOf(set: *Set, asked: Asked) Allocator.Error!*const Known.Entry {
     const key = keyOf(asked);
     const entry = try knownOf(set, key, asked);
     const size = asked.axes.size orelse return entry;
-    return if (entry.sized) knownOf(set, std.hash.Wyhash.hash(key, std.mem.asBytes(&size)), asked) else entry;
+    if (!entry.sized) return entry;
+    const since = entry.sized_since;
+    const own = try knownOf(set, std.hash.Wyhash.hash(key, std.mem.asBytes(&size)), asked);
+    own.changed = @max(own.changed, since);
+    return own;
 }
 
 /// The entry at `key`, made when there is none or the fonts have moved. It is good until the next is made.
-fn knownOf(set: *Set, key: u64, asked: Asked) Allocator.Error!*const Known.Entry {
+fn knownOf(set: *Set, key: u64, asked: Asked) Allocator.Error!*Known.Entry {
     const known = &set.layout_fonts;
     if (known.entries.getPtr(key)) |entry| if (entry.version == set.fonts_version) return entry;
     if (known.entries.count() >= known.room) try known.thin(set.allocator);
     var entry: Known.Entry = .{ .version = set.fonts_version, .changed = set.fonts_version, .fonts = null, .names = undefined, .names_len = 0 };
     entry.fonts = try make(set, asked, &entry);
     errdefer if (entry.fonts) |fonts| fonts.release();
+    if (entry.sized) entry.sized_since = entry.version;
     const place = try known.entries.getOrPut(set.allocator, key);
     if (place.found_existing) {
         const old = place.value_ptr;
@@ -226,6 +241,7 @@ fn knownOf(set: *Set, key: u64, asked: Asked) Allocator.Error!*const Known.Entry
             old.version = entry.version;
             return old;
         }
+        if (entry.sized and old.sized) entry.sized_since = old.sized_since;
         if (old.fonts) |fonts| fonts.release();
     } else if (entry.isPlain() and !known.lost) {
         // Nobody asked before, or before there was a face at all: the texts are as they were.
