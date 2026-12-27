@@ -466,9 +466,12 @@ pub const Painter = struct {
         const is_turned = box.style.direction == .rtl;
         const by: f64 = if (box.replaced == .select and !box.style.appearance_none) replaced.drop_down_start else 0;
         const x = if (is_turned) inside.x + inside.width - box.padding[1] - by - font.width(text) else inside.x + box.padding[3] + by;
-        var line: page_text.Drawn = try .written(text, box.style, x, place.y + baseline, self.scratch());
+        const style = try self.scratch().create(platform.LayoutStyle);
+        style.* = box.style.*;
+        style.font_italic = style.font_italic or label.is_italic;
+        var line: page_text.Drawn = try .written(text, style, x, place.y + baseline, self.scratch());
         try self.to.add(.clip_rect, .{ .shape = .{ .rect = rectOf(inside) } });
-        try self.write(&line, &font, box.style, &label.look);
+        try self.write(&line, &font, style, &label.look);
         try self.to.pop();
     }
 

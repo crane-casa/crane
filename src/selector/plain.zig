@@ -824,7 +824,8 @@ const Writer = struct {
             if (!isPrefixed(word)) return false;
             const own = &self.room.elements[self.elements];
             self.elements += 1;
-            own.* = .{ .name = self.placed(start, length) };
+            const placed_name = self.placed(start, length);
+            own.* = .{ .name = if (std.mem.eql(u8, word, parser.old_placeholder)) "placeholder" else placed_name };
             break :prefixed own;
         };
         if (start == colon + 1) {

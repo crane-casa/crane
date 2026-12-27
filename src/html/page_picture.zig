@@ -40,6 +40,7 @@ pub fn of(document: *runtime.Instance, area: platform.Rect, allocator: Allocator
     var picturing: dom.box_paint.Picturing = .{ .keep = keep.allocator(), .drawing_host = &layout_reads.drawing_host, .documentIn = &focus.contentDocumentOf };
     source.picturing = &picturing;
     defer source.picturing = null;
+    defer picturing.deinit();
     var to: platform.display_list.Builder = .init(allocator);
     defer to.deinit();
     {

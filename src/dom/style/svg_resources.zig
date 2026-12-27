@@ -88,6 +88,25 @@ fn target(document: *runtime.Instance, fragment: []const u8, kind: TargetKind) ?
     return if (targetAllowed(data.namespaceSlice(), data.localName(), kind)) element else null;
 }
 
+/// The document that `bytes` are, held by `hold` from here on: parsed "in secure static mode" (SVG 2 2.6.4), in no browsing context, so that it loads nothing and runs nothing. False
+/// where they are none. The caller runs in `realm`.
+pub fn parseDocument(allocator: Allocator, owner: *runtime.Instance, realm: runtime.Context, bytes: []const u8, content_type: []const u8, url: []const u8, hold: *@import("../node_holds.zig").RefHold) !bool {
+    const origin = try @import("../document_origin.zig").shareable(owner);
+    const document = try interfaces.XMLDocument.initWith(allocator, realm, .{ .origin = origin, .ready_state = ._complete_ });
+    var adopted = false;
+    defer if (!adopted) @import("../node_creation.zig").destroyUninserted(document);
+    const internals = @import("../document_internals.zig");
+    try internals.setDocumentType(document, .xml);
+    try internals.setContentType(document, content_type);
+    try internals.setURL(document, url);
+    lifecycle.markReadyForPostLoadTasks(document);
+    if (!try hooks.svgParseResourceDocument(document, bytes, content_type)) return false;
+    hold.set(document);
+    if (@import("../instance_bridge.zig").getNodeBase(@ptrCast(document))) |node| @import("../refcount.zig").takeOverCreatorReference(node);
+    adopted = true;
+    return true;
+}
+
 /// One immutable subresource document. The cache is the consuming Document's
 /// and holds the parsed Document by its count. No script sees a node of it
 /// (`parse`), so it has no wrapper, and nothing of it is named to the
@@ -202,21 +221,8 @@ pub const Resource = struct {
         var mime = (try fetch.internal.mime.extractMimeType(self.allocator, &response.header_list)) orelse return false;
         defer mime.deinit();
         if (!@import("mimesniff").predicates.isXmlMimeType(&mime)) return false;
-        const origin = try @import("../document_origin.zig").shareable(self.owner);
-        const document = try interfaces.XMLDocument.initWith(self.allocator, self.realm, .{ .origin = origin, .ready_state = ._complete_ });
-        var adopted = false;
-        defer if (!adopted) @import("../node_creation.zig").destroyUninserted(document);
-        const internals = @import("../document_internals.zig");
-        try internals.setDocumentType(document, .xml);
         const content_type = response.header_list.getFirstValue("content-type") orelse "image/svg+xml";
-        try internals.setContentType(document, content_type);
-        try internals.setURL(document, response.url() orelse self.key.url);
-        lifecycle.markReadyForPostLoadTasks(document);
-        if (!try hooks.svgParseResourceDocument(document, bytes, content_type)) return false;
-        self.parsed.set(document);
-        if (@import("../instance_bridge.zig").getNodeBase(@ptrCast(document))) |node| @import("../refcount.zig").takeOverCreatorReference(node);
-        adopted = true;
-        return true;
+        return parseDocument(self.allocator, self.owner, self.realm, bytes, content_type, response.url() orelse self.key.url, &self.parsed);
     }
 
     fn complete(self: *Resource, valid: bool) void {

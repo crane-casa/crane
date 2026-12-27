@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const css = @import("css");
+const engine = @import("engine");
 const platform = @import("platform");
 const runtime = @import("runtime");
 const box_picture = @import("box_picture");
@@ -15,11 +16,13 @@ const control_paint = @import("control_paint.zig");
 const element_data = @import("element_data.zig");
 const html_pseudo_classes = @import("html_pseudo_classes.zig");
 const image_sources = @import("image_sources.zig");
+const node_holds = @import("node_holds.zig");
 const layout_source = @import("layout_source.zig");
 const generated_pictures = @import("style/generated_pictures.zig");
 const available_images = @import("style/available_images.zig");
 const resource_loading = @import("style/resource_loading.zig");
 const style_engine = @import("style/engine.zig");
+const svg_resources = @import("style/svg_resources.zig");
 const svg_geometry = @import("svg_geometry.zig");
 const svg_picture = @import("svg_picture.zig");
 const NodeBase = @import("node_base.zig").NodeBase;
@@ -45,8 +48,39 @@ pub const Picturing = struct {
     depth: u32 = 0,
     /// The pictures that are in the list already.
     images: std.AutoHashMapUnmanaged(*const anyopaque, ?u32) = .empty,
+    /// The files that are drawings, read.
+    drawings: std.AutoArrayHashMapUnmanaged(*const available_images.Encoded, *DrawingFile) = .empty,
     lines: std.ArrayList(platform.TextLine) = .empty,
     shadows: std.ArrayList(platform.TextShadow) = .empty,
+
+    /// Lets go of the documents that it read.
+    pub fn deinit(self: *Picturing) void {
+        for (self.drawings.values()) |file| file.document.release();
+    }
+
+    /// `file`, a drawing, read for a page of `owner`'s; null where it is none.
+    fn drawingFile(self: *Picturing, file: *const available_images.Encoded, owner: *Instance) error{ OutOfMemory, TooLarge }!?*const DrawingFile {
+        const entry = try self.drawings.getOrPut(self.keep, file);
+        if (!entry.found_existing) {
+            errdefer _ = self.drawings.pop();
+            const own = try self.keep.create(DrawingFile);
+            own.* = .{ .file = file, .owner = owner };
+            entry.value_ptr.* = own;
+            engine.runInRealm(owner.ctx, DrawingFile.read, own) catch {};
+        }
+        return if (entry.value_ptr.*.document.get() != null) entry.value_ptr.* else null;
+    }
+
+    const DrawingFile = struct {
+        file: *const available_images.Encoded,
+        owner: *Instance,
+        document: node_holds.RefHold = .{},
+
+        fn read(context: ?*anyopaque) void {
+            const self: *DrawingFile = @ptrCast(@alignCast(context.?));
+            _ = svg_resources.parseDocument(self.owner.ctx.allocator, self.owner, self.owner.ctx, self.file.bytes, self.file.mime, "about:blank", &self.document) catch {};
+        }
+    };
 
     fn image(self: *Picturing, of: *const anyopaque, source: *const image_sources.ImageSource, to: *dl.Builder) Error!?u32 {
         const entry = try self.images.getOrPut(self.keep, of);
@@ -118,16 +152,37 @@ pub const Asked = struct {
         const self: *const Asked = @ptrCast(@alignCast(context.?));
         const document = documentOf(self.node) orelse return null;
         const its = resource_loading.pictureOf(document, url.*) orelse return null;
-        // (A drawing is to come.)
-        if (its.size.vector) return null;
-        const image = try self.picturing.decoded(its.encoded, to) orelse return null;
         const size = &its.size.metadata;
+        if (its.size.vector) {
+            const file = try self.picturing.drawingFile(its.encoded, document) orelse return null;
+            const wide: f64 = @floatFromInt(size.width);
+            const high: f64 = @floatFromInt(size.height);
+            if (size.sizeless) return .{ .ratio = if (size.ratio > 0) size.ratio else null, .what = .{ .drawing = file } };
+            return .{ .width = wide, .height = high, .ratio = if (high > 0) wide / high else null, .what = .{ .drawing = file } };
+        }
+        const image = try self.picturing.decoded(its.encoded, to) orelse return null;
         const width: f64 = @floatFromInt(size.width);
         const height: f64 = @floatFromInt(size.height);
         return .{ .width = width, .height = height, .ratio = if (height > 0) width / height else null, .what = .{ .pixels = .{ .image = image, .width = size.width, .height = size.height } } };
     }
 
-    fn drawPicture(_: ?*anyopaque, _: *const anyopaque, _: *dl.Builder, _: dl.Rect) box_picture.Error!void {}
+    /// A drawing as an image, as large as `at` (SVG 2 2.6.4): a page of its own, which shows nothing beyond that.
+    fn drawPicture(context: ?*anyopaque, of: *const anyopaque, to: *dl.Builder, at: dl.Rect) box_picture.Error!void {
+        const self: *const Asked = @ptrCast(@alignCast(context.?));
+        const file: *const Picturing.DrawingFile = @ptrCast(@alignCast(of));
+        const document = file.document.get() orelse return;
+        const root = (bridge.getNodeBase(document) orelse return).firstElementChild() orelse return;
+        const data = element_data.ofNode(root) orelse return;
+        if (!data.name.is(.svg, "svg")) return;
+        const its = (svg_geometry.Drawing.beginFile(self.source.allocator, root, .{ at.width, at.height }, self.picturing.drawing_host) catch return error.OutOfMemory) orelse return;
+        defer its.end();
+        try to.add(.clip_rect, .{ .shape = .{ .rect = at } });
+        try to.add(.transform, .translation(at.x, at.y));
+        var painter: svg_picture.Painter = .{ .drawing = its, .to = to, .scratch = self.scratch };
+        painter.paint() catch |err| return if (err == error.TooLarge) error.TooLarge else error.OutOfMemory;
+        try to.pop();
+        try to.pop();
+    }
 };
 
 /// How many commands are open (`LayoutSource.paint`).
@@ -246,6 +301,17 @@ fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
     if (data.name.is(.svg, "svg")) return drawing(asked);
     if (data.name.is(.html, "iframe") or data.name.is(.html, "frame") or data.name.is(.html, "object") or data.name.is(.html, "embed")) if (asked.picturing.documentIn(asked.node)) |document| return page(asked, style, document);
     const is_image = data.name.is(.html, "img");
+    if (is_image) if (image_sources.imageDrawing(asked.node)) |encoded| {
+        const natural = (image_sources.imageSize(asked.node) orelse return).natural();
+        const file = try asked.picturing.drawingFile(encoded, documentOf(asked.node) orelse return) orelse return;
+        var it = asked.styled(style);
+        return it.object(.{ .picture = .{
+            .width = if (natural.has_width) natural.width else null,
+            .height = if (natural.has_height) natural.height else null,
+            .ratio = if (natural.ratio > 0) natural.ratio else null,
+            .what = .{ .drawing = file },
+        } });
+    };
     const usability: image_sources.Usability = if (is_image) image_sources.imageUsability(asked.node) else if (data.name.is(.html, "canvas")) image_sources.canvasUsability(asked.node) else return;
     if (usability != .good) return;
     const image = try asked.picturing.image(asked.node, &usability.good, asked.to) orelse return;
@@ -472,8 +538,13 @@ pub fn controlLabel(source: *Source, picturing: *Picturing, scratch: Allocator, 
         // (Its own style, if a rule of the page has one for it.)
         if (try source.readStyleOf(element, "placeholder")) |held| {
             defer held.release();
+            const own = out.look.color;
             out.look.color = box_picture.color.used(held.style, ._webkit_text_fill_color);
-        }
+            // One that no rule gives a colour is the field's text, half to be seen (Firefox's sheet has `opacity: 0.54`; Chrome's and Safari's a grey).
+            if (std.meta.eql(out.look.color, own)) out.look.color.alpha *= 0.54;
+            const slope = held.style.get(.font_style);
+            out.is_italic = slope != .keyword or slope.keyword != .normal;
+        } else out.look.color.alpha *= 0.54;
     }
     out.text = .from(into.items);
     return true;
