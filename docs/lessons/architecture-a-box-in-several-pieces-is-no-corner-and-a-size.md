@@ -1,0 +1,12 @@
+# Architecture: a box in several pieces is no corner and a size
+
+**Date**: 2026-12-26
+**Lesson**: When a box may be in several pieces, whoever makes one rectangle of its corner and its size is wrong, and the layout's own tests do not see it: they ask the layout.
+
+**Why**: Until columns were laid out, only an inline box had more than one rectangle, and the code that asks for places knew that by the kind of the box. "It is no inline box, so it has one corner, and `offsetWidth` by `offsetHeight` from there" was true in every other place. With columns a block has as many rectangles as columns it is in, its offset size is that of the rectangle around them all, and its corner is that of the first piece.
+
+**What Happened**: Every rectangle of 9,000 pages had been compared with those of a browser, and `elementFromPoint` and `offsetTop` with them. `DOM.getContentQuads` gave one quad for a block in two columns: from the corner of its first piece, as wide and as high as the rectangle around both. Its middle is below the container. Puppeteer and Playwright click in the middle of the first quad that they get, so a link at the end of a column could not be clicked any more, and before columns it could. Days later the sizes of boxes were asked of Chrome, Firefox and Safari side by side: where a box ends in one column and what is in it goes on in the next, the box has a piece of no height there, and Crane made its `offsetWidth` as wide as both columns, 200 for 100 in all three. And a list item with a menu below it, in the next column, had a `scrollWidth` of 120 for the 100 that all three have: a script that asks "is this text cut off?" would have said yes.
+
+**Fix**: A script asked the protocol for the same page (`--remote-debugging-pipe` of Chrome, whose protocol it is: `DOM.getContentQuads`, `DOM.getBoxModel`, a real click and its `offsetX`), and the answers became rows of the protocol's test. A quad for each piece; the edges of the box model are those of the box as if it were in one column, from where it begins. The offset size is that of the rectangle around the pieces that have an area, and how far a box can be scrolled is asked of the one column for each box that holds something elsewhere.
+
+**Takeaway**: **Before a kind of box gets a second rectangle, grep for who reads a size without its rectangles (`boxSize`, `offset.width`), and ask every browser each of these questions, of a piece with no area too: the protocol's answers are how a client clicks.**

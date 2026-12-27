@@ -45,13 +45,13 @@ pub fn get_transform(instance: *runtime.Instance) anyerror!*runtime.Instance {
     return error.NotImplemented;
 }
 
-/// Getter for linearVelocity
+// not yet: #1465
 pub fn get_linearVelocity(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;
 }
 
-/// Getter for angularVelocity
+// not yet: #1465
 pub fn get_angularVelocity(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;

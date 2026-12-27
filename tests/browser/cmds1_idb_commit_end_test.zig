@@ -11,7 +11,8 @@ const page_url = "https://example.test/";
 const End = enum { deinit, leave, killed_and_leave, killed_and_deinit };
 
 fn openPage(profile: []const u8) !*Browser {
-    const browser = try Browser.init(testing.allocator, .{ .snapshot_path = "", .profile_dir = profile });
+    // Of no Profile: a Browser that leaves takes nothing of one apart that it is the last holder of.
+    const browser = try Browser.init(testing.allocator, .{ .snapshot_path = "", .profile_dir = profile, .own_profile = false });
     errdefer browser.deinit();
     const page = browser.current_context orelse return error.NoPage;
     try page.loadHTML("<!doctype html><title>t</title>", .{ .base_url = page_url });

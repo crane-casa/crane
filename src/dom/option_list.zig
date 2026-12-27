@@ -79,6 +79,45 @@ pub fn isSelect(node: *const NodeBase) bool {
     return node.node_type == NodeBase.ELEMENT_NODE and node.instance().vtable == &interfaces.HTMLSelectElement.vtable;
 }
 
+/// What has a row of its own in a list box.
+pub const Row = enum { option, optgroup };
+
+/// Which of them `node` is; null for anything else.
+pub fn rowOf(node: *const NodeBase) ?Row {
+    return switch (Kind.of(node)) {
+        .option => .option,
+        .optgroup => .optgroup,
+        .ends, .other => null,
+    };
+}
+
+/// The nearest select around `node`.
+pub fn selectAround(node: *const NodeBase) ?*const NodeBase {
+    var at = node.parent_node;
+    while (at) |ancestor| : (at = ancestor.parent_node) if (isSelect(ancestor)) return ancestor;
+    return null;
+}
+
+/// The option of `select`, or of the tree without one, that `node` is in, whose label may be of its text. An option in that one is none of the list's, but
+/// its text is a part of the label (HTML 4.10.7, 4.10.10).
+pub fn optionAround(node: *NodeBase, select: ?*const NodeBase) ?*NodeBase {
+    var found: ?*NodeBase = null;
+    var at = node.parent_node;
+    while (at) |ancestor| : (at = ancestor.parent_node) {
+        if (ancestor == select) break;
+        if (Kind.of(ancestor) == .option) found = ancestor;
+    }
+    return found;
+}
+
+/// The label of `node` alone into `out`: an option's (`appendLabel`), or that of an optgroup, on one line.
+pub fn writeLabel(node: *const NodeBase, what: Row, allocator: std.mem.Allocator, out: *std.ArrayList(u8)) std.mem.Allocator.Error!void {
+    switch (what) {
+        .option => try appendLabel(allocator, out, node),
+        .optgroup => if (attribute(node, "label")) |label| try appendCollapsed(allocator, out, label),
+    }
+}
+
 /// What a label is of.
 pub const Of = enum { option, option_in_group, group };
 

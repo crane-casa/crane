@@ -28,7 +28,7 @@ pub fn call_constructor(instance: *runtime.Instance) !void {
     // TODO: Implement constructor logic with parameters
 }
 
-/// Getter for config
+// not yet: #1465
 pub fn get_config(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;

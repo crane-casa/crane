@@ -11,6 +11,22 @@
 //!
 //! Both are reference counted: a Browser thread may still hold a session's
 //! link after the connection has gone; what it sends then is dropped.
+//!
+//! What waits for a client that does not read is counted (GitHub #1872). What it
+//! asked for - the answers, and a heap snapshot, which comes in pieces before
+//! its answer - always goes out, however large it is and however slowly it is
+//! read: there is as much of it as the client wanted, and while more than
+//! `limit` bytes wait it is not heard, so that it wants no more
+//! (`waitForRoom`). What it is told beside that has no end but the page's: a
+//! client that lets more than `limit` of it wait has stopped reading. Its
+//! connection is over then: what waits is let go at once, and the writer says
+//! why, if the client reads again (`Next.overrun`).
+//!
+//! Chrome bounds what waits as well, by 256 MB for all of a connection, and
+//! drops each message that finds no room (`kSendBufferSizeForDevTools` in
+//! devtools_http_handler.cc, HttpConnection::QueuedWriteIOBuffer::Append;
+//! measured with Chrome 160): the client reads on later and never learns that
+//! an answer or an event is missing.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -34,6 +50,17 @@ pub const Item = struct {
     };
 };
 
+/// What the writer finds (`Outbound.next`).
+pub const Next = union(enum) {
+    /// OWNED by the writer.
+    item: Item,
+    /// Closed, or finished with nothing left to write: the writer stops.
+    ended,
+    /// The client does not read what it is sent, and nothing waits for it any
+    /// more: the writer says so, and stops.
+    overrun,
+};
+
 /// What `takeAll` found besides the items.
 pub const State = struct {
     /// Closed: the items were dropped; the writer stops.
@@ -42,13 +69,31 @@ pub const State = struct {
     finishing: bool,
 };
 
+/// Whether a client asked for `message`: an answer, or a piece of a heap
+/// snapshot, all of which come before the answer to the command that took it.
+fn askedFor(message: []const u8) bool {
+    return SessionLink.responseId(message) != null or std.mem.startsWith(u8, message, "{\"method\":\"HeapProfiler.addHeapSnapshotChunk\"");
+}
+
 /// A connection's outbound messages, oldest first. Any thread may push; one
 /// thread (the connection's writer) takes.
 pub const Outbound = struct {
     /// Thread-safe: messages are made on one thread and freed on another.
     allocator: Allocator,
     mutex: std.Io.Mutex = .init,
-    queue: std.ArrayList(Item) = .empty,
+    queue: std.Deque(Item) = .empty,
+    /// The bytes that wait in `queue`, and those of them that nobody asked for.
+    waiting: usize = 0,
+    told: usize = 0,
+    /// See above; null: this client's queue has no end (`LocalLink`, whose
+    /// watcher empties it).
+    limit: ?usize = null,
+    /// The client does not read: pushes are dropped from then on.
+    overrun: bool = false,
+    /// Rung once at the overrun, on the thread that found it and under the
+    /// queue's lock. Whoever is rung is there until `close` or `finish` has
+    /// returned.
+    on_overrun: ?Bell = null,
     /// Set when the connection ends: pushes are dropped from then on.
     closed: bool = false,
     /// Set by `finish`: what is queued is written, later pushes dropped.
@@ -57,8 +102,16 @@ pub const Outbound = struct {
     /// Bumped by every push, `finish` and `close`: the futex word the writer
     /// waits on.
     wake: std.atomic.Value(u32) = .init(0),
+    /// Bumped when no more than `limit` waits any more, and by all that ends the
+    /// connection: the futex word of `waitForRoom`.
+    room: std.atomic.Value(u32) = .init(0),
     /// Who hears of each push (`listen`).
     listener: ?Listener = null,
+
+    pub const Bell = struct {
+        context: *anyopaque,
+        ring: *const fn (context: *anyopaque) void,
+    };
 
     /// Told of each message that joins the queue, with how many are in it then,
     /// on the thread that pushed it and under the queue's lock: it rings a bell
@@ -82,9 +135,13 @@ pub const Outbound = struct {
 
     pub fn release(self: *Outbound) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
-        for (self.queue.items) |item| self.allocator.free(item.bytes);
-        self.queue.deinit(self.allocator);
+        self.free(&self.queue);
         self.allocator.destroy(self);
+    }
+
+    fn free(self: *Outbound, items: *std.Deque(Item)) void {
+        while (items.popFront()) |item| self.allocator.free(item.bytes);
+        items.deinit(self.allocator);
     }
 
     /// Append a protocol message, which the queue OWNS from here (allocated
@@ -114,20 +171,74 @@ pub const Outbound = struct {
     fn pushItemUnless(self: *Outbound, ended: ?*const std.atomic.Value(bool), item: Item) void {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         const link_ended = if (ended) |flag| flag.load(.acquire) else false;
-        if (self.closed or self.finishing or link_ended) {
+        if (self.closed or self.finishing or self.overrun or link_ended) {
             std.Io.Threaded.mutexUnlock(&self.mutex);
             self.allocator.free(item.bytes);
             return;
         }
-        self.queue.append(self.allocator, item) catch {
+        const asked_for = askedFor(item.bytes);
+        // Counted before the message joins: one goes out whatever its size.
+        if (self.limit) |limit| if (!asked_for and self.told > limit) {
+            self.allocator.free(item.bytes);
+            return self.endUnread();
+        };
+        self.queue.pushBack(self.allocator, item) catch {
             std.Io.Threaded.mutexUnlock(&self.mutex);
             // Out of memory: the message is lost, as a write that failed is.
             self.allocator.free(item.bytes);
             return;
         };
-        if (self.listener) |listener| listener.pushed(listener.context, self.queue.items.len);
+        self.waiting += weight(item);
+        if (!asked_for) self.told += weight(item);
+        if (self.listener) |listener| listener.pushed(listener.context, self.queue.len);
         std.Io.Threaded.mutexUnlock(&self.mutex);
         self.wakeWriter();
+    }
+
+    /// What an item takes while it waits.
+    fn weight(item: Item) usize {
+        return item.bytes.len + @sizeOf(Item);
+    }
+
+    /// The reader, with a command of the client's: block until no more than
+    /// `limit` waits for the client. Meanwhile its next commands lie in the
+    /// system's buffers, and in its own. False: the connection is ending, and
+    /// nothing more is heard.
+    pub fn waitForRoom(self: *Outbound) bool {
+        while (true) {
+            const seen = self.room.load(.acquire);
+            std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+            const over = self.closed or self.finishing or self.overrun;
+            const has_room = self.waiting <= self.limit orelse std.math.maxInt(usize);
+            std.Io.Threaded.mutexUnlock(&self.mutex);
+            if (over or has_room) return !over;
+            futexIo().futexWaitTimeout(u32, &self.room.raw, seen, .none) catch {};
+        }
+    }
+
+    fn wakeReader(self: *Outbound) void {
+        _ = self.room.fetchAdd(1, .release);
+        futexIo().futexWake(u32, &self.room.raw, 1);
+    }
+
+    /// Under the lock, which it gives back: the client does not read, so what
+    /// waits for it goes, whoever rings hears of it, and the writer too.
+    fn endUnread(self: *Outbound) void {
+        self.overrun = true;
+        var dropped = self.emptied();
+        if (self.on_overrun) |bell| bell.ring(bell.context);
+        std.Io.Threaded.mutexUnlock(&self.mutex);
+        self.free(&dropped);
+        self.wakeWriter();
+        self.wakeReader();
+    }
+
+    /// Under the lock: the items that waited, for the caller to free after it.
+    fn emptied(self: *Outbound) std.Deque(Item) {
+        defer self.queue = .empty;
+        self.waiting = 0;
+        self.told = 0;
+        return self.queue;
     }
 
     /// Tell `listener` of each push from now on (null: nobody). None is told any
@@ -142,7 +253,7 @@ pub const Outbound = struct {
     pub fn queued(self: *Outbound) usize {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
-        return self.queue.items.len;
+        return self.queue.len;
     }
 
     fn wakeWriter(self: *Outbound) void {
@@ -150,22 +261,51 @@ pub const Outbound = struct {
         futexIo().futexWake(u32, &self.wake.raw, 1);
     }
 
-    /// The writer: move every queued item into `out` (in order; the caller
-    /// owns them) and say whether the queue is closing.
+    /// The writer: the oldest message, or why there is none any more; waits
+    /// until there is one or the other. One at a time: what the writer holds is
+    /// what a client that has stopped reading keeps for good.
+    pub fn next(self: *Outbound) Next {
+        while (true) {
+            const seen = self.wake.load(.acquire);
+            std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+            const found: ?Next = if (self.closed) .ended else if (self.overrun) .overrun else if (self.pop()) |item| .{ .item = item } else if (self.finishing) .ended else null;
+            std.Io.Threaded.mutexUnlock(&self.mutex);
+            if (found) |what| return what;
+            futexIo().futexWaitTimeout(u32, &self.wake.raw, seen, .none) catch {};
+        }
+    }
+
+    /// Under the lock: the oldest item, and the room of a queue that was long.
+    fn pop(self: *Outbound) ?Item {
+        const item = self.queue.popFront() orelse return null;
+        const had_room = self.waiting <= self.limit orelse std.math.maxInt(usize);
+        self.waiting -= weight(item);
+        if (!had_room and self.waiting <= self.limit.?) self.wakeReader();
+        if (!askedFor(item.bytes)) self.told -= weight(item);
+        if (self.queue.len == 0 and self.queue.buffer.len > 1024) {
+            self.queue.deinit(self.allocator);
+            self.queue = .empty;
+        }
+        return item;
+    }
+
+    /// The client's own thread, which writes nothing (`LocalLink`): move every
+    /// queued item into `out` (in order; the caller owns them) and say whether
+    /// the queue is closing.
     pub fn takeAll(self: *Outbound, out: *std.ArrayList(Item)) Allocator.Error!State {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
-        try out.appendSlice(self.allocator, self.queue.items);
-        self.queue.clearRetainingCapacity();
+        try out.ensureUnusedCapacity(self.allocator, self.queue.len);
+        while (self.pop()) |item| out.appendAssumeCapacity(item);
         return .{ .closed = self.closed, .finishing = self.finishing };
     }
 
-    /// The writer, with nothing to write: block until a push, `finish`,
+    /// With nothing to take (`takeAll`): block until a push, `finish`,
     /// `close`, or `timeout_ns` (null: none). Spurious returns are allowed.
     pub fn wait(self: *Outbound, timeout_ns: ?u64) void {
         const seen = self.wake.load(.acquire);
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
-        const ready = self.queue.items.len != 0 or self.closed or self.finishing;
+        const ready = self.queue.len != 0 or self.closed or self.finishing;
         std.Io.Threaded.mutexUnlock(&self.mutex);
         if (ready) return;
         const timeout: std.Io.Timeout = if (timeout_ns) |ns| .{ .duration = .{
@@ -182,16 +322,25 @@ pub const Outbound = struct {
         self.finishing = true;
         std.Io.Threaded.mutexUnlock(&self.mutex);
         self.wakeWriter();
+        self.wakeReader();
     }
 
     /// The connection ended: drop what is queued and every later push.
     pub fn close(self: *Outbound) void {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         self.closed = true;
-        for (self.queue.items) |item| self.allocator.free(item.bytes);
-        self.queue.clearRetainingCapacity();
+        var dropped = self.emptied();
         std.Io.Threaded.mutexUnlock(&self.mutex);
+        self.free(&dropped);
         self.wakeWriter();
+        self.wakeReader();
+    }
+
+    /// Whether nothing more will be written: closed, or its client does not read.
+    pub fn isOver(self: *Outbound) bool {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        return self.closed or self.overrun;
     }
 
     pub fn isClosed(self: *Outbound) bool {
@@ -354,6 +503,83 @@ test "finish keeps what is queued and drops later pushes" {
     const state = try out.takeAll(&taken);
     try std.testing.expect(state.finishing);
     try std.testing.expectEqual(@as(usize, 1), taken.items.len);
+}
+
+/// One message of a kind, of `n` bytes, for a queue.
+fn testMessage(comptime begins: []const u8, n: usize) ![]u8 {
+    const message = try std.testing.allocator.alloc(u8, n);
+    @memset(message, ' ');
+    @memcpy(message[0..begins.len], begins);
+    return message;
+}
+
+const Rung = struct {
+    times: usize = 0,
+
+    fn ring(context: *anyopaque) void {
+        @as(*Rung, @ptrCast(@alignCast(context))).times += 1;
+    }
+};
+
+test "a client that lets more than the limit wait of what it did not ask for is over, and what it asked for never counts (GH #1872)" {
+    const out = try Outbound.create(std.testing.allocator);
+    defer out.release();
+    var rung: Rung = .{};
+    out.limit = 1000;
+    out.on_overrun = .{ .context = &rung, .ring = Rung.ring };
+    // Its answers and a heap snapshot, however large.
+    for (0..5) |_| out.push(try testMessage("{\"id\":1,\"result\":{}}", 5000));
+    for (0..5) |_| out.push(try testMessage("{\"method\":\"HeapProfiler.addHeapSnapshotChunk\"", 5000));
+    // An event of any size joins while no more than the limit waits.
+    out.push(try testMessage("{\"method\":\"Runtime.consoleAPICalled\"", 900));
+    out.push(try testMessage("{\"method\":\"Runtime.consoleAPICalled\"", 5000));
+    try std.testing.expectEqual(@as(usize, 12), out.queued());
+    // Once the writer has taken them, more join.
+    for (0..12) |_| std.testing.allocator.free(out.next().item.bytes);
+    try std.testing.expectEqual(@as(usize, 0), out.told + out.waiting);
+    out.push(try testMessage("{\"method\":\"Page.loadEventFired\"", 5000));
+    try std.testing.expect(!out.isOver() and rung.times == 0);
+    out.push(try testMessage("{\"method\":\"Page.loadEventFired\"", 100));
+    try std.testing.expect(out.isOver() and rung.times == 1);
+    // Nothing waits any more, and nothing joins.
+    out.push(try testMessage("{\"id\":2,\"result\":{}}", 100));
+    out.pushRaw(try testMessage("pong", 100));
+    try std.testing.expectEqual(@as(usize, 0), out.queued());
+    try std.testing.expect(out.next() == .overrun);
+    try std.testing.expect(!out.waitForRoom());
+    out.close();
+    try std.testing.expect(out.next() == .ended);
+    try std.testing.expectEqual(@as(usize, 1), rung.times);
+}
+
+test "a client is not heard while more than the limit waits for it, and is again once it has read (GH #1872)" {
+    const Reader = struct {
+        fn run(out: *Outbound, waited: *usize, heard: *bool) void {
+            heard.* = out.waitForRoom();
+            std.Io.Threaded.mutexLockUncancelable(&out.mutex);
+            defer std.Io.Threaded.mutexUnlock(&out.mutex);
+            waited.* = out.waiting;
+        }
+    };
+    for (0..50) |turn| {
+        const out = try Outbound.create(std.testing.allocator);
+        defer out.release();
+        out.limit = 1000;
+        try std.testing.expect(out.waitForRoom());
+        for (0..10) |_| out.push(try testMessage("{\"id\":1,\"result\":{}}", 500));
+        var waited: usize = 0;
+        var heard = false;
+        const reader = try std.Thread.spawn(.{}, Reader.run, .{ out, &waited, &heard });
+        // Read by the client, or its connection finishes, or is closed.
+        switch (turn % 3) {
+            0 => for (0..10) |_| std.testing.allocator.free(out.next().item.bytes),
+            1 => out.finish(),
+            else => out.close(),
+        }
+        reader.join();
+        try std.testing.expectEqual(turn % 3 == 0, heard);
+        if (heard) try std.testing.expect(waited <= 1000);
+    }
 }
 
 test "a session link outlives its session; an ended link sends nothing" {

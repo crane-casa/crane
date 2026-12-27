@@ -154,8 +154,10 @@ const text_to_element =
 ;
 
 /// The frame's main-world context, waited for as adoptBackendNode waits
-/// (#waitForExecutionContext), up to the command timeout.
-pub fn mainWorld(ctx: *Context, page: *Page, frame_id: []const u8) !i64 {
+/// (#waitForExecutionContext), up to the command timeout. `its_frame_id` may be
+/// the page's own (`Page.mainFrameId`), which a navigation replaces.
+pub fn mainWorld(ctx: *Context, page: *Page, its_frame_id: []const u8) !i64 {
+    const frame_id = try ctx.arena.dupe(u8, its_frame_id);
     const Ready = struct {
         page: *Page,
         frame_id: []const u8,

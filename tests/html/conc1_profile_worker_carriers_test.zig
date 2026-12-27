@@ -195,6 +195,7 @@ fn start(allocator: std.mem.Allocator, profile: ?*Profile, server: *http.Server)
     return BrowserHost.start(allocator, .{
         .snapshot_path = "",
         .profile = profile,
+        .own_profile = false,
         .proxy = .{ .manual = .{ .http = proxy, .no_proxy = "" } },
     });
 }

@@ -275,6 +275,9 @@ pub const UniqueIDBDatabase = struct {
     storage_key: StorageKey,
     /// OWNED (server allocator).
     name: []u8,
+    /// The older name of its storage key that the backing store's directory has
+    /// it under, if it is there under one. BORROWED (`IDBServer.older_names`).
+    older_name: ?[]const u8 = null,
     /// The canonical database - version, schema, records. Null while the
     /// database does not exist (never created, or deleted). One reference is
     /// the server's; every connection's `backing` holds another.
@@ -292,6 +295,11 @@ pub const UniqueIDBDatabase = struct {
     /// Its directory entry and records are in the backing store (an
     /// upgrade committed it); false for one made and never committed.
     persisted: bool = false,
+
+    /// The name of its storage key in the backing store's directory. OWNED.
+    pub fn directoryName(self: *const UniqueIDBDatabase, allocator: Allocator) Allocator.Error![]u8 {
+        return if (self.older_name) |name| allocator.dupe(u8, name) else self.storage_key.serialize(allocator);
+    }
 
     fn idle(self: *const UniqueIDBDatabase) bool {
         return self.holders == 0 and self.durable == null and self.queue.items.len == 0 and
@@ -380,6 +388,16 @@ pub const IDBServer = struct {
     /// `*UniqueIDBDatabase`, their own allocations, and every walk of the
     /// map holds the lock an insert needs.
     guard: @import("infra").tombstones.TombstoneGuard = .{},
+    /// The storage keys whose databases the profile has under an older name,
+    /// each with that name, both serialized (`keptNameLocked`). What went on
+    /// under it stays there for this Browser: were its last database deleted
+    /// while one is being made, a third would go under another name. OWNED.
+    older_names: std.StringHashMapUnmanaged([]u8) = .empty,
+    /// The storage key that was asked for last and has no older name there,
+    /// serialized: nobody else writes to the profile as long as this Browser has
+    /// it, so a page's next database does not look again. One key, so that all
+    /// the sites that a crawler comes to leave nothing here. OWNED.
+    asked_key: []u8 = &.{},
     next_id: Id = 1,
     /// Where every database's records are (backing_store.zig; lane prof1,
     /// D6 step 4): the Browser's store "indexeddb", given at Browser.init
@@ -413,6 +431,13 @@ pub const IDBServer = struct {
         var it = self.databases.valueIterator();
         while (it.next()) |entry| self.destroyDatabase(entry.*);
         self.databases.deinit(self.allocator);
+        var names = self.older_names.iterator();
+        while (names.next()) |entry| {
+            self.allocator.free(entry.key_ptr.*);
+            self.allocator.free(entry.value_ptr.*);
+        }
+        self.older_names.deinit(self.allocator);
+        self.allocator.free(self.asked_key);
         if (self.private_platform) |browser| platform.destroyBrowserPlatform(browser);
     }
 
@@ -568,8 +593,10 @@ pub const IDBServer = struct {
         defer txn.destroy();
         const serialized = try database.storage_key.serialize(allocator);
         defer allocator.free(serialized);
+        const kept = (try self.keptNameLocked(txn, database.storage_key, serialized)) orelse return;
+        if (kept.ptr != serialized.ptr) database.older_name = kept;
         const directory = txn.buffer(.key);
-        try backing_store.directoryKey(directory, allocator, serialized, database.name);
+        try backing_store.directoryKey(directory, allocator, kept, database.name);
         const id_bytes = (try txn.get(allocator, directory.items)) orelse return;
         defer allocator.free(id_bytes);
         if (id_bytes.len != 8) return error.Corrupt;
@@ -608,6 +635,30 @@ pub const IDBServer = struct {
         }
         database.durable = durable;
         database.persisted = true;
+    }
+
+    /// With the lock: the name under which the backing store's directory has
+    /// the databases of `key`, whose own is `serialized`: that one, or an older
+    /// one (StorageKey.keptName; GitHub #1628). Null: a look has just found
+    /// nothing of the key's origin. BORROWED: `serialized`, or the server's.
+    fn keptNameLocked(self: *IDBServer, txn: *backing_store.Transaction, key: StorageKey, serialized: []const u8) backing_store.Error!?[]const u8 {
+        // With no profile directory there is nothing of an earlier Browser.
+        if (txn.backing.sequence == null) return serialized;
+        if (std.mem.eql(u8, self.asked_key, serialized)) return serialized;
+        if (self.older_names.get(serialized)) |name| return name;
+        const allocator = self.allocator;
+        const found = try key.keptName(allocator, txn.snapshot, &.{backing_store.tag_directory});
+        const kept = found orelse try allocator.dupe(u8, serialized);
+        errdefer allocator.free(kept);
+        if (std.mem.eql(u8, kept, serialized)) {
+            allocator.free(self.asked_key);
+            self.asked_key = kept;
+            return if (found == null) null else serialized;
+        }
+        const asked = try allocator.dupe(u8, serialized);
+        errdefer allocator.free(asked);
+        try self.older_names.put(allocator, asked, kept);
+        return kept;
     }
 
     /// Hold `database` once more (an agent native that keeps it).
@@ -667,9 +718,10 @@ pub const IDBServer = struct {
         defer txn.destroy();
         const serialized = try storage_key.serialize(scratch);
         defer scratch.free(serialized);
+        const kept = (try self.keptNameLocked(txn, storage_key, serialized)) orelse return;
         const prefix = txn.buffer(.prefix);
         try prefix.append(scratch, backing_store.tag_directory);
-        try backing_store.appendEscaped(prefix, scratch, serialized);
+        try backing_store.appendEscaped(prefix, scratch, kept);
         const upper = txn.buffer(.upper);
         try backing_store.prefixEnd(upper, scratch, prefix.items);
         var found: std.ArrayListUnmanaged(struct { name: []u8, id: u64 }) = .empty;
@@ -987,10 +1039,10 @@ pub const IDBServer = struct {
             try backing_store.prefixEnd(end, allocator, prefix.items);
             try txn.deleteRange(prefix.items, end.items);
         }
-        const serialized = try database.storage_key.serialize(allocator);
-        defer allocator.free(serialized);
+        const kept = try database.directoryName(allocator);
+        defer allocator.free(kept);
         const directory = txn.buffer(.key);
-        try backing_store.directoryKey(directory, allocator, serialized, database.name);
+        try backing_store.directoryKey(directory, allocator, kept, database.name);
         try txn.delete(directory.items);
         if (backing.sequence == null) {
             try txn.commit();

@@ -51,7 +51,7 @@ pub fn get_uuid(instance: *runtime.Instance) anyerror!typedefs.UUID {
     return error.NotImplemented;
 }
 
-/// Getter for value
+// not yet: #1465
 pub fn get_value(instance: *runtime.Instance) anyerror!?runtime.JSValue {
     _ = instance;
     return null;

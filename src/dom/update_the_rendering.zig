@@ -28,6 +28,7 @@ const invariant = @import("invariant");
 const refcount = @import("refcount.zig");
 const runtime = @import("runtime");
 const platform = @import("platform");
+const hr_time = @import("hr_time");
 const Hook = @import("hook.zig").Hook;
 
 /// The per-document steps of "update the rendering", numbered as the spec
@@ -132,6 +133,10 @@ pub fn latestRefreshAtOrBefore(origin: i64, interval: i64, at: i64) i64 {
     return origin + @divFloor(since, interval) * interval;
 }
 
+/// The least time between two rendering opportunities of which the second comes at no refresh: one step of the moments that a page reads (HR-Time 3.6 "coarsen time"),
+/// so that no two frames ever have the same timestamp. Pages divide by the difference.
+pub const least_between_ns: i64 = hr_time.DEFAULT_RESOLUTION_NS;
+
 /// What the browser layer supplies: the event loop's half.
 pub const Loop = struct {
     /// `document` has work for the next rendering opportunity of its
@@ -158,6 +163,9 @@ pub const Loop = struct {
     /// refresh grid of `realm`'s event loop: a document timeline's time
     /// before its document's first rendering opportunity.
     latest_refresh: ?*const fn (realm: runtime.Context) ?i64 = null,
+    /// A script from a file of its own begins to run in `document`: a frame that a page waits for comes sooner among many of them (rendering.scripts_to_a_frame;
+    /// GitHub #1759). Borrowed. Null: a frame comes with the display's refresh alone.
+    script_from_file: ?*const fn (document: *runtime.Instance) void = null,
     /// Whether `document`'s own tab has a rendering opportunity armed or its
     /// rendering task queued: Long Animation Frames §3.2.1 "record task
     /// end time" step 7, "the user agent believes that updating the
@@ -190,6 +198,13 @@ pub fn latestRefresh(realm: runtime.Context) ?i64 {
     const impl = loop.get() orelse return null;
     const get = impl.latest_refresh orelse return null;
     return get(realm);
+}
+
+/// A script from a file of its own begins to run in `document`: a script element's with a `src`, classic or module, or a module that an import() brought. (The files
+/// that a module imports are of its graph, which runs as one.)
+pub fn scriptFromFile(document: *runtime.Instance) void {
+    const impl = loop.get() orelse return;
+    if (impl.script_from_file) |begins| begins(document);
 }
 
 /// Loop.rendering_expected for `document`: false for a document no Browser
@@ -548,7 +563,10 @@ pub fn forgetFrames(document: *runtime.Instance) void {
 ///    (dom.animations.commitPendingAnimations; Blink
 ///    PendingAnimations::Update after the style and layout update).
 ///
-/// 4. The elements whose `contain-intrinsic-size` says `auto` remember how large
+/// 4. 16.2.2-16.2.4: the elements whose `content-visibility` says `auto` are looked
+///    at, whether they are near the viewport (CSS Contain 2 4; html.relevant_contents),
+///    and the page is laid out again while one is there that nobody had looked at.
+///    Those whose `contain-intrinsic-size` says `auto` remember how large
 ///    they are (CSS Sizing 4 5.2.1; html.layout_reads.rememberSizes), which Blink
 ///    has its first ResizeObserver do. Then
 ///    16.2.5-16.3, Resize Observer: gather the active resize observations
@@ -556,10 +574,10 @@ pub fn forgetFrames(document: *runtime.Instance) void {
 ///    callbacks), then report the loop error for any skipped
 ///    (dom.resize_observations, which ResizeObserver installs). Blink runs
 ///    them after its style and layout update and the pending animations
-///    (LocalFrameView::RunResizeObserverSteps).
+///    (LocalFrameView::RunResizeObserverSteps). What else was found of the viewport's
+///    proximity takes effect behind them, for the next frame.
 ///
-/// 16.2.2-16.2.4 (content-visibility proximity) join this sequence in the
-/// spec's order when Crane has them. The steps may run script (a ready
+/// The steps may run script (a ready
 /// promise's `then` getter, an observer's callback): the list checks every
 /// document again before the next one.
 ///
@@ -585,8 +603,11 @@ pub fn styleAndLayout(document: *runtime.Instance, frame: Frame) void {
     @import("fragment_scroll.zig").grown(document);
     @import("scroll_events.zig").settle(document);
     // 4.
-    @import("html").layout_reads.rememberSizes(document);
+    const html = @import("html");
+    while (html.relevant_contents.look(document)) {}
+    html.layout_reads.rememberSizes(document);
     @import("resize_observations.zig").run(document);
+    html.relevant_contents.settle(document);
 }
 
 /// The styles of `document`, brought up to date apart from its frames, and what

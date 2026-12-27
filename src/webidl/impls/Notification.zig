@@ -499,6 +499,7 @@ pub fn get_static_permission(instance: *runtime.Instance) anyerror!enums.Notific
 /// actions supported." With no host NotificationBackend wired in, nothing can
 /// display a notification, so none are. TODO: ask the host's backend
 /// (getMaxActions) once the browser holds one.
+/// spec: "the maximum number of actions supported": none, for nothing shows them (Notifications 3.3).
 pub fn get_static_maxActions(instance: *runtime.Instance) anyerror!u32 {
     _ = instance;
     return 0;
@@ -642,6 +643,7 @@ pub fn get_actions(instance: *runtime.Instance) anyerror!runtime.JSValue {
 /// notification (2.8): 1. If the list of notifications does not contain
 /// notification, then abort these steps - it never does yet, as the show
 /// steps that append to it never run (the module comment).
+/// spec: "If the list of notifications does not contain notification, then abort these steps" (Notifications 2.8), and it never does: nothing shows one.
 pub fn call_close(instance: *runtime.Instance) anyerror!void {
     _ = instance;
 }

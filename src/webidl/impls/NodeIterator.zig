@@ -344,9 +344,7 @@ pub fn direct_previousNode(state: *State) error{AskGeneric}!?*const NodeBase {
     return direct(.previous, state);
 }
 
-/// DOM §6.2 - NodeIterator.detach()
-/// Legacy method - does nothing (functionality removed, kept for compatibility)
-/// Spec: https://dom.spec.whatwg.org/#dom-nodeiterator-detach
+// spec: "The detach() method steps are to do nothing" (DOM 6.1).
 pub fn call_detach(instance: *runtime.Instance) anyerror!void {
     _ = instance;
     // Do nothing per spec - method is a no-op for compatibility

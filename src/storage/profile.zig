@@ -88,6 +88,7 @@ const invariant = @import("invariant");
 const platform = @import("platform");
 const sequence_mod = @import("sequence.zig");
 const StorageSequence = sequence_mod.StorageSequence;
+const StorageKey = @import("standard.zig").StorageKey;
 
 const log = std.log.scoped(.profile_storage);
 
@@ -191,7 +192,8 @@ const CommitBatch = struct {
 /// armed for it (the Browser's loop ends before its storage does).
 pub const Area = struct {
     profile: *Profile,
-    /// The area's records' key prefix: StorageKey.serialize ++ 0x00. OWNED.
+    /// The area's records' key prefix: its name (StorageKey.keptName) ++ 0x00.
+    /// OWNED.
     prefix: []u8,
     /// The bottle's map while the bottle lives; null once it has gone.
     map: ?*std.StringHashMap([]u8),
@@ -505,16 +507,19 @@ pub const Profile = struct {
         self.allocator.destroy(self);
     }
 
-    /// The area of `serialized_key` (a storage key's serialization) for the
-    /// bottle map `map`, its items read from the store into the map, which
-    /// is empty. Null when the read failed (StorageAreaImpl::OnMapLoaded's
-    /// failure): the area is then the Browser's in memory alone, and logged.
-    pub fn load(self: *Profile, serialized_key: []const u8, map: *std.StringHashMap([]u8), quota: u64) std.mem.Allocator.Error!?*Area {
-        const prefix = try std.mem.concat(self.allocator, u8, &.{ serialized_key, &.{0x00} });
-        errdefer self.allocator.free(prefix);
+    /// The area of `key` for the bottle map `map`, its items read from the
+    /// store into the map, which is empty. Null when the read failed
+    /// (StorageAreaImpl::OnMapLoaded's failure): the area is then the
+    /// Browser's in memory alone, and logged.
+    pub fn load(self: *Profile, key: StorageKey, map: *std.StringHashMap([]u8), quota: u64) std.mem.Allocator.Error!?*Area {
+        const serialized_key = try key.serialize(self.allocator);
+        defer self.allocator.free(serialized_key);
         try self.areas.ensureUnusedCapacity(self.allocator, 1);
-        const area = try self.allocator.create(Area);
-        errdefer self.allocator.destroy(area);
+        const prefix = try std.mem.concat(self.allocator, u8, &.{ serialized_key, &.{0x00} });
+        const area = self.allocator.create(Area) catch |err| {
+            self.allocator.free(prefix);
+            return err;
+        };
         area.* = .{
             .profile = self,
             .prefix = prefix,
@@ -523,6 +528,7 @@ pub const Profile = struct {
             .commit_rate = .init(max_commits_per_hour, hour_ms),
             .data_rate = .init(@intCast(quota), hour_ms),
         };
+        errdefer area.destroy();
         // The localStorage writes posted before this read are written first
         // (the area may have had a bottle before, its last batch still on
         // the sequence): Chrome's first read of an area waits for them too,
@@ -530,12 +536,11 @@ pub const Profile = struct {
         // work (sequence_mod.Store). Under load Cache Storage's start-up
         // purge held a first read here for 11.6-13.2 s (queue 195).
         self.sequence.barrierFor(.local_storage);
-        self.readInto(area, map) catch |err| {
+        self.readInto(area, key, map) catch |err| {
             clearMap(map);
             if (err == error.OutOfMemory) return error.OutOfMemory;
             log.err("localStorage of {s} could not be read from the profile ({s}): it is kept in memory for this Browser only, as Chrome's StorageAreaImpl::OnMapLoaded detaches an area it cannot read", .{ serialized_key, @errorName(err) });
-            self.allocator.free(prefix);
-            self.allocator.destroy(area);
+            area.destroy();
             return null;
         };
         self.areas.appendAssumeCapacity(area);
@@ -551,9 +556,7 @@ pub const Profile = struct {
         map.clearRetainingCapacity();
     }
 
-    fn readInto(self: *Profile, area: *const Area, map: *std.StringHashMap([]u8)) platform.StoreError!void {
-        const upper = try area.upperBound();
-        defer self.allocator.free(upper);
+    fn readInto(self: *Profile, area: *Area, storage_key: StorageKey, map: *std.StringHashMap([]u8)) platform.StoreError!void {
         // A profile with no localStorage store holds no items: the area
         // reads as empty and nothing is made here; its first commit makes
         // the store, on the storage sequence (CommitJob.write). Firefox and
@@ -584,6 +587,13 @@ pub const Profile = struct {
         const transaction = try platform.beginTransaction(store, .read);
         // A read transaction commits nothing: its end.
         defer platform.abortTransaction(transaction);
+        const name = (try storage_key.keptName(self.allocator, transaction, "")) orelse return;
+        defer self.allocator.free(name);
+        const prefix = try std.mem.concat(self.allocator, u8, &.{ name, &.{0x00} });
+        self.allocator.free(area.prefix);
+        area.prefix = prefix;
+        const upper = try area.upperBound();
+        defer self.allocator.free(upper);
         const cursor = try platform.openCursor(transaction, .{
             .lower = platform.Bytes.from(area.prefix),
             .has_lower = true,

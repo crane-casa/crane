@@ -131,7 +131,7 @@ pub fn isSupportedPropertyName(instance: *runtime.Instance, name: runtime.DOMStr
     return pdf_viewer.pluginIndex(pdf_viewer.supported(), name.asSlice()) != null;
 }
 
-/// "The PluginArray interface's refresh() method steps are to do nothing."
+// spec: "The PluginArray interface's refresh() method steps are to do nothing" (HTML 8.10.1.6).
 pub fn call_refresh(instance: *runtime.Instance) anyerror!void {
     _ = instance;
 }

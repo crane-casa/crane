@@ -964,7 +964,7 @@ pub fn get_signal(instance: *runtime.Instance) anyerror!*runtime.Instance {
     return state.own.signal;
 }
 
-/// Get duplex
+// spec: "The duplex getter steps are to return "half"" (Fetch 5.4).
 pub fn get_duplex(instance: *runtime.Instance) anyerror!enums.RequestDuplex {
     _ = instance;
     // TODO (Option B): Track duplex mode in InternalRequest

@@ -2683,3 +2683,75 @@ why = A bug, filed as GitHub #1090 and fixed with batch 19. Since #1053 the layo
 commit = ed234cd12db
 test = tests/html/str652_click_frame_test.zig
 repro = before 10/20; after 0/20
+
+[crane/cv1-quirks-token-boundaries.html]
+generation = 257
+kind = user-ruling
+why = 22 -> 16 in generation 257 (main dd86baa82c): one of Crane's own files, six rows of which expected the computed min-width and min-height of a box in a quirks page as "auto", where CSS Sizing 3 and Chrome 160, Firefox 162 and Safari 27.3 have 0px for a box that is no flex or grid item, as Crane has since GitHub #1377. The rows expect 0px with the fork's commit 41ebd77431, which comes with batch 23.
+date = 2026-12-25
+decision = main's ruling train-143 (tmp/plans/held-files.md), under the user's golden rule 2 of 2026-12-16: the best solution on its merits
+
+[html/semantics/forms/the-select-element/customizable-select/select-picker-starting-style.html]
+generation = 257
+kind = fixed
+why = A bug, filed as GitHub #1523 and fixed with batch 23. The picker of a closed select with base appearance was displayed, so that opening it was no first showing and its @starting-style ran only on a page that had no styles yet; since GitHub #1378 a page has its styles before its load event. The picker is display: none until it opens now.
+commit = fdaf412f1
+test = tests/html/evt657_display_transition_test.zig
+repro = before 3/3; after 0/3
+
+[crane/ids-worker-terminated-mid-upgrade.html]
+generation = 258
+kind = fixed
+why = A bug, filed as GitHub #1581 and fixed with batch 23. Since GitHub #1471 a transaction is committed in the task of its last event, and a worker that was terminated in upgradeneeded looked like one that had asked for all it wanted, so that the new version stayed with half of its stores. A transaction whose script was ended by its host is aborted now. Beside the two files that make it fail, on a busy host: 13 of 40 rounds before, none of 1,040 after.
+commit = 928d9abdb
+test = tests/devtools/cmds1_idb_cut_short_test.zig, tests/html/cmds1_idb_page_goes_test.zig
+repro = before 13/40; after 0/1040
+
+[dom/idlharness.window.js]
+generation = 260
+kind = user-ruling
+why = 1,980 -> 1,950 in generation 260 (main 6b6ddc647d): the 30 subtests of XSLTProcessor. It failed at every transformation, so it is off the window until XSLT is implemented (GitHub #1617), and a page finds out by asking. Chrome 160 has the interface neither; Firefox 162 and Safari 27.3 have it.
+date = 2026-12-26
+decision = the user's own ruling of December 26, 2026 ("turn them off for now", and "yes" for XSLTProcessor): each comes back when it is implemented in full; recorded as parse2-131 in tmp/plans/held-files.md
+
+[web-animations/idlharness.window.js]
+generation = 260
+kind = user-ruling
+why = 209 -> 196 in generation 260 (main 6b6ddc647d): subtests of GroupEffect and SequenceEffect, which are off the window until groups of effects work (GitHub #1637, #1638). None of Chrome 160, Firefox 162 and Safari 27.3 has either.
+date = 2026-12-26
+decision = the user's own ruling of December 26, 2026: "turn them off for now but add GroupEffect and SequenceEffect as backlog issues"; recorded as parse2-131 in tmp/plans/held-files.md
+
+[trusted-types/trusted-types-event-handlers.html]
+generation = 260
+kind = user-ruling
+why = 121 -> 114 in generation 260 (main 6b6ddc647d): seven event handler attributes that are off a page's objects since GitHub #145: the four of touch events in a tab that emulates no touch, and those of features that Crane does not have. None of Chrome 160, Firefox 162 and Safari 27.3 has them on a computer.
+date = 2026-12-26
+decision = the user's own ruling of December 26, 2026 on #145 ("yes do the same": one build with a switch, no list of sites); recorded as parse2-131 in tmp/plans/held-files.md
+
+[dom/nodes/Document-createEvent.https.html]
+generation = 260
+kind = user-ruling
+why = 279 -> 273 in generation 260 (main 6b6ddc647d): createEvent("TouchEvent") in a tab that emulates no touch, which Chrome 160, Firefox 162 and Safari 27.3 refuse on a computer too (GitHub #145).
+date = 2026-12-26
+decision = the user's own ruling of December 26, 2026 on #145 ("yes do the same": one build with a switch, no list of sites); recorded as parse2-131 in tmp/plans/held-files.md
+
+[css/cssom-view/idlharness.html]
+generation = 260
+kind = user-ruling
+why = 375 -> 372 in generation 260 (main 6b6ddc647d): HTMLElement.scrollParent as an attribute, three subtests. The CSS Working Group made it a function, and css/cssom-view/scrollParent.html calls it so: Crane passes that file 12 of 12, no other browser any. The copy of the interface in the web tests is behind (GitHub #223).
+date = 2026-12-25
+decision = main's ruling parse2-123 (tmp/plans/held-files.md), under the user's golden rule 2 of 2026-12-16: the best solution on its merits, the departure recorded
+
+[css/css-values/calc-size/calc-size-table.html]
+generation = 260
+kind = user-ruling
+why = 2 -> 1 in generation 260 (main 6b6ddc647d): "width: calc-size(min-content, size)" passed by accident while a table was laid out as a stack of blocks. Tables are laid out as tables now, which wins 444 subtests in css/css-tables; calc-size() of a table's own width is GitHub #1401.
+date = 2026-12-26
+decision = main's ruling sel667-113 (tmp/plans/held-files.md), taken on its recommendation under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[fetch/api/abort/general.any.js]
+generation = 258
+kind = user-ruling
+why = 243 -> 241 in generation 258 (main 7d30a8bf5a): "Underlying connection is closed when aborting after receiving response - no-cors", in two of the file's variants. A race of the web tests' own server, whose store can lose a value that it did not hand out (web-platform-tests/wpt#67022, GitHub #738): read in the records of three comparisons, lost in none of the re-runs, passed again in generation 259.
+date = 2026-12-26
+decision = main's ruling train-155 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation

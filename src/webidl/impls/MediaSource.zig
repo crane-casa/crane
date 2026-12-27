@@ -95,10 +95,7 @@ pub fn get_onsourceclose(instance: *runtime.Instance) anyerror!typedefs.EventHan
     return error.NotImplemented;
 }
 
-/// Static getter for canConstructInDedicatedWorker
-/// Spec: https://w3c.github.io/media-source/#dom-mediasource-canconstructindedicatedworker
-///
-/// "Returns true." MediaSource is exposed to dedicated workers.
+// spec: "Returns true" (Media Source Extensions 3.6).
 pub fn get_static_canConstructInDedicatedWorker(instance: *runtime.Instance) anyerror!bool {
     _ = instance;
     return true;

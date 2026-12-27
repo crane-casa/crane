@@ -4,18 +4,18 @@
 //! NanoSVG reads styles itself, and is given none. It takes each declaration for an
 //! attribute, whatever its name is, so a class whose style names the class was read
 //! for ever (GitHub #1566, memononen/nanosvg#296); it reads the text of a class
-//! again for each element that has it. Here the sheets are read once, and first, for
-//! they hold for what stands before them too. A class is the values that it has for
-//! the few properties that the library draws, and an element is given one value for
-//! each.
+//! again for each element that has it; it gives a rule to every class that its
+//! selector names, wherever the element stands; and which of two values wins depends
+//! on where they stand. Here the sheets are read once, and first, for they hold for
+//! what stands before them too. A rule is the values that it has for the few
+//! properties that the library draws, and an element is given one value for each: the
+//! one that CSS Cascading 5, 6.1, chooses, with an attribute as SVG 2, 6.6, has it,
+//! before every rule.
 //!
-//! Which rules an element has, and which of two values, is still the library's choice,
-//! and not CSS's: a rule is each class's that its selector has as a word, wherever the
-//! element stands; the first rule of a class counts, and of what an element has the
-//! last, in the order of its attributes and of the names in its class. In many
-//! drawings that comes out as the browsers have it, in others not, and to change a
-//! part of it alone breaks some that are right. What stands in an at-rule, as `@media`,
-//! is for some other place than a picture.
+//! Most drawings have rules for one class each, and some a thousand of them. A class
+//! is looked up by its name, and has the values of all its rules at once. Whatever
+//! else a selector asks for is matched part by part (svg_selectors.zig). What stands
+//! in an at-rule, as `@media`, is for some other place than a picture.
 //!
 //! A transform that is none is left out (`isTransform`; GitHub #1573): of one with
 //! too few numbers the library takes the rest from what lies on the stack. So is a
@@ -27,6 +27,9 @@ const sorting = @import("sorting");
 const Allocator = std.mem.Allocator;
 const colors = @import("svg_colors.zig");
 const Color = colors.Color;
+const paths = @import("svg_paths.zig");
+const selectors = @import("svg_selectors.zig");
+const white = selectors.white;
 
 /// The properties that NanoSVG draws, by their names. The font's size stands first,
 /// for lengths are given in it; the last two are Crane's alone.
@@ -72,32 +75,40 @@ fn isInitial(text: []const u8) bool {
     return std.ascii.eqlIgnoreCase(text, "initial");
 }
 
-/// What an element and a class has for each property.
+/// What an element, a rule and a class has for each property.
 const Values = struct {
     of: std.EnumArray(Property, Value) = .initFill(.{}),
 
-    const Value = struct { text: ?[*:0]const u8 = null };
+    const Value = struct {
+        text: ?[*:0]const u8 = null,
+        weight: u64 = 0,
+    };
+
+    /// Which of two values an element has: that of the larger weight, and of equal
+    /// ones the later. An attribute has none; a rule has its place in the sheets, below
+    /// what its selector asks for (`selectors.Rule`).
+    const own_style = 1 << 62;
+    const important = 1 << 63;
 
     fn set(self: *Values, property: Property, value: Value) void {
-        self.of.set(property, value);
+        const at = self.of.getPtr(property);
+        if (at.text == null or value.weight >= at.weight) at.* = value;
     }
 
     fn get(self: *const Values, property: Property) ?[]const u8 {
         return std.mem.trim(u8, std.mem.span(self.of.getPtrConst(property).text orelse return null), white);
     }
 
-    /// Those of `other`: in the place of the own ones, or where there are none.
-    fn add(self: *Values, other: *const Values, how: enum { over, below }) void {
+    fn add(self: *Values, other: *const Values, specificity: u64) void {
         for (std.enums.values(Property)) |property| {
             const value = other.of.getPtrConst(property);
-            if (value.text == null or (how == .below and self.of.getPtrConst(property).text != null)) continue;
-            self.set(property, value.*);
+            if (value.text != null) self.set(property, .{ .text = value.text, .weight = value.weight + specificity });
         }
     }
 
     /// The declarations of a block. Their names and values are ended where they
     /// stand, so `text` is the caller's own, with a byte of its own behind it.
-    fn read(self: *Values, text: []u8) void {
+    fn read(self: *Values, text: []u8, weight: u64) void {
         var rest = text;
         while (rest.len != 0) {
             const end = std.mem.indexOfScalar(u8, rest, ';') orelse rest.len;
@@ -108,20 +119,22 @@ const Values = struct {
             for (name) |*byte| byte.* = std.ascii.toLower(byte.*);
             const property = std.meta.stringToEnum(Property, name) orelse continue;
             var value = trimmed(one[colon + 1 ..]);
+            var with: u64 = weight;
             if (std.mem.lastIndexOfScalar(u8, value, '!')) |mark| {
                 if (!std.ascii.eqlIgnoreCase(trimmed(value[mark + 1 ..]), "important")) continue;
                 value = trimmed(value[0..mark]);
+                with |= important;
             }
             if (value.len == 0) continue;
             if (property == .transform and std.ascii.eqlIgnoreCase(value, "none")) value = value[0..0];
             if (!property.takes(value, true)) continue;
             value.ptr[value.len] = 0;
-            self.set(property, .{ .text = value.ptr[0..value.len :0].ptr });
+            self.set(property, .{ .text = value.ptr[0..value.len :0].ptr, .weight = with });
         }
     }
 };
 
-/// One class of a rule, and which of `Styles.values` it has.
+/// A selector that is one class, and which of `Styles.values` it has.
 const Class = struct {
     name: []const u8,
     values: u32,
@@ -138,8 +151,6 @@ const Class = struct {
         return std.mem.order(u8, name, class.name);
     }
 };
-
-const white = " \t\r\n\x0c";
 
 fn trimmed(text: []u8) []u8 {
     var from: usize = 0;
@@ -175,14 +186,19 @@ pub const Styles = struct {
     names: ?std.ArrayList([]const u8) = null,
     /// The sheet that is being read.
     text: std.ArrayList(u8) = .empty,
+    /// How many rules there were before: the place of the next one.
+    rules: u32 = 0,
     values: std.ArrayList(Values) = .empty,
     /// By their names, each once, when all sheets are read (`settle`).
     classes: std.ArrayList(Class) = .empty,
+    /// Those that are more than a class.
+    selectors: selectors.Selectors,
     /// What the groups hand down that the next element stands in.
     groups: std.ArrayList(Inherited) = .empty,
-    /// The element's own style, the values that were written for it, and the list that
-    /// it was given last.
+    /// The element's own style, its path until an error, the values that were written for
+    /// it, and the list that it was given last.
     own: std.ArrayList(u8) = .empty,
+    path: std.ArrayList(u8) = .empty,
     written: std.Io.Writer = .fixed(&.{}),
     written_in: [256]u8 = undefined,
     list: std.ArrayList(?[*:0]const u8) = .empty,
@@ -201,6 +217,12 @@ pub const Styles = struct {
         self.text = .empty;
         var rest = trimmed(withoutComments(text));
         while (rest.len != 0) : (rest = trimmed(rest)) {
+            // (What hid a sheet from those that knew none; CSS Syntax 3, 5.5.1.)
+            const sign: usize = if (std.mem.startsWith(u8, rest, "<!--")) 4 else if (std.mem.startsWith(u8, rest, "-->")) 3 else 0;
+            if (sign != 0) {
+                rest = rest[sign..];
+                continue;
+            }
             const other = rest[0] == '@';
             const open = std.mem.indexOfAny(u8, rest, if (other) "{;" else "{") orelse return;
             if (rest[open] == ';') {
@@ -213,19 +235,29 @@ pub const Styles = struct {
         }
     }
 
-    fn addRule(self: *Styles, selectors: []const u8, block: []u8) Allocator.Error!void {
+    fn addRule(self: *Styles, text: []const u8, block: []u8) Allocator.Error!void {
+        self.rules += 1;
         var values: Values = .{};
-        values.read(block);
+        values.read(block, self.rules);
         for (values.of.values) |value| {
             if (value.text != null) break;
         } else return;
         const at: u32 = @intCast(self.values.items.len);
-        const before = self.classes.items.len;
-        var words = std.mem.tokenizeAny(u8, selectors, white ++ ",");
-        while (words.next()) |word| {
-            if (word.len > 1 and word[0] == '.') try self.classes.append(self.allocator, .{ .name = word[1..], .values = at });
+        const classes = self.classes.items.len;
+        const mark = self.selectors.mark();
+        var from: usize = 0;
+        while (true) : (from += 1) {
+            switch (try self.selectors.read(text, &from, at)) {
+                .class => |name| try self.classes.append(self.allocator, .{ .name = name, .values = at }),
+                .kept, .left_out => {},
+                .none => {
+                    self.classes.shrinkRetainingCapacity(classes);
+                    return self.selectors.back(mark);
+                },
+            }
+            if (from == text.len) break;
         }
-        if (self.classes.items.len != before) try self.values.append(self.allocator, values);
+        if (self.classes.items.len != classes or self.selectors.mark().parts != mark.parts) try self.values.append(self.allocator, values);
     }
 
     /// After the last sheet: the classes in the order of their names, one of each.
@@ -247,9 +279,10 @@ pub const Styles = struct {
                 one.values = @intCast(self.values.items.len);
                 try self.values.append(self.allocator, copy);
             }
-            self.values.items[one.values].add(&self.values.items[class.values], .below);
+            self.values.items[one.values].add(&self.values.items[class.values], 0);
         }
         self.classes.shrinkRetainingCapacity(kept);
+        try self.selectors.settle();
     }
 
     /// What an element has: names and values by turns, with a null behind the last
@@ -258,6 +291,8 @@ pub const Styles = struct {
     /// down what it has until `endGroup`.
     fn attributes(self: *Styles, kind: Kind, given: [*:null]const ?[*:0]const u8, length: *usize) Allocator.Error![*:null]const ?[*:0]const u8 {
         var values: Values = .{};
+        var class: ?[*:0]const u8 = null;
+        var style: ?[*:0]const u8 = null;
         var href: ?[*:0]const u8 = null;
         self.list.clearRetainingCapacity();
         // Room for the size of the font.
@@ -268,25 +303,34 @@ pub const Styles = struct {
             const key = std.mem.span(name);
             length.* += key.len + std.mem.len(value);
             if (std.mem.eql(u8, key, "class")) {
-                var words = std.mem.tokenizeAny(u8, std.mem.span(value), white);
-                while (words.next()) |word| {
-                    const found = std.sort.binarySearch(Class, self.classes.items, word, Class.compare) orelse continue;
-                    values.add(&self.values.items[self.classes.items[found].values], .over);
-                }
+                class = value;
             } else if (std.mem.eql(u8, key, "style")) {
-                self.own.clearRetainingCapacity();
-                try self.own.appendSlice(self.allocator, std.mem.span(value));
-                try self.own.append(self.allocator, 0);
-                values.read(withoutComments(self.own.items[0 .. self.own.items.len - 1]));
+                style = value;
             } else if (std.mem.eql(u8, key, "href")) {
                 href = value;
             } else if (std.mem.eql(u8, key, "http://www.w3.org/1999/xlink\x1fhref")) {
                 if (href == null) href = value;
+            } else if (std.mem.eql(u8, key, "d")) {
+                try self.list.appendSlice(self.allocator, &.{ name, try self.untilError(value) });
             } else if (std.meta.stringToEnum(Property, key)) |property| {
                 if (property.takes(std.mem.trim(u8, std.mem.span(value), white), false)) values.set(property, .{ .text = value });
             } else if (!std.mem.eql(u8, key, "gradientTransform") or isTransform(std.mem.span(value), false)) {
                 try self.list.appendSlice(self.allocator, &.{ name, value });
             }
+        }
+        if (class) |names| {
+            var words = std.mem.tokenizeAny(u8, std.mem.span(names), white);
+            while (words.next()) |word| {
+                const found = std.sort.binarySearch(Class, self.classes.items, word, Class.compare) orelse continue;
+                values.add(&self.values.items[self.classes.items[found].values], selectors.one_class);
+            }
+        }
+        for (self.selectors.rules.items) |rule| values.add(&self.values.items[rule.values], rule.specificity);
+        if (style) |text| {
+            self.own.clearRetainingCapacity();
+            try self.own.appendSlice(self.allocator, std.mem.span(text));
+            try self.own.append(self.allocator, 0);
+            values.read(withoutComments(self.own.items[0 .. self.own.items.len - 1]), Values.own_style);
         }
         // (The library skips the first byte without looking at it.)
         if (href) |it| if (it[0] == '#') try self.list.appendSlice(self.allocator, &.{ "xlink:href", it });
@@ -300,6 +344,17 @@ pub const Styles = struct {
         const size = values.of.get(.@"font-size").text orelse return self.list.items[2 .. self.list.items.len - 1 :null].ptr;
         self.list.items[0..2].* = .{ @tagName(Property.@"font-size").ptr, size };
         return self.list.items[0 .. self.list.items.len - 1 :null].ptr;
+    }
+
+    /// The data of a path, as much of them as is drawn.
+    fn untilError(self: *Styles, value: [*:0]const u8) Allocator.Error![*:0]const u8 {
+        const text = std.mem.span(value);
+        const sound = paths.soundLength(text);
+        if (sound == text.len) return value;
+        self.path.clearRetainingCapacity();
+        try self.path.appendSlice(self.allocator, text[0..sound]);
+        try self.path.append(self.allocator, 0);
+        return self.path.items[0..sound :0].ptr;
     }
 
     fn endGroup(self: *Styles) bool {
@@ -472,7 +527,8 @@ fn digits(text: []const u8) usize {
 
 /// `text` without its comments, moved together where it stands. One without an end
 /// goes to the end of the text (CSS Syntax 3, 4.3.2), and each is a white space, for
-/// what stands on its sides is no one word.
+/// what stands on its sides is no one word. (In `.a/**/.b` it is none in CSS, which
+/// has one element with two classes there, and here one that stands in the other.)
 fn withoutComments(text: []u8) []u8 {
     var to = std.mem.indexOf(u8, text, "/*") orelse return text;
     var from = to;
@@ -514,6 +570,18 @@ export fn crane_svg_sheet_end(styles: *Styles) callconv(.c) c_int {
 
 export fn crane_svg_sheets_read(styles: *Styles) callconv(.c) c_int {
     return @intFromBool(if (styles.settle()) true else |_| false);
+}
+
+export fn crane_svg_element_steps(styles: *const Styles, given: [*:null]const ?[*:0]const u8) callconv(.c) f64 {
+    return styles.selectors.steps(given);
+}
+
+export fn crane_svg_element(styles: *Styles, qualified: [*:0]const u8, given: [*:null]const ?[*:0]const u8) callconv(.c) c_int {
+    return @intFromBool(if (styles.selectors.begin(std.mem.span(qualified), given)) true else |_| false);
+}
+
+export fn crane_svg_element_end(styles: *Styles) callconv(.c) void {
+    styles.selectors.end();
 }
 
 export fn crane_svg_attributes(styles: *Styles, kind: Kind, given: [*:null]const ?[*:0]const u8, length: *usize) callconv(.c) ?[*:null]const ?[*:0]const u8 {

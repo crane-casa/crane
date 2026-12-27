@@ -150,6 +150,23 @@ test "DOM.getContentQuads gives what an inline box and a text show" {
     try onPage(shown);
 }
 
+fn inColumns(tab: *Tab) !void {
+    _ = try tab.run("document.body.innerHTML = '<div style=\"columns:3;column-gap:10px;width:320px;height:50px;column-fill:auto\"><div style=\"height:40px\"></div>' + " ++
+        "'<div id=b style=\"height:40px;padding:5px 3px;border:1px solid;margin:2px 4px\"></div></div>'", .{});
+    // A quad for each piece, the first one's for a click to go to. (Chrome 160, whose protocol this is.)
+    try testing.expectEqualStrings("4 42 96 42 96 50 4 50; 114 0 206 0 206 44 114 44", try tab.asked("DOM.getContentQuads", "b", &.{"quads"}));
+    // Its edges are as if it were in one column, from where it begins; its size is that of the rectangle around the pieces.
+    try testing.expectEqualStrings("8 48 92 48 92 88 8 88 | 5 43 95 43 95 93 5 93 | 4 42 96 42 96 94 4 94 | 0 40 100 40 100 96 0 96 | 202 | 50", try tab.asked("DOM.getBoxModel", "b", model));
+    // A click on the second piece is on the box, and says how far that is from the corner of the first.
+    _ = try tab.run("said = ''; addEventListener('mousedown', e => said = e.target.id + ' ' + e.offsetX + ' ' + e.offsetY)", .{});
+    _ = try tab.call("Input.dispatchMouseEvent", "{{\"type\":\"mousePressed\",\"x\":{d},\"y\":{d},\"button\":\"left\",\"clickCount\":1}}", .{ 120, 10 });
+    try testing.expectEqualStrings("b 115 -33", (cdp.at(try tab.run("said", .{}), "result.value") orelse return error.NoValue).string);
+}
+
+test "a box in several columns has a quad for each of its pieces, and is clicked at one (GitHub #1372)" {
+    try onPage(inColumns);
+}
+
 fn atPoints(tab: *Tab) !void {
     _ = try tab.call("DOM.getDocument", "{}", .{});
     const Case = struct { x: i64, y: i64, all: bool = false, id: []const u8 };
@@ -265,7 +282,7 @@ fn intoView(tab: *Tab) !void {
     };
     // In view: nothing moves.
     try Reveal.expect(tab, "t", "", "0 0");
-    _ = try tab.run("spacer = document.body.appendChild(document.createElement('div')); spacer.style.height = '2000px'; far.style.marginTop = (1000 - far.offsetTop + 900) + 'px'", .{});
+    _ = try tab.run("spacer = document.body.appendChild(document.createElement('div')); spacer.style.height = '2000px'; far.style.marginTop = (1000 - far.getBoundingClientRect().top + 900) + 'px'", .{});
     // Out of view: to the middle, 1,000 less half of what 20 px leave of 600. Across, 800 px of its 1,200 are enough.
     try Reveal.expect(tab, "far", "", "0 710");
     // A part of a node, out of view across: its middle is at 1,105.

@@ -1295,6 +1295,10 @@ pub extern fn v8_Isolate_GetHeapUsage(
 /// being the GC prologue to the GC epilogue (v8_wrapper.cpp GCPauses). All 0
 /// for a null isolate or one the adapter did not make. In every build.
 pub extern fn v8_Debug_FullGCPauses(isolate: ?*Isolate, count: *u64, max_us: *u64, p95_us: *u64) void;
+/// Those of `isolate`'s full collections that V8 began by the clock, for a page
+/// that allocates little (v8_wrapper.cpp isMemoryReducer). 0 but in the builds
+/// that test Crane.
+pub extern fn v8_Debug_FullGCsByTheClock(isolate: ?*Isolate) u64;
 /// `isolate`'s young-generation collections so far - scavenges and minor
 /// mark-sweeps, counted at their prologue (v8_wrapper.cpp GCPauses::
 /// minor_count). 0 for a null isolate or one the adapter did not make.
@@ -1385,6 +1389,12 @@ pub const NodeAnchorStats = extern struct {
     /// (wrapper_cache.zig `endsPlainly`).
     plain_object_ends: u64 = 0,
     plain_object_runs: u64 = 0,
+    /// Wrappers of nodes that got a handle of V8's (young_nodes.zig), in the
+    /// builds that test.
+    node_handles: u64 = 0,
+    /// Those that were made and linked by calls of V8's, and not in one step,
+    /// in the builds that test.
+    node_wraps_here: u64 = 0,
     /// The anchors' weak processing (NodeWrapperRegistry::ProcessWeak): its
     /// walk over the slots, and the slots.
     weak_ns_max: u64 = 0,
@@ -1589,8 +1599,9 @@ pub extern fn v8_Isolate_MemoryPressureNotification(isolate: *Isolate, level: Me
 /// finalizers the agent's queue owes to the outermost binding exit
 /// (DeferredTeardown.oweRequestedCollection). On the isolate's thread.
 pub extern fn v8_Isolate_MemoryPressureNotificationOwing(isolate: *Isolate, level: MemoryPressureLevel) void;
-/// How many times a critical notice began to end `isolate`'s background
-/// compiles; it is counted before the wait. Any thread. A diagnostic for
+/// How many times a critical notice, or a requested collection
+/// (`v8_Isolate_RequestGarbageCollection`, `...Owing`), began to end `isolate`'s
+/// background compiles; it is counted before the wait. Any thread. A diagnostic for
 /// tests: one that holds a compile job lets it go once the count moves.
 pub extern fn v8_Debug_ConcurrentCompileEnds(isolate: *Isolate) u64;
 
@@ -3972,6 +3983,10 @@ pub extern fn v8_Isolate_AnyMicrotaskQueueRunning(isolate: *Isolate) bool;
 /// helpers) is open, and no queue of the isolate runs a checkpoint.
 pub extern fn v8_Isolate_HostCheckpointAllowed(isolate: *Isolate) bool;
 
+/// Between two tasks of the agent: V8's young collection has its turn when the young generation is as full as V8's own rule has it
+/// (v8_wrapper.cpp "YOUNG COLLECTIONS BETWEEN TASKS").
+pub extern fn v8_Isolate_YoungCollectionWhenFull(isolate: *Isolate) void;
+
 /// Run one foreground task V8 has posted to the platform for `isolate`, if
 /// one is due. Returns whether a task ran. Never blocks; call with `isolate`
 /// entered.
@@ -3979,6 +3994,22 @@ pub extern fn v8_Isolate_HostCheckpointAllowed(isolate: *Isolate) bool;
 pub extern fn v8_Isolate_AttachForegroundTaskSink(isolate: *Isolate, sink: *anyopaque, wake: *const fn (?*anyopaque) callconv(.c) void, release: *const fn (?*anyopaque) callconv(.c) void) bool;
 pub extern fn v8_Isolate_CloseForegroundTasks(isolate: *Isolate) void;
 pub extern fn v8_Isolate_NextForegroundTaskDelay(isolate: *Isolate, nanoseconds: *u64) bool;
+/// Between two tasks of the agent, its isolate entered: V8's young collection now, when what the agent's objects hold has grown to
+/// `most` bytes since the last collection (young_rounds.zig). `grown`: how much of that its nodes are. Whether V8 had a task of one
+/// waiting, which ran, and does nothing while V8 marks for a full one.
+pub extern fn v8_Isolate_RunYoungCollection(isolate: *Isolate, grown: usize, most: usize) bool;
+/// Each collection of the isolate is told to `hooks`, which are copied, with `agent`, from here (young_rounds.zig); to nobody with null.
+/// Where to read what the agent's objects that are no nodes hold which were made since the last one, BORROWED for the isolate's life; null
+/// for an isolate with no record.
+pub extern fn v8_Isolate_SetRoundHooks(isolate: *Isolate, hooks: ?*const @import("young_rounds.zig").Hooks, agent: ?*anyopaque) ?*const usize;
+/// That figure (tests).
+pub extern fn v8_Isolate_YoungInstanceBytes(isolate: *Isolate) usize;
+/// How many wrappers of the agent's objects, nodes and others, its young collections have dropped since the last full one began.
+pub extern fn v8_Isolate_DroppedSinceFull(isolate: *Isolate) u64;
+/// Whether V8's task of a young collection waits for the agent (tests).
+pub extern fn v8_Debug_KeepsYoungCollection(isolate: *Isolate) bool;
+/// How often V8 was asked how full its young generation is, counted in the builds that test alone.
+pub extern fn v8_Debug_YoungGenerationAsked(isolate: *Isolate) u64;
 /// Test-only shared_ptr<TaskRunner>, safe to post after the isolate is gone.
 pub const TestTaskRunner = opaque {};
 pub extern fn v8_test_ForegroundTaskRunner(isolate: *Isolate) ?*TestTaskRunner;
@@ -4406,6 +4437,25 @@ pub extern fn v8_NodeWrapper_MakePlain(isolate: *Isolate, prepared: *const Objec
 /// the one handle it makes.
 pub extern fn v8_NodeWrapper_MakePlainInCallback(isolate: *Isolate, prepared: *const Object, slot: *anyopaque) void;
 
+/// The registry's half of the agent's young wrappers of nodes (young_nodes.zig `Hooks`), after `v8_Isolate_SetNodeWrappers`; `shared` is
+/// what it reads and writes of the isolate's record from here.
+pub extern fn v8_Isolate_SetYoungNodes(isolate: *Isolate, hooks: *const @import("young_nodes.zig").Hooks, shared: *@import("young_nodes.zig").Shared) bool;
+/// `v8_NodeWrapper_MakePlain` of a wrapper that has no handle until a collection finds it alive: `young` is its anchor, or null when it
+/// has its handle all the same. False, with nothing done, when no young collection would ask about it. Every step may collect.
+pub extern fn v8_NodeWrapper_MakeYoung(isolate: *Isolate, prepared: *const Object, slot: *anyopaque, young: *?*@import("v8_layout.zig").NodeAnchor) bool;
+/// The wrappers of `anchors`, `n` of them, have their handles from here; nothing for one that has it. Nothing collects.
+pub extern fn v8_NodeWrappers_Settle(isolate: *Isolate, anchors: [*]const *@import("v8_layout.zig").NodeAnchor, n: usize) void;
+/// Debug builds: a weak handle of V8's in `shadow`, of the wrapper that the node's `slot` holds (`v8_YoungObjects_Unshadow` ends it).
+pub extern fn v8_NodeWrapper_Shadow(isolate: *Isolate, slot: *anyopaque, shadow: *usize) void;
+/// Debug builds: whether the object at `address` is a young one, and what `Object::Clone` makes of `prepared`'s, of which nobody has changed
+/// anything yet.
+pub extern fn v8_Debug_IsCopy(isolate: *Isolate, prepared: *const Object, address: usize) bool;
+/// `v8_NodeWrapper_TakeReceiver` as `v8_NodeWrapper_MakeYoung`.
+pub extern fn v8_NodeWrapper_TakeYoung(info: *const FunctionCallbackInfo, slot: *anyopaque, young: *?*@import("v8_layout.zig").NodeAnchor) bool;
+/// Debug builds: whether the object at `address` is the young wrapper of the node whose slot is `slot` and, with `prepared`, a copy of its
+/// object.
+pub extern fn v8_Debug_IsYoungWrapper(isolate: *Isolate, prepared: ?*const Object, address: usize, slot: *anyopaque) bool;
+
 /// The object V8 made for the construct call `info` is the wrapper of the node whose empty slot `slot` is (plain_node_wrap.takeReceiver).
 pub extern fn v8_NodeWrapper_TakeReceiver(info: *const FunctionCallbackInfo, slot: *anyopaque) void;
 
@@ -4514,12 +4564,14 @@ pub extern fn v8_test_Isolate_MinorGC(isolate: *Isolate, n: u32) void;
 /// allocation they are too few for begins a young collection. Whole words;
 /// false when `room` cannot be reached.
 pub extern fn v8_test_Isolate_LeaveYoung(isolate: *Isolate, room: u32) bool;
-/// tests/v8/every_allocation.zig: `isolate`, the current one, collects at the
-/// `place`th place from here on where the adapter asks V8 for memory
-/// (collects.h) - everything, or its young generation - and with 0 at none.
-/// How many places were left to the one that it was told before: 0 when that
-/// one has come.
-pub extern fn v8_test_Isolate_CollectAt(isolate: *Isolate, place: u32, full: bool) u32;
+/// engine.collectAtPlace and tests/v8/every_allocation.zig: `isolate`, the
+/// current one, collects at the `place`th place from here on where the adapter
+/// asks V8 for memory (collects.h) - everything, or its young generation - and
+/// with 0 at none. How many places were left to the one that it was told
+/// before: 0 when that one has come, and always in a build that has no places.
+pub extern fn v8_Isolate_CollectAt(isolate: *Isolate, place: u32, full: bool) u32;
+/// The same, and V8 begins to mark for a full collection there, beside the page's script.
+pub extern fn v8_test_Isolate_MarkAt(isolate: *Isolate, place: u32) u32;
 /// tests/v8/wr8_anchor_free_test.zig: a full collection V8 does not force
 /// (critical memory pressure), after which the C++ heap sweeps lazily; whether
 /// the C++ heap is still collecting when it returns.
@@ -5441,15 +5493,23 @@ pub extern fn v8_Isolate_SetNativeErrorInstancePredicate(isolate: *Isolate, pred
 
 /// [system_time_zone] An ICU time zone that a host named to an isolate, which keeps it until it ends.
 pub const TimeZone = opaque {};
-/// The zone that `identifier` names; null when ICU knows none by it. The isolate is entered, here and in the two below.
+/// [default_locale] A locale's BCP 47 tag, which a host named to an isolate in the same way.
+pub const LocaleTag = opaque {};
+/// What a tab, or a worker, has in the place of the machine's; null: the machine's own. v8_wrapper.cpp Region.
+pub const Region = extern struct { zone: ?*const TimeZone = null, locale: ?*const LocaleTag = null };
+/// The zone that `identifier` names; null when ICU knows none by it. The isolate is entered, here and in all below.
 pub extern fn v8_Isolate_TimeZoneNamed(isolate: *Isolate, identifier: [*]const u8, length: usize) ?*const TimeZone;
+/// The locale that `name` names, as BCP 47 or as ICU writes it; null for what names none.
+pub extern fn v8_Isolate_LocaleNamed(isolate: *Isolate, name: [*]const u8, length: usize) ?*const LocaleTag;
 /// `zone` is every realm's of the isolate, `realm` among them; null: the machine's.
 pub extern fn v8_Isolate_SetSystemTimeZone(isolate: *Isolate, realm: *Context, zone: ?*const TimeZone) void;
-/// `of_realm` says the zone of a realm (context_manager.ContextEntry), false for one of no tab; null: no tab has one of its
-/// own. Called again whenever a tab's changed.
-pub extern fn v8_Isolate_SetTimeZoneOfRealm(isolate: *Isolate, of_realm: ?*const fn (realm_entry: *anyopaque, zone: *?*const TimeZone) callconv(.c) bool) void;
-/// How often V8 or the adapter asked a realm of the isolate for its zone; for tests.
-pub extern fn v8_Debug_TimeZoneAsks(isolate: *Isolate) u64;
+/// `locale` is every realm's of the isolate; null: the machine's.
+pub extern fn v8_Isolate_SetDefaultLocale(isolate: *Isolate, locale: ?*const LocaleTag) void;
+/// `of_realm` says what the tab of a realm (context_manager.ContextEntry) has, false for one of no tab; null: no tab has
+/// anything of its own. Called again whenever a tab's changed.
+pub extern fn v8_Isolate_SetRegionOfRealm(isolate: *Isolate, of_realm: ?*const fn (realm_entry: *anyopaque, region: *Region) callconv(.c) bool) void;
+/// How often V8 or the adapter asked a realm of the isolate for what its tab has; for tests.
+pub extern fn v8_Debug_RegionAsks(isolate: *Isolate) u64;
 
 /// Remove HostPromiseRejectionTracker from `isolate` alone.
 pub extern fn v8_Isolate_ClearProtocolPromiseRejectCallback(isolate: *Isolate) void;

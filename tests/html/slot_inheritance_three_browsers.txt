@@ -1,0 +1,37 @@
+option in a select | content-box 0px 1 1 z f
+optgroup in a select | content-box 0px 1 1 z f
+hr in a select | content-box 0px 1 1 z f
+option in a list box | content-box 0px 1 1 z f
+div in a list box | content-box 0px 1 1 z f
+option, base-select | content-box 0px 1 1 z f
+button, base-select | content-box 0px 1 1 z f
+summary | content-box 0px 1 1 z f
+second summary | content-box 0px 1 1 z f
+p in a details | content-box 0px 1 1 z f
+p in a closed details | content-box 0px 1 1 z f
+details in a details | content-box 0px 1 1 z f
+before a summary | content-box 0px 1 1 z f
+span in a summary | border-box 7px 0.5 7 q f
+summary in a div | border-box 7px 0.5 7 q f
+option in a div in a select | border-box 7px 0.5 7 q f
+p in a fieldset | border-box 7px 0.5 7 q f
+legend | border-box 7px 0.5 7 q f
+span in a button | border-box 7px 0.5 7 q f
+option in a datalist | border-box 7px 0.5 7 q f
+p in a dialog | border-box 7px 0.5 7 q f
+div details div | border-box 7px 0.5 7 q f | content-box 0px 1 1 z f | border-box 7px 0.5 7 q f
+details div details | content-box 0px 1 1 z f | border-box 7px 0.5 7 q f | content-box 0px 1 1 z f
+it moves | border-box 7px 0.5 7 q f | content-box 0px 1 1 z f | border-box 7px 0.5 7 q f
+its parent changes | content-box 0px 1 1 z f | content-box 0px 1 1 z f rgb(1, 2, 3) | content-box 0px 1 1 z 
+from a keyframe | 0px | 7px
+how wide a box is | 140 | 100
+display: inherit, block | contents | block | block
+display: inherit, flex | contents | block | block
+display: inherit, grid | contents | block | block
+display: inherit, contents | contents | block | block
+display: inherit in a select | contents | contents
+the first summary is another one | contents block | contents | contents block | block contents
+grid: the span, and a summary that is inline | inline 0px | block auto
+flex: the span, and a summary that is inline | inline 0px | block auto
+contents in a grid: the span, and a summary that is inline | inline 0px | block auto
+contents in a flex container: the span, and a summary that is inline | inline 0px | block auto

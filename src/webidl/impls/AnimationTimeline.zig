@@ -54,10 +54,11 @@ pub fn get_currentTime(instance: *runtime.Instance) anyerror!?typedefs.CSSNumber
     return .{ .double = time };
 }
 
-/// Getter for duration (Web Animations 2): a document timeline has none.
+/// Web Animations 2 2.3: the duration of a timeline that goes with the time is unresolved, and of one that goes by how far something is
+/// scrolled or moved "100%" - a ScrollTimeline's, which a ViewTimeline is, and a PointerTimeline's.
 pub fn get_duration(instance: *runtime.Instance) anyerror!?typedefs.CSSNumberish {
-    _ = instance;
-    return null;
+    if (instance.stateAs(interfaces.ScrollTimeline.State) == null and instance.stateAs(interfaces.PointerTimeline.State) == null) return null;
+    return .{ .cssnumeric_value = try interfaces.CSSUnitValue.call_constructor(instance.ctx, 100, "percent") };
 }
 
 /// Operation: play (Web Animations 2 6.2): a new Animation with this

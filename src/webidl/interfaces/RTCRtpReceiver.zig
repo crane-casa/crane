@@ -264,6 +264,13 @@ pub const RTCRtpReceiver = struct {
         "call_getStats",
     };
 
+    /// Operations whose result is an array or an object that the browser makes
+    /// (by itself or in a promise): an isolated world gets one of its own.
+    pub const made_results = .{
+        .{ "call_getSynchronizationSources", .sequence },
+        .{ "call_getContributingSources", .sequence },
+    };
+
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta

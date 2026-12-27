@@ -152,13 +152,7 @@ fn isRequired(schema: std.json.ObjectMap, name: []const u8) bool {
     return false;
 }
 
-fn utf16Length(text: []const u8) usize {
-    const view = std.unicode.Utf8View.init(text) catch return text.len;
-    var it = view.iterator();
-    var n: usize = 0;
-    while (it.nextCodepoint()) |cp| n += if (cp >= 0x10000) 2 else 1;
-    return n;
-}
+const utf16Length = @import("infra").wtf8.codeUnitLength;
 
 test "zod's checks and messages: required, types, integers, bounds, enums, unknown keys" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);

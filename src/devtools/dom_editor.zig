@@ -111,6 +111,8 @@ pub const Editor = struct {
     /// `patch` makes the change with the nested editor it is given and
     /// answers the node that took `node`'s place (null: none).
     pub fn setOuterHTML(self: *Editor, node: *runtime.Instance, context: anytype, comptime patch: fn (@TypeOf(context), *Editor, *runtime.Instance) Error!?*runtime.Instance) Error!?*runtime.Instance {
+        self.history.begin();
+        defer self.history.done();
         const action = try self.make(.{ .set_outer_html = .{ .history = .{ .allocator = self.allocator } } });
         var nested: Editor = .{ .allocator = self.allocator, .history = &action.kind.set_outer_html.history };
         const new_node = patch(context, &nested, node) catch |err| {
@@ -159,6 +161,8 @@ fn failureOf(err: anyerror, operation: Operation) Failure {
 /// One undoable edit (InspectorHistory::Action and DOMEditor's actions).
 pub const Action = struct {
     kind: Kind,
+    /// The next one that a history has let go of (History.let_go).
+    next_gone: ?*Action = null,
 
     pub const Kind = union(enum) {
         remove_child: RemoveChild,
@@ -363,15 +367,60 @@ pub const History = struct {
     actions: std.ArrayListUnmanaged(*Action) = .empty,
     /// after_last_action_index_.
     after_last: usize = 0,
+    /// What works with the history (`begin`): a page's script may stand in an
+    /// edit of its client, at a breakpoint, and other commands come meanwhile.
+    working: u32 = 0,
+    /// The actions that went while something worked with the history: one of
+    /// them may be what it works with. Destroyed with the last `done`.
+    let_go: ?*Action = null,
+    /// `end` has been while something worked with it.
+    ended: bool = false,
+    /// How often `actions` has changed.
+    changes: u64 = 0,
 
     pub fn deinit(self: *History) void {
         self.reset();
         self.actions.deinit(self.allocator);
     }
 
+    /// Work with the history from here to `done`.
+    pub fn begin(self: *History) void {
+        self.working += 1;
+    }
+
+    /// The history may be freed here (`end`).
+    pub fn done(self: *History) void {
+        self.working -= 1;
+        if (self.working != 0) return;
+        while (self.let_go) |action| {
+            self.let_go = action.next_gone;
+            action.destroy(self.allocator);
+        }
+        if (self.ended) self.end();
+    }
+
+    /// Free a history that was made by itself: now, or when nothing works with it any more.
+    pub fn end(self: *History) void {
+        if (self.working != 0) {
+            self.ended = true;
+            return self.reset();
+        }
+        const allocator = self.allocator;
+        self.deinit();
+        allocator.destroy(self);
+    }
+
+    fn letGo(self: *History, action: *Action) void {
+        if (self.working == 0) return action.destroy(self.allocator);
+        action.next_gone = self.let_go;
+        self.let_go = action;
+    }
+
     /// InspectorHistory::Perform: the action performs itself, then is
     /// appended - dropping whatever was undone after the last done one.
     pub fn perform(self: *History, editor: *Editor, action: *Action) Error!void {
+        self.begin();
+        defer self.done();
         action.perform(editor) catch |err| {
             action.destroy(self.allocator);
             return err;
@@ -381,7 +430,8 @@ pub const History = struct {
 
     /// AppendPerformedAction (no action merges: DOMEditor's have no MergeId).
     pub fn append(self: *History, action: *Action) Allocator.Error!void {
-        for (self.actions.items[self.after_last..]) |undone| undone.destroy(self.allocator);
+        self.changes += 1;
+        for (self.actions.items[self.after_last..]) |undone| self.letGo(undone);
         self.actions.shrinkRetainingCapacity(self.after_last);
         self.actions.append(self.allocator, action) catch |err| {
             action.destroy(self.allocator);
@@ -398,12 +448,18 @@ pub const History = struct {
     }
 
     /// InspectorHistory::Undo: back past marks, then each action back to the
-    /// previous mark (included). A failed undo resets the history.
+    /// previous mark (included). A failed undo resets the history. One that
+    /// another command changed the history under ends there.
     pub fn undo(self: *History, editor: *Editor) Error!void {
+        self.begin();
+        defer self.done();
         while (self.after_last > 0 and self.actions.items[self.after_last - 1].kind == .mark) self.after_last -= 1;
         while (self.after_last > 0) {
             const action = self.actions.items[self.after_last - 1];
-            action.undo(editor) catch |err| {
+            const before = .{ self.changes, self.after_last };
+            const undone = action.undo(editor);
+            if (!std.meta.eql(before, .{ self.changes, self.after_last })) return undone;
+            undone catch |err| {
                 self.reset();
                 return err;
             };
@@ -414,10 +470,15 @@ pub const History = struct {
 
     /// InspectorHistory::Redo.
     pub fn redo(self: *History, editor: *Editor) Error!void {
+        self.begin();
+        defer self.done();
         while (self.after_last < self.actions.items.len and self.actions.items[self.after_last].kind == .mark) self.after_last += 1;
         while (self.after_last < self.actions.items.len) {
             const action = self.actions.items[self.after_last];
-            action.redo(editor) catch |err| {
+            const before = .{ self.changes, self.after_last };
+            const redone = action.redo(editor);
+            if (!std.meta.eql(before, .{ self.changes, self.after_last })) return redone;
+            redone catch |err| {
                 self.reset();
                 return err;
             };
@@ -428,7 +489,8 @@ pub const History = struct {
 
     /// InspectorHistory::Reset: every action - and every node it held - goes.
     pub fn reset(self: *History) void {
-        for (self.actions.items) |action| action.destroy(self.allocator);
+        self.changes += 1;
+        for (self.actions.items) |action| self.letGo(action);
         self.actions.clearRetainingCapacity();
         self.after_last = 0;
     }

@@ -26,7 +26,8 @@ const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
 const engine = @import("engine");
 const TaskSink = runtime.TaskSink;
-const TimeZoneName = @import("html_core").window.host_overrides.TimeZoneName;
+const Region = @import("html_core").window.host_overrides.Region;
+const BlockingWait = @import("fetch").internal.BlockingWait;
 
 const log = std.log.scoped(.worker_link);
 
@@ -99,13 +100,22 @@ pub const WorkerLink = struct {
     /// worker the one that started it; 0 for a service worker, which is of none.
     /// Set before the registry has the link.
     tab: u64 = 0,
-    /// The time zone that a client gave that tab (html.emulated_time_zone); null:
-    /// the machine's. Under `time_zone_lock`, which is held for the copy only.
-    time_zone: ?TimeZoneName = null,
-    time_zone_lock: std.Io.Mutex = .init,
-    /// The worker's agent was given one, the last time that it looked
-    /// (`takeTimeZone`). The worker's thread only.
+    /// The time zone and the locale that a client gave that tab
+    /// (html.emulated_region). Under `region_lock`, which is held for the copy only.
+    region: Region = .{},
+    region_lock: std.Io.Mutex = .init,
+    /// The worker's agent was given one of its own, the last time that it looked
+    /// (`takeRegion`). The worker's thread only.
     has_time_zone: bool = false,
+    has_locale: bool = false,
+    /// Whether a client has taken that tab off line (html.emulated_network). Any
+    /// thread; the worker's script does not see it before its own thread has looked
+    /// (`network_listener`).
+    tab_off_line: std.atomic.Value(bool) = .init(false),
+    /// Who looks, in a task of the worker's loop, when `tab_off_line` or what the
+    /// worker's own DevTools sessions say has changed (`networkChanged`). Set and read on
+    /// the worker's thread only.
+    network_listener: ?struct { context: *anyopaque, changed: *const fn (context: *anyopaque) void } = null,
 
     /// Protects `terminate_listener`. Held while the listener runs, so a
     /// `setTerminateListener` returns only once no call of the old one is
@@ -123,6 +133,10 @@ pub const WorkerLink = struct {
     /// web_worker_fetch_context.h SetTerminateSyncLoadEvent; Chromium,
     /// BSD-3: the design, not the code; lane cdpworker1 F3c2a).
     terminate_listener: ?TerminateListener = null,
+    /// What the thread waits in while it fetches and nothing else of it runs
+    /// (importScripts(), a synchronous XMLHttpRequest, a module worker's
+    /// imports; the script of a service worker's job): `terminate` ends it.
+    blocking: BlockingWait = .{},
 
     /// Protects `thread`.
     thread_lock: std.Io.Mutex = .init,
@@ -229,42 +243,67 @@ pub const WorkerLink = struct {
         return self.agent;
     }
 
-    /// The tab's time zone changed: the worker's agent takes it between two of its
-    /// tasks. Any thread; under the registry's lock.
-    pub fn setTimeZone(self: *WorkerLink, zone: ?TimeZoneName) void {
+    /// The tab's time zone or its locale changed: the worker's agent takes them
+    /// between two of its tasks. Any thread; under the registry's lock.
+    pub fn setRegion(self: *WorkerLink, region: Region) void {
         {
-            std.Io.Threaded.mutexLockUncancelable(&self.time_zone_lock);
-            defer std.Io.Threaded.mutexUnlock(&self.time_zone_lock);
-            self.time_zone = zone;
+            std.Io.Threaded.mutexLockUncancelable(&self.region_lock);
+            defer std.Io.Threaded.mutexUnlock(&self.region_lock);
+            self.region = region;
         }
         // No reference of its own (WorkerRegistry.collectUnderPressure says why).
-        _ = self.worker_sink.post(.{ .run = takeTimeZoneTask, .drop = noop, .data = self, .source = .internal });
+        _ = self.worker_sink.post(.{ .run = takeRegionTask, .drop = noop, .data = self, .source = .internal });
     }
 
-    pub fn timeZone(self: *WorkerLink) ?TimeZoneName {
-        std.Io.Threaded.mutexLockUncancelable(&self.time_zone_lock);
-        defer std.Io.Threaded.mutexUnlock(&self.time_zone_lock);
-        return self.time_zone;
+    pub fn regionNow(self: *WorkerLink) Region {
+        std.Io.Threaded.mutexLockUncancelable(&self.region_lock);
+        defer std.Io.Threaded.mutexUnlock(&self.region_lock);
+        return self.region;
     }
 
-    /// The worker's agent has the tab's time zone from here: before its script
-    /// runs, and whenever it changed. The worker's own thread.
-    pub fn takeTimeZone(self: *WorkerLink) void {
-        if (comptime engine.capabilities.system_time_zone == .unsupported) return;
+    /// The worker's agent has the tab's time zone and its locale from here: before its
+    /// script runs, and whenever one changed. The worker's own thread.
+    pub fn takeRegion(self: *WorkerLink) void {
         const agent = self.agentOnOwnThread() orelse return;
-        const zone = self.timeZone();
-        if (zone == null and !self.has_time_zone) return;
-        engine.setSystemTimeZone(agent, null, if (zone) |*name| name.slice() else null) catch |err| {
-            // The tab's agent took it.
-            log.warn("a worker keeps the time zone that it has: {s}", .{@errorName(err)});
-            return;
+        const region = self.regionNow();
+        if (comptime engine.capabilities.system_time_zone != .unsupported) if (region.time_zone != null or self.has_time_zone) {
+            if (engine.setSystemTimeZone(agent, null, if (region.time_zone) |*name| name.slice() else null)) |_| {
+                self.has_time_zone = region.time_zone != null;
+            } else |err| {
+                // The tab's agent took it.
+                log.warn("a worker keeps the time zone that it has: {s}", .{@errorName(err)});
+            }
         };
-        self.has_time_zone = zone != null;
+        if (comptime engine.capabilities.default_locale != .unsupported) if (region.locale != null or self.has_locale) {
+            if (engine.setDefaultLocale(agent, null, if (region.locale) |*name| name.slice() else null)) |_| {
+                self.has_locale = region.locale != null;
+            } else |err| {
+                log.warn("a worker keeps the locale that it has: {s}", .{@errorName(err)});
+            }
+        };
     }
 
-    fn takeTimeZoneTask(data: ?*anyopaque) void {
+    fn takeRegionTask(data: ?*anyopaque) void {
         const self: *WorkerLink = @ptrCast(@alignCast(data.?));
-        self.takeTimeZone();
+        self.takeRegion();
+    }
+
+    /// The tab went off line or came back: the worker hears of it between two of its
+    /// tasks. Any thread; under the registry's lock.
+    pub fn setTabOffLine(self: *WorkerLink, off_line: bool) void {
+        self.tab_off_line.store(off_line, .release);
+        self.networkChanged();
+    }
+
+    /// The worker looks again whether it is on line, in a task of its own. Any thread.
+    pub fn networkChanged(self: *WorkerLink) void {
+        // No reference of its own, as `setRegion`'s.
+        _ = self.worker_sink.post(.{ .run = networkTask, .drop = noop, .data = self, .source = .networking });
+    }
+
+    fn networkTask(data: ?*anyopaque) void {
+        const self: *WorkerLink = @ptrCast(@alignCast(data.?));
+        if (self.network_listener) |listener| listener.changed(listener.context);
     }
 
     /// HTML "terminate a worker", the steps that reach the worker's thread,
@@ -283,6 +322,7 @@ pub const WorkerLink = struct {
         // so the listener refuses to hold anything more - a worker closing
         // by its own close() may still be waiting in one.
         self.callTerminateListener();
+        self.blocking.end();
         // The agent ends for good, as a tab's does (BrowserHost.endPages): a
         // worker that called close() runs its script on to its end, which
         // may never come, and one abort may end no more than a callback that

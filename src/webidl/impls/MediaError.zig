@@ -26,6 +26,7 @@ pub fn deinit(_: *runtime.Instance) void {}
 pub fn get_code(instance: *runtime.Instance) anyerror!u16 {
     return instance.getState(State).own.code;
 }
+// spec: "If no additional information is available beyond that provided by the error code, the message must be set to the empty string" (HTML 4.8.11.1).
 pub fn get_message(_: *runtime.Instance) anyerror!runtime.DOMString {
     // No details beyond the code: the spec requires the empty string.
     return .initEmpty();

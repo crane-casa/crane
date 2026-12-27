@@ -58,7 +58,7 @@ pub fn call_configure(instance: *runtime.Instance, configuration: dictionaries.G
     return error.NotImplemented;
 }
 
-/// Operation: getConfiguration
+// not yet: #264
 pub fn call_getConfiguration(instance: *runtime.Instance) anyerror!?dictionaries.GPUCanvasConfiguration {
     _ = instance;
     return null;

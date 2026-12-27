@@ -73,7 +73,7 @@ fn measure(context: *Instance, state: *Context2D, text: []const u8) !Metrics {
         const shown = try withSpaces(allocator, text);
         defer if (shown.ptr != text.ptr) allocator.free(shown);
         // 3 and 8. (4-6: no language has figures of its own here.)
-        const style = try dom.canvas_2d.textStyle(state);
+        const style = try dom.canvas_2d.textStyle(state, documentOf(context));
         const measured = platform.textInk(browser, style, shown) orelse return .{};
         // 10. "The anchor point": how far it is from where the text begins, and how high over the alphabetic baseline.
         const x: f64 = switch (state.drawing.text_align) {
@@ -110,6 +110,12 @@ fn measure(context: *Instance, state: *Context2D, text: []const u8) !Metrics {
             .ideographicBaseline = 0 - measured.descent - y,
         };
     }
+}
+
+/// The document whose fonts the text may have ("font style source object", 4.12.5.1.4): the canvas's, or that of the window which has an OffscreenCanvas.
+fn documentOf(context: *Instance) ?*dom.NodeBase {
+    const document = if (dom.canvas_2d.elementOf(context)) |canvas| (interfaces.Node.get_ownerDocument(canvas) catch null) else dom.animations.registry.documentOfRealm(context.ctx);
+    return dom.instance_bridge.getNodeBase(document orelse return null);
 }
 
 /// "Replace all ASCII whitespace in text with U+0020 SPACE characters." `text` itself where there is none, else a copy.

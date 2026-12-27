@@ -174,7 +174,7 @@ pub const ActionsRun = struct {
 
     fn arm(self: *ActionsRun, delay_ms: f64) bool {
         const timer = self.timer orelse return false;
-        const ms: u64 = if (delay_ms <= 0) 0 else @intFromFloat(@ceil(delay_ms));
+        const ms = std.math.lossyCast(u64, @ceil(delay_ms));
         self.timer_id = timer.setTimeout(ms, &timerFired, self);
         return true;
     }

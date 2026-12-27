@@ -104,6 +104,7 @@ const char *crane_c_status_name(crane_status status) {
     case CRANE_ERR_NO_SUCH_DIALOG: return "CRANE_ERR_NO_SUCH_DIALOG";
     case CRANE_ERR_USER_PROMPT_OPEN: return "CRANE_ERR_USER_PROMPT_OPEN";
     case CRANE_ERR_CLOSE_CANCELED: return "CRANE_ERR_CLOSE_CANCELED";
+    case CRANE_ERR_PROFILE_TOO_NEW: return "CRANE_ERR_PROFILE_TOO_NEW";
     }
     return "(an unknown status)";
 }

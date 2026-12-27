@@ -2468,6 +2468,10 @@ pub fn finishOperation(
     /// platform object it returns whose wrap fails is the binding's to free
     /// (`releaseFailedFreshResult`).
     comptime fresh: bool,
+    /// What the browser made as its result (codegen's `made_results`), for a
+    /// call from another world. No comptime parameter: the operations of one
+    /// result type share this function.
+    made: protocol_worlds.Made,
 ) !?*v8.Value {
     // Determine the payload type (unwrap error union if needed) for cleanup
     // Determine the payload type (unwrap error union and optional if needed) for cleanup
@@ -2611,7 +2615,7 @@ pub fn finishOperation(
     // for object creation - asked of the frame only by the results made in
     // it (a union's or a dictionary's object): a void, a wrapper or a handle
     // makes no context (perf3 phase 1b: every void operation made one).
-    return try convertReturnValue(ReturnType, byte_string, zig_result, allocator, isolate, frame, result_owned, instance.ctx, fresh);
+    return try convertReturnValue(ReturnType, byte_string, zig_result, allocator, isolate, frame, result_owned, instance.ctx, fresh, made);
 }
 
 /// Convert Zig return value to V8 Value
@@ -2628,6 +2632,8 @@ pub fn convertReturnValue(
     gate_realm: ?runtime.Context,
     /// The operation is [NewObject] (`finishOperation`).
     comptime fresh: bool,
+    /// What the browser made as its result (`finishOperation`).
+    made: protocol_worlds.Made,
 ) !?*v8.Value {
     // `allocator` is only passed on, to the recursive calls below.
 
@@ -2646,7 +2652,7 @@ pub fn convertReturnValue(
     // Handle error union - unwrap it
     if (type_info == .error_union) {
         const PayloadType = type_info.error_union.payload;
-        return convertReturnValue(PayloadType, byte_string, result, allocator, isolate, frame, owned, gate_realm, fresh);
+        return convertReturnValue(PayloadType, byte_string, result, allocator, isolate, frame, owned, gate_realm, fresh, made);
     }
 
     // Handle void return
@@ -2663,7 +2669,7 @@ pub fn convertReturnValue(
     if (type_info == .optional) {
         if (result) |value| {
             const ChildType = type_info.optional.child;
-            return convertReturnValue(ChildType, false, value, allocator, isolate, frame, owned, gate_realm, fresh);
+            return convertReturnValue(ChildType, false, value, allocator, isolate, frame, owned, gate_realm, fresh, made);
         } else {
             owned.* = true;
             return @ptrCast(v8.v8_Null(isolate));
@@ -2752,8 +2758,10 @@ pub fn convertReturnValue(
             // an object of another isolated world than the operation's
             // (protocol_worlds.acrossWorlds; Blink's WorldSafeV8Reference):
             // then its value in this world, the impl's handle released (the
-            // binding's, `owned`). THE FAST PATH: a Browser with no world -
-            // one branch, two loads, no lookup.
+            // binding's, `owned`), and for an array or an object that the
+            // browser made (`made`) one of this world's, with each part as it
+            // is there. THE FAST PATH: a Browser with no world - one branch,
+            // two loads, no lookup.
             .handle => |h| blk: {
                 if (gate_realm) |realm| if (protocol_worlds.realmMayHaveWorlds(realm)) {
                     if (frame.currentContext()) |current| {
@@ -2761,7 +2769,7 @@ pub fn convertReturnValue(
                         // could not be recorded fails the operation, the
                         // impl's handle released with it (lane traceerr1,
                         // ruling traceerr1-4).
-                        const across = protocol_worlds.acrossWorlds(isolate, @ptrCast(@alignCast(h.ptr)), current) catch |err| {
+                        const across = protocol_worlds.resultAcrossWorlds(isolate, @ptrCast(@alignCast(h.ptr)), current, made) catch |err| {
                             v8.v8_Global_Dispose(@ptrCast(@alignCast(h.ptr)));
                             return err;
                         };
@@ -2840,7 +2848,7 @@ pub fn convertReturnValue(
                 if (frame.currentContext()) |current| {
                     // A promise is mirrored, never wrapped: acrossWorlds'
                     // OutOfMemory (a platform object's) cannot come here.
-                    if (try protocol_worlds.acrossWorlds(isolate, @ptrCast(@alignCast(result.handle)), current)) |converted| {
+                    if (try protocol_worlds.resultAcrossWorlds(isolate, @ptrCast(@alignCast(result.handle)), current, made)) |converted| {
                         owned.* = true;
                         return converted;
                     }

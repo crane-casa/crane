@@ -26,6 +26,7 @@ const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const invariant = @import("invariant");
 const css = @import("css");
+const sheet_says = @import("sheet_says.zig");
 const selector = @import("selector");
 const rules = @import("rules.zig");
 
@@ -255,18 +256,19 @@ const Reader = struct {
             parsed = try selectorOf(&options, prelude) orelse return self.dropped(brace + 1);
         }
         errdefer if (parsed) |read| rules.freeSelector(a, read);
-        if (options.later) |later| if (css.block_text.laterEnd(self.text, brace + 1)) |close| if (close != brace + 1) {
+        if (options.later) |later| if (css.block_text.laterEnd(self.text, brace + 1)) |close| if (close.at != brace + 1) {
             const source = try later.hold(&options.parse);
-            const rule = self.makeLater(&options, prelude, counts, &parsed, source, brace + 1, close) catch |err| {
+            const rule = self.makeLater(&options, prelude, counts, &parsed, source, brace + 1, close.at) catch |err| {
                 source.unref();
                 return err;
             } orelse {
                 source.unref();
-                return .{ .dropped = close + 1 };
+                return .{ .dropped = close.at + 1 };
             };
+            rule.data.style.block.kind.animated = close.remembers;
             // (A rule in another is held to its tokens with that one.)
-            if (comptime builtin.mode == .debug) if (options.nesting == null) self.checkLater(&options, self.text[at .. close + 1], rule);
-            return .{ .rule = .{ .rule = rule, .end = close + 1 } };
+            if (comptime builtin.mode == .debug) if (options.nesting == null) self.checkLater(&options, self.text[at .. close.at + 1], rule);
+            return .{ .rule = .{ .rule = rule, .end = close.at + 1 } };
         };
 
         self.depth += 1;
@@ -449,6 +451,8 @@ const Reader = struct {
         const style = &rule.data.style;
         const unread = style.block;
         defer style.block = unread;
+        const asked: css.declarations.Says = .{ .loads = true, .animates = true, .remembers = true };
+        const said = sheet_says.ofRule(rule, asked);
         var room: [8 * 1024]u8 = undefined;
         var first: std.heap.BufferFirstAllocator = .init(&room, options.parse.allocator);
         const its = rule.unread().?.*;
@@ -460,11 +464,7 @@ const Reader = struct {
         const close = other.declarationsAt(&own, its.from) catch return;
         invariant.assert(close == its.to, @src());
         style.block = other.declared;
-        invariant.assert(!@import("resource_loading.zig").ruleMayHaveResources(rule), @src());
-        for (other.declared.entries.items) |*entry| {
-            invariant.assert(!entry.animates() or css.block_text.mayAnimate(self.text[its.from..its.to]), @src());
-            invariant.assert(!entry.remembers() or css.block_text.mayRemember(self.text[its.from..its.to]), @src());
-        }
+        invariant.assert(!said.loads and sheet_says.ofBlock(&other.declared, asked).without(said).isNone(), @src());
         self.check(options, text, rule);
     }
 

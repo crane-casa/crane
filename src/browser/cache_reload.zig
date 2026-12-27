@@ -18,6 +18,7 @@ const Allocator = std.mem.Allocator;
 const dom = @import("dom");
 const fetch = @import("fetch");
 const html_mod = @import("html");
+const interfaces = @import("interfaces");
 const runtime = @import("runtime");
 const observer = html_mod.navigation.observer;
 const InternalRequest = fetch.internal.InternalRequest;
@@ -106,10 +107,22 @@ pub const CacheReloads = struct {
             .committed => if (milestone.navigation_id == reload.navigations.items[0]) {
                 reload.loading = true;
             } else self.end(reload.tab),
-            // The page's load event is over, or the reload is.
-            .aborted, .stopped_loading, .navigable_destroyed => self.end(reload.tab),
+            // The page's load event is over, or the reload is. Its icon is
+            // still to be asked for.
+            .stopped_loading => {
+                if (reload.loading) self.loaded(reload.tab);
+                self.end(reload.tab);
+            },
+            .aborted, .navigable_destroyed => self.end(reload.tab),
             else => {},
         }
+    }
+
+    /// The document that `tab` has reloaded so has loaded.
+    fn loaded(self: *CacheReloads, tab: u64) void {
+        const window = self.browser().traversableWindow(tab) orelse return;
+        const document = interfaces.Window.get_document(window) catch return;
+        html_mod.icon_loading.reloadedPastCache(document);
     }
 
     /// Whether a reload of `tab` waits for its turn in the tab's history.

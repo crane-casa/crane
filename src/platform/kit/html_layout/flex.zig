@@ -269,7 +269,8 @@ pub fn keepMeasure(ctx: *const block.Context, index: Index, offer: *const block.
         .placed = placed,
         .width = box.width,
         .height = box.height,
-        .contents = if (style_mod.holdsHeight(box.style)) @max(0, box.style.contain_intrinsic_height) else record.contents.height,
+        // (A fieldset's have its legend above them: so high is it of itself, and at the least.)
+        .contents = if (style_mod.holdsHeight(box.style)) @max(0, box.style.contain_intrinsic_height) else record.contents.height + ctx.tree.legendRoom(index),
         .baseline = box.baseline,
     });
 }
@@ -348,7 +349,7 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
         tree.itemOf(index).?.measured_in = 0;
         ctx.measuring = measuring;
         const now = &tree.itemOf(index).?.measured;
-        if (now.width != measured.width or now.height != measured.height or now.contents != measured.contents) return false;
+        if (now.width != measured.width or now.height != measured.height or now.contents != measured.contents or !box_tree.Item.same(now.baseline, measured.baseline)) return false;
     }
     offer.width = box.cache.width;
     offer.height = block.numberOrNull(box.cache.height);
@@ -357,6 +358,7 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
     _ = try block.layoutBlockLevel(ctx, index, offer, .shrink);
     const now = tree.get(index);
     if (now.width != box.width or now.height != box.height or !box_tree.Item.same(now.baseline, box.baseline)) return false;
+    if (tree.itemOf(index).?.lends_line != before.lends_line) return false;
     // The automatic ones are the container's to say.
     now.margin = box.margin;
     return true;
@@ -383,7 +385,7 @@ pub fn isMeasuredOtherwise(tree: *const Tree, index: Index) bool {
 pub fn isStretched(tree: *const Tree, index: Index) bool {
     const box = tree.get(index);
     const style = box.style;
-    if (box.parent == box_tree.none or (style.height.kind != .auto and style.height.kind != .stretch) or box.out_of_flow.isPositioned()) return false;
+    if (box.parent == box_tree.none or (style.height.kind != .auto and style.height.kind != .stretch) or box.out_of_flow.isApart()) return false;
     const container = tree.get(box.parent);
     if (!container.isFlexContainer() or container.style.flex_wrap != .nowrap or !Axes.of(container.style).across) return false;
     if (style.height.kind == .stretch) return true;
@@ -594,7 +596,7 @@ const Flex = struct {
         };
         var count: usize = 0;
         var it = tree.children(index);
-        while (it.next()) |child| count += @intFromBool(!tree.get(child).out_of_flow.isPositioned());
+        while (it.next()) |child| count += @intFromBool(!tree.get(child).out_of_flow.isApart());
         self.items = try allocator.alloc(Item, count);
         var in_order = true;
         var i: usize = 0;
@@ -602,7 +604,7 @@ const Flex = struct {
         while (it.next()) |child| {
             // (A container of items cuts none of them off: one that comes from elsewhere may have been.)
             tree.showAll(child);
-            if (tree.get(child).out_of_flow.isPositioned()) continue;
+            if (tree.get(child).out_of_flow.isApart()) continue;
             _ = try tree.keepItem(ctx.allocator, child);
             self.items[i] = self.describe(child);
             if (self.items[i].order != self.items[0].order) in_order = false;
@@ -790,7 +792,7 @@ const Flex = struct {
         if ((if (self.axes.across) style.height.kind else style.width.kind) == .stretch) {
             item.stretches = true;
             item.fills = true;
-            item.place = .start;
+            if (item.place != .first_baseline) item.place = .start;
         }
         return item;
     }
@@ -969,13 +971,22 @@ const Flex = struct {
                 if (!item.stretches or self.wraps) return null;
                 break :stretched @max(0, (self.height orelse return null) - item.margin[top] - item.margin[bottom] - item.frame_height);
             };
-            return block.withinHeight(style, own, self.height, item.extra_height, self.ofItself(box, item, null));
+            return @max(block.withinHeight(style, own, self.height, item.extra_height, self.ofItself(box, item, null)), self.leastBefore(style, item) orelse 0);
         }
         const own = style_mod.contentSize(style, style.width, self.width, item.extra_width) orelse stretched: {
             if (!item.stretches or self.wraps) return null;
             break :stretched @max(0, (self.width orelse return null) - item.margin[left] - item.margin[right] - item.frame_width);
         };
-        return block.within(style, own, self.width, item.extra_width, self.widthsOf(box, item, null), own);
+        return @max(block.within(style, own, self.width, item.extra_width, self.widthsOf(box, item, null), own), self.leastBefore(style, item) orelse 0);
+    }
+
+    /// The least that the content box of `item` is across the only line, where its least size there is `stretch` and that is definite before the line has its
+    /// size: what the container has room for (CSS Sizing 4 4.2; Chrome 160 and Safari 27.3, and Firefox 162 where the item is stretched).
+    fn leastBefore(self: *const Flex, style: *const LayoutStyle, item: *const Item) ?f64 {
+        const across = self.axes.across;
+        if (self.wraps or (if (across) style.min_height.kind else style.min_width.kind) != .stretch) return null;
+        const room = (if (across) self.height else self.width) orelse return null;
+        return @max(0, room - self.axes.crossOf(&item.margin) - item.crossFrame(self.axes));
     }
 
     /// 9.2 step 3, with the item's contents known if it `asks`.
@@ -1042,9 +1053,12 @@ const Flex = struct {
         const tree = self.ctx.tree;
         const across = self.axes.across;
         const cross = self.crossBefore(box, item);
+        // (One that has no size of its own there is no less than that by its ratio.)
+        const least = if (cross == null) self.leastBefore(box.style, item) else null;
         if (box.replaced != .no) {
             const own = try tree.naturalOf(self.ctx.reader, item.box);
-            const size = replaced.mainSizeOfItem(box, own, self.width, self.height, item.extra_width, item.extra_height, across, cross orelse if (across or self.width != null) null else item.cross - item.frame_width, self.roomFor(item));
+            var size = replaced.mainSizeOfItem(box, own, self.width, self.height, item.extra_width, item.extra_height, across, cross orelse if (across or self.width != null) null else item.cross - item.frame_width, self.roomFor(item));
+            if (least) |other| size = @max(size, replaced.mainSizeOfItem(box, own, self.width, self.height, item.extra_width, item.extra_height, across, other, self.roomFor(item)));
             return .{ .least = size, .most = size, .suggested = size };
         }
         const record = tree.itemOf(item.box).?;
@@ -1063,6 +1077,7 @@ const Flex = struct {
         const basis = if (across) self.height else self.width;
         for ([_]*f64{ &out.least, &out.most, &out.suggested }) |size| {
             size.* = block.heldByRatio(style, size.*, across, basis, item.extra_width, item.extra_height);
+            if (least) |other| size.* = @max(size.*, if (across) block.ratioWidth(style, other, item.extra_width, item.extra_height) else block.ratioHeight(style, other, item.extra_width, item.extra_height).?);
             // One that its contents say (`max-width: min-content`) counts too (Chrome and Firefox).
             const widths = if (across) null else item.widths;
             if (widths == null) continue;
@@ -1072,7 +1087,7 @@ const Flex = struct {
         }
         // 9.2 step 3 B, CSS Sizing 4 4.2: from its other size, but no smaller than its
         // contents need.
-        const other = cross orelse if (across) return out else record.measured.width - item.frame_width;
+        const other = cross orelse if (across) return out else @max(record.measured.width - item.frame_width, least orelse 0);
         const size = if (across) block.ratioWidth(style, other, item.extra_width, item.extra_height) else block.ratioHeight(style, other, item.extra_width, item.extra_height).?;
         return .{ .least = size, .most = size, .suggested = @max(size, out.suggested) };
     }
@@ -1099,6 +1114,8 @@ const Flex = struct {
         const box = self.ctx.tree.get(item.box);
         const style = box.style;
         const own = @max(0, room - self.axes.crossOf(&item.margin) - item.crossFrame(self.axes));
+        // (One whose least size is `stretch` is no less, whatever the largest one is: CSS Sizing 4 4.2, CSS 2 10.4.)
+        if ((if (self.axes.across) style.min_height.kind else style.min_width.kind) == .stretch) return own + item.crossFrame(self.axes);
         if (self.axes.across) return item.frame_height + block.withinHeight(style, own, self.height, item.extra_height, self.ofItself(box, item, item.main));
         return item.frame_width + block.within(style, own, self.width, item.extra_width, self.widthsOf(box, item, item.main), own);
     }
@@ -1623,7 +1640,8 @@ const Flex = struct {
     noinline fn place(self: *Flex, line: *const Line, item: *const Item) void {
         const axes = self.axes;
         const box = self.ctx.tree.get(item.box);
-        const main = if (axes.across) box.width else box.height;
+        // (A fieldset may be higher than it is as an item: it has room for its legend always. The next one is where the item ends, in Chrome 160 and Firefox 162.)
+        const main = if (axes.across) box.width else if (self.ctx.tree.legendRoom(item.box) > 0) item.main + item.frame_height else box.height;
         const cross = if (axes.across) box.height else box.width;
         var margin = item.margin;
         const main_start = axes.mainStart();

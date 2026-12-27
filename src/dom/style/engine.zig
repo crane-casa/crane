@@ -42,6 +42,7 @@ const std = @import("std");
 const sorting = @import("sorting");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
 /// The JavaScript engine protocol: `holdTeardowns`, a TreeStyleReader
@@ -137,6 +138,8 @@ const ResolveError = Error || error{Unsized};
 pub const MediaQueryLists = @import("../live_range_list.zig").LiveList(*runtime.Instance);
 const media_texts = @import("media_texts.zig");
 const text_sheets = @import("text_sheets.zig");
+const sheet_says = @import("sheet_says.zig");
+const Says = sheet_says.Says;
 
 /// The style sheet of an element or a processing instruction that is in the
 /// document, at its owner's place among the others (GitHub #1119).
@@ -712,6 +715,11 @@ pub const StyleEngine = struct {
     /// (`linkColorsChanged`), which are found at the same time. Set at first:
     /// nothing has run it for this document.
     page_colors_dirty: bool = true,
+    /// Whether the animations of the document's drawings declare anything
+    /// (dom.smil.document_animations `settle`), which `prepare` asks before
+    /// it takes the key of a read: `unknown` until then, and since one of them
+    /// came, went, or says another thing.
+    drawings: enum(u8) { unknown, still, animated } = .unknown,
     /// A registered sheet owner moved by DOM "move" (`movingSteps`): it ran
     /// no removing or insertion steps, so `owners` may be out of tree order
     /// until `orderOwners` sorts it - once, at the next read of the list.
@@ -1256,6 +1264,11 @@ pub const StyleEngine = struct {
         return self.active != null;
     }
 
+    /// Whether the document was in quirks mode at its last read of a style.
+    pub fn inQuirksMode(self: *const StyleEngine) callconv(hot) bool {
+        return if (self.active) |*active| active.quirks else false;
+    }
+
     /// A change the style invalidation handled (invalidation.zig): its tree
     /// version move leaves the style tree version, and the next step-16
     /// update walks the marked paths. Unrecorded when the record cannot be
@@ -1762,7 +1775,13 @@ pub const StyleEngine = struct {
     /// an element does when it joins (`addOwner`). They have no owner to say it
     /// for them, and where nobody read a style nobody else did (GitHub #1378).
     pub fn sheetsAdopted(self: *StyleEngine, document: *runtime.Instance, records: []const *SheetRecord) void {
-        for (records) |record| self.sheetJoins(document, record);
+        var open = self.notYetSaid();
+        for (records) |record| {
+            const said = record.says(open);
+            if (said.isNone()) continue;
+            self.noteSaid(document, said);
+            open = self.notYetSaid();
+        }
     }
 
     /// The sheets that the shadow root `root` of `document` adopted are others, or
@@ -2311,6 +2330,7 @@ pub const StyleEngine = struct {
     /// mutation moved the tree version, so every cached style is keyed again on
     /// the generation.
     pub fn animatedOverrideStyleChanged(self: *StyleEngine) void {
+        self.drawings = .unknown;
         self.moveGeneration(.svg_animation);
     }
 
@@ -2322,7 +2342,7 @@ pub const StyleEngine = struct {
     pub fn animatedDeclarationsChanged(self: *StyleEngine, document: *runtime.Instance, node: *NodeBase) void {
         if (self.active == null) return;
         const document_node = instance_bridge.getNodeBase(document) orelse return self.animatedOverrideStyleChanged();
-        if (!invalidation.animatedDeclarationsChanged(node, document_node, self)) return self.animatedOverrideStyleChanged();
+        if (!invalidation.declarationsChanged(node, document_node, self)) return self.animatedOverrideStyleChanged();
         self.stateChangeHandled(document);
     }
 
@@ -2458,8 +2478,7 @@ pub const StyleEngine = struct {
         // The net for sheets that join without addOwner (adopted and
         // constructed sheets): an active sheet that declares a transition or
         // an animation opens the gate.
-        if (!self.declaresAnimations()) if (activeSays(active, .mayAnimate)) self.noteAnimationDeclaration(document);
-        if (!self.remembersSizes()) if (activeSays(active, .mayRemember)) self.noteRememberedSizes(document);
+        self.noteSaid(document, activeSays(active, self.notYetSaid()));
         return active;
     }
 
@@ -2632,11 +2651,6 @@ pub const StyleEngine = struct {
         @import("../update_the_rendering.zig").watchStyle(document);
     }
 
-    /// Whether an element of this document remembers how large it was (remembered_sizes.zig).
-    fn remembersSizes(self: *const StyleEngine) bool {
-        return if (self.rare) |rare| rare.remembered != null else false;
-    }
-
     /// A declaration reached this document by which an element remembers how large it was: from now on its boxes are waited for at its rendering
     /// opportunities.
     fn noteRememberedSizes(self: *StyleEngine, document: *runtime.Instance) void {
@@ -2648,8 +2662,19 @@ pub const StyleEngine = struct {
 
     /// `record` is a sheet of this document, or one of its sheets with other rules: what one of them says that only an update of the rendering finds.
     fn sheetJoins(self: *StyleEngine, document: *runtime.Instance, record: *SheetRecord) void {
-        if (!self.declaresAnimations() and record.mayAnimate()) self.noteAnimationDeclaration(document);
-        if (!self.remembersSizes() and record.mayRemember()) self.noteRememberedSizes(document);
+        self.noteSaid(document, record.says(self.notYetSaid()));
+    }
+
+    /// What only an update of the rendering finds of a declaration, as long as none of the document's has said it.
+    fn notYetSaid(self: *const StyleEngine) Says {
+        const rare = self.rare orelse return .{ .animates = true, .remembers = true };
+        return .{ .animates = !rare.animations.declares, .remembers = rare.remembered == null };
+    }
+
+    /// A declaration of `document`, whose engine this is, said so.
+    fn noteSaid(self: *StyleEngine, document: *runtime.Instance, said: Says) callconv(hot) void {
+        if (said.animates) self.noteAnimationDeclaration(document);
+        if (said.remembers) self.noteRememberedSizes(document);
     }
 
     fn noteAnimationNames(self: *StyleEngine, style: *const ComputedStyle) void {
@@ -4720,6 +4745,8 @@ pub const TreeStyleReader = struct {
         if (cached.@"volatile" or own.@"volatile" or !cached.validFor(p.key, false)) return null;
         const effects = if (element.ctx == p.document.ctx) animations.effect_stack.readerOn(p.registry) else animations.effect_stack.reader(element);
         if (cached.animations != effects.component(element, name)) return null;
+        // The style of its `::before`, made since its own was asked for, may have begun a transition: its own is an old one then, if it has a transition too.
+        if (own.animations != 0 and own.animations != effects.component(element, null)) return null;
         const style = cached.style;
         if (builtin.mode == .debug) {
             if (p.engine.rare) |rare| rare.reader_fast_reads += 1;
@@ -5255,6 +5282,9 @@ fn prepare(engine: *StyleEngine, document: *runtime.Instance, into: *?Prepared) 
             engine.moveGeneration(.color_schemes);
         }
     }
+    // What the animations of its drawings declare moves the generation too: the
+    // first svg element that a walk came to found it out, in the middle of it.
+    if (engine.drawings != .still) engine.drawings = if (smil_animations.settle(document)) .animated else .still;
     const singletons = singletonState(engine, document);
     // The realm's animation registry, found once (GitHub #669): the key's
     // serial epoch reads it, and so does every direct read the reader makes
@@ -6604,17 +6634,25 @@ fn inHiddenPicker(parent: *runtime.Instance, child: *NodeBase) bool {
     return picker.cached.style.display().box == .none;
 }
 
+/// The slot that the user agent has between `node`, an element, and its parent: a details has one for its first summary and one for the rest,
+/// which is ::details-content (HTML 15.5.5), and a select, an optgroup and an option have one or two for all that is in them (15.5.16). Chrome
+/// 160, Firefox 162 and Safari 27.3 have them in a details and in a select; Chrome in an option too, and Chrome and Safari in an optgroup.
+fn userAgentSlot(node: *NodeBase) callconv(hot) css.cascade.Slot {
+    const parent = node.parent_node orelse return .none;
+    const vtable = (instanceOf(parent) orelse return .none).vtable;
+    if (vtable == &interfaces.HTMLDetailsElement.vtable) return if (isFirstSummary(parent, node)) .contents else .block;
+    if (vtable == &interfaces.HTMLSelectElement.vtable or vtable == &interfaces.HTMLOptGroupElement.vtable or vtable == &interfaces.HTMLOptionElement.vtable) return .contents;
+    return .none;
+}
+
+noinline fn isFirstSummary(details: *NodeBase, node: *NodeBase) bool {
+    const data = element_data.ofNode(node) orelse return false;
+    return data.name.is(.html, "summary") and details_contents.firstSummary(details) == node;
+}
+
 /// What base appearance the element or pseudo-element can have
 /// (css.cascade.AppearanceSupport): a select, and a drop-down select's
 /// ::picker(select).
-/// An HTML legend element: its computed display is blockified (css.cascade
-/// adjust, golden rule 2).
-fn isHtmlLegend(element: *runtime.Instance) bool {
-    const data = element_data.of(element) orelse return false;
-    const ns = data.namespaceSlice() orelse return false;
-    return std.mem.eql(u8, ns, html_namespace) and std.mem.eql(u8, data.localName(), "legend");
-}
-
 fn appearanceSupport(element: *runtime.Instance, pseudo: ?[]const u8) css.cascade.AppearanceSupport {
     const kind = selectKind(element);
     if (kind == .none) return .none;
@@ -6817,8 +6855,7 @@ inline fn contextOf(res: *Resolution, providers: *Providers, element: *runtime.I
         .families_keep_trees = false,
         // HTML 15.5.16: a select and its picker support base appearance.
         .appearance_support = appearanceSupport(element, pseudo),
-        // A legend's computed display is blockified (css.cascade adjust).
-        .blockify_display = pseudo == null and isHtmlLegend(element),
+        .slot = if (pseudo == null) userAgentSlot(providers.container.node) else .none,
         // Position 4 §3.1: an element in the top layer, or its ::backdrop.
         .top_layer = res.inTopLayer(element, pseudo),
         // CSS Pseudo 4 §3.5 highlight inheritance (pseudoStyle).
@@ -7112,13 +7149,11 @@ fn cascadeOrHit(res: *Resolution, ctx: css.cascade.Context, pseudo: ?[]const u8,
     // matched a block of the element's own is looked up by that block's
     // content (design 3.6; Blink MatchResult::AddMatchedProperties).
     const pseudo_slot = matched_properties_cache.Pseudo.of(pseudo);
-    // A legend neither (its blockified display is an input no entry keys on;
-    // Blink IsCacheCompatible keys a legend's entry by its element type).
     // An element in the top layer neither (Position 4 §3.1's adjustments
     // are an input no entry keys on; a top-layer change recomputes every
     // style anyway, observeTopLayer).
     const cacheable = ctx.parent != null and !ctx.is_root and ctx.appearance_support == .none and
-        !ctx.blockify_display and !ctx.top_layer and pseudo_slot != null;
+        !ctx.top_layer and pseudo_slot != null;
     // The key of the rules alone, where a style attribute may be computed over
     // their style.
     var rules_key: ?u64 = null;
@@ -7505,8 +7540,8 @@ fn sizeOf(res: *Resolution, container: *runtime.Instance) ?*container_sizes.Reco
 ///
 /// `base` is the caller's (borrowed). The CSS transitions with an owning
 /// element composite into a block of their own at the transitions level,
-/// above every important declaration (CSS Transitions 2 4.2; Blink's
-/// active_interpolations_for_transitions beside those for animations).
+/// above every important declaration but the user agent's (CSS Transitions 2 4.2;
+/// Blink's active_interpolations_for_transitions beside those for animations).
 fn resolveAnimated(res: *Resolution, element: *runtime.Instance, pseudo: ?[]const u8, ctx: css.cascade.Context, base: *const ComputedStyle) Error!?*ComputedStyle {
     var above: AboveCascade = .{ .ctx = ctx, .matched = res.matched.items, .inherits = &res.parent_non_inherited };
     const cascader: animations.effect_stack.Cascader = .{ .context = &above, .cascadeAbove = AboveCascade.run };
@@ -7596,7 +7631,7 @@ const AboveCascade = struct {
         }
         // GH #609: the keyframe block's declarations resolve tree-scoped
         // names in its @keyframes rule's tree (CSS Scoping 3).
-        extended[len] = .{ .block = block, .source = .{ .origin = .transition, .tree_scope = .{ .serial = block_scope } } };
+        extended[len] = .{ .block = block, .source = .{ .origin = .keyframe, .tree_scope = .{ .serial = block_scope } } };
         var deps: css.cascade.Dependencies = .{};
         var recording = self.ctx;
         recording.dependencies = &deps;
@@ -8126,9 +8161,11 @@ pub fn generatedPseudos(element: *runtime.Instance) GeneratedPseudos {
 
 /// generatedPseudos as a layout needs them: an outside ::marker takes no
 /// space in its list item's flow (CSS Lists 3 3.1; Blink places it beside
-/// the first line, outside the content box), so only an inside marker is
-/// looked at - an outside one's style is never resolved for a geometry
-/// read (the platform layout's LayoutSource.children).
+/// the first line, outside the content box), so an inside marker is
+/// looked at, and an outside one that may be a picture, which may be higher
+/// than the item's own letters (GitHub #1708). The style of any other is
+/// never resolved for a geometry read (the platform layout's
+/// LayoutSource.children).
 pub fn generatedPseudosForLayout(element: *runtime.Instance) GeneratedPseudos {
     return generatedPseudosWith(element, false, null);
 }
@@ -8172,12 +8209,23 @@ fn generatedPseudosOf(element: *runtime.Instance, style: *const ComputedStyle, o
     // and resolving their styles to find that out costs two resolutions per
     // element on every full read (Blink's Element::CanGeneratePseudoElement
     // asks the same bits first). A list item's ::marker always may: the
-    // user agent's list-style makes it.
+    // user agent's list-style makes it. (A fieldset is never one: it acts as
+    // a flow-root, HTML 15.3.12.)
     if (cached.generated.before) out.before = pseudoGenerates(element, "before", true, reader, failed);
     if (cached.generated.after) out.after = pseudoGenerates(element, "after", true, reader, failed);
-    if (display.list_item and (outside_markers or generated_text.isInside(style))) out.marker = pseudoGenerates(element, "marker", false, reader, failed);
+    if (display.list_item and (outside_markers or generated_text.isInside(style) or mayBePictured(element, style, &cached)) and !@import("rendered_legend.zig").isFieldset(element)) out.marker = pseudoGenerates(element, "marker", false, reader, failed);
     if (inTopLayerOf(element) and style.keyword(.overlay) == .auto) out.backdrop = pseudoGenerates(element, "backdrop", false, reader, failed);
     return out;
+}
+
+/// Whether the marker of the list item `element`, whose style is `style`, may be a picture: its `list-style-image`, or one in the `content` that a rule gives it.
+fn mayBePictured(element: *runtime.Instance, style: *const ComputedStyle, cached: *const element_style.Cached) bool {
+    if (generated_text.hasMarkerImage(style)) return true;
+    if (!cached.generated.marker) return false;
+    // (Most of those rules are for its color.)
+    const node = instance_bridge.getNodeBase(element) orelse return true;
+    const engine = invalidation.engineOfNode(node.getNodeDocument() orelse return true) orelse return true;
+    return engine.picturedPseudos().contains(.marker);
 }
 
 /// The pseudo-element `name` of `element` has a box: its display is not
@@ -8208,7 +8256,7 @@ fn contentGenerates(style: *const ComputedStyle, needs_list: bool, is_marker: bo
     if (needs_list) return false;
     if (content == .keyword and content.keyword == .none) return false;
     // CSS Lists 3 3.2: a marker with nothing in it has no box.
-    return !is_marker or generated_text.Marker.of(style) != .nothing;
+    return !is_marker or generated_text.Marker.of(style) != .nothing or generated_text.hasMarkerImage(style);
 }
 
 pub fn inTopLayerOf(element: *runtime.Instance) bool {
@@ -8841,9 +8889,11 @@ const Replay = struct {
             try res.matched.appendSlice(res.allocator, matched[self.from..again.at]);
             self.from = again.at + 1;
             const rule = again.rule;
-            if (rule.condition) |condition| if (!again.contents.candidateHolds(condition, &res.active.media, res.containerQueries())) continue;
+            // In a full match's order: the size of a container that a rule for the pointer asks for is no matter of an element that the pointer is not over.
             const matcher = self.matcherOf() orelse continue;
-            if (matcher.isIn(self.node, rule.own_states) and matchesUnscoped(matcher, self.node, rule, again.covered)) try res.matched.append(res.allocator, matched[again.at]);
+            if (!matcher.isIn(self.node, rule.own_states)) continue;
+            if (rule.condition) |condition| if (!again.contents.candidateHolds(condition, &res.active.media, res.containerQueries())) continue;
+            if (matchesUnscoped(matcher, self.node, rule, again.covered)) try res.matched.append(res.allocator, matched[again.at]);
         }
         try res.matched.appendSlice(res.allocator, matched[self.from..end]);
         self.from = end;
@@ -9286,6 +9336,10 @@ noinline fn appendHints(res: *Resolution, element: *runtime.Instance, node: *Nod
         // 15.3.8: a td's or th's table's cellpadding and border (the table the
         // cell's row is in: tr, then a row group or the table itself).
         if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) attributes.takeTableOf(node);
+        // 15.4.3: an img's are its dimension attribute source's.
+        if (std.mem.eql(u8, local, "img")) attributes.takeSourceOf(element, node);
+        // 15.3.2: a body's margins may be its frame's to say.
+        if (std.mem.eql(u8, local, "body")) attributes.takeFrameOf(res.document);
         try appendHint(res, try dimension_hints.dimensionHint(state, local, attributes), .{ .serial = own_scope });
     }
     // (Few items of a list have any, and few had.)
@@ -9775,13 +9829,15 @@ pub fn reparseInline(element: *runtime.Instance, state: *ElementStyle, value: []
 /// engine to tell: a parsed inline block that declares a transition or
 /// an animation opens the gate, and one that has a size remembered says so.
 fn noteParsedAnimations(element: *runtime.Instance, block: *const css.declarations.DeclarationBlock) void {
-    const animates = blockDeclaresAnimations(block);
-    const remembers = blockRemembers(block);
-    if (!animates and !remembers) return;
+    noteElementSaid(element, sheet_says.ofBlock(block, .{ .animates = true, .remembers = true }));
+}
+
+/// `StyleEngine.noteSaid` for the style attribute of `element`.
+fn noteElementSaid(element: *runtime.Instance, said: Says) void {
+    if (said.isNone()) return;
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
     const engine = hooks.engineOf(document) orelse return;
-    if (animates) engine.noteAnimationDeclaration(document);
-    if (remembers) engine.noteRememberedSizes(document);
+    engine.noteSaid(document, said);
 }
 
 // ============================================================================
@@ -9972,65 +10028,6 @@ fn viewportRules(active: *Active) bool {
     return found;
 }
 
-/// Whether `block` has a declaration of transition-* or animation-*.
-fn blockDeclaresAnimations(block: *const css.declarations.DeclarationBlock) bool {
-    for (block.entries.items) |*entry| if (entry.animates()) return true;
-    return false;
-}
-
-/// Whether `block` has a declaration by which an element remembers how large it was.
-fn blockRemembers(block: *const css.declarations.DeclarationBlock) bool {
-    for (block.entries.items) |*entry| if (entry.remembers()) return true;
-    return false;
-}
-
-/// What is asked of the declarations of every rule: of a block, and of the text of one that nobody read yet.
-const AskedOfRules = struct {
-    block: fn (*const css.declarations.DeclarationBlock) bool,
-    text: fn ([]const u8) bool,
-
-    const animations_declared: AskedOfRules = .{ .block = blockDeclaresAnimations, .text = css.block_text.mayAnimate };
-    const sizes_remembered: AskedOfRules = .{ .block = blockRemembers, .text = css.block_text.mayRemember };
-    const scroll_sides_set: AskedOfRules = .{ .block = setsScrollSides, .text = css.block_text.mayPutScrollSides };
-
-    /// Whether `rule` says it, one in it, or one of the sheet that it imports.
-    fn ofRule(comptime asked: AskedOfRules, rule: *style_rules.Rule) bool {
-        if (rule.blockPlace()) |block| if (if (block.kind.unread) asked.text(rule.unreadText()) else asked.block(block)) return true;
-        if (rule.data == .import) if (rule.data.import.child) |child| {
-            if (asked.ofSheet(child)) return true;
-        };
-        if (rule.children()) |children| for (children.items) |child| {
-            if (asked.ofRule(child)) return true;
-        };
-        return false;
-    }
-
-    /// Every rule asked: the `SheetRecord` keeps the answer.
-    fn ofSheet(comptime asked: AskedOfRules, record: *SheetRecord) bool {
-        const list = if (record.rules) |rules| rules.items else return if (record.text) |text| asked.text(text) else false;
-        for (list) |rule| if (asked.ofRule(rule)) return true;
-        return false;
-    }
-};
-
-pub fn ruleDeclaresAnimations(rule: *style_rules.Rule) bool {
-    return AskedOfRules.animations_declared.ofRule(rule);
-}
-
-/// Every rule asked: `SheetRecord.mayAnimate` keeps the answer.
-pub fn sheetDeclaresAnimations(record: *SheetRecord) bool {
-    return AskedOfRules.animations_declared.ofSheet(record);
-}
-
-pub fn ruleRemembers(rule: *style_rules.Rule) bool {
-    return AskedOfRules.sizes_remembered.ofRule(rule);
-}
-
-/// Every rule asked: `SheetRecord.mayRemember` keeps the answer.
-pub fn sheetRemembers(record: *SheetRecord) bool {
-    return AskedOfRules.sizes_remembered.ofSheet(record);
-}
-
 /// What the elements of `document` remember of how large they were (remembered_sizes.zig); null where nothing in it asks for it.
 pub fn rememberedSizes(document: *runtime.Instance) ?*remembered_sizes.RememberedSizes {
     const engine = hooks.engineOf(document) orelse return null;
@@ -10045,11 +10042,21 @@ pub fn rememberSizes(document: *runtime.Instance) ?*remembered_sizes.RememberedS
     return rememberedSizes(document);
 }
 
-fn activeSays(active: *const Active, comptime question: text_sheets.TextSheet.Question) bool {
-    const ask = @field(SheetRecord, @tagName(question));
-    for (active.sheets.items) |sheet| if (ask(sheet.record)) return true;
-    for (active.scopes.values()) |*scope| for (scope.sheets.items) |sheet| if (ask(sheet.record)) return true;
-    return false;
+/// What of `open` a rule of one of the sheets of `active` says.
+fn activeSays(active: *const Active, open: Says) Says {
+    var found: Says = .{};
+    var left = open;
+    for (active.sheets.items) |sheet| {
+        if (left.isNone()) return found;
+        found = found.with(sheet.record.says(left));
+        left = open.without(found);
+    }
+    for (active.scopes.values()) |*scope| for (scope.sheets.items) |sheet| {
+        if (left.isNone()) return found;
+        found = found.with(sheet.record.says(left));
+        left = open.without(found);
+    };
+    return found;
 }
 
 /// Whether `target` may have a scroll-margin or a scroll-padding: it is an element, and
@@ -10067,32 +10074,12 @@ pub fn maySetScrollSides(target: *runtime.Instance) bool {
     const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return true;
     const engine = hooks.engineOf(document) orelse return true;
     const active = engine.ensureActive(document) catch return true;
-    for (active.sheets.items) |sheet| if (sheet.record.maySetScrollSides()) return true;
-    for (active.scopes.values()) |scope| for (scope.sheets.items) |sheet| if (sheet.record.maySetScrollSides()) return true;
+    if (activeSays(active, .{ .scroll_sides = true }).scroll_sides) return true;
     const registry = @import("../animations/registry.zig").of(document.ctx) orelse return true;
     if (registry.animations.items.len != 0) return true;
     const state = element_style.existingOfNode(node) orelse return element_style.hasStyleAttribute(target);
     if (state.inline_state != .parsed) return element_style.hasStyleAttribute(target);
-    return if (state.inline_block) |*block| setsScrollSides(block) else false;
-}
-
-/// Whether `block` has a scroll-margin or a scroll-padding. A CSS-wide keyword is
-/// none (`all: unset`): it takes the initial value, the parent's or another rule's.
-pub fn setsScrollSides(block: *const css.declarations.DeclarationBlock) bool {
-    for (block.entries.items) |*entry| if (entry.* == .typed and entry.typed.value != .css_wide) switch (entry.typed.longhand) {
-        .scroll_margin_top, .scroll_margin_right, .scroll_margin_bottom, .scroll_margin_left, .scroll_margin_block_start, .scroll_margin_block_end, .scroll_margin_inline_start, .scroll_margin_inline_end, .scroll_padding_top, .scroll_padding_right, .scroll_padding_bottom, .scroll_padding_left, .scroll_padding_block_start, .scroll_padding_block_end, .scroll_padding_inline_start, .scroll_padding_inline_end => return true,
-        else => {},
-    };
-    return false;
-}
-
-pub fn ruleSetsScrollSides(rule: *style_rules.Rule) bool {
-    return AskedOfRules.scroll_sides_set.ofRule(rule);
-}
-
-/// Every rule asked: `SheetRecord.maySetScrollSides` keeps the answer.
-pub fn sheetSetsScrollSides(record: *SheetRecord) bool {
-    return AskedOfRules.scroll_sides_set.ofSheet(record);
+    return if (state.inline_block) |*block| sheet_says.ofBlock(block, .{ .scroll_sides = true }).scroll_sides else false;
 }
 
 /// The document a change to `record` is reported to (animationsSheetChanged
@@ -10168,25 +10155,23 @@ pub fn inlineStyleChanged(write: *const @import("../element_attributes.zig").Sty
     if (write.node.is_connected) resource_loading.inlineStyleWritten(engine, write, plain);
     const state = write.style.* orelse return;
     if (write.document.documentBits().styles_read) invalidation.inlineStyleChanged(write.node, write.document, engine, state, old);
-    const animates = engine.declaresAnimations();
-    const remembers = engine.remembersSizes();
-    if (animates and remembers) return;
+    const open = engine.notYetSaid();
+    if (open.isNone()) return;
     const block = if (state.inline_block) |*b| b else return;
     if (!block.kind.animated) {
-        if (builtin.mode == .debug and (blockDeclaresAnimations(block) or blockRemembers(block))) invariant.fail(@src(), "a block with a declaration that animates, or has a size remembered, does not say so");
+        if (builtin.mode == .debug and !sheet_says.ofBlock(block, .{ .animates = true, .remembers = true }).isNone()) invariant.fail(@src(), "a block with a declaration that animates, or has a size remembered, does not say so");
         return;
     }
     const document = write.document.registeredInstance() orelse return;
-    if (!animates and blockDeclaresAnimations(block)) engine.noteAnimationDeclaration(document);
-    if (!remembers and blockRemembers(block)) engine.noteRememberedSizes(document);
+    engine.noteSaid(document, sheet_says.ofBlock(block, open));
 }
 
 /// Debug: what `inlineStyleChanged` and resource_loading's read off `block`,
 /// `element`'s, is what the steps of a changed style attribute read in its
 /// `text`, asked where the text is made.
 pub fn checkInlineText(element: *runtime.Instance, block: *const css.declarations.DeclarationBlock, text: []const u8) void {
-    if (blockDeclaresAnimations(block) and !css.block_text.mayAnimate(text)) invariant.fail(@src(), "a style attribute's declarations animate, and its text does not say so");
-    if (blockRemembers(block) and !css.block_text.mayRemember(text)) invariant.fail(@src(), "a style attribute's declarations have a size remembered, and its text does not say so");
+    const asked: Says = .{ .animates = true, .remembers = true };
+    if (!sheet_says.ofBlock(block, asked).without(css.block_text.says(text, asked)).isNone()) invariant.fail(@src(), "a style attribute's declarations animate, or have a size remembered, and its text does not say so");
     if (resource_loading.namesResource(text) and !resource_loading.inlineMayHaveResources(element)) invariant.fail(@src(), "a style attribute's text names a resource that its declarations do not");
 }
 
@@ -10247,17 +10232,9 @@ pub fn textReplaced(node: *NodeBase, old: *const NodeBase, document: *NodeBase) 
 
 /// A style attribute whose value mentions a transition or an animation
 /// opens its node document's gate, and one that may have a size remembered says
-/// so. A scan for each, of style attribute values only, and the second of the
-/// long ones alone.
+/// so. One scan, of style attribute values only.
 fn styleAttributeChanged(element: *runtime.Instance, value: ?[]const u8) void {
-    const text = value orelse return;
-    const animates = css.block_text.mayAnimate(text);
-    const remembers = css.block_text.mayRemember(text);
-    if (!animates and !remembers) return;
-    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
-    const engine = hooks.engineOf(document) orelse return;
-    if (animates) engine.noteAnimationDeclaration(document);
-    if (remembers) engine.noteRememberedSizes(document);
+    noteElementSaid(element, css.block_text.says(value orelse return, .{ .animates = true, .remembers = true }));
 }
 
 /// The generation a style read keys its cached styles on: the engine's,
@@ -10339,6 +10316,20 @@ pub fn dynamicStateChanged(element: *runtime.Instance) void {
     // The styles that read the element's states, invalidated ([ruling
     // stylerecalc1-23]); what that does not model makes every style stale.
     if (invalidation.stateChanged(node, element, document_base, engine)) return engine.stateChangeHandled(document);
+    engine.notifyDynamicStateChanged(document);
+}
+
+/// The presentational hints of `element` are others, and no attribute of its
+/// own says so: an image has its width and its height from the source of its
+/// picture (image_sources.dimensionSource), and a body its margins from the frame
+/// that it is in (dimension_hints.frameMarginsChanged).
+pub fn hintsChanged(element: *runtime.Instance) void {
+    const node = instance_bridge.getNodeBase(element) orelse return;
+    if (!node.is_connected) return;
+    const document_base = node.getNodeDocument() orelse return;
+    const document = document_base.registeredInstance() orelse return;
+    const engine = invalidation.engineOfNode(document_base) orelse return;
+    if (invalidation.declarationsChanged(node, document_base, engine)) return engine.stateChangeHandled(document);
     engine.notifyDynamicStateChanged(document);
 }
 
@@ -11298,11 +11289,12 @@ pub fn isBeingRenderedOrDelegating(element: *runtime.Instance) Error!bool {
 }
 
 /// Whether `element` is in what something skips - `content-visibility: hidden` (CSS
-/// Contain 2 4), or a closed details (dom.details_contents) -, and nothing else in its
-/// document keeps it from being rendered.
+/// Contain 2 4), or `auto` while nobody sees that (html.relevant_contents), or a closed
+/// details (dom.details_contents) -, and nothing else in its document keeps it from being
+/// rendered.
 pub fn isSkipped(element: *runtime.Instance) Error!bool {
-    return try renderedInFlatTree(null, element, .{ .delegates = true, .skipped = .boxed, .in_document = true }) and
-        !try renderedInFlatTree(null, element, .{ .delegates = true, .in_document = true });
+    if (!try renderedInFlatTree(null, element, .{ .delegates = true, .skipped = .boxed, .in_document = true })) return false;
+    return @import("content_visibility.zig").isInIrrelevant(element) or !try renderedInFlatTree(null, element, .{ .delegates = true, .in_document = true });
 }
 
 /// HTML focusability and CSS UI 4 §6.3. Reuse the target's style read for

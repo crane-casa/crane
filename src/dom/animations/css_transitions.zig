@@ -297,6 +297,15 @@ pub fn ownLonghandValues(animation: *const model.Animation, effect: *const model
     return .{ .longhand = transition.property.longhand, .start = transition.start.value, .end = transition.end.value };
 }
 
+/// Whether `effect` is a transition of `l` as the style made it: with its own
+/// keyframes, and of its own element. A script can give it others of both.
+pub fn isOwnTransitionOf(effect: *const model.Effect, l: Longhand) bool {
+    const animation = effect.animationModel() orelse return false;
+    const own = ownLonghandValues(animation, effect) orelse return false;
+    const owner = owningElement(animation) orelse return false;
+    return own.longhand == l and owner == effect.targetElement() and std.mem.eql(u8, animation.css.?.pseudo, effect.pseudo orelse "");
+}
+
 /// Script replaced `effect`'s keyframes (setKeyframes): a transition that
 /// owned them no longer does.
 pub fn keyframesReplaced(effect: *model.Effect) void {
@@ -1068,8 +1077,8 @@ pub fn styleEnded(element: *runtime.Instance, state: *element_style.ElementStyle
         set.removed = true;
         ask = true;
     }
-    if (!ask) return;
-    registry_mod.requestFrameFor((interfaces.Node.get_ownerDocument(element) catch null) orelse return);
+    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
+    if (ask) registry_mod.requestFrameFor(document) else registry_mod.mayBeSeen(document);
 }
 
 /// The CSS transitions `document` times whose owning element left the

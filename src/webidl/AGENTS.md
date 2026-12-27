@@ -104,6 +104,16 @@ else:
   HTML's own steps. A delegate whose impl function is absent does not
   compile, so no Zig caller reaches what script cannot; a writable attribute
   whose impl declares one half and not the other is a compile error.
+- **A member that only answers says whose answer it is** (GitHub #223): a
+  function that looks at nothing and gives null, false, 0, an empty text, an
+  error or none at all has the reason in the comment above it or in it -
+  `// spec: <the step's words and its section>` where the specification
+  answers so, or `// not yet: #<issue>`, an open issue of
+  tools/not_yet_issues.txt that brings the member [ruling parse2-119]. A stub
+  that answers is taken for the member: a page sets a voice and reads null.
+  `zig build lint-impls` names each one with neither, an issue that is not in
+  the list, and one in the list that no member waits for. Who closes such an
+  issue takes its line out.
 - **Implementing a stub = write its body, regenerate
   (`zig build codegen -- --dest-root src/webidl/`), commit both.** The same
   holds for making a function a stub. The tables are committed, so

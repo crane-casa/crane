@@ -25,12 +25,14 @@
 //!   "A delete op makes all the previous ones irrelevant", an access-time
 //!   update after another drops the earlier one; here each cookie's last
 //!   state - its record, or its deletion - stands for all of them), and
-//!   committed in one transaction (DoCommit) "every 30 seconds" after the
-//!   batch's first operation (kCommitInterval), at once when "more than 512
-//!   outstanding operations" were queued (kCommitAfterBatchSize: the count
-//!   is of operations, not of cookies), and at the Browser's end (the
-//!   cookie store's Flush; Browser.deinit's `flush`, while the platform
-//!   state lives).
+//!   committed in one transaction (DoCommit) one second after the batch's
+//!   first operation, and at the Browser's end (the cookie store's Flush;
+//!   Browser.deinit's `flush`, while the platform state lives). Chromium
+//!   waits 30 seconds (kCommitInterval), or for 512 operations, and can: its
+//!   cookies are the network process's, which writes them when the browser
+//!   process dies. Crane is one process, and a crash took a login of the
+//!   last half minute with it (GitHub #1852). Firefox, whose cookies are the
+//!   parent process's, hands each change to its storage thread at once.
 //! - Last access times are written only once a cookie's has moved
 //!   kDefaultAccessUpdateThresholdSeconds, 60 s, past the one last written
 //!   (CookieMonster::InternalUpdateCookieAccessTime: "When a cookie has been
@@ -43,6 +45,8 @@
 //!   and sync'd"); the jar would drop them at its first garbage collection,
 //!   and no page could see them in between, so the sweep is that deletion
 //!   made at once.
+//! - A cookie for a whole domain that is a public suffix now is loaded and kept,
+//!   and sent to nobody (`Cookie.of_a_suffix`; GitHub #1627).
 //! - A failed commit is logged; its operations are dropped (DoCommit
 //!   records the error and carries on) and the jar keeps its cookies.
 //!
@@ -70,17 +74,20 @@ const PartitionKey = cookie_mod.PartitionKey;
 const Priority = cookie_mod.Priority;
 const SourceScheme = cookie_mod.SourceScheme;
 const CookieJar = @import("jar.zig").CookieJar;
+const domain_matching = @import("domain_matching.zig");
 
 const log = std.log.scoped(.cookie_persistence);
 
 /// The store the jar keeps its persistent cookies in.
 pub const store_name = "cookies";
-/// sqlite_persistent_cookie_store.cc kCommitInterval: "Commit every 30
-/// seconds."
-pub const commit_interval_ms: u64 = 30 * std.time.ms_per_s;
-/// sqlite_persistent_cookie_store.cc kCommitAfterBatchSize: "Commit right
-/// away if we have more than 512 outstanding operations."
-pub const commit_after_batch_size: usize = 512;
+/// How long a change waits for others to go with it: at most what a crash
+/// takes, and one transaction in as much time (docs/deviations.md, "Cookies
+/// on disk").
+pub const commit_interval_ms: u64 = std.time.ms_per_s;
+/// A batch of more entries than this - every cookie of a full jar gone, and
+/// another in its place - is written as the jar itself, so that a page which
+/// sets and deletes a cookie of a new name in each task makes it no larger.
+const batch_limit = 2 * @import("jar.zig").MAX_TOTAL_COOKIES;
 /// cookie_monster.cc kDefaultAccessUpdateThresholdSeconds.
 pub const access_update_threshold_ms: i64 = 60 * std.time.ms_per_s;
 
@@ -189,6 +196,12 @@ pub const CookiePersistence = struct {
                     continue;
                 }
                 cookie.persisted_access_time = cookie.last_access_time;
+                if (!cookie.host_only) if (cookie.domain) |domain| {
+                    cookie.of_a_suffix = domain_matching.isPublicSuffix(self.allocator, domain) catch |err| {
+                        cookie.deinit();
+                        return err;
+                    };
+                };
                 self.jar.cookies.append(self.jar.allocator, cookie) catch |err| {
                     cookie.deinit();
                     return err;
@@ -253,12 +266,12 @@ pub const CookiePersistence = struct {
         defer unlock(&self.mutex);
         defer self.noteOperation();
         if (self.rewrite_all) return;
-        self.queueLocked(cookie, put) catch {
-            // Out of memory: the next commit writes the jar whole, so no
-            // change is lost to the store.
-            self.forgetPending();
-            self.rewrite_all = true;
-        };
+        const fits = if (self.queueLocked(cookie, put)) self.pending.count() <= batch_limit else |_| false;
+        if (fits) return;
+        // Out of memory, or of the batch's room: the next commit writes the
+        // jar whole, so no change is lost to the store.
+        self.forgetPending();
+        self.rewrite_all = true;
     }
 
     fn queueLocked(self: *CookiePersistence, cookie: *const Cookie, put: bool) std.mem.Allocator.Error!void {
@@ -274,17 +287,12 @@ pub const CookiePersistence = struct {
         entry.value_ptr.* = record;
     }
 
-    /// The batch's first operation arms the 30 s commit; its 512th commits
-    /// at once (both on the window thread, as tasks: the jar may be held
-    /// here, on any thread).
+    /// The batch's first operation arms its commit (on the window thread, as
+    /// a task: the jar may be held here, on any thread).
     fn noteOperation(self: *CookiePersistence) void {
         self.num_pending += 1;
         const timer = self.timer orelse return;
-        if (self.num_pending == 1) {
-            timer.post(timer.context, commit_interval_ms, commitFired, self, commitDropped);
-        } else if (self.num_pending == commit_after_batch_size) {
-            timer.post(timer.context, 0, commitFired, self, commitDropped);
-        }
+        if (self.num_pending == 1) timer.post(timer.context, commit_interval_ms, commitFired, self, commitDropped);
     }
 
     fn commitFired(data: ?*anyopaque) void {
@@ -789,4 +797,241 @@ test "a cookie commit is written on the storage sequence, never on the thread th
     held.gate.set();
     sequence.barrier();
     try testing.expectEqual(@as(usize, 1), try countCookieRecords(browser));
+}
+
+/// A cookie as a profile has it: `domain` with every host below it, or for that host alone.
+fn storedCookie(name: []const u8, domain: []const u8, host_only: bool, secure: bool) !Cookie {
+    var cookie = try testCookie(name, "1", 3_600_000);
+    errdefer cookie.deinit();
+    try cookie.setDomain(domain);
+    cookie.host_only = host_only;
+    cookie.secure = secure;
+    return cookie;
+}
+
+/// The names of the cookies that a request to `host` is given, joined.
+fn sentTo(jar: *CookieJar, host: []const u8) ![]u8 {
+    var cookies = try jar.retrieve(.{ .host = host, .is_http = true, .is_secure = true });
+    defer {
+        for (cookies.items) |*cookie| cookie.deinit();
+        cookies.deinit(jar.allocator);
+    }
+    var names: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer names.deinit(std.testing.allocator);
+    for (cookies.items) |cookie| {
+        if (names.items.len != 0) try names.append(std.testing.allocator, ' ');
+        try names.appendSlice(std.testing.allocator, cookie.name);
+    }
+    return names.toOwnedSlice(std.testing.allocator);
+}
+
+fn expectSent(jar: *CookieJar, host: []const u8, names: []const u8) !void {
+    const sent = try sentTo(jar, host);
+    defer std.testing.allocator.free(sent);
+    errdefer std.debug.print("to {s}: {s}\n", .{ host, sent });
+    try std.testing.expectEqualStrings(names, sent);
+}
+
+test "a cookie of a profile whose whole domain is a public suffix now is sent to nobody, and kept (GitHub #1627)" {
+    const testing = std.testing;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(base);
+    const directory = try std.fs.path.join(testing.allocator, &.{ base, "profile" });
+    defer testing.allocator.free(directory);
+    // As a Crane wrote them whose list had no rule for abyme.dev: one of its
+    // customers set the first for all the others.
+    {
+        const browser = try platform.createBrowserPlatform(testing.allocator, &.{ .profile_dir = platform.Str.from(directory) }, no_events);
+        defer platform.destroyBrowserPlatform(browser);
+        var jar = CookieJar.init(testing.allocator);
+        defer jar.deinit();
+        var sequence = storage.StorageSequence.init(testing.allocator);
+        defer sequence.deinit();
+        try sequence.start();
+        try jar.attachProfile(browser, null, &sequence);
+        for ([_]struct { []const u8, []const u8, bool }{
+            .{ "everybodys", "abyme.dev", false },
+            .{ "own", "shop.abyme.dev", true },
+            .{ "below", "shop.abyme.dev", false },
+            .{ "suffixs-own", "abyme.dev", true },
+            .{ "elsewhere", "example.com", false },
+        }, 0..) |made, i| {
+            var cookie = try storedCookie(made[0], made[1], made[2], true);
+            defer cookie.deinit();
+            // One after the other, which is the order that they are sent in.
+            cookie.creation_time += @intCast(i);
+            try jar.store(cookie);
+        }
+        jar.flush();
+    }
+    // Twice: what a Browser leaves is what the next one finds.
+    for (0..2) |_| {
+        const browser = try platform.createBrowserPlatform(testing.allocator, &.{ .profile_dir = platform.Str.from(directory) }, no_events);
+        defer platform.destroyBrowserPlatform(browser);
+        var jar = CookieJar.init(testing.allocator);
+        defer jar.deinit();
+        var sequence = storage.StorageSequence.init(testing.allocator);
+        defer sequence.deinit();
+        try sequence.start();
+        try jar.attachProfile(browser, null, &sequence);
+        try expectSent(&jar, "shop.abyme.dev", "own below");
+        try expectSent(&jar, "www.shop.abyme.dev", "below");
+        try expectSent(&jar, "other.abyme.dev", "");
+        // Not to the suffix's own host either: any customer may have set it.
+        try expectSent(&jar, "abyme.dev", "suffixs-own");
+        try expectSent(&jar, "www.example.com", "elsewhere");
+        try testing.expectEqual(@as(usize, 5), jar.count());
+        // Nor does it hold up a cookie of its name that a page of http sets.
+        const http = @import("http_integration.zig");
+        try testing.expectEqual(http.StoreResult.stored, try http.parseAndStoreCookie(testing.allocator, &jar, "everybodys=mine", "/", .{ .is_secure = false, .host = "plain.abyme.dev", .http_only_allowed = true }));
+        try testing.expect(!http.hasCookiesForHost(&jar, "third.abyme.dev"));
+        jar.flush();
+    }
+    const browser = try platform.createBrowserPlatform(testing.allocator, &.{ .profile_dir = platform.Str.from(directory) }, no_events);
+    defer platform.destroyBrowserPlatform(browser);
+    // The session cookie of the http page was never written.
+    try testing.expectEqual(@as(usize, 5), try countCookieRecords(browser));
+}
+
+/// A profile's commit timer whose time the test moves.
+const HandTimer = struct {
+    const Post = struct { at_ms: u64, run: *const fn (?*anyopaque) void, data: ?*anyopaque };
+
+    now_ms: u64 = 0,
+    posts: std.ArrayList(Post) = .empty,
+
+    fn timer(self: *HandTimer) storage.profile.CommitTimer {
+        return .{ .context = self, .arm = arm, .cancel = cancel, .post = post };
+    }
+
+    fn arm(_: *anyopaque, _: u64, _: *const fn (?*anyopaque) void, _: ?*anyopaque, _: *const fn (?*anyopaque) void) u64 {
+        return 0;
+    }
+
+    fn cancel(_: *anyopaque, _: u64) bool {
+        return false;
+    }
+
+    fn post(context: *anyopaque, ms: u64, run: *const fn (?*anyopaque) void, data: ?*anyopaque, _: *const fn (?*anyopaque) void) void {
+        const self: *HandTimer = @ptrCast(@alignCast(context));
+        self.posts.append(std.testing.allocator, .{ .at_ms = self.now_ms + ms, .run = run, .data = data }) catch @panic("no memory for a post");
+    }
+
+    fn advance(self: *HandTimer, ms: u64) void {
+        self.now_ms += ms;
+        var i: usize = 0;
+        while (i < self.posts.items.len) {
+            if (self.posts.items[i].at_ms > self.now_ms) {
+                i += 1;
+                continue;
+            }
+            const due = self.posts.orderedRemove(i);
+            due.run(due.data);
+        }
+    }
+};
+
+/// A jar on a profile directory of its own, with a timer that the test moves.
+const TimedJar = struct {
+    tmp: std.testing.TmpDir,
+    directory: []u8,
+    browser: *platform.BrowserPlatform,
+    jar: CookieJar,
+    sequence: storage.StorageSequence,
+    timer: HandTimer = .{},
+
+    fn start(self: *TimedJar) !void {
+        const testing = std.testing;
+        self.* = .{ .tmp = testing.tmpDir(.{}), .directory = undefined, .browser = undefined, .jar = .init(testing.allocator), .sequence = .init(testing.allocator) };
+        const base = try self.tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+        defer testing.allocator.free(base);
+        self.directory = try std.fs.path.join(testing.allocator, &.{ base, "profile" });
+        self.browser = try platform.createBrowserPlatform(testing.allocator, &.{ .profile_dir = platform.Str.from(self.directory) }, no_events);
+        try self.sequence.start();
+        try self.jar.attachProfile(self.browser, self.timer.timer(), &self.sequence);
+    }
+
+    fn stop(self: *TimedJar) void {
+        self.sequence.deinit();
+        self.jar.deinit();
+        platform.destroyBrowserPlatform(self.browser);
+        self.timer.posts.deinit(std.testing.allocator);
+        std.testing.allocator.free(self.directory);
+        self.tmp.cleanup();
+    }
+
+    fn set(self: *TimedJar, name: []const u8, value: []const u8) !void {
+        var cookie = try testCookie(name, value, 3_600_000);
+        defer cookie.deinit();
+        try self.jar.store(cookie);
+    }
+
+    /// How many write transactions there were: each is a job of the storage sequence, which has run all of them now.
+    fn transactions(self: *TimedJar) u64 {
+        self.sequence.barrier();
+        return self.sequence.postedCount();
+    }
+};
+
+test "a cookie is on disk a second after it was set, whether or not the browser ends" {
+    var profile: TimedJar = undefined;
+    try profile.start();
+    defer profile.stop();
+    const before = profile.transactions();
+    try profile.set("login", "1");
+    profile.timer.advance(999);
+    try std.testing.expectEqual(before, profile.transactions());
+    profile.timer.advance(1);
+    try std.testing.expectEqual(before + 1, profile.transactions());
+    try std.testing.expectEqual(@as(usize, 1), try countCookieRecords(profile.browser));
+}
+
+test "the 40 cookies of a page load are one transaction" {
+    var profile: TimedJar = undefined;
+    try profile.start();
+    defer profile.stop();
+    const before = profile.transactions();
+    var name: [8]u8 = undefined;
+    for (0..40) |i| try profile.set(try std.fmt.bufPrint(&name, "c{d}", .{i}), "1");
+    profile.timer.advance(1000);
+    try std.testing.expectEqual(before + 1, profile.transactions());
+    try std.testing.expectEqual(@as(usize, 40), try countCookieRecords(profile.browser));
+}
+
+test "a page that sets a cookie in every task makes one transaction a second" {
+    var profile: TimedJar = undefined;
+    try profile.start();
+    defer profile.stop();
+    const before = profile.transactions();
+    var name: [8]u8 = undefined;
+    var value: [8]u8 = undefined;
+    // Ten seconds of a task each millisecond.
+    for (0..10_000) |i| {
+        try profile.set(try std.fmt.bufPrint(&name, "c{d}", .{i % 7}), try std.fmt.bufPrint(&value, "{d}", .{i}));
+        profile.timer.advance(1);
+    }
+    try std.testing.expectEqual(before + 10, profile.transactions());
+    try std.testing.expectEqual(@as(usize, 7), try countCookieRecords(profile.browser));
+}
+
+test "a page that sets and deletes a cookie of a new name in every task has a batch that ends, and loses none that stays" {
+    var profile: TimedJar = undefined;
+    try profile.start();
+    defer profile.stop();
+    try profile.set("stays", "1");
+    profile.timer.advance(1000);
+    const before = profile.transactions();
+    var name: [8]u8 = undefined;
+    for (0..batch_limit + 9) |i| {
+        const text = try std.fmt.bufPrint(&name, "c{d}", .{i});
+        try profile.set(text, "1");
+        try std.testing.expectEqual(@as(usize, 1), profile.jar.delete(text, "example.test", "/"));
+        try std.testing.expect(profile.jar.persistence.?.pending.count() <= batch_limit);
+    }
+    try profile.set("last", "1");
+    profile.timer.advance(1000);
+    try std.testing.expectEqual(before + 1, profile.transactions());
+    try std.testing.expectEqual(@as(usize, 2), try countCookieRecords(profile.browser));
 }

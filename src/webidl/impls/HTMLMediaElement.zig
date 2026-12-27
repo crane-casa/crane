@@ -1054,6 +1054,7 @@ pub const InternalState = struct {
     /// advancing the clock and by `reachedEnd` from inside `advanceClock`).
     fn performSeek(self: *InternalState, target: f64) !void {
         // Steps 2-11: nothing with no resource; the position moves now.
+        try self.load.endStretch();
         _ = self.load.beginSeek(target) orelse return;
         self.holdOfficial();
         try self.seekInParallel();
@@ -1979,6 +1980,7 @@ pub fn call_play(instance: *runtime.Instance) anyerror!runtime.JSValue {
     // Step 2's seek sets the position now; the rest of it runs in parallel
     // (seek step 5), so its events and ready-state change follow step 3's.
     if (steps.seek_to_start) {
+        self.load.endStretch() catch self.cancel();
         _ = self.load.beginSeek(0);
         self.holdOfficial();
     }
@@ -2061,14 +2063,23 @@ pub fn set_currentTime(instance: *runtime.Instance, value: f64) anyerror!void {
     self.load.official_position = value;
     try self.seek(value);
 }
+// "A new static normalized TimeRanges object that represents the ranges of the media resource, if any": what is there (4.8.11.5), what may be sought
+// to (4.8.11.9) and what was played (4.8.11.8), as LoadState has it.
 pub fn get_buffered(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    return interfaces.TimeRanges.init(instance.ctx.allocator, instance.ctx);
+    return newRanges(instance, if (data(instance).load.buffered()) |range| &.{range} else &.{});
 }
 pub fn get_seekable(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    return interfaces.TimeRanges.init(instance.ctx.allocator, instance.ctx);
+    return newRanges(instance, if (data(instance).load.seekable()) |range| &.{range} else &.{});
 }
 pub fn get_played(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    return interfaces.TimeRanges.init(instance.ctx.allocator, instance.ctx);
+    const self = data(instance);
+    self.advanceClock();
+    var played = try self.load.playedRanges(instance.ctx.allocator);
+    defer played.deinit(instance.ctx.allocator);
+    return newRanges(instance, played.list.items);
+}
+fn newRanges(instance: *runtime.Instance, ranges: []const @import("html_core").media.time_ranges.Range) !*runtime.Instance {
+    return interfaces.TimeRanges.initWith(instance.ctx.allocator, instance.ctx, .{ .ranges = ranges });
 }
 pub fn get_volume(instance: *runtime.Instance) anyerror!f64 {
     return data(instance).volume;
@@ -2234,6 +2245,7 @@ pub fn get_disableRemotePlayback(instance: *runtime.Instance) anyerror!bool {
     return error.NotImplemented;
 }
 
+// not yet: #272
 pub fn get_mediaKeys(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;

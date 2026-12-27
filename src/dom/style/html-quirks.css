@@ -32,6 +32,24 @@ table {
  text-align: initial;
 }
 
+/* 15.3.9 Margin collapsing quirks. The standard says these four in words: "any element with
+ * default margins that is the child of a body, td, or th element and has no substantial previous
+ * siblings is expected to have a user-agent level style sheet rule that sets its
+ * 'margin-block-start' property to zero", and so on. What is "substantial" and "blank" there the
+ * three pseudo-classes say, which no other sheet knows (margin_quirks.zig). */
+@namespace "http://www.w3.org/1999/xhtml";
+
+:is(blockquote, dir, dl, h1, h2, h3, h4, h5, h6, listing, menu, ol, p, plaintext, pre, ul, xmp):-internal-first-in-body-or-cell {
+ margin-block-start: 0;
+}
+:is(blockquote, dir, dl, h1, h2, h3, h4, h5, h6, listing, menu, ol, p, plaintext, pre, ul, xmp):-internal-first-in-body-or-cell:-internal-blank {
+ margin-block-end: 0;
+}
+:is(blockquote, dir, dl, h1, h2, h3, h4, h5, h6, listing, menu, ol, p, plaintext, pre, ul, xmp):-internal-last-in-cell:-internal-blank {
+ margin-block-start: 0;
+}
+p:-internal-last-in-cell { margin-block-end: 0; }
+
 /* 15.3.10 Form controls */
 @namespace "http://www.w3.org/1999/xhtml";
 

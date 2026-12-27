@@ -1,6 +1,7 @@
 # Architecture: What an object needs to outlive a collection is made by the first one that finds it alive
 
 **Date**: 2026-12-24
+**Status** (2026-12-25, lane node650): the wrappers of nodes are made so as well (GitHub #1417, src/runtime/engines/v8/young_nodes.zig). They had been left out because a node has to lead to its wrapper, and a handle was taken for the one way. A handle is a word that has the object's address: the node's slot leads to a word of the wrapper's anchor that has it, and every reader of the slot went on as it was. What had to change were the few that ask a handle for more than its object - a root, a trace, its end. They have the wrapper settled first. A text that a page makes, looks at and drops takes 793 instructions in place of 1,207 (arm64).
 **Lesson**: A handle, an anchor and a table entry serve an object that a collection meets. Most objects are dead before any does, so make them there, for the few that live, and give a new object nothing but its record.
 
 **Why**: The cost of an object is made up of what it is and of what stands beside it so that it can be found, traced and ended later. The second part is written at the birth because that is the one moment that the code is sure to see. For a page's events, headers, matrices and walkers it was more than half of the whole: about 1,000 of the 2,560 instructions of `new EventTarget()`, against 1,660 in Chrome for all of it. No part of that could be made cheap enough. It had to go.

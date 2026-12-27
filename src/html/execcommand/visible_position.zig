@@ -2025,8 +2025,8 @@ fn isWordBreak(unit: u16) bool {
 }
 
 /// Crane's word movement policy over the text content of an inline
-/// formatting context (word_navigation.move: Q15/Q16's next-word-start
-/// convention) - the per-string Finder of Blink's Next/PreviousWordPosition
+/// formatting context (word_navigation.move: to the end of a word, behind its
+/// last letter, or back to its beginning) - the per-string Finder of Blink's Next/PreviousWordPosition
 /// - with TextSegments' walk to the neighbouring context when the search
 /// starts at a context's edge.
 fn wordPosition(ctx: *Context, position: Position, forward: bool) Position {
@@ -2047,7 +2047,7 @@ fn wordPosition(ctx: *Context, position: Position, forward: bool) Position {
             const bytes = unitsToWtf8(ctx.arena(), text) orelse return .none;
             const moved = word_navigation.move(bytes, current.offset, forward);
             if (moved != current.offset or !first) {
-                if (moved >= len) return positionAfterUnit(current.segment, len - 1);
+                if (forward) return positionAfterUnit(current.segment, @min(@max(moved, 1), len) - 1);
                 return positionBeforeUnit(current.segment, moved);
             }
         }

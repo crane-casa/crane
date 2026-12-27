@@ -41,9 +41,9 @@ fn getCssStyles(ctx: *Context, args: std.json.ObjectMap, page_opt: ?*Page, respo
 
     const page_size: usize = if (registry.numberArg(args, "pageSize")) |n| blk: {
         if (n <= 0) return ctx.fail("pageSize must be positive.", .{});
-        break :blk @intFromFloat(n);
+        break :blk json_value.whole(usize, n);
     } else 10;
-    const page_idx: i64 = if (registry.numberArg(args, "pageIdx")) |n| @intFromFloat(n) else 0;
+    const page_idx: i64 = registry.wholeArg(i64, args, "pageIdx") orelse 0;
 
     // 1. Validate snapshot & uid.
     const snap = page.text_snapshot orelse return ctx.fail("No snapshot found for page {d}. Use take_snapshot to capture one.", .{page.id});
@@ -310,10 +310,5 @@ fn resolveUid(page: *const Page, backend_node_id: i64) ?[]const u8 {
 }
 
 fn intOf(val: ?std.json.Value) ?i64 {
-    const v = val orelse return null;
-    return switch (v) {
-        .integer => v.integer,
-        .float => @intFromFloat(v.float),
-        else => null,
-    };
+    return json_value.integer(val);
 }

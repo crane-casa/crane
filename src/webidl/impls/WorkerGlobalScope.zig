@@ -620,9 +620,9 @@ fn setUpFromUrl(instance: *runtime.Instance, allocator: std.mem.Allocator, url: 
     // or the tuple origin rebuilt from its serialization - the creator's,
     // which the URL of a script fetched same-origin (or of a blob URL its
     // origin made) shares.
-    // FOLLOW-UP: an inherited OPAQUE origin - a sandboxed frame's blob:
-    // worker - is its creator's opaque origin, which a new record here is
-    // not; that identity has to cross threads first.
+    // An inherited opaque origin, as a sandboxed frame's blob: worker has it,
+    // is its creator's and no other: the new record takes that identity from
+    // the worker's settings, which brought it across (`initOwn`).
     const is_data = url.len >= 5 and std.ascii.eqlIgnoreCase(url[0..5], "data:");
     const origin_record = try OriginRecord.create(allocator, if (is_data) "null" else location.getOrigin());
     errdefer origin_record.release();

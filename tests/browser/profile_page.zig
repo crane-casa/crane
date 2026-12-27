@@ -50,7 +50,7 @@ pub fn awaitAnswer(browser: *Browser) ![]u8 {
 /// once that long has passed since the Browser's storage sequence was last
 /// handed a job (since the call, for a Browser with no sequence).
 pub fn awaitAnswerWithin(browser: *Browser, guard: u64) ![]u8 {
-    const sequence = browser.scope.existing(storage.StorageSequence);
+    const sequence = (browser.scope.profile orelse browser.scope).existing(storage.StorageSequence);
     var posted: u64 = if (sequence) |s| s.postedCount() else 0;
     var since_ns = platform.monotonicNow().ns;
     while (true) {

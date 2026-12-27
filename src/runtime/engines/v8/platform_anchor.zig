@@ -45,7 +45,13 @@ pub fn bind(isolate: *ffi.Isolate, wrapper: *ffi.Object, instance: *runtime.Inst
     // redesign's P6): the agent's registry exists before its first holder's wrapper does. The instance and its
     // slab generation, which the walk compares before it reads the instance, are the wrapper cache's record's
     // once the cache has taken the wrapper (wrapper_cache.zig `Cell`).
-    if (holds_nodes) node_wrappers.prepareHolderTracing(isolate);
+    if (holds_nodes) {
+        node_wrappers.prepareHolderTracing(isolate);
+        // It may hold values for script by now, as an observer has its callback, and nothing leads to them before the cache has taken the
+        // wrapper: a collection that comes until then finds them by the realm's list of the unwrapped (WrapperCache.set takes it off again).
+        // Without memory for the list nothing is bound.
+        @import("wrapper_cache.zig").noteUnwrappedTracedOwner(instance) catch return false;
+    }
     return ffi.v8_PlatformObject_Bind(isolate, wrapper, instance, holds_nodes);
 }
 

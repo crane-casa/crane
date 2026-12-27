@@ -168,6 +168,8 @@ const InputEvent = struct {
         defer self.destroy();
         self.forget();
         const session = self.session orelse return self.dropReply();
+        session.enter();
+        defer session.leave();
         const arena = self.arena.allocator();
         switch (self.what) {
             .key => |k| answer(session, k.reply, dispatchKeyNow(session, k.params, self.commands[0..self.command_count])),
@@ -252,8 +254,8 @@ fn dispatchKeyNow(session: *PageSession, params: I.dispatchKeyEvent.Params, comm
     const key: user_input.Key = .{
         .key = params.key orelse "Unidentified",
         .code = params.code orelse "",
-        .location = @intCast(@max(params.location orelse 0, 0)),
-        .key_code = @intCast(@max(params.windowsVirtualKeyCode orelse 0, 0)),
+        .location = std.math.lossyCast(u32, params.location orelse 0),
+        .key_code = std.math.lossyCast(u32, params.windowsVirtualKeyCode orelse 0),
         // keyDown carries its text (keypress, insertion); rawKeyDown does
         // not - a `char` event brings it.
         .text = switch (params.type) {
@@ -337,9 +339,9 @@ fn dispatchMouseNow(session: *PageSession, params: I.dispatchMouseEvent.Params, 
     } else .mouse;
     pointer.pressure = if (params.force) |f| @floatCast(f) else null;
     pointer.tangential_pressure = if (params.tangentialPressure) |t| @floatCast(t) else 0;
-    pointer.tilt_x = if (params.tiltX) |t| @intFromFloat(@round(t)) else null;
-    pointer.tilt_y = if (params.tiltY) |t| @intFromFloat(@round(t)) else null;
-    pointer.twist = if (params.twist) |t| @intCast(t) else 0;
+    pointer.tilt_x = if (params.tiltX) |t| std.math.lossyCast(i32, @round(t)) else null;
+    pointer.tilt_y = if (params.tiltY) |t| std.math.lossyCast(i32, @round(t)) else null;
+    pointer.twist = std.math.lossyCast(i32, params.twist orelse 0);
     const button = buttonIndex(params.button orelse .none);
     const bit: u16 = if (button) |b| user_input.buttonBit(b) else 0;
     if (params.type == .mousePressed) {
@@ -377,7 +379,7 @@ fn dispatchMouseNow(session: *PageSession, params: I.dispatchMouseEvent.Params, 
                 // mouseup's and click's detail (input_handler.cc
                 // "click_count = click_count.value_or(0)"; Blink's
                 // SetClickCount at the press).
-                pointer.click_count = @intCast(std.math.clamp(params.clickCount orelse 0, 0, std.math.maxInt(i32)));
+                pointer.click_count = std.math.lossyCast(u31, params.clickCount orelse 0);
                 user_input.pointerDown(pointer, button.?, modifiers);
             } else user_input.pointerUp(pointer, button.?, modifiers);
         },
@@ -464,7 +466,7 @@ fn dispatchTouchNow(session: *PageSession, params: I.dispatchTouchEvent.Params) 
         // The last that has the number, as in Chrome.
         const point = for (0..params.touchPoints.len) |i| {
             const at = params.touchPoints.len - 1 - i;
-            const id: usize = if (params.touchPoints[at].id) |given| @intFromFloat(given) else at;
+            const id: i64 = if (params.touchPoints[at].id) |given| std.math.lossyCast(i64, given) else @intCast(at);
             if (id == number) break params.touchPoints[at];
         } else continue;
         const down = contactOf(session, @intCast(number));
@@ -516,9 +518,9 @@ fn put(touch: *user_input.Pointer, document: *runtime.Instance, point: I.TouchPo
     touch.pressure = @floatCast(point.force orelse 1);
     touch.rotation_angle = @floatCast(point.rotationAngle orelse 0);
     touch.tangential_pressure = @floatCast(point.tangentialPressure orelse 0);
-    touch.tilt_x = if (point.tiltX) |t| @intFromFloat(@round(t)) else null;
-    touch.tilt_y = if (point.tiltY) |t| @intFromFloat(@round(t)) else null;
-    touch.twist = if (point.twist) |t| @intCast(t) else 0;
+    touch.tilt_x = if (point.tiltX) |t| std.math.lossyCast(i32, @round(t)) else null;
+    touch.tilt_y = if (point.tiltY) |t| std.math.lossyCast(i32, @round(t)) else null;
+    touch.twist = std.math.lossyCast(i32, point.twist orelse 0);
     return true;
 }
 
