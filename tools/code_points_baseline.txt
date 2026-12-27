@@ -29,12 +29,11 @@ src/html/execcommand/common.zig 2
 src/html/execcommand/whitespace.zig 1
 src/html/inner_text.zig 1
 src/html/serialization.zig 2
-src/html/word_navigation.zig 1
 src/infra/bytes.zig 1
 src/infra/string.zig 1
 src/intl/segmenter/grapheme.zig 2
 src/intl/segmenter/sentence.zig 2
-src/intl/segmenter/word.zig 3
+src/intl/segmenter/word.zig 1
 src/platform/kit/html_layout/font_kerning.zig 4
 src/platform/kit/html_layout/line_breaks.zig 2
 src/platform/kit/html_layout/text_metrics.zig 1
