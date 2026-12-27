@@ -9,6 +9,7 @@
 
 #include <cxxabi.h>
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -23,13 +24,19 @@
 
 namespace {
 
-int wrong = 0;
+// The answers so far.
+class Answers {
+ public:
+  void Expect(const char* what, bool holds) {
+    if (holds) return;
+    std::printf("WRONG: %s\n", what);
+    wrong_++;
+  }
+  int wrong() const { return wrong_; }
 
-void Expect(const char* what, bool holds) {
-  if (holds) return;
-  std::printf("WRONG: %s\n", what);
-  wrong++;
-}
+ private:
+  int wrong_ = 0;
+};
 
 struct Base {
   virtual ~Base() = default;
@@ -53,18 +60,18 @@ struct OwnError : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
+// How many of them are alive is in `*alive`.
 struct Counted {
-  static int alive;
-  Counted() { alive++; }
-  Counted(const Counted&) { alive++; }
-  ~Counted() { alive--; }
+  explicit Counted(int* count) : alive(count) { ++*alive; }
+  Counted(const Counted& other) : alive(other.alive) { ++*alive; }
+  ~Counted() { --*alive; }
+  int* alive;
 };
-int Counted::alive = 0;
 
 enum class What { kOwnError, kNumber, kText, kObject };
 
-[[noreturn]] __attribute__((noinline)) void Throw(What what) {
-  Counted here;
+[[noreturn]] __attribute__((noinline)) void Throw(What what, int* alive) {
+  Counted here(alive);
   switch (what) {
     case What::kOwnError:
       throw OwnError("mine");
@@ -73,9 +80,14 @@ enum class What { kOwnError, kNumber, kText, kObject };
     case What::kText:
       throw std::string("text");
     case What::kObject:
-      throw Counted();
+      throw Counted(alive);
   }
   std::abort();
+}
+
+[[noreturn]] void ThrowOwnError() {
+  int alive = 0;
+  Throw(What::kOwnError, &alive);
 }
 
 // Whether `call` throws an `E`, and one whose text has `text` in it.
@@ -89,129 +101,132 @@ bool Throws(const char* text, Call call) {
   return false;
 }
 
-void Exceptions() {
-  Expect("an exception of the program's is caught by its base class, with its text",
-         Throws<std::exception>("mine", [] { Throw(What::kOwnError); }));
+void Exceptions(Answers& answers) {
+  int alive = 0;
+  answers.Expect("an exception of the program's is caught by its base class, with its text",
+                 Throws<std::exception>("mine", [] { ThrowOwnError(); }));
   bool passed_by = false;
   try {
     try {
-      Throw(What::kOwnError);
+      ThrowOwnError();
     } catch (const std::logic_error&) {
       passed_by = true;
     }
   } catch (const std::runtime_error&) {
   }
-  Expect("a clause for another class lets it pass", !passed_by);
+  answers.Expect("a clause for another class lets it pass", !passed_by);
   try {
-    Throw(What::kNumber);
+    Throw(What::kNumber, &alive);
   } catch (int number) {
-    Expect("a number is thrown", number == 42);
+    answers.Expect("a number is thrown", number == 42);
   }
   try {
-    Throw(What::kText);
+    Throw(What::kText, &alive);
   } catch (const std::string& text) {
-    Expect("a string of the C++ library is thrown", text == "text");
+    answers.Expect("a string of the C++ library is thrown", text == "text");
   }
   try {
-    Throw(What::kObject);
+    Throw(What::kObject, &alive);
   } catch (const Counted&) {
-    Expect("the thrown object lives while it is caught", Counted::alive == 1);
+    answers.Expect("the thrown object lives while it is caught", alive == 1);
   }
-  Expect("each object on the way was destroyed", Counted::alive == 0);
+  answers.Expect("each object on the way was destroyed", alive == 0);
 
   // Thrown inside the C++ library's own objects.
-  Expect("std::stoi throws invalid_argument", Throws<std::invalid_argument>("stoi", [] { (void)std::stoi("no number"); }));
-  Expect("std::stoi throws out_of_range", Throws<std::out_of_range>("stoi", [] { (void)std::stoi("99999999999999999999"); }));
-  Expect("std::vector::at throws out_of_range", Throws<std::out_of_range>("", [] {
-           std::vector<int> three(3);
-           (void)three.at(7);
-         }));
-  Expect("std::string throws length_error", Throws<std::length_error>("", [] {
-           std::string text;
-           text.reserve(text.max_size() + 1);
-         }));
-  Expect("operator new throws bad_alloc", Throws<std::bad_alloc>("", [] {
-           volatile std::size_t size = ~std::size_t{0} / 2;
-           char* volatile piece = new char[size];
-           delete[] piece;
-         }));
+  answers.Expect("std::stoi throws invalid_argument", Throws<std::invalid_argument>("stoi", [] { (void)std::stoi("no number"); }));
+  answers.Expect("std::stoi throws out_of_range", Throws<std::out_of_range>("stoi", [] { (void)std::stoi("99999999999999999999"); }));
+  answers.Expect("std::vector::at throws out_of_range", Throws<std::out_of_range>("", [] {
+                   std::vector<int> three(3);
+                   (void)three.at(7);
+                 }));
+  answers.Expect("std::string throws length_error", Throws<std::length_error>("", [] {
+                   std::string text;
+                   text.reserve(text.max_size() + 1);
+                 }));
+  answers.Expect("operator new throws bad_alloc", Throws<std::bad_alloc>("", [] {
+                   volatile std::size_t size = ~std::size_t{0} / 2;
+                   char* volatile piece = new char[size];
+                   delete[] piece;
+                 }));
 }
 
-void ExceptionPointers() {
+void ExceptionPointers(Answers& answers) {
   std::exception_ptr kept;
   try {
-    Throw(What::kOwnError);
+    ThrowOwnError();
   } catch (...) {
     kept = std::current_exception();
   }
   // __cxa_rethrow_primary_exception, which the system's libc++ does not pass on.
   for (int i = 0; i < 2; i++)
-    Expect("a kept exception is thrown again", Throws<OwnError>("mine", [&] { std::rethrow_exception(kept); }));
+    answers.Expect("a kept exception is thrown again", Throws<OwnError>("mine", [&] { std::rethrow_exception(kept); }));
   try {
     std::rethrow_exception(std::make_exception_ptr(7));
   } catch (int number) {
-    Expect("an exception is made without a throw", number == 7);
+    answers.Expect("an exception is made without a throw", number == 7);
   }
   std::promise<int> promise;
   std::thread thread([&] {
     try {
-      Throw(What::kOwnError);
+      ThrowOwnError();
     } catch (...) {
       promise.set_exception(std::current_exception());
     }
   });
   thread.join();
-  Expect("an exception goes from one thread to another", Throws<OwnError>("mine", [&] { (void)promise.get_future().get(); }));
+  answers.Expect("an exception goes from one thread to another", Throws<OwnError>("mine", [&] { (void)promise.get_future().get(); }));
   bool nested = false;
   try {
     try {
-      Throw(What::kOwnError);
+      ThrowOwnError();
     } catch (...) {
       std::throw_with_nested(std::logic_error("outer"));
     }
   } catch (const std::logic_error& outer) {
     nested = Throws<OwnError>("mine", [&] { std::rethrow_if_nested(outer); });
   }
-  Expect("an exception carries another one", nested);
-  Expect("none is on its way afterwards", std::uncaught_exceptions() == 0 && !std::current_exception());
+  answers.Expect("an exception carries another one", nested);
+  answers.Expect("none is on its way afterwards", std::uncaught_exceptions() == 0 && !std::current_exception());
 }
 
-void Types() {
+void Types(Answers& answers) {
   Whole whole;
   Base* base = &whole;
   Other* other = dynamic_cast<Other*>(base);
-  Expect("dynamic_cast goes across, over a virtual base", other != nullptr && other->other == 2);
-  Expect("dynamic_cast goes down", dynamic_cast<Whole*>(base) == &whole && dynamic_cast<Right*>(other)->right == 4);
+  answers.Expect("dynamic_cast goes across, over a virtual base", other != nullptr && other->other == 2);
+  answers.Expect("dynamic_cast goes down", dynamic_cast<Whole*>(base) == &whole && dynamic_cast<Right*>(other)->right == 4);
   Base plain;
   Base* volatile alone = &plain;
-  Expect("dynamic_cast to what the object is not is null", dynamic_cast<Other*>(alone) == nullptr);
-  Expect("dynamic_cast of a reference throws bad_cast", Throws<std::bad_cast>("", [&] { (void)dynamic_cast<Other&>(*alone); }));
-  Expect("typeid says what the object is", typeid(*base) == typeid(Whole) && typeid(*base) != typeid(Base));
+  answers.Expect("dynamic_cast to what the object is not is null", dynamic_cast<Other*>(alone) == nullptr);
+  answers.Expect("dynamic_cast of a reference throws bad_cast", Throws<std::bad_cast>("", [&] { (void)dynamic_cast<Other&>(*alone); }));
+  answers.Expect("typeid says what the object is", typeid(*base) == typeid(Whole) && typeid(*base) != typeid(Base));
   int status = 1;
   char* name = abi::__cxa_demangle("St9exception", nullptr, nullptr, &status);
-  Expect("a name is made readable", status == 0 && name != nullptr && std::strcmp(name, "std::exception") == 0);
+  answers.Expect("a name is made readable", status == 0 && name != nullptr && std::strcmp(name, "std::exception") == 0);
   std::free(name);
 }
 
-const Counted* Once() {
-  static Counted made;
-  return &made;
+int MadeOnce(std::atomic<int>* times) {
+  static const int first = times->fetch_add(1);
+  return first;
 }
 
 }  // namespace
 
 int CxxRuntime() {
-  Exceptions();
-  ExceptionPointers();
-  Types();
-  const Counted* seen[2] = {};
-  std::thread first([&] { seen[0] = Once(); }), second([&] { seen[1] = Once(); });
+  Answers answers;
+  Exceptions(answers);
+  ExceptionPointers(answers);
+  Types(answers);
+  std::atomic<int> times = 0;
+  int seen[2] = {-1, -1};
+  std::thread first([&] { seen[0] = MadeOnce(&times); }), second([&] { seen[1] = MadeOnce(&times); });
   first.join();
   second.join();
-  Expect("a function's static is made once, by whichever thread comes first", seen[0] == seen[1] && Counted::alive == 1);
-  std::printf("%d wrong\n", wrong);
+  answers.Expect("a function's static is made once, by whichever thread comes first", seen[0] == 0 && seen[1] == 0 && times == 1);
+  std::printf("%d wrong\n", answers.wrong());
   std::fflush(stdout);
-  return wrong;
+  return answers.wrong();
 }
 
-void ThrowWhatNobodyCatches() { Throw(What::kOwnError); }
+void ThrowWhatNobodyCatches() { ThrowOwnError(); }
