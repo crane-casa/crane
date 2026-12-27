@@ -270,15 +270,26 @@ pub const NetworkChannel = struct {
                 // either.
                 if (ex.streamed) ex.port.post(ex) else self.taken(ex, said.bytes.len);
             },
-            .end => |said| {
+            .end => |*said| {
                 const ex = self.find(said.id) orelse return;
                 defer ex.release();
-                if (!self.take(said.id)) return;
+                self.finish(ex, said);
+            },
+            .whole => |*said| {
+                const ex = self.find(said.end.id) orelse return;
                 defer ex.release();
+                const response = said.head.toResponse(ex.allocator) catch return self.giveUp(ex);
                 lock(&ex.mutex);
-                ex.encoded = said.encoded;
+                const is_wanted = !ex.cancelled;
+                const kept = is_wanted and keep(ex, said.bytes);
+                if (kept) ex.head = response;
                 unlock(&ex.mutex);
-                settle(ex, said.result, .{ .at_ns = said.at_ns, .requests_sent = said.requests_sent, .by_proxy = said.by_proxy });
+                if (!kept) {
+                    var dropped = response;
+                    dropped.deinit();
+                    if (is_wanted) return self.giveUp(ex);
+                }
+                self.finish(ex, &said.end);
             },
             .socket => |*news| {
                 const socket = self.findSocket(news.id()) orelse return;
@@ -290,6 +301,16 @@ pub const NetworkChannel = struct {
                 };
             },
         }
+    }
+
+    /// The last word of `ex` has come.
+    fn finish(self: *NetworkChannel, ex: *Exchange, said: *const FromBrowser.End) void {
+        if (!self.take(said.id)) return;
+        defer ex.release();
+        lock(&ex.mutex);
+        ex.encoded = said.encoded;
+        unlock(&ex.mutex);
+        settle(ex, said.result, .{ .at_ns = said.at_ns, .requests_sent = said.requests_sent, .by_proxy = said.by_proxy });
     }
 
     /// The browser's process has gone.
