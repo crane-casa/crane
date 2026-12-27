@@ -3024,31 +3024,35 @@ pub const Server = struct {
     /// cdpworker1-16): each of its auto-attaching sessions takes the running
     /// service workers of its new origin - not waiting, as Chrome reports
     /// them - and lets go of those of another.
+    ///
+    /// Those of another go first, and each is found afresh: with a session its
+    /// children go, and one of them may be the page's too, with a session on
+    /// the worker of its own (GitHub #1853). So does Chromium
+    /// (content/browser/devtools/protocol/target_handler.cc
+    /// SetAttachedTargetsOfType: "Detaching a target ... can synchronously
+    /// dispose child sessions").
     fn rematchServiceWorkers(self: *Server, page: *targets.Target) void {
-        const Change = struct { session: *targets.Session, target: *targets.Target, attach: bool, child: ?*targets.Session };
-        var changes: std.ArrayList(Change) = .empty;
-        defer changes.deinit(self.allocator);
-        for (self.sessions.items) |s| {
-            if (s.kind != .page or s.target != page or !s.auto_attach.enabled) continue;
+        while (for (self.sessions.items) |s| {
+            if (sessionOnLeftWorker(s, page)) break s;
+        } else null) |s| self.detach(s, true);
+        // An attach takes no session away.
+        var at: usize = 0;
+        while (at < self.sessions.items.len) : (at += 1) {
+            const s = self.sessions.items[at];
+            if (s.kind != .page or s.target != page) continue;
             for (self.target_list.items) |t| {
-                if (t.type != .service_worker or !t.started) continue;
-                const child = self.childSessionOn(s, t);
-                const matches = autoAttachesWorker(s, t);
-                if (matches and child == null) changes.append(self.allocator, .{ .session = s, .target = t, .attach = true, .child = null }) catch return;
-                if (!matches and child != null) changes.append(self.allocator, .{ .session = s, .target = t, .attach = false, .child = child }) catch return;
+                if (t.type != .service_worker or !t.started or !autoAttachesWorker(s, t) or self.alreadyAttachedBy(s, t)) continue;
+                _ = self.attach(s, t, false) catch continue;
             }
-        }
-        for (changes.items) |c| {
-            if (c.attach) {
-                _ = self.attach(c.session, c.target, false) catch continue;
-            } else if (c.child) |child| self.detach(child, true);
         }
     }
 
-    /// The session `parent` attached to `target`, if any.
-    fn childSessionOn(self: *Server, parent: *targets.Session, target: *targets.Target) ?*targets.Session {
-        for (self.sessions.items) |s| if (s.parent == parent and s.target == target) return s;
-        return null;
+    /// Whether `s` is on a service worker that a session of `page`, its parent, attaches by itself no more.
+    fn sessionOnLeftWorker(s: *targets.Session, page: *targets.Target) bool {
+        const parent = s.parent orelse return false;
+        const target = s.target orelse return false;
+        return parent.kind == .page and parent.target == page and parent.auto_attach.enabled and
+            target.type == .service_worker and target.started and !autoAttachesWorker(parent, target);
     }
 
     pub fn alreadyAttachedBy(self: *Server, parent: *targets.Session, target: *targets.Target) bool {
