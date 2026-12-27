@@ -84,11 +84,21 @@ pub const Page = struct {
         return dom.instance_bridge.getNodeBase(@ptrCast(instance)) orelse error.NotANode;
     }
 
+    /// A turn of the loop between two scripts of a test, which counts as none of the time that the loop has nothing to do. What `run` runs is no
+    /// work of the loop's: so it is idle from one turn to the next, for as long as the machine takes. After 200 ms it gives back what waits for
+    /// the page's next nodes (memory_release.idle_delay_ns), and a test that counts them reads how slow the machine is (GitHub #1635).
+    pub fn turn(self: Page) !void {
+        const loop = self.browser.event_loop orelse return error.NoEventLoop;
+        loop.memory_idle = .{ .armed = false };
+        defer loop.memory_idle = .{};
+        _ = try self.browser.runEventLoopBlocking(20);
+    }
+
     /// Two collections, with a task turn between, so a dropped holder's
     /// wrapper is finalized and the holder freed.
     pub fn collect(self: Page) !void {
         try self.run("TestUtils.gc();");
-        _ = try self.browser.runEventLoopBlocking(20);
+        try self.turn();
         try self.run("TestUtils.gc(); TestUtils.gc();");
     }
 };

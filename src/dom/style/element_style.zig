@@ -16,6 +16,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const runtime = @import("runtime");
 const css = @import("css");
 const hooks = @import("hooks.zig");
@@ -515,7 +516,18 @@ pub const ElementStyle = struct {
         /// style() counts them. Another place is another answer for all that is in it,
         /// though its own style is the same.
         contents_count: bool = false,
-        _: u4 = 0,
+        /// Whether a child is the first in it, or the last, of those that the margins of
+        /// quirks mode go by (margin_quirks.zig: elements, and texts that are no white space).
+        edge_nodes: bool = false,
+        /// Whether the element itself has any of these in it.
+        blank: bool = false,
+        _: u2 = 0,
+
+        /// Whether a match asked what is in the element, whichever child it is: one test of three
+        /// facts, which nearly no element has.
+        pub fn goByContents(self: @This()) callconv(hot) bool {
+            return self.empty or self.edge_nodes or self.blank;
+        }
 
         pub fn any(self: Structure) bool {
             return @as(u16, @bitCast(self)) != 0;

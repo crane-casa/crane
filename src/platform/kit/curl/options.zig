@@ -29,6 +29,8 @@ const CURLOPT_CAINFO: c_uint = 10065;
 const CURLOPT_SSL_VERIFYHOST: c_uint = 81;
 const CURLOPT_NOPROXY: c_uint = 10177;
 const CURLOPT_FRESH_CONNECT: c_uint = 74;
+/// CURLOPTTYPE_LONG + 71.
+const CURLOPT_MAXCONNECTS: c_uint = 71;
 const CURLOPT_FORBID_REUSE: c_uint = 75;
 /// CURLOPTTYPE_SLISTPOINT + 228 and CURLOPTTYPE_VALUES + 229, with
 /// CURLHEADER_SEPARATE (1 << 0): the headers that the proxy alone is told
@@ -53,6 +55,10 @@ pub const CURLOPT_SSL_CTX_DATA: c_uint = 10109;
 /// pointer (tests/fetch/boringssl1_tls_session_test.zig checks it against
 /// curl.h). Only the bundled libcurl is the fork.
 pub const CURLOPT_SSL_FUNCTION: c_uint = 20340;
+/// CURLOPTTYPE_FUNCTIONPOINT + 341: the crane-casa/curl fork's
+/// CURLOPT_RESENDFUNCTION (tests/fetch/kept_connection_ends_test.zig checks
+/// it against curl.h). Only the bundled libcurl is the fork.
+pub const CURLOPT_RESENDFUNCTION: c_uint = 20341;
 /// CURLOPTTYPE_LONG + 329: the crane-casa/curl fork's CURLOPT_HTTP_LENIENT,
 /// with both of its bits, CURLHTTPLENIENT_NOCOLON (1 << 0) and
 /// CURLHTTPLENIENT_BADCLEN (1 << 1) - tests/fetch/net3_lenient_response_test
@@ -155,6 +161,21 @@ pub fn noteHandshakeBegins(easy: ?*anyopaque) void {
     if (curl_easy_getinfo(easy, CURLINFO_PRIVATE, &private) != 0) return;
     const record: *Handshakes = @ptrCast(@alignCast(private orelse return));
     record.begun +%= 1;
+}
+
+/// Says whether a request may go out a second time, 0 or 1. libcurl asks when
+/// the connection of a request has ended, one that had been used before, and
+/// nothing of a response has come. `socket` is the connection's, still open,
+/// and `given` how many bytes it has been given since the request began, 0
+/// when nothing of the request has left. `clientp` is the handle's
+/// CURLOPT_PREREQDATA.
+pub const MayGoOutAgain = *const fn (clientp: ?*anyopaque, socket: c_int, given: i64) callconv(.c) c_int;
+
+/// Ask `may` before `handle`'s request is sent again. A system libcurl does
+/// not ask: it sends every such request again.
+pub fn askBeforeSendingAgain(handle: *anyopaque, may: MayGoOutAgain) void {
+    if (comptime !trust_store.enabled) return;
+    _ = curl_easy_setopt(handle, CURLOPT_RESENDFUNCTION, may);
 }
 
 /// CURLOPTTYPE_OFF_T (30000) + 145 / 146: transfer speed caps in bytes/sec
@@ -334,6 +355,14 @@ pub fn forbidReuse(handle: *anyopaque) void {
 /// retry of a 421. The connection it opens joins the pool as any other.
 pub fn freshConnect(handle: *anyopaque) void {
     _ = curl_easy_setopt(handle, CURLOPT_FRESH_CONNECT, @as(c_long, 1));
+}
+
+/// The pool that `handle`'s transfer joins keeps at most `kept` connections,
+/// also when curl runs the transfer by itself (curl_easy_perform): it does so
+/// with a multi handle of its own, whose number is five otherwise
+/// (CURLOPT_MAXCONNECTS; `Multi.create` says it for the network thread's).
+pub fn keepConnections(handle: *anyopaque, kept: usize) void {
+    _ = curl_easy_setopt(handle, CURLOPT_MAXCONNECTS, @as(c_long, @intCast(kept)));
 }
 
 /// `headers` (a curl_slist, which stays the caller's and outlives the

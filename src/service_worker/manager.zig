@@ -637,6 +637,10 @@ pub fn copyRequestForWorker(allocator: Allocator, request: *const InternalReques
     try copy.setMethod(request.method);
     copy.header_list.deinit();
     copy.header_list = try request.header_list.clone(allocator);
+    // Whose they are goes with them: `fetch(event.request)` sends a DevTools
+    // client's Cookie in the place of the jar's, as the page's own request
+    // does (GitHub #1752).
+    copy.has_client_headers = request.has_client_headers;
     if (request.body != null) {
         const body = try allocator.create(fetch.internal.Body);
         body.* = fetch.internal.Body.init(allocator);

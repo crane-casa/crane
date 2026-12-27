@@ -27,6 +27,7 @@
 
 const std = @import("std");
 const protocol = @import("../protocol/root.zig");
+const params_reader = @import("../params.zig");
 const dispatch = @import("../dispatch.zig");
 const json_rpc = @import("../json_rpc.zig");
 const targets = @import("../targets.zig");
@@ -100,13 +101,13 @@ fn answer(session: *Session, arena: std.mem.Allocator, command: *const json_rpc.
     var cookies_json: ?[]u8 = null;
     switch (op) {
         .get, .clear => {
-            const params = std.json.parseFromValueLeaky(Params, arena, command.params, .{ .ignore_unknown_fields = true }) catch |err| {
+            const params = params_reader.read(Params, arena, command.params) catch |err| {
                 return dispatch.sendError(link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", @errorName(err));
             };
             context_id = params.browserContextId;
         },
         .set => {
-            const params = std.json.parseFromValueLeaky(SetParams, arena, command.params, .{ .ignore_unknown_fields = true }) catch |err| {
+            const params = params_reader.read(SetParams, arena, command.params) catch |err| {
                 return dispatch.sendError(link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", @errorName(err));
             };
             for (params.cookies) |param| if (!param.decoded()) {

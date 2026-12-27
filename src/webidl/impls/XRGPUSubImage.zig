@@ -38,13 +38,13 @@ pub fn get_colorTexture(instance: *runtime.Instance) anyerror!*runtime.Instance 
     return error.NotImplemented;
 }
 
-/// Getter for depthStencilTexture
+// not yet: #1465
 pub fn get_depthStencilTexture(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;
 }
 
-/// Getter for motionVectorTexture
+// not yet: #1465
 pub fn get_motionVectorTexture(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;

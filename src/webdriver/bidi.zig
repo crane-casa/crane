@@ -139,7 +139,8 @@ fn number(value: ?std.json.Value) ?f64 {
     return switch (value orelse return null) {
         .integer => |i| @floatFromInt(i),
         .float => |f| f,
-        .number_string => |s| std.fmt.parseFloat(f64, s) catch null,
+        // One that a double has no room for (`1e400`) is no number.
+        .number_string => |s| if (std.fmt.parseFloat(f64, s)) |f| (if (std.math.isFinite(f)) f else null) else |_| null,
         else => null,
     };
 }

@@ -177,6 +177,7 @@ pub fn get_view(instance: *runtime.Instance) anyerror!?*runtime.Instance {
 
 /// Getter for sourceCapabilities (InputDeviceCapabilities): no input device
 /// is ever described, so always null.
+/// not yet: #1465
 pub fn get_sourceCapabilities(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;

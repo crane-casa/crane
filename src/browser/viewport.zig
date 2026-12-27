@@ -186,6 +186,7 @@ fn changed(traversable: *BrowsingContext, before: ?ViewportSize) void {
         if (a.width == b.width and a.height == b.height) return;
     };
     if (before == null and after == null) return;
+    traversable.viewportMovedFrom(before);
     const document: *runtime.Instance = @ptrCast(@alignCast(traversable.getActiveDocument() orelse return));
     dom.update_the_rendering.requestFrame(document);
 }

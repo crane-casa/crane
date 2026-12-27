@@ -91,7 +91,7 @@ pub fn buildWith(a: std.mem.Allocator) std.mem.Allocator.Error!Sheets {
     errdefer destroyContents(rules);
     const hints = try Contents.parse(a, hints_css, .{ .user_agent = true });
     errdefer destroyContents(hints);
-    const quirks = try Contents.parse(a, quirks_css, .{});
+    const quirks = try Contents.parse(a, quirks_css, .{ .user_agent = true });
     errdefer destroyContents(quirks);
     const fullscreen = try Contents.parse(a, fullscreen_css, .{ .user_agent = true });
     errdefer destroyContents(fullscreen);
@@ -243,7 +243,7 @@ test "the UA sheets set no scroll margin and no scroll padding, as engine.maySet
     const s = try buildWith(std.testing.allocator);
     defer destroySheets(s);
     for (s.all()) |contents| {
-        for (contents.rules.items) |*rule| try std.testing.expect(!@import("engine.zig").setsScrollSides(rule.block));
+        for (contents.rules.items) |*rule| try std.testing.expect(@import("sheet_says.zig").ofBlock(rule.block, .{ .scroll_sides = true }).isNone());
     }
 }
 

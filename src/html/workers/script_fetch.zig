@@ -885,6 +885,9 @@ pub const ServiceWorkerFetchOptions = struct {
     /// F3c2a; tmp/probes/cdpworker1/result-chrome-5e-held-fixed.txt). The
     /// job thread's fetches have no agent: null.
     agent_observer: ?*const ?fetch.network.observer.Observer = null,
+    /// What ends the fetch's waits when the thread that waits - the job's, or
+    /// the service worker's - is told to end (html.WorkerLink.blocking).
+    blocking: ?*fetch.internal.BlockingWait = null,
 };
 
 /// What a service worker script fetch got: the facts of the response the
@@ -989,7 +992,7 @@ pub fn serviceWorkerScriptRequest(allocator: Allocator, url: []const u8, options
 pub fn fetchServiceWorkerResource(allocator: Allocator, url: []const u8, options: ServiceWorkerFetchOptions) error{ NetworkError, OutOfMemory }!ServiceWorkerResource {
     const request = try serviceWorkerScriptRequest(allocator, url, options);
     defer request.deinit();
-    var result = fetch.algorithms.fetch(allocator, request, .{ .agent_observer = options.agent_observer }) catch |err| return switch (err) {
+    var result = fetch.algorithms.fetch(allocator, request, .{ .agent_observer = options.agent_observer, .blocking = options.blocking }) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         else => error.NetworkError,
     };

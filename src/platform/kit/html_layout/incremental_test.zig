@@ -38,6 +38,8 @@ pub const Fixture = struct {
     elsewhere: bool = false,
     /// Where `expectWhole` asks both layouts what is there.
     points: [3]platform.Point = @splat(.{ .x = -1, .y = -1 }),
+    /// The whole layout that `expectWhole` made last, and the number that the kept one had then.
+    last: ?struct { whole: *root.Layout, boxes: *root.DocumentLayout, number: u32 } = null,
 
     pub fn init() !Fixture {
         var f: Fixture = .{ .tree = try TestTree.init(testing.allocator), .layout = .init(testing.allocator) };
@@ -47,9 +49,17 @@ pub const Fixture = struct {
     }
 
     pub fn deinit(self: *Fixture) void {
+        self.forgetLast();
         self.layout.deinit();
         self.tree.deinit();
         self.log.deinit(testing.allocator);
+    }
+
+    fn forgetLast(self: *Fixture) void {
+        const last = self.last orelse return;
+        last.whole.deinit();
+        testing.allocator.destroy(last.whole);
+        self.last = null;
     }
 
     fn note(self: *Fixture, comptime format: []const u8, args: anytype) void {
@@ -226,8 +236,13 @@ pub const Fixture = struct {
         }
         self.tree.keeps_marks = true;
         defer self.tree.keeps_marks = false;
-        var whole: root.Layout = .init(testing.allocator);
-        defer whole.deinit();
+        const whole = try testing.allocator.create(root.Layout);
+        whole.* = .init(testing.allocator);
+        var is_kept = false;
+        defer if (!is_kept) {
+            whole.deinit();
+            testing.allocator.destroy(whole);
+        };
         {
             const numbers = self.tree.numbers;
             self.tree.numbers = false;
@@ -268,7 +283,7 @@ pub const Fixture = struct {
             defer testing.allocator.free(kept);
             const anew = try whole.hitTest(TestTree.document, point, .all, testing.allocator);
             defer testing.allocator.free(anew);
-            if (sameNodes(kept, anew) or try self.isOnAnEdge(&whole, point)) continue;
+            if (sameNodes(kept, anew) or try self.isOnAnEdge(whole, point)) continue;
             std.debug.print("after: {s}\nat {d},{d} is another order of nodes: {any}, the whole layout {any}, the top layer {any}\n", .{ self.log.items, point.x, point.y, kept, anew, self.tree.top_layer.items });
             return error.TestUnexpectedResult;
         }
@@ -282,6 +297,15 @@ pub const Fixture = struct {
             dumpContentEnds(&fresh.tree);
             return error.TestUnexpectedResult;
         }
+        // One that has the number of the last one has its boxes.
+        const number = self.layout.currentNumber(TestTree.document);
+        if (self.last) |last| if (number != 0 and number == last.number) if (verify.differs(&last.boxes.tree, &fresh.tree, &message)) |difference| {
+            std.debug.print("after: {s}\nthe layout has the number of the one before, and other boxes: {s}\n", .{ self.log.items, difference });
+            return error.TestUnexpectedResult;
+        };
+        self.forgetLast();
+        self.last = .{ .whole = whole, .boxes = fresh, .number = number };
+        is_kept = true;
     }
 
     /// The source knows how large each size container in `tree` is, and of no
@@ -293,8 +317,10 @@ pub const Fixture = struct {
             if (!box.isSizeContainer()) continue;
             count += 1;
             const border = box.border();
-            const width = if (!root.style.holdsWidth(box.style)) 0 else @max(0, box.width - border[1] - border[3] - box.padding[1] - box.padding[3]);
-            const height = if (!root.style.holdsHeight(box.style)) 0 else @max(0, box.height - border[0] - border[2] - box.padding[0] - box.padding[2]);
+            // (One in several columns is as wide as each of its pieces.)
+            const size = tree.sizeOf(index);
+            const width = if (!root.style.holdsWidth(box.style)) 0 else @max(0, size.width - border[1] - border[3] - box.padding[1] - box.padding[3]);
+            const height = if (!root.style.holdsHeight(box.style)) 0 else @max(0, size.height - border[0] - border[2] - box.padding[0] - box.padding[2]);
             const told: platform.Size = self.tree.told.get(node) orelse .{ .width = -1, .height = -1 };
             if (@abs(told.width - width) < 1e-6 and @abs(told.height - height) < 1e-6) continue;
             self.dump(TestTree.document.id, 0);
@@ -339,9 +365,10 @@ fn dumpContentEnds(tree: *root.box_tree.Tree) void {
 /// What else `style` says, but for initial values.
 fn dumpRest(style: *const LayoutStyle) void {
     const initial: LayoutStyle = .{};
-    inline for (.{ "direction", "writing_mode", "box_sizing", "overflow_x", "overflow_y", "aspect_ratio", "min_width", "max_width", "min_height", "max_height", "flex_direction", "flex_wrap", "justify_content", "align_items", "align_content", "row_gap", "column_gap", "align_self", "flex_basis", "flex_grow", "flex_shrink", "order" }) |name| {
+    inline for (.{ "direction", "writing_mode", "box_sizing", "overflow_x", "overflow_y", "aspect_ratio", "min_width", "max_width", "min_height", "max_height", "flex_direction", "flex_wrap", "justify_content", "align_items", "align_content", "row_gap", "column_gap", "align_self", "flex_basis", "flex_grow", "flex_shrink", "order", "column_count", "column_width", "column_fill_auto", "column_span", "break_before", "break_after", "avoids_break", "orphans", "widows" }) |name| {
         const value = @field(style, name);
-        if (!std.meta.eql(value, @field(initial, name))) switch (@TypeOf(value)) {
+        // (A width of columns that is `auto` is no number, which is equal to none.)
+        if (!std.meta.eql(value, @field(initial, name)) and (@TypeOf(value) != f64 or value == value)) switch (@TypeOf(value)) {
             LayoutLength => std.debug.print(" {s}={t}:{d}+{d}%", .{ name, value.kind, value.px, value.percent }),
             platform.LayoutAlign => std.debug.print(" {s}={t}{s}", .{ name, value.position, if (value.safe) " safe" else "" }),
             else => |T| std.debug.print(if (@typeInfo(T) == .@"enum") " {s}={t}" else " {s}={any}", .{ name, value }),
@@ -434,6 +461,55 @@ test "a change of a value no box reads (a colour) lays nothing out" {
     try f.expectWhole();
     try testing.expectEqual(full, f.layout.full_passes);
     try testing.expectEqual(layouts, f.doc().tree.layouts);
+}
+
+test "a layout has the number of the one before it where no box is another one, so that nobody asks for the boxes again because of a colour (GitHub #1396)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const div = try f.tree.element(body, "div", sized(test_tree.block(), null, 10));
+    const text = try f.tree.text(div, "text");
+    const placed = try f.tree.element(body, "div", sized(test_tree.block(), 5, 5));
+    f.tree.at(placed).style.position = .absolute;
+    try f.start();
+    try f.expectWhole();
+    const first = f.layout.currentNumber(TestTree.document);
+    try testing.expect(first != 0);
+    // It is told of three styles that are the same ones to it.
+    for ([_]u64{ div, placed, body }) |node| f.restyled(node);
+    try testing.expectEqual(@as(u32, 0), f.layout.currentNumber(TestTree.document));
+    const passes = f.layout.passes;
+    try f.expectWhole();
+    try testing.expectEqual(passes + 1, f.layout.passes);
+    try testing.expectEqual(first, f.layout.currentNumber(TestTree.document));
+    // Each of these has another box, or the same one elsewhere, or over another one.
+    var last = first;
+    for (0..5) |which| {
+        switch (which) {
+            0 => {
+                f.tree.at(div).style.height = LayoutLength.fixed(20);
+                f.restyled(div);
+            },
+            1 => {
+                f.tree.at(placed).style.z_index_auto = false;
+                f.tree.at(placed).style.z_index = 1;
+                f.restyled(placed);
+            },
+            2 => {
+                f.tree.at(text).text = "a longer text";
+                f.tell(text, .text, 0);
+            },
+            3 => {
+                f.tree.remove(placed);
+                f.removed(body, placed);
+            },
+            else => f.inserted(div, try f.tree.element(div, "b", .{})),
+        }
+        try f.expectWhole();
+        const next = f.layout.currentNumber(TestTree.document);
+        try testing.expect(next != 0 and next != last);
+        last = next;
+    }
 }
 
 test "a restyle that tells of a whole page asks nothing about what is hidden but the style of what hides it, and makes no level again" {
@@ -1764,6 +1840,88 @@ test "a block beside a float that starts a formatting context of its own narrows
     try testing.expectEqual(@as(f64, 150), rect.width);
 }
 
+/// `parent` gets two floats on the left, the lower one wider, and a box beside them with a formatting context of its own.
+fn betweenTwo(f: *Fixture, parent: u64, widths: [2]f64) !struct { upper: u64, lower: u64, beside: u64 } {
+    var upper = sized(test_tree.block(), widths[0], 20);
+    upper.float = .left;
+    var lower = sized(test_tree.block(), widths[1], 50);
+    lower.float = .left;
+    lower.clear = .left;
+    var beside = test_tree.block();
+    beside.overflow_x = .hidden;
+    beside.overflow_y = .hidden;
+    return .{ .upper = try f.tree.element(parent, "div", upper), .lower = try f.tree.element(parent, "div", lower), .beside = try f.tree.element(parent, "div", beside) };
+}
+
+test "a box beside two floats, too high for the room beside the upper one, is laid out again where it or that room is another one, and not for a word in a float (GitHub #1819)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var holds = sized(test_tree.block(), 400, null);
+    holds.overflow_x = .hidden;
+    holds.overflow_y = .hidden;
+    const container = try f.tree.element(body, "div", holds);
+    const all = try betweenTwo(&f, container, .{ 100, 200 });
+    const word = try f.tree.text(all.lower, "XX");
+    var texts: [40]u64 = undefined;
+    for (&texts) |*text| text.* = try f.tree.text(try f.tree.element(all.beside, "p", test_tree.block()), "XX XX XX");
+    try f.start();
+    try testing.expectEqual(@as(f64, 200), (try f.rect(all.beside)).x);
+    // It is offered the wider room first, and nobody lays it out in that again to see that it is too high.
+    f.tree.at(word).text = "XY";
+    try testing.expect(try laidOutBy(&f, word, .text) <= 4);
+    // Another room beside the lower one: it is laid out in that alone.
+    f.tree.at(all.lower).style.width = LayoutLength.fixed(250);
+    try testing.expect(try laidOutBy(&f, all.lower, .style) <= 50);
+    try testing.expectEqual(@as(f64, 250), (try f.rect(all.beside)).x);
+    // Another one beside the upper one, in which nobody knows how high it is.
+    f.tree.at(all.upper).style.width = LayoutLength.fixed(370);
+    _ = try laidOutBy(&f, all.upper, .style);
+    try testing.expectEqual(@as(f64, 370), (try f.rect(all.beside)).x);
+    f.tree.at(all.upper).style.width = LayoutLength.fixed(100);
+    _ = try laidOutBy(&f, all.upper, .style);
+    // Lower, and it has room above the lower float; higher again, and it has not.
+    var shown = f.tree.at(all.beside).style;
+    f.tree.at(all.beside).style.height = LayoutLength.fixed(20);
+    _ = try laidOutBy(&f, all.beside, .style);
+    try testing.expectEqual(@as(f64, 100), (try f.rect(all.beside)).x);
+    f.tree.at(all.beside).style = shown;
+    _ = try laidOutBy(&f, all.beside, .style);
+    try testing.expectEqual(@as(f64, 250), (try f.rect(all.beside)).x);
+    // Without the lower float, and with it.
+    shown = f.tree.at(all.lower).style;
+    f.tree.at(all.lower).style.display.box = .none;
+    f.restyled(all.lower);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 100), (try f.rect(all.beside)).x);
+    f.tree.at(texts[7]).text = "XX XX XX XX XX XX XX XX XX XX XX XX XX XX";
+    f.mutated(texts[7], .text);
+    try f.expectWhole();
+    f.tree.at(all.lower).style = shown;
+    f.restyled(all.lower);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 250), (try f.rect(all.beside)).x);
+}
+
+test "boxes in one another that stand beside two floats each cost each level as many layouts as the next, however deep (GitHub #1819)" {
+    var counts: [3]u64 = undefined;
+    for ([_]usize{ 10, 20, 40 }, &counts) |deep, *count| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var at = body;
+        // (No two of them are as wide as another, so that no answer is one of before.)
+        for (0..deep) |i| at = (try betweenTwo(&f, at, .{ 1 + 0.37 * @as(f64, @floatFromInt(i)), 3 + 0.71 * @as(f64, @floatFromInt(i)) })).beside;
+        _ = try f.tree.text(at, "X XX XXX");
+        try f.start();
+        count.* = f.doc().tree.layouts;
+    }
+    // Sixteen times each, with its two floats, but for the first few.
+    if (2 * (counts[1] - counts[0]) == counts[2] - counts[1] and counts[2] - counts[1] <= 20 * 16 * 3) return;
+    std.debug.print("10, 20 and 40 deep: {any}\n", .{counts});
+    return error.TestUnexpectedResult;
+}
+
 test "display: none to block generates the element's boxes; back to none frees them" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -2439,6 +2597,37 @@ test "a pseudo-element's content change lays out its line; one that appears gene
     try testing.expectEqual(full, f.layout.full_passes);
 }
 
+test "what is written in a pseudo-element that is a table, a flex or a grid container is what it was, and has a box or none as white space has (GitHub #1825)" {
+    for ([_]platform.LayoutDisplay.Inner{ .table, .flex, .grid, .flow }) |inner| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        const p = try f.tree.element(body, "div", test_tree.block());
+        var style = test_tree.block();
+        style.display.inner = inner;
+        const before = try f.tree.pseudo(p, .before, " ", style);
+        _ = try f.tree.text(p, "XX");
+        try f.start();
+        for ([_][]const u8{ " ", "XX", "XX XXX", "  ", "", " ", "X" }) |written| {
+            f.tree.at(before).text = written;
+            f.restyled(p);
+            try f.expectWhole();
+            // Another color for all: nothing is laid out again, and no box is made again.
+            const layouts = f.doc().tree.layouts;
+            const visits = f.visits();
+            f.mutated(body, .inherited);
+            try f.expectWhole();
+            try testing.expectEqual(layouts, f.doc().tree.layouts);
+            try testing.expectEqual(visits, f.visits());
+            // And another style of its own that is none to a layout.
+            f.restyled(p);
+            try f.expectWhole();
+            try testing.expectEqual(layouts, f.doc().tree.layouts);
+            try testing.expectEqual(visits, f.visits());
+        }
+    }
+}
+
 test "compacting the fragment list leaves no box pointing past its end: a box with no fragments keeps no place in it" {
     var tree: root.box_tree.Tree = .{};
     defer tree.deinit(testing.allocator);
@@ -2522,10 +2711,12 @@ test "a select is as wide as what it has to show now: an option inserted, remove
     try testing.expectEqual(@as(f64, 100), (try f.rect(select)).width);
     try testing.expectEqual(before + 1, measured(&f));
     try f.expectWhole();
-    // A list of several rows, and no list any more.
+    // A list of several rows, in which the options have boxes, a font of their own among it, and no list any more.
     try f.tree.setAttribute(select, "size", "3");
     f.mutated(select, .attribute);
-    try testing.expectEqual(@as(f64, 99), (try f.rect(select)).width);
+    f.restyled(select);
+    try testing.expectEqual(@as(f64, 55), (try f.rect(select)).width);
+    try testing.expectEqual(@as(f64, 55), (try f.rect(first)).width);
     try f.expectWhole();
     f.tree.at(select).style.display.box = .none;
     f.restyled(select);
@@ -2597,6 +2788,72 @@ test "what is in a size container is read once the container was laid out and to
     f.restyled(p);
     try f.expectWhole();
     try testing.expectEqual(told, f.tree.times_told);
+}
+
+test "columns in a size container: the page is laid out whole once more for the first ones, and never again (GitHub #1372)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var columns = test_tree.block();
+    columns.column_count = 2;
+    // It has no style before the container is told how large it is, nor has the last one in it.
+    const outer = try f.tree.element(body, "div", sizeContainer(300));
+    const container = try ofContainer(&f, outer, 50, columns);
+    f.tree.at(container).style.height = .{};
+    var items: [3]u64 = undefined;
+    for (&items) |*item| item.* = try f.tree.element(container, "p", sized(test_tree.block(), null, 10));
+    const last = try ofContainer(&f, container, 10, test_tree.block());
+    try f.start();
+    try f.expectWhole();
+    try testing.expectEqual(@as(u64, 2), f.layout.full_passes);
+    try testing.expectEqual(platform.Rect{ .x = 75, .y = 10, .width = 30, .height = 10 }, try f.rect(last));
+    // A change in them, and other columns, are laid out by themselves.
+    f.tree.at(items[0]).style.height = LayoutLength.fixed(30);
+    f.restyled(items[0]);
+    try f.expectWhole();
+    try testing.expectEqual(platform.Rect{ .x = 75, .y = 20, .width = 30, .height = 10 }, try f.rect(last));
+    const others = try f.tree.element(body, "div", columns);
+    _ = try f.tree.text(others, "XX XX");
+    f.inserted(body, others);
+    try f.expectWhole();
+    try testing.expectEqual(@as(u64, 2), f.layout.full_passes);
+}
+
+test "an item that has another baseline once a text in it is gone moves the row that it shares, though its grid was laid out before the item was asked (GitHub #512, #1046)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var row = sizeContainer(200);
+    row.display.inner = .grid;
+    row.align_items = .{ .position = .baseline };
+    row.min_height = .{ .kind = .stretch };
+    const beside_each_other: platform.LayoutGrid = .{ .by_columns = true };
+    row.grid = &beside_each_other;
+    const grid = try f.tree.element(body, "div", row);
+    const line = try f.tree.element(grid, "p", test_tree.block());
+    _ = try f.tree.text(line, "X");
+    // (What is in the two is read once it is known how large they are; and both are laid out whenever what is around them is, for a height that is of that.)
+    var item = sizeContainer(50);
+    item.display.inner = .flex;
+    item.height = LayoutLength.fixed(40);
+    item.max_height = .{ .kind = .stretch };
+    const container = try f.tree.element(grid, "div", item);
+    const first = try f.tree.text(container, "X");
+    const second = try ofContainer(&f, container, 10, test_tree.block());
+    f.tree.at(second).style.height = LayoutLength.fixed(40);
+    try f.start();
+    try f.expectWhole();
+    // The letters of the two items are on one line.
+    try testing.expectEqual(@as(f64, 0), (try f.rect(line)).y);
+    f.tree.at(body).style.padding[2] = LayoutLength.fixed(4);
+    f.restyled(body);
+    f.tree.remove(first);
+    f.removed(container, first);
+    f.tree.free(first);
+    try f.expectWhole();
+    // 8 px of the letter that is left are above the line, and all 40 of the box in the other item. (The item said so when the page was laid out for its body, with
+    // no text any more; but what its grid had measured before was what the row went by.)
+    try testing.expectEqual(@as(f64, 32), (try f.rect(line)).y);
 }
 
 test "in one batch, what a container's new size decides is read with that size: what is new in it, what else changed in it, and what came from another (GitHub #1046)" {
@@ -3069,6 +3326,40 @@ test "a foreignObject that comes to a drawing in an element that was in another 
     try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
 }
 
+test "a foreignObject that comes so to a drawing with a new one of its own before it has its box there too (GitHub #1482)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    f.tree.draws = true;
+    _, const body = try test_tree.page(&f.tree);
+    // (A document with a size container: what a node left in another place is of no use there.)
+    _ = try f.tree.element(body, "div", sizeContainer(200));
+    // The drawing that it comes to is asked before the one that it was in.
+    const to = try f.tree.element(body, "svg", test_tree.block());
+    const from = try f.tree.element(body, "svg", test_tree.block());
+    const holder = try f.tree.element(from, "foreignObject", test_tree.block());
+    const group = try f.tree.element(holder, "g", test_tree.block());
+    const shown = try f.tree.element(group, "foreignObject", test_tree.block());
+    for ([_]u64{ to, from }) |drawing| f.tree.at(drawing).namespace = .svg;
+    for ([_]u64{ holder, shown }) |foreign| f.tree.at(foreign).foreign = .{ .width = 100, .height = 50, .matrix = .{ .a = 1, .b = 0, .c = 0, .d = 1, .e = 0, .f = 0 } };
+    const elsewhere = try f.tree.element(body, "div", test_tree.block());
+    try f.start();
+    f.tree.remove(group);
+    f.removed(holder, group);
+    // (With this one the drawing's boxes are others whatever else is in it, and are made again before the other drawing gives the element's box up.)
+    const own = try f.tree.element(to, "foreignObject", test_tree.block());
+    f.tree.at(own).foreign = f.tree.at(shown).foreign;
+    f.inserted(to, own);
+    try f.tree.insertBefore(to, group, 0);
+    f.inserted(to, group);
+    f.tree.remove(holder);
+    f.removed(from, holder);
+    try f.tree.insertBefore(elsewhere, holder, 0);
+    f.inserted(elsewhere, holder);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 100), (try f.rect(shown)).width);
+    try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
+}
+
 test "an element that goes into a new one beside it, right after its parent's children got another style, is laid out in that (GitHub #1125)" {
     // The new element was in no document and never had a style: nobody is told of what comes into it. And that its old parent's children have another
     // style is said of those that are there by now.
@@ -3213,6 +3504,8 @@ const Fuzz = struct {
     elements: std.ArrayList(u64) = .empty,
     texts: std.ArrayList(u64) = .empty,
     pseudos: std.ArrayList(u64) = .empty,
+    /// Version 36: the containers of columns that the round begins with, and the blocks in them.
+    blocks: std.ArrayList(u64) = .empty,
     /// Version 20: what was taken out, to be put back.
     out: std.ArrayList(u64) = .empty,
     /// Version 30: the grids that the styles have.
@@ -3265,8 +3558,19 @@ const Fuzz = struct {
     /// others are foreignObjects, which the drawing makes larger, turns and moves; 30: and
     /// some sizes are `stretch`, and what is in some blocks stands in their middle or at
     /// their end; 31: and half of those that were flex containers are grids, which say
-    /// something of their tracks, and some of the boxes say where they are to be in one).
+    /// something of their tracks, and some of the boxes say where they are to be in one;
+    /// 34: and half of the elements are fieldsets and legends; 37: and pseudo-elements have
+    /// pictures among what is written in them, and a third of them are markers, in their
+    /// items or beside them;
+    /// 44: and some boxes have columns, and say where these end; 45: with tables in them; 46:
+    /// and most have the style that an element has of itself but for a few properties, of which
+    /// a change is one: the others change all of a style, and what one property does alone is
+    /// hidden by the rest; 47: 45, with fieldsets, legends and pictures among them; 50: 46, and
+    /// half of the elements are selects, most of which show their options in rows, options,
+    /// groups of these and legends, with labels and numbers of rows that change).
     version: u8 = 2,
+    /// `Model.subgrids`.
+    subgrids: bool = false,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
     /// `chooseFew`; none in a round of few changes, whose random numbers stay
@@ -3293,7 +3597,21 @@ const Fuzz = struct {
         self.texts.deinit(testing.allocator);
         self.pseudos.deinit(testing.allocator);
         self.out.deinit(testing.allocator);
+        self.blocks.deinit(testing.allocator);
         self.grids.deinit();
+    }
+
+    fn hasLegends(self: *const Fuzz) bool {
+        return self.version >= 34 and self.version < 44 or self.version == 47;
+    }
+
+    fn hasPictures(self: *const Fuzz) bool {
+        return self.version >= 37 and self.version < 44 or self.version == 47;
+    }
+
+    /// Whether most of the styles differ from the element's own in a few properties.
+    fn isCalm(self: *const Fuzz) bool {
+        return self.version >= 46 and self.version != 47;
     }
 
     /// Whether the version has details elements and contents that are skipped.
@@ -3303,8 +3621,26 @@ const Fuzz = struct {
 
     /// A style for an element called `local`.
     fn styleOf(self: *Fuzz, local: []const u8) LayoutStyle {
+        return if (self.isCalm()) self.calmStyleOf(local) else self.wildStyleOf(local);
+    }
+
+    /// Version 36: that of a block, or of an inline box, but for a few properties, as most elements of a page have it.
+    fn calmStyleOf(self: *Fuzz, local: []const u8) LayoutStyle {
+        const r = self.rand;
+        const wild = self.wildStyleOf(local);
+        var s = if (r.uintLessThan(u8, 5) == 0) test_tree.inlineBox() else test_tree.block();
+        if (r.uintLessThan(u8, 4) == 0 or wild.details) self.take(&s, &wild, "display");
+        const is_block = s.display.box == .normal and s.display.outer == .block and s.display.inner == .flow;
+        if (is_block and r.uintLessThan(u8, 4) == 0) s.column_count = 1 + r.uintLessThan(u32, 4);
+        if (is_block) s.column_span = r.uintLessThan(u8, 6) == 0;
+        for (0..r.uintLessThan(usize, 3)) |_| self.takeOne(&s, &wild);
+        return s;
+    }
+
+    fn wildStyleOf(self: *Fuzz, local: []const u8) LayoutStyle {
         var s = self.style();
         if (!self.skipsContents()) return s;
+        if (std.mem.eql(u8, local, "fieldset")) asFieldset(&s);
         if (std.mem.eql(u8, local, "details")) {
             s.details = true;
             s.details_open = self.rand.boolean();
@@ -3318,9 +3654,26 @@ const Fuzz = struct {
         return s;
     }
 
+    /// The `display` that the layout is told for a fieldset (dom.layout_source `asFieldset`).
+    fn asFieldset(s: *LayoutStyle) void {
+        const display = &s.display;
+        if (display.box == .none or display.box == .contents or (display.box == .normal and (display.inner == .flex or display.inner == .grid))) return;
+        const on_a_line = display.box == .normal and display.outer == .inline_;
+        display.* = .{ .outer = if (on_a_line) .inline_ else .block, .inner = .flow_root, .list_item = display.list_item, .was_inline = display.was_inline };
+    }
+
+    /// On which side of its fieldset legend `id` is.
+    fn alignLegend(self: *Fuzz, id: u64) !void {
+        const sides = [_][]const u8{ "left", "center", "right", "Right", "justify", "" };
+        try self.f.tree.setAttribute(id, "align", sides[self.rand.uintLessThan(usize, sides.len)]);
+    }
+
     /// What a new element is called.
     fn newName(self: *Fuzz) []const u8 {
         if (!self.skipsContents()) return "div";
+        if (self.version == 50 and self.rand.boolean()) return ([_][]const u8{ "select", "select", "option", "option", "option", "option", "optgroup", "optgroup", "legend" })[self.rand.uintLessThan(usize, 9)];
+        if (self.isCalm() and self.rand.uintLessThan(u8, 4) != 0) return "div";
+        if (self.hasLegends() and self.rand.boolean()) return if (self.rand.boolean()) "fieldset" else "legend";
         if (self.drawsTables() and self.rand.boolean()) return ([_][]const u8{ "td", "th", "td", "col", "colgroup", "table" })[self.rand.uintLessThan(usize, 6)];
         if (self.version >= 29 and self.rand.uintLessThan(u8, 5) == 0) return "svg";
         if (self.version >= 22 and self.rand.uintLessThan(u8, 5) == 0) return "wbr";
@@ -3542,12 +3895,130 @@ const Fuzz = struct {
         if (self.drawsTables()) self.asPart(&s);
         if (self.version < 32) return s;
         self.asGrid(&s) catch @panic("a grid of the fuzz is none");
+        if (self.version < 44) return s;
+        self.asColumns(&s);
         return s;
     }
 
-    /// Version 31 has tables, 32 grids, and 33 both.
+    /// A third of the block containers have what is in them in columns, and some boxes say
+    /// where these end, or stand across them.
+    fn asColumns(self: *Fuzz, s: *LayoutStyle) void {
+        const r = self.rand;
+        const is_block_container = s.display.box == .normal and (s.display.inner == .flow_root or (s.display.inner == .flow and s.display.outer == .block));
+        if (is_block_container and r.uintLessThan(u8, 3) == 0) {
+            s.column_count = if (r.uintLessThan(u8, 4) == 0) 0 else 1 + r.uintLessThan(u32, 4);
+            if (s.column_count == 0 or r.uintLessThan(u8, 4) == 0) s.column_width = @floatFromInt(r.uintLessThan(u32, 90));
+            if (r.boolean()) s.column_gap = self.amount(20);
+            s.column_fill_auto = r.uintLessThan(u8, 3) == 0;
+            // (One that scrolls or is clamped to some lines is in columns all the same, but what
+            // is in a page is seldom so.)
+            if (r.boolean()) s.line_clamp = 0;
+        }
+        if (r.uintLessThan(u8, 8) == 0) s.break_before = r.enumValue(LayoutStyle.ColumnBreak);
+        if (r.uintLessThan(u8, 8) == 0) s.break_after = r.enumValue(LayoutStyle.ColumnBreak);
+        s.avoids_break = r.uintLessThan(u8, 6) == 0;
+        s.column_span = r.uintLessThan(u8, 8) == 0;
+        if (r.uintLessThan(u8, 3) == 0) s.orphans = 1 + r.uintLessThan(u16, 4);
+        if (r.uintLessThan(u8, 3) == 0) s.widows = 1 + r.uintLessThan(u16, 4);
+    }
+
+    /// Element `node` has another style; from version 46 on, most of the time, one that differs in a single property: what a layout reads of that one alone
+    /// is not hidden then by all that another width, or another display, has it do.
+    fn restyle(self: *Fuzz, node: u64) void {
+        const own = self.f.tree.at(node);
+        if (self.isCalm() and self.rand.boolean()) return self.changeColumns(&own.style);
+        const other = self.styleOf(own.name);
+        if (self.isCalm() and self.rand.uintLessThan(u8, 4) != 0) self.takeOne(&own.style, &other) else own.style = other;
+    }
+
+    /// One thing in `s` is another one that says where columns are, or what is in them.
+    fn changeColumns(self: *Fuzz, s: *LayoutStyle) void {
+        const r = self.rand;
+        switch (r.uintLessThan(u8, 12)) {
+            0 => s.column_count = r.uintLessThan(u32, 5),
+            1 => s.column_width = if (r.boolean()) std.math.nan(f64) else @floatFromInt(20 + r.uintLessThan(u32, 90)),
+            2 => s.column_gap = self.amount(20),
+            3 => s.column_fill_auto = !s.column_fill_auto,
+            4, 5 => s.column_span = !s.column_span,
+            6 => s.break_before = r.enumValue(LayoutStyle.ColumnBreak),
+            7 => s.break_after = r.enumValue(LayoutStyle.ColumnBreak),
+            8 => s.avoids_break = !s.avoids_break,
+            9 => if (r.boolean()) {
+                s.orphans = 1 + r.uintLessThan(u16, 4);
+            } else {
+                s.widows = 1 + r.uintLessThan(u16, 4);
+            },
+            10 => {
+                const hides: LayoutStyle.Overflow = if (s.overflow_x == .visible) .hidden else .visible;
+                s.overflow_x, s.overflow_y = .{ hides, hides };
+            },
+            else => {
+                s.transformed = !s.transformed;
+                s.holds = if (s.transformed) .transformable else .nothing;
+                s.stacks = s.transformed or s.clip_path;
+                s.preserves_3d = false;
+            },
+        }
+    }
+
+    /// No source says one of these without the others.
+    const joined = [_][]const []const u8{
+        &.{ "display", "position", "float", "top_layer", "size_container", "contained", "size_containment", "paint_containment", "layout_containment", "content_visibility_hidden", "line_clamp", "details", "details_open", "aspect_ratio", "aspect_ratio_auto" },
+        &.{ "holds", "transformed", "preserves_3d", "stacks", "clip_path" },
+        &.{ "overflow_x", "overflow_y" },
+        &.{ "border", "border_hidden" },
+        &.{ "steps", "step_count" },
+    };
+
+    /// The first field of the group that field `name` of a style is in. (`calculates`: the lengths have steps, which are the style's: they are one group.)
+    fn groupOf(comptime name: []const u8, calculates: bool) usize {
+        const first = comptime group: {
+            for (joined) |names| for (names) |one| if (std.mem.eql(u8, one, name)) break :group std.meta.fieldIndex(LayoutStyle, names[0]).?;
+            break :group std.meta.fieldIndex(LayoutStyle, name).?;
+        };
+        const Field = @FieldType(LayoutStyle, name);
+        return if (calculates and (Field == LayoutLength or Field == [4]LayoutLength)) comptime std.meta.fieldIndex(LayoutStyle, "steps").? else first;
+    }
+
+    /// One property of `s`, of those in which the two differ, is as `other` has it.
+    fn takeOne(self: *Fuzz, s: *LayoutStyle, other: *const LayoutStyle) void {
+        const names = comptime std.meta.fieldNames(LayoutStyle);
+        const calculates = s.step_count != 0 or other.step_count != 0;
+        var differ: [names.len]bool = @splat(false);
+        inline for (names) |name| {
+            const one = @field(s, name);
+            const two = @field(other, name);
+            // (A width of columns that is `auto` is no number, which is equal to none.)
+            const same = std.meta.eql(one, two) or (@TypeOf(one) == f64 and one != one and two != two);
+            if (!same) differ[groupOf(name, calculates)] = true;
+        }
+        const count = std.mem.countScalar(bool, &differ, true);
+        if (count == 0) return;
+        var left = self.rand.uintLessThan(usize, count);
+        const chosen = for (differ, 0..) |is, n| {
+            if (!is) continue;
+            if (left == 0) break n;
+            left -= 1;
+        } else return;
+        self.f.note("[{s}] ", .{names[chosen]});
+        self.takeGroup(s, other, chosen, calculates);
+    }
+
+    /// Property `name` of `s` is as `other` has it.
+    fn take(self: *Fuzz, s: *LayoutStyle, other: *const LayoutStyle, comptime name: []const u8) void {
+        const calculates = s.step_count != 0 or other.step_count != 0;
+        self.takeGroup(s, other, groupOf(name, calculates), calculates);
+    }
+
+    fn takeGroup(_: *Fuzz, s: *LayoutStyle, other: *const LayoutStyle, group: usize, calculates: bool) void {
+        inline for (comptime std.meta.fieldNames(LayoutStyle)) |name| if (groupOf(name, calculates) == group) {
+            @field(s, name) = @field(other, name);
+        };
+    }
+
+    /// Version 31 has tables, 32 grids, 33 both, 34 grids in columns, 35 all of them, and so has 36, on pages like others.
     fn drawsTables(self: *const Fuzz) bool {
-        return self.version >= 31 and self.version != 32;
+        return self.version >= 31 and self.version != 32 and self.version != 44;
     }
 
     /// Two thirds of the boxes in the flow are tables, or parts of one, wherever they are.
@@ -3640,6 +4111,9 @@ const Fuzz = struct {
         if (r.uintLessThan(u8, 4) == 0) s.justify_self = self.alignment();
         if (r.uintLessThan(u8, 3) == 0) _ = try test_grid.declare(allocator, s, "grid-column", lines[r.uintLessThan(usize, lines.len)]);
         if (r.uintLessThan(u8, 3) == 0) _ = try test_grid.declare(allocator, s, "grid-row", lines[r.uintLessThan(usize, lines.len)]);
+        if (!self.subgrids) return;
+        if (s.display.inner == .grid and r.boolean()) _ = try test_grid.declare(allocator, s, "grid-template-rows", "subgrid");
+        if (r.uintLessThan(u8, 3) == 0) s.align_self = .{ .position = .baseline };
     }
 
     /// Sizes that the contents of a box say, and one that is a part of what the box is in.
@@ -3704,11 +4178,24 @@ const Fuzz = struct {
             const n = self.f.tree.at(id);
             if (std.mem.eql(u8, n.name, "svg")) n.namespace = .svg else if (self.rand.boolean()) self.draw(id);
         }
+        if (self.version == 50) return self.dressList(id);
+        if (std.mem.eql(u8, self.f.tree.at(id).name, "legend")) return if (self.rand.uintLessThan(u8, 3) == 0) self.alignLegend(id);
         if (std.mem.eql(u8, self.f.tree.at(id).name, "select") and self.rand.uintLessThan(u8, 3) == 0) return self.f.tree.setAttribute(id, "size", "2");
         if (self.version < 15 or !std.mem.eql(u8, self.f.tree.at(id).name, "input")) return;
         if (self.rand.boolean()) return;
         self.f.tree.at(id).text = self.word();
         try self.f.tree.setAttribute(id, "type", "button");
+    }
+
+    /// Version 40: how many rows a select shows, or what an option or a group is called.
+    fn dressList(self: *Fuzz, id: u64) !void {
+        const r = self.rand;
+        const n = self.f.tree.at(id);
+        if (std.mem.eql(u8, n.name, "select")) {
+            n.style.base_select = r.uintLessThan(u8, 6) == 0;
+            return self.f.tree.setAttribute(id, "size", ([_][]const u8{ "1", "2", "3", "5" })[r.uintLessThan(usize, 4)]);
+        }
+        if (std.mem.eql(u8, n.name, "option") or std.mem.eql(u8, n.name, "optgroup")) n.text = if (r.boolean()) self.word() else "";
     }
 
     /// How large foreignObject `id` is, and where, in a drawing.
@@ -3733,7 +4220,7 @@ const Fuzz = struct {
     /// them) under a random element now and then.
     fn addPseudo(self: *Fuzz, parent: u64) !void {
         const r = self.rand;
-        const kind: platform.LayoutNodeKind = if (self.version >= 17 and r.uintLessThan(u8, 3) == 0) .backdrop else if (r.boolean()) .before else .after;
+        const kind: platform.LayoutNodeKind = if (self.hasPictures() and r.uintLessThan(u8, 3) == 0) .marker else if (self.version >= 17 and r.uintLessThan(u8, 3) == 0) .backdrop else if (r.boolean()) .before else .after;
         // One of each kind at most, as an element has.
         for (self.f.tree.at(parent).children.items) |child| if (self.f.tree.at(child).kind == kind) return;
         var pseudo_style = if (r.boolean()) test_tree.inlineBox() else test_tree.inlineBlock();
@@ -3744,16 +4231,50 @@ const Fuzz = struct {
             pseudo_style.inset = @splat(LayoutLength.fixed(@floatFromInt(r.uintLessThan(u32, 300))));
             pseudo_style.top_layer = true;
         }
+        if (kind == .marker) pseudo_style = test_tree.inlineBox();
         const id = try self.f.tree.create(.{ .kind = kind, .text = if (kind == .backdrop) "" else self.word(), .style = pseudo_style });
+        if (self.hasPictures() and kind != .backdrop) try self.illustrate(id);
         const children = self.f.tree.at(parent).children.items;
-        // A ::backdrop stands before a ::before.
-        const first = for (children) |child| {
-            if (kind != .before or self.f.tree.at(child).kind != .backdrop) break child;
+        // A ::backdrop stands before a ::marker, and that before a ::before.
+        const before = for (children) |child| {
+            if (rank(self.f.tree.at(child).kind) > rank(kind)) break child;
         } else 0;
-        const before: u64 = if (kind != .after) first else 0;
         self.decide(id);
         try self.f.tree.insertBefore(parent, id, before);
         try self.pseudos.append(testing.allocator, id);
+    }
+
+    /// Which of an element's children comes first.
+    fn rank(kind: platform.LayoutNodeKind) u8 {
+        return switch (kind) {
+            .backdrop => 0,
+            .marker => 1,
+            .before => 2,
+            .after => 4,
+            else => 3,
+        };
+    }
+
+    /// Version 37: other pictures are among what is written in pseudo-element `id`, or none, each before one of its letters or behind them all; and a
+    /// marker is on the one side of the edge of its item, or on the other.
+    fn illustrate(self: *Fuzz, id: u64) !void {
+        const r = self.rand;
+        const own = self.f.tree.at(id);
+        if (own.kind == .marker and r.boolean()) own.style.list_style_position = if (r.boolean()) .inside else .outside;
+        const pictures = try self.grids.allocator().alloc(platform.LayoutPicture, r.uintLessThan(usize, 4));
+        var at: u32 = 0;
+        for (pictures) |*picture| {
+            while (at < own.text.len and r.boolean()) at += std.unicode.utf8ByteSequenceLength(own.text[at]) catch 1;
+            const side: f64 = @floatFromInt(r.uintLessThan(u32, 40));
+            picture.* = .{ .at = at, .size = switch (r.uintLessThan(u8, 6)) {
+                0 => .{ .ratio = 2 },
+                1 => .{ .has_width = true, .width = side },
+                2 => .{},
+                else => .{ .has_width = true, .has_height = true, .width = side, .height = @floatFromInt(r.uintLessThan(u32, 40)) },
+            } };
+        }
+        own.style.pictures = pictures.ptr;
+        own.style.picture_count = @intCast(pictures.len);
     }
 
     /// Where a child inserted into `parent` before `before` (0: last)
@@ -3766,7 +4287,7 @@ const Fuzz = struct {
         var at = before;
         if (at != 0) {
             var i = std.mem.indexOfScalar(u64, children, at).?;
-            while (i < children.len and (tree.at(children[i]).kind == .before or tree.at(children[i]).kind == .backdrop)) i += 1;
+            while (i < children.len and rank(tree.at(children[i]).kind) < 3) i += 1;
             at = if (i < children.len) children[i] else 0;
         }
         if (at == 0 and children.len > 0 and tree.at(children[children.len - 1]).kind == .after) at = children[children.len - 1];
@@ -3834,6 +4355,7 @@ const Fuzz = struct {
     }
 
     fn build(self: *Fuzz, count: usize) !void {
+        if (self.isCalm()) try self.buildColumns();
         for (0..count) |_| {
             const parent = self.container();
             if (self.rand.uintLessThan(u8, 3) == 0) {
@@ -3848,6 +4370,44 @@ const Fuzz = struct {
         };
     }
 
+    /// Version 36: containers of columns, with blocks in the blocks in them, of which most of the changes are.
+    fn buildColumns(self: *Fuzz) !void {
+        const r = self.rand;
+        for (0..1 + r.uintLessThan(usize, 2)) |_| {
+            var columns = test_tree.block();
+            columns.column_count = 1 + r.uintLessThan(u32, 4);
+            const holder = try self.addBlock(self.body, columns);
+            for (0..1 + r.uintLessThan(usize, 3)) |_| {
+                const around = try self.addBlock(holder, test_tree.block());
+                for (0..1 + r.uintLessThan(usize, 3)) |_| {
+                    const inner = try self.addBlock(around, test_tree.block());
+                    if (r.uintLessThan(u8, 3) != 0) _ = try self.addText(inner);
+                }
+            }
+        }
+    }
+
+    fn addBlock(self: *Fuzz, parent: u64, own: LayoutStyle) !u64 {
+        const r = self.rand;
+        var s = own;
+        if (r.uintLessThan(u8, 3) == 0) s.margin[0] = LayoutLength.fixed(@floatFromInt(r.uintLessThan(u32, 10)));
+        if (r.uintLessThan(u8, 3) == 0) s.margin[2] = LayoutLength.fixed(@floatFromInt(r.uintLessThan(u32, 10)));
+        s.column_span = r.uintLessThan(u8, 6) == 0;
+        const id = try self.f.tree.element(parent, "div", s);
+        try self.elements.append(testing.allocator, id);
+        try self.blocks.append(testing.allocator, id);
+        return id;
+    }
+
+    /// An element whose style changes.
+    fn pick(self: *Fuzz) u64 {
+        const r = self.rand;
+        const all = if (self.isCalm() and r.uintLessThan(u8, 4) != 0) self.blocks.items else self.elements.items;
+        // (Not of one that is gone.)
+        const one = all[r.uintLessThan(usize, all.len)];
+        return if (std.mem.indexOfScalar(u64, self.elements.items, one) != null) one else self.elements.items[r.uintLessThan(usize, self.elements.items.len)];
+    }
+
     /// Whether `node` is `ancestor` or under it.
     fn inside(self: *Fuzz, node: u64, ancestor: u64) bool {
         var at = node;
@@ -3855,6 +4415,13 @@ const Fuzz = struct {
             if (at == ancestor) return true;
         }
         return false;
+    }
+
+    /// `node`, of which a style is told, is seen a little lower too.
+    fn lower(self: *Fuzz, node: u64) void {
+        var moves_now = self.f.tree.at(node).moves;
+        moves_now.own[13] += 3;
+        self.f.tree.movedBeside(node, moves_now);
     }
 
     fn connected(self: *Fuzz, node: u64) bool {
@@ -3879,9 +4446,21 @@ const Fuzz = struct {
             self.draw(element);
             return f.mutated(element, .attribute);
         }
+        if (self.version == 50 and self.elements.items.len != 0 and r.uintLessThan(u8, 5) == 0) {
+            // Crane tells of the attribute, and of the style that it decides.
+            const element = self.elements.items[r.uintLessThan(usize, self.elements.items.len)];
+            try self.dressList(element);
+            f.mutated(element, .attribute);
+            return f.restyled(element);
+        }
         if (self.drawsTables() and self.elements.items.len != 0 and r.uintLessThan(u8, 6) == 0) {
             const element = self.elements.items[r.uintLessThan(usize, self.elements.items.len)];
             try self.span(element);
+            return f.mutated(element, .attribute);
+        }
+        if (self.hasLegends() and self.elements.items.len != 0 and r.uintLessThan(u8, 8) == 0) {
+            const element = self.elements.items[r.uintLessThan(usize, self.elements.items.len)];
+            try self.alignLegend(element);
             return f.mutated(element, .attribute);
         }
         switch (r.uintLessThan(u8, if (self.version >= 2) 7 else 6)) {
@@ -3892,11 +4471,17 @@ const Fuzz = struct {
                 const pseudo = self.pseudos.items[r.uintLessThan(usize, self.pseudos.items.len)];
                 const owner = f.tree.at(pseudo).parent;
                 if (owner == 0) return;
-                if (r.boolean()) {
+                const illustrated = self.hasPictures() and f.tree.at(pseudo).kind != .backdrop;
+                if (illustrated and r.boolean()) {
+                    try self.illustrate(pseudo);
+                } else if (r.boolean()) {
                     f.tree.at(pseudo).text = self.word();
+                    // (Those that it had stood in the other text.)
+                    if (illustrated) try self.illustrate(pseudo);
                 } else {
                     f.tree.at(pseudo).style.font_size = @floatFromInt(8 + r.uintLessThan(u32, 10));
                 }
+                if (self.version >= 23) self.lower(pseudo);
                 f.restyled(owner);
             },
             // A text's data.
@@ -3910,16 +4495,18 @@ const Fuzz = struct {
             // and then (an `.inherited` report).
             1, 2 => {
                 if (self.elements.items.len == 0) return;
-                const element = self.elements.items[r.uintLessThan(usize, self.elements.items.len)];
+                const element = if (self.isCalm()) self.pick() else self.elements.items[r.uintLessThan(usize, self.elements.items.len)];
                 // A button that says something else: its attribute's report.
                 if (self.version >= 15 and std.mem.eql(u8, f.tree.at(element).name, "input") and r.boolean()) {
                     f.tree.at(element).text = self.word();
                     return f.mutated(element, .attribute);
                 }
                 const was = f.tree.at(element).style;
-                f.tree.at(element).style = self.styleOf(f.tree.at(element).name);
+                self.restyle(element);
                 self.decide(element);
                 const now = f.tree.at(element).style;
+                // It may be the same to the layout, and is somewhere else (GitHub #513).
+                if (self.version >= 23) self.lower(element);
                 f.note("({s}/{s}/{s} {s} {s} -> {s}/{s}/{s} {s} {s}) ", .{ @tagName(was.display.box), @tagName(was.display.outer), @tagName(was.display.inner), @tagName(was.position), @tagName(was.float), @tagName(now.display.box), @tagName(now.display.outer), @tagName(now.display.inner), @tagName(now.position), @tagName(now.float) });
                 f.restyled(element);
                 if (r.boolean()) {
@@ -4060,7 +4647,7 @@ const Fuzz = struct {
                     f.inserted(in, new);
                 },
                 1 => {
-                    f.tree.at(in).style = self.styleOf(f.tree.at(in).name);
+                    self.restyle(in);
                     self.decide(in);
                     f.restyled(in);
                 },
@@ -4122,6 +4709,8 @@ const Model = struct {
     /// The most changes between two reads, three where nothing says more:
     /// with more, most are made to a few nodes (`Fuzz.few_nodes`).
     changes: usize = 3,
+    /// The rows of half the grids (version 32) are those of the grid around, and more items stand by a line.
+    subgrids: bool = false,
     /// Where the round adds what its layout was told of.
     held_back: ?*usize = null,
 };
@@ -4140,7 +4729,7 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
     };
     if (version >= 2 and rand.uintLessThan(u8, 4) == 0) f.tree.quirks = .quirks;
     _, const body = try test_tree.page(&f.tree);
-    var fuzz: Fuzz = .{ .f = &f, .rand = rand, .body = body, .version = version, .inserted_style = inserted_style };
+    var fuzz: Fuzz = .{ .f = &f, .rand = rand, .body = body, .version = version, .subgrids = model.subgrids, .inserted_style = inserted_style };
     defer fuzz.deinit();
     if (version == 8) {
         for (&fuzz.few) |*style| style.* = fuzz.styleOfItsOwn();
@@ -4168,7 +4757,7 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
             };
         }
         f.expectWhole() catch |err| {
-            std.debug.print("fuzz round seed 0x{x}, version {d}{s}{s}, at most {d} changes between two reads\n", .{ seed, version, if (inserted_style and version < 4) " (an inserted element restyled)" else "", if (model.marks) ", told as Crane tells" else "", model.changes });
+            std.debug.print("fuzz round seed 0x{x}, version {d}{s}{s}{s}, at most {d} changes between two reads\n", .{ seed, version, if (inserted_style and version < 4) " (an inserted element restyled)" else "", if (model.marks) ", told as Crane tells" else "", if (model.subgrids) ", with subgrids" else "", model.changes });
             return err;
         };
     }
@@ -4944,6 +5533,46 @@ test "a measure leaves nothing behind it: what stands, is scrolled and is placed
     try testing.expectEqual(was[2], f.layout.layoutBox(test_tree.TestTree.document, .{ .id = scroller }).?.scroll_height);
 }
 
+test "in quirks mode a float and an inline-block that are stretched down in the body have the room that the body fills, whatever the html element and the body come to say of their heights (Quirks Mode 3.6, 3.7; GitHub #1746)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    f.tree.quirks = .quirks;
+    const html, const body = try test_tree.page(&f.tree);
+    // (Which is as much as a percentage in it is of, or not.)
+    f.tree.at(body).style.margin[0] = LayoutLength.fixed(30);
+    f.tree.at(body).style.margin[2] = LayoutLength.fixed(20);
+    var stretched = sized(test_tree.block(), 20, null);
+    stretched.height = .{ .kind = .stretch };
+    stretched.float = .left;
+    const floated = try f.tree.element(body, "div", stretched);
+    _ = try f.tree.text(floated, "XX");
+    stretched.float = .none;
+    stretched.display = test_tree.inlineBlock().display;
+    const on_line = try f.tree.element(body, "b", stretched);
+    _ = try f.tree.text(on_line, "XX");
+    try f.start();
+    const Step = struct { node: u64, height: LayoutLength = .{}, min: LayoutLength = .{}, max: LayoutLength = .{ .kind = .none }, high: f64 };
+    // (Chrome 160 and Safari 27.3.)
+    for ([_]Step{
+        .{ .node = html, .high = 550 },
+        .{ .node = html, .height = LayoutLength.percentage(100), .high = 550 },
+        .{ .node = html, .height = LayoutLength.fixed(300), .high = 250 },
+        .{ .node = html, .height = LayoutLength.fixed(300), .min = LayoutLength.fixed(400), .high = 350 },
+        .{ .node = html, .min = LayoutLength.fixed(700), .high = 650 },
+        .{ .node = html, .max = LayoutLength.fixed(100), .high = 50 },
+        .{ .node = body, .max = LayoutLength.fixed(20), .high = 20 },
+        .{ .node = html, .high = 20 },
+        .{ .node = body, .min = LayoutLength.fixed(800), .high = 800 },
+        .{ .node = body, .high = 550 },
+    }) |step| {
+        const style = &f.tree.at(step.node).style;
+        style.height, style.min_height, style.max_height = .{ step.height, step.min, step.max };
+        f.restyled(step.node);
+        try f.expectWhole();
+        for ([_]u64{ floated, on_line }) |node| try testing.expectEqual(step.high, (try f.rect(node)).height);
+    }
+}
+
 test "in quirks mode a percentage is of an item's height past a block between them, and the item is measured again when what has it changes (Quirks Mode 3.5; GitHub #512)" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -5076,6 +5705,61 @@ test "fuzz (version 32): grids among them, their tracks of every kind, their ite
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 32, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }
 
+test "a group of options has its label again when a legend goes that had no box (GitHub #1403)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const select = try f.tree.element(body, "select", test_tree.inlineBlock());
+    try f.tree.setAttribute(select, "size", "3");
+    const group = try f.tree.element(select, "optgroup", test_tree.block());
+    f.tree.at(group).text = "XX";
+    var hidden = test_tree.block();
+    hidden.display = .{ .box = .none };
+    const legend = try f.tree.element(group, "legend", hidden);
+    const option = try f.tree.element(group, "option", test_tree.block());
+    f.tree.at(option).text = "X";
+    try f.start();
+    try f.expectWhole();
+    const without = (try f.rect(group)).height;
+    f.tree.remove(legend);
+    f.removed(group, legend);
+    f.tree.free(legend);
+    try f.expectWhole();
+    try testing.expect((try f.rect(group)).height > without);
+}
+
+test "what is written before the contents of a select that the page draws has no box while its picker is closed, and none is looked for in it again (GitHub #1403)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var drawn = test_tree.inlineBlock();
+    drawn.base_select = true;
+    const select = try f.tree.element(body, "select", drawn);
+    _ = try f.tree.element(select, "option", test_tree.block());
+    const before = try f.tree.create(.{ .kind = .before, .text = "XX", .style = test_tree.inlineBox() });
+    try f.tree.insertBefore(select, before, f.tree.at(select).children.items[0]);
+    try f.start();
+    try f.expectWhole();
+    // Its style is asked for again, and is the same.
+    _ = f.layout.invalidate(TestTree.document, .{ .id = body }, .inherited, .none);
+    try f.expectWhole();
+    try testing.expect(f.doc().tree.of(.{ .id = before }) == null);
+    f.tree.at(select).style.picker_open = true;
+    f.restyled(select);
+    try f.expectWhole();
+    try testing.expect(f.doc().tree.of(.{ .id = before }) != null);
+}
+
+test "fuzz (version 50): list boxes, with options, groups of them and anything else in them, that show another number of rows, are drop-down boxes for a while, and have labels that change (GitHub #1403)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1403);
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 50, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
+}
+
+test "fuzz (version 32, with subgrids): their first row shares its line with the items beside it: every box is where the whole layout has it (GitHub #1486)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x34512);
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 32, .{ .subgrids = true, .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
+}
+
 test "fuzz (version 26), of few changes: what a container keeps of its items is old once something in one of them is another one (GitHub #512)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1512);
     for (0..60) |_| try fuzzRoundWith(prng.random().int(u64), 26, .{ .changes = 1 });
@@ -5094,6 +5778,11 @@ test "fuzz (version 31): tables and their parts, in one another and in anything 
 test "fuzz (version 33): tables and grids in one another and in anything else: every box is where the whole layout has it (GitHub #512)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x33512);
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 33, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
+}
+
+test "fuzz (version 37): pictures in what pseudo-elements have written, and markers in and beside their items, which come, go and are others: every box is where the whole layout has it (GitHub #1708)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1708);
+    for (0..90) |n| try fuzzRoundWith(prng.random().int(u64), 37, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }
 
 test "a positioned box between two insets fills them by the alignment that is along the lines of its containing block, whose lines go another way now (GitHub #1325)" {
@@ -5146,12 +5835,12 @@ test "an item of a grid that is aligned by its baseline, and no less high than i
     half.height = LayoutLength.percentage(50);
     _ = try f.tree.element(item, "div", half);
     try f.start();
-    // As high as the row its contents are 100 and 10, and it is as high as that.
-    try testing.expectEqual(@as(f64, 110), (try f.rect(item)).height);
+    // It says first how high its contents are, of which the second is half of nothing that is known (Firefox 162 the same; in Chrome 160 that is half of the row, 10).
+    try testing.expectEqual(@as(f64, 100), (try f.rect(item)).height);
     f.tree.at(high).style.height = LayoutLength.fixed(30);
     f.restyled(high);
     try f.expectWhole();
-    try testing.expectEqual(@as(f64, 40), (try f.rect(item)).height);
+    try testing.expectEqual(@as(f64, 30), (try f.rect(item)).height);
 }
 
 test "fuzz rounds that once differed (version 33): a caption in a table of nobody's, whose direction is another one with that of the inline box it is in; a table left what is around it to be laid out; an item that is aligned by its baseline was first given a height of what had been in it (GitHub #512)" {
@@ -5185,4 +5874,381 @@ test "fuzz rounds that once differed (version 31): something in an item was stil
     try fuzzRoundWith(0x486bbde63741b9d5, 31, .{ .marks = false, .changes = 40 });
     // (The insets of a positioned box made its width no more, since the lines of its containing block go another way: block.zig `placePositioned`.)
     try fuzzRoundWith(0x607bebd8cfbd630b, 31, .{ .marks = true, .changes = 40 });
+}
+
+test "fuzz rounds that once differed (version 44): the first columns of a page are in a size container; nothing but a box across is in them; what stands beside something has nothing solid in it; an item with columns was measured before its height was known, and what is in it was not placed; a positioned box is in another one; a box across is in one with its own height (GitHub #1372)" {
+    const Round = struct { u64, bool, usize };
+    for ([_]Round{
+        .{ 0x299ad3931e108f88, false, 40 }, .{ 0xee757e90744c0214, false, 1 }, .{ 0xf80824b24f9e68aa, false, 40 }, .{ 0xb478e03b63c14156, true, 40 },
+        .{ 0x707c7d67c4e876a5, true, 3 },   .{ 0x322c6090419d525, true, 40 },  .{ 0x9dda05a10a1e67ff, false, 1 },  .{ 0x21d4469a86f644e1, false, 1 },
+    }) |round| try fuzzRoundWith(round[0], 44, .{ .marks = round[1], .changes = round[2] });
+}
+
+test "a fuzz round that once differed (version 46): a container of columns is scrolled over a column more, where a box was met that has its place elsewhere, wherever that was last time (GitHub #1372)" {
+    try fuzzRoundWith(0x31f8edae68f42a92, 46, .{ .marks = false, .changes = 3 });
+}
+
+test "a fuzz round that once had a box without an end (version 47): a float stands where it is, and not where it was when the columns were tried with more above it (GitHub #1372)" {
+    try fuzzRoundWith(0x37b6df32f051c2e0, 47, .{ .marks = false, .changes = 1 });
+}
+
+test "a fuzz round that once read a box that was gone (version 46): a positioned box in a box across the columns of a container that is in the columns of another one (GitHub #1372)" {
+    try fuzzRoundWith(0xdf1d8b8ebdab6c2e, 46, .{ .marks = true, .changes = 40 });
+}
+
+test "what stands in the columns of a container is known until something in it is another one: a change beside it shares nothing out again (GitHub #1372)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var columns = sized(test_tree.block(), 100, null);
+    columns.column_count = 2;
+    columns.column_gap = LayoutLength.fixed(0);
+    const container = try f.tree.element(body, "div", columns);
+    var items: [4]u64 = undefined;
+    for (&items) |*item| item.* = try f.tree.element(container, "p", sized(test_tree.block(), null, 20));
+    // It is held by the page, and stands at the bottom of that.
+    var absolute = sized(test_tree.block(), 5, 5);
+    absolute.position = .absolute;
+    absolute.inset[2] = LayoutLength.fixed(0);
+    const placed = try f.tree.element(items[3], "i", absolute);
+    var holds = test_tree.block();
+    holds.position = .relative;
+    f.tree.at(body).style = holds;
+    const beside = try f.tree.element(body, "div", sized(test_tree.block(), null, 10));
+    try f.start();
+    try f.expectWhole();
+    const kept = &f.doc().tree.columns.values()[0];
+    try testing.expectEqual(Rect{ .x = 50, .y = 20, .width = 50, .height = 20 }, try f.rect(items[3]));
+    // The page is higher: the one at its bottom is elsewhere.
+    f.tree.at(beside).style.height = LayoutLength.fixed(40);
+    f.restyled(beside);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 75), (try f.rect(placed)).y);
+    // With that at the top nothing in the container is another one: no list is made of what is in it.
+    f.tree.at(placed).style.inset[0] = LayoutLength.fixed(0);
+    f.tree.at(placed).style.inset[2] = .{};
+    f.restyled(placed);
+    try f.expectWhole();
+    const known = kept.moves.?.boxes.ptr;
+    for ([_]f64{ 30, 50, 70 }) |height| {
+        f.tree.at(beside).style.height = LayoutLength.fixed(height);
+        f.restyled(beside);
+        try f.expectWhole();
+        try testing.expectEqual(known, kept.moves.?.boxes.ptr);
+    }
+    // One of them is higher, and the next column begins with another one.
+    f.tree.at(items[0]).style.height = LayoutLength.fixed(60);
+    f.restyled(items[0]);
+    try f.expectWhole();
+    try testing.expectEqual(Rect{ .x = 50, .y = 0, .width = 50, .height = 20 }, try f.rect(items[1]));
+}
+
+test "a positioned box is where the columns around have it, though the container in these that it was met in is as it was (GitHub #1372)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var columns = sized(test_tree.block(), 200, 100);
+    columns.column_count = 2;
+    columns.column_fill_auto = true;
+    columns.column_gap = LayoutLength.fixed(0);
+    const container = try f.tree.element(body, "div", columns);
+    const above = try f.tree.element(container, "p", sized(test_tree.block(), null, 30));
+    var holds = test_tree.block();
+    holds.position = .relative;
+    const holder = try f.tree.element(container, "div", holds);
+    // No column parts an inline-block, and what is in it is in columns of its own.
+    var whole = sized(test_tree.block(), 100, null);
+    whole.display = .{ .outer = .inline_, .inner = .flow_root };
+    const around = try f.tree.element(holder, "div", whole);
+    columns.width, columns.height = .{ .{}, .{} };
+    columns.column_fill_auto = false;
+    const inner = try f.tree.element(around, "div", columns);
+    _ = try f.tree.element(inner, "p", sized(test_tree.block(), null, 10));
+    const met = try f.tree.element(inner, "p", sized(test_tree.block(), null, 10));
+    // It has no room below where it was met, and goes on in the second column of the outer ones.
+    var absolute = sized(test_tree.block(), 5, 90);
+    absolute.position = .absolute;
+    const placed = try f.tree.element(met, "i", absolute);
+    try f.start();
+    try f.expectWhole();
+    for ([_]f64{ 40, 20, 60 }) |height| {
+        f.tree.at(above).style.height = LayoutLength.fixed(height);
+        f.restyled(above);
+        try f.expectWhole();
+        try testing.expectEqual(@as(f64, 0), (try f.rect(placed)).y);
+    }
+}
+
+test "columns are shared out by a table's rows as they are now, though the box around that is only seen elsewhere from now on, and another change has them laid out first (GitHub #1372)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var columns = sized(test_tree.block(), 100, null);
+    columns.column_count = 2;
+    columns.column_gap = LayoutLength.fixed(0);
+    const container = try f.tree.element(body, "div", columns);
+    _ = try f.tree.element(container, "p", sized(test_tree.block(), null, 10));
+    const around = try f.tree.element(container, "div", test_tree.block());
+    // (In a table of nobody's, and what is in it in a cell of nobody's, which is another box when the text is another one.)
+    var rows = test_tree.block();
+    rows.display = .{ .box = .internal, .internal = .table_row_group };
+    const group = try f.tree.element(around, "div", rows);
+    const text = try f.tree.text(group, "X");
+    var deep = try f.tree.element(body, "div", test_tree.block());
+    for (0..8) |_| deep = try f.tree.element(deep, "div", test_tree.block());
+    try f.start();
+    try f.expectWhole();
+    try testing.expectEqual(Rect{ .x = 50, .y = 0, .width = 10, .height = 10 }, try f.rect(group));
+    // The deepest one is climbed from first, up to the page's body.
+    f.tree.at(deep).style.height = LayoutLength.fixed(5);
+    f.restyled(deep);
+    f.tree.at(around).style.stacks = true;
+    f.restyled(around);
+    f.tree.at(text).text = "XX";
+    f.mutated(text, .text);
+    try f.expectWhole();
+    try testing.expectEqual(Rect{ .x = 50, .y = 0, .width = 20, .height = 10 }, try f.rect(group));
+}
+
+test "balanced columns are as high as a positioned box in them asks for, when that one has changed alone (GitHub #1372)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var columns = sized(test_tree.block(), 100, null);
+    columns.column_count = 2;
+    columns.column_gap = LayoutLength.fixed(0);
+    const container = try f.tree.element(body, "div", columns);
+    var holds = sized(test_tree.block(), null, 40);
+    holds.position = .relative;
+    const holder = try f.tree.element(container, "div", holds);
+    var absolute = sized(test_tree.block(), 10, 20);
+    absolute.position = .absolute;
+    absolute.inset[0] = LayoutLength.fixed(10);
+    const menu = try f.tree.element(holder, "i", absolute);
+    const below = try f.tree.element(body, "div", sized(test_tree.block(), null, 10));
+    try f.start();
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 20), (try f.rect(below)).y);
+    // 10 and 90 high: 50 in each of the two.
+    f.tree.at(menu).style.height = LayoutLength.fixed(90);
+    f.restyled(menu);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 50), (try f.rect(below)).y);
+    // It is further down.
+    f.tree.at(menu).style.inset[0] = LayoutLength.fixed(30);
+    f.restyled(menu);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 60), (try f.rect(below)).y);
+    // The page holds it: it is in none of them.
+    holds.position = .static;
+    f.tree.at(holder).style = holds;
+    f.restyled(holder);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 20), (try f.rect(below)).y);
+}
+
+test "columns are as high as a positioned box in them is now, though a change elsewhere that is further in has them laid out before that box is (GitHub #1372)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var columns = sized(test_tree.block(), 100, null);
+    columns.column_count = 2;
+    columns.column_fill_auto = true;
+    columns.column_gap = LayoutLength.fixed(0);
+    const container = try f.tree.element(body, "div", columns);
+    var holds = sized(test_tree.block(), null, 10);
+    holds.position = .relative;
+    const holder = try f.tree.element(container, "div", holds);
+    // (As wide as it says: one that is as wide as its contents is laid out again for any change in it.)
+    var absolute = sized(test_tree.block(), 20, null);
+    absolute.position = .absolute;
+    absolute.inset[0] = LayoutLength.fixed(10);
+    const menu = try f.tree.element(holder, "i", absolute);
+    const list = try f.tree.element(menu, "div", test_tree.block());
+    const item = try f.tree.element(list, "p", sized(test_tree.block(), 10, 40));
+    const below = try f.tree.element(body, "div", sized(test_tree.block(), null, 10));
+    var deep = below;
+    for (0..8) |_| deep = try f.tree.element(deep, "div", test_tree.block());
+    try f.start();
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 50), (try f.rect(below)).y);
+    for ([_]f64{ 90, 20, 60 }, 1..) |high, n| {
+        // The deepest one is climbed from first, up to the page's body, which lays out all in it that is marked.
+        f.tree.at(deep).style.height = LayoutLength.fixed(@floatFromInt(n));
+        f.restyled(deep);
+        f.tree.at(below).style.height = .{};
+        f.restyled(below);
+        f.tree.at(item).style.height = LayoutLength.fixed(high);
+        f.restyled(item);
+        try f.expectWhole();
+        try testing.expectEqual(10 + high, (try f.rect(below)).y);
+    }
+}
+
+test "a positioned box in a box across the columns of a container in other columns is laid out before these are filled: nothing is read of it that is gone (GitHub #1372)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var columns = sized(test_tree.block(), 400, null);
+    columns.column_count = 2;
+    columns.column_gap = LayoutLength.fixed(0);
+    const outer = try f.tree.element(body, "div", columns);
+    columns.width = .{};
+    const middle = try f.tree.element(outer, "div", columns);
+    // The middle one's own layout has this box as a row of its own: what is in it is parted by the outer one alone.
+    var spans = test_tree.block();
+    spans.column_span = true;
+    const across = try f.tree.element(middle, "div", spans);
+    var holds = sized(test_tree.block(), null, 10);
+    holds.position = .relative;
+    const holder = try f.tree.element(across, "div", holds);
+    // (As wide as it says: one that is as wide as its contents is laid out again for any change in it.)
+    var absolute = sized(test_tree.block(), 20, null);
+    absolute.position = .absolute;
+    absolute.inset[0] = LayoutLength.fixed(0);
+    const menu = try f.tree.element(holder, "i", absolute);
+    // A block in an inline box has a line to itself: the list of these names it.
+    const line = try f.tree.element(menu, "span", test_tree.inlineBox());
+    var items: [3]u64 = undefined;
+    for (&items) |*item| item.* = try f.tree.element(line, "p", sized(test_tree.block(), 10, 40));
+    try f.start();
+    try f.expectWhole();
+    for (items) |item| {
+        f.tree.remove(item);
+        f.removed(line, item);
+        f.tree.free(item);
+        try f.expectWhole();
+    }
+}
+
+test "a box stands across the columns from a change on, or no longer: what it is in is laid out again, and the margins above and below it are its own (GitHub #1372)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var columns = sized(test_tree.block(), 100, null);
+    columns.column_count = 2;
+    columns.column_gap = LayoutLength.fixed(0);
+    const container = try f.tree.element(body, "div", columns);
+    const around = try f.tree.element(container, "div", test_tree.block());
+    var own = sized(test_tree.block(), null, 20);
+    own.margin[0] = LayoutLength.fixed(5);
+    own.margin[2] = LayoutLength.fixed(5);
+    const box = try f.tree.element(around, "p", own);
+    const below = try f.tree.element(around, "div", sized(test_tree.block(), null, 40));
+    try f.start();
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 50), (try f.rect(box)).width);
+    f.tree.at(box).style.column_span = true;
+    f.restyled(box);
+    try f.expectWhole();
+    try testing.expectEqual(Rect{ .x = 0, .y = 5, .width = 100, .height = 20 }, try f.rect(box));
+    try testing.expectEqual(Rect{ .x = 0, .y = 30, .width = 100, .height = 20 }, try f.rect(below));
+    // A box around it holds what is fixed in it from now on: what is in that stands across nothing (CSS Multicol 1 6.1).
+    f.tree.at(around).style.transformed = true;
+    f.tree.at(around).style.holds = .any;
+    f.restyled(around);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 50), (try f.rect(box)).width);
+    f.tree.at(around).style.transformed = false;
+    f.tree.at(around).style.holds = .nothing;
+    f.restyled(around);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 100), (try f.rect(box)).width);
+    f.tree.at(box).style.column_span = false;
+    f.restyled(box);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 50), (try f.rect(box)).width);
+}
+
+test "a container of columns is parted in those around it or not by how many these are: one of them more, or none any more, is heard in all (GitHub #1372)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var around = test_tree.block();
+    around.column_count = 1;
+    const outer = try f.tree.element(body, "div", around);
+    const middle = try f.tree.element(outer, "div", around);
+    var columns = sized(test_tree.block(), 100, null);
+    columns.column_count = 2;
+    columns.column_gap = LayoutLength.fixed(0);
+    const container = try f.tree.element(middle, "div", columns);
+    const last = try f.tree.element(container, "div", around);
+    for (0..4) |_| _ = try f.tree.element(last, "p", sized(test_tree.block(), null, 10));
+    try f.start();
+    try f.expectWhole();
+    // It is in three others, and in one column with all of it.
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .width = 50, .height = 40 }, try f.rect(last));
+    // In two others it is in two columns. (The one between is as wide as it was, and nothing asks what is in it again.)
+    f.tree.at(outer).style.column_count = 0;
+    f.restyled(outer);
+    try f.expectWhole();
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .width = 100, .height = 20 }, try f.rect(last));
+    f.tree.at(outer).style.column_count = 1;
+    f.restyled(outer);
+    try f.expectWhole();
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .width = 50, .height = 40 }, try f.rect(last));
+}
+
+test "a foreignObject stands across no columns, whatever its style says: a box that its drawing is in is as high as all that is in it, however often it was asked (GitHub #1372)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    f.tree.draws = true;
+    _, const body = try test_tree.page(&f.tree);
+    var columns = sized(test_tree.block(), 200, null);
+    columns.column_count = 2;
+    columns.column_gap = LayoutLength.fixed(0);
+    const container = try f.tree.element(body, "div", columns);
+    const parted = try f.tree.element(container, "div", sized(test_tree.block(), null, 100));
+    const drawing = try f.tree.element(parted, "svg", sized(test_tree.block(), 50, 30));
+    f.tree.at(drawing).namespace = .svg;
+    var across = test_tree.block();
+    across.column_span = true;
+    const shown = try f.tree.element(drawing, "foreignObject", across);
+    f.tree.at(shown).foreign = .{ .width = 40, .height = 20, .matrix = .{ .a = 1, .b = 0, .c = 0, .d = 1, .e = 0, .f = 0 } };
+    _ = try f.tree.element(parted, "div", sized(test_tree.block(), 10, 90));
+    try f.start();
+    const read = struct {
+        fn high(of: *Fixture, id: u64) f64 {
+            return of.layout.layoutBox(TestTree.document, .{ .id = id }).?.scroll_height;
+        }
+    };
+    try testing.expectEqual(@as(f64, 120), read.high(&f, parted));
+    // Something is laid out, and nothing in the container.
+    const beside = try f.tree.element(body, "div", sized(test_tree.block(), null, 10));
+    f.inserted(body, beside);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 120), read.high(&f, parted));
+}
+
+test "fuzz (version 44): columns in one another, in floats, items and positioned boxes, whose contents come, go, grow and ask for breaks: every box has its pieces where the whole layout has them, and is hit there (GitHub #1372)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1372);
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 44, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
+}
+
+test "fuzz (version 46): one property of a box is another one, and all else is as it was: every box is where the whole layout has it (GitHub #1372)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x61372);
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 46, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
+}
+
+test "fuzz (version 47): fieldsets and legends in columns and around them, and pictures in what is written before and behind what is in these: every box has its pieces where the whole layout has them (GitHub #1372, #1432, #1708)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1372_0047);
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 47, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
+}
+
+test "fuzz (version 45): tables and grids in columns: every box has its pieces where the whole layout has them, and is hit there (GitHub #512, #1372)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x51372);
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 45, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
+}
+
+test "a fuzz round that once differed (version 34): the cells of a table in a grid were asked how wide they are with the height of the table around them, and the grid read what they had said last (GitHub #512)" {
+    try fuzzRoundWith(0xb1bd85be6a4dff54, 34, .{ .marks = true, .changes = 3 });
+}
+
+test "a fuzz round that once differed (version 33): what a moved box with no width has left of it ended a hair beside its edge after one layout, and on it after another (GitHub #513)" {
+    try fuzzRoundWith(0x36cd868f47a7bc3c, 33, .{ .marks = true, .changes = 40 });
+}
+
+test "fuzz (version 34): fieldsets and legends in one another and in anything else: every box is where the whole layout has it (GitHub #1432)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1432);
+    for (0..90) |n| try fuzzRoundWith(prng.random().int(u64), 34, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }

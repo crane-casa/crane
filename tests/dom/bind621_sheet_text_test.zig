@@ -331,7 +331,9 @@ test "what may animate says so before it is read" {
         const space: [34]u8 = @splat(' ');
         const text = try std.mem.concat(testing.allocator, u8, &.{ space[0..before], row[1] });
         defer testing.allocator.free(text);
-        try testing.expectEqual(row[0], css.block_text.mayAnimate(text));
+        try testing.expectEqual(row[0], css.block_text.says(text, .{ .animates = true }).animates);
+        // Asked with other questions it says the same.
+        try testing.expectEqual(row[0], css.block_text.says(text, .all).animates);
     };
 }
 
@@ -412,7 +414,7 @@ test "a sheet gives its text to its rules, and the last that is read gives it ba
     try testing.expect(first.unread().?.source.text.ptr == text and first.unread().?.source.refs == 3);
     try testing.expect(list.items[3].unread() == null);
     // What it loads and animates is known with nothing read.
-    try testing.expect(sheet.mayLoad() and !sheet.mayAnimate());
+    try testing.expect(sheet.mayLoad() and !sheet.says(.{ .animates = true }).animates);
     _ = try first.block();
     _ = try first.block();
     try testing.expect(first.unread() == null and second.unread().?.source.refs == 2);

@@ -308,10 +308,12 @@ pub fn call_createSVGTransformFromMatrix(instance: *runtime.Instance, matrix: we
     return interfaces.SVGTransform.initWith(instance.ctx.allocator, instance.ctx, .{ .transform = value });
 }
 
+// spec: "all deprecated and defined to have no effect" (SVG 2 5.13.2).
 pub fn call_forceRedraw(instance: *runtime.Instance) anyerror!void {
     _ = instance;
 }
 
+// spec: "all deprecated and defined to have no effect" (SVG 2 5.13.2).
 pub fn call_unsuspendRedrawAll(instance: *runtime.Instance) anyerror!void {
     _ = instance;
 }

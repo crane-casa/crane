@@ -1,0 +1,42 @@
+no attribute | 8 8 8 8
+{"marginheight":0,"marginwidth":0} | 0 0 0 0
+{"marginheight":0} | 0 8 0 8
+{"marginwidth":3} | 8 3 8 3
+{"marginheight":"x","marginwidth":3} | 8 3 8 3
+{"marginheight":""} | 8 8 8 8
+{"marginheight":-3} | 8 8 8 8
+{"marginheight":"5%"} | 5 8 5 8
+{"marginheight":"4px"} | 4 8 4 8
+{"marginheight":2.7} | 2 8 2 8
+{"marginheight":" 6"} | 6 8 6 8
+1 and 2, <body > | 1 2 1 2
+1 and 2, <body marginheight=x> | 1 2 1 2
+1 and 2, <body marginheight=x marginwidth=x> | 1 2 1 2
+1 and 2, <body topmargin=x> | 1 2 1 2
+1 and 2, <body topmargin=-1> | 1 2 1 2
+1 and 2, <body bottommargin=5> | 1 2 1 2
+1 and 2, <body rightmargin=5> | 1 2 1 2
+1 and 2, body { margin: 3px } | 3 3 3 3
+1 and 2, in quirks mode | BackCompat, 1 2 1 2
+1 and 2, the first document of the frame | 1 2 1 2
+<body topmargin=5> | 5 8 5 8
+<body leftmargin=5> | 8 5 8 5
+<body marginheight=5> | 5 8 5 8
+<body marginwidth=5> | 8 5 8 5
+<body bottommargin=6 topmargin=5> | 5 8 5 8
+<body marginheight=x topmargin=5> | 5 8 5 8
+<body topmargin=5 marginheight=x> | 5 8 5 8
+<body marginheight="" topmargin=5> | 5 8 5 8
+<body topmargin=5%> | 5 8 5 8
+<body leftmargin=5.5> | 8 5 8 5
+<body marginheight=x> | 8 8 8 8
+<body topmargin=-1> | 8 8 8 8
+x and x, <body topmargin=5> | 5 8 5 8
+another number, and by its member | 9 2 9 2, 9 7 9 7
+a body in the body | 9 7 9 7
+another body | 9 7 9 7
+the attribute goes | 9 7 9 7, 8 7 8 7
+and comes | 4 7 4 7
+revert, unset, revert-layer | 8 7 4 0
+frames of a frameset | 1 2 1 2, 8 8 8 8, 8 6 8 6
+a page of another origin | 1 2

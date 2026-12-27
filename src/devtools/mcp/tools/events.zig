@@ -14,6 +14,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const json_value = @import("../json_value.zig");
 const registry = @import("../tools.zig");
 const Context = registry.Context;
 const Tool = registry.Tool;
@@ -152,7 +153,7 @@ fn waitForEvent(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response:
     if (given.len > most_events) return ctx.fail("events: {d} are too many, {d} are the most.", .{ given.len, most_events });
     const wanted = try ctx.arena.alloc(Wanted, given.len);
     for (given, wanted, 0..) |one, *slot, i| slot.* = try .read(ctx, i, one.object);
-    const timeout_ms: i64 = if (registry.numberArg(args, "timeout")) |t| (if (t > 0) @intFromFloat(@min(t, longest_timeout_ms)) else default_timeout_ms) else default_timeout_ms;
+    const timeout_ms: i64 = if (registry.numberArg(args, "timeout")) |t| (if (t > 0) json_value.whole(i64, @min(t, longest_timeout_ms)) else default_timeout_ms) else default_timeout_ms;
 
     const began = session.clock.nowMs();
     if (session.watcher) |watcher| watcher.attend();
@@ -284,7 +285,7 @@ fn tell(ctx: *Context, page: *Page, wanted: []const Wanted, found: Found, after_
             try event.put(a, "reqid", .{ .integer = one.ref });
             try event.put(a, "method", .{ .string = try a.dupe(u8, request.method) });
             try event.put(a, "url", .{ .string = try a.dupe(u8, request.url) });
-            try event.put(a, "status", .{ .string = status });
+            try event.put(a, "status", .{ .string = try a.dupe(u8, status) });
         },
         .websocket, .eventsource => {
             const words = try a.dupe(u8, try text_util.truncateText(a, one.text.?, most_of_text, .{}));
@@ -330,7 +331,7 @@ fn tell(ctx: *Context, page: *Page, wanted: []const Wanted, found: Found, after_
         },
         else => {},
     }
-    response.structured_crane = try structured(a, .{ .object = event }, after_ms orelse 0);
+    response.own_members = try members(a, .{ .object = event }, after_ms orelse 0);
 }
 
 /// Nothing came: how long it was waited for, and what there was meanwhile.
@@ -352,12 +353,12 @@ fn nothing(ctx: *Context, page: *Page, timeout_ms: i64, response: *Response) !vo
     for (counts, names) |count, name| if (count != 0) try others.append(a, try std.fmt.allocPrint(a, "{d} {s}", .{ count, name[@intFromBool(count != 1)] }));
     const meanwhile = if (others.items.len == 0) "The page did nothing meanwhile." else try std.fmt.allocPrint(a, "The page did this meanwhile: {s}.", .{try std.mem.join(a, ", ", others.items)});
     try response.line("None of the events came in {d} ms. {s} Call wait_for_event again to go on waiting.", .{ timeout_ms, meanwhile });
-    response.structured_crane = try structured(a, .null, timeout_ms);
+    response.own_members = try members(a, .null, timeout_ms);
 }
 
-fn structured(arena: Allocator, event: std.json.Value, waited_ms: i64) !std.json.Value {
+fn members(arena: Allocator, event: std.json.Value, waited_ms: i64) !std.json.ObjectMap {
     var object: std.json.ObjectMap = .empty;
     try object.put(arena, "event", event);
     try object.put(arena, "waitedMs", .{ .integer = waited_ms });
-    return .{ .object = object };
+    return object;
 }

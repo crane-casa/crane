@@ -120,7 +120,7 @@ pub inline fn kept_elements(state: *const State) ?*runtime.Instance {
     return internal.elements.live();
 }
 
-/// Getter for willValidate
+// spec: false for what is no "candidate for constraint validation" (HTML 4.10.21.3): a fieldset is no submittable element.
 pub fn get_willValidate(instance: *runtime.Instance) anyerror!bool {
     _ = instance;
     // HTML 4.10.18 and 4.10.21.1: this is not a submittable element.

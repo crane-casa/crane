@@ -66,7 +66,7 @@ pub fn call_sign(instance: *runtime.Instance, algorithm: typedefs.AlgorithmIdent
     return dataOperation(instance, algorithm, key, data, .sign);
 }
 
-/// Operation: encapsulateBits
+// spec: "normalizing an algorithm" for an operation that no algorithm here has is a NotSupportedError (Modern Algorithms in the Web Cryptography API 3.2).
 pub fn call_encapsulateBits(instance: *runtime.Instance, encapsulationAlgorithm: typedefs.AlgorithmIdentifier, encapsulationKey: *runtime.Instance) anyerror!runtime.JSValue {
     _ = instance;
     _ = encapsulationAlgorithm;
@@ -74,7 +74,7 @@ pub fn call_encapsulateBits(instance: *runtime.Instance, encapsulationAlgorithm:
     return error.NotSupportedError;
 }
 
-/// Operation: decapsulateKey
+// spec: "normalizing an algorithm" for an operation that no algorithm here has is a NotSupportedError (Modern Algorithms in the Web Cryptography API 3.2).
 pub fn call_decapsulateKey(instance: *runtime.Instance, decapsulationAlgorithm: typedefs.AlgorithmIdentifier, decapsulationKey: *runtime.Instance, ciphertext: typedefs.BufferSource, sharedKeyAlgorithm: typedefs.AlgorithmIdentifier, extractable: bool, keyUsages: []const enums.KeyUsage) anyerror!runtime.JSValue {
     _ = instance;
     _ = decapsulationAlgorithm;
@@ -298,7 +298,7 @@ pub fn call_wrapKey(instance: *runtime.Instance, format: enums.KeyFormat, key: *
     return submit(instance.ctx, &request);
 }
 
-/// Operation: decapsulateBits
+// spec: "normalizing an algorithm" for an operation that no algorithm here has is a NotSupportedError (Modern Algorithms in the Web Cryptography API 3.2).
 pub fn call_decapsulateBits(instance: *runtime.Instance, decapsulationAlgorithm: typedefs.AlgorithmIdentifier, decapsulationKey: *runtime.Instance, ciphertext: typedefs.BufferSource) anyerror!runtime.JSValue {
     _ = instance;
     _ = decapsulationAlgorithm;
@@ -322,7 +322,7 @@ pub fn call_unwrapKey(instance: *runtime.Instance, format: enums.KeyFormat, wrap
     return submit(instance.ctx, &request);
 }
 
-/// Operation: encapsulateKey
+// spec: "normalizing an algorithm" for an operation that no algorithm here has is a NotSupportedError (Modern Algorithms in the Web Cryptography API 3.2).
 pub fn call_encapsulateKey(instance: *runtime.Instance, encapsulationAlgorithm: typedefs.AlgorithmIdentifier, encapsulationKey: *runtime.Instance, sharedKeyAlgorithm: typedefs.AlgorithmIdentifier, extractable: bool, keyUsages: []const enums.KeyUsage) anyerror!runtime.JSValue {
     _ = instance;
     _ = encapsulationAlgorithm;

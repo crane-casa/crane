@@ -57,7 +57,7 @@ pub fn get_selectedIndex(instance: *runtime.Instance) anyerror!i32 {
     return error.NotImplemented;
 }
 
-/// Getter for selectedTrack
+// not yet: #266
 pub fn get_selectedTrack(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;

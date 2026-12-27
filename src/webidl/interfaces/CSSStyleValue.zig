@@ -189,6 +189,12 @@ pub const CSSStyleValue = struct {
         return try CSSStyleValueImpl.call_static_parse(instance, property, cssText);
     }
 
+    /// Operations whose result is an array or an object that the browser makes
+    /// (by itself or in a promise): an isolated world gets one of its own.
+    pub const made_results = .{
+        .{ "call_static_parseAll", .sequence },
+    };
+
     /// Stringifier delegate - toString() implementation
     /// Per WebIDL spec: https://webidl.spec.whatwg.org/#es-stringifier
     pub fn serialize(instance: *runtime.Instance) anyerror!runtime.USVString {

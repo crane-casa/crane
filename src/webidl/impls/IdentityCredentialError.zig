@@ -1,62 +1,32 @@
 //! Implementation for IdentityCredentialError interface
+//!
+//! https://w3c-fedid.github.io/FedCM/#browser-api-identity-credential-error-interface
 
-const std = @import("std");
-const runtime = @import("runtime");
-const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
-const enums = @import("enums");
 const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
+const dom = @import("dom");
+const interfaces = @import("interfaces");
+const runtime = @import("runtime");
 const webidl = @import("webidl");
 const IdentityCredentialError = interfaces.IdentityCredentialError;
 
 pub const State = IdentityCredentialError.State;
 
-pub const ImplError = error{
-    NotImplemented,
-};
+/// [[Error]] and [[URL]], its dictionary's members (dom.dictionary_event).
+pub const InternalState = dom.dictionary_event.DictionaryObject(IdentityCredentialError, dictionaries.IdentityCredentialErrorInit);
+pub const initOwn = InternalState.initOwn;
+pub const deinitOwn = InternalState.deinitOwn;
 
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
-
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
-}
-
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
+/// The constructor's steps: "set this's name to "IdentityCredentialError", set this's message to message", and the two from the dictionary, "" where it
+/// has none. No legacy code has the name: `code` is 0.
 pub fn call_constructor(instance: *runtime.Instance, message: webidl.Opt(runtime.DOMString), options: webidl.Opt(dictionaries.IdentityCredentialErrorInit)) !void {
-    _ = instance;
-    _ = message;
-    _ = options;
-    // TODO: Implement constructor logic with parameters
+    try dom.dom_exceptions.initialize(instance, "IdentityCredentialError", if (message.was_passed) message.value.asSlice() else "");
+    try InternalState.keep(instance, options);
 }
 
-/// Getter for error
 pub fn get_error(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    _ = instance;
-    return error.NotImplemented;
+    return (try InternalState.get(instance, .@"error")) orelse .initEmpty();
 }
 
-/// Getter for url
 pub fn get_url(instance: *runtime.Instance) anyerror!runtime.USVString {
-    _ = instance;
-    return error.NotImplemented;
+    return (try InternalState.get(instance, .url)) orelse instance.ctx.allocator.dupe(u8, "");
 }

@@ -90,7 +90,7 @@ fn intParam(params: std.json.Value, key: []const u8) ?i64 {
     const v = params.object.get(key) orelse return null;
     return switch (v) {
         .integer => |i| i,
-        .float => |f| if (f == @floor(f) and @abs(f) < 9.0e15) @as(i64, @intFromFloat(f)) else null,
+        .float => |f| if (f == @floor(f) and @abs(f) < 9.0e15) std.math.lossyCast(i64, f) else null,
         else => null,
     };
 }
@@ -125,7 +125,7 @@ fn dumpDocument(session: *PageSession, arena: std.mem.Allocator, params: std.jso
     };
     if (intParam(params, "maxBytes")) |max| {
         if (max <= 0) return session.fail("maxBytes must be a positive integer");
-        request.max_bytes = @intCast(max);
+        request.max_bytes = std.math.lossyCast(usize, max);
     }
     var owner = document;
     if (intParam(params, "backendNodeId")) |id| {

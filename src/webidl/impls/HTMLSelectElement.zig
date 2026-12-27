@@ -57,10 +57,12 @@ pub const InternalState = struct {
     options: dom.same_object_cache.KeptCollection = .{},
     selected_options: dom.same_object_cache.KeptCollection = .{},
     picker_open: bool = false,
-    has_selected_option: bool = false,
+    /// Whether one of its options is selected; null until somebody asks, once one of many was let go of.
+    has_selected_option: ?bool = false,
     inserted_stamp: ?InsertionStamp = null,
     typeahead: std.ArrayListUnmanaged(u8) = .empty,
     last_typeahead_time: f64 = -std.math.inf(f64),
+    choosing: controls.Choosing = .{},
     selectedcontent_interest: bool = false,
     /// HTML 4.10.7 "pending selectedcontent update", initially false.
     selectedcontent_pending: bool = false,
@@ -187,6 +189,7 @@ pub fn installHooks() void {
         .option_owner_unchanged = &optionOwnerUnchanged,
         .selection_invariant = &selectionInvariant,
         .select_typeahead = &typeaheadInput,
+        .choosing = &choosing,
         .picker_open = &pickerOpen,
         .set_picker_open = &setPickerOpen,
         .selectedcontent_interest = &selectedcontentInterest,
@@ -215,6 +218,7 @@ fn selectInstance(node: *dom.NodeBase) ?*runtime.Instance {
 
 fn insertionSteps(node: *dom.NodeBase) bool {
     const select = selectInstance(node) orelse return false;
+    forms.option_view.came(select);
     const stamp = currentInsertionStamp(select) orelse return false;
     // DOM insert step 7 runs a select before its descendant options. No
     // mutation occurs between those callbacks, even for a linked batch.
@@ -247,20 +251,22 @@ fn selectionInvariant(select: *runtime.Instance) bool {
 
 fn hasSelectedOption(instance: *runtime.Instance) bool {
     const internal = instance.getState(State).own._internal orelse return false;
-    return internal.has_selected_option;
+    if (internal.has_selected_option == null) internal.has_selected_option = selectedOption(nodeOf(instance)) != null;
+    return internal.has_selected_option.?;
 }
 
-fn setHasSelectedOption(instance: *runtime.Instance, value: bool) !void {
-    if (!value and instance.getState(State).own._internal == null) return;
+fn setHasSelectedOption(instance: *runtime.Instance, value: ?bool) !void {
+    if (value != true and instance.getState(State).own._internal == null) return;
     (try internalState(instance)).has_selected_option = value;
 }
 
-fn typeaheadInput(instance: *runtime.Instance, text: []const u8) ![]const u8 {
+fn typeaheadInput(instance: *runtime.Instance, text: []const u8, begins: bool) ![]const u8 {
     const internal = try internalState(instance);
     const now = @import("dom").user_activation_state.sharedCurrentTime();
     // Blink TypeAhead's one-second session. Repeated identical characters
     // cycle matches instead of extending the prefix (kCycleFirstChar).
     if (now - internal.last_typeahead_time > 1000 or now < internal.last_typeahead_time) internal.typeahead.clearRetainingCapacity();
+    if (!begins and internal.typeahead.items.len == 0) return "";
     internal.last_typeahead_time = now;
     var repeated = text.len != 0 and internal.typeahead.items.len != 0 and internal.typeahead.items.len % text.len == 0;
     if (repeated) {
@@ -276,6 +282,10 @@ fn typeaheadInput(instance: *runtime.Instance, text: []const u8) ![]const u8 {
     // Cycling searches one character without discarding the session: after
     // "cc", a following "a" searches "cca", not "ca" (Blink TypeAhead).
     return if (repeated) internal.typeahead.items[0..text.len] else internal.typeahead.items;
+}
+
+fn choosing(instance: *runtime.Instance) !*controls.Choosing {
+    return &(try internalState(instance)).choosing;
 }
 
 fn pickerOpen(instance: *runtime.Instance) bool {

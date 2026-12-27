@@ -8,9 +8,9 @@
 //!   associated element - the nearest svg ancestor's viewBox size when it
 //!   has a valid viewBox, else that svg element's width and height, each
 //!   resolved as a length itself (coords.html 8.9 "Units"): exact whenever
-//!   the sizes are given in absolute units. THE APPROXIMATION: an outermost
-//!   svg element sized by a percentage or auto is sized by CSS layout, which
-//!   Crane does not do; it is taken as the initial containing block, the
+//!   the sizes are given in absolute units. THE APPROXIMATION (GitHub #1710): an
+//!   outermost svg element sized by a percentage or auto is sized by CSS layout,
+//!   which is not asked here; it is taken as the initial containing block, the
 //!   viewport the document's media queries see (Blink reads the laid-out
 //!   box: SVGLengthContext::ViewportSize via the LayoutSVGRoot);
 //! - em and rem read the computed font-size of the element and of the root

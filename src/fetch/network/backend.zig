@@ -211,7 +211,8 @@ pub const NetworkRequest = struct {
     /// HTTP-network-or-cache fetch appends. `http_fetch.freeNetworkRequest`
     /// frees each, and the list.
     owned_values: []const []const u8 = &.{},
-    /// Its `Cookie` header is a client's that held it, not the cookie jar's
+    /// Its `Cookie` header is a client's - that held it, or that gives one to
+    /// every request of its page - and not the cookie jar's
     /// (FetchJob.overrideNetworkRequest).
     cookie_given: bool = false,
 
@@ -219,6 +220,16 @@ pub const NetworkRequest = struct {
         name: []const u8,
         value: []const u8,
     };
+
+    /// Whether the request may be sent again whatever became of the first:
+    /// its method is one of the safe ones that Fetch can send (RFC 9110
+    /// 9.2.1, 9.2.2; TRACE is a forbidden method). Any other request goes out
+    /// again only when the server cannot have applied it.
+    pub fn isSafe(self: *const NetworkRequest) bool {
+        return std.mem.eql(u8, self.method, "GET") or
+            std.mem.eql(u8, self.method, "HEAD") or
+            std.mem.eql(u8, self.method, "OPTIONS");
+    }
 };
 
 /// Network response from backend.

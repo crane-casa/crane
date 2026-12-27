@@ -128,6 +128,8 @@ fn documentStartListener(session: *PageSession) @import("browser").host_events.L
 
 fn onHostEvent(context: *anyopaque, event: *const @import("browser").host_events.Event) void {
     const session: *PageSession = @ptrCast(@alignCast(context));
+    // It has ended, and a command of it runs still (PageSession.enter).
+    if (!session.attached) return;
     switch (event.*) {
         .document_start => |start| documentStarted(session, start),
         .dialog_opening => |opening| dialogOpening(session, opening),
@@ -155,7 +157,7 @@ fn onHostEvent(context: *anyopaque, event: *const @import("browser").host_events
 /// ([ruling cmds1-42], GitHub #1686). Chrome 160 says true in every case, and a
 /// page of its headless mode does stand still.
 fn dialogOpening(session: *PageSession, opening: *const @import("browser").host_events.DialogOpening) void {
-    if (!state(session).enabled or opening.tab != session.tab) return;
+    if (!state(session).enabled or opening.tab != session.tab or isUnheard(session)) return;
     const frame_id = session.frameId(opening.navigable);
     session.emit(P.javascriptDialogOpening, .{
         .url = opening.url,
@@ -180,9 +182,16 @@ fn isHeardByAnother(session: *PageSession) bool {
     return false;
 }
 
+/// Whether the dialog is one that opened while a client was taking its tab elsewhere, and is answered already
+/// (browser_side.zig `Departures`).
+fn isUnheard(session: *PageSession) bool {
+    const side = session.side orelse return false;
+    return side.dialog_unheard;
+}
+
 /// The dialog closed, whoever answered: Page.javascriptDialogClosed.
 fn dialogClosed(session: *PageSession, closed: *const @import("browser").host_events.DialogClosed) void {
-    if (!state(session).enabled or closed.tab != session.tab) return;
+    if (!state(session).enabled or closed.tab != session.tab or isUnheard(session)) return;
     const frame_id = session.frameId(closed.navigable);
     session.emit(P.javascriptDialogClosed, .{
         .frameId = frame_id.slice(),
@@ -654,7 +663,7 @@ pub fn addScriptToEvaluateOnNewDocument(session: *PageSession, params: P.addScri
     const text = std.fmt.bufPrint(&buffer, "{d}", .{identifier}) catch unreachable;
     reply.ok(.{ .identifier = text });
     if (params.runImmediately orelse false) {
-        if (frames.navigable(session, session.tab)) |top| runScriptInTree(session, top, s.scripts.items[s.scripts.items.len - 1]);
+        runScriptInTree(session, session.tab, identifier);
     }
 }
 
@@ -1374,6 +1383,7 @@ fn explanationOf(reason: @import("html").navigation.not_restored_reasons.Reason)
         .serviceworker_unregistered => .{ .type = .Circumstantial, .reason = .ServiceWorkerUnregistration },
         .non_trivial_browsing_context_group => .{ .type = .Circumstantial, .reason = .RelatedActiveContentsExist },
         .request_method_not_get => .{ .type = .Circumstantial, .reason = .HTTPMethodNotGET },
+        .response_cache_control_no_store => .{ .type = .Circumstantial, .reason = .MainResourceHasCacheControlNoStore },
         .response_scheme_not_http_or_https => .{ .type = .Circumstantial, .reason = .SchemeNotHTTPOrHTTPS },
         .cache_disabled => .{ .type = .Circumstantial, .reason = .BackForwardCacheDisabled },
         .cache_limit => .{ .type = .Circumstantial, .reason = .CacheLimit },
@@ -1431,8 +1441,31 @@ fn runNewDocumentScriptsIn(session: *PageSession, bc: *frames.BrowsingContext, m
     }
     const had = startedThrough(session, bc);
     noteStarted(session, bc, s.next_script - 1);
-    for (s.scripts.items) |script| if (script.identifier > (had orelse 0)) runScript(session, bc, main, script);
-    if (had == null) if (s.script_on_load) |source| runScript(session, bc, main, .{ .identifier = 0, .source = source, .world_name = null });
+    // A script may stand at a breakpoint, and what comes meanwhile takes others
+    // out, adds one, or ends the session: the next one is looked for after each,
+    // and so is the frame.
+    session.enter();
+    defer session.leave();
+    const navigable = bc.id;
+    const end = s.next_script;
+    var after = had orelse 0;
+    while (scriptAfter(session, after)) |script| {
+        if (script.identifier >= end or !session.attached) break;
+        const here = frames.navigable(session, navigable) orelse return;
+        if (frames.mainRealmOf(here) != main) return;
+        after = script.identifier;
+        runScript(session, here, main, script);
+    }
+    if (had != null or !session.attached) return;
+    const here = frames.navigable(session, navigable) orelse return;
+    if (frames.mainRealmOf(here) != main) return;
+    if (s.script_on_load) |source| runScript(session, here, main, .{ .identifier = 0, .source = source, .world_name = null });
+}
+
+/// The first of the session's new-document scripts that came after `identifier`.
+fn scriptAfter(session: *PageSession, identifier: u64) ?Script {
+    for (state(session).scripts.items) |script| if (script.identifier > identifier) return script;
+    return null;
 }
 
 /// Frame `bc`, or the session's own tab that a page opened (GitHub #1245), stays
@@ -1486,15 +1519,23 @@ fn noteStarted(session: *PageSession, bc: *frames.BrowsingContext, through: u64)
     s.started.append(session.allocator, now) catch {};
 }
 
-fn runScriptInTree(session: *PageSession, bc: *frames.BrowsingContext, script: Script) void {
-    // It runs with the others in a frame whose scripts wait (BrowsingContext.waiting_start).
-    if (bc.waiting_start != null) return;
-    if ((startedThrough(session, bc) orelse 0) + 1 == script.identifier) noteStarted(session, bc, script.identifier);
-    if (frames.mainRealmOf(bc)) |main| runScript(session, bc, main, script);
-    for (bc.children.items) |child| {
-        if (child.is_closed or child.active_window == null) continue;
-        runScriptInTree(session, child, script);
+/// Run the new-document script `identifier` in frame `navigable` and in those in it. Each is looked for when its turn comes, and the script too:
+/// where it ran before it may have taken frames out, or have stood at a breakpoint while its client took it back.
+fn runScriptInTree(session: *PageSession, navigable: u64, identifier: u64) void {
+    {
+        const bc = frames.navigable(session, navigable) orelse return;
+        // It runs with the others in a frame whose scripts wait (BrowsingContext.waiting_start).
+        if (bc.waiting_start != null) return;
+        const script = scriptAfter(session, identifier - 1) orelse return;
+        if (script.identifier != identifier or !session.attached) return;
+        if ((startedThrough(session, bc) orelse 0) + 1 == identifier) noteStarted(session, bc, identifier);
+        if (frames.mainRealmOf(bc)) |main| runScript(session, bc, main, script);
     }
+    const bc = frames.navigable(session, navigable) orelse return;
+    const children = session.allocator.alloc(u64, bc.children.items.len) catch return;
+    defer session.allocator.free(children);
+    for (bc.children.items, children) |child, *id| id.* = child.id;
+    for (children) |child| runScriptInTree(session, child, identifier);
 }
 
 fn runScript(session: *PageSession, bc: *frames.BrowsingContext, main: runtime.Context, script: Script) void {

@@ -43,6 +43,7 @@ pub const CloseCode = enum(u16) {
     protocol_error = 1002,
     unsupported_data = 1003,
     invalid_payload = 1007,
+    policy_violation = 1008,
     message_too_big = 1009,
 };
 
@@ -78,34 +79,50 @@ pub fn handshakeResponse(allocator: Allocator, key: []const u8) Allocator.Error!
         "Sec-WebSocket-Accept: {s}\r\n\r\n", .{&accept});
 }
 
-/// A frame from the server (5.2): FIN set, unmasked (5.1: "A server MUST NOT
-/// mask any frames that it sends to the client"). OWNED by the caller.
-pub fn encodeFrame(allocator: Allocator, opcode: Opcode, payload: []const u8) Allocator.Error![]u8 {
-    var header: [10]u8 = undefined;
+/// The longest head of a server's frame: two bytes and a length of eight.
+pub const max_head_bytes = 10;
+
+/// What goes before `length` bytes of payload in a frame from the server (5.2):
+/// FIN set, unmasked (5.1: "A server MUST NOT mask any frames that it sends to
+/// the client").
+pub fn encodeHead(header: *[max_head_bytes]u8, opcode: Opcode, length: usize) []const u8 {
     header[0] = 0x80 | @as(u8, @backingInt(opcode));
-    var header_len: usize = 2;
-    if (payload.len < 126) {
-        header[1] = @intCast(payload.len);
-    } else if (payload.len <= std.math.maxInt(u16)) {
-        header[1] = 126;
-        std.mem.writeInt(u16, header[2..4], @intCast(payload.len), .big);
-        header_len = 4;
-    } else {
-        header[1] = 127;
-        std.mem.writeInt(u64, header[2..10], payload.len, .big);
-        header_len = 10;
+    if (length < 126) {
+        header[1] = @intCast(length);
+        return header[0..2];
     }
-    const frame = try allocator.alloc(u8, header_len + payload.len);
-    @memcpy(frame[0..header_len], header[0..header_len]);
-    @memcpy(frame[header_len..], payload);
-    return frame;
+    if (length <= std.math.maxInt(u16)) {
+        header[1] = 126;
+        std.mem.writeInt(u16, header[2..4], @intCast(length), .big);
+        return header[0..4];
+    }
+    header[1] = 127;
+    std.mem.writeInt(u64, header[2..10], length, .big);
+    return header[0..10];
+}
+
+/// A frame from the server, whole. OWNED by the caller.
+pub fn encodeFrame(allocator: Allocator, opcode: Opcode, payload: []const u8) Allocator.Error![]u8 {
+    var buffer: [max_head_bytes]u8 = undefined;
+    const head = encodeHead(&buffer, opcode, payload.len);
+    return std.mem.concat(allocator, u8, &.{ head, payload });
 }
 
 /// A close frame with `code` and no reason (5.5.1). OWNED by the caller.
 pub fn encodeClose(allocator: Allocator, code: CloseCode) Allocator.Error![]u8 {
-    var body: [2]u8 = undefined;
-    std.mem.writeInt(u16, &body, @backingInt(code), .big);
-    return encodeFrame(allocator, .close, &body);
+    return encodeCloseFor(allocator, code, "");
+}
+
+/// The longest reason of a close: a control frame's payload is 125 bytes at the
+/// most (5.5), the code's two among them.
+pub const max_close_reason = 123;
+
+/// A close frame with `code` and `reason` (UTF-8). OWNED by the caller.
+pub fn encodeCloseFor(allocator: Allocator, code: CloseCode, reason: []const u8) Allocator.Error![]u8 {
+    var body: [2 + max_close_reason]u8 = undefined;
+    std.mem.writeInt(u16, body[0..2], @backingInt(code), .big);
+    @memcpy(body[2..][0..reason.len], reason);
+    return encodeFrame(allocator, .close, body[0 .. 2 + reason.len]);
 }
 
 /// What the decoder found in the bytes it was given.
@@ -416,4 +433,7 @@ test "encode: a server frame is unmasked, with the shortest length form" {
     const close = try encodeClose(a, .normal);
     defer a.free(close);
     try std.testing.expectEqualSlices(u8, &.{ 0x88, 0x02, 0x03, 0xe8 }, close);
+    const told = try encodeCloseFor(a, .policy_violation, "why");
+    defer a.free(told);
+    try std.testing.expectEqualSlices(u8, &.{ 0x88, 0x05, 0x03, 0xf0, 'w', 'h', 'y' }, told);
 }

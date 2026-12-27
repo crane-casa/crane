@@ -7,7 +7,9 @@
 //! - `.dialog`: a simple dialog (alert, confirm, prompt, beforeunload's
 //!   prompt) or the print dialog waits for its answer alone; the session
 //!   messages other threads post meanwhile stay queued (Chrome: a renderer
-//!   blocked on a dialog runs no other page message);
+//!   blocked on a dialog runs no other page message), but for those that ask
+//!   nothing of the page (`postMessageBesideDialogs`: what Chrome's browser
+//!   process answers by itself);
 //! - `.debugger`: V8's inspector paused the agent (a `debugger;` statement, a
 //!   breakpoint) and asked its client to run a message loop until it says
 //!   quit; the loop runs the session messages posted meanwhile, in order, and
@@ -55,7 +57,7 @@ pub const BrowserPause = struct {
     /// Protects `messages` and `closed`; never held across a message's run.
     mutex: std.Io.Mutex = .init,
     /// Session messages not yet run, oldest first.
-    messages: std.ArrayListUnmanaged(CrossThreadTask) = .empty,
+    messages: std.ArrayListUnmanaged(Message) = .empty,
     closed: bool = false,
     /// Bumped by every post, `notify` and close: the futex word a pause
     /// waits on.
@@ -92,8 +94,25 @@ pub const BrowserPause = struct {
     /// Queue a session message. False - its `drop` already ran - once the
     /// Browser has ended.
     pub fn postMessage(self: *BrowserPause, task: CrossThreadTask) bool {
+        return self.queue(.{ .task = task });
+    }
+
+    /// `postMessage` for one that a dialog does not hold up: it runs no
+    /// script and changes nothing of the page. While a dialog is open it goes
+    /// before the messages that wait.
+    pub fn postMessageBesideDialogs(self: *BrowserPause, task: CrossThreadTask) bool {
+        return self.queue(.{ .task = task, .beside_dialogs = true });
+    }
+
+    const Message = struct {
+        task: CrossThreadTask,
+        beside_dialogs: bool = false,
+    };
+
+    fn queue(self: *BrowserPause, message: Message) bool {
+        const task = message.task;
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
-        const accepted = if (self.closed) false else if (self.messages.append(self.allocator, task)) true else |_| false;
+        const accepted = if (self.closed) false else if (self.messages.append(self.allocator, message)) true else |_| false;
         std.Io.Threaded.mutexUnlock(&self.mutex);
         if (!accepted) {
             task.drop(task.data);
@@ -108,7 +127,15 @@ pub const BrowserPause = struct {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
         if (self.messages.items.len == 0) return null;
-        return self.messages.orderedRemove(0);
+        return self.messages.orderedRemove(0).task;
+    }
+
+    /// The oldest one that a dialog does not hold up.
+    fn takeMessageBesideDialogs(self: *BrowserPause) ?CrossThreadTask {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        for (self.messages.items, 0..) |message, i| if (message.beside_dialogs) return self.messages.orderedRemove(i).task;
+        return null;
     }
 
     /// Wake a pause so it asks its goal again (an answer came, quit was
@@ -131,7 +158,8 @@ pub const BrowserPause = struct {
 
     /// The Browser's thread: block until `goal` is met. `.debugger` runs each
     /// session message posted meanwhile, in order, as it comes; `.dialog`
-    /// leaves them queued. Nothing else of the thread runs.
+    /// leaves them queued, but for those that go beside dialogs. Nothing else
+    /// of the thread runs.
     pub fn pauseUntil(self: *BrowserPause, goal: Goal, policy: Policy) void {
         self.depth += 1;
         defer self.depth -= 1;
@@ -140,7 +168,12 @@ pub const BrowserPause = struct {
             // question has bumped it, and the wait returns at once.
             const seen = self.wake.load(.acquire);
             if (goal.met(goal.context)) return;
-            if (policy == .debugger) {
+            if (policy == .dialog) {
+                if (self.takeMessageBesideDialogs()) |message| {
+                    message.run(message.data);
+                    continue;
+                }
+            } else {
                 if (self.takeMessage()) |message| {
                     // No microtask checkpoint after it, unlike a throttle's
                     // pause (`pauseUntilDeadline`): this loop runs inside
@@ -151,7 +184,7 @@ pub const BrowserPause = struct {
                     // none. The paused script's own clean up, when it ends,
                     // performs the one that finishes what these messages
                     // started (and Long Animation Frames' script entry
-                    // points with it). A dialog pause runs no message.
+                    // points with it).
                     message.run(message.data);
                     if (self.agentKilled()) return;
                     continue;
@@ -254,7 +287,7 @@ pub const BrowserPause = struct {
         var queued = self.messages;
         self.messages = .empty;
         std.Io.Threaded.mutexUnlock(&self.mutex);
-        for (queued.items) |task| task.drop(task.data);
+        for (queued.items) |message| message.task.drop(message.task.data);
         queued.deinit(self.allocator);
         self.notify();
     }
@@ -446,4 +479,14 @@ test "a dialog pause leaves session messages queued; a debugger pause runs them 
     pause.pauseUntil(.{ .context = &log, .met = Log.quit }, .debugger);
     try testing.expectEqualStrings("ab", log.ran.items);
     try testing.expect(!pause.isPaused());
+    // A dialog's runs what asks nothing of the page, and leaves the rest where it is.
+    var c: Log.Entry = .{ .log = &log, .tag = 'c' };
+    try testing.expect(pause.postMessage(.{ .run = Log.run, .drop = Log.drop, .data = &a, .source = .internal }));
+    try testing.expect(pause.postMessageBesideDialogs(.{ .run = Log.run, .drop = Log.drop, .data = &c, .source = .internal }));
+    log.quit_after = 3;
+    pause.pauseUntil(.{ .context = &log, .met = Log.quit }, .dialog);
+    try testing.expectEqualStrings("abc", log.ran.items);
+    log.quit_after = 4;
+    pause.pauseUntil(.{ .context = &log, .met = Log.quit }, .debugger);
+    try testing.expectEqualStrings("abca", log.ran.items);
 }

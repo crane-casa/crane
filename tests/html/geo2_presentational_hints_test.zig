@@ -51,11 +51,11 @@ test "the body's margins default to 8px; its margin attributes are pixel-length 
         try page.expect("const s = getComputedStyle(document.body); [s.marginTop, s.marginRight, s.marginBottom, s.marginLeft].join()", "8px,8px,8px,8px");
     }
     {
-        const page = try Page.open("<!doctype html><body marginwidth=20 topmargin=3 bottommargin=x leftmargin=99>x</body>");
+        const page = try Page.open("<!doctype html><body marginwidth=20 topmargin=3 bottommargin=9 leftmargin=99>x</body>");
         defer page.close();
-        // marginwidth exists, so leftmargin is never read; bottommargin's
-        // value does not parse: the 8px default.
-        try page.expect("const s = getComputedStyle(document.body); [s.marginTop, s.marginRight, s.marginBottom, s.marginLeft].join()", "3px,20px,8px,20px");
+        // marginwidth exists, so leftmargin is never read; topmargin is of the
+        // margin below too, and no attribute is of that one alone.
+        try page.expect("const s = getComputedStyle(document.body); [s.marginTop, s.marginRight, s.marginBottom, s.marginLeft].join()", "3px,20px,3px,20px");
     }
     {
         const page = try Page.open("<!doctype html><style>body { margin: 2px }</style><body marginheight=30>x</body>");

@@ -7,6 +7,7 @@
 //! again or cancelling makes every older continuation inert.
 const std = @import("std");
 const invariant = @import("invariant");
+const time_ranges = @import("time_ranges.zig");
 
 pub const LoadState = struct {
     pub const Network = enum(u16) { empty = 0, idle = 1, loading = 2, no_source = 3 };
@@ -109,6 +110,11 @@ pub const LoadState = struct {
     /// Fences the seek algorithm: a newer seek aborts an older one (4.8.11.9
     /// step 3).
     seek_id: u64 = 0,
+    /// What was played of the resource before the position last jumped, and
+    /// the stretch that it goes through by itself since then (`playedRanges`).
+    /// Playing asks for no memory: the owner ends a stretch before it seeks.
+    played: time_ranges.Ranges = .{},
+    stretch: ?time_ranges.Range = null,
 
     /// The element owns its selected URL; all other fields are value state.
     pub fn init(allocator: std.mem.Allocator) LoadState {
@@ -117,6 +123,7 @@ pub const LoadState = struct {
 
     pub fn deinit(self: *LoadState) void {
         self.clearCurrentSrc();
+        self.played.deinit(self.allocator);
     }
 
     pub fn currentSrc(self: *const LoadState) []const u8 {
@@ -172,6 +179,8 @@ pub const LoadState = struct {
         self.data = null;
         self.all_data = false;
         self.loadeddata_fired = false;
+        self.played.list.clearRetainingCapacity();
+        self.stretch = null;
         // Steps 8–10. currentSrc remains until an actual candidate is selected.
         self.playback_rate = self.default_playback_rate;
         self.error_code = null;
@@ -491,7 +500,13 @@ pub const LoadState = struct {
     /// media time per unit time"), up to the end or the earliest position.
     pub fn advance(self: *LoadState, seconds: f64, loop: bool) Boundary {
         if (!self.potentiallyPlaying(loop) or seconds <= 0) return .none;
+        const from = self.position;
         self.position += seconds * self.playback_rate;
+        // ("The usual monotonic increase": not what is played backwards.)
+        defer if (self.position > from) {
+            const start = if (self.stretch) |stretch| stretch.start else from;
+            self.stretch = .{ .start = start, .end = self.position };
+        };
         if (self.playback_rate > 0 and self.position >= self.duration) {
             self.position = self.duration;
             // With a loop attribute the owner seeks to the start instead.
@@ -584,12 +599,38 @@ pub const LoadState = struct {
         return true;
     }
 
+    /// `buffered` (4.8.11.5): all of the resource once it is there. Before
+    /// that, a decoder does not say how far its data goes.
+    pub fn buffered(self: *const LoadState) ?time_ranges.Range {
+        return if (self.all_data) self.seekable() else null;
+    }
+
+    /// `seekable` (4.8.11.9): all of the timeline, once its end is known.
+    pub fn seekable(self: *const LoadState) ?time_ranges.Range {
+        if (self.ready == .nothing or !std.math.isFinite(self.duration) or self.duration <= 0) return null;
+        return .{ .start = 0, .end = self.duration };
+    }
+
+    /// `played` (4.8.11.8): "the ranges of points on the media timeline of the
+    /// media resource reached through the usual monotonic increase of the
+    /// current playback position during normal playback". OWNED by the caller.
+    pub fn playedRanges(self: *const LoadState, allocator: std.mem.Allocator) std.mem.Allocator.Error!time_ranges.Ranges {
+        var all: time_ranges.Ranges = .{ .list = try self.played.list.clone(allocator) };
+        errdefer all.deinit(allocator);
+        if (self.stretch) |stretch| try all.add(allocator, stretch);
+        return all;
+    }
+
+    /// The position is about to jump: what it went through so far is kept.
+    pub fn endStretch(self: *LoadState) std.mem.Allocator.Error!void {
+        try self.played.add(self.allocator, self.stretch orelse return);
+        self.stretch = null;
+    }
+
     /// Seek steps 2–11 (4.8.11.9): null with no resource (HAVE_NOTHING);
     /// otherwise the seek's id, with the position set. Positions clamp to the
-    /// media timeline [0, duration]. Every byte of a resource Crane plays is
-    /// held, so the whole timeline is seekable (as the browsers' seekable
-    /// reports it for such a resource; Crane's TimeRanges cannot list ranges
-    /// yet, so step 9's check against `seekable` is not made).
+    /// media timeline [0, duration], which is all `seekable` (step 9): every
+    /// byte of a resource Crane plays is held.
     pub fn beginSeek(self: *LoadState, target: f64) ?u64 {
         if (self.ready == .nothing) return null;
         self.show_poster = false;

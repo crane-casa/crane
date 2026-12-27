@@ -124,8 +124,9 @@ const Held = struct {
     }
 };
 
+/// The Profile's, whose directory it is.
 fn sequenceOf(browser: *Browser) ?*storage.StorageSequence {
-    return browser.scope.existing(storage.StorageSequence);
+    return browser.scope.profile.?.existing(storage.StorageSequence);
 }
 
 /// The Browser's platform state, whose stores are under its profile.

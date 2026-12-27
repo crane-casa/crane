@@ -438,27 +438,41 @@ test "a class that takes its own frame away leaves an element or an exception, a
 
 const round_size = 3000;
 
+/// Turns of `page`'s loop as on a machine that was busy for an hour since that loop had nothing left to do. One that is
+/// idle for 200 ms gives the storage back, and `page.turn` is no such time (GitHub #1635). Several, for one that finds something to do is not idle.
+fn turnsAnHourLater(page: h.Page) !void {
+    const loop = page.browser.event_loop orelse return error.NoEventLoop;
+    for (0..3) |_| {
+        loop.memory_idle = .{ .idle_since_ns = 0 };
+        try page.turn();
+    }
+}
+
 fn droppedOnesAreTheNextOnes() !void {
     const page = try h.Page.open();
     defer page.close();
     const scope = runtime.BrowserScope.ofInstance((try page.node("document")).instance());
     const queue = engine.deferredTeardownOf(page.browser.getAgent() orelse return error.NoAgent) orelse return error.NoQueue;
     try page.run("customElements.define('x-drop', class extends HTMLElement { constructor() { super(); this.a = 1; } });");
-    const round = "(function () { for (let i = 0; i < 3000; i++) { const e = document.createElement('x-drop'); if (e.a !== 1 || e.hasAttributes() || e.firstChild || e.parentNode || !e.matches('x-drop:defined')) throw new Error('not new'); if (i % 3 === 0) e.id = 'a' + i; } })();";
-    for (0..2) |_| {
-        try page.run(round);
-        try page.run("TestUtils.gc();");
-        _ = try page.browser.runEventLoopBlocking(20);
-    }
-    for (0..3) |_| {
-        const before = scope.slab.stats().total_allocated;
-        const gone = queue.books.freed_lone;
-        try page.run(round);
-        const asked = scope.slab.stats().total_allocated - before;
-        try page.run("TestUtils.gc();");
-        errdefer std.debug.print("{d} elements asked of the heap, {d} went at once\n", .{ asked, queue.books.freed_lone - gone });
-        try testing.expect(asked < round_size * 2 / 3);
-        try testing.expect(queue.books.freed_lone - gone >= round_size - 64);
+    try page.run("globalThis.round = (young) => { for (let i = 0; i < 3000; i++) { const e = document.createElement('x-drop'); if (e.a !== 1 || e.hasAttributes() || e.firstChild || e.parentNode || !e.matches('x-drop:defined')) throw new Error('not new'); if (i % 3 === 0) e.id = 'a' + i; if (young && i % 1000 === 999) for (let j = 0; j < 1000; j++) globalThis.junk = new Array(2000).fill(j); } };");
+    // The engine's own young collections come in the middle of a round, or not at all: what they find dead goes sooner, and that is all.
+    for ([_][]const u8{ "round(false);", "round(true);" }) |round| {
+        errdefer std.debug.print("{s}\n", .{round});
+        for (0..2) |_| {
+            try page.run(round);
+            try page.run("TestUtils.gc();");
+            try turnsAnHourLater(page);
+        }
+        for (0..3) |_| {
+            const before = scope.slab.stats().total_allocated;
+            const gone = queue.books.freed_lone;
+            try page.run(round);
+            const asked = scope.slab.stats().total_allocated - before;
+            try page.run("TestUtils.gc();");
+            errdefer std.debug.print("{d} elements asked of the heap, {d} went at once\n", .{ asked, queue.books.freed_lone - gone });
+            try testing.expect(asked < round_size * 2 / 3);
+            try testing.expect(queue.books.freed_lone - gone >= round_size - 64);
+        }
     }
 }
 

@@ -466,7 +466,7 @@ pub const Clone = struct {
             const length_value = engine.getProperty(realm, v, "length") catch return error.JavascriptError;
             defer length_value.release();
             const length = engine.convertToUnrestrictedDouble(realm, length_value.borrow()) catch return error.JavascriptError;
-            const count: u32 = if (length >= 0 and length <= std.math.maxInt(u32)) @intFromFloat(@floor(length)) else 0;
+            const count: u32 = if (length <= std.math.maxInt(u32)) std.math.lossyCast(u32, length) else 0;
             try w.writeByte('[');
             var i: u32 = 0;
             while (i < count) : (i += 1) {
@@ -527,7 +527,7 @@ fn writeNumber(w: *std.Io.Writer, n: f64) error{WriteFailed}!void {
     if (std.math.isNan(n) or std.math.isInf(n)) return w.writeAll("null");
     if (n == @trunc(n) and @abs(n) < 9007199254740992.0) {
         if (n == 0) return w.writeAll("0");
-        return w.print("{d}", .{@as(i64, @intFromFloat(n))});
+        return w.print("{d}", .{std.math.lossyCast(i64, n)});
     }
     return w.print("{d}", .{n});
 }

@@ -24,6 +24,7 @@ const LibcurlBackend = network.LibcurlBackend;
 const fetch_job = @import("fetch_job.zig");
 const FetchJob = fetch_job.FetchJob;
 const service_worker_fetch = @import("../internal/service_worker_fetch.zig");
+const BlockingWait = @import("../internal/blocking_wait.zig").BlockingWait;
 const Body = @import("../internal/body.zig").Body;
 
 pub const FetchError = fetch_job.FetchError;
@@ -79,8 +80,9 @@ pub fn fetch(
             } else .default;
             step = try job.resumeAuth(answer);
         },
-        .service_worker => |call| step = try job.resumeServiceWorker(try settleBlocking(abandonUpload(call).wait(service_worker_fetch.blocking_wait_limit_ms) orelse blk: {
-            // No answer within the limit: given up on, a network error.
+        .service_worker => |call| step = try job.resumeServiceWorker(try settleBlocking(options.blocking, abandonUpload(call).wait(service_worker_fetch.blocking_wait_limit_ms, options.blocking) orelse blk: {
+            // No answer within the limit, or its agent ends: given up on, a
+            // network error.
             call.abandon();
             break :blk .network_error;
         })),
@@ -101,7 +103,7 @@ fn abandonUpload(call: *service_worker_fetch.Call) *service_worker_fetch.Call {
 /// A service worker's answer, waited for: a response's body is its relay's
 /// whole body, collected as it is written. A body that fails is a network
 /// error, as the network's does for a blocking fetch.
-fn settleBlocking(answer: service_worker_fetch.Call.Answer) FetchError!FetchJob.ServiceWorkerAnswer {
+fn settleBlocking(blocking: ?*BlockingWait, answer: service_worker_fetch.Call.Answer) FetchError!FetchJob.ServiceWorkerAnswer {
     return switch (answer) {
         .fallback => .fallback,
         .timing_info => |timing| .{ .timing_info = timing },
@@ -110,7 +112,7 @@ fn settleBlocking(answer: service_worker_fetch.Call.Answer) FetchError!FetchJob.
             const relay = r.body orelse break :blk .{ .response = r.response };
             defer relay.release();
             const response = r.response;
-            const bytes = relay.collect(response.allocator, service_worker_fetch.blocking_wait_limit_ms) catch |err| {
+            const bytes = relay.collect(response.allocator, service_worker_fetch.blocking_wait_limit_ms, blocking) catch |err| {
                 relay.cancel();
                 response.deinit();
                 break :blk switch (err) {
@@ -293,6 +295,7 @@ fn sendBlocking(allocator: Allocator, job: *FetchJob, needed: FetchJob.NetworkSt
         return NetworkError.Unknown;
     };
     defer backend_impl.deinit();
+    backend_impl.blocking = job.options.blocking;
     const answer = backend_impl.getBackend().send(allocator, needed.request);
     // How many times it went out: libcurl's own resend is the one retry
     // (FetchJob.retryEmptyResponse).

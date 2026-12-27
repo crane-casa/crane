@@ -2344,16 +2344,6 @@ matches         = firefox, safari
 ruling          = the integrator's ruling [ruling clip1-1] R12, 2026-12-05 2:47 AM ET, lane clip1: a detached document's clipboard calls reject NotAllowedError (Firefox, Safari)
 revisit         = when Chrome, Firefox or Safari changes its result on a newer aligned wpt.fyi run, or Crane's result moves
 
-[clipboard-apis/permissions/writeText-denied.https.html]
-kind            = follows-majority
-why             = Crane consults no clipboard-write permission state - writeText() with the user's activation is allowed, as Firefox and Safari allow it (Gecko nsContentUtils::IsCutCopyAllowed, WebKit shouldProceedWithClipboardWrite) - so the test's set_permission('clipboard-write', 'denied') changes nothing and its one subtest fails at the same assert_unreached ("Should have rejected") in all three; only Chrome honours the denied permission
-chrome.result   = wpt.fyi run 4786307730243584: 1/1 (Chrome 157, 2358bd4835)
-firefox.result  = wpt.fyi run 4877168468033536: 0/1 (Firefox 160, 2358bd4835)
-safari.result   = wpt.fyi run 6479119966273536: 0/1 (Safari 27.2, 2358bd4835)
-matches         = firefox, safari
-ruling          = the integrator's ruling [ruling clip1-1] R3, 2026-12-05 2:47 AM ET, lane clip1: a clipboard-write permission state is not consulted (Firefox, Safari); entry to be confirmed at merge
-revisit         = when Chrome, Firefox or Safari changes its result on a newer aligned wpt.fyi run, or Crane's result moves
-
 # Crane's own tests (GH #240, lane cwl1; the integrator's [ruling cwl1-6], 2026-12-09): the worklist holds
 # tests/wpt/crane/ since this change. Each file's every failure needs a decoder or a renderer; the evidence is
 # main 0e1dc1c71's production runner on server1, four runs with one result (wpt-results/lanes/cwl1/ on the Mac).
@@ -2442,3 +2432,12 @@ chrome.result   = wpt.fyi run 5894267609022464: 0/1 (Chrome 159, 378208ebc4)
 firefox.result  = wpt.fyi run 6233913085919232: 0/1 (Firefox 162, 378208ebc4)
 safari.result   = wpt.fyi run 5932233467363328: 0/1 (Safari 27.3, 378208ebc4)
 revisit         = when https://github.com/web-platform-tests/wpt/issues/16826 is resolved
+
+# needs-decoder (lane sel667, 2026-12-26; the integrator's [ruling sel667-122]): it joined the worklist with html/rendering/ (GitHub #1618). A production run of
+# b049dc4bc on linux-2, with 11 of its 14 subtests passed; Chrome 159 passes all, Firefox 162 and Safari 27.3 13.
+
+[html/rendering/replaced-elements/attributes-for-embedded-content-and-images/video-aspect-ratio.html]
+kind      = needs-decoder
+why       = the second subtest waits for the loadeddata event of a video, to find it as wide as high once its own size is known, and the two behind it do so too; the default platform decodes no video, so the resource fails with MEDIA_ERR_SRC_NOT_SUPPORTED and loadeddata never fires. Every subtest that asks before the load passes
+media     = /media/2x2-green.mp4 (video/mp4)
+assertion = TIMEOUT: Aspect ratio for regular video - Test timed out (Aspect ratio for regular video with width:auto and with aspect-ratio:auto are NOTRUN)

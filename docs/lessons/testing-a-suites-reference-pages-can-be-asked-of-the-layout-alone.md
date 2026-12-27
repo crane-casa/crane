@@ -1,0 +1,12 @@
+# Testing: a suite's reference pages can be asked of the layout alone
+
+**Date**: 2026-12-25
+**Lesson**: Most of what the web platform tests know about layout is in reference tests, which compare two pictures. An engine that paints nothing cannot run those, but it can lay out the same pages: with every style written on the element that has it, such a page is one line of HTML, and what each browser answers for its boxes is another.
+
+**Why**: The people who wrote a feature in a browser wrote these pages while they did, one for each case that had gone wrong. No list of rows from the specification has these cases, and random pages meet them seldom, for they need two or three things at once.
+
+**What Happened**: Columns were laid out where a browser puts them (it was Chrome that had been asked) on all but 4 % of 6,554 pages of our own, and 1,470 of 1,619 subtests of css/css-multicol passed. Of the files in css/css-multicol and css/css-break nine in ten are reference tests. A script opened each static page of the two directories in that browser, wrote it down again with the computed values as `style` attributes, and asked for the client rectangles of every element: 1,614 pages, two minutes. 565 of them had a box elsewhere in Crane. Nearly each group of ten named a rule: a picture that is higher than a column makes the box around it that much higher; what is behind an `overflow: clip` is not parted; an item that begins below the top of its line goes on alone. After one evening 229 differ, most of them for things that are known and left out. Then two saved pages of the web were asked the same: the list of notes of an encyclopedia's article was where the browser has it, to the last of 583 elements, and a closed menu was not. It is `height: 0; overflow: hidden` with its links in five columns, and in columns that are lower than a line each link went on in 56 of them, where the browser has four. None of 9,000 pages had a height of 0.
+
+**Fix**: The pages are data for the test that compares a page with a browser's answer (`test_page.zig`), so a run is a build of the layout's own tests: 40 seconds, not the hour of a runner and a sweep. What a group of them taught became a row of our own in that test, as short as it can be, with the browser's numbers.
+
+**Takeaway**: **Before you write random pages for a feature, take the pages that the suite has for it, reference tests too: ask a browser where every box is, and compare. Sort what differs by file name; the groups are the rules that you have not. Then ask the same of saved pages of the web.**

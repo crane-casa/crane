@@ -119,5 +119,15 @@ pub fn parseContainIntrinsic(options: properties.ParseOptions, stream: *Stream) 
         (try properties.lengthPercentage(options, stream, .{ .negative = false, .percent = false, .quirky = false })) orelse return null;
     if (!auto) return size;
     defer size.release();
-    return .{ .text_values = try Components.create(options.allocator, .contain_intrinsic_width, &.{ Value.kw(.auto), size }) };
+    return try withAuto(options.allocator, size);
+}
+
+/// `auto <size>`, for a `size` that says no `auto`. (The caller's.)
+pub fn withAuto(allocator: Allocator, size: Value) Allocator.Error!Value {
+    return .{ .text_values = try Components.create(allocator, .contain_intrinsic_width, &.{ Value.kw(.auto), size }) };
+}
+
+/// Whether a `contain-intrinsic-*` says `auto`: one that does has two parts.
+pub fn saysAuto(size: Value) bool {
+    return size == .text_values;
 }

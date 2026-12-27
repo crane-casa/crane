@@ -88,6 +88,9 @@ pub const Reason = enum {
     /// "The Document was created from an HTTP request whose method was not
     /// `GET`."
     request_method_not_get,
+    /// "The Document was created from an HTTP response whose `Cache-Control`
+    /// header included the "`no-store`" token" (GitHub #1550).
+    response_cache_control_no_store,
     /// "The Document was created from a response whose URL's scheme was not
     /// an HTTP(S) scheme."
     response_scheme_not_http_or_https,
@@ -149,6 +152,7 @@ pub const Reason = enum {
             .serviceworker_unregistered => "serviceworker-unregistered",
             .non_trivial_browsing_context_group => "non-trivial-browsing-context-group",
             .request_method_not_get => "request-method-not-get",
+            .response_cache_control_no_store => "response-cache-control-no-store",
             .response_scheme_not_http_or_https => "response-scheme-not-http-or-https",
             .masked, .cache_disabled, .cache_limit, .timeout, .moderate_memory_pressure, .critical_memory_pressure, .ignored_event, .renderer_crashed => "masked",
         };

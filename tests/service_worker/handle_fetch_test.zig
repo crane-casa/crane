@@ -296,7 +296,7 @@ test "a controlled client's subresource request goes to its service worker, and 
     kept.dispatch.destroy();
     fixture.harness.done(kept);
 
-    const answer = call.wait(5_000) orelse return error.TestUnexpectedTimeout;
+    const answer = call.wait(5_000, null) orelse return error.TestUnexpectedTimeout;
     try testing.expect(answer == .response);
     defer answer.response.response.deinit();
     try testing.expectEqual(@as(u16, 203), answer.response.response.status);
@@ -344,7 +344,7 @@ test "a navigation's reserved client is made and controlled by Handle Fetch, the
     kept.dispatch.call.answer(.fallback);
     kept.dispatch.destroy();
     fixture.harness.done(kept);
-    try testing.expect((call.wait(5_000) orelse return error.TestUnexpectedTimeout) == .fallback);
+    try testing.expect((call.wait(5_000, null) orelse return error.TestUnexpectedTimeout) == .fallback);
 
     // The document's realm comes: it adopts the reserved client - its id,
     // its controller - and the waiting get() is answered with it.
@@ -402,7 +402,7 @@ test "a reserved client the document is not of its origin, or that no document c
         kept.dispatch.call.answer(.fallback);
         kept.dispatch.destroy();
         fixture.harness.done(kept);
-        _ = call.wait(5_000) orelse return error.TestUnexpectedTimeout;
+        _ = call.wait(5_000, null) orelse return error.TestUnexpectedTimeout;
 
         var other_tag: u8 = 0;
         var other = TestEndpoint.create(a, fixture.sink, &other_tag);
@@ -497,7 +497,7 @@ test "a thread blocked in a synchronous fetch still has its window clients' data
     };
     const thread = try std.Thread.spawn(.{}, Worker.run, .{ &fixture, manager });
     // The page's thread blocks until the worker answers.
-    try testing.expect((call.wait(5_000) orelse return error.TestUnexpectedTimeout) == .fallback);
+    try testing.expect((call.wait(5_000, null) orelse return error.TestUnexpectedTimeout) == .fallback);
     thread.join();
     try testing.expectEqual(@as(u32, 1), fixture.page.read_now.load(.seq_cst));
     var answered: u32 = 0;
@@ -587,7 +587,7 @@ test "Handle Fetch step 15: a GET navigation of a registration with navigation p
         kept.dispatch.call.answer(.fallback);
         kept.dispatch.destroy();
         fixture.harness.done(kept);
-        _ = call.wait(5_000) orelse return error.TestUnexpectedTimeout;
+        _ = call.wait(5_000, null) orelse return error.TestUnexpectedTimeout;
         manager.releaseReserved(reserved);
     }
     // A subresource request of a controlled client: never preloaded.
@@ -602,7 +602,7 @@ test "Handle Fetch step 15: a GET navigation of a registration with navigation p
     kept.dispatch.call.answer(.fallback);
     kept.dispatch.destroy();
     fixture.harness.done(kept);
-    _ = call.wait(5_000) orelse return error.TestUnexpectedTimeout;
+    _ = call.wait(5_000, null) orelse return error.TestUnexpectedTimeout;
     manager.removeEnvironment(fixture.page_environment);
     manager.removeEnvironment(fixture.sw_environment);
 }
@@ -674,7 +674,7 @@ test "Handle Fetch step 13: a matching rule's network source goes to the network
     const answer = call.take() orelse return error.TestExpectedAnswer;
     try testing.expectEqual(@as(u16, 299), answer.response.response.status);
     const relay = answer.response.body.?;
-    const body = try relay.collect(a, 1_000);
+    const body = try relay.collect(a, 1_000, null);
     defer a.free(body);
     try testing.expectEqualStrings("From cache", body);
     answer.response.response.deinit();
@@ -697,7 +697,7 @@ test "Handle Fetch step 13: a matching rule's network source goes to the network
         kept.dispatch.call.answer(.fallback);
         kept.dispatch.destroy();
         fixture.harness.done(kept);
-        _ = event_call.wait(5_000) orelse return error.TestUnexpectedTimeout;
+        _ = event_call.wait(5_000, null) orelse return error.TestUnexpectedTimeout;
     }
     manager.removeEnvironment(fixture.page_environment);
     manager.removeEnvironment(fixture.sw_environment);
@@ -776,7 +776,7 @@ test "Handle Fetch step 13.3.4: a race-network-and-fetch-handler rule's GET is h
     kept.dispatch.call.answer(.fallback);
     kept.dispatch.destroy();
     fixture.harness.done(kept);
-    _ = call.wait(5_000) orelse return error.TestUnexpectedTimeout;
+    _ = call.wait(5_000, null) orelse return error.TestUnexpectedTimeout;
 
     // POST: 13.3.4 is for a GET only - the fetch event answers alone.
     const posted = try InternalRequest.init(a, "https://example.com/raced");
@@ -792,7 +792,7 @@ test "Handle Fetch step 13.3.4: a race-network-and-fetch-handler rule's GET is h
     posted_kept.dispatch.call.answer(.fallback);
     posted_kept.dispatch.destroy();
     fixture.harness.done(posted_kept);
-    _ = event_call.wait(5_000) orelse return error.TestUnexpectedTimeout;
+    _ = event_call.wait(5_000, null) orelse return error.TestUnexpectedTimeout;
     manager.removeEnvironment(fixture.page_environment);
     manager.removeEnvironment(fixture.sw_environment);
 }

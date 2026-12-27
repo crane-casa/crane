@@ -42,6 +42,7 @@
 //! dealings in these Data Files or Software without prior written
 //! authorization of the copyright holder.
 const std = @import("std");
+const wtf8 = @import("wtf8.zig");
 pub const CaseMode = enum { lower, upper, title };
 pub const Mapping = struct {
     points: [3]u21 = .{ 0, 0, 0 },
@@ -5612,12 +5613,12 @@ pub fn fold(cp: u21) Mapping {
 }
 
 const FoldIterator = struct {
-    input: std.unicode.Utf8Iterator,
+    input: wtf8.CodePoints,
     mapping: Mapping = .{},
     position: u8 = 0,
     fn next(self: *FoldIterator) ?u21 {
         if (self.position == self.mapping.len) {
-            self.mapping = fold(self.input.nextCodepoint() orelse return null);
+            self.mapping = fold(self.input.next() orelse return null);
             self.position = 0;
         }
         const cp = self.mapping.points[self.position];
@@ -5627,17 +5628,47 @@ const FoldIterator = struct {
 };
 
 /// CSS Fonts 4 §5.1: compare the full folded strings, including
-/// expansions. This performs no allocations. Inputs must be UTF-8;
-/// malformed strings do not compare equal, even to themselves.
+/// expansions. This performs no allocations.
 pub fn eqlFold(lhs: []const u8, rhs: []const u8) bool {
-    const left = std.unicode.Utf8View.init(lhs) catch return false;
-    const right = std.unicode.Utf8View.init(rhs) catch return false;
-    var a = FoldIterator{ .input = left.iterator() };
-    var b = FoldIterator{ .input = right.iterator() };
+    // Nearly every name is ASCII, where a letter folds to one letter, and two names mostly differ in the first.
+    var at: usize = 0;
+    while (at < lhs.len and at < rhs.len and (lhs[at] | rhs[at]) < 0x80) : (at += 1) {
+        if (lhs[at] != rhs[at] and std.ascii.toLower(lhs[at]) != std.ascii.toLower(rhs[at])) return false;
+    }
+    if (at == lhs.len or at == rhs.len) return lhs.len == rhs.len;
+    return eqlFolded(lhs[at..], rhs[at..]);
+}
+
+noinline fn eqlFolded(lhs: []const u8, rhs: []const u8) bool {
+    var a = FoldIterator{ .input = wtf8.codePoints(lhs) };
+    var b = FoldIterator{ .input = wtf8.codePoints(rhs) };
     while (a.next()) |cp| {
         if (cp != (b.next() orelse return false)) return false;
     }
     return b.next() == null;
+}
+
+test "names are the same without their case, whatever they begin with" {
+    var prng: std.Random.DefaultPrng = .init(std.testing.random_seed);
+    const random = prng.random();
+    // Letters of ASCII, some that fold to one or to several of those, others, and what is no UTF-8.
+    const pieces = [_][]const u8{ "a", "A", "b", "f", "F", "i", "I", "s", "S", " ", "3", "k", "\u{212A}", "\u{DF}", "\u{1E9E}", "\u{FB01}", "\u{130}", "\u{3A3}", "\u{3C2}", "\u{E9}", "\u{C9}", "\xff", "\xc3" };
+    for (0..20_000) |_| {
+        var room: [2][32]u8 = undefined;
+        var names: [2]std.ArrayList(u8) = .{ .initBuffer(&room[0]), .initBuffer(&room[1]) };
+        for (0..random.uintLessThan(usize, 6)) |_| {
+            const one = random.uintLessThan(usize, pieces.len);
+            // Mostly the same one, or the one beside it, which is often the same without its case.
+            const other = switch (random.uintLessThan(u32, 8)) {
+                0 => random.uintLessThan(usize, pieces.len),
+                1, 2 => @min(one ^ 1, pieces.len - 1),
+                else => one,
+            };
+            names[0].appendSliceAssumeCapacity(pieces[one]);
+            names[1].appendSliceAssumeCapacity(pieces[other]);
+        }
+        try std.testing.expectEqual(eqlFolded(names[0].items, names[1].items), eqlFold(names[0].items, names[1].items));
+    }
 }
 
 test "default case folding expands and excludes normalization and Turkic tailoring" {
@@ -5651,7 +5682,9 @@ test "default case folding expands and excludes normalization and Turkic tailori
     try std.testing.expect(!eqlFold("İ", "i"));
     try std.testing.expect(!eqlFold("å", "a\u{30a}"));
     try std.testing.expect(!eqlFold("s", "ß"));
-    try std.testing.expect(!eqlFold("\xff", "\xff"));
+    // Half of a surrogate pair, which script may write into a name, is itself and no other.
+    try std.testing.expect(eqlFold("a\xed\xa0\x80B", "A\xed\xa0\x80b"));
+    try std.testing.expect(!eqlFold("a\xed\xa0\x80", "a\xed\xb0\x80"));
 }
 
 const folds = [_]Fold{

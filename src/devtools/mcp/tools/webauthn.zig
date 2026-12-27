@@ -79,7 +79,7 @@ const CdpError = error{CdpFailed};
 fn configureWebAuthn(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Response) anyerror!void {
     const target = page.?;
     // configureWebAuthn: the page's DevTools universe holds the model.
-    const universe = target.debugger_session_id orelse return ctx.fail("WebAuthn is not available for page {d}.", .{target.id});
+    const universe = try target.universe(ctx.arena) orelse return ctx.fail("WebAuthn is not available for page {d}.", .{target.id});
     const enabled = registry.boolArg(args, "enabled") orelse false;
     const options: ?Options = if (enabled) try resolveOptions(ctx, target, args) else null;
     var cdp_message: []const u8 = "";
@@ -268,7 +268,7 @@ fn toJson(arena: Allocator, options: Options, credentials: []const std.json.Valu
 fn writeNumber(w: *std.Io.Writer, value: std.json.Value) !void {
     switch (value) {
         .integer => |i| try w.print("{d}", .{i}),
-        .float => |f| if (f == @floor(f) and @abs(f) < 1e21) try w.print("{d}", .{@as(i64, @intFromFloat(f))}) else try w.print("{d}", .{f}),
+        .float => |f| if (f == @floor(f) and @abs(f) < 1e21) try w.print("{d}", .{std.math.lossyCast(i64, f)}) else try w.print("{d}", .{f}),
         .number_string => |s| try w.writeAll(s),
         else => try w.writeAll("undefined"),
     }

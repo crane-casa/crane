@@ -51,7 +51,7 @@ pub fn get_polygon(instance: *runtime.Instance) anyerror!runtime.JSValue {
     return error.NotImplemented;
 }
 
-/// Getter for orientation
+// not yet: #1465
 pub fn get_orientation(instance: *runtime.Instance) anyerror!?enums.XRPlaneOrientation {
     _ = instance;
     return null;
@@ -63,7 +63,7 @@ pub fn get_lastChangedTime(instance: *runtime.Instance) anyerror!typedefs.DOMHig
     return error.NotImplemented;
 }
 
-/// Getter for semanticLabel
+// not yet: #1465
 pub fn get_semanticLabel(instance: *runtime.Instance) anyerror!?runtime.DOMString {
     _ = instance;
     return null;

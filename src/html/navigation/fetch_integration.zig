@@ -819,6 +819,9 @@ pub fn resultFromResponse(
         "x-robots-tag",
         // HTML 3.2.6.2: the document's language, where nothing in it says one.
         "content-language",
+        // Whether the back/forward cache may keep the document: not one that
+        // says no-store (GitHub #1550).
+        "cache-control",
     };
     for (security_headers) |header_name| {
         // Each header's values combined (Fetch "get" a header list value), as

@@ -13,12 +13,12 @@
 //!
 //! So the tests ask for both sides of it: an upload goes on whatever waits
 //! beside it; and the network thread sleeps where an upload has to wait
-//! itself - for its window, or for the handshake. They count the thread's
-//! turns, one for each wait, and no time.
+//! itself - for its window, for the handshake, or for a connection that takes
+//! nothing (GitHub #1694). They count the thread's turns, one for each
+//! wait, and no time.
 
 const std = @import("std");
 const testing = std.testing;
-const clock = @import("clock");
 const platform = @import("platform");
 const kit = @import("kit_curl_share");
 const setup_file = @import("refused_upload_setup.zig");
@@ -27,6 +27,7 @@ const Outcome = setup_file.Outcome;
 const server_file = setup_file.server_file;
 const net2 = @import("net2_h2_server.zig");
 const NetworkRequest = @import("fetch").network.NetworkRequest;
+const NetworkError = @import("fetch").network.NetworkError;
 const tls = kit.trust.boringssl;
 const libc = std.c;
 
@@ -45,23 +46,6 @@ fn openConnection(setup: *Setup) !void {
     _ = try setup.get(&setup.page, "/first", &first);
     try setup.until("the first answer", &first, Outcome.arrived);
     try first.expectOk();
-}
-
-/// The network thread sleeps: in one of a few looks it takes at most `most`
-/// turns, one for each wait. A look is at least 300 ms, and a thread that does
-/// not sleep turns in any slice of it that it is given. What was still on its
-/// way as a look began may wake it, so there is a second look and a third.
-fn expectAsleep(setup: *Setup, most: u64, when: []const u8) !void {
-    const thread = setup.context.networkThread().?;
-    var turns: [3]u64 = undefined;
-    for (&turns) |*taken| {
-        const before = thread.turns.load(.acquire);
-        clock.sleep(300 * std.time.ns_per_ms);
-        taken.* = thread.turns.load(.acquire) - before;
-        if (taken.* <= most) return;
-    }
-    std.debug.print("the network thread turned {any} times in three looks {s}\n", .{ turns, when });
-    return error.TheNetworkThreadDoesNotSleep;
 }
 
 /// Uploads of these lengths, begun in this order, and after them a request
@@ -141,7 +125,7 @@ test "an upload that may send nothing leaves the network thread asleep, and goes
             return s.server.asked(server_file.upload_prefix ++ "/1") == 1 and s.server.asked(server_file.held_prefix) == 1;
         }
     }.come);
-    try expectAsleep(&setup, 2, "while the upload had no window");
+    try setup.expectAsleep(2, "while the upload had no window");
 
     var two: Outcome = .{};
     _ = try setup.upload(&setup.page, server_file.upload_prefix ++ "/2", body, &two);
@@ -153,6 +137,42 @@ test "an upload that may send nothing leaves the network thread asleep, and goes
     try setup.expectTaken(server_file.upload_prefix ++ "/2", body);
     setup.server.release();
     try setup.until("the answer that took a while", &waits, Outcome.arrived);
+    try setup.finish();
+}
+
+test "a request that waits beside an upload leaves the network thread asleep while the connection takes nothing" {
+    // curl had such a request run again at once, for what the connection had
+    // still to send, over and over until the server read on: on a Mac, where
+    // a full socket refuses what it is given, that was a whole core. The poll
+    // waits for the socket's room in any case.
+    if (!setup_file.runs) return error.SkipZigTest;
+    var setup: Setup = undefined;
+    try setup.init(.{ .when = .after_the_body, .times = 0 });
+    errdefer setup.deinit();
+    try openConnection(&setup);
+    var waits: Outcome = .{};
+    _ = try setup.get(&setup.page, server_file.held_prefix, &waits);
+    // More than the two systems hold between them.
+    const body = try makeBody(14 * 1024 * 1024, 0);
+    defer testing.allocator.free(body);
+    var stuck: Outcome = .{};
+    _ = try setup.upload(&setup.page, server_file.stuck_prefix, body, &stuck);
+    try setup.until("the server to stop reading", &setup, struct {
+        fn stopped(s: *Setup) bool {
+            return s.server.stuck.load(.acquire) == 1;
+        }
+    }.stopped);
+    try setup.expectAsleep(2, "while the connection took nothing");
+
+    // The connection ends, and the request that waited goes out on another.
+    setup.server.release();
+    setup.server.endConnections();
+    try setup.until("the upload's end", &stuck, Outcome.arrived);
+    // It ends with an error, also when the other request goes out again
+    // before it is looked at (curl then gave it an answer without a status).
+    try testing.expectEqual(@as(?NetworkError, NetworkError.EmptyResponse), stuck.err);
+    try setup.until("the answer that took a while", &waits, Outcome.arrived);
+    try waits.expectOk();
     try setup.finish();
 }
 
@@ -171,7 +191,7 @@ test "an upload whose handshake waits for the server leaves the network thread a
         }
     }.made);
     // curl looks at a connection that is being made now and then.
-    try expectAsleep(&setup, 4, "while the handshake waited");
+    try setup.expectAsleep(4, "while the handshake waited");
     setup.server.release();
     try setup.until("the upload's answer", &uploaded, Outcome.arrived);
     try uploaded.expectOk();

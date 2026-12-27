@@ -203,6 +203,7 @@ const Fetcher = struct {
             .blob_url_store = if (client) |c| c.blob_url_store else null,
             .network_partition_key = self.partition_key,
             .referrer = self.referrer,
+            .blocking = if (self.manager.job_link) |link| &link.blocking else null,
         });
     }
 
@@ -398,6 +399,7 @@ fn importScript(manager_ptr: *anyopaque, worker_id: u64, ctx: runtime.Context, u
                 // sessions hear of the import and may hold it (Chrome pauses
                 // it on the worker's session: lane cdpworker1 F3c2a).
                 .agent_observer = if (dom.agent_fetches.of(ctx)) |fetches| &fetches.observer else null,
+                .blocking = if (dom.agent_fetches.of(ctx)) |fetches| fetches.blocking else null,
             }) catch |err| return err;
             defer response.deinit();
             // 11. A bad import script response is a network error.

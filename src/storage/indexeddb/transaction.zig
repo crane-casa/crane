@@ -405,10 +405,10 @@ pub const IDBTransaction = struct {
             try backing_store.databaseKey(key, alloc, db);
             try txn.put(key.items, record);
             if (self.db.server_database) |database| if (!database.persisted) {
-                const serialized = try database.storage_key.serialize(alloc);
-                defer alloc.free(serialized);
+                const kept = try database.directoryName(alloc);
+                defer alloc.free(kept);
                 const directory = txn.buffer(.key);
-                try backing_store.directoryKey(directory, alloc, serialized, database.name);
+                try backing_store.directoryKey(directory, alloc, kept, database.name);
                 var id: [8]u8 = undefined;
                 std.mem.writeInt(u64, &id, db, .big);
                 try txn.put(directory.items, &id);

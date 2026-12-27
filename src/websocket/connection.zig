@@ -314,6 +314,10 @@ pub const WebSocketConnection = struct {
     /// maker's to say, before the connection starts.
     reach: @import("fetch").network.address_space.Reach = .all,
 
+    /// What a DevTools client set for the page's requests, for the handshake:
+    /// its maker's to say, before the connection starts. OWNED, by `allocator`.
+    client_headers: @import("client_headers.zig").ClientHeaders = .{},
+
     const Self = @This();
 
     /// Initialize a new WebSocket connection.
@@ -421,6 +425,7 @@ pub const WebSocketConnection = struct {
         if (!self.closed) self.tell(.closed);
         self.releaseGate();
         self.releaseTransport();
+        self.client_headers.deinit(self.allocator);
         self.outgoing.deinit(self.allocator);
         self.incoming.deinit(self.allocator);
         self.incoming_close.deinit(self.allocator);
@@ -489,6 +494,7 @@ pub const WebSocketConnection = struct {
             .client_top_level_site = options.client_top_level_site,
             .keeps_text = self.listener() != null,
             .reach = self.reach,
+            .client_headers = &self.client_headers,
         });
         self.backend = backend;
         self.network = options.network;

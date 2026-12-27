@@ -15,6 +15,7 @@ const fetch = @import("fetch");
 const interfaces = @import("interfaces");
 const PageSession = @import("../page_session.zig").PageSession;
 const protocol = @import("../protocol/root.zig");
+const params_reader = @import("../params.zig");
 const network_resources = @import("../network_resources.zig");
 const body_text = @import("../body_text.zig");
 const fetch_observer = @import("../fetch_observer.zig");
@@ -80,14 +81,23 @@ fn clear(session: *PageSession) void {
     state.* = .{ .bypass_service_worker = state.bypass_service_worker, .loads = state.loads };
 }
 
+/// Whether the session's tab is off line from here, as the session says
+/// (html.emulated_network): its windows hear of a change, and its workers.
+fn setOffLine(session: *PageSession, bc: *frames.BrowsingContext, owner: host_overrides.Owner, off_line: bool) bool {
+    const browser = session.browser orelse return bc.host_overrides.setNetworkStateOffline(owner, off_line);
+    return emulated_network.setOffLine(browser.scope, bc, owner, off_line);
+}
+
 /// Clear this session's network emulation overrides on its tab, firing a
 /// trusted `online` event if navigator.onLine transitioned back to online.
-fn dropNetworkEmulation(session: *PageSession) void {
+/// At the session's end too, before its other overrides go (emulation.zig
+/// `sessionEnded`), which tell nobody.
+pub fn dropNetworkEmulation(session: *PageSession) void {
     dropRules(session);
     const bc = frames.navigable(session, session.tab) orelse return;
     const owner: host_overrides.Owner = @intFromPtr(session);
     if (bc.host_overrides.network_state_owner == owner) {
-        if (bc.host_overrides.setNetworkStateOffline(0, false)) {
+        if (setOffLine(session, bc, 0, false)) {
             fireOnlineOfflineEvent(session, bc, "online");
         }
     }
@@ -150,8 +160,8 @@ fn freeHeaders(session: *PageSession) void {
 /// limit, then the agent on.
 pub fn enable(session: *PageSession, params: N.enable.Params) !N.enable.Result {
     const state = &session.states.Network;
-    const total: u64 = if (params.maxTotalBufferSize) |v| @intCast(@max(v, 0)) else network_resources.default_total_buffer_size;
-    const one: u64 = if (params.maxResourceBufferSize) |v| @intCast(@max(v, 0)) else network_resources.default_resource_buffer_size;
+    const total: u64 = if (params.maxTotalBufferSize) |v| std.math.lossyCast(u64, v) else network_resources.default_total_buffer_size;
+    const one: u64 = if (params.maxResourceBufferSize) |v| std.math.lossyCast(u64, v) else network_resources.default_resource_buffer_size;
     if (state.resources == null) state.resources = NetworkResources.init(session.allocator);
     state.resources.?.setLimits(total, one);
     state.max_post_data_size = network_resources.mostPostData(params.maxPostDataSize, one);
@@ -278,7 +288,7 @@ pub fn canEmulateNetworkConditions(_: *PageSession, _: N.canEmulateNetworkCondit
 /// NetworkStateNotifier::OnNetworkStateChanged).
 pub fn overrideNetworkState(session: *PageSession, params: N.overrideNetworkState.Params) !N.overrideNetworkState.Result {
     const bc = frames.navigable(session, session.tab) orelse return session.fail("Target is not a page");
-    const changed = bc.host_overrides.setNetworkStateOffline(@intFromPtr(session), params.offline);
+    const changed = setOffLine(session, bc, @intFromPtr(session), params.offline);
     if (changed) fireOnlineOfflineEvent(session, bc, if (params.offline) "offline" else "online");
     return .{};
 }
@@ -332,7 +342,7 @@ pub fn emulateNetworkConditions(session: *PageSession, params: N.emulateNetworkC
     if (params.latency < 0) return session.failWithCode(.invalid_params, "Latency cannot be negative");
     const owner: host_overrides.Owner = @intFromPtr(session);
     const cond = rules_mod.conditionsOf(params);
-    const changed = bc.host_overrides.setNetworkStateOffline(owner, params.offline);
+    const changed = setOffLine(session, bc, owner, params.offline);
     // The request rule goes the by-rule way (Chrome: the same
     // SetNetworkConditions, the same renderer tagging): kept on the
     // session, on the tab only while Network is enabled. navigator.onLine
@@ -530,7 +540,7 @@ fn setCookies(link: *SessionLink, jar: *cookiestore.CookieJar, which: SetWhich, 
     const now_ms = @divFloor(platform.wallNow().ns_since_epoch, std.time.ns_per_ms);
     switch (which) {
         .set_cookie => {
-            const param = std.json.parseFromValueLeaky(cookies.Param, arena, command.params, .{ .ignore_unknown_fields = true }) catch |err| {
+            const param = params_reader.read(cookies.Param, arena, command.params) catch |err| {
                 dispatch_mod.sendError(link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", @errorName(err));
                 return;
             };
@@ -553,7 +563,7 @@ fn setCookies(link: *SessionLink, jar: *cookiestore.CookieJar, which: SetWhich, 
         },
         .set_cookies => {
             const Params = struct { cookies: []const cookies.Param };
-            const params = std.json.parseFromValueLeaky(Params, arena, command.params, .{ .ignore_unknown_fields = true }) catch |err| {
+            const params = params_reader.read(Params, arena, command.params) catch |err| {
                 dispatch_mod.sendError(link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", @errorName(err));
                 return;
             };
@@ -612,7 +622,7 @@ pub fn answerWithJar(link: *SessionLink, jar: *cookiestore.CookieJar, method: []
             reply.ok(.{ .cookies = listed });
         },
         .get => {
-            const params = std.json.parseFromValueLeaky(N.getCookies.Params, arena, command.params, .{ .ignore_unknown_fields = true }) catch |err| {
+            const params = params_reader.read(N.getCookies.Params, arena, command.params) catch |err| {
                 dispatch_mod.sendError(link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", @errorName(err));
                 return true;
             };
@@ -624,7 +634,7 @@ pub fn answerWithJar(link: *SessionLink, jar: *cookiestore.CookieJar, method: []
             reply.ok(.{ .cookies = listed });
         },
         .delete => {
-            const params = std.json.parseFromValueLeaky(N.deleteCookies.Params, arena, command.params, .{ .ignore_unknown_fields = true }) catch |err| {
+            const params = params_reader.read(N.deleteCookies.Params, arena, command.params) catch |err| {
                 dispatch_mod.sendError(link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", @errorName(err));
                 return true;
             };
@@ -649,6 +659,7 @@ pub fn answerWithJar(link: *SessionLink, jar: *cookiestore.CookieJar, method: []
 }
 
 const host_overrides = @import("html").window.host_overrides;
+const emulated_network = @import("html").emulated_network;
 const cookiestore = @import("cookiestore");
 const platform = @import("platform");
 const cookies = @import("../cookies.zig");
@@ -726,7 +737,7 @@ pub fn carryIn(session: *PageSession, carry: *Carry) void {
     }
     if (s.rules.network_rules.items.len > 0 and (carry.enabled or s.by_rule)) applyRules(session) catch {};
     if (carry.offline) if (frames.navigable(session, session.tab)) |bc| {
-        _ = bc.host_overrides.setNetworkStateOffline(@intFromPtr(session), true);
+        _ = setOffLine(session, bc, @intFromPtr(session), true);
     };
 }
 

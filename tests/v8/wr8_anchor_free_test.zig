@@ -20,7 +20,8 @@
 //! - an anchor dropped while the C++ heap sweeps after a full collection V8
 //!   did not force - when a free would be refused - is taken again at once,
 //!   and is its new node's through the sweep and the next full collection;
-//! - V8 is told of the table entries dropped wrappers leave;
+//! - V8 is told of the table entries that dropped wrappers leave: those of nodes leave none
+//!   (tests/v8/node650_young_nodes_test.zig has a page that drops a quarter of a million);
 //! - a node whose wrapper was dropped is wrapped again, any number of times.
 //!
 //! The scavenges are asked for by filling the young generation
@@ -293,28 +294,37 @@ const TableAtEpilogue = struct {
     }
 };
 
-test "wr11: V8 is told of the pointer-table entry each dropped wrapper leaves, and a full collection takes the figure back before it ends" {
+test "wr11: V8 is told of the pointer-table entry that each dropped wrapper of an object leaves, and a full collection takes the figure back before it ends" {
     var queue = DeferredTeardown.init(testing.allocator);
     defer queue.deinit();
     const page = try Page.open(&queue);
     defer page.close();
+    // (An object that dies before it has an anchor leaves nothing.)
+    @import("settled_from_the_start.zig").from(page.realm);
     try page.run("globalThis.d = new Document();");
     page.fullGC();
     try testing.expectEqual(@as(i64, 0), try counter(page, "node_wrapper_table_bytes"));
-    const dropped_before = page.dropped();
 
-    // 5,000 wrappers made and let go, dropped by young-generation
+    // Nodes, whose anchors keep their entries for the next ones (GitHub #1417): nothing to tell.
+    const nodes_before = page.dropped();
+    try page.run("{ const make = (n) => { for (let i = 0; i < n; i++) d.createElement('div'); }; make(5000); }");
+    try page.minorGC(2);
+    try testing.expect(page.dropped() - nodes_before >= 4990);
+    try testing.expectEqual(@as(i64, 0), try counter(page, "node_wrapper_table_bytes"));
+
+    // 5,000 wrappers of events made and let go, dropped by young-generation
     // collections: each leaves its 8-byte CppHeapPointerTable entry until a
     // full collection sweeps the table, and V8 counts the table toward no
     // limit of its own. The agent's drain reports them.
-    try page.run("{ const make = (n) => { for (let i = 0; i < n; i++) d.createElement('div'); }; make(5000); }");
+    const dropped_before = page.dropped();
+    try page.run("{ const make = (n) => { for (let i = 0; i < n; i++) new Event('x'); }; make(5000); }");
     try page.minorGC(2);
     const dropped = page.dropped() - dropped_before;
     try testing.expect(dropped >= 4990);
     try testing.expectEqual(@as(i64, @intCast(dropped * 8)), try counter(page, "node_wrapper_table_bytes"));
 
     // A second batch adds to the figure.
-    try page.run("{ const make = (n) => { for (let i = 0; i < n; i++) d.createElement('div'); }; make(3000); }");
+    try page.run("{ const make = (n) => { for (let i = 0; i < n; i++) new Event('x'); }; make(3000); }");
     try page.minorGC(2);
     const dropped_twice = page.dropped() - dropped_before;
     try testing.expect(dropped_twice >= dropped + 2990);
@@ -333,52 +343,10 @@ test "wr11: V8 is told of the pointer-table entry each dropped wrapper leaves, a
 
     // And the count starts again from there.
     const dropped_at_full = page.dropped();
-    try page.run("{ const make = (n) => { for (let i = 0; i < n; i++) d.createElement('div'); }; make(1000); }");
+    try page.run("{ const make = (n) => { for (let i = 0; i < n; i++) new Event('x'); }; make(1000); }");
     try page.minorGC(2);
     try testing.expect(page.dropped() - dropped_at_full >= 990);
     try testing.expectEqual(@as(i64, @intCast((page.dropped() - dropped_at_full) * 8)), try counter(page, "node_wrapper_table_bytes"));
-}
-
-test "wr11: wrapper churn alone makes V8 run a full collection - the entries dropped wrappers leave are counted toward its limit" {
-    // The teardown queue on a churn test's allocator (tests/AGENTS.md): up
-    // to 3,000,000 dropped elements' teardowns go through it, and
-    // std.testing.allocator's per-allocation stack capture was 46% of this
-    // test's main thread on aarch64 macOS (`sample`, chat2, lane flk4 item
-    // 8, 2026-11-23: 62 s alone there, 123 s in a loaded gate, 27 s on
-    // server1). Its deinit, after the queue's, is the leak check.
-    var churn = @import("root").poisoning.ChurnAllocator.init("wr8_anchor_free_test: wr11 wrapper churn");
-    try wrapperChurnMakesAFullCollection(churn.allocator());
-    try churn.deinit();
-}
-
-fn wrapperChurnMakesAFullCollection(allocator: std.mem.Allocator) !void {
-    var queue = DeferredTeardown.init(allocator);
-    defer queue.deinit();
-    const page = try Page.open(&queue);
-    defer page.close();
-    try page.run("globalThis.d = new Document();");
-    page.fullGC();
-    const fulls = try counter(page, "full_gc_count");
-    const dropped_before = page.dropped();
-
-    // Nothing but elements made and dropped: no script object survives, the
-    // next wraps take the anchors, the nodes go by the counts. What grows is V8's pointer table, 8 bytes a wrapper, swept by
-    // full collections only. Reported, it reaches V8's global limit (at
-    // least 8 MB above what the last collection left: 1,048,576 wrappers)
-    // and V8 starts a marking cycle, which its tasks - the pump - finish.
-    // Unreported, the same loop ran 8,000,000 wrappers before a full
-    // collection came (gc_bench, lane wr1 b11).
-    var batches: usize = 0;
-    while (batches < 60 and try counter(page, "full_gc_count") == fulls) : (batches += 1) {
-        try page.run("{ const make = (n) => { for (let i = 0; i < n; i++) d.createElement('div'); }; make(50000); }");
-        page.pump();
-        queue.drainAll();
-    }
-    const dropped = page.dropped() - dropped_before;
-    std.debug.print("wr11 fact: V8's own full collection came after {d} dropped wrappers ({d} batches of 50,000)\n", .{ dropped, batches });
-    try testing.expect(try counter(page, "full_gc_count") > fulls);
-    try testing.expect(dropped <= 2_500_000);
-    page.fullGC();
 }
 
 test "wr8 b8: a node whose wrapper was dropped is wrapped again, any number of times, on an anchor that names it alone" {
