@@ -3468,9 +3468,40 @@ test "protocol: a realm that goes for good owes no collection - a removed frame'
 
     // The page closes - its tab, or its Browser, ends: no realm takes its
     // WindowProxy on.
-    protocol.destroyWindowRealm(page, .global_detached);
+    protocol.destroyWindowRealm(page, .page_closed);
     _ = protocol.runEngineTasks(agent);
     try std.testing.expectEqual(sent_before, navigationCollections());
+}
+
+test "protocol: a page that the back/forward cache lets go owes a collection, as one that a navigation left" {
+    // A tab that goes from page to page has each of them in the cache for a
+    // while. What ends such a page is the cache, some pages later, and its
+    // WindowProxy is its own: nothing of the tab's took it over.
+    defer test_agent.close();
+    var host_kept: WindowHost = .{};
+    const kept = try windowRealm(&host_kept, false, .new_window_proxy);
+    const agent: *protocol.Agent = @ptrCast(test_isolate.?);
+    v8.protocol_agents.setNavigationCollectionThreshold(test_isolate.?, megabyte);
+    try expectEval(kept, "globalThis.state = []; for (let i = 0; i < 50000; i++) state.push('s' + i); String(state.length)", "50000");
+    var host_next: WindowHost = .{};
+    const next = try windowRealm(&host_next, false, .new_window_proxy);
+    const sent_before = navigationCollections();
+    const held_before = heapHeld();
+
+    protocol.destroyWindowRealm(kept, .global_detached);
+    // Nothing is collected inside the realm's end.
+    try std.testing.expectEqual(sent_before, navigationCollections());
+    _ = protocol.runEngineTasks(agent);
+    try std.testing.expectEqual(sent_before + 1, navigationCollections());
+    // 50,000 strings and their array are gone with it.
+    try std.testing.expect(heapHeld() + megabyte < held_before);
+    try expectEval(next, "typeof state + ',' + (self === globalThis)", "undefined,true");
+
+    // The tab closes: nothing is left behind for a page to come, and who closes
+    // it asks for the memory.
+    protocol.destroyWindowRealm(next, .page_closed);
+    _ = protocol.runEngineTasks(agent);
+    try std.testing.expectEqual(sent_before + 1, navigationCollections());
 }
 
 test "protocol: a page that is kept - the back/forward cache's - owes no collection, and another page's collection leaves it whole" {
