@@ -24,6 +24,7 @@ const available_images = @import("style/available_images.zig");
 const resource_loading = @import("style/resource_loading.zig");
 const style_engine = @import("style/engine.zig");
 const svg_resources = @import("style/svg_resources.zig");
+const svg_filter = @import("svg_filter.zig");
 const svg_geometry = @import("svg_geometry.zig");
 const svg_picture = @import("svg_picture.zig");
 const NodeBase = @import("node_base.zig").NodeBase;
@@ -204,7 +205,7 @@ pub const Asked = struct {
         box.whole = rectOf(what.whole);
         box.is_cut = if (what.on_lines) .{ false, !what.ends, false, !what.begins } else .{ !what.begins, false, !what.ends, false };
         box.window = rectOf(what.viewport);
-        return .{ .style = style, .box = box, .to = self.to, .scratch = self.scratch, .gap = rectOf(what.gap), .has_edges = what.has_edges, .pictures = .{ .context = @constCast(self), .find = findPicture, .draw = drawPicture } };
+        return .{ .style = style, .box = box, .to = self.to, .scratch = self.scratch, .gap = rectOf(what.gap), .has_edges = what.has_edges, .pictures = .{ .context = @constCast(self), .find = findPicture, .draw = drawPicture }, .filters = .{ .context = self, .find = findFilter } };
     }
 
     fn findPicture(context: ?*anyopaque, url: *const css.style_values.ResourceUrl, to: *dl.Builder) box_picture.Error!?box_picture.Picture {
@@ -223,6 +224,23 @@ pub const Asked = struct {
         const width: f64 = @floatFromInt(size.width);
         const height: f64 = @floatFromInt(size.height);
         return .{ .width = width, .height = height, .ratio = if (height > 0) width / height else null, .what = .{ .pixels = .{ .image = image, .width = size.width, .height = size.height } } };
+    }
+
+    /// What a `filter` element that the box's style names does to it: in coordinates that begin in the corner of its border box, as in Chrome, Firefox and Safari.
+    fn findFilter(context: ?*const anyopaque, reference: *const css.style_values.Value, to: *dl.Builder) box_picture.Error!?dl.Filter {
+        const self: *const Asked = @ptrCast(@alignCast(context.?));
+        const node = bridge.getNodeBase(self.node) orelse return null;
+        const filter = svg_geometry.Drawing.referenced(node, reference.*, .filter) orelse return null;
+        const box = self.what.box;
+        return svg_filter.make(&.{
+            .styles = .{ .source = self.source },
+            .box = .{ .x = box.x, .y = box.y, .width = box.width, .height = box.height },
+            .origin = .{ box.x, box.y },
+            .viewport = .{ box.width, box.height },
+            .to = to,
+            .scratch = self.scratch,
+            .picturing = self.picturing,
+        }, filter) catch |err| return if (err == error.TooLarge) error.TooLarge else error.OutOfMemory;
     }
 
     /// A drawing as an image, as large as `at` (SVG 2 2.6.4): a page of its own, which shows nothing beyond that.

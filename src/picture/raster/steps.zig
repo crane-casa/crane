@@ -237,7 +237,7 @@ const Running = struct {
                 return self.cut(out, step);
             },
             .convolve => self.convolve(out, try self.input(step.in, step), step),
-            .lighting => self.light(out, try self.input(step.in, step), n),
+            .lighting => self.light(out, try self.input(step.in, step), step),
             .image => {
                 self.image(out, n);
                 return self.cut(out, step);
@@ -352,11 +352,12 @@ const Running = struct {
     }
 
     /// 9.12 and 9.21: how the surface that the alpha of `in` is looks in the light.
-    fn light(self: *const Running, out: []Exact, in: []const Exact, n: *const [20]f32) void {
+    fn light(self: *const Running, out: []Exact, in: []const Exact, step: *const Step) void {
+        const n = &step.numbers;
         const is_specular = n[0] != 0;
         const height: f64 = n[1];
         const kind = n[4];
-        const color = [3]f64{ n[13], n[14], n[15] };
+        const color: [3]f64 = if (step.light == .linear) .{ linear(n[13]), linear(n[14]), linear(n[15]) } else .{ n[13], n[14], n[15] };
         const wide: i64 = @intCast(self.width);
         const high: i64 = @intCast(self.height);
         for (out, 0..) |*to, i| {

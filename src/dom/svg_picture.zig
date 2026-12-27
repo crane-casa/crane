@@ -15,6 +15,7 @@ const layout_source = @import("layout_source.zig");
 const path_length = @import("path_length.zig");
 const selector_matching = @import("selector_matching.zig");
 const shown_text = @import("shown_text.zig");
+const svg_filter = @import("svg_filter.zig");
 const svg_geometry = @import("svg_geometry.zig");
 const svg_lengths = @import("svg_lengths.zig");
 const svg_reflection = @import("svg_reflection.zig");
@@ -137,9 +138,35 @@ pub const Painter = struct {
         } else if (clip != .keyword) if (try self.clipElement(node, clip, .{ .node = node })) {
             opened += 1;
         };
-        const it: box_picture.Asked = .{ .style = style, .box = .of(.{}), .to = to, .scratch = self.scratch };
+        const of: OfOne = .{ .painter = self, .node = node };
+        const it: box_picture.Asked = .{ .style = style, .box = .of(.{}), .to = to, .scratch = self.scratch, .filters = .{ .context = &of, .find = OfOne.find } };
         return opened + try it.group();
     }
+
+    /// The `filter` elements that one element's style names.
+    const OfOne = struct {
+        painter: *Painter,
+        node: *NodeBase,
+
+        fn find(context: ?*const anyopaque, reference: *const css.style_values.Value, to: *dl.Builder) box_picture.Error!?dl.Filter {
+            const self: *const OfOne = @ptrCast(@alignCast(context.?));
+            return self.made(reference, to) catch |err| return if (err == error.TooLarge) error.TooLarge else error.OutOfMemory;
+        }
+
+        fn made(self: *const OfOne, reference: *const css.style_values.Value, to: *dl.Builder) Error!?dl.Filter {
+            const filter = Drawing.referenced(self.node, reference.*, .filter) orelse return null;
+            const drawing = self.painter.drawing;
+            const box: Rect = if (try drawing.bounds(self.node, .identity, .{})) |own| own.rect() else .{};
+            return try svg_filter.make(&.{
+                .styles = .{ .drawing = drawing },
+                .box = box,
+                .viewport = try drawing.viewportAround(self.node),
+                .to = to,
+                .scratch = self.painter.scratch,
+                .picturing = self.painter.picturing,
+            }, filter);
+        }
+    };
 
     /// What the `mask` element `mask` leaves of `node`, whose group is open (Masking 1 7): as much as its contents are light, where they are.
     fn cutBy(self: *Painter, node: *NodeBase, mask: *NodeBase) Error!void {

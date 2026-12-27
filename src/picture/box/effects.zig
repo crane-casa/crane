@@ -57,8 +57,11 @@ fn filtersOf(asked: *const Asked, value: Value) Error!dl.Range {
     if (value != .filter) return .{};
     var out: std.ArrayList(dl.Filter) = .empty;
     for (value.filter.items) |*item| {
-        // (One of a drawing's `filter` element is to come: what it is of is seen without it.)
-        if (item.* != .function) continue;
+        if (item.* == .reference) {
+            // 5: "A url reference to a non-existent or non-filter element" and all that stands beside it do nothing.
+            try out.append(asked.scratch, try asked.filters.find(asked.filters.context, &item.reference, asked.to) orelse return .{});
+            continue;
+        }
         const function = &item.function;
         switch (function.kind) {
             .blur => {
@@ -125,7 +128,7 @@ fn same(times: f32, more: f32) [20]f32 {
     return .{ times, 0, 0, 0, more, 0, times, 0, 0, more, 0, 0, times, 0, more, 0, 0, 0, 1, 0 };
 }
 
-fn saturated(s: f32) [20]f32 {
+pub fn saturated(s: f32) [20]f32 {
     return .{
         0.213 + 0.787 * s, 0.715 - 0.715 * s, 0.072 - 0.072 * s, 0, 0,
         0.213 - 0.213 * s, 0.715 + 0.285 * s, 0.072 - 0.072 * s, 0, 0,
@@ -134,7 +137,7 @@ fn saturated(s: f32) [20]f32 {
     };
 }
 
-fn turned(degrees: f64) [20]f32 {
+pub fn turned(degrees: f64) [20]f32 {
     const angle = @mod(if (std.math.isFinite(degrees)) degrees else 0, 360) * std.math.pi / 180;
     const c: f32 = @floatCast(@cos(angle));
     const s: f32 = @floatCast(@sin(angle));

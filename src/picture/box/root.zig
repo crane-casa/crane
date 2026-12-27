@@ -14,7 +14,7 @@ const borders = @import("borders.zig");
 const backgrounds = @import("backgrounds.zig");
 const gradients = @import("gradients.zig");
 pub const images = @import("images.zig");
-const effects = @import("effects.zig");
+pub const effects = @import("effects.zig");
 const shadows = @import("shadows.zig");
 
 const Allocator = std.mem.Allocator;
@@ -35,6 +35,19 @@ pub const missing = @import("missing.zig");
 /// The strokes of borders, outlines and lines under a text.
 pub const lines = @import("lines.zig");
 
+/// The `filter` elements that a style names (Filter Effects 1 5).
+pub const Filters = struct {
+    context: ?*const anyopaque = null,
+    /// What the element behind `reference` does; null: it names none.
+    find: *const fn (context: ?*const anyopaque, reference: *const css.style_values.Value, to: *dl.Builder) Error!?dl.Filter,
+
+    pub const none: Filters = .{ .find = noFilter };
+
+    fn noFilter(_: ?*const anyopaque, _: *const css.style_values.Value, _: *dl.Builder) Error!?dl.Filter {
+        return null;
+    }
+};
+
 /// Who asks: for one box, or a piece of it.
 pub const Asked = struct {
     style: *const ComputedStyle,
@@ -43,6 +56,7 @@ pub const Asked = struct {
     /// What the answer needs, and nobody frees by itself.
     scratch: Allocator,
     pictures: Pictures = .none,
+    filters: Filters = .none,
     /// It is a control of a form whose look the page leaves to the browser (`appearance: auto`).
     is_native: bool = false,
     is_disabled: bool = false,
