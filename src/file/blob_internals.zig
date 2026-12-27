@@ -193,7 +193,7 @@ pub const BlobData = struct {
         /// Fast path for in-memory Blobs: no parts array, zero extra indirection.
         memory: struct {
             bytes: []const u8,
-            owns_bytes: bool,
+            whose: Whose,
         },
         /// Blink-style parts list for file-backed Files, their slices, and
         /// composite Blobs (`new Blob([file, "tail"])`).
@@ -201,6 +201,19 @@ pub const BlobData = struct {
             items: []Part,
             total_size: u64,
         },
+    };
+
+    /// Whose memory the bytes of an in-memory Blob are in.
+    pub const Whose = union(enum) {
+        /// This one's: freed with it.
+        own,
+        /// Somebody's who outlives it.
+        borrowed,
+        /// Another one's, whose bytes they are a part of or all of: a slice's, a Blob's that was made of one Blob. A reference to it. Bytes never change once
+        /// a Blob has them, so nobody can tell (Blink's BlobData appends a range of the other's BlobDataHandle, platform/blob/blob_data.cc AppendBlob; Gecko's
+        /// MemoryBlobImpl::CreateSlice shares its DataOwner, dom/file/MemoryBlobImpl.cpp; WebKit's BlobRegistryImpl::appendStorageItems takes references to the
+        /// items' data, platform/network/BlobRegistryImpl.cpp).
+        of: *BlobData,
     };
 
     /// Underlying byte storage (in-memory or lazy parts).
@@ -237,20 +250,44 @@ pub const BlobData = struct {
     /// The bytes are copied, and the MIME type is validated and normalized.
     /// Invalid MIME type characters result in an empty type string.
     pub fn init(allocator: std.mem.Allocator, bytes: []const u8, mime_type: []const u8) !*BlobData {
-        const self = try allocator.create(BlobData);
-        errdefer allocator.destroy(self);
-
         const owned_bytes = try allocator.dupe(u8, bytes);
         errdefer allocator.free(owned_bytes);
+        return initTaking(allocator, owned_bytes, mime_type);
+    }
 
-        const normalized_type = try normalizeMimeType(allocator, mime_type);
+    /// `init` of bytes that are `allocator`'s, and the Blob's from here on, unless this fails.
+    pub fn initTaking(allocator: std.mem.Allocator, bytes: []u8, mime_type: []const u8) error{OutOfMemory}!*BlobData {
+        return initMemory(allocator, bytes, .own, mime_type);
+    }
 
+    fn initMemory(allocator: std.mem.Allocator, bytes: []const u8, whose: Whose, mime_type: []const u8) error{OutOfMemory}!*BlobData {
+        const self = try allocator.create(BlobData);
+        errdefer allocator.destroy(self);
         self.* = .{
-            .storage = .{ .memory = .{ .bytes = owned_bytes, .owns_bytes = true } },
-            .mime_type = normalized_type,
+            .storage = .{ .memory = .{ .bytes = bytes, .whose = whose } },
+            .mime_type = try normalizeMimeType(allocator, mime_type),
             .allocator = allocator,
         };
+        return self;
+    }
 
+    /// Below this a part of a large Blob is copied: it would keep all of the other's bytes.
+    const small_part = 4 << 10;
+    const large_whole = 64 << 10;
+
+    /// A Blob of `length` bytes of the in-memory `whole`, from `start` on.
+    pub fn initPart(allocator: std.mem.Allocator, whole: *BlobData, start: usize, length: usize, mime_type: []const u8) error{OutOfMemory}!*BlobData {
+        const memory = whole.storage.memory;
+        const bytes = memory.bytes[start..][0..length];
+        // (The one that has them, and never a chain.)
+        const owner = switch (memory.whose) {
+            .own => whole,
+            .of => |other| other,
+            .borrowed => return init(allocator, bytes, mime_type),
+        };
+        if (length == 0 or (length < small_part and owner.storage.memory.bytes.len > large_whole)) return init(allocator, bytes, mime_type);
+        const self = try initMemory(allocator, bytes, .{ .of = owner }, mime_type);
+        _ = owner.retain();
         return self;
     }
 
@@ -264,7 +301,7 @@ pub const BlobData = struct {
         errdefer allocator.free(owned_bytes);
         const owned_type = if (mime_type.len > 0) try allocator.dupe(u8, mime_type) else "";
         self.* = .{
-            .storage = .{ .memory = .{ .bytes = owned_bytes, .owns_bytes = true } },
+            .storage = .{ .memory = .{ .bytes = owned_bytes, .whose = .own } },
             .mime_type = owned_type,
             .allocator = allocator,
         };
@@ -273,18 +310,7 @@ pub const BlobData = struct {
 
     /// Initialize a BlobData that borrows bytes from another source.
     pub fn initBorrowed(allocator: std.mem.Allocator, bytes: []const u8, mime_type: []const u8) !*BlobData {
-        const self = try allocator.create(BlobData);
-        errdefer allocator.destroy(self);
-
-        const normalized_type = try normalizeMimeType(allocator, mime_type);
-
-        self.* = .{
-            .storage = .{ .memory = .{ .bytes = bytes, .owns_bytes = false } },
-            .mime_type = normalized_type,
-            .allocator = allocator,
-        };
-
-        return self;
+        return initMemory(allocator, bytes, .borrowed, mime_type);
     }
 
     /// Initialize a file-backed BlobData referencing the full snapshot of
@@ -443,10 +469,10 @@ pub const BlobData = struct {
         // keep theirs.
         if (self.registry_copy.load(.acquire)) |kept| kept.deinit();
         switch (self.storage) {
-            .memory => |mem| {
-                if (mem.owns_bytes) {
-                    self.allocator.free(@constCast(mem.bytes));
-                }
+            .memory => |mem| switch (mem.whose) {
+                .own => self.allocator.free(@constCast(mem.bytes)),
+                .of => |owner| owner.deinit(),
+                .borrowed => {},
             },
             .parts => |parts| {
                 for (parts.items) |part| switch (part) {

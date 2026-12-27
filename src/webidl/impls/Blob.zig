@@ -7,7 +7,6 @@
 //! the W3C File API algorithms.
 
 const std = @import("std");
-const invariant = @import("invariant");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const typedefs = @import("typedefs");
@@ -34,21 +33,9 @@ pub const ImplError = error{
     OutOfMemory,
 };
 
-/// Internal state for Blob implementation
-///
-/// Holds the BlobData pointer which stores the actual bytes and MIME type.
-/// This follows the InternalState pattern used by ReadableStream and other impls.
-pub const InternalState = struct {
-    /// The internal blob data (bytes + type)
-    blob_data: *file.BlobData,
-    /// Allocator for memory management
-    allocator: std.mem.Allocator,
-
-    pub fn deinit(self: *InternalState) void {
-        self.blob_data.deinit();
-        // Don't destroy self here - let the caller handle it
-    }
-};
+/// A Blob's bytes and type. They never change, so what it has is a reference
+/// to them, and its slices, clones, readers and URLs have others.
+pub const InternalState = file.BlobData;
 
 /// The hooks this type owns (src/dom), installed once, at process start,
 /// by crane.Process through the generated interface (docs/instances.md).
@@ -78,13 +65,12 @@ pub fn init(
 /// dom.blob_bytes: this Blob's data, shared (a blob URL entry or composite
 /// Blob keeps it via retain).
 fn dataOf(instance: *runtime.Instance) ?*file.BlobData {
-    const internal = getInternal(instance) orelse return null;
-    return internal.blob_data;
+    return getInternal(instance);
 }
 
 /// dom.blob_bytes: give a new Blob ownership of `blob_data` on success.
 fn setData(instance: *runtime.Instance, blob_data: *file.BlobData) anyerror!void {
-    try setBlobData(instance, instance.ctx.allocator, blob_data);
+    setBlobData(instance, blob_data);
 }
 
 /// dom.blob_bytes: give a new Blob a copy of `bytes`, and `mime_type` as its
@@ -92,24 +78,20 @@ fn setData(instance: *runtime.Instance, blob_data: *file.BlobData) anyerror!void
 /// U+0020-U+007E).
 fn setBytes(instance: *runtime.Instance, bytes: []const u8, mime_type: []const u8) anyerror!void {
     const allocator = instance.ctx.allocator;
-    const blob_data = try file.BlobData.init(allocator, bytes, mime_type);
-    errdefer blob_data.deinit();
-    try setBlobData(instance, allocator, blob_data);
+    setBlobData(instance, try file.BlobData.init(allocator, bytes, mime_type));
 }
 
 /// XHR's already-serialized MIME type does not use Blob constructor steps.
 fn setBytesExactType(instance: *runtime.Instance, bytes: []const u8, mime_type: []const u8) anyerror!void {
     const allocator = instance.ctx.allocator;
-    const blob_data = try file.BlobData.initWithType(allocator, bytes, mime_type);
-    errdefer blob_data.deinit();
-    try setBlobData(instance, allocator, blob_data);
+    setBlobData(instance, try file.BlobData.initWithType(allocator, bytes, mime_type));
 }
 
 /// HTML create-an-entry preserves the type before exposing the fresh File.
 /// Blob URL entries may share data across agents: refuse shared data.
 fn setExactType(instance: *runtime.Instance, serialized_type: []const u8) anyerror!void {
     const internal = getInternal(instance) orelse return error.InvalidState;
-    const data = internal.blob_data;
+    const data = internal;
     if (data.ref_count.load(.acquire) != 1) return error.InvalidState;
     if (std.mem.eql(u8, data.mime_type, serialized_type)) return;
     const owned_type = try data.allocator.dupe(u8, serialized_type);
@@ -153,18 +135,18 @@ fn releaseBlobDataAttachment(ptr: *anyopaque) void {
 pub fn serializationSteps(value: *runtime.Instance, serialized: *runtime.SerializationRecord) !void {
     const internal = getInternal(value);
     if (internal) |i| {
-        if (serialized.supportsAttachments() and (!i.blob_data.isMemoryOnly() or !serialized.for_storage)) {
-            const retained = i.blob_data.retain();
+        if (serialized.supportsAttachments() and (!i.isMemoryOnly() or !serialized.for_storage)) {
+            const retained = i.retain();
             errdefer retained.deinit();
             const index = try serialized.addAttachment(runtime.SerializedAttachments.blob_tag, retained, &releaseBlobDataAttachment);
             try serialized.writeUint32(serialized_format_attachment);
             try serialized.writeUint32(index);
             return;
         }
-        var bytes = try i.blob_data.readBytes(value.ctx.allocator);
+        var bytes = try i.readBytes(value.ctx.allocator);
         defer bytes.deinit();
         try serialized.writeUint32(serialized_format_inline);
-        try serialized.writeString(i.blob_data.getType());
+        try serialized.writeString(i.getType());
         try serialized.writeBytes(bytes.slice);
     } else {
         try serialized.writeUint32(serialized_format_inline);
@@ -258,10 +240,7 @@ fn deserializeLegacy(serialized: *runtime.DeserializationRecord, value: *runtime
 /// Calling Instance.deinit from here would cause infinite recursion.
 pub fn deinit(instance: *runtime.Instance) void {
     const state = instance.getState(State);
-    if (state.own._internal) |internal| {
-        internal.deinit();
-        internal.allocator.destroy(internal);
-    }
+    if (state.own._internal) |data| data.deinit();
     // NOTE: Do NOT call runtime.Instance.deinit(instance) here!
     // The GC integration layer handles slab freeing after this returns.
 }
@@ -303,24 +282,17 @@ pub fn call_constructor(instance: *runtime.Instance, blobParts: webidl.Opt([]con
     // resolution step 16, in order; GitHub #505); a buffer part's bytes are
     // copied now, after both (dom.blob_parts).
     const parts: ?[]const typedefs.BlobPart = if (blobParts.wasPassed()) blobParts.value else null;
-    const blob_data = try @import("dom").blob_parts.processToData(ctx, parts, endings_mode, mime_type);
-    errdefer blob_data.deinit();
-    try setBlobData(instance, ctx.allocator, blob_data);
+    setBlobData(instance, try @import("dom").blob_parts.processToData(ctx, parts, endings_mode, mime_type));
 }
 
 /// The `endings` member of BlobPropertyBag, as "process blob parts" takes it.
 pub const Endings = file.algorithms.Endings;
 
-/// Give `instance`'s Blob part its byte sequence, taking `blob_data` on
-/// success. For a File that is the File's own Blob state: Instance.getState
-/// finds an ancestor's state at its real offset.
-pub fn setBlobData(instance: *runtime.Instance, allocator: std.mem.Allocator, blob_data: *file.BlobData) !void {
-    const internal = try allocator.create(InternalState);
-    internal.* = .{
-        .blob_data = blob_data,
-        .allocator = allocator,
-    };
-    instance.getState(State).own._internal = internal;
+/// Give `instance`'s Blob part its byte sequence, taking `blob_data`. For a
+/// File that is the File's own Blob state: Instance.getState finds an
+/// ancestor's state at its real offset.
+pub fn setBlobData(instance: *runtime.Instance, blob_data: *file.BlobData) void {
+    instance.getState(State).own._internal = blob_data;
 }
 
 /// Create a Blob from raw bytes (internal helper)
@@ -335,10 +307,7 @@ pub fn createFromBytes(allocator: std.mem.Allocator, ctx: runtime.Context, bytes
     // docs/lessons/architecture-an-interfaces-deinit-is-a-destructor-not-a-free.md).
     errdefer runtime.gc.releaseOwned(instance);
 
-    const blob_data = try file.BlobData.init(allocator, bytes, mime_type);
-    errdefer blob_data.deinit();
-    try setBlobData(instance, allocator, blob_data);
-
+    setBlobData(instance, try file.BlobData.init(allocator, bytes, mime_type));
     return instance;
 }
 
@@ -353,7 +322,7 @@ pub fn createFromBlobData(allocator: std.mem.Allocator, ctx: runtime.Context, bl
     // docs/lessons/architecture-an-interfaces-deinit-is-a-destructor-not-a-free.md).
     errdefer runtime.gc.releaseOwned(instance);
 
-    try setBlobData(instance, allocator, blob_data);
+    setBlobData(instance, blob_data);
 
     return instance;
 }
@@ -377,7 +346,7 @@ pub fn getInternal(instance: *runtime.Instance) ?*InternalState {
 /// Returns the size of the byte sequence in number of bytes.
 pub fn get_size(instance: *runtime.Instance) anyerror!u64 {
     const internal = getInternal(instance) orelse return 0;
-    return internal.blob_data.size();
+    return internal.size();
 }
 
 /// Getter for type
@@ -386,7 +355,7 @@ pub fn get_size(instance: *runtime.Instance) anyerror!u64 {
 /// Returns ASCII-encoded string in lower case representing the media type.
 pub fn get_type(instance: *runtime.Instance) anyerror!runtime.DOMString {
     const internal = getInternal(instance) orelse return runtime.DOMString.initEmpty();
-    const type_str = internal.blob_data.getType();
+    const type_str = internal.getType();
     if (type_str.len == 0) {
         return runtime.DOMString.initEmpty();
     }
@@ -396,11 +365,11 @@ pub fn get_type(instance: *runtime.Instance) anyerror!runtime.DOMString {
 // Direct members (codegen direct_members.zig): of the blob's own data, the text BORROWED from it.
 
 pub fn direct_size(blob: *const State) error{AskGeneric}!f64 {
-    return @floatFromInt((blob.own._internal orelse return error.AskGeneric).blob_data.size());
+    return @floatFromInt((blob.own._internal orelse return error.AskGeneric).size());
 }
 
 pub fn direct_type(blob: *const State) error{AskGeneric}![]const u8 {
-    return (blob.own._internal orelse return error.AskGeneric).blob_data.getType();
+    return (blob.own._internal orelse return error.AskGeneric).getType();
 }
 
 /// Operation: slice
@@ -409,7 +378,7 @@ pub fn direct_type(blob: *const State) error{AskGeneric}![]const u8 {
 /// Returns a new Blob object with bytes from start to end and optional contentType.
 pub fn call_slice(instance: *runtime.Instance, start: webidl.Opt(i64), end: webidl.Opt(i64), contentType: webidl.Opt(runtime.DOMString)) anyerror!*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidState;
-    const allocator = internal.allocator;
+    const allocator = instance.ctx.allocator;
     const ctx = instance.ctx;
 
     // Get contentType as optional slice (unwrap Opt)
@@ -428,7 +397,7 @@ pub fn call_slice(instance: *runtime.Instance, start: webidl.Opt(i64), end: webi
     const end_val: ?i64 = if (end.wasPassed()) end.value else null;
     const sliced_data = file.algorithms.sliceBlob(
         allocator,
-        internal.blob_data,
+        internal,
         start_val,
         end_val,
         ct,
@@ -492,7 +461,7 @@ fn readAllBytes(instance: *runtime.Instance, as: ReadAs) anyerror!runtime.JSValu
         .realm = realm,
         .blob_realm = instance.ctx,
         .capability = capability,
-        .blob_data = internal.blob_data.retain(),
+        .blob_data = internal.retain(),
         .as = as,
     };
     // A Blob with file parts is read a chunk per task (get stream step 3,
@@ -675,11 +644,13 @@ const ReadTask = struct {
 /// Each method's step 4: the value its promise is transformed to, OWNED.
 fn transform(realm: runtime.Context, as: ReadAs, bytes: []const u8) !engine.Owned {
     switch (as) {
-        // text(): UTF-8 decode on its first argument.
+        // text(): UTF-8 decode on its first argument: a leading byte order
+        // mark dropped, each invalid sequence U+FFFD. Held as UTF-8, as the
+        // engine takes a string: the blob's own bytes, most often.
         .text => {
-            const text = try utf8Decode(realm.allocator, bytes);
-            defer realm.allocator.free(text);
-            return engine.retainValue(realm, runtime.JSValue.fromStringRef(text));
+            const text = try encoding.text.ofUtf8(realm.allocator, bytes);
+            defer text.deinit(realm.allocator);
+            return engine.retainValue(realm, runtime.JSValue.fromStringRef(text.chars));
         },
         // bytes(): a new Uint8Array wrapping an ArrayBuffer containing its
         // first argument.
@@ -706,18 +677,6 @@ fn transform(realm: runtime.Context, as: ReadAs, bytes: []const u8) !engine.Owne
 /// 4. Return the result of transforming promise with UTF-8 decode.
 pub fn call_text(instance: *runtime.Instance) anyerror!runtime.JSValue {
     return readAllBytes(instance, .text);
-}
-
-/// Encoding "UTF-8 decode" of `bytes` - a leading BOM stripped, each invalid
-/// sequence U+FFFD - held as UTF-8, as the engine takes a string. OWNED.
-fn utf8Decode(allocator: std.mem.Allocator, bytes: []const u8) ![]u8 {
-    const code_units = try encoding.utf8Decode(allocator, bytes);
-    defer allocator.free(code_units);
-    // A decoder's output is scalar values: no surrogate is unpaired.
-    return std.unicode.utf16LeToUtf8Alloc(allocator, code_units) catch |err| switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        else => invariant.fail(@src(), "a decoder's output has no unpaired surrogate"),
-    };
 }
 
 /// Operation: stream
@@ -796,7 +755,7 @@ const BlobStream = struct {
             self.freeIfDone();
         }
         if (self.done) return .resolved;
-        const blob_data = if (getInternal(self.blob)) |internal| internal.blob_data else {
+        const blob_data = getInternal(self.blob) orelse {
             self.done = true;
             engine.forgetTracedChild(controller, js.slot.source);
             try srd.byteControllerClose(realm, controller);
