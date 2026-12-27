@@ -1461,20 +1461,20 @@ fn compileInParts(b: *std.Build, graph: *ModuleGraph, engine: *const engine_buil
         if (program.kind != .exe and program.kind != .@"test" and !(program.kind == .lib and program.linkage == .static)) continue;
         if (isDebugThroughLlvm(graph, engine, program)) programs.append(b.allocator, program) catch @panic("OOM");
     }
-    // The most that was seen on any system in December 2026, all of it with the engine's own
-    // tests and in four parts, and a fifth more. The build says so when a step took more, and runs two
-    // beside each other only where the machine has the memory for both.
-    const Memory = struct { analysis: u64, llvm: u64 };
-    const bare: Memory = .{ .analysis = 6_300_000_000, .llvm = 4_000_000_000 };
-    const with_names: Memory = .{ .analysis = 8_000_000_000, .llvm = 6_100_000_000 };
-    const thread_checked: Memory = .{ .analysis = 8_000_000_000, .llvm = 5_800_000_000 };
+    // The most that was seen on any system in December 2026, and a fifth more: of the analysis,
+    // of LLVM on the largest of four parts, and on that of 64. The build says so when a step took
+    // more, and runs two beside each other only where the machine has the memory for both.
+    const Memory = struct { analysis: u64, of_four: u64, of_many: u64 };
+    const bare: Memory = .{ .analysis = 6_300_000_000, .of_four = 4_000_000_000, .of_many = 900_000_000 };
+    const with_names: Memory = .{ .analysis = 8_000_000_000, .of_four = 6_100_000_000, .of_many = 1_800_000_000 };
+    const thread_checked: Memory = .{ .analysis = 8_000_000_000, .of_four = 5_800_000_000, .of_many = 1_800_000_000 };
     var made: program_in_parts.Programs = .{ .b = b, .tool = tool, .parts = parts };
     for (programs.items) |program| {
         const root = program.root_module;
         const memory = if (threadCheckedModule(graph, root) != null) thread_checked else if (root.strip != true) with_names else bare;
         made.analysis_memory = memory.analysis;
-        // Each part has the tables of the whole file, a third of what LLVM holds for one of four.
-        made.llvm_memory = memory.llvm / 3 + memory.llvm * 8 / 3 / parts;
+        // What a part holds goes with its size, down to one with some of the largest functions.
+        made.llvm_memory = memory.of_many + (memory.of_four -| memory.of_many) * 4 / parts;
         _ = made.make(program);
     }
 }
@@ -7739,7 +7739,7 @@ pub fn build(b: *std.Build) void {
     // ========================================================================
     // A Debug program through LLVM in parts
     // ========================================================================
-    const llvm_parts = b.option(u32, "llvm-parts", "In how many parts LLVM gets a Debug program with the browser in it, each in a process of its own (default 4; 0: the compiler gives it the whole program, as it does everywhere else). Only where LLVM makes the code of a Debug build: everywhere but in an x86-64 ELF program with debug information and without -Dsanitize-thread") orelse 4;
+    const llvm_parts = b.option(u32, "llvm-parts", "In how many parts LLVM gets a Debug program with the browser in it, each in a process of its own (default 64; 0: the compiler gives it the whole program, as it does everywhere else). Only where LLVM makes the code of a Debug build: everywhere but in an x86-64 ELF program with debug information and without -Dsanitize-thread") orelse 64;
     const llvm_parts_module = b.createModule(.{
         .root_source_file = b.path("tools/llvm_parts/main.zig"),
         .target = b.graph.host,

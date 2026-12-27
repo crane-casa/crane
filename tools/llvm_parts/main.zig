@@ -167,9 +167,8 @@ fn readPadded(arena: Allocator, io: Io, path: []const u8) ![]const u8 {
     return bytes;
 }
 
-/// Every part has the file's tables, which LLVM reads each time. Under this many bytes of
-/// the file for each part it does more work for them than for the parts' own functions.
-const default_least = 24 << 20;
+/// Under this many bytes of the file for each part the start of LLVM is work that counts.
+const default_least = 1 << 20;
 
 /// Gives `part` to LLVM as `argv` says, or takes what it made of the same bytes before.
 fn compilePart(arena: Allocator, io: Io, part: []const u8, out: []const u8, kept: []const u8, argv: []const []const u8) !void {

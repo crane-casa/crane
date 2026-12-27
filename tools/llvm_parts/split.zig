@@ -446,7 +446,7 @@ pub const Splitter = struct {
 
     /// `text`: the file and `bitstream.padding` zeros after it.
     pub fn init(arena: Allocator, text: []const u8, parts: u32) Error!Splitter {
-        if (parts == 0 or parts > 64) return error.TooManyParts;
+        if (parts == 0 or parts > 1024) return error.TooManyParts;
         const none: bitstream.Abbreviations = .{ .arena = arena };
         const table: Table = .{ .abbreviations = none };
         var self: Splitter = .{
