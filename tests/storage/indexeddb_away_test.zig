@@ -354,17 +354,20 @@ test "a page's process that is killed leaves nothing of its transaction, and the
 test "a page's process that is killed as it waits, or in an upgrade, is out of the way" {
     var home = idb.IDBServer.init(testing.allocator);
     defer home.deinit();
-    var agent = FakeAgent.init(testing.allocator);
-    defer agent.deinit();
     var other: Page = undefined;
     try other.start(&home);
     defer other.end();
+    var agent = FakeAgent.init(testing.allocator);
+    defer agent.deinit();
     for (0..3) |i| {
         var one: Page = undefined;
         try one.start(&home);
         defer one.end();
+        // (A page's loop ends before its server.)
+        var its_agent = FakeAgent.init(testing.allocator);
+        defer its_agent.deinit();
         var first: Request = undefined;
-        try first.begin(&one.server, &agent, "d");
+        try first.begin(&one.server, &its_agent, "d");
         defer first.done();
         var second: Request = undefined;
         // It is at the head, and the other page's request waits behind it.
@@ -399,11 +402,11 @@ test "a page's process that is killed as it waits, or in an upgrade, is out of t
 test "a page's process that says what no such process says is ended, and the others go on" {
     var home = idb.IDBServer.init(testing.allocator);
     defer home.deinit();
-    var agent = FakeAgent.init(testing.allocator);
-    defer agent.deinit();
     var other: Page = undefined;
     try other.start(&home);
     defer other.end();
+    var agent = FakeAgent.init(testing.allocator);
+    defer agent.deinit();
     const theirs = try openWithStores(&other.server, &agent, "d");
     defer closed(theirs);
     {
@@ -420,11 +423,14 @@ test "a page's process that says what no such process says is ended, and the oth
         var one: Page = undefined;
         try one.start(&home);
         defer one.end();
-        const mine = try openWithStores(&one.server, &agent, "d");
+        // (A page's loop ends before its server.)
+        var its_agent = FakeAgent.init(testing.allocator);
+        defer its_agent.deinit();
+        const mine = try openWithStores(&one.server, &its_agent, "d");
         defer closed(mine);
         const transaction = try mine.transaction(&.{"s"}, if (i == 0) .readonly else .readwrite, .{});
         defer transaction.releaseHeapOwnership();
-        waitForStart(&agent, transaction);
+        waitForStart(&its_agent, transaction);
         const number = transaction.server_id.?;
         const db = mine.databaseId();
         const s: u64, const t: u64 = .{ 1, 2 };
@@ -489,11 +495,11 @@ test "a page's process that says what no such process says is ended, and the oth
 test "a database whose name is longer than a message is one database to every page" {
     var home = idb.IDBServer.init(testing.allocator);
     defer home.deinit();
-    var agent = FakeAgent.init(testing.allocator);
-    defer agent.deinit();
     var one: Page = undefined;
     try one.start(&home);
     defer one.end();
+    var agent = FakeAgent.init(testing.allocator);
+    defer agent.deinit();
     const name = try testing.allocator.alloc(u8, 2 * ipc.asking.piece + 717);
     defer testing.allocator.free(name);
     @memset(name, 'n');
@@ -507,14 +513,14 @@ test "a database whose name is longer than a message is one database to every pa
 test "databases that are cleared are gone for every page, whose connections close by force" {
     var home = idb.IDBServer.init(testing.allocator);
     defer home.deinit();
-    var agent = FakeAgent.init(testing.allocator);
-    defer agent.deinit();
     var one: Page = undefined;
     try one.start(&home);
     defer one.end();
     var other: Page = undefined;
     try other.start(&home);
     defer other.end();
+    var agent = FakeAgent.init(testing.allocator);
+    defer agent.deinit();
     const mine = try openWithStores(&one.server, &agent, "d");
     defer closed(mine);
     const theirs = try openWithStores(&other.server, &agent, "d");
