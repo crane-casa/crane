@@ -688,6 +688,35 @@ test "the default context's one renderer on a profile directory (the console's -
     try testing.expect(host.crashReason() != null);
 }
 
+test "the documents and the frames of a crashed tab's next page have ids that the last one's had not" {
+    for (ways) |way| {
+        errdefer std.debug.print("\nthe pages have {t}\n", .{way});
+        const f = try Fixture.start(testing.allocator, 2, way);
+        defer f.stop();
+        (try send(f.client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
+        const t = try f.newTarget("data:text/html,<title>ids</title><iframe srcdoc=a></iframe>", null);
+        defer testing.allocator.free(t);
+        const a = try attach(f.client, t);
+        defer testing.allocator.free(a);
+        const there = "document.title + ' ' + frames.length + ' ' + document.readyState";
+        try evaluateOn(f.client, a, there, "ids 1 complete");
+        const last = try send(f.client, "Page.getFrameTree", "{}", a);
+        defer last.deinit();
+        _ = try f.crash(f.client, a, t, 1);
+        (try send(f.client, "Page.reload", "{}", a)).deinit();
+        try evaluateOn(f.client, a, there, "ids 1 complete");
+        const next = try send(f.client, "Page.getFrameTree", "{}", a);
+        defer next.deinit();
+        try testing.expectEqualStrings(t, cdp.stringAt(next.value, "result.frameTree.frame.id").?);
+        const had = cdp.at(last.value, "result.frameTree.childFrames").?.array.items[0];
+        const has = cdp.at(next.value, "result.frameTree.childFrames").?.array.items[0];
+        for ([_][2]std.json.Value{ .{ last.value.object.get("result").?.object.get("frameTree").?, next.value.object.get("result").?.object.get("frameTree").? }, .{ had, has } }) |both| {
+            try testing.expect(!std.mem.eql(u8, cdp.stringAt(both[0], "frame.loaderId").?, cdp.stringAt(both[1], "frame.loaderId").?));
+        }
+        try testing.expect(!std.mem.eql(u8, cdp.stringAt(had, "frame.id").?, cdp.stringAt(has, "frame.id").?));
+    }
+}
+
 test "the cookies of a Browser that has no Profile go on in the one that replaces it, and no copy of them is left behind" {
     const config: browser.BrowserConfig = .{ .js_memory_limit = memory_limit };
     const host = try browser.BrowserHost.start(testing.allocator, config);
