@@ -69,9 +69,9 @@
 # Mac's libc++_chromium.a holds the libc++ alone, and d8's link names -lc++abi. system-libs.txt says -lc++.1 for
 # it: Zig takes the name c++abi for a library that it compiles itself, a second C++ runtime in the program
 # (std.zig.target.isLibCxxLibName), and the SDK has the system's under no other name. libc++.1.dylib is the
-# system's libc++, which every process has loaded and which gives on each name of libc++abi's. Nothing else of it
-# comes in: its own names are std::__1's, and `smoke` counts those. A release of Crane may load it, on a Mac alone
-# (tools/release/linkage.zig).
+# system's libc++, which gives on the names of libc++abi's, all but one. `smoke` links its program so. Crane does
+# not: a release loads no C++ library of the system's (tools/release/linkage.zig), and Crane's build compiles a
+# libc++abi of its own where it reads that line (src/runtime/engines/v8/build/cxx_abi.zig).
 #
 # STOCK. What is compiled is the pinned commit of V8 and the commits that its DEPS names, with nothing changed in
 # them (the user, 2026-12-27): no patch, no file of Crane's in their place. `checkout` and `build` ask it of each of
