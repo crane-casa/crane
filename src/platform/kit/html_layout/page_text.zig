@@ -724,7 +724,7 @@ pub const Asked = struct {
     /// letters: one for each of its rectangles, and one for each empty line between two line
     /// breaks that it keeps. What stands on no line is in none: the spaces that collapse
     /// where a line begins and ends, and the line breaks.
-    fn linesOf(self: Asked, index: Index) Allocator.Error![]const Line {
+    pub fn linesOf(self: Asked, index: Index) Allocator.Error![]const Line {
         const box = self.tree.get(index);
         const rects = self.tree.fragmentsOf(box);
         if (rects.len == 0) return &.{};
@@ -1057,6 +1057,73 @@ fn endOf(from: Letters, right: f64, style: *const LayoutStyle) usize {
         letters.x = @max(before.x, right);
     }
 }
+
+/// The letters of a text one after the other, each with the place that it is drawn at (paint.zig). What shows nothing - a space, a mark that a word may break at - is none of them.
+pub const Drawn = struct {
+    text: Text,
+    style: *const LayoutStyle,
+    lines: []const Line,
+    /// Where it is: the line, the letters that are left on it, and what is left of the last one's, which may show as several.
+    line: usize = 0,
+    letters: ?Letters = null,
+    shown: []const u8 = "",
+    x: f64 = 0,
+    begins_line: bool = false,
+
+    pub const Letter = struct {
+        character: u21,
+        /// Where it begins on the baseline.
+        x: f64,
+        y: f64,
+        /// It, in bytes.
+        shown: []const u8,
+        begins_line: bool,
+    };
+
+    pub fn of(asked: Asked, index: Index) Allocator.Error!Drawn {
+        const all = try asked.linesOf(index);
+        const lines = all[0..@min(all.len, if (asked.tree.suppressed.count() == 0) all.len else asked.tree.shownFragments(index).len)];
+        return .{ .text = box_tree.shownOf(asked.tree, asked.reader, index), .style = asked.tree.get(index).style, .lines = lines };
+    }
+
+    pub fn next(self: *Drawn) ?Letter {
+        while (true) {
+            if (self.line == self.lines.len) return null;
+            const line = &self.lines[self.line];
+            if (self.shown.len != 0) {
+                var at: usize = 0;
+                const character = text_metrics.decoded(self.shown, &at);
+                const own = self.shown[0..at];
+                self.shown = self.shown[at..];
+                const font: Font = .of(self.style);
+                const width = font.width(own);
+                const x = self.x;
+                self.x += width;
+                if (isSpace(own[0]) or text_metrics.isZeroWidth(character) and !isMark(character)) continue;
+                defer self.begins_line = false;
+                // (Where a line runs to the left, a letter begins at what is its end.)
+                return .{ .character = character, .x = if (isTurned(line)) turned(line, x + width) else x, .y = line.baseline, .shown = own, .begins_line = self.begins_line };
+            }
+            if (self.letters == null) {
+                self.letters = lettersOf(line, self.style, self.text);
+                self.begins_line = true;
+            }
+            const before = self.letters.?.at;
+            const letter = self.letters.?.next() orelse {
+                self.letters = null;
+                self.line += 1;
+                continue;
+            };
+            self.shown = self.text.shownFor(before, self.letters.?.at - before);
+            self.x = letter.left;
+        }
+    }
+
+    /// One that has no room of its own and is seen all the same: an accent that stands on the letter before it.
+    fn isMark(character: u21) bool {
+        return character >= 0x300 and character < 0x370 or character >= 0x1AB0 and character < 0x1B00 or character >= 0x1DC0 and character < 0x1E00 or character >= 0x20D0 and character < 0x2100 or character >= 0xFE20 and character < 0xFE30;
+    }
+};
 
 /// Whether the letters of `line` run from right to left.
 fn isTurned(line: *const Line) bool {

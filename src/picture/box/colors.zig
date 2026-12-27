@@ -1,0 +1,64 @@
+//! The colours of a style as a list has them.
+
+const std = @import("std");
+const css = @import("css");
+const dl = @import("display_list");
+
+const Allocator = std.mem.Allocator;
+const Color = css.style_values.Color;
+const Rgba = css.style_values.RgbaColor;
+const ComputedStyle = css.computed_style.ComputedStyle;
+const Longhand = css.properties.Longhand;
+
+pub fn of(rgba: Rgba) dl.Color {
+    var out: dl.Color = .hex(@as(u24, rgba.r) << 16 | @as(u24, rgba.g) << 8 | rgba.b);
+    out.alpha = std.math.clamp(rgba.a, 0, 1);
+    return out;
+}
+
+/// The used value of a longhand that is a colour.
+pub fn used(style: *const ComputedStyle, longhand: Longhand) dl.Color {
+    return of(style.usedColor(longhand));
+}
+
+/// A colour in another value of `style`, a shadow's or a gradient's: `currentcolor` in it is the style's `color`.
+pub fn within(allocator: Allocator, style: *const ComputedStyle, color: Color) Allocator.Error!dl.Color {
+    if (color.absolute()) |rgba| return of(rgba);
+    const resolved = try color.resolveComputed(allocator, .{ .scheme = style.flags.used_color_scheme, .current = .{ .rgba = style.usedColor(.color) } });
+    defer resolved.release();
+    return if (resolved.absolute()) |rgba| of(rgba) else used(style, .color);
+}
+
+/// The darker colour of a border that looks as if light fell on it from the top left (`inset`, `groove`), and the lighter one (Backgrounds 3 4.2: "The color of borders
+/// for the groove, ridge, inset and outset keywords depends on the element's border color properties, but UAs may choose their own algorithm to calculate the actual
+/// colors used").
+///
+/// Blink takes 0.33 from the strongest part of the colour for the dark one, and gives as much to the light one where the two would hardly differ
+/// (box_border_painter.cc `CalculateBorderStyleColor`, color.cc `Dark`, `Light`; BSD), WebKit half as it is for the dark ones alone (`BorderPainter::calculateBorderStyleColor`),
+/// Gecko goes by how bright the colour is (nsStyleUtil `GetSpecial3DColors`). The first is taken: a black border has two sides that differ in it.
+pub fn shaded(color: dl.Color) struct { dark: dl.Color, light: dl.Color } {
+    const most = @max(color.red, color.green, color.blue);
+    const dark: dl.Color = if (most <= 0) color else scaled(color, @max(0, (most - 0.33) / most));
+    const light: dl.Color = if (contrast(color, dark) >= 1.75) color else if (most <= 0) .{ .red = 0.33, .green = 0.33, .blue = 0.33, .alpha = color.alpha } else scaled(color, @min(1, most + 0.33) / most);
+    return .{ .dark = dark, .light = light };
+}
+
+fn scaled(color: dl.Color, by: f32) dl.Color {
+    return .{ .red = color.red * by, .green = color.green * by, .blue = color.blue * by, .alpha = color.alpha };
+}
+
+/// The contrast ratio of WCAG 2.
+fn contrast(a: dl.Color, b: dl.Color) f32 {
+    const x = luminance(a);
+    const y = luminance(b);
+    return (@max(x, y) + 0.05) / (@min(x, y) + 0.05);
+}
+
+fn luminance(color: dl.Color) f32 {
+    var all: f32 = 0;
+    for ([3]f32{ color.red, color.green, color.blue }, [3]f32{ 0.2126, 0.7152, 0.0722 }) |part, share| {
+        const c = std.math.clamp(part, 0, 1);
+        all += share * (if (c <= 0.04045) c / 12.92 else std.math.pow(f32, (c + 0.055) / 1.055, 2.4));
+    }
+    return all;
+}

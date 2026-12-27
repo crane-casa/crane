@@ -45,7 +45,7 @@ pub const Painter = struct {
     /// The fonts of the list, by the page's font that they are.
     fonts: std.AutoArrayHashMapUnmanaged(*const anyopaque, ?Font) = .empty,
 
-    const Font = struct { index: u32, face: glyphs.Face };
+    const Font = struct { index: u32, file: glyphs.Font };
 
     const Held = struct {
         kind: Kind,
@@ -295,7 +295,7 @@ pub const Painter = struct {
                 try run.end();
                 continue;
             };
-            const glyph = its.face.glyphOf(letter.character);
+            const glyph = its.file.glyphOf(letter.character);
             try run.add(its.index, owner.scale, .{ .id = glyph, .x = number(letter.x), .y = number(letter.y) }, letter.shown);
         }
         try run.end();
@@ -321,7 +321,7 @@ pub const Painter = struct {
     fn fontOf(self: *Painter, owner: Owner) Error!?Font {
         const key: *const anyopaque = switch (owner.font) {
             .page => |font| font,
-            // (The built-in faces are to come: glyphs.BuiltIn.)
+            // (The built-in faces are to come: glyphs.builtin.)
             .installed => return null,
         };
         const entry = try self.fonts.getOrPut(self.scratch(), key);
@@ -330,8 +330,11 @@ pub const Painter = struct {
         const ask_file = self.reader.source.fontFile orelse return null;
         var file: platform.FontFile = .{ .data = "" };
         if (!ask_file(self.reader.source.context, key, &file)) return null;
-        const face = glyphs.Face.open(file.data, file.face) catch return null;
-        entry.value_ptr.* = .{ .index = try self.to.font(.{ .data = file.data, .face = file.face, .key = file.key }, &.{}), .face = face };
+        const own = glyphs.Font.open(self.scratch(), file.data, file.face, &.{}) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.BadFont => return null,
+        };
+        entry.value_ptr.* = .{ .index = try self.to.font(.{ .data = file.data, .face = file.face, .key = file.key }, &.{}), .file = own };
         return entry.value_ptr.*;
     }
 
