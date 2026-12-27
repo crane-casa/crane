@@ -9,6 +9,8 @@
 //! function that gives up the frame it is of, twice over: at once, as when its page goes, and as a frame that is removed; and with a function of an
 //! isolated world of it. The frame has a document that is shown, for only then is a function of it called, and the page around it has a window agent
 //! of its own, for only then is there a queue to find. Right behind the end a few dozen handles are made, which have the places of those that went.
+//!
+//! Who closes a page, or ends its Browser, asks first whether a script stands, and is refused where one does: the last test asks there.
 
 const std = @import("std");
 const testing = std.testing;
@@ -300,4 +302,71 @@ test "node650 a realm ends inside: an event handler ends it and answers" {
             _ = try fixture.fireFromNative(page.realm, "root", "event");
         }
     }.body);
+}
+
+/// What each end of each realm is told, asked by a function of the page's.
+const Asked = struct {
+    realms: [3]runtime.Context,
+    builtin: runtime.BuiltinFunction = undefined,
+    times: usize = 0,
+    answers: [3][4]Ending = undefined,
+
+    const Ending = v8.protocol_realms.Ending;
+    /// `answers`' columns.
+    const hows = [4]engine.WindowRealmEnd{ .global_detached, .navigable_destroyed, .page_closed, .browser_ended };
+
+    fn ask(self: *Asked) void {
+        self.times += 1;
+        for (&self.answers, self.realms) |*answers, realm| {
+            for (answers, hows) |*answer, how| answer.* = v8.protocol_realms.endingOf(realm, how);
+        }
+    }
+
+    fn steps(data: ?*anyopaque, _: []const runtime.JSValue) runtime.EngineError!runtime.JSValue {
+        @as(*Asked, @ptrCast(@alignCast(data.?))).ask();
+        return .undefined;
+    }
+
+    /// It was asked `times` times by now, and told `expected` for a page's own realm, a frame's and a popup's.
+    fn expect(self: *Asked, times: usize, expected: [3][4]Ending) !void {
+        try testing.expectEqual(times, self.times);
+        for (expected, self.answers) |wanted, got| try testing.expectEqualSlices(Ending, &wanted, &got);
+    }
+};
+
+test "node650 a realm ends inside: none ends below a script, and who closes a page or ends its Browser is refused there" {
+    var page = try Page.make();
+    defer page.end();
+    var asked: Asked = .{ .realms = .{ page.realm, try page.realmWith(.{ .parent = page.realm }), try page.realmWith(.{ .parent = page.realm, .auxiliary = true }) } };
+    defer engine.destroyWindowRealm(asked.realms[2], .global_detached);
+    asked.builtin = .{ .steps = &Asked.steps, .data = &asked };
+    try engine.defineBuiltinFunction(page.realm, "ask", 0, &asked.builtin);
+
+    const below: [3][4]Asked.Ending = @splat(.{ .detach, .detach, .refuse, .refuse });
+    const behind: [3][4]Asked.Ending = .{ .{ .now, .now, .now, .now }, .{ .now, .detach, .now, .now }, .{ .now, .detach, .now, .now } };
+    // A script's own call, a promise's job, a listener that the user agent calls.
+    try fixture.ok(page.realm, "ask(); 'ok'");
+    try asked.expect(1, below);
+    try fixture.ok(page.realm, "Promise.resolve().then(() => { ask(); }); 'ok'");
+    try asked.expect(2, below);
+    try fixture.ok(page.realm, "globalThis.target = new EventTarget(); globalThis.event = new Event('x'); target.addEventListener('x', () => { ask(); }); 'ok'");
+    _ = try fixture.fireFromNative(page.realm, "target", "event");
+    try asked.expect(3, below);
+    // The host has prepared to run one.
+    {
+        const scope = try engine.prepareToRunScript(page.realm);
+        defer engine.cleanUpAfterRunningScript(scope);
+        asked.ask();
+        try asked.expect(4, below);
+    }
+    // And no script stands.
+    asked.ask();
+    try asked.expect(5, behind);
+    try testing.expect(!engine.hasRunningScript(page.agent));
+    // A detached one is its owner's to end, and below a script the collector's to take.
+    engine.destroyWindowRealm(asked.realms[1], .navigable_destroyed);
+    asked.ask();
+    try testing.expectEqual(.now, asked.answers[1][0]);
+    try fixture.ok(page.realm, "ask(); 'ok'");
+    try testing.expectEqual(.leave, asked.answers[1][0]);
 }

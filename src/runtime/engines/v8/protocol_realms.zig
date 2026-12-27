@@ -8,6 +8,7 @@
 //! the Window as its global object and gives it what a Window global has.
 
 const std = @import("std");
+const invariant = @import("invariant");
 const runtime = @import("runtime");
 const engine = @import("engine");
 
@@ -1081,17 +1082,67 @@ fn isEnding(ending_realms: ?*const EndingRealm, realm: Context) bool {
 /// page, when the collector takes it or when its host ends it again (its
 /// Browser's end). No realm's end ends a popup's realm: it is no realm's
 /// child.
+///
+/// Below a script none ends (GitHub #1842). A function runs to its end whatever
+/// happens to its realm, and whoever called it goes on behind it with the
+/// realm's Window, its wrappers and its context: all of them go with the realm.
+/// So it is detached there, which leaves it whole until nothing of its stands.
+/// Who closes a page or ends its Browser frees what is the page's beside its
+/// realm, and nothing here keeps that: it asks first (`engine.hasRunningScript`)
+/// and waits for the end of the task. One that does not is stopped here, by
+/// name, before the first read of what was freed.
 pub fn destroyWindowRealm(realm: Context, how: engine.WindowRealmEnd) void {
     // Its agent current for the end's engine calls (`AgentEntry`).
     const agent_entry = AgentEntry.of(realm);
     defer agent_entry.leave();
-    if (stateOf(realm)) |state| {
-        if ((state.parent != null or state.auxiliary) and state.detached == null) switch (how) {
-            .navigable_destroyed => return detach(realm, state),
-            .global_detached => if (state.window_proxy_handed_on) return detach(realm, state),
-        };
+    switch (endingOf(realm, how)) {
+        .now => endRealm(realm, how),
+        .detach => detach(realm, stateOf(realm).?),
+        .leave => {},
+        .refuse => endedBelowAScript(how),
     }
-    endRealm(realm, how);
+}
+
+/// What `destroyWindowRealm` does with a realm where it is asked to.
+pub const Ending = enum {
+    /// It ends.
+    now,
+    /// It is detached (`detach`).
+    detach,
+    /// It is detached already, and a script stands that may be its own: the
+    /// collector takes it once nothing of its stands.
+    leave,
+    /// Its page is closed, or its Browser ends, below a script.
+    refuse,
+};
+
+/// `realm`'s agent is current.
+pub fn endingOf(realm: Context, how: engine.WindowRealmEnd) Ending {
+    const state = stateOf(realm) orelse return .now;
+    if ((state.parent != null or state.auxiliary) and state.detached == null) switch (how) {
+        .navigable_destroyed => return .detach,
+        .global_detached, .page_closed, .browser_ended => if (state.window_proxy_handed_on) return .detach,
+    };
+    if (!standsBelowAScript(state.isolate)) return .now;
+    return switch (how) {
+        .global_detached, .navigable_destroyed => if (state.detached == null) .detach else .leave,
+        .page_closed, .browser_ended => .refuse,
+    };
+}
+
+/// engine.hasRunningScript, of an agent that is current.
+fn standsBelowAScript(isolate: *ffi.Isolate) bool {
+    return @import("protocol_scripts.zig").hasPreparedScript(isolate) or ffi.v8_Isolate_HasJavaScriptOnStack(isolate);
+}
+
+/// A site of its own for each, for a crash report says the site.
+fn endedBelowAScript(how: engine.WindowRealmEnd) noreturn {
+    @branchHint(.cold);
+    switch (how) {
+        .page_closed => invariant.fail(@src(), "a page was closed below a script of its agent, and not at the end of the task"),
+        .browser_ended => invariant.fail(@src(), "a Browser ended below a script of its agent"),
+        .global_detached, .navigable_destroyed => invariant.fail(@src(), "a realm that is only detached below a script was refused"),
+    }
 }
 
 /// A realm's agent entered for its detach or end when it is not the thread's
@@ -1170,8 +1221,9 @@ fn detach(realm: Context, state: *WindowRealmState) void {
     // Its world realms end now (protocol_worlds.zig): Blink disposes every
     // world's context of a frame at its navigation or removal
     // (WindowProxyManager::ClearForNavigation, ClearForClose), and no world
-    // realm is made for a detached realm.
-    @import("protocol_worlds.zig").destroyWorldRealms(realm);
+    // realm is made for a detached realm. Below a script, which may be a
+    // world's, they end with this one (`destroyWindowRealm`).
+    if (!standsBelowAScript(state.isolate)) @import("protocol_worlds.zig").destroyWorldRealms(realm);
 
     // A child already detached - its iframe was removed before this realm's
     // document went - is left as it is: it ends when the collector takes it,
@@ -1515,7 +1567,7 @@ fn endRealm(realm: Context, how: engine.WindowRealmEnd) void {
     const handed_on = if (state) |s| s.window_proxy_handed_on else false;
     if (isLive(context) and !(detached != null and handed_on)) switch (if (detached != null) .navigable_destroyed else how) {
         // Break the link, unless a later realm already took the proxy over.
-        .global_detached => if (state == null or !state.?.window_proxy_handed_on) ffi.v8_Context_DetachGlobal(context),
+        .global_detached, .page_closed, .browser_ended => if (state == null or !state.?.window_proxy_handed_on) ffi.v8_Context_DetachGlobal(context),
         // Blink's DisposeContext(kFrameIsDetached) leaves the global
         // attached: script that holds a removed frame's WindowProxy still
         // reads its own properties - `self`, `frames`, `globalThis` - and
