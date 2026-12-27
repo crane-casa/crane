@@ -861,7 +861,10 @@ pub const Browser = struct {
             if (config.away) |away| away.local_storage.serve(user_agent_storage);
             if (user_agent_storage.shared) (try scope.of(@import("dom").storage_events.Relay)).hearIn(user_agent_storage, scope, event_loop.taskSink());
         }
-        if (config.away) |away| away.permissions.serve(try scope.of(@import("permissions").BrowserStore));
+        if (config.away) |away| {
+            away.permissions.serve(try scope.of(@import("permissions").BrowserStore));
+            try away.broadcast_channels.serve(try scope.of(@import("dom").broadcast_channels.Registry));
+        }
         // The Browser's network: its connections, its TLS options, its
         // WebSocket gate - every request of its realms carries it. A
         // Profile's when the Browser shares one, configured at the start

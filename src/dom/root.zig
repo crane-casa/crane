@@ -70,6 +70,8 @@ pub const message_ports = @import("message_ports.zig");
 /// message queues and entanglement MessagePort and a worker's implicit
 /// ports share.
 pub const port_channels = @import("port_channels.zig");
+pub const broadcast_channels = @import("broadcast_channels.zig");
+pub const broadcast_away = @import("broadcast_away.zig");
 /// HTML 2.7's transfer steps and transfer-receiving steps of every
 /// transferable platform object, as the one step every carrier of a
 /// transfer list runs.
