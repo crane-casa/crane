@@ -59,6 +59,7 @@
 //! Spec: https://html.spec.whatwg.org/multipage/iframe-embed-object.html#the-embed-element
 
 const std = @import("std");
+const platform = @import("platform");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const engine = @import("engine");
@@ -652,6 +653,9 @@ fn objectResponse(content: *Content, response: *const ResponseSummary) void {
             // "Destroy a child navigable given the object element. Apply the
             // image sniffing rules to determine the type of the image. The
             // object element represents the specified image."
+            // An image that cannot be shown is a load that failed: Chrome 160 and Safari 27.3 fire error at the object and show its children, and Firefox
+            // 162 shows them with no event. (Where nothing decodes images none is looked at.)
+            if (response.image == null and platform.capabilities.image_decoding != .unsupported) return loadFailed(content);
             destroyNavigable(content);
             setRepresents(content, .image);
             show(content, response.image);

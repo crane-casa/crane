@@ -1,6 +1,7 @@
 //! An object or an embed that shows a picture is as large as the picture (HTML 15.4.1; GitHub #1298): it was 300 by 150, whatever it showed.
 //!
-//! Asked of Chrome 160, Firefox 162 and Safari 27.3, which agree on each row.
+//! Asked of Chrome 160, Firefox 162 and Safari 27.3, which agree on each size. A picture that cannot be read leaves the object's children to be shown in all three; Firefox
+//! fires no event for it.
 const std = @import("std");
 const testing = std.testing;
 const platform = @import("platform");
@@ -24,7 +25,7 @@ fn sizes() !void {
         \\    e.width = 30; is(name + ' with a width', size(e), '30 by 20'); e.removeAttribute('width');
         \\    at = loaded(e); e[address] = small; await at; is(name + ', another picture', size(e), '20 by 20'); e.remove();
         \\  }
-        \\  const gone = document.createElement('object'); gone.data = 'data:text/x-nothing,'; gone.append('X'); document.body.append(gone); await new Promise((done) => setTimeout(done)); is('its own contents', String(gone.getBoundingClientRect().width < 40), 'true');
+        \\  const bad = document.createElement('object'); bad.data = 'data:image/png;base64,AAAA'; bad.append('X'); const at = loaded(bad); document.body.append(bad); is('a damaged picture', await at, 'error'); is('its contents', String(bad.getBoundingClientRect().width < 40), 'true');
         \\  said = off.join('\n') || 'ok';
         \\})().catch((e) => { said = String(e && e.stack || e); });
     );
