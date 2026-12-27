@@ -11,6 +11,10 @@ fn start(what: []const u8) !platform.PageProcess {
     return platform.startPageProcess(&.{ .program = .from(fixture), .arguments = .from(&.{platform.Str.from(what)}) });
 }
 
+fn say(channel: platform.PageChannel, bytes: []const u8) !void {
+    try testing.expectEqual(bytes.len, try platform.pageChannelWrite(channel, .from(bytes), .empty, true));
+}
+
 /// Until the other end closes.
 fn readAll(channel: platform.PageChannel, buffer: []u8) ![]u8 {
     var have: usize = 0;
@@ -104,6 +108,22 @@ fn openInOne(open: *[64]u8) !void {
     defer platform.pageChannelClose(process.channel);
     defer _ = platform.waitPageProcess(process.id);
     try testing.expectEqual(open.len, (try readAll(process.channel, open)).len);
+}
+
+test "who asks all of the browser's processes to end is answered by the browser: a page's process goes on until its channel closes" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const process = try start("echo");
+    defer platform.pageChannelClose(process.channel);
+    // It has said something, so its start is over.
+    var buffer: [8]u8 = undefined;
+    try say(process.channel, "up");
+    try testing.expectEqual(2, try platform.pageChannelRead(process.channel, buffer[0..2]));
+    // Ctrl-C and Ctrl-\ in a terminal, a terminal that goes away, a service manager.
+    for ([_]std.c.SIG{ .INT, .QUIT, .HUP, .TERM }) |signal| try testing.expectEqual(0, std.c.kill(@intCast(process.id), signal));
+    try say(process.channel, "here");
+    try testing.expectEqualStrings("here", try readAll(process.channel, buffer[0..4]));
+    platform.pageChannelShutdown(process.channel);
+    try testing.expectEqual(platform.PageProcessEnd{ .how = .exited, .code = 7 }, platform.waitPageProcess(process.id));
 }
 
 test "where memory is out, Linux ends a page's process before the browser's" {

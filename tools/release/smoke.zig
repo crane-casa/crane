@@ -17,6 +17,10 @@
 //! run in a page, as every `page.evaluate()` of Puppeteer and Playwright does
 //! (`Client`), and so has an MCP client of a second start (`evaluatesOverMcp`).
 //!
+//! A third start gives every page a process of its own (`--process-per-tab`, GitHub
+//! #691), and kills them all as the system's memory killer does: the browser and its
+//! client's connection go on, and a page is loaded again (`runProcesses`).
+//!
 //! `zig build crane-smoke` does all of it with the release crane that the build
 //! makes, and says what did not pass. By hand, on any program:
 //! `zig run -lc --dep cdp_ws -Mroot=tools/release/smoke.zig -Mcdp_ws=tools/perf_bench/cdp.zig -- <crane>`.
@@ -74,6 +78,11 @@ const Client = struct {
     io: Io,
     port: u16,
     right: bool = false,
+    /// The browser whose pages' processes it kills then, all of them; null: it kills none.
+    kills_pages_of: ?std.posix.pid_t = null,
+    pages_killed: usize = 0,
+    /// The page was loaded again after that and answered right, and so did a new one.
+    came_back: bool = false,
     /// Why it got no answer.
     failure: ?[]const u8 = null,
     over: std.atomic.Value(bool) = .init(false),
@@ -93,16 +102,46 @@ const Client = struct {
         try ws.connect(client.io, client.port, try cdp_ws.browserPath(arena, client.io, client.port));
         defer ws.close();
         var session: cdp_ws.Session = .{ .ws = ws, .gpa = arena };
+        const page_session = try newPage(arena, &session);
+        client.right = try evaluatesRight(arena, &session, page_session);
+        if (!client.right) client.failure = "another answer";
+        const browser = client.kills_pages_of orelse return;
+        client.pages_killed = try killChildren(arena, client.io, browser);
+        // Its process has gone, and the tab waits to be loaded again.
+        _ = try session.call("Page.navigate", "{\"url\":\"data:text/html,<p>again\"}", page_session);
+        client.came_back = try evaluatesRight(arena, &session, page_session) and try evaluatesRight(arena, &session, try newPage(arena, &session));
+    }
+
+    /// A new page, and the id of a session with it.
+    fn newPage(arena: Allocator, session: *cdp_ws.Session) ![]const u8 {
         const target = try cdp_ws.resultString(arena, try session.call("Target.createTarget", "{\"url\":\"about:blank\"}", null), "targetId");
         const attach = try std.fmt.allocPrint(arena, "{{\"targetId\":{f},\"flatten\":true}}", .{std.json.fmt(target, .{})});
-        const page_session = try cdp_ws.resultString(arena, try session.call("Target.attachToTarget", attach, null), "sessionId");
+        return cdp_ws.resultString(arena, try session.call("Target.attachToTarget", attach, null), "sessionId");
+    }
+
+    fn evaluatesRight(arena: Allocator, session: *cdp_ws.Session, page_session: []const u8) !bool {
         const global = try session.call("Runtime.evaluate", "{\"expression\":\"globalThis\"}", page_session);
         const object = objectId(try std.json.parseFromSliceLeaky(std.json.Value, arena, global, .{})) orelse return error.NoObject;
         const answer = try session.call("Runtime.callFunctionOn", try std.fmt.allocPrint(arena, call_params, .{std.json.fmt(object, .{})}), page_session);
-        client.right = std.mem.indexOf(u8, answer, "\"value\":42") != null;
-        if (!client.right) client.failure = "another answer";
+        return std.mem.indexOf(u8, answer, "\"value\":42") != null;
     }
 };
+
+/// Every process that `parent` has started: SIGKILL, which is what the system's memory
+/// killer sends. How many there were.
+fn killChildren(arena: Allocator, io: Io, parent: std.posix.pid_t) !usize {
+    const pids = try childrenOf(arena, io, parent);
+    for (pids) |pid| std.posix.kill(pid, .KILL) catch {};
+    return pids.len;
+}
+
+fn childrenOf(arena: Allocator, io: Io, parent: std.posix.pid_t) ![]const std.posix.pid_t {
+    const listed = try std.process.run(arena, io, .{ .argv = &.{ "pgrep", "-P", try std.fmt.allocPrint(arena, "{d}", .{parent}) } });
+    var pids: std.ArrayList(std.posix.pid_t) = .empty;
+    var lines = std.mem.tokenizeScalar(u8, listed.stdout, '\n');
+    while (lines.next()) |line| try pids.append(arena, try std.fmt.parseInt(std.posix.pid_t, line, 10));
+    return pids.items;
+}
 
 fn objectId(answer: std.json.Value) ?[]const u8 {
     var at = answer;
@@ -332,11 +371,22 @@ pub fn crashInScript(gpa: Allocator, io: Io, options: ScriptCrashOptions) !Scrip
     return .{ .status = status, .problem = traceProblem(text) };
 }
 
-pub fn run(gpa: Allocator, io: Io, prefix: []const []const u8, binary: []const u8, log_path: []const u8) !Result {
+/// The program served a page and a client, and stopped on Ctrl-C.
+const Served = struct {
+    ran: bool,
+    client: Client,
+    exit_status: ?u8,
+    /// OWNED: what it printed.
+    text: []u8,
+};
+
+fn serve(gpa: Allocator, io: Io, prefix: []const []const u8, binary: []const u8, own_flags: []const []const u8, log_path: []const u8) !Served {
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(gpa);
     try argv.appendSlice(gpa, prefix);
-    try argv.appendSlice(gpa, &.{ binary, "--remote-debugging-port=0", "--mcp-port=0", page });
+    try argv.appendSlice(gpa, &.{ binary, "--remote-debugging-port=0", "--mcp-port=0" });
+    try argv.appendSlice(gpa, own_flags);
+    try argv.append(gpa, page);
 
     var log = try Io.Dir.cwd().createFile(io, log_path, .{ .truncate = true, .read = true });
     defer log.close(io);
@@ -364,7 +414,7 @@ pub fn run(gpa: Allocator, io: Io, prefix: []const []const u8, binary: []const u
         status = exitedAlready(pid);
         if (status != null) break;
     }
-    var client: Client = .{ .gpa = gpa, .io = io, .port = port orelse 0 };
+    var client: Client = .{ .gpa = gpa, .io = io, .port = port orelse 0, .kills_pages_of = if (own_flags.len == 0) null else pid };
     const asking: ?std.Thread = if (port != null) try .spawn(.{}, Client.run, .{&client}) else null;
     waited_ms = 0;
     while (asking != null and !client.over.load(.acquire) and waited_ms < ready_timeout_s * 1000) : (waited_ms += 50) try io.sleep(.fromMilliseconds(50), .awake);
@@ -382,20 +432,62 @@ pub fn run(gpa: Allocator, io: Io, prefix: []const []const u8, binary: []const u
     // The program has ended, and its connection with it.
     if (asking) |thread| thread.join();
     const text = try readLog(gpa, io, log_path);
-    defer gpa.free(text);
+    return .{ .ran = ran or sawRan(text), .client = client, .exit_status = status, .text = text };
+}
+
+pub fn run(gpa: Allocator, io: Io, prefix: []const []const u8, binary: []const u8, log_path: []const u8) !Result {
+    const served = try serve(gpa, io, prefix, binary, &.{}, log_path);
+    defer gpa.free(served.text);
     const mcp_log = try std.fmt.allocPrint(gpa, "{s}.mcp", .{log_path});
     defer gpa.free(mcp_log);
     const program = try Io.Dir.cwd().readFileAlloc(io, binary, gpa, .limited(4 << 30));
     defer gpa.free(program);
     return .{
         .foreign_libraries = try foreignLibraries(gpa, program),
-        .ran = ran or sawRan(text),
-        .evaluated_by_devtools = client.right,
+        .ran = served.ran,
+        .evaluated_by_devtools = served.client.right,
         .evaluated_by_mcp = try evaluatesOverMcp(gpa, io, prefix, binary, mcp_log),
-        .exit_status = status,
-        .snapshot = !startedWithoutSnapshot(text),
-        .banner = try gpa.dupe(u8, bannerOf(text)),
+        .exit_status = served.exit_status,
+        .snapshot = !startedWithoutSnapshot(served.text),
+        .banner = try gpa.dupe(u8, bannerOf(served.text)),
     };
+}
+
+/// The program with a process for each page (GitHub #691).
+pub const Processes = struct {
+    ran: bool,
+    evaluated: bool,
+    /// How many processes there were to kill: a page's each, and one that waits for the next.
+    killed: usize,
+    /// The browser and the client's connection went on, and pages came again.
+    came_back: bool,
+    exit_status: ?u8,
+    snapshot: bool,
+    /// Why the client got no further.
+    failure: ?[]const u8,
+
+    pub fn passed(p: Processes) bool {
+        return p.ran and p.evaluated and p.killed >= 2 and p.came_back and p.snapshot and p.exit_status != null and p.exit_status.? == 0;
+    }
+};
+
+pub fn runProcesses(gpa: Allocator, io: Io, binary: []const u8, log_path: []const u8) !Processes {
+    const served = try serve(gpa, io, &.{}, binary, &.{"--process-per-tab"}, log_path);
+    defer gpa.free(served.text);
+    const client = served.client;
+    return .{ .ran = served.ran, .evaluated = client.right, .killed = client.pages_killed, .came_back = client.came_back, .exit_status = served.exit_status, .snapshot = !startedWithoutSnapshot(served.text), .failure = client.failure };
+}
+
+pub fn wordsOfProcesses(gpa: Allocator, p: Processes) ![]u8 {
+    return std.fmt.allocPrint(gpa, "with a process for each page: {s}, an evaluation {s}, {d} processes killed, {s}{s}{s}; exit status after SIGINT: {?d}", .{
+        if (p.ran) "ran 42" else "NO ran 42",
+        if (p.evaluated) "answered right" else "NOT ANSWERED RIGHT",
+        p.killed,
+        if (p.came_back) "the pages came back" else "the pages DID NOT COME BACK",
+        if (p.failure == null) "" else ": ",
+        p.failure orelse "",
+        p.exit_status,
+    });
 }
 
 /// Whether the program answers `mcp_messages` right, and then ends with its
@@ -473,12 +565,14 @@ pub fn main(init: std.process.Init) !u8 {
     defer Io.Dir.cwd().deleteTree(io, dir) catch {};
     const log_path = try std.fmt.allocPrint(arena, "{s}/log", .{dir});
     const result = try run(arena, io, &.{}, args[1], log_path);
-    if (!result.passed()) for ([_][]const u8{ "", ".mcp" }) |which| {
+    const processes = try runProcesses(arena, io, args[1], try std.fmt.allocPrint(arena, "{s}.processes", .{log_path}));
+    const passed = result.passed() and processes.passed();
+    if (!passed) for ([_][]const u8{ "", ".mcp", ".processes" }) |which| {
         const text = try readLog(arena, io, try std.fmt.allocPrint(arena, "{s}{s}", .{ log_path, which }));
         std.debug.print("{s}\n", .{text[text.len -| 4000..]});
     };
-    std.debug.print("crane-smoke: {s}: {s}: {s}\n", .{ if (result.passed()) "PASS" else "FAIL", result.banner, try words(arena, result) });
-    return if (result.passed()) 0 else 1;
+    std.debug.print("crane-smoke: {s}: {s}: {s}; {s}\n", .{ if (passed) "PASS" else "FAIL", result.banner, try words(arena, result), try wordsOfProcesses(arena, processes) });
+    return if (passed) 0 else 1;
 }
 
 /// What `--smoke-crash=hot-check` must do in every program that ships
