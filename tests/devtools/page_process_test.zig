@@ -517,6 +517,47 @@ test "a client that holds the requests of pages in two processes knows them apar
     try one.expect(client, loaded ++ "document.body.textContent)", "two");
 }
 
+test "a client hears that its session on a page's worker has ended before the news of the page that came, which has a process of its own" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{.{ "/", "page", "" }});
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const client = fixture.client;
+    const tab = try Tab.open(client, allocator);
+    defer tab.deinit();
+    try tab.navigateIn(client, site, "/");
+    try tab.expect(client, loaded ++ "'loaded')", "loaded");
+    (try send(client, "Page.enable", "{}", tab.session)).deinit();
+    (try send(client, "Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":false,\"flatten\":true}", tab.session)).deinit();
+    for (0..4) |_| {
+        try tab.expect(client, "globalThis.w = new Worker(URL.createObjectURL(new Blob([\"postMessage('in')\"]))); new Promise((r) => w.onmessage = (e) => r(e.data))", "in");
+        const attached = try client.waitEventOn("Target.attachedToTarget", tab.session);
+        defer attached.deinit();
+        const worker = cdp.stringAt(attached.value, "params.sessionId").?;
+        // What the page's process says comes on a thread of its own, and the one that ends the session has much to do.
+        var command: [256]u8 = undefined;
+        var params: [80]u8 = undefined;
+        try client.sendText(try tab.commandText(&command, 9001, "Page.navigate", try std.fmt.bufPrint(&params, "{{\"url\":\"http://127.0.0.1:{d}/\"}}", .{site.listener.port()})));
+        for (0..400) |_| try client.sendText("{\"id\":9002,\"method\":\"Target.getTargets\"}");
+        (try client.waitEventOn("Page.loadEventFired", tab.session)).deinit();
+        (try send(client, "Browser.getVersion", "{}", "")).deinit();
+        var ended: ?usize = null;
+        var came: ?usize = null;
+        for (client.queued.items, 0..) |text, i| {
+            const message = try std.json.parseFromSlice(std.json.Value, allocator, text, .{});
+            defer message.deinit();
+            const method = cdp.stringAt(message.value, "method") orelse continue;
+            if (std.mem.eql(u8, method, "Target.detachedFromTarget") and std.mem.eql(u8, cdp.stringAt(message.value, "params.sessionId").?, worker)) ended = i;
+            if (std.mem.eql(u8, method, "Page.frameNavigated")) came = i;
+        }
+        try testing.expect(ended.? < came.?);
+        for (client.queued.items) |text| allocator.free(text);
+        client.queued.clearRetainingCapacity();
+    }
+}
+
 test "a page in a process of its own is told where it is, by a client's grant that it never asked about" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const allocator = testing.allocator;
