@@ -457,6 +457,17 @@ pub const Text = struct {
         return at;
     }
 
+    /// The last letter that shows something; null where none does.
+    pub fn lastShown(self: *const Text) ?usize {
+        var at = self.own.len;
+        if (self.starts) |starts| while (at != 0 and starts[at - 1] == starts[self.own.len]) : (at -= 1) {};
+        while (at != 0) {
+            at -= 1;
+            if (self.own[at] & 0xC0 != 0x80) return at;
+        }
+        return null;
+    }
+
     /// Whether `at`, in `shown`, is within what is shown for one letter: no line ends there, so that each letter is on one line.
     pub fn isInside(self: *const Text, at: usize) bool {
         const own = self.ownOffset(at);
@@ -488,6 +499,17 @@ pub const Text = struct {
         return .{ .own = own, .shown = try std.mem.concat(allocator, u8, &.{ self.shown, more }), .starts = all.ptr };
     }
 };
+
+test "the last letter of a text that shows something is before those that show nothing" {
+    // ("ß" is shown as "SS", and an accent as nothing.)
+    const whole: Text = .{ .own = "\u{301}a \u{301}\u{DF}\u{301}\u{301}", .shown = "A SS", .starts = &.{ 0, 0, 0, 1, 2, 2, 2, 2, 4, 4, 4, 4, 4 } };
+    for ([_]struct { usize, ?usize }{ .{ 0, null }, .{ 2, null }, .{ 3, 2 }, .{ 4, 3 }, .{ 6, 3 }, .{ 8, 6 }, .{ 10, 6 }, .{ 12, 6 } }) |row| {
+        errdefer std.debug.print("the first {d} bytes\n", .{row[0]});
+        try testing.expectEqual(row[1], whole.part(0, row[0]).lastShown());
+    }
+    try testing.expectEqual(1, Text.same("a\u{DF}").lastShown());
+    try testing.expectEqual(null, Text.same("").lastShown());
+}
 
 test "a part of a text says of its letters what the whole says of them" {
     // ("ß" is shown as "SS", and an accent as nothing.)
