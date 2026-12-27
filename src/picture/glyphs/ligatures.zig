@@ -84,6 +84,15 @@ pub const Ligatures = struct {
         return if (at == 0) null else try bytes.from(script, at);
     }
 
+    /// Whether a text may have one for `letter` and what is behind it.
+    pub fn mayBegin(self: *const Ligatures, letter: u16) bool {
+        for (self.subtables) |data| {
+            const table = bytes.from(data, u16At(data, 2) catch continue) catch continue;
+            if ((covered(table, letter) catch null) != null) return true;
+        }
+        return false;
+    }
+
     /// What the text that begins with `letters` has for the first of them and those behind it.
     pub fn begins(self: *const Ligatures, letters: []const u16) ?Ligature {
         if (letters.len < 2) return null;

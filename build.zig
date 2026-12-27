@@ -3574,9 +3574,10 @@ fn addPictureParts(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
     var modules: [picture_parts.len]*std.Build.Module = undefined;
     // For the tests, and in the judge's own mode for its program.
     for ([_]?std.builtin.OptimizeMode{ null, .ReleaseSafe }) |mode| {
+        const checks = if (mode == null) invariant else b.createModule(.{ .root_source_file = b.path("src/base/invariant.zig"), .target = target, .optimize = mode });
         for (picture_parts, &modules) |part, *module| {
             module.* = b.createModule(.{ .root_source_file = b.path(part.root), .target = target, .optimize = mode });
-            module.*.addImport("invariant", if (mode == null) invariant else b.createModule(.{ .root_source_file = b.path("src/base/invariant.zig"), .target = target, .optimize = mode }));
+            module.*.addImport("invariant", checks);
             for (part.imports) |name| for (picture_parts, modules) |other, its| {
                 if (std.mem.eql(u8, other.name, name)) break module.*.addImport(name, its);
             } else std.debug.panic("src/picture: {s} imports {s}, which is no part before it", .{ part.name, name });

@@ -327,6 +327,13 @@ pub fn textLook(source: *Source, picturing: *Picturing, scratch: Allocator, elem
     out.color = box_picture.color.used(style, ._webkit_text_fill_color);
     out.stroke = try box_picture.lengths.of(scratch, style.get(._webkit_text_stroke_width), 0) orelse 0;
     if (out.stroke > 0) out.stroke_color = box_picture.color.used(style, ._webkit_text_stroke_color);
+    out.gaps = switch (style.keyword(.text_decoration_skip_ink)) {
+        .none => .none,
+        .all => .all,
+        else => .letters,
+    };
+    out.may_embolden = style.keyword(.font_synthesis_weight) != .none;
+    out.may_lean = style.keyword(.font_synthesis_style) != .none;
     try shadowsOf(picturing, scratch, style);
     try linesOf(source, picturing, scratch, element, style, pseudo != null);
     if (picturing.shadows.items.len != 0) {

@@ -17,6 +17,7 @@
 pub const Font = @import("font.zig").Font;
 pub const Look = @import("outline.zig").Look;
 pub const Outline = @import("outline.zig").Outline;
+pub const Ligature = @import("ligatures.zig").Ligature;
 pub const Mask = @import("coverage.zig").Mask;
 pub const cover = @import("coverage.zig").cover;
 pub const Masks = @import("masks.zig").Masks;

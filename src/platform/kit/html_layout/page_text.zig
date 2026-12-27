@@ -1086,11 +1086,6 @@ pub const Drawn = struct {
         return .{ .text = box_tree.shownOf(asked.tree, asked.reader, index), .style = asked.tree.get(index).style, .lines = lines };
     }
 
-    /// `next` begins at the first letter again.
-    pub fn rewind(self: *Drawn) void {
-        self.* = .{ .text = self.text, .style = self.style, .lines = self.lines };
-    }
-
     pub fn next(self: *Drawn) ?Letter {
         while (true) {
             if (self.line == self.lines.len) return null;

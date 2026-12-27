@@ -299,11 +299,23 @@ fn make(set: *Set, asked: Asked, entry: *Known.Entry) Allocator.Error!?*Record {
             const face = described.faceAt(place) orelse continue;
             const font = face.font orelse continue;
             const letters = font.letters orelse continue;
-            const advances = try letters.at(try axesIn(arena, face, &described.faces[place].matching, asked.axes));
+            const matching = &described.faces[place].matching;
+            var axes = try axesIn(arena, face, matching, asked.axes);
+            const advances = try letters.at(axes);
             if (letters.has_sizes) entry.sized = true;
             try loaded.ensureUnusedCapacity(arena, 1);
             try faces.append(arena, try layoutFace(arena, face, font, advances, described.faces[place].ranges, behind));
-            faces.items[faces.items.len - 1].ligatures = asked.ligatures;
+            const own = &faces.items[faces.items.len - 1];
+            own.ligatures = asked.ligatures;
+            axes.settings = try arena.dupe(platform.FontAxes.Setting, axes.settings);
+            own.axes = axes;
+            // (600 is where a text counts as bold in Blink, Gecko and WebKit.)
+            own.wants_bold = view.weight >= 600 and matching.weight.high() < 600;
+            if (matching.style.axis == .oblique and matching.style.range.low() == 0 and matching.style.range.high() == 0) own.wants_lean = switch (view.style) {
+                .normal => 0,
+                .italic => 14,
+                .oblique => |angle| angle,
+            };
             loaded.appendAssumeCapacity(font.retain());
         }
         // (Behind its own faces, before which it would be a font that nobody has.)

@@ -2744,6 +2744,13 @@ pub const LayoutFace = struct {
     /// The style takes the ligatures of the font: letter-spacing, font-variant-ligatures
     /// and font-feature-settings say no (but to those that are required).
     ligatures: bool = true,
+    /// Where the style puts the axes of a variable font, which `advances` are of, and what
+    /// the style asks for that the font has not got: letters that are bolder, and that
+    /// lean to the right by so many degrees. For who draws them (`displayList`): as wide as
+    /// the font's own they are both.
+    axes: FontAxes = .{},
+    wants_bold: bool = false,
+    wants_lean: f32 = 0,
 
     pub const Range = struct {
         first: u21,
@@ -2761,7 +2768,7 @@ pub const LayoutFace = struct {
 
     /// Whether a text is as wide in the two, and its lines as high.
     pub fn eql(a: *const LayoutFace, b: *const LayoutFace) bool {
-        if (a.advances != b.advances or a.behind != b.behind or a.ligatures != b.ligatures or a.ranges.len != b.ranges.len) return false;
+        if (a.advances != b.advances or a.behind != b.behind or a.ligatures != b.ligatures or a.wants_bold != b.wants_bold or a.wants_lean != b.wants_lean or a.ranges.len != b.ranges.len) return false;
         inline for (.{ "scale", "ascent", "descent", "line_gap", "x_height", "cap_height" }) |length| if (@field(a, length) != @field(b, length)) return false;
         for (a.ranges, b.ranges) |range, other| if (range.first != other.first or range.last != other.last) return false;
         return true;
@@ -3051,6 +3058,19 @@ pub const TextLook = extern struct {
     shadow_count: u32 = 0,
     /// The first is on top.
     shadows: ?[*]const TextShadow = null,
+    /// `text-decoration-skip-ink`: the lines under and over it have gaps where a letter goes through them.
+    gaps: Gaps = .letters,
+    /// `font-synthesis-weight` and `-style`: letters are made bolder, or lean, where no font has them so.
+    may_embolden: bool = true,
+    may_lean: bool = true,
+
+    pub const Gaps = enum(u8) {
+        none,
+        /// But at ideographs and kana, most of which go through (`auto`).
+        letters,
+        all,
+        _,
+    };
 };
 
 pub const TextLine = extern struct {

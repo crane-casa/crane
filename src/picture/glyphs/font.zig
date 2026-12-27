@@ -101,6 +101,15 @@ pub const Font = struct {
         return if (found.glyph < self.glyph_count) found else null;
     }
 
+    /// Whether it is a variable font with this axis.
+    pub fn hasAxis(self: *const Font, tag: *const [4]u8) bool {
+        const fvar = self.table("fvar") catch return false;
+        const start: usize = bytes.u16At(fvar, 4) catch return false;
+        const size: usize = bytes.u16At(fvar, 10) catch return false;
+        for (0..self.place.count) |i| if (std.mem.eql(u8, bytes.some(fvar, start + i * size, 4) catch return false, tag)) return true;
+        return false;
+    }
+
     /// How wide letter `glyph` is, in em.
     pub fn advanceOf(self: *const Font, glyph: u16) f32 {
         if (self.metrics == 0) return 0;
