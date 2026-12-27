@@ -1529,6 +1529,10 @@ pub const AgentFetches = struct {
     /// (dom.agent_fetches.of), and read by each fetch as it starts. Null:
     /// none, the check's fallback.
     script_parser: ?@import("orb.zig").ScriptParser = null,
+    /// What ends the waits of this agent's blocking fetches (FetchOptions.
+    /// blocking): the agent's owner's, which outlives the agent, given as the
+    /// agent begins. Null for an agent that nobody ends from another thread.
+    blocking: ?*@import("../internal/blocking_wait.zig").BlockingWait = null,
 
     /// A body arriving through a relay another thread writes: what this
     /// agent's loop drains into its source each turn. The source's producer:
