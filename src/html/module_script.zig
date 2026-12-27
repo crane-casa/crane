@@ -36,6 +36,8 @@ const interfaces = @import("interfaces");
 const webidl = @import("webidl");
 const fetch = @import("fetch");
 const script_request = @import("script_request.zig");
+const script_parse = @import("script_parse.zig");
+const ScriptParse = script_parse.Parse;
 const engine = @import("engine");
 const dictionaries = @import("dictionaries");
 const import_map = @import("dom").import_map;
@@ -383,11 +385,20 @@ pub fn createJavaScriptModuleScript(
     start: engine.SourcePosition,
     base_url: []const u8,
 ) !*ModuleScript {
+    return createJavaScriptModuleScriptFrom(env, source, start, base_url, null);
+}
+
+/// The same. `parse`: another thread's of `source`, a fetched one, which has stopped.
+fn createJavaScriptModuleScriptFrom(env: *const Environment, source: []const u8, start: engine.SourcePosition, base_url: []const u8, parse: ?ScriptParse) !*ModuleScript {
     if (!supported) return error.NotSupported;
     const script = try ModuleScript.create(env.allocator, env.realm(), base_url, env.fetch_options);
     errdefer script.destroy();
 
-    switch (try engine.parseModule(env.realm(), source, start, base_url, script)) {
+    const result = if (parse) |its|
+        try engine.parseStreamedModule(env.realm(), source, its.stream, base_url, script)
+    else
+        try engine.parseModule(env.realm(), source, start, base_url, script);
+    switch (result) {
         .record => |record| script.record = record,
         .parse_error => |parse_error| script.parse_error = parse_error,
     }
@@ -725,7 +736,7 @@ fn fetchAndCreate(env: *const Environment, url: []const u8, module_type: ModuleT
 
     // The same response steps as the async loader, including a response's
     // Referrer-Policy for subsequent static and dynamic imports.
-    return createFromResponse(env, url, module_type, response);
+    return createFromResponse(env, url, module_type, response, null);
 }
 
 /// Room for a MIME type essence: a longer one parses as failure.
@@ -1657,10 +1668,13 @@ pub const AsyncModuleLoader = struct {
         waiters: std.ArrayListUnmanaged(Waiter) = .empty,
         transport: ?*fetch.algorithms.AsyncFetch = null,
         outcome: ?fetch.algorithms.FetchResult = null,
+        /// Another thread's parse of the response's body (`beginParse`): the module is delivered when it has stopped.
+        parse: ?ScriptParse = null,
         task_queued: bool = false,
 
         fn destroy(self: *SingleFetch) void {
             if (self.transport) |transport| transport.terminate();
+            if (self.parse) |parse| parse.release();
             if (self.outcome) |*outcome| outcome.deinit();
             self.waiters.deinit(self.allocator);
             self.allocator.free(self.key);
@@ -1716,8 +1730,32 @@ pub const AsyncModuleLoader = struct {
             self.outcome = outcome catch null;
             const loader = self.loader orelse return self.destroy();
             if (loader.env.realm().getOptionalEventLoop() == null) return loader.discard();
-            // Fetch "queue a fetch task": a global task on the networking task
-            // source given the fetch client's global (lane queuetask1).
+            if (!self.beginParse(loader.env.realm())) self.queueDelivery(loader);
+        }
+
+        /// Another thread parses the module, if it is a large one (script_parse.zig): the page's thread goes on meanwhile, and makes its record of that parse.
+        /// Whether one does. Blink parses modules off its thread too (bindings/core/v8/script_streamer.cc), and Gecko (dom/script/ModuleLoaderBase.cpp).
+        fn beginParse(self: *SingleFetch, realm: runtime.Context) bool {
+            if (self.module_type != .javascript) return false;
+            const outcome = self.outcome orelse return false;
+            const text = javaScriptOf(outcome.response) orelse return false;
+            // What it is parsed from here is its UTF-8 decoding, and the two are one text only where the body is UTF-8.
+            if (text.len < script_parse.shortest or !std.unicode.utf8ValidateSlice(text)) return false;
+            self.parse = ScriptParse.begin(realm, .module, text, .{ .context = self, .steps = parsed });
+            return self.parse != null;
+        }
+
+        /// The parse has stopped. (Whoever ended the fetch meanwhile released it, and this is not told: `destroy`.)
+        fn parsed(context: *anyopaque) void {
+            const self: *SingleFetch = @ptrCast(@alignCast(context));
+            const loader = self.loader orelse return self.destroy();
+            if (loader.env.realm().getOptionalEventLoop() == null) return loader.discard();
+            self.queueDelivery(loader);
+        }
+
+        /// Fetch "queue a fetch task": a global task on the networking task
+        /// source given the fetch client's global (lane queuetask1).
+        fn queueDelivery(self: *SingleFetch, loader: *AsyncModuleLoader) void {
             self.task_queued = true;
             runtime.global_tasks.queueRealmGlobalTask(loader.env.realm(), .networking, deliverTask, self, dropTask) catch dropTask(self);
         }
@@ -1746,7 +1784,7 @@ pub const AsyncModuleLoader = struct {
             var env = loader.env;
             env.fetch_options = self.options;
             var script: ?*ModuleScript = null;
-            if (self.outcome) |outcome| script = createFromResponse(&env, self.url, self.module_type, outcome.response);
+            if (self.outcome) |outcome| script = createFromResponse(&env, self.url, self.module_type, outcome.response, self.parse);
             if (script) |created| {
                 if (!env.map.put(self.key, @ptrCast(created))) {
                     created.destroy();
@@ -1829,10 +1867,24 @@ pub const AsyncModuleLoader = struct {
     }
 };
 
+fn hasSucceeded(response: *const fetch.internal.InternalResponse) bool {
+    return response.response_type != .@"error" and response.status >= 200 and response.status < 300;
+}
+
+/// The body of `response`, if a JavaScript module script is made of it (`createFromResponse`).
+fn javaScriptOf(response: *fetch.internal.InternalResponse) ?[]const u8 {
+    if (!hasSucceeded(response)) return null;
+    var essence_buf: EssenceBuffer = undefined;
+    if (!isJavaScriptMimeTypeEssence(mimeEssence(response.header_list.getFirstValue("content-type") orelse "", &essence_buf))) return null;
+    const body = response.body orelse return null;
+    return body.getBytes();
+}
+
 /// HTML fetch-single processResponseConsumeBody, shared by the queued graph
 /// resource delivery. The created record's [[HostDefined]] stays stable.
-fn createFromResponse(env: *const Environment, url: []const u8, module_type: ModuleType, response: *fetch.internal.InternalResponse) ?*ModuleScript {
-    if (response.response_type == .@"error" or response.status < 200 or response.status >= 300) return null;
+/// `parse`: another thread's of its body, a JavaScript module's, which has stopped.
+fn createFromResponse(env: *const Environment, url: []const u8, module_type: ModuleType, response: *fetch.internal.InternalResponse, parse: ?ScriptParse) ?*ModuleScript {
+    if (!hasSucceeded(response)) return null;
     const body = if (response.body) |value| value.getBytes() else "";
     var essence_buf: EssenceBuffer = undefined;
     const essence = mimeEssence(response.header_list.getFirstValue("content-type") orelse "", &essence_buf);
@@ -1882,7 +1934,7 @@ fn createFromResponse(env: *const Environment, url: []const u8, module_type: Mod
         // engine; it is gone. Revisit with the roadmap item "Wasm ESM
         // integration: waiting on engine support".
         .javascript => if (isJavaScriptMimeTypeEssence(essence))
-            createJavaScriptModuleScript(&response_env, body, .{}, base_url) catch null
+            createJavaScriptModuleScriptFrom(&response_env, body, .{}, base_url, parse) catch null
         else
             null,
         .json => blk: {

@@ -429,6 +429,9 @@ pub fn functionDefinitionLocation(_: Context, _: JSValue, _: Allocator) Error!?e
 pub fn parseModule(_: Context, _: []const u8, _: engine.SourcePosition, _: []const u8, _: ?*anyopaque) Error!engine.ParseResult {
     return error.NotSupported;
 }
+pub fn parseStreamedModule(_: Context, _: []const u8, _: *engine.ScriptStream, _: []const u8, _: ?*anyopaque) Error!engine.ParseResult {
+    return error.NotSupported;
+}
 pub fn parseJSONModule(_: Context, _: []const u8, _: []const u8, _: ?*anyopaque) Error!engine.ParseResult {
     return error.NotSupported;
 }
@@ -699,7 +702,7 @@ pub fn parseTextAsScript(_: *Agent, _: []const u8) error{ NotSupported, OutOfMem
 
 /// engine.scriptStream*: no streaming parse here - Fetch parses the whole
 /// text with parseTextAsScript ([ruling orb1-18]). TODO(GH #569): JavaScriptCore has no public streaming parse; JSCheckScriptSyntax over the whole text is its parse.
-pub fn scriptStreamBegin(_: *Agent, _: ?engine.ScriptStreamEnded) error{ NotSupported, Busy, OutOfMemory }!*engine.ScriptStream {
+pub fn scriptStreamBegin(_: *Agent, _: engine.ScriptStreamKind, _: ?engine.ScriptStreamEnded) error{ NotSupported, Busy, OutOfMemory }!*engine.ScriptStream {
     return error.NotSupported;
 }
 // No stream is ever begun here: the rest answer as a parse that found

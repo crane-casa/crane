@@ -3680,7 +3680,7 @@ fn fetchDone(context: *anyopaque, outcome: fetch.algorithms.FetchError!fetch.alg
         if (self.ahead) |ahead| {
             if (ahead.ended) self.parse = ahead.take() else if (awaited) ahead.drop() else return;
         } else if (!awaited) {
-            self.parse = ScriptParse.begin(self.element.ctx, body, .{ .context = self, .steps = bodyParsed });
+            self.parse = ScriptParse.begin(self.element.ctx, .script, body, .{ .context = self, .steps = bodyParsed });
             if (self.parse != null) return;
         }
     } else if (self.ahead) |ahead| {

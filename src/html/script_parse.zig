@@ -1,4 +1,4 @@
-//! A large classic script's text, parsed by a thread of the engine's from the moment it is there until the script runs (GitHub #1369).
+//! A large script's text, a classic one's or a module's, parsed by a thread of the engine's from the moment it is there until the script runs (GitHub #1369).
 //!
 //! HTML has "fetch a classic script" end with "create a classic script", whose ParseScript is the largest part of what most scripts cost before they do
 //! anything. Nothing sees when it happens: a parse error is told when the script runs. So the page's thread hands the text over as soon as the response's body
@@ -33,12 +33,12 @@ pub const Parse = struct {
     agent: *engine.Agent,
     stream: *engine.ScriptStream,
 
-    /// Another thread's parse of `text`, all of it, for a script that will run in a realm of `realm`'s agent; `ended` hears of its end. Null: the script is
+    /// Another thread's parse of `text`, all of it, for a script or a module that will run in a realm of `realm`'s agent; `ended` hears of its end. Null: it is
     /// parsed where it runs, as it is short, the engine has no such parse, or four of them run in the process already.
-    pub fn begin(realm: runtime.Context, text: []const u8, ended: engine.ScriptStreamEnded) ?Parse {
+    pub fn begin(realm: runtime.Context, kind: engine.ScriptStreamKind, text: []const u8, ended: engine.ScriptStreamEnded) ?Parse {
         if (text.len < shortest) return null;
         const agent = realm.agent orelse return null;
-        const stream = engine.scriptStreamBegin(agent, ended) catch return null;
+        const stream = engine.scriptStreamBegin(agent, kind, ended) catch return null;
         const parse: Parse = .{ .agent = agent, .stream = stream };
         engine.scriptStreamPush(stream, text) catch {
             parse.release();
@@ -98,7 +98,7 @@ pub const Ahead = struct {
         for (in(realm)) |other| number = @max(number, other.number + 1);
         self.* = .{ .allocator = allocator, .realm = realm, .document = document, .document_generation = runtime.SlabAllocator.generationOf(document), .entry = entry.retain(), .encoding = encoding, .number = number };
         realm.addObject(.scripts_parsed_ahead, self) catch return self.drop();
-        self.parse = Parse.begin(realm, text, .{ .context = self, .steps = parseEnded });
+        self.parse = Parse.begin(realm, .script, text, .{ .context = self, .steps = parseEnded });
     }
 
     fn parseEnded(context: *anyopaque) void {
@@ -117,7 +117,7 @@ pub const Ahead = struct {
         const text = encoding_sniffing.decode(self.allocator, body.getBytes(), self.encoding) catch return;
         // The parse has its own copy of it.
         defer self.allocator.free(text);
-        self.parse = Parse.begin(realm, text, .{ .context = self, .steps = parseEnded });
+        self.parse = Parse.begin(realm, .script, text, .{ .context = self, .steps = parseEnded });
     }
 
     fn firstWaiting(realm: runtime.Context) ?*Ahead {
