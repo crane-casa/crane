@@ -96,6 +96,11 @@ keeps std.debug.assert's semantics (ReleaseFast: the optimizer's assumption, the
   the std.debug.assert and run-time `unreachable` left, per file and kind, against
   `tools/invariants_baseline.txt`, which only goes down; an alias of std.debug.assert fails.
 
+## Functions that are inline for their speed
+
+A function that is inline for its speed alone is `callconv(hot)` (src/invariant), not `inline fn`: a Debug build then compiles it once and calls it, and a
+release build inlines it as before. One that must be inline says why in a line `// inline: <why>` directly above (`zig build lint-inline`, GitHub #1813).
+
 ## Memory
 
 Four families, four tools:
