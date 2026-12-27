@@ -23,6 +23,8 @@ pub const Harness = struct {
     config: browser_mod.BrowserConfig = .{},
     /// With `.processes` there is no `host`, and `profile` is the browser context's.
     way: @import("page_ways.zig").Way = .threads,
+    /// The test ends those processes itself, by signals (tests/test_runner/runner.zig).
+    ends_on_purpose: bool = false,
     profile: *browser_mod.Profile = undefined,
 
     pub fn start(self: *Harness) !void {
@@ -36,7 +38,7 @@ pub const Harness = struct {
             },
             .processes => {
                 self.profile = try browser_mod.Profile.create(allocator, .{});
-                self.server = try devtools.Server.start(allocator, .{ .page_processes = .{}, .default_profile = self.profile, .context_config = self.config });
+                self.server = try devtools.Server.start(allocator, .{ .page_processes = .{ .arguments = if (self.ends_on_purpose) &.{ "--type=page", "--ends-on-purpose" } else &.{"--type=page"} }, .default_profile = self.profile, .context_config = self.config });
             },
         }
         self.mcp_server = try mcp.server.McpServer.createWith(allocator, self.server, self.options);
