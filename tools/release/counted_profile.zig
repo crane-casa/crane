@@ -13,8 +13,9 @@
 //! A profile names functions, never addresses, and with each the shape of the
 //! function that was counted (LLVM's hash of its flow graph). A function whose
 //! shape is another one today is compiled as without a profile, and one that no
-//! page ran is too: what the profile does not know costs speed and nothing
-//! else. It never changes what a program computes, and no check goes with it.
+//! page ran is too: what the profile does not know costs speed, and where too
+//! much is unknown the build takes more memory and time (GitHub #1841). It never
+//! changes what a program computes, and no check goes with it.
 //!
 //! In its file stands a second thing that the training pages say, for a program
 //! of Linux: which functions run at all, and when. The last link puts those in
@@ -1129,7 +1130,7 @@ fn addDirectory(arena: Allocator, io: Io, path: []const u8, program: Program, ta
 fn reportText(arena: Allocator, profile: Profile, kept: Fit, least: f64) Allocator.Error![]const u8 {
     var text: std.ArrayList(u8) = .empty;
     try text.print(arena, "{d:.1} percent of the counts are of functions that this program has as they were counted: {d} of {d} functions, counted on {s} at {s}\n", .{ kept.percent(), kept.functions_kept, kept.functions, profile.target, profile.commit });
-    if (kept.percent() < least) try text.print(arena, "TOO OLD: less than {d} percent. Too much of Crane has changed since the profile was recorded, which costs speed and nothing else: record it again (docs/releasing.md, \"The counted profile\").\n", .{least});
+    if (kept.percent() < least) try text.print(arena, "TOO OLD: less than {d} percent. Too much of Crane has changed since the profile was recorded. The program is slower for it, and its build can take more: with 78 percent one took 42 GB of memory and 13 minutes at the link in place of 28 GB and 8 (GitHub #1841). Record it again (docs/releasing.md, \"The counted profile\").\n", .{least});
     if (kept.gone.len > 0) try text.print(arena, "the most of the others, in percent of all counts:\n", .{});
     for (kept.gone) |counted| try text.print(arena, "{d:>6.2}  {s}\n", .{ 100.0 * @as(f64, @floatFromInt(counted.total())) / @as(f64, @floatFromInt(kept.counts)), counted.bare[0..@min(counted.bare.len, 150)] });
     return text.items;
@@ -1521,6 +1522,18 @@ test "a build says that its profile is too old when less than nine of ten counts
         try testing.expectEqual(@as(f64, @floatFromInt(c[0])) / 10, counted_bar.percentOf(text).?);
     }
     try testing.expectEqual(null, counted_bar.percentOf("no counted profile: -Dcounted-profile=none\n"));
+}
+
+test "the warning of an old profile says what it can cost the build as well, and one that fits says nothing of it (GitHub #1703)" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const old = try reportText(state.allocator(), small, .{ .functions = 4, .functions_kept = 3, .counts = 1000, .counts_kept = 780, .gone = &.{} }, counted_bar.least_percent);
+    // A measured case, and named as one: it was not every old profile's.
+    for ([_][]const u8{ "The program is slower for it", "its build can take more", "42 GB of memory and 13 minutes at the link in place of 28 GB and 8", "GitHub #1841", "record it again" }) |said|
+        try testing.expect(std.ascii.findIgnoreCase(old, said) != null);
+    const new = try reportText(state.allocator(), small, .{ .functions = 4, .functions_kept = 4, .counts = 1000, .counts_kept = 1000, .gone = &.{} }, counted_bar.least_percent);
+    try testing.expectEqual(null, std.mem.indexOf(u8, new, "slower"));
+    try testing.expectEqual(null, std.mem.indexOf(u8, new, "GB"));
 }
 
 test "a report says its share, and another text says none" {
