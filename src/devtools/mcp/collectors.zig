@@ -19,6 +19,30 @@ pub const default_max_navigations: usize = 3;
 /// that pages write are half of it.
 pub const default_max_bytes: usize = 16 << 20;
 
+/// `value` in `arena`, with everything that it points to.
+pub fn copyIn(arena: Allocator, value: anytype) Allocator.Error!@TypeOf(value) {
+    const T = @TypeOf(value);
+    switch (@typeInfo(T)) {
+        .int, .bool => return value,
+        .optional => return if (value) |its| try copyIn(arena, its) else null,
+        .pointer => |pointer| {
+            if (pointer.size != .slice) @compileError(@typeName(T) ++ " is not copied: whose is what it points to?");
+            if (pointer.child == u8) return arena.dupe(u8, value);
+            const copy = try arena.alloc(pointer.child, value.len);
+            for (value, copy) |one, *its| its.* = try copyIn(arena, one);
+            return copy;
+        },
+        .@"struct" => |structure| {
+            // A std.ArrayList, with room for what is in it.
+            if (@hasField(T, "items") and @hasField(T, "capacity")) return .fromOwnedSlice(try copyIn(arena, value.items));
+            var copy: T = undefined;
+            inline for (structure.field_names) |name| @field(copy, name) = try copyIn(arena, @field(value, name));
+            return copy;
+        },
+        else => @compileError(@typeName(T) ++ " is not copied"),
+    }
+}
+
 /// `T` has `id: u32`, `counted: usize` (0: what the collector has counted for
 /// it), `size(*const T) usize` and `deinit(*T, Allocator)`.
 pub fn Collector(comptime T: type) type {
@@ -164,12 +188,22 @@ pub fn Collector(comptime T: type) type {
             return items.len;
         }
 
-        /// getById: null when no kept navigation has it.
+        /// getById: null when no kept navigation has it. It is the collector's, and there until the page says more: a tool that asks the page
+        /// anything takes `copyOf`.
         pub fn byId(self: *Self, id: u32) ?*T {
             for (self.navigations.items) |navigation| {
                 for (navigation.items) |item| if (item.id == id) return item;
             }
             return null;
+        }
+
+        /// `byId`, in `arena`. The page goes on while a tool waits for an answer of its, and what it brings takes the place of the oldest items:
+        /// what a tool has of a collector across a command is its own (GitHub #1851).
+        pub fn copyOf(self: *Self, arena: Allocator, id: u32) Allocator.Error!?*T {
+            const item = self.byId(id) orelse return null;
+            const copy = try arena.create(T);
+            copy.* = try copyIn(arena, item.*);
+            return copy;
         }
     };
 }
@@ -264,4 +298,62 @@ test "a collector keeps three navigations, ids from 1, and the newest navigation
     try std.testing.expectEqual(@as(usize, 1), (try c.data(arena, true)).len);
     try std.testing.expect(c.byId(2) == null);
     try std.testing.expectEqual(@as(u32, 4), c.byId(4).?.id);
+}
+
+test "a copy of an item has everything that the item points to" {
+    const Hop = struct { url: []const u8, status: ?[]const u8 };
+    const Item = struct {
+        id: u32 = 0,
+        counted: usize = 0,
+        done: bool,
+        hops: []const Hop,
+        names: std.ArrayList([]const u8) = .empty,
+        none: ?[]const u8 = null,
+
+        fn size(_: *const @This()) usize {
+            return 1;
+        }
+
+        fn deinit(self: *@This(), allocator: Allocator) void {
+            for (self.hops) |hop| {
+                allocator.free(hop.url);
+                if (hop.status) |status| allocator.free(status);
+            }
+            allocator.free(self.hops);
+            for (self.names.items) |name| allocator.free(name);
+            self.names.deinit(allocator);
+        }
+    };
+    const allocator = std.testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var c: Collector(Item) = .{ .max_per_navigation = 2 };
+    defer c.deinit(allocator);
+    try std.testing.expect(try c.copyOf(arena, 1) == null);
+    {
+        const hops = try allocator.alloc(Hop, 2);
+        hops[0] = .{ .url = try allocator.dupe(u8, "a"), .status = try allocator.dupe(u8, "301") };
+        hops[1] = .{ .url = try allocator.dupe(u8, "b"), .status = null };
+        const item = try allocator.create(Item);
+        item.* = .{ .done = true, .hops = hops };
+        try item.names.ensureTotalCapacity(allocator, 8);
+        item.names.appendAssumeCapacity(try allocator.dupe(u8, "name"));
+        try c.add(allocator, item);
+    }
+    const copy = (try c.copyOf(arena, 1)).?;
+    // It goes.
+    for (0..2) |_| {
+        const item = try allocator.create(Item);
+        item.* = .{ .done = false, .hops = try allocator.alloc(Hop, 0) };
+        try c.add(allocator, item);
+    }
+    try std.testing.expect(c.byId(1) == null);
+    try std.testing.expect(copy.id == 1 and copy.done and copy.none == null and copy.hops.len == 2);
+    try std.testing.expectEqualStrings("a", copy.hops[0].url);
+    try std.testing.expectEqualStrings("301", copy.hops[0].status.?);
+    try std.testing.expectEqualStrings("b", copy.hops[1].url);
+    try std.testing.expect(copy.hops[1].status == null);
+    try std.testing.expectEqualStrings("name", copy.names.items[0]);
+    try std.testing.expectEqual(1, copy.names.capacity);
 }
