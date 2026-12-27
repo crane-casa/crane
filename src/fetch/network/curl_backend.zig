@@ -923,6 +923,7 @@ pub const Transfer = struct {
             if (network.connectionPool(request.connection_key)) |pool| {
                 self.pool = pool;
                 self.network = network;
+                kit_curl.options.keepConnections(handle, network.keeping.connections);
                 _ = curl.easy_setopt(handle, curl.CURLOPT_SHARE, pool.curlShare());
             }
         }

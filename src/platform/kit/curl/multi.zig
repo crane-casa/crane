@@ -42,6 +42,7 @@ const Msg = extern struct {
 
 extern fn curl_multi_init() ?*CURLM;
 extern fn curl_multi_cleanup(multi_handle: ?*CURLM) c_int;
+extern fn curl_multi_setopt(multi_handle: ?*CURLM, option: c_uint, ...) c_int;
 extern fn curl_multi_add_handle(multi_handle: ?*CURLM, curl_handle: ?*CURL) c_int;
 extern fn curl_multi_remove_handle(multi_handle: ?*CURLM, curl_handle: ?*CURL) c_int;
 extern fn curl_multi_perform(multi_handle: ?*CURLM, running_handles: [*c]c_int) c_int;
@@ -61,6 +62,8 @@ pub const code_ok: c_uint = 0;
 pub const code_out_of_memory: c_uint = 27;
 pub const code_aborted: c_uint = 42;
 const CURLMSG_DONE: c_uint = 1;
+/// CURLMoption CURLMOPT_MAXCONNECTS (CURLOPTTYPE_LONG + 6).
+const CURLMOPT_MAXCONNECTS: c_uint = 6;
 const CURLPAUSE_RECV: c_int = 1 << 0;
 const CURLPAUSE_CONT: c_int = 0;
 /// CURLoption CURLOPT_PIPEWAIT (CURLOPTTYPE_LONG + 237).
@@ -81,9 +84,14 @@ pub const Multi = struct {
     handle: *CURLM,
 
     /// A multi handle, or null when curl cannot make one (out of memory).
-    /// curl's global state must be initialized first.
-    pub fn create() ?Multi {
+    /// curl's global state must be initialized first. A pool that its
+    /// transfers join keeps at most `kept` connections. curl's own number is
+    /// four for each transfer that is running as another ends (lib/conncache.c
+    /// Curl_cpool_conn_now_idle): four at the end of a page's burst, and so
+    /// each burst had to make its connections anew (GitHub #1681).
+    pub fn create(kept: usize) ?Multi {
         const handle = curl_multi_init() orelse return null;
+        _ = curl_multi_setopt(handle, CURLMOPT_MAXCONNECTS, @as(c_long, @intCast(kept)));
         return .{ .handle = handle };
     }
 
