@@ -1308,7 +1308,8 @@ pub const LazyPromise = struct {
             return .{ .value = if (self.made) |kept| kept.value() else .undefined, .realm = owner.ctx };
         }
 
-        fn trace(self: *const Released, tracer: *engine.Tracer) void {
+        /// From the owner's `traceHeldNodes`, whichever of its promises has the error: between two of them that are rejected with it, a collection may come.
+        pub fn trace(self: *const Released, tracer: *engine.Tracer) void {
             if (self.made) |kept| kept.trace(tracer);
         }
     };
@@ -1479,7 +1480,6 @@ pub const LazyPromise = struct {
     /// From the owner's `traceHeldNodes`, in the collection's atomic pause.
     pub fn trace(self: *const LazyPromise, tracer: *engine.Tracer) void {
         if (self.reason) |reason| reason.trace(tracer);
-        if (self.released) |released| released.trace(tracer);
         switch (self.made) {
             .none => {},
             .pending => |*capability| engine.tracePromiseCapability(tracer, capability),

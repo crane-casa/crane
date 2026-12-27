@@ -47,6 +47,7 @@ fn answers() !void {
         \\say('writer', writer.ready, writer.closed, writer.closed);
         \\globalThis.kept = [reader.closed, writer.ready];
         \\{ const r = new ReadableStream().getReader(), before = r.closed; r.releaseLock(); say('read before', before, r.closed); said.push(before === r.closed); }
+        \\{ const w = new WritableStream({}, { highWaterMark: 0 }).getWriter(), ready = w.ready, closed = w.closed; w.releaseLock(); say('both read before', ready, closed); said.push(ready === w.ready && closed === w.closed); }
         \\{ const r = new ReadableStream({ start(c) { c.close(); } }).getReader(), before = r.closed; r.releaseLock(); say('closed before', before, r.closed); said.push(before === r.closed); }
         \\{ const r = new ReadableStream().getReader(); say('a read that waits', r.read(), r.closed); r.releaseLock(); }
         \\// Nobody reads these before the collection.
@@ -59,7 +60,7 @@ fn answers() !void {
     try page.settle();
     try page.run("say('later', later.closed, laterWriter.closed, promises[1]); said.push(promises[0] === later.closed);");
     for (0..3) |_| _ = try page.browser.runEventLoopBlocking(5);
-    try page.expect("said.join(' | ')", "true | false | true | true | reader: true Reader was released, true Reader was released 1 | writer: true Writer was released, true Writer was released, true Writer was released 1 | read before: true Reader was released, true Reader was released 1 | closed before: fulfilled, true Reader was released 2 | a read that waits: true Reader was released, true Reader was released 2 | true | later: true Reader was released, true Writer was released, true Writer was released 2");
+    try page.expect("said.join(' | ')", "true | true | false | reader: true Reader was released, true Reader was released 1 | writer: true Writer was released, true Writer was released, true Writer was released 1 | read before: true Reader was released, true Reader was released 1 | both read before: true Writer was released, true Writer was released 1 | closed before: fulfilled, true Reader was released 2 | a read that waits: true Reader was released, true Reader was released 2 | true | true | true | later: true Reader was released, true Writer was released, true Writer was released 2");
 }
 
 test "the promises of a released reader and writer say what they said" {

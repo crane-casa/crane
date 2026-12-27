@@ -163,6 +163,7 @@ pub const Writer = struct {
         const self = writerOf(instance) orelse return;
         self.closed_promise.trace(tracer);
         self.ready_promise.trace(tracer);
+        self.released.trace(tracer);
         if (self.pipe) |pipe| pipe.trace(pipe, tracer);
     }
 };
