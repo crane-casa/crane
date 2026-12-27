@@ -105,7 +105,7 @@ fn rounded(x: f64) f64 {
 }
 
 test "a number is rounded as @round does it" {
-    for ([_]f64{ 0, 0.5, 0.49999999999999994, 0.5000000000000001, 1, 1.5, 2.5, 3.4999999999999996, 1e15 + 0.5, 4503599627370495.5, 4503599627370496, 9007199254740993, 1e300, std.math.inf(f64), std.math.floatMin(f64), std.math.floatTrueMin(f64) }) |size| {
+    for ([_]f64{ 0, 0.5, 0.49999999999999994, 0.5000000000000001, 1, 1.5, 2.5, 3.4999999999999996, 1e15 + 0.5, 4503599627370495.5, 4503599627370496, 9007199254740992, 1e300, std.math.inf(f64), std.math.floatMin(f64), std.math.floatTrueMin(f64) }) |size| {
         for ([_]f64{ size, -size }) |x| try testing.expectEqual(@as(u64, @bitCast(@round(x))), @as(u64, @bitCast(rounded(x))));
     }
     try testing.expect(std.math.isNan(rounded(std.math.nan(f64))));
