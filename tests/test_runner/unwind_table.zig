@@ -223,7 +223,9 @@ const testing = std.testing;
 /// This program as std.debug knows it, and what std.debug makes of it itself.
 fn programItself() !struct { module: *Module, own: Unwind } {
     const self_info = try std.debug.getSelfDebugInfo();
-    _ = try self_info.getModuleName(std.Options.debug_io, @returnAddress());
+    // Any question about an address has std.debug look which programs and libraries are loaded. Not
+    // for the name: a program that the system's loader started has none.
+    _ = try self_info.getModuleSlide(std.Options.debug_io, @returnAddress());
     const module = moduleAt(self_info, @returnAddress()) orelse return error.NoModule;
     const header_bytes = module.gnu_eh_frame orelse return error.NoHeader;
     const header_vaddr: u64 = @intFromPtr(header_bytes.ptr) - module.load_offset;
