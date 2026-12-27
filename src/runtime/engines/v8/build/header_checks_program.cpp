@@ -4,8 +4,9 @@
 // tested build compiles v8_wrapper.cpp (`addSanitizerTestPrograms`), and
 // tests/v8/header_checks_test.zig runs it:
 //
-//   header_checks_<build> own|header
+//   header_checks_<build> own|header|cxx|uncaught
 //
+// (The last two are cxx_runtime_program.cpp's, which is in the same program.)
 // It exits kStopped when a check stopped it, and kRan when none did. It
 // catches the signals a failed check ends in - the trap instruction's of the
 // shipped build, the abort of the full sanitizer's runtime - so that a run
@@ -42,11 +43,18 @@ __attribute__((noinline)) uint32_t LoadInHeaderCode(uintptr_t address) {
 
 }  // namespace
 
+// cxx_runtime_program.cpp: what the C++ library and the ABI library under it do
+// together; how many of its questions had a wrong answer.
+int CxxRuntime();
+void ThrowWhatNobodyCatches();
+
 int main(int argc, char** argv) {
   if (argc != 2) return kUsage;
+  if (strcmp(argv[1], "cxx") == 0) return CxxRuntime();
   signal(SIGILL, Stopped);
   signal(SIGTRAP, Stopped);
   signal(SIGABRT, Stopped);
+  if (strcmp(argv[1], "uncaught") == 0) ThrowWhatNobodyCatches();
 
   // Volatile: the compiler does not know the address is odd, nor drop a load
   // nobody reads.

@@ -78,7 +78,7 @@ A client that closes a tab (`Target.closeTarget`, `page.close()`), disposes of a
 One thing is not ended: a single call that works inside the browser, such as a sort of many millions of numbers or a key that `crypto.subtle` derives with very many rounds. Crane asks for the script's end for three seconds, and the script ends when that call returns. Until then
 
 - the tab is still listed, and the other tabs of its thread stand; new tabs go to another thread;
-- a context that is disposed of holds the answers to all clients ([#1880](https://github.com/crane-casa/crane/issues/1880));
+- a context that is disposed of keeps its threads and its memory, and nobody waits for it;
 - the browser's own end, whoever asks for it, waits for 30 seconds in all. Then crane says so and ends without the rest: the exit status is the signal's, or 1 without one, and what the pages kept last may be lost.
 
 A client gets all that it asks for, at its own pace: a heap snapshot of any size comes whole. One that stops reading loses its connection once more than 256 MB of events wait for it, and its breakpoints and held requests go with it. While more than 256 MB of answers wait, its next commands, a `Browser.close` too, are taken only when it reads on. SIGTERM and every other client still end the browser: a client that does not read holds the end up for one second.

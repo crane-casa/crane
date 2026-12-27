@@ -250,6 +250,7 @@ pub const Collector = struct {
             inside.width = self.container_width;
             inside.floats = null;
             inside.clamp = null;
+            inside.trims = .{};
             return .float;
         }
         // Inline flow content takes its place and fragments from this
@@ -670,6 +671,8 @@ pub const Line = struct {
     /// `width` does not have.
     behind: f64 = 0,
     at_edges: AtEdges = .empty,
+    /// How much of its height `text-box-trim` takes at its top and at its bottom: the container begins, and ends, that much within it.
+    cut: [2]f64 = .{ 0, 0 },
 };
 
 /// Lay out block container `index`'s inline content in `available`: its line
@@ -907,10 +910,27 @@ fn atomicBaseline(tree: *const Tree, index: Index) f64 {
 }
 
 /// Line breaking (CSS Text 3 5) into the bands beside the floats, a line at a
-/// time from the top: each line is as wide as the band at its top (taken at the
-/// strut's height; APPROXIMATION: a float that begins beside a taller line's
-/// lower part does not shorten it), and as high as what stands on it, so the
-/// next one's top is known.
+/// time from the top: each line is as wide as the room beside the floats that it
+/// reaches down to, and as high as what stands on it, so the next one's top is
+/// known.
+///
+/// "A line box is next to a float when there exists a vertical position that
+/// satisfies all of these four conditions: (a) at or below the top of the line box,
+/// (b) at or above the bottom of the line box, (c) below the top margin edge of the
+/// float, and (d) above the bottom margin edge of the float" (CSS 2 9.5), so what
+/// is on a line has a say in how wide it is. A line is built in the room that one
+/// of the block's own letters has first. Where something on it makes it so high that a
+/// float further down leaves it less, that has to have room in what is left: then
+/// the line is built again in there, and else it ends before that, which begins the
+/// next one or goes below the floats (`heldBy`). So have it Safari 27.3 (WebKit's
+/// LineBuilder::adjustLineRectForCandidateInlineContent). In Chrome 160 and Firefox
+/// 162 (Blink's InlineLayoutAlgorithm::Layout, Gecko's LineReflowStatus::RedoNextBand)
+/// the whole line is built again beside the lower float, and what is left of it when
+/// the high one has no room stays there: words alone, which reach down to no more
+/// than the upper one, are away from that then, or below them both. How high the
+/// line is, and not what stands on it, is what counts in the two, and here: Safari
+/// leaves out what is below a picture on the baseline. (Read for the design; no code
+/// taken.)
 ///
 /// A float met in the content is placed at the top of the line it is met on
 /// when it fits beside what stands on the line before it, the spaces that end it
@@ -950,6 +970,14 @@ const Breaker = struct {
     indent: f64 = 0,
     /// What the lines so far come to.
     result: Lines = .{},
+    /// What is asked of the first line and of the last one (`text-box-trim`), each until that has its place.
+    trims: box_tree.Trims = .{},
+    /// How much of the block's own letters' line is over the edge that the first line begins at, until that has its place: a float is beside what is below it.
+    /// The float itself stays in the block: its "outer top may not be higher than the top of its containing block" (CSS 2 9.5.1 rule 4), so a picture there begins with the letters.
+    /// (Safari 27.3. Chrome 160 and Firefox 162 have it where the line began before, above the block, and WPT css/css-inline/text-box-trim/out-of-flow-002.html with them.)
+    lead: f64 = 0,
+    /// The end of the last piece that makes a line, where that matters for them.
+    last: usize = 0,
     /// The same with the blocks among them, and the container's own top margin,
     /// which the first one's may be a part of.
     stack: block.Stack,
@@ -994,7 +1022,43 @@ const Breaker = struct {
             .parent_top = parent_top,
             .paragraphs = collector.paragraphs.items,
         };
+        if (collector.available.trims.any()) self.beginTrimmed(collector.pieces.items, style);
         try self.lines.ensureTotalCapacity(self.allocator, 4);
+    }
+
+    noinline fn beginTrimmed(self: *Breaker, pieces: []const Piece, style: *const LayoutStyle) void {
+        self.trims = self.available.trims;
+        if (self.trims.start) self.lead = self.strut.above - Font.of(style).over(style.text_box_over);
+        if (!self.trims.end) return;
+        self.last = pieces.len;
+        while (self.last > 0 and pieces[self.last - 1].kind != .block and !shows(self.ctx.tree, &pieces[self.last - 1])) self.last -= 1;
+    }
+
+    /// `line`, which is seen and ends before piece `end`, begins and ends with its letters where that is asked of it (CSS Inline 3 6.2): "trim the block-start side of the first
+    /// formatted line to the specified metric of its root inline box", whatever else makes the line high, and likewise its end. Where the line ends in the block. (A line lower than its
+    /// letters grows to them, as in Chrome 160 and Firefox 162: "to the specified metric". Safari 27.3 takes from a line, and gives nothing. A box at the top of the line goes with that
+    /// in the two, which is above the block then; Safari holds it to the block's edge.)
+    noinline fn trimmed(self: *Breaker, line: *Line, end: usize) f64 {
+        const style = self.ctx.tree.get(self.index).style;
+        const font = Font.of(style);
+        if (self.trims.start) {
+            const cut = line.baseline - font.over(style.text_box_over);
+            line.top -= cut;
+            line.cut[0] = cut;
+            self.result.lines_end -= cut;
+            if (self.result.baseline) |*baseline| baseline.* -= cut;
+            self.trims.start = false;
+            self.lead = 0;
+        }
+        const bottom_edge = line.top + line.height;
+        // (The last one that a line-clamp container shows is the last: what it cuts off keeps its place.)
+        const is_clamped = if (self.available.clamp) |clamp| clamp.left == 0 else false;
+        if (!self.trims.end or (end < self.last and !is_clamped)) return bottom_edge;
+        self.trims.end = false;
+        const cut = line.height - line.baseline - font.under(style.text_box_under);
+        line.cut[1] = cut;
+        self.result.lines_end -= cut;
+        return bottom_edge - cut;
     }
 
     /// Every line has its height: what stands on it has its place, and the inline
@@ -1034,18 +1098,19 @@ const Breaker = struct {
         const list = try general.alloc(columns.LineBox, self.lines.items.len);
         errdefer general.free(list);
         for (list, self.lines.items) |*own, *line| own.* = .{
-            .top = line.top,
-            .bottom = line.top + line.height,
-            .baseline = if (line.visible) line.baseline else std.math.nan(f64),
+            .top = line.top + line.cut[0],
+            .bottom = line.top + line.height - line.cut[1],
+            .baseline = if (line.visible) line.baseline - line.cut[0] else std.math.nan(f64),
             .block = if (line.block) pieces[line.start].box else box_tree.none,
         };
         try self.ctx.tree.keepLineBoxes(general, self.index, list);
     }
 
     /// The band of a line whose top is `y` below the container's content
-    /// box's top: its left edge and right edge, from that content box.
-    fn band(self: *const Breaker, y: f64) struct { f64, f64 } {
-        return bandAt(self.available, self.width, self.line_estimate, y, self.from_right);
+    /// box's top, and that reaches `reach` down from there: its left edge and
+    /// right edge, from that content box.
+    fn band(self: *const Breaker, y: f64, reach: f64) struct { f64, f64 } {
+        return bandAt(self.available, self.width, @max(0, reach - self.lead), y, self.from_right);
     }
 
     /// Where the line after `piece`, which ends a line, starts at the
@@ -1249,6 +1314,11 @@ const Breaker = struct {
         var y = self.result.height;
         // The first line that something is on has the indent.
         var indents = start == 0;
+        // How far down it looks for floats, and the piece that it ends before, as that has no room on it (`heldBy`): at one place the first grows and the
+        // second is an earlier one each time that it is built again.
+        var reach = self.line_estimate;
+        var without = pieces.len;
+        var top_of_these = y;
         while (start < pieces.len and pieces[start].kind != .block) {
             const from = if (indents) self.indent else 0;
             var band_left: f64 = undefined;
@@ -1265,7 +1335,12 @@ const Breaker = struct {
             // A float placed while the line is built shortens the line it
             // is on too: the line is built again in its new band.
             line: while (true) {
-                band_left, band_right = self.band(y);
+                if (y != top_of_these) {
+                    top_of_these = y;
+                    reach = self.line_estimate;
+                    without = pieces.len;
+                }
+                band_left, band_right = self.band(y, reach);
                 floats_wait = false;
                 var x: f64 = band_left + from;
                 var has_content = false;
@@ -1285,6 +1360,24 @@ const Breaker = struct {
                 while (i < pieces.len) : (i += 1) {
                     const p = &pieces[i];
                     p.skipped = false;
+                    if (i == without) {
+                        if (has_content) if (last_break orelse last_split orelse last_hyphen) |at| {
+                            end = at + 1;
+                            break;
+                        };
+                        if (self.below(y)) |lower| {
+                            if (!has_content) if (self.beforeFloat(pieces[start..i])) |count| {
+                                end = start + count;
+                                emptied = true;
+                                break;
+                            };
+                            y = lower;
+                            continue :line;
+                        }
+                        // (Nothing is further down: it stays.)
+                        reach = std.math.floatMax(f64);
+                        without = pieces.len;
+                    }
                     switch (p.kind) {
                         .forced_break, .block => {
                             // (The spaces before them collapse or hang, whatever edges are behind those.)
@@ -1361,6 +1454,20 @@ const Breaker = struct {
                                 }
                             };
                             if (fits) {
+                                // (The line has its place before the float has: what stands on it may take it further down, and "the outer top of a floating
+                                // box may not be higher than the top of any line-box containing a box generated by an element earlier in the source
+                                // document", 9.5.1 rule 6. One that has its own place further down, below another float, has it beside this line, and is
+                                // "as high as possible", rule 8. So it is in Firefox and Safari; Chrome puts that below the line.)
+                                if (has_content) {
+                                    const is_first = self.lines.items.len == 0;
+                                    if (self.leavesLess(y, reach, try self.heightOf(pieces[start..i], is_first), band_left, band_right)) {
+                                        switch (try self.heldBy(pieces, start, i, y, reach, band_left, band_right, is_first)) {
+                                            .reach => |further| reach = further,
+                                            .without => |at| without = at,
+                                        }
+                                        continue :line;
+                                    }
+                                }
                                 if (has_content or opened.wide) stays = true;
                                 try self.placeFloat(p, y);
                                 continue :line;
@@ -1430,8 +1537,10 @@ const Breaker = struct {
             // One that ends at a soft hyphen, and not where the text does.
             const hyphenated = end < pieces.len and last.kind == .word and last.break_after and last.hyphen != 0;
             const last_word: ?usize = if (hyphenated) end - 1 else null;
+            const unhyphenated = last.width;
             if (hyphenated) last.width += last.hyphen;
-            end = self.endOfBoxes(pieces, end, next, band_right);
+            // (An empty box can be what has no room on it.)
+            end = @min(self.endOfBoxes(pieces, end, next, band_right), without);
             const on_line = pieces[start..end];
             // A space ending the line hangs: it is not measured (4.1.2),
             // whatever inline boxes end or are empty after it.
@@ -1449,10 +1558,20 @@ const Breaker = struct {
             }
             // Re-measure the line's pieces up to `end` (a break moved some).
             var line: Line = .{ .start = start, .end = end, .width = measure(on_line, band_left + from), .left = band_left, .room = band_right - band_left, .indent = from, .top = y, .hyphenated = last_word, .emptied = emptied };
+            const is_first = self.lines.items.len == 0 and !emptied;
+            if (!try self.stand(&line, on_line, is_first, reach, band_left, band_right)) {
+                switch (try self.heldBy(pieces, start, end, y, reach, band_left, band_right, is_first)) {
+                    .reach => |further| reach = further,
+                    .without => |at| without = at,
+                }
+                last.width = unhyphenated;
+                continue;
+            }
+            reach = self.line_estimate;
+            without = pieces.len;
             // (The end of the text is as a line break in it.)
             const wrapped = end < pieces.len and last.kind != .forced_break and pieces[end].kind != .block;
             if (behindLine(on_line)) |spaces_behind| if (wrapped or line.width > band_right) self.hang(&line, on_line, band_left + from, spaces_behind, wrapped);
-            try self.stand(&line, on_line);
             // One that nothing is on has no height, so that what is beside it is at its top alone: it may have been put where a whole line has room.
             if (!line.visible) if (self.available.floats) |floats| if (floats.count != 0) {
                 const own_left, const own_right = bandAt(self.available, self.width, 0, y, self.from_right);
@@ -1460,8 +1579,8 @@ const Breaker = struct {
                 line.room = own_right - own_left;
                 line.width = measure(on_line, own_left + from);
             };
+            if (line.visible and self.trims.any()) y = self.trimmed(&line, end) else y += line.height;
             try self.lines.append(self.allocator, line);
-            y += line.height;
             if (floats_wait) for (on_line) |*p| {
                 if (self.isWaitingFloat(p)) try self.placeFloat(p, y);
             };
@@ -1493,6 +1612,10 @@ const Breaker = struct {
     fn placeBlock(self: *Breaker, child: Index, at: usize) Allocator.Error!void {
         var available = self.available;
         available.width = self.width;
+        // (Its own first line is the first here, and its last one the last: a block in an inline box is as one beside it.)
+        available.trims = .{ .start = self.trims.start, .end = self.trims.end and at + 1 >= self.last };
+        self.trims.start = false;
+        self.lead = 0;
         if (try self.meetsEnd()) available.clamp = null;
         try block.placeChild(self.ctx, child, &available, self.parent_top, &self.stack);
         self.available.bfc_y = available.bfc_y;
@@ -1720,9 +1843,86 @@ const Breaker = struct {
         try extent.add(self.allocator, tree, index, alignOf(tree, index, m.above, m.below), m.above, m.below);
     }
 
+    /// What a line that reaches down to a float which leaves it less room is to do: be built again in the room that is left at `reach`, or end before piece `without`.
+    const Held = union(enum) { reach: f64, without: usize };
+
+    /// The same of the line of `pieces[start..end]` at `y`, which was built in the room between `band_left` and `band_right` that is there down to `reach`, and
+    /// which has less down to where it reaches itself (`leavesLess`).
+    noinline fn heldBy(self: *Breaker, pieces: []const Piece, start: usize, end: usize, y: f64, reach: f64, band_left: f64, band_right: f64, is_first: bool) Allocator.Error!Held {
+        var height = try self.heightOf(pieces[start..end], is_first);
+        // The first piece that makes it so high: with all of them it is, without any it is not.
+        var before = start;
+        var with = end;
+        while (with - before > 1) {
+            const middle = before + (with - before) / 2;
+            const so_far = try self.heightOf(pieces[start..middle], is_first);
+            if (self.leavesLess(y, reach, so_far, band_left, band_right)) {
+                with = middle;
+                height = so_far;
+            } else before = middle;
+        }
+        const at = with - 1;
+        const p = &pieces[at];
+        const needed = p.width + switch (p.kind) {
+            .word, .atomic => if (p.break_after) edgesAfter(pieces, at) else restOfWord(pieces, at),
+            .open => restOfWord(pieces, at),
+            .space, .close, .forced_break, .word_break, .out_of_flow, .block => 0,
+        };
+        const own_left, const own_right = self.band(y, height);
+        // (Lines that do not wrap go over the float's other side, as they do beside those at their top.)
+        return if (!self.wraps or p.x - band_left + needed <= own_right - own_left + grain) .{ .reach = height } else .{ .without = at };
+    }
+
+    /// Whether a line at `y` that is `height` high has less room than there is between `band_left` and `band_right`, which is that down to `reach`.
+    fn leavesLess(self: *const Breaker, y: f64, reach: f64, height: f64, band_left: f64, band_right: f64) bool {
+        if (height <= reach) return false;
+        const own_left, const own_right = self.band(y, height);
+        return own_left > band_left or own_right < band_right;
+    }
+
+    /// How high a line is that `on_line` stands on, as far as there is one.
+    noinline fn heightOf(self: *Breaker, on_line: []const Piece, is_first: bool) Allocator.Error!f64 {
+        const open = try self.allocator.dupe(Index, self.open.items);
+        const extent = try self.extentOf(on_line, is_first);
+        self.reopen(open);
+        return if (extent) |of| @max(0, of.above + of.below) else 0;
+    }
+
+    /// The inline boxes that are open at the start of the line are `open` again.
+    fn reopen(self: *Breaker, open: []const Index) void {
+        self.open.clearRetainingCapacity();
+        self.open.appendSliceAssumeCapacity(open);
+    }
+
     /// The line's height and baseline, from what stands on it (CSS 2 10.8), and
-    /// which inline boxes go on to the next one.
-    fn stand(self: *Breaker, line: *Line, on_line: []const Piece) Allocator.Error!void {
+    /// which inline boxes go on to the next one. False where a float further down
+    /// than `reach` leaves it less than the room between `band_left` and
+    /// `band_right`: it is no line then, and nothing has changed.
+    fn stand(self: *Breaker, line: *Line, on_line: []const Piece, is_first: bool, reach: f64, band_left: f64, band_right: f64) Allocator.Error!bool {
+        const is_beside = if (self.available.floats) |floats| floats.count != 0 else false;
+        const open: []const Index = if (is_beside) try self.allocator.dupe(Index, self.open.items) else &.{};
+        const extent = try self.extentOf(on_line, is_first) orelse return true;
+        const height = @max(0, extent.above + extent.below);
+        if (is_beside and self.leavesLess(line.top, reach, height, band_left, band_right)) {
+            self.reopen(open);
+            return false;
+        }
+        const cut_off = try self.meetsEnd();
+        line.visible = true;
+        line.height = height;
+        line.baseline = extent.above;
+        line.at_edges = extent.at_edges;
+        self.result.has_lines = true;
+        self.result.lines_end = line.top + line.height;
+        if (cut_off) return true;
+        if (self.available.clamp) |clamp| clamp.left -= 1;
+        if (self.result.baseline == null or self.available.baseline != .first) self.result.baseline = line.top + line.baseline;
+        return true;
+    }
+
+    /// How far a line reaches above its baseline and below it, from what stands on it (CSS 2 10.8), null where nothing that is seen does. The inline
+    /// boxes that go on to the next line are the open ones then.
+    inline fn extentOf(self: *Breaker, on_line: []const Piece, is_first: bool) Allocator.Error!?Extent {
         const tree = self.ctx.tree;
         const quirky = self.ctx.quirks != .no_quirks;
         var extent: Extent = undefined;
@@ -1731,7 +1931,6 @@ const Breaker = struct {
             // Inline boxes still open from earlier lines are on this one too.
             for (self.open.items) |b| try self.countBox(&extent, b);
         }
-        const is_first = self.lines.items.len == 0 and !line.emptied;
         var visible = self.marked and is_first;
         if (is_first) if (self.marker) |marker| {
             extent.above = @max(extent.above, marker.above);
@@ -1759,22 +1958,13 @@ const Breaker = struct {
                 .word, .space, .forced_break, .close, .out_of_flow, .block, .word_break => {},
             }
         }
-        if (!visible) return;
+        if (!visible) return null;
         if (extent.above == Extent.nothing.above) extent.above, extent.below = .{ 0, 0 };
         // CSS 2 10.8: a top- or bottom-aligned subtree taller than the
         // rest of the line grows it from the other edge.
         if (extent.tall_top > extent.above + extent.below) extent.below = extent.tall_top - extent.above;
         if (extent.tall_bottom > extent.above + extent.below) extent.above = extent.tall_bottom - extent.below;
-        const cut_off = try self.meetsEnd();
-        line.visible = true;
-        line.height = @max(0, extent.above + extent.below);
-        line.baseline = extent.above;
-        line.at_edges = extent.at_edges;
-        self.result.has_lines = true;
-        self.result.lines_end = line.top + line.height;
-        if (cut_off) return;
-        if (self.available.clamp) |clamp| clamp.left -= 1;
-        if (self.result.baseline == null or self.available.baseline != .first) self.result.baseline = line.top + line.baseline;
+        return extent;
     }
 };
 
@@ -2099,8 +2289,9 @@ fn keepFragments(ctx: *block.Context, scratch: Allocator, spans: []Span, lines: 
                 continue;
             }
             const font = Font.of(b.style);
-            const ascent = font.ascent();
-            const descent = font.descent();
+            // (An inline box is as high as its `text-box-trim` says, wherever it stands, and what it is in no lower: CSS Inline 3 6.2. A text has the style of the box that it is in.)
+            const ascent = font.over(if (b.kind == .inline_box and b.style.text_box_trim_start) b.style.text_box_over else .text);
+            const descent = font.under(if (b.kind == .inline_box and b.style.text_box_trim_end) b.style.text_box_under else .text);
             // A text stands where the inline box around it does.
             const on = if (b.kind == .inline_box) box_index else b.parent;
             const baseline = if (on != box_tree.none and tree.get(on).kind == .inline_box) inline_baseline: {
@@ -2436,12 +2627,12 @@ test "a line that looks for room passes each edge of a float once: its steps are
         const breaker: Breaker = .{ .ctx = undefined, .index = undefined, .allocator = undefined, .available = .{ .width = 180, .height = null, .floats = &floats, .bfc_y = length(random, 60) }, .width = 180, .line_estimate = 20, .strut = undefined, .wraps = true, .stack = undefined, .parent_top = undefined };
         for (0..8) |_| {
             // A word as wide as the room somewhere, or within a hair of it, or wider than all.
-            const room_left, const room_right = breaker.band(length(random, 120));
+            const room_left, const room_right = breaker.band(length(random, 120), breaker.line_estimate);
             const word = room_right - room_left + ([_]f64{ -1.5 * grain, -grain, -0.5 * grain, 0, 0.5 * grain, grain, 1.5 * grain, 60 })[random.uintLessThan(usize, 8)];
             var y = length(random, 60);
             var steps: usize = 0;
             while (true) {
-                const from, const to = breaker.band(y);
+                const from, const to = breaker.band(y, breaker.line_estimate);
                 if (from + word <= to + grain) break;
                 const lower = breaker.below(y) orelse break;
                 try testing.expect(lower > y);

@@ -53,6 +53,7 @@ const neighbour_mod = @import("neighbour.zig");
 const busy_browser = @import("busy_browser.zig");
 const engine_checks = @import("engine_checks.zig");
 const suite = @import("suite.zig");
+const unwind_table = @import("unwind_table.zig");
 
 /// Poison on free, for every allocator a test checks memory with: a test
 /// file reaches it as `@import("root").poisoning` - its `DebugAllocator` is
@@ -358,10 +359,15 @@ fn startEngineOnce(environ: std.process.Environ) void {
 /// debug-info allocator, an arena of the page allocator), not a test
 /// allocator's, so no state check sees it. Done in every build: it costs one
 /// walk of the loaded modules per test process, and keeps one process start.
+///
+/// With it goes the table that std.debug finds the program's functions in, which
+/// it would make itself at the first capture, at a hundred times the cost
+/// (unwind_table.zig).
 fn loadModuleListOnce() void {
     if (std.debug.SelfInfo == void) return;
     const self_info = std.debug.getSelfDebugInfo() catch return;
     _ = self_info.getModuleName(std.Options.debug_io, @returnAddress()) catch {};
+    unwind_table.give(self_info, @returnAddress());
 }
 
 /// How many threads this process has when `main` begins (`threadCount`).
@@ -505,6 +511,8 @@ fn mainServer(init: std.process.Init.Minimal) !void {
                 return std.process.exit(0);
             },
             .query_test_metadata => {
+                // This allocator keeps stacks too.
+                loadModuleListOnce();
                 var sa: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
                 defer if (sa.deinit() != 0) @panic("internal test runner memory leak");
                 const gpa = sa.allocator();

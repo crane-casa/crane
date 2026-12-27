@@ -338,6 +338,7 @@ pub const protocol = struct {
     pub const openCursor = State.openCursor;
     pub const cursorNext = State.cursorNext;
     pub const closeCursor = State.closeCursor;
+    pub const compactStore = State.compactStore;
     pub const storeSize = State.storeSize;
     pub const hostRequestBlocking = curl.hostRequestBlocking;
     pub const createEventLoopPort = curl.createEventLoopPort;

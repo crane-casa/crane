@@ -2441,3 +2441,33 @@ kind      = needs-decoder
 why       = the second subtest waits for the loadeddata event of a video, to find it as wide as high once its own size is known, and the two behind it do so too; the default platform decodes no video, so the resource fails with MEDIA_ERR_SRC_NOT_SUPPORTED and loadeddata never fires. Every subtest that asks before the load passes
 media     = /media/2x2-green.mp4 (video/mp4)
 assertion = TIMEOUT: Aspect ratio for regular video - Test timed out (Aspect ratio for regular video with width:auto and with aspect-ratio:auto are NOTRUN)
+
+[css/css-multicol/multicol-span-all-016.html]
+kind            = follows-majority
+why             = the box has three rectangles, each 0 wide. CSSOM View, getBoundingClientRect() 3: "If all rectangles in list have zero width or height, return the first rectangle in list", which is 0 wide in Crane and Firefox; Chrome and Safari unite them and give the 50 that the test wants
+chrome.result   = wpt.fyi run 4786307730243584: 1/1 (Chrome 157, 2358bd4835; Chrome 160 the same)
+firefox.result  = wpt.fyi run 4877168468033536: 0/1 (Firefox 160, 2358bd4835; Firefox 162 the same)
+safari.result   = wpt.fyi run 6479119966273536: 1/1 (Safari 27.2, 2358bd4835)
+matches         = firefox
+ruling          = the integrator's ruling [ruling train-177], 2026-12-27 12:30 AM ET, lanes flex512 and evt657: the specification's own words decide, which Firefox has
+revisit         = when Chrome, Firefox or Safari changes its result on a newer aligned wpt.fyi run, or Crane's result moves
+
+[css/css-multicol/table/balance-table-with-border-spacing.html]
+kind            = follows-majority
+why             = the columns are to be as low as holds the table's rows. 60 px is the lowest height that does, which Crane and Chrome have; the test wants 61, which Safari has, and Firefox has 102
+chrome.result   = wpt.fyi run 4786307730243584: 0/1 (Chrome 157, 2358bd4835; Chrome 160 has 60 px, as Crane)
+firefox.result  = wpt.fyi run 4877168468033536: 0/1 (Firefox 160, 2358bd4835; Firefox 162 has 102 px)
+safari.result   = wpt.fyi run 6479119966273536: 1/1 (Safari 27.2, 2358bd4835)
+matches         = chrome
+ruling          = the integrator's ruling [ruling train-177], 2026-12-27 12:30 AM ET, lanes flex512 and evt657: the lowest height that holds the rows, as Chrome has it; CSS Multi-column 7 leaves to the browser how it balances
+revisit         = when Chrome, Firefox or Safari changes its result on a newer aligned wpt.fyi run, or Crane's result moves
+
+[css/css-multicol/block-in-inline-after-column-break-001.html]
+kind            = follows-majority
+why             = the test takes the height of a font for that of a line of `line-height: normal`, which the two need not share: Crane is 0.06 px off, Firefox 162 half a pixel (26.5 and 26) and Safari half a pixel (27 and 26.5); Chrome passes because it rounds both
+chrome.result   = wpt.fyi run 4786307730243584: 1/1 (Chrome 157, 2358bd4835; Chrome 160 the same)
+firefox.result  = wpt.fyi run 4877168468033536: 0/1 (Firefox 160, 2358bd4835; Firefox 162 the same)
+safari.result   = wpt.fyi run 6479119966273536: 0/1 (Safari 27.2, 2358bd4835)
+matches         = firefox, safari
+ruling          = the integrator's ruling [ruling train-177], 2026-12-27 12:30 AM ET, lanes flex512 and evt657: Firefox and Safari fail the same subtest for the same reason; a report to web-platform-tests is written
+revisit         = when Chrome, Firefox or Safari changes its result on a newer aligned wpt.fyi run, or Crane's result moves
