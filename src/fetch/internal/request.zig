@@ -1431,20 +1431,20 @@ pub const InternalRequest = struct {
     /// Make an initialized copy whose remaining owned fields start empty.
     /// Each allocation before the literal unwinds independently; after it,
     /// deinit can release precisely the owned parts copied so far.
-    fn cloneShallow(self: *Self) !*Self {
-        const partition = if (self.network_partition_key) |key| try self.allocator.dupe(u8, key) else null;
-        errdefer if (partition) |key| self.allocator.free(key);
-        const blob_storage_key = if (self.blob_storage_key) |key| try self.allocator.dupe(u8, key) else null;
-        errdefer if (blob_storage_key) |key| self.allocator.free(key);
-        const method = try self.allocator.dupe(u8, self.method);
-        errdefer self.allocator.free(method);
-        var cloned_headers = try self.header_list.clone(self.allocator);
+    fn cloneShallow(self: *Self, allocator: Allocator) !*Self {
+        const partition = if (self.network_partition_key) |key| try allocator.dupe(u8, key) else null;
+        errdefer if (partition) |key| allocator.free(key);
+        const blob_storage_key = if (self.blob_storage_key) |key| try allocator.dupe(u8, key) else null;
+        errdefer if (blob_storage_key) |key| allocator.free(key);
+        const method = try allocator.dupe(u8, self.method);
+        errdefer allocator.free(method);
+        var cloned_headers = try self.header_list.clone(allocator);
         errdefer cloned_headers.deinit();
-        const new_request = try self.allocator.create(Self);
+        const new_request = try allocator.create(Self);
 
         // Copy all fields
         new_request.* = .{
-            .allocator = self.allocator,
+            .allocator = allocator,
             .method = method,
             .header_list = cloned_headers,
             .body = null, // Handle body separately
@@ -1542,7 +1542,42 @@ pub const InternalRequest = struct {
     ///    of cloning request's body.
     /// 3. Return newRequest.
     pub fn clone(self: *Self) !*Self {
-        const new_request = try self.cloneShallow();
+        return self.cloneWith(self.allocator);
+    }
+
+    /// A clone in `allocator`'s memory that goes on when this request, its
+    /// client and all that it was made from are gone (a worker's request with
+    /// `keepalive`, which may outlive the worker: algorithms/left_fetches.zig).
+    /// It has a copy of what a clone only borrows - an origin and a nonce that
+    /// their owner lent, a body given as bytes - and names no object that its
+    /// body was made of: the bytes are its source.
+    pub fn cloneInto(self: *Self, allocator: Allocator) !*Self {
+        const new_request = try self.cloneWith(allocator);
+        errdefer new_request.deinit();
+        if (new_request.origin == .origin and !new_request.origin_owned) {
+            const nonce = new_request.origin_nonce;
+            try new_request.setOrigin(new_request.origin.origin);
+            new_request.origin_nonce = nonce;
+        }
+        if (!new_request.cryptographic_nonce_owned) try new_request.setCryptographicNonceMetadata(new_request.cryptographic_nonce_metadata);
+        // A navigation's, which this is not.
+        new_request.replaces_client_id = "";
+        new_request.top_level_navigation_initiator_origin = null;
+        if (new_request.body) |body| switch (body) {
+            .bytes => |bytes| {
+                const own = try Body.fromBytes(allocator, bytes);
+                new_request.body = .{ .body = own };
+            },
+            .body => |own| switch (own.source) {
+                .none, .bytes => {},
+                .blob, .form_data => own.source = .{ .bytes = own.data.items },
+            },
+        };
+        return new_request;
+    }
+
+    fn cloneWith(self: *Self, allocator: Allocator) !*Self {
+        const new_request = try self.cloneShallow(allocator);
         errdefer new_request.deinit();
 
         // The referrer, when it is a URL, is owned per request.
@@ -1554,26 +1589,26 @@ pub const InternalRequest = struct {
         if (self.policy_container == .container) {
             // Stage the owned union payload before publishing its tag:
             // result-location initialization can expose it before try fails.
-            const cloned_container = try self.policy_container.container.clone(self.allocator);
+            const cloned_container = try self.policy_container.container.clone(allocator);
             new_request.policy_container = .{ .container = cloned_container };
         }
 
         // And the copied user agent override.
-        if (self.override_snapshot) |snapshot| new_request.override_snapshot = try snapshot.clone(self.allocator);
+        if (self.override_snapshot) |snapshot| new_request.override_snapshot = try snapshot.clone(allocator);
         // So is non-empty integrity metadata: `deinit` frees it, and a shared
         // slice was freed twice.
         if (self.cryptographic_nonce_owned) try new_request.setCryptographicNonceMetadata(self.cryptographic_nonce_metadata);
         // And a CSP violation location's URL.
         try new_request.setCspViolationLocation(self.csp_violation_location);
         if (self.integrity_metadata.len > 0) {
-            new_request.integrity_metadata = try self.allocator.dupe(u8, self.integrity_metadata);
+            new_request.integrity_metadata = try allocator.dupe(u8, self.integrity_metadata);
         }
 
         // Clone URL list
         for (self.url_list.items) |url| {
-            const owned = try self.allocator.dupe(u8, url);
-            new_request.url_list.append(self.allocator, owned) catch |err| {
-                self.allocator.free(owned);
+            const owned = try allocator.dupe(u8, url);
+            new_request.url_list.append(allocator, owned) catch |err| {
+                allocator.free(owned);
                 return err;
             };
         }
@@ -1584,7 +1619,7 @@ pub const InternalRequest = struct {
             // so the request's errdefer always sees a destructible value.
             const cloned_body: RequestBody = switch (b) {
                 .bytes => |bytes| .{ .bytes = bytes },
-                .body => |body| .{ .body = try body.clone(self.allocator) },
+                .body => |body| .{ .body = try body.clone(allocator) },
             };
             new_request.body = cloned_body;
         }

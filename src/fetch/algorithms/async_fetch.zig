@@ -37,7 +37,8 @@
 //! whose request's keepalive is true, and such a fetch goes on without its
 //! client - KEPT (`AsyncFetch.keep`) - on its agent's network side, until it
 //! is over, it has run for `AgentFetches.kept_limit_ms`, or its agent ends.
-//! See `keep` for what a kept fetch may still reach.
+//! See `keep` for what a kept fetch may still reach. A worker's goes on past
+//! its agent's end, with its Browser's window agent (left_fetches.zig).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -61,6 +62,7 @@ const FetchOptions = fetch_job.FetchOptions;
 const service_worker_fetch = @import("../internal/service_worker_fetch.zig");
 const BodyRelay = service_worker_fetch.BodyRelay;
 const Body = @import("../internal/body.zig").Body;
+const LeftFetches = @import("left_fetches.zig").LeftFetches;
 
 pub const Failure = body_pipe.Failure;
 
@@ -172,6 +174,9 @@ pub const AsyncFetch = struct {
     /// When its client went and it was kept (`keep`, the agent's monotonic
     /// clock in milliseconds); null while it has a client.
     kept_since_ms: ?i64 = null,
+    /// What it holds of what ended workers may leave (LeftFetches.bytes), once
+    /// its agent has ended (`leaveAgent`).
+    left_bytes: u32 = 0,
     client: Client,
 
     /// Who started the fetch, and hears how it goes.
@@ -268,8 +273,8 @@ pub const AsyncFetch = struct {
     }
 
     fn begin(
-        allocator: Allocator,
-        request: *InternalRequest,
+        given_allocator: Allocator,
+        given_request: *InternalRequest,
         options: FetchOptions,
         collect: bool,
         agent_fetches: ?*AgentFetches,
@@ -277,8 +282,16 @@ pub const AsyncFetch = struct {
     ) FetchError!*AsyncFetch {
         // No agent to pump it (a realm with no agent): a network error.
         const fetches = agent_fetches orelse {
-            request.deinit();
+            given_request.deinit();
             return FetchError.NetworkError;
+        };
+        // One that may outlive a worker is nowhere the worker's (`leaveAgent`).
+        var allocator = given_allocator;
+        var request = given_request;
+        if (request.keepalive) if (fetches.leaves) |leaves| {
+            defer given_request.deinit();
+            allocator = leaves.memory;
+            request = given_request.cloneInto(allocator) catch return FetchError.OutOfMemory;
         };
         // SRI must fully read before handover. Existing collect mode gives
         // the source a producer that never pauses waiting for a reader.
@@ -447,6 +460,64 @@ pub const AsyncFetch = struct {
 
     fn keptGone(_: *anyopaque) void {}
 
+    /// Whether it goes on past its agent's end (left_fetches.zig): it is kept,
+    /// and waits for the network, for a service worker or for another fetch's
+    /// response, none of which know its agent. One whose response has begun to
+    /// come has nothing left to do.
+    fn outlivesAgent(self: *const AsyncFetch) bool {
+        if (self.kept_since_ms == null or !self.waitsForAnswer()) return false;
+        // Handle Fetch 13.3.4's race goes on as it is, unless the network has
+        // answered it.
+        if (self.race.kept != null) return false;
+        const side = self.race.network orelse return true;
+        return side.waitsForAnswer();
+    }
+
+    fn waitsForAnswer(self: *const AsyncFetch) bool {
+        if (!self.awaiting_head and self.service_worker_call == null and !self.awaiting_http_cache) return false;
+        const request = self.job.request;
+        if (request.network == null or self.upload != null) return false;
+        // A stream's bytes would come from its realm.
+        const body = request.body orelse return true;
+        return switch (body) {
+            .bytes => false,
+            .body => |own| own.pipe == null and own.lazy == null and own.upload_relay == null,
+        };
+    }
+
+    /// Its agent ends (`AgentFetches.deinit`) and it goes on with another of
+    /// its Browser (`outlivesAgent`): it lets go of whatever is the agent's.
+    /// Until the other has it, it is in no agent's lists.
+    fn leaveAgent(self: *AsyncFetch) void {
+        if (self.race.network) |side| {
+            side.leaveAgent();
+            std.mem.swap(u32, &self.left_bytes, &side.left_bytes);
+        }
+        if (self.transfer) |transfer| self.fetches.scheduler.part(transfer);
+        if (self.service_worker_call) |call| call.unwatch();
+        self.job.leaveAgent();
+        const request = self.job.request;
+        self.left_bytes = std.math.lossyCast(u32, self.left_bytes + LeftFetches.bytesOf(request));
+    }
+
+    /// End it where its agent has ended and no other has it. `fetches` is an
+    /// agent's that still stands.
+    pub fn endLeft(self: *AsyncFetch) void {
+        if (self.race.network) |side| side.dropTransfer();
+        self.dropTransfer();
+        self.terminateWith(.{ .kind = .network });
+    }
+
+    fn setFetches(self: *AsyncFetch, fetches: *AgentFetches) void {
+        self.fetches = fetches;
+        if (self.race.network) |side| side.fetches = fetches;
+    }
+
+    fn dropTransfer(self: *AsyncFetch) void {
+        if (self.transfer) |transfer| NetworkScheduler.drop(transfer);
+        self.transfer = null;
+    }
+
     fn destroy(self: *AsyncFetch) void {
         self.track_body_end = false;
         // The race's network side is this fetch's to end.
@@ -487,6 +558,7 @@ pub const AsyncFetch = struct {
             if (result) |*r| r.deinit();
         }
         self.job.destroy();
+        if (self.left_bytes != 0) self.fetches.left.over(self.left_bytes);
         self.allocator.destroy(self);
     }
 
@@ -1505,6 +1577,11 @@ pub const AgentFetches = struct {
     /// (`readRelay`) - each drained into the pipe its realm reads, every
     /// turn (`drainRelayReaders`).
     relay_readers: std.ArrayListUnmanaged(*RelayReader) = .empty,
+    /// A worker's: where what outlives it goes as it ends. Null for a window
+    /// agent, whose end is its Browser's.
+    leaves: ?Leaves = null,
+    /// A window agent's: what the workers of its Browser have left to it.
+    left: LeftFetches = .{},
     /// This agent's own fetch observer, if any: a worker's, its DevTools
     /// relay's (devtools worker_fetch_observer.zig), which reports the
     /// worker's requests to the worker's sessions. Set, read and cleared on
@@ -1534,6 +1611,15 @@ pub const AgentFetches = struct {
     /// agent begins. Null for an agent that nobody ends from another thread.
     blocking: ?*@import("../internal/blocking_wait.zig").BlockingWait = null,
 
+    /// Where a worker's requests that outlive it go (left_fetches.zig).
+    pub const Leaves = struct {
+        /// The Browser's scope, by its address alone (LeftFetches.browser).
+        browser: ?*const anyopaque,
+        /// The Browser's memory, not the worker's cache of it, which goes with
+        /// the worker: what they are made in.
+        memory: Allocator,
+    };
+
     /// A body arriving through a relay another thread writes: what this
     /// agent's loop drains into its source each turn. The source's producer:
     /// when its last reader goes - the realm's body stream cancelled or
@@ -1559,32 +1645,28 @@ pub const AgentFetches = struct {
     }
 
     /// The agent's end, after its realms' (each of which swept the fetches
-    /// it left, while the agent lived): the kept fetches end - they reach no
-    /// client and no realm, so ending them needs no engine - and the
-    /// scheduler closes its multi handle. Another fetch still here was never
-    /// swept - its client outlived its agent - and is left as it is: ending
-    /// it would reach an engine that is gone.
+    /// it left, while the agent lived). The kept fetches of a worker go on with
+    /// its Browser's window agent where their answer has not come
+    /// (left_fetches.zig). Every other kept one ends - it reaches no client and
+    /// no realm, so ending it needs no engine - and the scheduler closes its
+    /// port. Another fetch still here was never swept - its client outlived its
+    /// agent - and is left as it is: ending it would reach an engine that is
+    /// gone.
     ///
-    /// A worker's agent ends with its global, so a worker's kept keepalive
-    /// fetch ends here too. Its request has usually left by then (the
-    /// Browser's network thread sends it at once), but nothing that comes
-    /// after the worker's end is followed - a redirect, a slow answer, the
-    /// rest of an upload.
-    ///
-    /// GOLDEN RULE 2, a deviation from the spec text, as Chrome does. Fetch's
+    /// A redirect that comes when the worker has gone is followed: Fetch's
     /// "terminate a fetch group" ends only the records whose request's
-    /// keepalive is false, so a worker's keepalive fetch would go on through
-    /// its redirect after the worker closes, and Firefox 161 and Safari 27 do
-    /// that. Chrome 157 drops it at the redirect: the first hop reaches the
-    /// server, the redirect's target never does (KeepAliveURLLoader, which
-    /// outlives a renderer, is a document's - content/browser/loader/
-    /// keep_alive_url_loader.h). Crane follows Chrome: the user's ruling
-    /// netthread1-8, 2026-12-02 (GitHub #32), on lane netthread1's probe of
-    /// all three (a dedicated worker's fetch(keepalive) to a 302 answered
-    /// 0 or 500 ms later, then self.close(); tmp/netthread1-q97/probe).
-    /// Pinned by tests/wpt/crane/netthread1-keepalive-closed-worker-
-    /// redirect.html.
+    /// keepalive is false, so the others go on through all that their fetch
+    /// does. What it saves is a report whose address has moved. Asked with a
+    /// dedicated worker that sends one and closes itself (2026-12-26): Firefox
+    /// 162 and Safari 27.3 ask the redirect's target; Chrome 160 drops the
+    /// request there. ([ruling parse2-132], in the place of the ruling
+    /// netthread1-8 on GitHub #32.) Pinned by
+    /// tests/wpt/crane/netthread1-keepalive-closed-worker-redirect.html.
     pub fn deinit(self: *AgentFetches) void {
+        self.closeLeft();
+        var leaving: std.ArrayListUnmanaged(*AsyncFetch) = .empty;
+        defer leaving.deinit(self.allocator);
+        self.partFromKept(&leaving);
         var i: usize = 0;
         while (i < self.live.items.len) {
             const f = self.live.items[i];
@@ -1597,7 +1679,6 @@ pub const AgentFetches = struct {
         }
         if (self.live.items.len != 0) log.warn("{d} fetches outlived their agent", .{self.live.items.len});
         for (self.live.items) |f| f.unwatch();
-        self.live.deinit(self.allocator);
         // A relayed body nobody read to its end: the writer stops, and its
         // readers' body fails.
         for (self.relay_readers.items) |reader| {
@@ -1611,6 +1692,68 @@ pub const AgentFetches = struct {
         }
         self.relay_readers.deinit(self.allocator);
         self.scheduler.deinit();
+        // Last: from here on another thread may have them.
+        if (leaving.items.len != 0) LeftFetches.leave(leaving.items[0].job.request.network.?, self.leaves.?.browser, leaving.items);
+        self.live.deinit(self.allocator);
+    }
+
+    /// A worker's agent ends: its kept fetches that go on without it, in the
+    /// order they were made, are in `leaving` and in no list of the agent's.
+    /// Out of memory they end with it.
+    fn partFromKept(self: *AgentFetches, leaving: *std.ArrayListUnmanaged(*AsyncFetch)) void {
+        if (self.leaves == null) return;
+        leaving.ensureTotalCapacity(self.allocator, self.live.items.len) catch return;
+        for (self.live.items) |f| if (f.outlivesAgent()) leaving.appendAssumeCapacity(f);
+        for (leaving.items) |f| {
+            self.forget(f);
+            if (f.race.network) |side| self.forget(side);
+            f.leaveAgent();
+        }
+    }
+
+    fn forget(self: *AgentFetches, f: *AsyncFetch) void {
+        if (std.mem.indexOfScalar(*AsyncFetch, self.live.items, f)) |i| _ = self.live.orderedRemove(i);
+    }
+
+    /// What ended workers have left since this window agent last looked is its
+    /// own from here on: their transfers its scheduler's, their waits its
+    /// loop's. One that there is no memory for ends. Whether there was any.
+    noinline fn takeUpLeft(self: *AgentFetches) bool {
+        const context = self.left.network orelse return false;
+        var list = self.left.take();
+        defer list.deinit(context.allocator);
+        self.takeUpAll(list.items);
+        return list.items.len != 0;
+    }
+
+    /// The window agent takes up the last of it: from here on nobody leaves it
+    /// anything.
+    fn closeLeft(self: *AgentFetches) void {
+        const context = self.left.network orelse return;
+        var list = self.left.close();
+        defer list.deinit(context.allocator);
+        self.takeUpAll(list.items);
+    }
+
+    fn takeUpAll(self: *AgentFetches, left: []const *AsyncFetch) void {
+        for (left) |f| {
+            f.setFetches(self);
+            self.takeUp(f) catch f.endLeft();
+        }
+    }
+
+    fn takeUp(self: *AgentFetches, f: *AsyncFetch) (Allocator.Error || NetworkError)!void {
+        try self.live.ensureUnusedCapacity(self.allocator, 2);
+        var jobs: [2]*NetworkScheduler.Job = undefined;
+        var count: usize = 0;
+        for ([_]?*AsyncFetch{ f, f.race.network }) |one| {
+            jobs[count] = (one orelse continue).transfer orelse continue;
+            count += 1;
+        }
+        try self.scheduler.join(jobs[0..count]);
+        if (f.service_worker_call) |call| call.watch(&self.scheduler.waker);
+        self.live.appendAssumeCapacity(f);
+        if (f.race.network) |side| self.live.appendAssumeCapacity(side);
     }
 
     /// A pipe of this agent fed from `relay` - a request body another thread
@@ -1693,6 +1836,11 @@ pub const AgentFetches = struct {
     fn pumpOnce(self: *AgentFetches) bool {
         var progressed = self.sweep();
 
+        // What workers have left as they ended, before the news of it.
+        if (self.left.waiting.load(.acquire) != 0) {
+            @branchHint(.unlikely);
+            if (self.takeUpLeft()) progressed = true;
+        }
         if (self.scheduler.pump()) progressed = true;
 
         // Service workers answer from their own threads: each fetch waiting
@@ -1857,12 +2005,15 @@ pub const AgentFetches = struct {
         return changed;
     }
 
-    /// The agent's process ends behind it (Browser.leave): what its pages
-    /// want sent whatever becomes of them - a beacon, a ping, a report, a
-    /// fetch with keepalive - leaves first, to the last byte of each
-    /// request, for at most `limit_ms`. Nobody waits for an answer. Returns
-    /// at once when there is none.
+    /// The agent's process ends behind it (Browser.leave), and its workers have
+    /// ended: what its pages want sent whatever becomes of them - a beacon, a
+    /// ping, a report, a fetch with keepalive - and what its workers left to it
+    /// leaves first, to the last byte of each request, for at most `limit_ms`.
+    /// Nobody waits for an answer. Returns at once when there is none.
     pub fn sendKept(self: *AgentFetches, limit_ms: u32) void {
+        // The loop turns no more: a worker that ends later, as a Profile's
+        // does, leaves nothing here.
+        self.closeLeft();
         const began = platform.monotonicMillis();
         while (self.hasToBeSent()) {
             const gone = platform.monotonicMillis() - began;
@@ -1873,8 +2024,10 @@ pub const AgentFetches = struct {
         }
     }
 
-    /// Whether a keepalive request of the agent's has not left yet.
+    /// Whether a keepalive request of the agent's has not left yet, or one that
+    /// an ended worker has left to it.
     pub fn hasToBeSent(self: *const AgentFetches) bool {
+        if (self.left.waiting.load(.acquire) != 0) return true;
         for (self.live.items) |f| {
             if (f.isToBeSent()) return true;
         }
@@ -1926,7 +2079,7 @@ pub const AgentFetches = struct {
     /// event loop has work: it must keep turning, though it may sleep between
     /// two turns (`sleepBoundMs`).
     pub fn inFlight(self: *const AgentFetches) usize {
-        return self.live.items.len + self.relay_readers.items.len;
+        return self.live.items.len + self.relay_readers.items.len + self.left.waiting.load(.acquire);
     }
 
     /// How long the agent's event loop may sleep for its fetches' sake: null,

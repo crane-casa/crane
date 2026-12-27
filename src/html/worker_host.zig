@@ -988,6 +988,14 @@ pub const WorkerHost = struct {
         return .{ .allocator = cache.allocator(), .cache = cache };
     }
 
+    /// Where the worker's requests that outlive it go as its agent ends
+    /// (fetch.algorithms.LeftFetches), and what they are made in: the memory
+    /// that `attachWorkerCache` gave the worker a cache of, when it did.
+    fn leavesOf(fallback: Allocator, browser_scope: ?*runtime.BrowserScope, agent_cache: ?*runtime.heap.AgentCache) fetch_mod.algorithms.AgentFetches.Leaves {
+        const scope = browser_scope orelse return .{ .browser = null, .memory = fallback };
+        return .{ .browser = scope, .memory = if (agent_cache != null) scope.allocator else fallback };
+    }
+
     fn detachWorkerCache(browser_scope: ?*runtime.BrowserScope, agent_cache: ?*runtime.heap.AgentCache) void {
         const cache = agent_cache orelse return;
         const scope = browser_scope orelse return;
@@ -1036,6 +1044,7 @@ pub const WorkerHost = struct {
             .agent_cluster_cross_origin_isolated = start.agent_cluster_cross_origin_isolated,
             .animation_frames_owner_supported = start.owner_supports_animation_frames,
         };
+        self.agent_host.fetches.leaves = leavesOf(fallback_allocator, start.browser_scope, attached.cache);
         // Taken, not copied: the start's allocator is this one, and a move
         // has no failure to unwind.
         self.top_level_site = start.top_level_site;
@@ -1214,6 +1223,7 @@ pub const WorkerHost = struct {
             .agent_cluster_cross_origin_isolated = serviceWorkerAgentClusterIsolated(start),
             .cross_origin_isolated = serviceWorkerAgentClusterIsolated(start),
         };
+        self.agent_host.fetches.leaves = leavesOf(fallback_allocator, start.browser_scope, attached.cache);
         self.agent_host.agent_cluster_cross_origin_isolated = self.agent_cluster_cross_origin_isolated;
         thread_host.host = self;
         // The agent's host and host state: this worker's AgentHost.
