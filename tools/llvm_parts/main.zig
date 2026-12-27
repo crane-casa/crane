@@ -2,4 +2,7 @@
 
 test {
     _ = @import("parts_test.zig");
+    _ = @import("bitstream.zig");
+    _ = @import("split.zig");
+    _ = @import("check.zig");
 }
