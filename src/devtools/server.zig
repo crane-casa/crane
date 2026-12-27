@@ -2126,7 +2126,7 @@ pub const Server = struct {
     /// The pages that have processes of their own hear what `session`, of the browser target, holds of their
     /// requests (`browser_fetch`) from here on.
     pub fn tellHolds(self: *Server, session: *targets.Session) void {
-        for (self.contexts.items) |c| if (c.side.remote) |remote| self.tellHoldsTo(remote, session);
+        for (self.contexts.items) |c| if (!c.disposed) if (c.side.remote) |remote| self.tellHoldsTo(remote, session);
     }
 
     fn tellHoldsTo(self: *Server, remote: *RemoteRenderer, session: *targets.Session) void {
@@ -2147,7 +2147,7 @@ pub const Server = struct {
         if (command.params != .object) return null;
         const given = command.params.object.get("requestId") orelse return null;
         const id = if (given == .string) fetch_interception.parseId(given.string) orelse return null else return null;
-        for (self.contexts.items) |c| if (c.side.remote) |remote| if (remote.gave(id.job)) return remote;
+        for (self.contexts.items) |c| if (!c.disposed) if (c.side.remote) |remote| if (remote.gave(id.job)) return remote;
         return null;
     }
 
