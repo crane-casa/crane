@@ -10,7 +10,7 @@ const cache = sw.cache;
 const Storage = cache.store.Storage;
 const Work = cache.calls.Work;
 
-const site = "https://example.com";
+const site = "https://example.com https://example.com 0";
 
 fn noEvent(_: ?*anyopaque, _: *const platform.PlatformEvent) callconv(.c) void {}
 
@@ -199,7 +199,7 @@ test "a page's process that asks for a cache which it was not given, or for a ke
     try other.put(theirs, "https://example.com/a", "theirs");
 
     const query: Work = .{ .query = .{ .cache = theirs, .options = .{}, .bodies = .all } };
-    const asked = [_]struct { []const u8, Work }{ .{ site, query }, .{ "no origin", .names }, .{ "https://example.com\x00\x00", .names } };
+    const asked = [_]struct { []const u8, Work }{ .{ site, query }, .{ "", .names }, .{ "null https://example.com 0", .names }, .{ "https://example.com\x00\x00", .names } };
     for (asked) |ask| {
         const key, const work = ask;
         var one: Page = undefined;

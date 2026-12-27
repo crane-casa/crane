@@ -198,15 +198,22 @@ pub const CacheRelay = struct {
         const self: *CacheRelay = @ptrCast(@alignCast(context));
         var its = question;
         errdefer its.deinit();
-        // A name of a key is behind it in the store, and a zero between the two. (Whose
-        // keys a process may name is known once each has one site: GitHub #691.)
-        if (std.mem.indexOfScalar(u8, its.value.key, 0) != null or storage_mod.StorageKey.parse(its.value.key) == null) return error.Malformed;
+        if (!isKey(its.value.key)) return error.Malformed;
         // Of a cache that it has not been given it knows nothing.
         if (its.value.work.cacheOf()) |cache| if (!self.has(cache)) return error.Malformed;
         const call = try self.allocator.create(Asked);
         _ = self.refs.fetchAdd(1, .monotonic);
         call.* = .{ .relay = self, .id = id, .question = its };
         if (self.caches.sequence) |sequence| sequence.post(&call.job) else Asked.run(&call.job);
+    }
+
+    /// Whether `key` is one that api.zig's `Scope` makes: a storage key, or an origin alone. What is
+    /// behind a key in the store begins with a zero, which is in none. (Whose keys a
+    /// process may name is known once each has one site: GitHub #691.)
+    fn isKey(key: []const u8) bool {
+        if (std.mem.indexOfScalar(u8, key, 0) != null) return false;
+        if (storage_mod.StorageKey.parse(key)) |parsed| return !parsed.isOpaque();
+        return key.len != 0 and std.mem.indexOfScalar(u8, key, ' ') == null;
     }
 
     fn noted(context: *anyopaque, said: LetGo) ipc.wire.Error!void {

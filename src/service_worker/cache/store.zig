@@ -174,7 +174,7 @@ pub const Storage = struct {
     /// realm). What is counted here is this process's own Cache objects.
     away: ?*CacheChannel = null,
     /// Then: how often each cache that `handles` counts was opened.
-    opens: std.AutoHashMapUnmanaged(u64, u32) = .empty,
+    opens: std.AutoArrayHashMapUnmanaged(u64, u32) = .empty,
     /// The storage key that was asked for last, and the name under which the
     /// store has its map (`keptName`): a page's next operation does not look
     /// again. OWNED.
@@ -247,7 +247,7 @@ pub const Storage = struct {
             count.* -= many;
             if (count.* != 0) return;
             _ = self.handles.remove(cache);
-            break :opens (self.opens.fetchRemove(cache) orelse return).value;
+            break :opens (self.opens.fetchSwapRemove(cache) orelse return).value;
         };
         self.away.?.letGo(cache, opens);
     }
