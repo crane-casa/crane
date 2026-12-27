@@ -81,6 +81,7 @@ pub fn faultOf(list: *const List) ?[]const u8 {
     for (t.clip_path) |*clip| if (clip.path >= t.paths.len) return "a clip without a path";
     for (t.layer) |*layer| {
         if (!isRect(&layer.bounds) or layer.opacity < 0 or layer.opacity > 1) return "a layer of no size, or an opacity that is none";
+        if (!isShape(&layer.behind)) return "a layer before no rectangle";
         if (!isIn(layer.filters, t.filters.len) or !isIn(layer.backdrop_filters, t.filters.len)) return "a layer without its filters";
     }
     for (t.filters) |*filter| switch (filter.kind) {

@@ -1874,19 +1874,25 @@ pub const Drawing = struct {
         };
     }
 
-    /// The element that the reference `value` of `node`'s style names in its own tree, one that `kind` may name; null for none.
+    /// The element that the reference `value` of `node`'s style names, one that `kind` may name; null for none.
     pub fn referenced(node: *NodeBase, value: Value, kind: svg_resources.TargetKind) ?*NodeBase {
-        for (value.resourceUrls()) |url| {
-            const mark = std.mem.indexOfScalar(u8, url.url, '#') orelse continue;
-            const id = url.url[mark + 1 ..];
-            // An instance's references are those of the element that it is an instance of (5.5.1).
-            var root = node.getRoot();
-            while (svg_use_shadow.useHostOfRoot(root)) |use| root = (instance_bridge.getNodeBase(use) orelse return null).getRoot();
-            const target = tree_ordered_map.firstInTree(root, id) orelse continue;
-            const name = (element_data.ofNode(target) orelse continue).name;
-            if (svg_resources.targetAllowed(if (name.namespace == .svg) svg_namespace else null, name.local_name, kind)) return target;
-        }
+        for (value.resourceUrls()) |*url| if (elementOf(node, url, kind)) |target| return target;
         return null;
+    }
+
+    /// The element that `url` names in a style of `node`: in its own tree, or in the file that it is in, once that is there (SVG 2 16.1.7).
+    pub fn elementOf(node: *NodeBase, url: *const css.style_values.ResourceUrl, kind: svg_resources.TargetKind) ?*NodeBase {
+        const mark = std.mem.indexOfScalar(u8, url.url, '#') orelse return null;
+        const document = if (node.documentIsLive()) node.documentInstance() else null;
+        if (!url.local_fragment) if (document) |its| if (its.ctx.documentUrl()) |address| if (!svg_resources.sameDocument(url.url, address)) {
+            return instance_bridge.getNodeBase(@import("style/resource_loading.zig").elementOf(its, url, kind) orelse return null);
+        };
+        // An instance's references are those of the element that it is an instance of (5.5.1).
+        var root = node.getRoot();
+        while (svg_use_shadow.useHostOfRoot(root)) |use| root = (instance_bridge.getNodeBase(use) orelse return null).getRoot();
+        const target = tree_ordered_map.firstInTree(root, url.url[mark + 1 ..]) orelse return null;
+        const name = (element_data.ofNode(target) orelse return null).name;
+        return if (svg_resources.targetAllowed(if (name.namespace == .svg) svg_namespace else null, name.local_name, kind)) target else null;
     }
 
     const svg_namespace = "http://www.w3.org/2000/svg";

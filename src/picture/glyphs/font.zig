@@ -10,6 +10,8 @@ const Glyf = @import("glyf.zig").Table;
 const Cff = @import("cff.zig").Table;
 const variations = @import("variations.zig");
 const ligatures = @import("ligatures.zig");
+const substitutes = @import("substitutes.zig");
+pub const Feature = substitutes.Feature;
 const Map = @import("characters.zig").Map;
 const list = @import("display_list");
 const Allocator = std.mem.Allocator;
@@ -29,6 +31,7 @@ pub const Font = struct {
     metrics: u32 = 0,
     shapes: Shapes,
     ligatures: ligatures.Ligatures = .{},
+    substitutes: substitutes.Substitutes = .{},
     /// Where a variable font stands on its axes.
     place: variations.Place = .{},
     /// What that does to the widths, where a table says it.
@@ -70,7 +73,7 @@ pub const Font = struct {
             .gvar = tableOf(data, face, "gvar") catch none,
         } } else |_| .{ .cff = try .of(tableOf(data, face, "CFF2") catch try tableOf(data, face, "CFF "), self.units_per_em, self.place.count) };
         if (tableOf(data, face, "GSUB")) |gsub| {
-            self.ligatures = ligatures.Ligatures.of(allocator, gsub) catch |err| switch (err) {
+            self.ligatures = ligatures.Ligatures.of(allocator, gsub, &.{}) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.BadFont => .{},
             };
@@ -84,14 +87,31 @@ pub const Font = struct {
         return .{ .store = try .of(hvar, try bytes.u32At(hvar, 4), axes), .map = if (map == 0) .{} else .{ .data = try bytes.from(hvar, map) } };
     }
 
+    /// Has the letters from here on that `features` ask for.
+    pub fn ask(self: *Font, allocator: Allocator, features: []const Feature) Allocator.Error!void {
+        if (features.len == 0) return;
+        const gsub = tableOf(self.data, self.face, "GSUB") catch return;
+        const joined = ligatures.Ligatures.of(allocator, gsub, features) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.BadFont => return,
+        };
+        self.ligatures.deinit(allocator);
+        self.ligatures = joined;
+        self.substitutes = substitutes.Substitutes.of(allocator, gsub, features) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.BadFont => .{},
+        };
+    }
+
     pub fn deinit(self: *Font, allocator: Allocator) void {
         self.ligatures.deinit(allocator);
+        self.substitutes.deinit(allocator);
         self.* = undefined;
     }
 
     /// The letter for `character`: 0, the one for what a font has not got, for one of those.
     pub fn glyphOf(self: *const Font, character: u21) u16 {
-        const glyph = self.characters.glyphOf(character);
+        const glyph = self.substitutes.instead(self.characters.glyphOf(character));
         return if (glyph < self.glyph_count) glyph else 0;
     }
 

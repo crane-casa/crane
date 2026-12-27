@@ -93,7 +93,7 @@ pub const Player = struct {
                         hidden = 1;
                         continue;
                     }
-                    try canvas.beginLayer(&.{ .bounds = layer.bounds, .opacity = layer.opacity, .mode = layer.mode, .filters = dl.some(t.filters, layer.filters), .backdrop = dl.some(t.filters, layer.backdrop_filters), .list = self.list });
+                    try canvas.beginLayer(&.{ .bounds = layer.bounds, .opacity = layer.opacity, .mode = layer.mode, .filters = dl.some(t.filters, layer.filters), .backdrop = dl.some(t.filters, layer.backdrop_filters), .behind = layer.behind, .root = layer.root, .list = self.list });
                     if (canvas.isAllClipped()) hidden = 1;
                 },
                 .pop => try canvas.restore(),

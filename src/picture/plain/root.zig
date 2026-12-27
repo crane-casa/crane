@@ -309,14 +309,14 @@ const Painter = struct {
                     const sheet = try arena.alloc(Rgba, now.sheet.len);
                     @memset(sheet, nothing);
                     if (layer.backdrop_filters.len != 0) {
-                        const behind = try arena.dupe(Rgba, now.sheet);
-                        try self.filter(behind, layer.backdrop_filters, now.matrix);
-                        const bounds: dl.RoundRect = .{ .rect = layer.bounds };
-                        const inside = try (try self.box(&bounds, .snapped, now.matrix)).coverage(arena, self.width, self.height, .nonzero);
+                        const behind = try self.backdrop(stack.items, now.sheet);
+                        const all: dl.RoundRect = .{ .rect = layer.behind.rect };
+                        try self.filterInside(behind, try (try self.box(&all, .snapped, now.matrix)).coverage(arena, self.width, self.height, .nonzero), layer.backdrop_filters, now.matrix);
+                        const inside = try (try self.box(&layer.behind, .snapped, now.matrix)).coverage(arena, self.width, self.height, .nonzero);
                         var pixels = inside.pixels();
                         while (pixels.next()) |p| {
                             const i = p.y * self.width + p.x;
-                            now.sheet[i] = mix(now.sheet[i], behind[i], p.amount * layer.opacity * at(now.clip, p.x, p.y));
+                            sheet[i] = behind[i] * @as(Rgba, @splat(p.amount));
                         }
                     }
                     now.layer = .{ .of = layer, .under = now.sheet, .clip = now.clip };
@@ -355,6 +355,47 @@ const Painter = struct {
                 .link, .frame => {},
             }
         }
+    }
+
+    /// What a sheet to come is before: `sheet`, on which it lies, and those under it up to the last backdrop root's.
+    fn backdrop(self: *Painter, around: []const State, sheet: []const Rgba) Allocator.Error![]Rgba {
+        const out = try self.arena.dupe(Rgba, sheet);
+        var i = around.len;
+        while (i != 0) {
+            i -= 1;
+            const layer = around[i].layer orelse continue;
+            if (layer.of.root != .passes) break;
+            for (out, layer.under) |*to, under| to.* = modes.put(.normal, under, to.*);
+        }
+        return out;
+    }
+
+    /// `range` done to what of `sheet` is `inside`, which goes on beyond its edges as in a mirror.
+    fn filterInside(self: *Painter, sheet: []Rgba, inside: Cover, range: dl.Range, m: Matrix) Allocator.Error!void {
+        if (inside.width == 0 or inside.height == 0) return;
+        var more: usize = 2;
+        for (dl.some(self.list.tables.filters, range)) |*one| {
+            const n = &one.numbers;
+            const scale = @max(std.math.hypot(m[0], m[3]), std.math.hypot(m[1], m[4]));
+            more += @intFromFloat(@ceil(@min(2000, scale * switch (one.kind) {
+                .blur => 4 * @max(n[0], n[1]),
+                .drop_shadow => 4 * n[2] + @abs(n[0]) + @abs(n[1]),
+                else => 0,
+            })));
+        }
+        var large = self.*;
+        large.width = @intCast(inside.width + 2 * more);
+        large.height = @intCast(inside.height + 2 * more);
+        const all = try self.arena.alloc(Rgba, @as(usize, large.width) * large.height);
+        for (all, 0..) |*to, i| to.* = sheet[(inside.top + mirrored(i / large.width, more, inside.height)) * self.width + inside.left + mirrored(i % large.width, more, inside.width)];
+        try large.filter(all, range, m);
+        for (0..inside.height) |y| @memcpy(sheet[(inside.top + y) * self.width + inside.left ..][0..inside.width], all[(y + more) * large.width + more ..][0..inside.width]);
+    }
+
+    /// Which of `count` is seen at `place`, where so many are before the first.
+    fn mirrored(place: usize, before: usize, count: usize) usize {
+        const at_ = (place + 2 * count * (before / (2 * count) + 1) - before) % (2 * count);
+        return if (at_ < count) at_ else 2 * count - 1 - at_;
     }
 
     fn at(clip: ?*const Cover, x: usize, y: usize) f64 {
@@ -1052,7 +1093,7 @@ test "what is behind a sheet is filtered as far as the sheet is seen" {
         defer b.deinit();
         try b.add(.fill_rect, .{ .rect = .of(0, 0, 40, 40), .paint = .of(.hex(0xFF0000)) });
         const inverts = try b.filtersOf(&.{.{ .kind = .color_matrix, .numbers = .{ -1, 0, 0, 0, 1, 0, -1, 0, 0, 1, 0, 0, -1, 0, 1, 0, 0, 0, 1, 0 } }});
-        try b.add(.layer, .{ .bounds = .of(10, 10, 20, 20), .opacity = row[0], .backdrop_filters = inverts });
+        try b.add(.layer, .{ .bounds = .of(10, 10, 20, 20), .behind = .{ .rect = .of(10, 10, 20, 20) }, .opacity = row[0], .backdrop_filters = inverts });
         try b.pop();
         var list = try b.finish(.{ .x = 40, .y = 40 });
         defer list.deinit();

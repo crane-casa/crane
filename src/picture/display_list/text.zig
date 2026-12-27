@@ -76,7 +76,11 @@ fn one(list: *const List, item: root.Item, out: *Writer) Writer.Error!void {
             if (layer.opacity != 1) try out.print(" opacity {d}", .{layer.opacity});
             if (layer.mode != .normal) try out.print(" {s}", .{@tagName(layer.mode)});
             for (root.some(t.filters, layer.filters)) |*filter| try filterOf(out, filter);
-            if (layer.backdrop_filters.len != 0) try out.writeAll(" backdrop");
+            if (layer.root != .is) try out.print(" {s}", .{@tagName(layer.root)});
+            if (layer.backdrop_filters.len != 0) {
+                try out.writeAll(" backdrop");
+                try shape(out, &layer.behind);
+            }
             for (root.some(t.filters, layer.backdrop_filters)) |*filter| try filterOf(out, filter);
         },
         .pop => {},

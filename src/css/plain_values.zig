@@ -524,6 +524,8 @@ const display_words = std.StaticStringMap(Display).initComptime(.{
     .{ "inline-block", Display{ .inner = .flow_root } },
     .{ "inline-flex", Display{ .inner = .flex } },
     .{ "inline-grid", Display{ .inner = .grid } },
+    .{ "grid-lanes", Display{ .outer = .block, .inner = .grid, .lanes = true } },
+    .{ "inline-grid-lanes", Display{ .inner = .grid, .lanes = true } },
     .{ "contents", Display.contents },
     .{ "flow-root", Display{ .outer = .block, .inner = .flow_root } },
     .{ "list-item", Display{ .outer = .block, .list_item = true } },

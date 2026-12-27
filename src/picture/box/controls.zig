@@ -82,16 +82,16 @@ pub fn hasOwnFrame(asked: *const Asked) bool {
 
 /// The background and the frame of such a one.
 pub fn frame(asked: *const Asked, is_disabled: bool) Error!void {
-    const own: dl.RoundRect = .{ .rect = asked.box.whole, .radii = @splat(.{ .x = radius, .y = radius }) };
+    const own: shapes.Edge = .{ .rect = asked.box.whole, .radii = @splat(.{ .x = radius, .y = radius }) };
     const background = colors.used(asked.style, .background_color);
     const palette: Palette = .of(asked, is_disabled);
     if (background.alpha > 0) try shapes.fill(asked.to, own, .of(background));
     try ring(asked, own, 1, palette.line);
 }
 
-fn ring(asked: *const Asked, shape: dl.RoundRect, width: f64, color: dl.Color) Error!void {
+fn ring(asked: *const Asked, shape: shapes.Edge, width: f64, color: dl.Color) Error!void {
     const fitted = shapes.fitted(shape);
-    return asked.to.add(.fill_ring, .{ .outer = fitted, .inner = shapes.within(fitted, @splat(width)), .paint = .of(color) });
+    return shapes.ring(asked.to, &fitted, &shapes.within(fitted, @splat(width)), .of(color));
 }
 
 /// The largest square in the middle of the content box.
@@ -108,7 +108,7 @@ pub fn checkbox(asked: *const Asked, state: State) Error!void {
     const palette: Palette = .of(asked, state.is_disabled);
     const side = box.width;
     const round = side * 0.18;
-    const shape: dl.RoundRect = .{ .rect = box, .radii = @splat(.{ .x = round, .y = round }) };
+    const shape: shapes.Edge = .{ .rect = box, .radii = @splat(.{ .x = round, .y = round }) };
     if (!state.is_checked and !state.is_mixed) {
         try shapes.fill(asked.to, shape, .of(palette.field));
         return ring(asked, shape, @max(1, @round(side / 13)), palette.line);
@@ -128,7 +128,7 @@ pub fn radio(asked: *const Asked, state: State) Error!void {
     const palette: Palette = .of(asked, state.is_disabled);
     const side = box.width;
     const line = @max(1, @round(side / 13));
-    const shape: dl.RoundRect = .{ .rect = box, .radii = @splat(.{ .x = side / 2, .y = side / 2 }) };
+    const shape: shapes.Edge = .{ .rect = box, .radii = @splat(.{ .x = side / 2, .y = side / 2 }) };
     try shapes.fill(asked.to, shape, .of(palette.field));
     try ring(asked, shape, line, if (state.is_checked) palette.accent else palette.line);
     if (!state.is_checked) return;
@@ -155,7 +155,7 @@ pub fn slider(asked: *const Asked, given: f64, state: State) Error!void {
         }
     }.of;
     const half = track / 2;
-    const all: dl.RoundRect = .{ .rect = place(area, is_high, 0, across, long, track), .radii = @splat(.{ .x = half, .y = half }) };
+    const all: shapes.Edge = .{ .rect = place(area, is_high, 0, across, long, track), .radii = @splat(.{ .x = half, .y = half }) };
     try shapes.fill(asked.to, all, .of(palette.track));
     try ring(asked, all, 1, palette.line.withAlpha(0.6));
     try shapes.fill(asked.to, .{ .rect = place(area, is_high, 0, across, along + thumb / 2, track), .radii = @splat(.{ .x = half, .y = half }) }, .of(palette.accent));
@@ -200,9 +200,9 @@ fn bar(asked: *const Asked, given: ?f64, color: dl.Color) Error!void {
     if (area.width <= 0 or area.height <= 0) return;
     const palette: Palette = .of(asked, false);
     const high = @min(area.height, @max(4, @round(area.height / 2)));
-    const all: dl.RoundRect = .{ .rect = .of(area.x, area.y + (area.height - high) / 2, area.width, high), .radii = @splat(.{ .x = high / 2, .y = high / 2 }) };
+    const all: shapes.Edge = .{ .rect = .of(area.x, area.y + (area.height - high) / 2, area.width, high), .radii = @splat(.{ .x = high / 2, .y = high / 2 }) };
     try shapes.fill(asked.to, all, .of(palette.track));
-    try asked.to.add(.clip_rect, .{ .shape = all });
+    try all.clip(asked.to);
     var part = all.rect;
     // (One that says nothing has a piece in the middle, which stands still in a picture.)
     if (given) |share| part.width *= @floatCast(std.math.clamp(share, 0, 1)) else {
@@ -292,7 +292,7 @@ pub fn bullet(asked: *const Asked, which: enum { disc, circle, square, open, clo
     const y: f32 = @floatCast(box.y + @floor(3 * (ascent - two_thirds) / 2));
     const x: f32 = @floatCast(if (inside) (if (is_rtl) box.x + box.width - 1 - side else box.x + 1) else if (is_rtl) box.x + two_thirds + 7 - side else box.x - two_thirds - 7);
     const rect: dl.Rect = .of(@round(x), @round(y), side, side);
-    const shape: dl.RoundRect = .{ .rect = rect, .radii = @splat(.{ .x = side / 2, .y = side / 2 }) };
+    const shape: shapes.Edge = .{ .rect = rect, .radii = @splat(.{ .x = side / 2, .y = side / 2 }) };
     return switch (which) {
         .square => to.add(.fill_rect, .{ .rect = rect, .paint = paint }),
         .circle => ring(asked, shape, @max(1, side / 8), color),

@@ -49,9 +49,11 @@ pub const Painter = struct {
     patterns: u32 = 0,
     /// It is in a marker, whose own markers are none.
     in_marker: bool = false,
+    /// What is drawn is a clip path's: its shapes are black, and have no strokes.
+    as_clip: bool = false,
 
     /// One element that others are in.
-    const Around = struct { level: Drawing.Level, opened: u32, mask: ?*NodeBase = null };
+    const Around = struct { level: Drawing.Level, opened: u32, is_masked: bool = false };
 
     /// All of the drawing, where its content box is.
     pub fn paint(self: *Painter) Error!void {
@@ -77,7 +79,7 @@ pub const Painter = struct {
             const top = &levels.items[levels.items.len - 1];
             const child = (try drawing.nextDrawn(&top.level, .first_last)) orelse {
                 const done = levels.pop().?;
-                if (done.mask) |mask| try self.cutBy(done.level.node, mask);
+                if (done.is_masked) try self.cutByMask(done.level.node);
                 for (0..done.opened) |_| try to.pop();
                 continue;
             };
@@ -91,19 +93,19 @@ pub const Painter = struct {
                 try self.move(own);
                 opened += 1;
             }
-            var mask: ?*NodeBase = null;
+            var is_masked = false;
             if (held.style.display().box != .contents) {
                 opened += try self.group(child, kind, held.style, own);
-                if (self.patterns < dl.max_pattern_level) mask = Drawing.referenced(child, held.style.get(.mask_image), .mask);
+                is_masked = held.style.get(.mask_image) != .keyword or self.sheetOfClip(child, held.style.get(.clip_path)) != null;
             }
             if (kind.hasChildren()) {
                 // (A list has no more than so many in one another, and nobody sees what is deeper.)
                 if (levels.items.len < 512) {
-                    try levels.append(self.scratch, .{ .level = .{ .node = child, .kind = kind, .matrix = .identity }, .opened = opened, .mask = mask });
+                    try levels.append(self.scratch, .{ .level = .{ .node = child, .kind = kind, .matrix = .identity }, .opened = opened, .is_masked = is_masked });
                     continue;
                 }
             } else if (held.style.keyword(.visibility) == .visible or kind == .text) try self.shape(child, kind, held.style);
-            if (mask) |its| try self.cutBy(child, its);
+            if (is_masked) try self.cutByMask(child);
             for (0..opened) |_| try to.pop();
         }
     }
@@ -135,11 +137,12 @@ pub const Painter = struct {
             const rule = try drawing.basicShape(.{ .node = node }, clip.shape, &path);
             try to.add(.clip_path, .{ .path = try box_paint.pathOf(to, path.commands.items), .rule = if (rule == .evenodd) .evenodd else .nonzero });
             opened += 1;
-        } else if (clip != .keyword) if (try self.clipElement(node, clip, .{ .node = node })) {
+        } else if (clip != .keyword and self.sheetOfClip(node, clip) == null) if (try self.clipElement(node, clip, .{ .node = node })) {
             opened += 1;
         };
         const of: OfOne = .{ .painter = self, .node = node };
-        const it: box_picture.Asked = .{ .style = style, .box = .of(.{}), .to = to, .scratch = self.scratch, .filters = .{ .context = &of, .find = OfOne.find } };
+        var it: box_picture.Asked = .{ .style = style, .box = .of(.{}), .to = to, .scratch = self.scratch, .filters = .{ .context = &of, .find = OfOne.find } };
+        if (clip != .keyword and clip != .shape and self.sheetOfClip(node, clip) != null) it.cut = .{ .context = &of, .draw = OfOne.nothing };
         return opened + try it.group();
     }
 
@@ -147,6 +150,9 @@ pub const Painter = struct {
     const OfOne = struct {
         painter: *Painter,
         node: *NodeBase,
+
+        /// (`group` only opens.)
+        fn nothing(_: *const anyopaque, _: *dl.Builder) box_picture.Error!void {}
 
         fn find(context: ?*const anyopaque, reference: *const css.style_values.Value, to: *dl.Builder) box_picture.Error!?dl.Filter {
             const self: *const OfOne = @ptrCast(@alignCast(context.?));
@@ -168,16 +174,66 @@ pub const Painter = struct {
         }
     };
 
-    /// What the `mask` element `mask` leaves of `node`, whose group is open (Masking 1 7): as much as its contents are light, where they are.
-    fn cutBy(self: *Painter, node: *NodeBase, mask: *NodeBase) Error!void {
+    /// What the masks of `node` leave of it, whose group is open (Masking 1 7).
+    ///
+    /// Its boxes are those of an element that no layout places: `border-box` is around its strokes, `fill-box` is not (7.6; `border-box` is the stroke's box in Masking's later text and in Chrome 160,
+    /// Firefox 162 and Safari 27.3).
+    fn cutByMask(self: *Painter, node: *NodeBase) Error!void {
         const drawing = self.drawing;
+        const held = (try drawing.styleOf(node)) orelse return;
+        defer held.release();
+        const inner = if (try drawing.bounds(node, .identity, .{})) |own| own.rect() else Rect{};
+        const outer = if (try drawing.bounds(node, .identity, .{ .stroke = true })) |own| own.rect() else inner;
+        const masked: Masked = .{ .painter = self, .node = node, .box = inner, .viewport = try drawing.viewportAround(node) };
+        var box: box_picture.Box = .of(listed(outer));
+        box.paddings = .{ inner.y - outer.y, outer.x + outer.width - inner.x - inner.width, outer.y + outer.height - inner.y - inner.height, inner.x - outer.x };
+        var it: box_picture.Asked = .{ .style = held.style, .box = box, .to = self.to, .scratch = self.scratch, .masks = .{ .context = &masked, .find = Masked.find, .draw = Masked.draw } };
+        var cut: ClipSheet = undefined;
+        if (self.sheetOfClip(node, held.style.get(.clip_path))) |clip| {
+            cut = .{ .painter = self, .clip = clip, .clipped = .{ .node = node } };
+            it.cut = cut.cut();
+        }
+        try it.endGroup();
+    }
+
+    /// Whom a mask is for.
+    pub const Masked = struct {
+        painter: *Painter,
+        node: *NodeBase,
+        /// Its own box, and the viewport that it is in, for the lengths of the mask.
+        box: Rect,
+        viewport: [2]f64,
+
+        pub fn find(context: ?*const anyopaque, url: *const css.style_values.ResourceUrl) ?box_picture.Masks.Mask {
+            const self: *const Masked = @ptrCast(@alignCast(context.?));
+            // (A mask may name itself: as deep as patterns go.)
+            if (self.painter.patterns >= dl.max_pattern_level) return null;
+            return maskOf(self.node, url);
+        }
+
+        pub fn draw(context: ?*const anyopaque, element: *const anyopaque, _: *dl.Builder) box_picture.Error!void {
+            const self: *const Masked = @ptrCast(@alignCast(context.?));
+            return self.painter.maskContents(@ptrCast(@alignCast(@constCast(element))), self.box, self.viewport) catch |err| return if (err == error.TooLarge) error.TooLarge else error.OutOfMemory;
+        }
+    };
+
+    /// The `mask` element that `url` names in a style of `node`.
+    pub fn maskOf(node: *NodeBase, url: *const css.style_values.ResourceUrl) ?box_picture.Masks.Mask {
+        const mask = Drawing.elementOf(node, url, .mask) orelse return null;
+        const held = (@import("style/engine.zig").computedStyle(mask.instance(), null) catch return null) orelse return null;
+        defer held.release();
+        const type_of = held.style.get(.mask_type);
+        return .{ .element = mask, .by_alpha = type_of == .image_keyword and type_of.image_keyword == .alpha };
+    }
+
+    /// What is in the `mask` element `mask` for an element with `box`, where it says (Masking 1 9.1).
+    pub fn maskContents(self: *Painter, mask: *NodeBase, box: Rect, viewport: [2]f64) Error!void {
         const to = self.to;
         const element = mask.instance();
-        const box = ((try drawing.bounds(node, .identity, .{})) orelse return).rect();
         const chain = [_]*NodeBase{mask};
         const by_box = !std.mem.eql(u8, svg_reflection.text(element, "maskUnits", .animated) orelse "", "userSpaceOnUse");
         const contents_by_box = std.mem.eql(u8, svg_reflection.text(element, "maskContentUnits", .animated) orelse "", "objectBoundingBox");
-        const size = if (by_box) [2]f64{ 1, 1 } else try drawing.viewportAround(node);
+        const size = if (by_box) [2]f64{ 1, 1 } else viewport;
         var area: Rect = .{
             .x = try self.lengthIn(&chain, "x", by_box, size[0], -0.1),
             .y = try self.lengthIn(&chain, "y", by_box, size[1], -0.1),
@@ -185,31 +241,122 @@ pub const Painter = struct {
             .height = try self.lengthIn(&chain, "height", by_box, size[1], 1.2),
         };
         if (by_box) area = .{ .x = box.x + area.x * box.width, .y = box.y + area.y * box.height, .width = area.width * box.width, .height = area.height * box.height };
-        const held = (try drawing.styleOf(mask)) orelse return;
-        defer held.release();
-        const type_of = held.style.get(.mask_type);
-        const by_alpha = type_of == .image_keyword and type_of.image_keyword == .alpha;
-        // (On black, so that what is not there is as dark as black is: the matrix has only the colours then.)
-        const everywhere: dl.Rect = .of(-1e6, -1e6, 2e6, 2e6);
-        try to.add(.layer, .{ .bounds = everywhere, .mode = .destination_in, .filters = if (by_alpha) .{} else try to.filtersOf(&.{.{ .kind = .color_matrix, .numbers = .{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.2125, 0.7154, 0.0721, 0, 0 } }}) });
-        if (!by_alpha) try to.add(.fill_rect, .{ .rect = everywhere, .paint = .of(.black) });
-        if (area.width > 0 and area.height > 0) {
-            try to.add(.clip_rect, .{ .shape = .{ .rect = listed(area) } });
-            if (contents_by_box) try self.move(Matrix.identity.translate(box.x, box.y).scale(box.width, box.height));
-            // (A mask may name itself: as deep as patterns go.)
-            self.patterns += 1;
-            defer self.patterns -= 1;
-            try self.inside(mask, .container);
-            if (contents_by_box) try to.pop();
-            try to.pop();
-        }
+        if (!(area.width > 0 and area.height > 0)) return;
+        try to.add(.clip_rect, .{ .shape = .{ .rect = listed(area) } });
+        if (contents_by_box) try self.move(Matrix.identity.translate(box.x, box.y).scale(box.width, box.height));
+        self.patterns += 1;
+        defer self.patterns -= 1;
+        try self.inside(mask, .container);
+        if (contents_by_box) try to.pop();
         try to.pop();
     }
 
-    /// A clip by the clipPath element that `value` names (CSS Masking 1 6), as one path: false where it names none.
+    /// The clipPath element that `value`, of `node`'s style, names, if its children are not one outline together: a text is in it, or something with a clip path of its own, or it has one itself.
+    pub fn sheetOfClip(self: *Painter, node: *NodeBase, value: css.style_values.Value) ?*NodeBase {
+        if (value == .keyword or value == .shape) return null;
+        const clip = Drawing.referenced(node, value, .clip_path) orelse return null;
+        return if (self.isManifold(clip) catch false) clip else null;
+    }
+
+    fn isManifold(self: *Painter, clip: *NodeBase) Error!bool {
+        const drawing = self.drawing;
+        if (try self.isClipped(clip)) return true;
+        var child = clip.firstChild();
+        while (child) |one| : (child = one.next_sibling) {
+            const drawn = (try drawing.clipChild(one)) orelse continue;
+            if (drawing.kindOf(drawn) == .text or try self.isClipped(one) or one != drawn and try self.isClipped(drawn)) return true;
+        }
+        return false;
+    }
+
+    fn isClipped(self: *Painter, node: *NodeBase) Error!bool {
+        const held = (try self.drawing.styleOf(node)) orelse return false;
+        defer held.release();
+        return held.style.get(.clip_path) != .keyword;
+    }
+
+    /// Such a one, on a sheet of its own: what is drawn on it is what is inside.
+    pub const ClipSheet = struct {
+        painter: *Painter,
+        clip: *NodeBase,
+        clipped: Drawing.Clipped,
+
+        pub fn cut(self: *const ClipSheet) box_picture.Cut {
+            return .{ .context = self, .draw = draw };
+        }
+
+        fn draw(context: *const anyopaque, _: *dl.Builder) box_picture.Error!void {
+            const self: *const ClipSheet = @ptrCast(@alignCast(context));
+            return self.painter.clipContents(self.clip, self.clipped, 0) catch |err| return if (err == error.TooLarge) error.TooLarge else error.OutOfMemory;
+        }
+    };
+
+    /// What is inside the clipPath element `clip`, in black: each child with its `clip-rule`, within its own clip path, and all of that within the element's own (Masking 1 6.1).
+    fn clipContents(self: *Painter, clip: *NodeBase, clipped: Drawing.Clipped, depth: u8) Error!void {
+        const drawing = self.drawing;
+        const to = self.to;
+        // (One may name itself: "an error", which leaves nothing.)
+        if (depth == 8) return;
+        const matrix = (try drawing.clipMatrix(clipped, clip)) orelse return;
+        const own = (try drawing.styleOf(clip)) orelse return;
+        defer own.release();
+        const around = try self.clipAround(clip, own.style.get(.clip_path), clipped);
+        try self.move(Matrix.identity.translate(self.corner[0], self.corner[1]).multiply(matrix));
+        const before = .{ self.as_clip, self.in_marker };
+        self.as_clip = true;
+        self.in_marker = true;
+        defer self.as_clip, self.in_marker = before;
+        const corner = self.corner;
+        self.corner = .{ 0, 0 };
+        var child = clip.firstChild();
+        while (child) |one| : (child = one.next_sibling) {
+            const drawn = (try drawing.clipChild(one)) orelse continue;
+            const held = (try drawing.styleOf(drawn)) orelse continue;
+            defer held.release();
+            if (held.style.keyword(.visibility) != .visible) continue;
+            const kind = drawing.kindOf(drawn);
+            try self.move(try drawing.childMatrix(one, drawn));
+            const theirs = try self.clipAround(drawn, held.style.get(.clip_path), .{ .node = drawn });
+            try self.shape(drawn, kind, held.style);
+            try self.endClip(theirs, .{ .node = drawn }, depth);
+            try to.pop();
+        }
+        self.corner = corner;
+        try to.pop();
+        try self.endClip(around, clipped, depth);
+    }
+
+    const Opened = struct { count: u32 = 0, sheet: ?*NodeBase = null };
+
+    /// Begins the clip path `value` of `node`'s style around what comes, for `clipped`; `endClip` ends it.
+    fn clipAround(self: *Painter, node: *NodeBase, value: css.style_values.Value, clipped: Drawing.Clipped) Error!Opened {
+        if (value == .keyword) return .{};
+        if (value == .shape) {
+            var path: canvas_path.Path = .{};
+            defer path.deinit(self.drawing.allocator);
+            const rule = try self.drawing.basicShape(clipped, value.shape, &path);
+            try self.to.add(.clip_path, .{ .path = try box_paint.pathOf(self.to, path.commands.items), .rule = if (rule == .evenodd) .evenodd else .nonzero });
+            return .{ .count = 1 };
+        }
+        if (self.sheetOfClip(node, value)) |sheet| {
+            try self.to.add(.layer, .{ .bounds = .of(-1e6, -1e6, 2e6, 2e6) });
+            return .{ .count = 1, .sheet = sheet };
+        }
+        return .{ .count = @intFromBool(try self.clipElement(node, value, clipped)) };
+    }
+
+    fn endClip(self: *Painter, opened: Opened, clipped: Drawing.Clipped, depth: u8) Error!void {
+        if (opened.sheet) |clip| {
+            try self.to.add(.layer, .{ .bounds = .of(-1e6, -1e6, 2e6, 2e6), .mode = .destination_in });
+            try self.clipContents(clip, clipped, depth + 1);
+            try self.to.pop();
+        }
+        for (0..opened.count) |_| try self.to.pop();
+    }
+
+    /// A clip by the clipPath element that `value` names (CSS Masking 1 6), as one path: false where it names none. (`sheetOfClip` is for those that are more.)
     ///
-    /// APPROXIMATION: its children are one outline together, so two that overlap with `clip-rule: evenodd` leave a hole, and a clip path of a clip path is not
-    /// asked. (Most have one child.)
+    /// APPROXIMATION: its children are one outline together, so two that overlap with `clip-rule: evenodd` leave a hole. (Most have one child.)
     pub fn clipElement(self: *Painter, node: *NodeBase, value: css.style_values.Value, clipped: Drawing.Clipped) Error!bool {
         const drawing = self.drawing;
         const clip = Drawing.referenced(node, value, .clip_path) orelse return false;
@@ -238,7 +385,7 @@ pub const Painter = struct {
     fn shape(self: *Painter, node: *NodeBase, kind: svg_geometry.Kind, style: *const ComputedStyle) Error!void {
         const drawing = self.drawing;
         if (kind == .text) return self.letters(node);
-        if (kind == .image) return self.picture(node, style);
+        if (kind == .image) return if (self.as_clip) {} else self.picture(node, style);
         // (What is in a foreignObject are boxes of the layout's.)
         if (!kind.isShape()) return;
         var room: canvas_path.Path = .{};
@@ -250,7 +397,8 @@ pub const Painter = struct {
         // "line elements are never filled" (10.5).
         if (kind != .line) if (try self.paintOf(node, style, .fill, .fill_opacity)) |with| {
             const path = try box_paint.pathOf(self.to, commands);
-            try self.to.add(.fill_path, .{ .path = path, .rule = if (style.keyword(.fill_rule) == .evenodd) .evenodd else .nonzero, .paint = with });
+            const rule = if (self.as_clip) style.keyword(.clip_rule) else style.keyword(.fill_rule);
+            try self.to.add(.fill_path, .{ .path = path, .rule = if (rule == .evenodd) .evenodd else .nonzero, .paint = with });
         };
         if (!stroke_first) try self.stroke(node, style, commands);
         if (!self.in_marker) try self.markers(node, kind, style);
@@ -405,6 +553,7 @@ pub const Painter = struct {
 
     /// What `fill` or `stroke` paint with (13.2); null: with nothing.
     fn paintOf(self: *Painter, node: *NodeBase, style: *const ComputedStyle, comptime which: Longhand, comptime opacity: Longhand) Error!?dl.Paint {
+        if (self.as_clip) return if (which == .fill) .of(.black) else null;
         const value = style.get(which);
         const given = try box_picture.lengths.number(self.scratch, style.get(opacity)) orelse 1;
         const alpha: f32 = @floatCast(std.math.clamp(given, 0, 1));

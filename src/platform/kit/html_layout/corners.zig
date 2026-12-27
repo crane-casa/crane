@@ -85,6 +85,11 @@ pub const Corners = struct {
         return isOutside(&own, edges.right - edges.left, edges.bottom - edges.top, x - edges.left, y - edges.top);
     }
 
+    /// Those of its border box, which is so large.
+    pub fn ofBox(self: *Corners, index: Index, width: f64, height: f64) ?BoxCorners {
+        return self.of(index, width, height);
+    }
+
     fn of(self: *Corners, index: Index, width: f64, height: f64) ?BoxCorners {
         if (self.known.get(index)) |known| return known;
         const answer: ?BoxCorners = answer: {

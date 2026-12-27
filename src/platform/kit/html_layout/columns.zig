@@ -185,14 +185,11 @@ pub const Kept = struct {
         self.moves = null;
     }
 
-    /// The middles of the gaps between two columns that both have something in them ("Column rules are only drawn between two columns that both have content", 4.1), from the corner of the
-    /// content box, each 0 wide and as high as the columns are; appended to `out`.
-    pub fn gaps(self: *const Kept, allocator: Allocator, out: *std.ArrayList(Rect)) Allocator.Error!void {
+    /// The gap before column `n` of a row, from the left of the content box.
+    pub fn gapBefore(self: *const Kept, n: u32) [2]f64 {
         const shape = &self.shape;
-        for (self.rows) |*row| if (row.height < inf) for (1..@max(1, row.used)) |n| {
-            const x = shape.begins(@intCast(n));
-            try out.append(allocator, .{ .x = if (shape.from_right) x + shape.width + shape.gap / 2 else x - shape.gap / 2, .y = row.y, .width = 0, .height = row.height });
-        };
+        const x = shape.begins(n);
+        return if (shape.from_right) .{ x + shape.width, x + shape.width + shape.gap } else .{ x - shape.gap, x };
     }
 
     /// The column that `x` is in, or nearest to: from the left of the container's content box, as

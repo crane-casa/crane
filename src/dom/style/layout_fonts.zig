@@ -17,6 +17,7 @@ const platform = @import("platform");
 const runtime = @import("runtime");
 const refcount = @import("../refcount.zig");
 const element_style = @import("element_style.zig");
+const font_features = @import("font_features.zig");
 const font_loading = @import("font_loading.zig");
 const hooks = @import("hooks.zig");
 const NodeBase = @import("../node_base.zig").NodeBase;
@@ -152,8 +153,9 @@ const Record = struct {
 
 /// What `fill` reads of a style: the layout hears of a change of each (layout_source.zig `layout_longhands`).
 pub const longhands = [_]css.properties.Longhand{
-    .font_family,            .font_size,             .font_style,     .font_weight, .font_width, .font_variation_settings, .font_optical_sizing,
-    .font_variant_ligatures, .font_feature_settings, .letter_spacing,
+    .font_family,            .font_size,             .font_style,     .font_weight,       .font_width,              .font_variation_settings, .font_optical_sizing,
+    .font_variant_ligatures, .font_feature_settings, .letter_spacing, .font_variant_caps, .font_variant_alternates, .font_variant_numeric,    .font_variant_east_asian,
+    .font_variant_position,  .font_kerning,
 };
 
 /// Whether the document of `node` has a font of its own at all.
@@ -180,7 +182,9 @@ pub fn fill(node: *NodeBase, style: *const ComputedStyle, out: *LayoutStyle) voi
     if (!named) return;
     const axes = axesOf(set.allocator, style, view) catch return;
     defer set.allocator.free(axes.settings);
-    take(entryOf(set, .{ .view = view, .axes = axes, .ligatures = takesLigatures(style) }) catch return, out);
+    const features = font_features.of(set.allocator, style) catch return;
+    defer set.allocator.free(features);
+    take(entryOf(set, .{ .view = view, .axes = axes, .ligatures = takesLigatures(style), .features = features, .style = style }) catch return, out);
 }
 
 /// What a style asks of its fonts.
@@ -188,6 +192,8 @@ const Asked = struct {
     view: css.font_request.View,
     axes: platform.FontAxes,
     ligatures: bool,
+    features: []const platform.FontFeature,
+    style: *const ComputedStyle,
 };
 
 /// Whether a text in `style` has the ligatures that its font makes without being asked (CSS Fonts 4 7.2, steps 10, 11 and 13): not with a letter-spacing, nor where
@@ -197,9 +203,16 @@ fn takesLigatures(style: *const ComputedStyle) bool {
     if (settings == .font_settings) for (settings.font_settings.entries) |entry| if (std.mem.eql(u8, &entry.tag, "liga")) return entry.value != .number or entry.value.number != 0;
     return !isSpaced(style) and switch (style.get(.font_variant_ligatures)) {
         .keyword => |keyword| keyword != .none,
-        .text => |text| std.mem.indexOf(u8, text.bytes, "no-common-ligatures") == null,
+        // (Those that it asks for by their names it has whatever else it says.)
+        .text => |text| std.mem.indexOf(u8, text.bytes, "no-common-ligatures") == null or hasWord(text.bytes, "discretionary-ligatures") or hasWord(text.bytes, "historical-ligatures"),
         else => true,
     };
+}
+
+fn hasWord(text: []const u8, word: []const u8) bool {
+    var each = std.mem.tokenizeScalar(u8, text, ' ');
+    while (each.next()) |one| if (std.mem.eql(u8, one, word)) return true;
+    return false;
 }
 
 /// (`normal` is no length, and 0 is none.)
@@ -298,7 +311,8 @@ fn make(set: *Set, asked: Asked, entry: *Known.Entry) Allocator.Error!?*Record {
         for (described.choose(at, request)) |place| {
             const face = described.faceAt(place) orelse continue;
             const font = face.font orelse continue;
-            const letters = font.letters orelse continue;
+            const features = try font_features.withRules(arena, asked.features, face, asked.style, document, name);
+            const letters = (try font.lettersWith(features)) orelse continue;
             const matching = &described.faces[place].matching;
             var axes = try axesIn(arena, face, matching, asked.axes);
             const advances = try letters.at(axes);
@@ -307,6 +321,7 @@ fn make(set: *Set, asked: Asked, entry: *Known.Entry) Allocator.Error!?*Record {
             try faces.append(arena, try layoutFace(arena, face, font, advances, described.faces[place].ranges, behind));
             const own = &faces.items[faces.items.len - 1];
             own.ligatures = asked.ligatures;
+            own.features = if (features.ptr == asked.features.ptr) try arena.dupe(platform.FontFeature, features) else features;
             axes.settings = try arena.dupe(platform.FontAxes.Setting, axes.settings);
             own.axes = axes;
             // (600 is where a text counts as bold in Blink, Gecko and WebKit.)
@@ -463,6 +478,12 @@ fn keyOf(asked: Asked) u64 {
         hasher.update(std.mem.asBytes(&setting.tag));
         hasher.update(std.mem.asBytes(&setting.value));
     }
+    for (asked.features) |feature| {
+        hasher.update(std.mem.asBytes(&feature.tag));
+        hasher.update(std.mem.asBytes(&feature.value));
+    }
+    const alternates = asked.style.get(.font_variant_alternates);
+    if (alternates == .text) hasher.update(alternates.text.bytes);
     return hasher.final();
 }
 
@@ -502,23 +523,32 @@ const Moved = struct {
     set: *Set,
     families: ?[]const []const u8,
     /// What was found of the styles before. Most elements have the fonts of their parent, in the same part of their styles (css.computed_groups).
-    known: [16]struct { font: ?*const anyopaque = null, is_spaced: bool = false, is_moved: bool = false } = @splat(.{}),
+    known: [16]struct { fonts: Fonts = @splat(null), is_spaced: bool = false, is_moved: bool = false } = @splat(.{}),
     oldest: usize = 0,
 
-    const font_group = css.computed_style.groups.location[@backingInt(css.properties.Longhand.font_family)].group;
+    /// The parts of a style that say what its fonts are.
+    const Fonts = [font_groups.len]?*const anyopaque;
 
-    comptime {
-        for (longhands) |longhand| if (longhand != .letter_spacing and css.computed_style.groups.location[@backingInt(longhand)].group != font_group) {
-            @compileError("what a text's fonts go by is in one group of a style: " ++ @tagName(longhand));
+    const font_groups = groups: {
+        var is_one: [css.computed_style.groups.count]bool = @splat(false);
+        // (Of `letter-spacing` only whether there is any, `is_spaced`: its part has the colors.)
+        for (longhands) |longhand| if (longhand != .letter_spacing) {
+            is_one[css.computed_style.groups.location[@backingInt(longhand)].group] = true;
         };
-    }
+        var some: []const u8 = &.{};
+        for (is_one, 0..) |is, group| if (is) {
+            some = some ++ .{group};
+        };
+        break :groups some[0..some.len].*;
+    };
 
     fn isMoved(self: *Moved, style: *const ComputedStyle) bool {
-        const font: *const anyopaque = style.slots[font_group];
+        var fonts: Fonts = undefined;
+        for (font_groups, &fonts) |group, *font| font.* = style.slots[group];
         const is_spaced = isSpaced(style);
-        for (&self.known) |*known| if (known.font == font and known.is_spaced == is_spaced) return known.is_moved;
+        for (&self.known) |*known| if (std.meta.eql(known.fonts, fonts) and known.is_spaced == is_spaced) return known.is_moved;
         const is_moved = self.names(style) and self.hasOthers(style);
-        self.known[self.oldest] = .{ .font = font, .is_spaced = is_spaced, .is_moved = is_moved };
+        self.known[self.oldest] = .{ .fonts = fonts, .is_spaced = is_spaced, .is_moved = is_moved };
         self.oldest = (self.oldest + 1) % self.known.len;
         return is_moved;
     }
@@ -540,7 +570,9 @@ const Moved = struct {
         const view = css.font_request.fromComputed(style) orelse return true;
         const axes = axesOf(self.set.allocator, style, view) catch return true;
         defer self.set.allocator.free(axes.settings);
-        const entry = entryOf(self.set, .{ .view = view, .axes = axes, .ligatures = takesLigatures(style) }) catch return true;
+        const features = font_features.of(self.set.allocator, style) catch return true;
+        defer self.set.allocator.free(features);
+        const entry = entryOf(self.set, .{ .view = view, .axes = axes, .ligatures = takesLigatures(style), .features = features, .style = style }) catch return true;
         return entry.changed == self.set.fonts_version;
     }
 };

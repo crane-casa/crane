@@ -7,6 +7,7 @@ const backgrounds = @import("backgrounds.zig");
 const colors = @import("colors.zig");
 const lengths = @import("lengths.zig");
 const root = @import("root.zig");
+const shapes = @import("shapes.zig");
 
 const Asked = root.Asked;
 const Error = root.Error;
@@ -22,25 +23,64 @@ pub fn open(asked: *const Asked) Error!u32 {
     const opacity: f32 = @floatCast(std.math.clamp(try lengths.number(asked.scratch, given) orelse 1, 0, 1));
     const mode = modeOf(style.keyword(.mix_blend_mode));
     const filters = try filtersOf(asked, style.get(.filter));
-    const below = try filtersOf(asked, style.get(.backdrop_filter));
+    // (Behind the root there is nothing: "backdrop-filter has no effect on the root element".)
+    const below = if (asked.is_root) dl.Range{} else try filtersOf(asked, style.get(.backdrop_filter));
     // (What a mask leaves is cut out of a sheet of its own.)
-    const isolates = style.keyword(.isolation) == .isolate or backgrounds.hasMask(asked);
-    if (opacity == 1 and mode == .normal and filters.len == 0 and below.len == 0 and !isolates) return 0;
+    const is_apart = opacity != 1 or mode != .normal or filters.len != 0 or below.len != 0 or isCut(asked);
+    const root_: dl.Layer.BackdropRoot = if (is_apart) .is else if (isRoot(style)) .alone else .passes;
+    if (root_ == .passes and style.keyword(.isolation) != .isolate) return 0;
+    // "First any filter effect is applied, then any clipping, masking and opacity" (Filter Effects 1 5): the sheet of the filters lies on that of the others.
+    const is_split = isSplit(asked);
+    if (is_split) try asked.to.add(.layer, .{ .bounds = everywhere, .opacity = opacity, .mode = mode, .root = .passes });
     try asked.to.add(.layer, .{
-        // A filter of what is behind it is of what is behind its border box.
-        .bounds = if (below.len != 0) asked.box.border else everywhere,
-        .opacity = opacity,
-        .mode = mode,
+        .bounds = everywhere,
+        .opacity = if (is_split) 1 else opacity,
+        .mode = if (is_split) .normal else mode,
         .filters = filters,
         .backdrop_filters = below,
+        .behind = if (below.len != 0) (try shapes.Shapes.of(asked)).border.round() else .{},
+        .root = root_,
     });
-    return 1;
+    return if (is_split) 2 else 1;
 }
 
-/// Before the group is closed: what its mask leaves of it.
+/// Whether something is cut out of its sheet.
+fn isCut(asked: *const Asked) bool {
+    return asked.cut != null or backgrounds.hasMask(asked);
+}
+
+fn isSplit(asked: *const Asked) bool {
+    return asked.style.get(.filter) == .filter and isCut(asked);
+}
+
+/// Whether a backdrop filter in it sees nothing beyond it by a property that needs no sheet itself (Filter Effects 2 2.1): `clip-path`, and `will-change` with a property that would make one.
+fn isRoot(style: *const css.computed_style.ComputedStyle) bool {
+    if (style.get(.clip_path) != .keyword) return true;
+    const will = style.get(.will_change);
+    if (will != .text) return false;
+    var names = std.mem.tokenizeAny(u8, will.text.bytes, ", ");
+    while (names.next()) |name| for ([_][]const u8{ "opacity", "filter", "backdrop-filter", "mix-blend-mode", "clip-path", "mask", "mask-image", "mask-border" }) |one| {
+        if (std.ascii.eqlIgnoreCase(name, one)) return true;
+    };
+    return false;
+}
+
+/// Before the group is closed: what its clip path and its mask leave of it.
 pub fn close(asked: *const Asked) Error!void {
+    if (!isCut(asked)) return;
+    // (What `open` opened is closed by who asked for it: something is to be there in the place of the filters' sheet.)
+    if (isSplit(asked)) {
+        try asked.to.pop();
+        try asked.to.add(.transform, .identity);
+    }
+    const inside: dl.Layer = .{ .bounds = everywhere, .mode = .destination_in };
+    if (asked.cut) |*cut| {
+        try asked.to.add(.layer, inside);
+        try cut.draw(cut.context, asked.to);
+        try asked.to.pop();
+    }
     if (!backgrounds.hasMask(asked)) return;
-    try asked.to.add(.layer, .{ .bounds = everywhere, .mode = .destination_in });
+    try asked.to.add(.layer, inside);
     try backgrounds.mask(asked);
     try asked.to.pop();
 }

@@ -64,6 +64,8 @@ const platform = @import("platform");
 const source_mod = @import("source.zig");
 const replaced_mod = @import("replaced.zig");
 const text_metrics = @import("text_metrics.zig");
+const gaps_mod = @import("gaps.zig");
+const ruby = @import("ruby.zig");
 const grid_mod = @import("grid.zig");
 const columns_mod = @import("columns.zig");
 const text_trim = @import("text_trim.zig");
@@ -967,6 +969,8 @@ pub const Tree = struct {
     line_tops: std.AutoArrayHashMapUnmanaged(Index, []f64) = .empty,
     /// Where the lines of each grid container are that was laid out (grid.zig `Kept`).
     grid_lines: std.AutoArrayHashMapUnmanaged(Index, grid_mod.Kept) = .empty,
+    /// The lines of each flex container that has rules between its items (gaps.zig).
+    flex_lines: std.AutoArrayHashMapUnmanaged(Index, gaps_mod.Lines) = .empty,
     /// The rows of columns of each multi-column container, whose contents were laid out in one
     /// column (columns.zig): a tree that has one keeps where the lines of each block container
     /// are too (`line_boxes`), and one with a break that is asked for, or with a box that stands
@@ -976,6 +980,10 @@ pub const Tree = struct {
     /// What of each box is trimmed (text_trim.zig), in a tree that has `text-box-trim` anywhere: nothing for one that is not in it.
     trims: std.AutoHashMapUnmanaged(Index, text_trim.Sides) = .empty,
     has_trims: bool = false,
+    /// Some box is a run-in (`Builder.runIn`): it may stand in a box that its element is not in, so such a tree is made as a whole for every change.
+    has_run_ins: bool = false,
+    /// Some box is a ruby: the boxes in it are in columns of nobody (ruby.zig), and so is such a tree.
+    has_rubies: bool = false,
     breaks_columns: bool = false,
     /// Some box is such a container since the last layout, or is none any more: how many are around another one is asked again (`columns.Kept.around`).
     containers_moved: bool = false,
@@ -1197,6 +1205,8 @@ pub const Tree = struct {
         self.line_tops.deinit(allocator);
         for (self.grid_lines.values()) |*lines| lines.deinit(allocator);
         self.grid_lines.deinit(allocator);
+        for (self.flex_lines.values()) |*lines| lines.deinit(allocator);
+        self.flex_lines.deinit(allocator);
         self.clearColumns(allocator);
         self.columns.deinit(allocator);
         self.line_boxes.deinit(allocator);
@@ -1274,7 +1284,11 @@ pub const Tree = struct {
         self.line_tops.clearRetainingCapacity();
         for (self.grid_lines.values()) |*lines| lines.deinit(allocator);
         self.grid_lines.clearRetainingCapacity();
+        for (self.flex_lines.values()) |*lines| lines.deinit(allocator);
+        self.flex_lines.clearRetainingCapacity();
         self.trims.clearRetainingCapacity();
+        self.has_run_ins = false;
+        self.has_rubies = false;
         self.clearColumns(allocator);
         // (`has_columns` stays: the layout that is made now may have them in a size container, which
         // is looked into later, and would be thrown away for them once more: incremental.zig.)
@@ -1843,6 +1857,14 @@ pub const Tree = struct {
 
     pub fn dropGridLines(self: *Tree, allocator: Allocator, index: Index) void {
         if (self.grid_lines.count() != 0) if (self.grid_lines.fetchSwapRemove(index)) |entry| entry.value.deinit(allocator);
+        if (self.flex_lines.count() != 0) if (self.flex_lines.fetchSwapRemove(index)) |entry| entry.value.deinit(allocator);
+    }
+
+    /// `flex_lines` of `index`, which the tree has from here on.
+    pub fn keepFlexLines(self: *Tree, allocator: Allocator, index: Index, lines: gaps_mod.Lines) Allocator.Error!void {
+        const entry = try self.flex_lines.getOrPut(allocator, index);
+        if (entry.found_existing) entry.value_ptr.deinit(allocator);
+        entry.value_ptr.* = lines;
     }
 
     pub fn setTrims(self: *Tree, allocator: Allocator, index: Index, sides: text_trim.Sides) Allocator.Error!void {
@@ -1856,6 +1878,8 @@ pub const Tree = struct {
             self.containers_moved = true;
         }
         if (style.text_box.trims_start or style.text_box.trims_end) self.has_trims = true;
+        if (style.display.box == .normal and style.display.outer == .run_in) self.has_run_ins = true;
+        if (style.display.box == .normal and style.display.inner == .ruby) self.has_rubies = true;
         if (style.column_span or style.break_before != .auto or style.break_after != .auto) self.breaks_columns = true;
         if (style.column_span) {
             const kept = try self.across.getOrPut(allocator, index);
@@ -2981,7 +3005,7 @@ pub const Builder = struct {
         return null;
     }
 
-    fn append(self: *Builder, parent: Index, box: Box) Allocator.Error!Index {
+    pub fn append(self: *Builder, parent: Index, box: Box) Allocator.Error!Index {
         const index = try self.tree.add(self.allocator, box);
         if (parent != none) self.tree.link(parent, index);
         return index;
@@ -3026,7 +3050,7 @@ pub const Builder = struct {
             };
         } else if (style.display.outer == .block or out_of_flow != .no) {
             kind = .block;
-        } else if (replaced != .no or style.display.inner != .flow or what == .button) {
+        } else if (replaced != .no or style.display.inner != .flow and style.display.inner != .ruby or what == .button) {
             kind = .atomic_inline;
         } else {
             kind = .inline_box;
@@ -3897,6 +3921,8 @@ pub const Builder = struct {
         if (box.kind == .text or box.kind == .line_break or box.replaced != .no) return;
         if (tree.isFieldset(index)) tree.raiseLegend(index);
         if (box.part().isTabular()) return self.fixupTable(index);
+        if (tree.has_rubies and box.kind != .anonymous_block and box.style.display.box == .normal and box.style.display.inner == .ruby and box.node.id != 0) try ruby.arrange(self, index);
+        if (tree.has_run_ins and box.isFrame() and !box.isItemContainer()) try self.runIn(index);
         var shape = shapeOf(tree, index);
         if (shape.has_part) {
             try self.wrapParts(index);
@@ -3904,6 +3930,61 @@ pub const Builder = struct {
         }
         if (tree.get(index).isFrame() and shape.has_inline and (shape.has_block or tree.get(index).isItemContainer())) try self.wrapInlineRuns(index);
         setLevelShape(tree, index);
+    }
+
+    /// `display: run-in` of the children of `index` (CSS 2.1 of 2009, 9.2.3; CSS Display 4 2.1 has the same in other words): "1. If the run-in box contains a block box, the run-in box becomes a block
+    /// box. 2. If a sibling block box (that does not float and is not absolutely positioned) follows the run-in box, the run-in box becomes the first inline box of the block box. A run-in cannot run
+    /// in to a block that already starts with a run-in or that itself is a run-in. 3. Otherwise, the run-in box becomes a block box."
+    ///
+    /// (Chrome 160, Firefox 162 and Safari 27.3 have none of it. `display: run-in` is no declaration there.)
+    noinline fn runIn(self: *Builder, index: Index) Allocator.Error!void {
+        const tree = self.tree;
+        const kids = try self.takeChildren(index);
+        const gone = try self.reader.scratch.alloc(bool, kids.len);
+        @memset(gone, false);
+        var i = kids.len;
+        while (i != 0) {
+            i -= 1;
+            if (!isRunIn(tree.get(kids[i])) or !tree.get(kids[i]).inFlow() or tree.get(kids[i]).kind != .inline_box) continue;
+            const into = if (holdsBlock(tree, kids[i])) none else for (kids[i + 1 ..], gone[i + 1 ..]) |next, is_gone| {
+                if (is_gone or !tree.get(next).inFlow() or self.collapsibleWhiteSpace(next, false)) continue;
+                break if (takesRunIn(tree, next)) next else none;
+            } else none;
+            if (into == none) {
+                tree.get(kids[i]).kind = .block;
+                continue;
+            }
+            gone[i] = true;
+            // The lines of what else is in it begin with this.
+            const first = tree.get(into).first_child;
+            const lines = if (first != none and tree.get(first).kind == .anonymous_block) first else into;
+            const own = try self.takeChildren(lines);
+            tree.link(lines, kids[i]);
+            for (own) |child| tree.link(lines, child);
+            if (lines == into) try self.fixupLevel(into);
+        }
+        for (kids, gone) |kid, is_gone| if (!is_gone) tree.link(index, kid);
+    }
+
+    fn isRunIn(box: *const Box) bool {
+        return box.kind != .text and box.node.id != 0 and box.style.display.box == .normal and box.style.display.outer == .run_in and box.style.display.inner == .flow;
+    }
+
+    fn holdsBlock(tree: *const Tree, index: Index) bool {
+        var it = tree.children(index);
+        while (it.next()) |child| {
+            const box = tree.get(child);
+            if (box.inFlow() and (box.isBlockLevel() or box.kind == .inline_box and holdsBlock(tree, child))) return true;
+        }
+        return false;
+    }
+
+    fn takesRunIn(tree: *const Tree, index: Index) bool {
+        const box = tree.get(index);
+        if (box.kind != .block or box.replaced != .no or box.node.id == 0 or isRunIn(box) or box.style.display.inner != .flow or box.html_role == .fieldset or box.html_role.isButton()) return false;
+        var first = box.first_child;
+        if (first != none and tree.get(first).kind == .anonymous_block) first = tree.get(first).first_child;
+        return first == none or !isRunIn(tree.get(first));
     }
 
     const Shape = struct {
@@ -4015,7 +4096,7 @@ pub const Builder = struct {
     }
 
     /// The children of `index`, in the pass's scratch, none of which is linked any more.
-    fn takeChildren(self: *Builder, index: Index) Allocator.Error![]const Index {
+    pub fn takeChildren(self: *Builder, index: Index) Allocator.Error![]const Index {
         const tree = self.tree;
         var kids: std.ArrayList(Index) = .empty;
         var it = tree.children(index);
@@ -4118,7 +4199,7 @@ pub const Builder = struct {
     /// A text box of nothing but white space that collapses away (CSS Text 3
     /// 4.1.1: spaces, tabs and segment breaks under `white-space-collapse:
     /// collapse`), or of any white space (`preserved`).
-    fn collapsibleWhiteSpace(self: *Builder, index: Index, preserved: bool) bool {
+    pub fn collapsibleWhiteSpace(self: *Builder, index: Index, preserved: bool) bool {
         const box = self.tree.get(index);
         if (box.kind != .text) return false;
         if (box.style.white_space_collapse != .collapse and !preserved) return false;

@@ -27,6 +27,8 @@
 const std = @import("std");
 
 pub const Builder = @import("builder.zig").Builder;
+pub const Contour = @import("contour.zig").Contour;
+pub const halfCorner = @import("contour.zig").halfCorner;
 pub const Owned = @import("builder.zig").Owned;
 pub const check = @import("check.zig").check;
 pub const Bad = @import("check.zig").Bad;
@@ -250,9 +252,22 @@ pub const Layer = extern struct {
     mode: Mode = .normal,
     /// Of `filters`: done to the sheet, in their order, before it is put down.
     filters: Range = .{},
-    /// Done to what is under it, within `bounds` and the clips, before the sheet is put on that (`backdrop-filter`): as much of it as `opacity` says, which is of this as of the
-    /// sheet (Filter Effects 2 2).
+    /// `backdrop-filter` (Filter Effects 2 2): what is behind it, within `behind`, these filters done to that, is on the sheet before anything else is.
     backdrop_filters: Range = .{},
+    /// What is around it is not looked at: beyond an edge a filter has the same picture again, as in a mirror.
+    behind: RoundRect = .{},
+    root: BackdropRoot = .is,
+
+    /// What the backdrop filters in it see (Filter Effects 2 2.1): "all of the painted content between" them and the last root.
+    pub const BackdropRoot = enum(u32) {
+        /// Nothing beyond it.
+        is,
+        /// What is under it too (`isolation`).
+        passes,
+        /// Nothing beyond it, which is all that it is for: without a backdrop filter in the list nobody needs a sheet of it.
+        alone,
+        _,
+    };
 };
 
 pub const FilterKind = enum(u32) {
@@ -624,6 +639,7 @@ pub fn some(table: anytype, range: Range) @TypeOf(table) {
 test {
     _ = @import("builder.zig");
     _ = @import("check.zig");
+    _ = @import("contour.zig");
     _ = @import("file.zig");
     _ = @import("text.zig");
     _ = @import("samples.zig");

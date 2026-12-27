@@ -2331,6 +2331,8 @@ pub const LayoutStyle = extern struct {
     /// Blink's LayoutBlock::HasLineIfEmpty, Gecko's and WebKit's editable
     /// blocks alike.
     line_if_empty: bool = false,
+    /// Of a flex and a grid container: there are lines in its gaps (`GapLines`), which its layout keeps something for.
+    has_rules: bool = false,
     /// A select with `appearance: base-select` (HTML's customizable select):
     /// not a replaced box but its own children's; `picker_open` while it
     /// matches :open (its picker shows its options), and until its picker has
@@ -2580,7 +2582,18 @@ pub const LayoutGrid = extern struct {
     /// `grid-auto-flow`: `column`, and `dense`.
     by_columns: bool = false,
     dense: bool = false,
+    /// `display: grid-lanes` (CSS Grid 3): on which axis it has tracks. On the other the items are one behind the other, each behind what its tracks have already.
+    lanes: Lanes = .none,
+    /// `grid-lanes-direction`: `fill-reverse`, the items begin at the far end of the tracks; `track-reverse`, the first track is the last one.
+    fill_reverse: bool = false,
+    track_reverse: bool = false,
+    /// `grid-lanes-pack: dense`.
+    packs: bool = false,
+    /// `fit-tolerance`, a part of how large the grid is on the axis that has the tracks; `.none`: infinite.
+    tolerance: LayoutLength = .{},
     areas: ?[*]const Area = null,
+
+    pub const Lanes = enum(u8) { none, columns, rows };
 
     pub const Area = extern struct {
         /// The names that its edges have (7.3.2): `<name>-start` and `<name>-end`.
@@ -2791,6 +2804,8 @@ pub const LayoutFace = struct {
     /// lean to the right by so many degrees. For who draws them (`displayList`): as wide as
     /// the font's own they are both.
     axes: FontAxes = .{},
+    /// The features that the style asks for, which `advances` are of too.
+    features: []const FontFeature = &.{},
     wants_bold: bool = false,
     wants_lean: f32 = 0,
 
@@ -3080,6 +3095,8 @@ pub const BoxToPaint = extern struct {
     /// How thick are its borders and its paddings, from the top one round: of all four sides, whichever this piece has.
     border: [4]f64 = @splat(0),
     padding: [4]f64 = @splat(0),
+    /// And its margins, as they were used.
+    margin: [4]f64 = @splat(0),
     /// All pieces in one row, or in one column: what a background is placed in, and corners are of (`box-decoration-break: slice`). `box` where there is one alone.
     whole: Rect,
     /// The window, which a fixed background stays with.
@@ -3090,6 +3107,8 @@ pub const BoxToPaint = extern struct {
     gap: Rect = .{},
     /// Of a picture in what is generated, `contents` of a pseudo-element: which of its pictures (LayoutStyle.pictures).
     picture: u32 = 0,
+    /// Of `rules`: the gaps between its items.
+    gaps: ?*const GapLines = null,
     /// Who writes the letters of a drawing, for the source has no fonts. Null: nobody sees them.
     letters: ?*const LetterWriter = null,
     /// Of an `edge`: 0 the upper one, and on with the clock.
@@ -3114,11 +3133,53 @@ pub const BoxToPaint = extern struct {
         marker = 6,
         /// One border of the box's, side `side`, where it is between two cells of a table whose borders collapse: `box` is the strip that it fills.
         edge = 7,
-        /// The line between two columns of the box (`column-rule`): `box` is 0 wide in the middle of the gap, and as high as they are; and 0 high where the lines go down the page, and the columns
-        /// are one below the other.
-        column_rule = 8,
         /// Whether it has an outline, which is seen when all else of its stacking context is: nothing is written, and the answer is 1 for yes.
-        has_outline = 9,
+        has_outline = 8,
+        /// The lines in the gaps of a grid, a flex or a multi-column container (`column-rule` and `row-rule`, CSS Gap Decorations 1). `box` is its content box, where that is scrolled to now.
+        rules = 9,
+    };
+};
+
+/// The gaps between the items of a grid or a flex container, or between columns (`BoxToPaint.gaps`), on the page.
+pub const GapLines = extern struct {
+    kind: Kind,
+    lines: [*]const Line,
+    count: u32,
+    parts: [*]const Part,
+
+    pub const Kind = enum(u8) { grid, flex, lanes, columns };
+
+    pub const Line = extern struct {
+        /// It is a gap between columns, `column-rule` says what is in it; else between rows.
+        is_column: bool,
+        /// It goes down the page.
+        is_upright: bool,
+        /// Of lanes (CSS Grid 3): it is between two tracks, and not one before an item.
+        is_grid_axis: bool = false,
+        /// Which one of so many it is, from where the items are placed first.
+        index: u32,
+        count: u32,
+        /// Where it begins and ends on the other axis.
+        across: [2]f64,
+        /// What meets it before its first part and behind its last one; twice the same: nothing.
+        before: [2]f64 = .{ 0, 0 },
+        behind: [2]f64 = .{ 0, 0 },
+        first_part: u32,
+        part_count: u32,
+    };
+
+    /// A gap from its start to its end is as many parts as other gaps meet it between them.
+    pub const Part = extern struct {
+        /// (The end is before the start where the page goes that way.)
+        from: f64,
+        to: f64,
+        /// An item lies over it.
+        is_covered: bool = false,
+        /// Something is on its near side, and on its far one.
+        has_near: bool = true,
+        has_far: bool = true,
+        /// On both of its sides is an item that goes on beside the next part.
+        is_flanked: bool = false,
     };
 };
 
@@ -4408,7 +4469,13 @@ pub const FontLimits = extern struct {
     max_bytes: u64,
     /// The sfnt a WOFF or WOFF2 resource decompresses to.
     max_sfnt_bytes: u64,
+    /// What else its letters are read with (`DecodedFont.letters`): the features that a style asks for (CSS Fonts 4 7.2), the last one of a name. BORROWED.
+    features: ?[*]const FontFeature = null,
+    feature_count: u32 = 0,
 };
+
+/// A feature of a font: its four letters, big-endian, and 0 for off, 1 for on, or which of several forms it is to have.
+pub const FontFeature = extern struct { tag: u32, value: u32 };
 
 /// A face's slope, as the font reports it (OS/2 fsSelection ITALIC and
 /// OBLIQUE): CSS Fonts 4 2.4's font-style.

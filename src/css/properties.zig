@@ -122,6 +122,8 @@ pub const Longhand = enum(u16) {
     grid_template_rows,
     grid_template_areas,
     fit_tolerance,
+    grid_lanes_direction,
+    grid_lanes_pack,
     accent_color,
     box_sizing,
     caret_animation,
@@ -842,6 +844,7 @@ pub const Grammar = enum {
     grid_areas,
     grid_flow,
     fit_tolerance,
+    lanes_direction,
     caret_color,
     auto_color,
     signed_length,
@@ -1209,6 +1212,8 @@ const infos: [Longhand.count]Info = blk: {
         .{ .longhand = .grid_template_rows, .inherited = false, .initial = Value.kw(.none), .grammar = .grid_tracks },
         .{ .longhand = .grid_template_areas, .inherited = false, .initial = Value.kw(.none), .grammar = .grid_areas },
         .{ .longhand = .fit_tolerance, .inherited = false, .initial = Value.kw(.normal), .grammar = .fit_tolerance },
+        .{ .longhand = .grid_lanes_direction, .inherited = false, .initial = Value.kw(.normal), .grammar = .lanes_direction },
+        .{ .longhand = .grid_lanes_pack, .inherited = false, .initial = Value.kw(.normal), .grammar = .keywords, .keywords = &.{ .normal, .dense } },
         .{ .longhand = .accent_color, .inherited = true, .initial = Value.kw(.auto), .grammar = .auto_color },
         .{ .longhand = .box_sizing, .inherited = false, .initial = Value.kw(.content_box), .grammar = .keywords, .keywords = &.{ .content_box, .border_box } },
         .{ .longhand = .caret_animation, .inherited = true, .initial = Value.kw(.auto), .grammar = .keywords, .keywords = &.{ .auto, .manual } },
@@ -2656,6 +2661,7 @@ pub fn parseLonghand(options: ParseOptions, l: Longhand, stream: *Stream) Alloca
             if (takeKeyword(stream, &.{ .normal, .infinite })) |k| return Value.kw(k);
             return lengthPercentage(options, stream, .{ .negative = false, .quirky = false });
         },
+        .lanes_direction => return lanesDirection(stream),
         .caret_color => return @import("ui_values.zig").consumeCaretColor(options, stream),
         .auto_color => return @import("ui_values.zig").consumeAutoColor(options, stream),
         .signed_length => return lengthPercentage(options, stream, .{ .negative = true, .percent = false, .quirky = false }),
@@ -3344,6 +3350,7 @@ fn displayValue(stream: *Stream) ?Value {
         .{ "inline-table", Display{ .inner = .table } },
         .{ "inline-flex", Display{ .inner = .flex } },
         .{ "inline-grid", Display{ .inner = .grid } },
+        .{ "inline-grid-lanes", Display{ .inner = .grid, .lanes = true } },
         .{ "table-row-group", Display{ .box = .internal, .internal = .table_row_group } },
         .{ "table-header-group", Display{ .box = .internal, .internal = .table_header_group } },
         .{ "table-footer-group", Display{ .box = .internal, .internal = .table_footer_group } },
@@ -3365,6 +3372,7 @@ fn displayValue(stream: *Stream) ?Value {
     var outer: ?Display.Outer = null;
     var inner: ?Display.Inner = null;
     var list_item = false;
+    var lanes = false;
     var count: usize = 0;
     while (count < 3) : (count += 1) {
         const word = identKeywordText(stream.peek()) orelse break;
@@ -3373,6 +3381,7 @@ fn displayValue(stream: *Stream) ?Value {
             outer = if (std.mem.eql(u8, s, "block")) .block else if (std.mem.eql(u8, s, "inline")) .inline_ else .run_in;
         } else if (inner == null and innerKeyword(s) != null) {
             inner = innerKeyword(s);
+            lanes = std.mem.eql(u8, s, "grid-lanes");
         } else if (!list_item and std.mem.eql(u8, s, "list-item")) {
             list_item = true;
         } else break;
@@ -3391,7 +3400,20 @@ fn displayValue(stream: *Stream) ?Value {
     // ruby, which defaults to inline."
     const i = inner orelse .flow;
     const o = outer orelse (if (i == .ruby or i == .math) Display.Outer.inline_ else .block);
-    return .{ .display = .{ .outer = o, .inner = i } };
+    return .{ .display = .{ .outer = o, .inner = i, .lanes = lanes } };
+}
+
+/// Grid 3 2.3, as Chrome 160 has it: `normal | [ row | column ] [ fill-reverse || track-reverse ]?`.
+fn lanesDirection(stream: *Stream) ?Value {
+    if (takeKeyword(stream, &.{.normal})) |k| return Value.kw(k);
+    var words: [3]values.Keyword = undefined;
+    words[0] = takeKeyword(stream, &.{ .row, .column }) orelse return null;
+    var count: usize = 1;
+    while (takeKeyword(stream, &.{ .fill_reverse, .track_reverse })) |k| : (count += 1) {
+        if (count == 3 or count == 2 and words[1] == k) return null;
+        words[count] = k;
+    }
+    return if (count == 1) Value.kw(words[0]) else @import("decoration_values.zig").Keywords.init(.grid_lanes_direction, words[0..count]).value();
 }
 
 /// `none | [capitalize | uppercase | lowercase] || full-width ||
@@ -3432,7 +3454,7 @@ fn innerKeyword(s: []const u8) ?Display.Inner {
     const map = std.StaticStringMap(Display.Inner).initComptime(.{
         .{ "flow", .flow }, .{ "flow-root", .flow_root }, .{ "table", .table },
         .{ "flex", .flex }, .{ "grid", .grid },           .{ "ruby", .ruby },
-        .{ "math", .math },
+        .{ "math", .math }, .{ "grid-lanes", .grid },
     });
     return map.get(s);
 }
@@ -4675,7 +4697,7 @@ test "wordOf: a value's own word is what it is serialized to" {
         if (!try Check.of(&out, l, .{ .value = .kw(k) })) try std.testing.expect(k == .center);
     };
     for (std.enums.values(values.CssWide)) |k| try std.testing.expect(try Check.of(&out, .color, .{ .css_wide = k }));
-    for ([_][]const u8{ "none", "contents", "block", "inline", "run-in", "flow-root", "inline-block", "table", "inline-table", "flex", "inline-flex", "grid", "inline-grid", "ruby", "block ruby", "math", "block math", "run-in flow-root", "run-in table", "run-in flex", "run-in grid", "run-in ruby", "run-in math", "list-item", "inline list-item", "run-in list-item", "flow-root list-item", "inline flow-root list-item", "run-in flow-root list-item", "table-cell", "table-row-group", "ruby-text", "-webkit-box", "-webkit-inline-box" }) |text| {
+    for ([_][]const u8{ "none", "contents", "block", "inline", "run-in", "flow-root", "inline-block", "table", "inline-table", "flex", "inline-flex", "grid", "inline-grid", "grid-lanes", "inline-grid-lanes", "run-in grid-lanes", "ruby", "block ruby", "math", "block math", "run-in flow-root", "run-in table", "run-in flex", "run-in grid", "run-in ruby", "run-in math", "list-item", "inline list-item", "run-in list-item", "flow-root list-item", "inline flow-root list-item", "run-in flow-root list-item", "table-cell", "table-row-group", "ruby-text", "-webkit-box", "-webkit-inline-box" }) |text| {
         const value = (try parseLonghandDeclaration(.{ .allocator = allocator }, .display, text)) orelse return error.NotADisplay;
         defer value.release();
         try std.testing.expect(try Check.of(&out, .display, value));

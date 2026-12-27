@@ -2010,7 +2010,8 @@ fn styleNumber(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
     // A filter of the document element holds nothing, and that of any other one what is in it (`Effects.of`).
     if (Effects.isFiltered(held.style) and isDocumentElement(element)) return 0;
     // (Nor has one that is laid out by more than its style: `ownDisplay`, `asItsText`, `skipsNothing`, `containAtomic`, `rememberedSize`.)
-    if (ownDisplay(element) != .its_styles or showsItsText(element) or containmentAsksWhose(held.style) or source.isAskedForSize(id, held.style)) return 0;
+    // (How large the lengths of a zoomed one are, what it is in says too: `zoomOf`.)
+    if (held.style.flags.zoomed or ownDisplay(element) != .its_styles or showsItsText(element) or containmentAsksWhose(held.style) or source.isAskedForSize(id, held.style)) return 0;
     if (source.holdsSize(held.style) and !source.isContainer(element, held.style)) return 0;
     const entry = pass.numbered.getOrPutAdapted(source.allocator, NumberedStyle.Asked{ .style = held.style, .state = now }, NumberedStyle.Adapted{}) catch return 0;
     if (!entry.found_existing) {
@@ -2616,13 +2617,15 @@ pub const layout_longhands = [_]Longhand{
     .orphans,                  .widows,               .font_size_adjust,     .text_align_last,
     .text_wrap_style,          .shape_outside,        .shape_margin,         .text_box_trim,
     .text_box_edge,            .tab_size,             .hyphenate_character,  .text_autospace,
-    .zoom,
+    .zoom,                     .grid_lanes_direction, .grid_lanes_pack,      .fit_tolerance,
+    .column_rule_style,        .row_rule_style,
 } ++ longhands_of_own_fonts;
 
 /// What a font of the page's own goes by, beside what every text does (style/layout_fonts.zig).
-const longhands_of_own_fonts = [_]Longhand{ .font_variation_settings, .font_width, .font_optical_sizing, .font_variant_ligatures, .font_feature_settings };
+const longhands_of_own_fonts = [_]Longhand{ .font_variation_settings, .font_width, .font_optical_sizing, .font_variant_ligatures, .font_feature_settings, .font_variant_caps, .font_variant_alternates, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning };
 
 comptime {
+    @setEvalBranchQuota(20_000);
     for (layout_fonts.longhands) |l| checkRead(l);
 }
 
@@ -3228,9 +3231,15 @@ fn flexContainer(computed: Read, calculations: Calculations, out: *LayoutStyle) 
     try alignsContents(computed, calculations, out);
 }
 
+/// Whether a `column-rule-style` or a `row-rule-style` has a line for any gap.
+fn hasRule(value: Value) bool {
+    return if (value == .keyword) value.keyword != .none and value.keyword != .hidden else value == .gap_list;
+}
+
 /// How a flex or a grid container places what is in it, and the gaps (CSS Align 3 5, 6,
 /// 8).
 fn alignsContents(computed: Read, calculations: Calculations, out: *LayoutStyle) std.mem.Allocator.Error!void {
+    out.has_rules = hasRule(computed.get(.column_rule_style)) or hasRule(computed.get(.row_rule_style));
     if (!computed.hasOwn(.justify_content)) return;
     out.justify_content = alignment(computed.get(.justify_content));
     out.align_content = alignment(computed.get(.align_content));
@@ -3560,10 +3569,37 @@ fn gridContainer(computed: Read, calculations: Calculations, out: *LayoutStyle) 
         grid.dense = flow.grid_flow.dense;
     }
     if (areas == .grid_areas) try areasOf(areas.grid_areas, calculations.grids, &grid);
+    if (computed.display().lanes) try lanesOf(computed, calculations, columns == .grid_tracks, rows == .grid_tracks, out.font_size, &grid);
     if (std.meta.eql(grid, .{})) return;
     const kept = try calculations.grids.create(platform.LayoutGrid);
     kept.* = grid;
     out.grid = kept;
+}
+
+/// Grid 3 2.3: which way the lanes of a grid lanes container go. "If grid-template-columns is none and grid-template-rows is not none", the block axis has the tracks, else the inline one.
+fn lanesOf(computed: Read, calculations: Calculations, has_columns: bool, has_rows: bool, em: f64, grid: *platform.LayoutGrid) std.mem.Allocator.Error!void {
+    grid.lanes = if (!has_columns and has_rows) .rows else .columns;
+    const direction = computed.get(.grid_lanes_direction);
+    const words: []const css.style_values.Keyword = switch (direction) {
+        .keyword => |*word| word[0..1],
+        .decoration_keywords => |*words| words.items[0..words.count],
+        else => &.{},
+    };
+    for (words) |word| switch (word) {
+        .column => grid.lanes = .columns,
+        .row => grid.lanes = .rows,
+        .fill_reverse => grid.fill_reverse = true,
+        .track_reverse => grid.track_reverse = true,
+        else => {},
+    };
+    // (`grid-auto-flow: dense` is what packed them in the draft before.)
+    grid.packs = computed.keyword(.grid_lanes_pack) == .dense or grid.dense;
+    const tolerance = computed.get(.fit_tolerance);
+    grid.tolerance = switch (tolerance) {
+        // 4.2: "normal: resolves to a used value of 1em".
+        .keyword => |word| if (word == .infinite) .{ .kind = .none } else .fixed(em),
+        else => try calculations.size(tolerance),
+    };
 }
 
 fn tracksOf(template: Value, automatic: Value, calculations: Calculations) std.mem.Allocator.Error!platform.LayoutTracks {

@@ -21,7 +21,7 @@ pub fn inner(asked: *const Asked, own: *const shapes.Shapes) Error!void {
 }
 
 /// 7.1: "The shadow effects are applied front-to-back: the first shadow is on top". So the last one is painted first.
-fn each(asked: *const Asked, inset: bool, edge: dl.RoundRect) Error!void {
+fn each(asked: *const Asked, inset: bool, edge: shapes.Edge) Error!void {
     const value = asked.style.get(.box_shadow);
     if (value != .box_shadow) return;
     const items = value.box_shadow.items;
@@ -38,8 +38,25 @@ fn each(asked: *const Asked, inset: bool, edge: dl.RoundRect) Error!void {
         // "Spread distance ... Positive values cause the shadow to expand in all directions": of an inset one what is not in it gets smaller.
         var shape = shapes.around(edge, if (inset) -spread else spread);
         if (!inset and (shape.rect.width <= 0 or shape.rect.height <= 0)) continue;
-        shape.rect.x += @floatCast(x);
-        shape.rect.y += @floatCast(y);
-        try asked.to.add(.shadow, .{ .shape = shape, .box = edge, .color = color, .sigma = @floatCast(@max(0, blur) / 2), .inset = if (inset) .yes else .no });
+        shape.move(x, y);
+        if (edge.contour != null) {
+            try cutOut(asked.to, inset, &edge, &shape, color, @floatCast(@max(0, blur) / 2));
+            continue;
+        }
+        try asked.to.add(.shadow, .{ .shape = shape.round(), .box = edge.round(), .color = color, .sigma = @floatCast(@max(0, blur) / 2), .inset = if (inset) .yes else .no });
     }
+}
+
+/// A shadow of a box with other corners than round ones: what throws it is a path, blurred on a sheet of its own.
+fn cutOut(to: *dl.Builder, inset: bool, edge: *const shapes.Edge, shape: *const shapes.Edge, color: dl.Color, sigma: f32) Error!void {
+    if (inset) try edge.clip(to) else try edge.clipOut(to);
+    if (sigma > 0) try to.add(.layer, .{ .bounds = shapes.everywhere, .filters = try to.filtersOf(&.{.{ .kind = .blur, .numbers = @as([2]f32, @splat(sigma)) ++ @as([18]f32, @splat(0)) }}) });
+    if (inset) {
+        try to.beginPath();
+        try @import("borders.zig").addRound(to, &.{ .rect = shapes.around(edge.*, 4 * sigma + 1000).rect });
+        try shape.addTo(to);
+        try to.add(.fill_path, .{ .path = try to.endPath(), .rule = .evenodd, .paint = .of(color) });
+    } else try shapes.fill(to, shape.*, .of(color));
+    if (sigma > 0) try to.pop();
+    try to.pop();
 }

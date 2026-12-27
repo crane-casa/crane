@@ -516,6 +516,10 @@ pub const Keyword = enum(u16) {
     rl_tb,
     tb,
     tb_rl,
+    // CSS Grid 3: `grid-lanes-direction` and `grid-lanes-pack`.
+    fill_reverse,
+    track_reverse,
+    dense,
 
     /// The keyword's CSS spelling.
     pub fn name(self: Keyword) []const u8 {
@@ -652,6 +656,8 @@ pub const Display = struct {
     inner: Inner = .flow,
     list_item: bool = false,
     legacy_webkit_box: bool = false,
+    /// `grid-lanes` (CSS Grid 3 2.2): a grid container, `inner` says, with tracks on one axis alone.
+    lanes: bool = false,
     /// For `box == .internal`.
     internal: Internal = .table_row_group,
     /// Of an absolutely positioned box, whose outer display type is always
@@ -703,7 +709,7 @@ pub const Display = struct {
         return switch (a.box) {
             .none, .contents => true,
             .internal => a.internal == b.internal,
-            .normal => a.outer == b.outer and a.inner == b.inner and a.list_item == b.list_item and a.legacy_webkit_box == b.legacy_webkit_box,
+            .normal => a.outer == b.outer and a.inner == b.inner and a.list_item == b.list_item and a.legacy_webkit_box == b.legacy_webkit_box and a.lanes == b.lanes,
         };
     }
 
@@ -781,6 +787,11 @@ pub const Display = struct {
             .block => if (self.inner == .flow_root) "flow-root list-item" else "list-item",
             .inline_ => if (self.inner == .flow_root) "inline flow-root list-item" else "inline list-item",
             .run_in => if (self.inner == .flow_root) "run-in flow-root list-item" else "run-in list-item",
+        };
+        if (self.lanes) return switch (self.outer) {
+            .block => "grid-lanes",
+            .inline_ => "inline-grid-lanes",
+            .run_in => "run-in grid-lanes",
         };
         return switch (self.outer) {
             .block => switch (self.inner) {

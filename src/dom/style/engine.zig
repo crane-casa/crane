@@ -11964,6 +11964,15 @@ pub fn visitFontRules(document: *runtime.Instance, callback: anytype) !void {
     }
 }
 
+/// `callback.visit(rule, document)` for each @font-feature-values rule of the document's sheets that holds, in their order. (Of a shadow tree's: APPROXIMATION, none.)
+pub fn visitFeatureValues(document: *runtime.Instance, callback: anytype) !void {
+    const engine = hooks.engineOf(document) orelse return;
+    const active = try engine.ensureActive(document);
+    for (active.sheets.items) |sheet| for (sheet.contents.feature_rules.items) |entry| {
+        if (sheet.contents.conditionHolds(entry.condition, &active.media)) try callback.visit(entry.rule, document);
+    };
+}
+
 /// What `visitFontRules` visits is the same for as long as this is: every build of the active sheets, which are built here if
 /// they are not, moves it after which they may be others (`StyleEngine.faceRulesEpoch`).
 pub fn fontRulesVersion(document: *runtime.Instance) Error!u64 {
