@@ -1951,6 +1951,10 @@ const Grid = struct {
         for (self.items) |*item| item.takes[0] = item.own;
         if (for (self.items) |*item| (if (isByBaselineAcross(item)) break false) else true) return;
         const tree = self.ctx.tree;
+        // (One that says how wide it is was not asked, and where its first line is then nobody knows yet.)
+        for (self.items) |*item| if (isByBaselineAcross(item) and block.crossesLines(tree.get(item.box).style) and tree.turnedIn(item.box) != box_tree.none and style_mod.resolve(tree.get(item.box).style, tree.get(item.box).style.width, null) != null) {
+            _ = try turned.widths(self.ctx, item.box);
+        };
         const most = try self.allocator.alloc([2]f64, self.sides[0].tracks.len);
         for ([_]bool{ false, true }) |is_most| {
             @memset(most, @splat(-inf));
