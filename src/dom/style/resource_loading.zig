@@ -1263,7 +1263,7 @@ fn select(state: *State, selection: *ResourceSelection) !void {
     if (state.css_interested) {
         if (images) |elements| {
             for (elements) |one| if (one.nodeIn(state.document)) |node| {
-                if (one.below) try selectResourcesIn(state, selection, node) else try selectElementResources(state, selection, node);
+                if (one.below) try selectResourcesIn(state, selection, node) else _ = try selectElementResources(state, selection, node);
             };
         } else try selectResourcesIn(state, selection, root);
     }
@@ -1341,7 +1341,9 @@ fn selectResourcesIn(state: *State, selection: *ResourceSelection, root: *NodeBa
             walk.passOver(node);
             continue;
         };
-        try selectElementResources(state, selection, node);
+        // Nobody asks for a picture in what has no box (`Shown`), wherever it is below it: the shadow tree of a host is, and what a
+        // slot shows stands beside that. Its styles would be made for this alone (GitHub #1975).
+        if (!try selectElementResources(state, selection, node)) walk.passOver(node);
     }
 }
 
@@ -1350,15 +1352,15 @@ pub fn isElementIn(node: *NodeBase, document: *runtime.Instance) bool {
 }
 
 /// The images that the styles of the element `node` and of its pseudo-elements use, and the documents that their SVG
-/// references name.
-fn selectElementResources(state: *State, selection: *ResourceSelection, node: *NodeBase) Allocator.Error!void {
-    const element: *runtime.Instance = @ptrCast(@alignCast(instance_bridge.getInstance(node) orelse return));
+/// references name. False for one that has no box, nor has anything in it.
+fn selectElementResources(state: *State, selection: *ResourceSelection, node: *NodeBase) Allocator.Error!bool {
+    const element: *runtime.Instance = @ptrCast(@alignCast(instance_bridge.getInstance(node) orelse return true));
     var shown: Shown = .{ .selection = selection, .element = element };
     selection.style_reads += 1;
-    const style_hold = (try @import("engine.zig").computedStyle(element, null)) orelse return;
+    const style_hold = (try @import("engine.zig").computedStyle(element, null)) orelse return true;
     defer style_hold.release();
     const style = style_hold.style;
-    if (style.display().box == .none) return;
+    if (style.display().box == .none) return false;
     if (style.display().box != .contents) {
         try selectStyleResources(state, style, &shown);
         try selectSvgReferences(state, element, style, &shown);
@@ -1370,7 +1372,7 @@ fn selectElementResources(state: *State, selection: *ResourceSelection, node: *N
         // No rule makes it: no box, no image (engine.pseudoMayGenerate).
         if (!@import("engine.zig").pseudoMayGenerate(element, pseudo)) continue;
         // (Whose style nobody makes where its element is not shown.)
-        if (!try shown.is()) return;
+        if (!try shown.is()) return true;
         selection.style_reads += 1;
         const generated_hold = (try @import("engine.zig").computedStyle(element, pseudo)) orelse continue;
         defer generated_hold.release();
@@ -1384,7 +1386,7 @@ fn selectElementResources(state: *State, selection: *ResourceSelection, node: *N
     var pictured = state.pictured.iterator();
     while (pictured.next()) |pseudo| {
         if (!pseudo.isOf(node, element, style)) continue;
-        if (!try shown.is()) return;
+        if (!try shown.is()) return true;
         selection.style_reads += 1;
         const own = (try @import("engine.zig").computedStyle(element, @tagName(pseudo))) orelse continue;
         defer own.release();
@@ -1392,6 +1394,7 @@ fn selectElementResources(state: *State, selection: *ResourceSelection, node: *N
         try selectStyleResources(state, own.style, &shown);
         try selectBoxReferences(state, own.style, &shown);
     }
+    return true;
 }
 
 /// The serialized text a background-image value's `resourceUrls()` ranges
