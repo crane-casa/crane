@@ -5,7 +5,7 @@
 //! adapters ask for (codec_memory.zig).
 
 const std = @import("std");
-const CodecMemory = @import("codec_memory.zig").CodecMemory;
+const codec_memory = @import("codec_memory.zig");
 // image_codecs.h, translated by build.zig (addCImport).
 const c = @import("image_codecs_c");
 
@@ -46,17 +46,17 @@ fn check(width: u32, height: u32, pixels: []const u8, max: u32) Error!void {
 }
 
 fn run(allocator: std.mem.Allocator, comptime encoder: anytype, arguments: anytype) Error![]u8 {
-    var memory: CodecMemory = .{ .allocator = allocator };
+    // The libraries are left in the middle of their work where there is no
+    // memory: what they had goes back with this.
+    var all: codec_memory.Bounded = .{ .child = allocator, .left = std.math.maxInt(usize) };
+    defer all.deinit();
+    var memory: codec_memory.CodecMemory = .{ .allocator = all.allocator() };
     memory.begin();
     defer memory.end();
     var bytes: [*c]u8 = null;
     var length: usize = 0;
     const result = @call(.auto, encoder, arguments ++ .{ &bytes, &length });
-    if (memory.failed or result == c.CRANE_OOM) {
-        if (bytes != null) c.crane_codec_give_back(bytes);
-        return error.OutOfMemory;
-    }
+    if (memory.failed or result == c.CRANE_OOM) return error.OutOfMemory;
     if (result != c.CRANE_COMPLETE) return error.UnsupportedFormat;
-    defer c.crane_codec_give_back(bytes);
     return allocator.dupe(u8, bytes[0..length]);
 }

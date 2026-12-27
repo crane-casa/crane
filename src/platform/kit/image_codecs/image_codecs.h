@@ -48,9 +48,8 @@ int crane_av1_open(void **, uint32_t, int, int);
 int crane_av1_decode(void *, const unsigned char *, size_t, int, struct crane_av1_picture *);
 void crane_av1_release(struct crane_av1_picture *);
 void crane_av1_close(void *);
-/* A file of width x height RGBA8 pixels, with straight alpha: its bytes, which go back with crane_codec_give_back, unless the answer is not CRANE_COMPLETE. The JPEG's
- * quality is 1 to 100, and the WebP's 0 to 100. */
+/* A file of width x height RGBA8 pixels, with straight alpha: its bytes, a block of the call's own memory (codec_memory.h), where the answer is CRANE_COMPLETE. The
+ * JPEG's quality is 1 to 100, and the WebP's 0 to 100. */
 int crane_jpeg_encode(const unsigned char *, uint32_t, uint32_t, int, unsigned char **, size_t *);
 int crane_webp_encode(const unsigned char *, uint32_t, uint32_t, float, int, unsigned char **, size_t *);
-void crane_codec_give_back(unsigned char *);
 #endif
