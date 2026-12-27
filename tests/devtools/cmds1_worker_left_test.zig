@@ -131,3 +131,21 @@ test "a client's session on a worker ends as its page is left, and a new one com
     (try fx.awaitEvent("Target.detachedFromTarget", page, null)).deinit();
     (try fx.awaitEvent("Target.targetDestroyed", "", null)).deinit();
 }
+
+test "a client's session on a worker has ended when the next page has loaded, however long the worker takes to end" {
+    var gpa: LeakChecked = .init;
+    defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
+    var fx = try Fixture.open(gpa.allocator(), .{ .page_auto_attach = false });
+    defer fx.close();
+    try fx.ok("Page.enable", "{}", fx.page_session);
+    // (Its page is one that the cache does not keep.) What it does has no place where the engine looks whether it is to end.
+    fx.allocator.free(try fx.evaluate(
+        \\window.w = new Worker(URL.createObjectURL(new Blob(["const text = '[' + '1,'.repeat(2e7) + '1]'; postMessage('in'); for (;;) JSON.parse(text)"])));
+        \\new Promise((done) => { w.onmessage = done; }).then(() => 1)
+    ));
+    var buffer: [64]u8 = undefined;
+    const worker = try attachedOn(&fx, fx.page_session, &buffer);
+    try testing.expect(worker.len != 0);
+    try navigate(&fx, "/idle.html");
+    try testing.expectEqual(1, try taken(&fx, "Target.detachedFromTarget", fx.page_session));
+}
