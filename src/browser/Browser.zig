@@ -142,8 +142,9 @@ pub const BrowserConfig = struct {
     /// The Browser's profile directory (docs/instances.md): its stores
     /// persist under it, and it is the Browser's alone while it lives - a
     /// second live Browser given the same directory fails to start with
-    /// error.ProfileInUse, as Chrome's profile lock refuses one. Null (the
-    /// default): in memory, nothing written to disk. The console's
+    /// error.ProfileInUse. A directory that a newer Crane used, in a form that
+    /// this one does not know, is error.ProfileTooNew, and nothing in it
+    /// changes. Null (the default): in memory, nothing written to disk.
     /// --user-data-dir / --profile set it. BORROWED for `init`.
     profile_dir: ?[]const u8 = null,
     /// Whether the Browser opens a page as it starts, as a browser does. One
@@ -640,6 +641,9 @@ pub const Browser = struct {
             error.Busy => error.ProfileInUse,
             else => err,
         };
+        // One that a newer Crane used may be in a form that this one does not know:
+        // error.ProfileTooNew, before a store of it is opened (GitHub #1699).
+        if (config.profile == null) if (config.profile_dir) |dir| try @import("profile_stores.zig").claim(allocator, dir);
         const browser_clock = platform.browserClock(browser_platform);
         var random_seed: u64 = undefined;
         const seeded = platform.fillBrowserRandom(browser_platform, std.mem.asBytes(&random_seed));

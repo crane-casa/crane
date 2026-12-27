@@ -220,6 +220,12 @@ fn lookupRegistrableDomain(domain: []const u8) ?[]const u8 {
     else
         domain;
 
+    // A first label that is empty makes it the domain of nothing:
+    // publicsuffix.org's test vectors have none for ".example.com". Nor has
+    // Firefox, whose nsEffectiveTLDService takes no leading dot; Chrome
+    // (GetRegistryLengthImpl) and Safari (PublicSuffixStore) skip it.
+    if (std.mem.startsWith(u8, domain_no_dot, ".")) return null;
+
     // Get public suffix
     const ps = lookupPublicSuffix(domain_no_dot) orelse return null;
 

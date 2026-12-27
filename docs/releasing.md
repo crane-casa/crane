@@ -46,6 +46,7 @@ By hand, before and after: the release's own counted profile, the measurements a
 - **Main is green at `<sha>`:** its Test Suite on GitHub (`step green`; a run of an earlier commit counts when documents alone differ, because a run takes up to three hours), its merge's gates (`merge_gate` for the last merge), and the release smoke (`zig build crane-release -j2 -Dcpu=apple_m1`, then `crane --dump-dom 'data:text/html,<body><script>document.body.textContent=6*7</script>'` prints exactly `<html><head></head><body>42</body></html>`; AGENTS.md "The release crane runs before every merge").
 - **Code freeze:** once the last change for the release has merged, the release's own counted profile is recorded on that commit ([The counted profile](#the-counted-profile); 25 minutes on the pool, and an hour of gates for the commit). One commit pins it, gives build.zig.zon the version `X.Y.Z`, and brings the pages of the release with their placeholders. The profile decides how fast the program is, so nothing is measured before it. The first five steps are done at this commit: the rehearsal shows the release's page with the placeholders in it.
 - **Then the release numbers, measured at the release commit:** main's head is now the release commit `<sha>`, and nothing else merges until it is tagged. **Release numbers are always measured at the release commit** (the user, 2026-12-15 5:10 AM ET): a fresh WPT generation of `<sha>` (`zig build wpt-progress -j2`, `gh-pages` pushed) and a fresh performance round of `<sha>` (the performance site), after the freeze and before tagging - never an earlier generation's or round's. For 0.1.0 also the Lightpanda per-area comparison at that generation (the user's 0.1 goal, 2026-10-20). Their numbers fill the `{{GEN_*}}`, `{{LP_*}}` and `{{PERF_*}}` placeholders of README.md, CHANGELOG.md and crane-www in one final docs commit, which is the commit tagged (`step numbers`). WPT subtests are the WPT files' alone: Crane's own tests (`tests/wpt/crane/`) are reported apart and never added to them.
+- **The list of public suffixes was made anew** before the freeze ([The list of public suffixes](#the-list-of-public-suffixes)); the nightly's log says how old it is.
 
 ## Versions
 
@@ -85,6 +86,7 @@ A patch release must rebuild from tags alone, years later, after any third-party
 | The counted profile ([below](#the-counted-profile)) | release asset of [crane-casa/build-files](https://github.com/crane-casa/build-files), `counted-profile-4`, content hash; a build with `-Dcounted-profile=none` does without | that release, never replaced |
 | V8 16.0.141.32 with ICU (Chrome 160) | `jsengines/v8/16.0.141.32-2` on each host, `~/crane-release-assets/v8/16.0.141.32-2/<target>-static` on the release hosts; built by [`scripts/build-v8.sh`](../scripts/build-v8.sh) from tag 16.0.141.32 (`01ea1430edb0`) with [Crane's patches](building-v8.md#cranes-patches), depot_tools pinned at `c4cdaeebba9b` | crane-casa/crane release `v8-prebuilt-16.0.141.32-2`, frozen: `build-v8.yml` refuses to replace an asset, so a rebuild is a new number (the script's `V8_BUILD`), tag and directory |
 | The profiles that V8's archives are compiled with (GitHub #51): V8's own of its builtins and Chrome's of the C++, below | names and SHA-256 in [`scripts/build-v8.sh`](../scripts/build-v8.sh); fetched from Google's public buckets by its `profile` step | not mirrored: counts that steer the compiler, of which no byte is in an archive, and which Crane does not pass on. The release hosts keep what they fetched; a file that Google has deleted ends the rebuilding of that archive, not its use |
+| Mozilla's Public Suffix List ([below](#the-list-of-public-suffixes)) | [`src/url/public_suffix_data.zig`](../src/url/public_suffix_data.zig), with its version and its commit at the top | the file itself, which a build reads and fetches nothing for |
 | Zig 0.17.1 | [`tools/zig_toolchain.zig`](../tools/zig_toolchain.zig), `~/crane-toolchains/zig-0.17.1` | crane-casa/crane release `toolchain-zig-0.17.1`: ziglang.org's four archives, unchanged, never replaced. (v0.1.0 and the nightlies before it build from `toolchain-zig-0.17.1-dev.77c319a0f0`, which stays) |
 | test262, ECMA-262's own tests ([building-v8.md](building-v8.md)): only a build with `-Dtest262` fetches it | `git+https://github.com/tc39/test262#<commit>`, the revision that the linked V8's DEPS names, content hash | the mirror |
 | WPT (Crane's fork, tests only) | the `tests/wpt` gitlink | tag `crane-X.Y.Z` on crane-casa/wpt |
@@ -353,6 +355,39 @@ An asset is never replaced: another profile is another number. One a day would b
 | a week old | 41 % | 0.986 |
 
 Each release build writes how much of the profile its program still has beside it (`zig-out/bin/crane.counted`) and names the functions that weigh the most among those that lost their counts. Below 75 % it says so in capitals, and so do the daily performance check and the notes of a nightly built that way. It never stops a build, a merge or a nightly: an old profile costs speed and nothing else. `zig build check-counted-profile` is the same as a check: it fails below 75 %.
+
+### The form of a profile
+
+A profile directory outlives the program: the next version opens it, and after `--rollback` the version before does. What is out does not learn any more, so the new version has to keep to what the old one can take ([a lesson](lessons/testing-go-back-after-the-new-version-has-written.md)). In this order:
+
+1. **A record keeps its form.** A new field stands at its end, and the old version has to read past it.
+2. **Else the record gets another key**, one that the version before does not look at. It is not there then for the older one. That is right for a cache, whose entries a page fetches again (Cache Storage, GitHub #1697), and wrong for what cannot be had again.
+3. **Else the number goes up:** `form` in [`src/browser/profile_stores.zig`](../src/browser/profile_stores.zig), which a profile says in its file `CRANE_VERSION` (GitHub #1699). Each Crane that knows only a lower number stays away from the profile and says why. Without that it would delete the cookies that it cannot read, and open databases empty. Whoever goes back needs another directory then, so the release's notes say it under "Breaking".
+
+0.1.0 looks at no number. It is of form 1, and so is 0.2.0. `step check` tries it before each release's page says that both versions use one directory: there, back and there again, and each of them writes.
+
+### The list of public suffixes
+
+Mozilla's [Public Suffix List](https://publicsuffix.org/) says which hosts are one site: `a.example.com` and `b.example.com` are, two customers of a shared host are not. Cookies, `SameSite` and the partitions of storage go by it, and the cookie standard asks for a recent one (RFC 6265bis, 8.9). Crane compiles it in: [`src/url/public_suffix_data.zig`](../src/url/public_suffix_data.zig), with its version and its commit at the top. From November 8, 2025 to December 23, 2026, 797 rules came and 129 went (GitHub #1627).
+
+It is made anew before the freeze of each release, as a change with its own gates:
+
+```bash
+curl -fsSL -o tmp/public_suffix_list.dat https://publicsuffix.org/list/public_suffix_list.dat
+zig run tools/url/generate_psl.zig -- tmp/public_suffix_list.dat src/url/public_suffix_data.zig
+rm tmp/public_suffix_list.dat
+```
+
+The tool refuses a list that is cut off, and writes a rule with letters outside ASCII as hosts are sent (`xn--55qx5d.cn`). `tests/url/nightly1_suffix_list_test.zig` holds the file to publicsuffix.org's own test vectors. It names some rules that came and two that went, and one of those can change again.
+
+The nightly says each night how old the list is, and raises an ALERT when it is more than 60 days ([`tools/release/suffix_age.zig`](../tools/release/suffix_age.zig)).
+
+**A newer list and a profile directory that an older Crane wrote** (GitHub #1628). A new rule cuts a host's pages into more sites, and one that goes joins them:
+
+- A page that is not inside another site's page finds its `localStorage`, its databases and its caches again, under the name that they had (`StorageKey.keptName`, [`src/storage/standard.zig`](../src/storage/standard.zig)). The older Crane finds them there too, after a `--rollback`.
+- A page inside another site's page has the storage of the site that the new list gives, and that is empty at first. The older one was of several sites together.
+- A cookie for a whole domain that is a public suffix now is sent to nobody. It stays in the profile until it runs out.
+- A partitioned cookie is of the site at the top, and is not found under another one.
 
 ### The release notes
 

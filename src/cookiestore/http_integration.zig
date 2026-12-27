@@ -421,7 +421,8 @@ pub fn storeCookie(allocator: std.mem.Allocator, jar: *CookieJar, parsed: *Parse
 fn overlaysSecureCookie(jar: *const CookieJar, cookie: Cookie) bool {
     const domain = cookie.domain orelse return false;
     for (jar.cookies.items) |existing| {
-        if (!existing.secure or !std.mem.eql(u8, existing.name, cookie.name)) continue;
+        // (One that is sent to nobody overlays nothing: `Cookie.of_a_suffix`.)
+        if (!existing.secure or existing.of_a_suffix or !std.mem.eql(u8, existing.name, cookie.name)) continue;
         const existing_domain = existing.domain orelse continue;
         if (!domain_matching.domainMatches(existing_domain, domain) and !domain_matching.domainMatches(domain, existing_domain)) continue;
         if (domain_matching.pathMatches(cookie.path, existing.path)) return true;
@@ -485,7 +486,7 @@ pub fn hasCookiesForHost(jar: *CookieJar, host: []const u8) bool {
         const domain = cookie.domain orelse continue;
         if (cookie.host_only) {
             if (std.ascii.eqlIgnoreCase(host, domain)) return true;
-        } else if (domain_matching.domainMatches(host, domain)) return true;
+        } else if (!cookie.of_a_suffix and domain_matching.domainMatches(host, domain)) return true;
     }
     return false;
 }

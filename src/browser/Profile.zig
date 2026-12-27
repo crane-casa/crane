@@ -57,7 +57,9 @@ pub const Profile = struct {
 
     pub const Options = struct {
         /// Where the Profile's stores live (BrowserOptions.profile_dir: the
-        /// platform locks it, error.ProfileInUse when another holds it).
+        /// platform locks it, error.ProfileInUse when another holds it;
+        /// error.ProfileTooNew when a newer Crane used it, in a form that this
+        /// one does not know: nothing in it was changed).
         /// Null: in memory. Copied.
         profile_dir: ?[]const u8 = null,
         /// Whether the realms the Profile hosts - its shared and service
@@ -67,6 +69,21 @@ pub const Profile = struct {
         /// (error.ProfileTestUtilsDiffers), as with `profile_dir`.
         enable_test_utils: bool = false,
     };
+
+    /// The version of the Crane that used the profile directory last, as it says
+    /// itself (profile_stores.form_file). Null: it says none, as one of 0.1.0's or
+    /// a new one. For whoever was refused it with error.ProfileTooNew. OWNED.
+    pub fn lastUsedBy(allocator: std.mem.Allocator, profile_dir: []const u8) !?[]u8 {
+        const stores = @import("profile_stores.zig");
+        const path = try std.fs.path.join(allocator, &.{ profile_dir, stores.form_file });
+        defer allocator.free(path);
+        const text = platform.readFile(allocator, .from(path), stores.form_file_limit) catch |err| return if (err == error.NotFound) null else err;
+        defer allocator.free(text);
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        _ = lines.first();
+        const version = lines.next() orelse return null;
+        return if (version.len == 0) null else try allocator.dupe(u8, version);
+    }
 
     /// A Profile held by its maker: `release` it when done; each Browser
     /// made with it holds it too, until that Browser's end.
@@ -106,6 +123,7 @@ pub const Profile = struct {
             error.Busy => error.ProfileInUse,
             else => err,
         };
+        if (profile_dir) |dir| try @import("profile_stores.zig").claim(allocator, dir);
         try @import("profile_stores.zig").attachPlatform(scope, store_platform);
         // Its local storage, shared: every Browser of it reads and writes
         // the same maps, each under the storage's lock, and hears the
