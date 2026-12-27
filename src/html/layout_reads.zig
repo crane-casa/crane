@@ -189,7 +189,7 @@ fn placeOf(svg: *runtime.Instance, allocator: std.mem.Allocator) std.mem.Allocat
     return .{ place, null };
 }
 
-const drawing_host: dom.svg_geometry.Host = .{ .measureText = &measureText };
+pub const drawing_host: dom.svg_geometry.Host = .{ .measureText = &measureText };
 
 /// How far the letters of a style go (protocol 6.9 measureText), in the Browser of `svg`. Null with no renderer.
 fn measureText(svg: *runtime.Instance, style: *const platform.LayoutStyle, text: []const u8, advances: []f64) ?platform.TextMeasure {

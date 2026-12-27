@@ -36,7 +36,7 @@ pub fn of(document: *runtime.Instance, area: platform.Rect, allocator: Allocator
     _ = platform.boxSize(browser, id, id);
     var keep: std.heap.ArenaAllocator = .init(allocator);
     errdefer keep.deinit();
-    var picturing: dom.box_paint.Picturing = .{ .keep = keep.allocator() };
+    var picturing: dom.box_paint.Picturing = .{ .keep = keep.allocator(), .drawing_host = &layout_reads.drawing_host };
     source.picturing = &picturing;
     defer source.picturing = null;
     var to: platform.display_list.Builder = .init(allocator);
@@ -53,12 +53,17 @@ pub fn of(document: *runtime.Instance, area: platform.Rect, allocator: Allocator
 }
 
 /// `picture` of `area` as pixels, `scale` of them to a CSS pixel: red, green, blue and alpha of each, not multiplied with it, rows from the top. OWNED.
-pub fn pixels(picture: *const Picture, area: platform.Rect, scale: f64, allocator: Allocator) Allocator.Error![]u8 {
+/// `background` is under all of it.
+pub fn pixels(picture: *const Picture, area: platform.Rect, scale: f64, background: platform.display_list.Color, allocator: Allocator) (Allocator.Error || error{TooLarge})![]u8 {
+    if (@as(u64, widthOf(area.width, scale)) * widthOf(area.height, scale) > most_pixels) return error.TooLarge;
     // (The plain drawer until the raster is there: right, and slow.)
-    return plain.draw(allocator, &picture.list.list, widthOf(area.width, scale), widthOf(area.height, scale), .{ .scale = @floatCast(scale), .x = @floatCast(area.x), .y = @floatCast(area.y), .background = .white });
+    return plain.draw(allocator, &picture.list.list, widthOf(area.width, scale), widthOf(area.height, scale), .{ .scale = @floatCast(scale), .x = @floatCast(area.x), .y = @floatCast(area.y), .background = background });
 }
+
+/// How many pixels a picture may have: a gigabyte of them, as large as Chrome's largest (16,384 by 16,384), whatever its sides are.
+pub const most_pixels = 1 << 28;
 
 /// How many pixels so long a side has.
 pub fn widthOf(long: f64, scale: f64) u32 {
-    return @intFromFloat(std.math.clamp(@round(long * scale), 1, 16384));
+    return @intFromFloat(std.math.clamp(@round(long * scale), 1, most_pixels));
 }

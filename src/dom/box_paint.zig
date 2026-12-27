@@ -15,6 +15,8 @@ const element_data = @import("element_data.zig");
 const image_sources = @import("image_sources.zig");
 const layout_source = @import("layout_source.zig");
 const style_engine = @import("style/engine.zig");
+const svg_geometry = @import("svg_geometry.zig");
+const svg_picture = @import("svg_picture.zig");
 const NodeBase = @import("node_base.zig").NodeBase;
 
 const Allocator = std.mem.Allocator;
@@ -30,6 +32,8 @@ pub const Error = style_engine.Error || error{TooLarge};
 pub const Picturing = struct {
     /// What the list has slices of - the pixels of pictures - and what stands as long.
     keep: Allocator,
+    /// Whom a drawing asks how wide its letters are.
+    drawing_host: *const svg_geometry.Host,
     /// The pictures that are in the list already.
     images: std.AutoHashMapUnmanaged(*const anyopaque, ?u32) = .empty,
     lines: std.ArrayList(platform.TextLine) = .empty,
@@ -156,6 +160,7 @@ fn isContained(style: *const ComputedStyle) bool {
 fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
     if (asked.pseudo != null) return;
     const data = element_data.of(asked.node) orelse return;
+    if (data.name.is(.svg, "svg")) return drawing(asked);
     const is_image = data.name.is(.html, "img");
     const usability: image_sources.Usability = if (is_image) image_sources.imageUsability(asked.node) else if (data.name.is(.html, "canvas")) image_sources.canvasUsability(asked.node) else return;
     if (usability != .good) return;
@@ -168,15 +173,41 @@ fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
     return it.object(.{ .picture = .{ .width = natural.width, .height = natural.height, .ratio = natural.ratio, .what = .{ .pixels = .{ .image = image, .width = usability.good.width, .height = usability.good.height } } } });
 }
 
+/// An svg element of the page: what it draws, in its content box.
+fn drawing(asked: *const Asked) Error!void {
+    const what = asked.what;
+    const node = bridge.getNodeBase(asked.node) orelse return;
+    const across = what.border[3] + what.padding[3];
+    const down = what.border[0] + what.padding[0];
+    const place: svg_geometry.Rect = .{
+        .x = what.box.x + across,
+        .y = what.box.y + down,
+        .width = what.box.width - across - what.border[1] - what.padding[1],
+        .height = what.box.height - down - what.border[2] - what.padding[2],
+    };
+    const its = (try svg_geometry.Drawing.begin(asked.source.allocator, node, place, asked.picturing.drawing_host)) orelse return;
+    defer its.end();
+    var painter: svg_picture.Painter = .{ .drawing = its, .to = asked.to, .scratch = asked.scratch };
+    return painter.paint();
+}
+
 // What a box is seen through.
 
 /// `clip-path` (CSS Masking 1 5): how many commands it opened.
 fn clip(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
     const value = style.get(.clip_path);
-    // (That of a `clipPath` element is to come: its box is seen whole.)
-    if (value != .shape) return 0;
+    if (value == .keyword) return 0;
     const what = asked.what;
     const box = what.box;
+    if (value != .shape) {
+        // A `clipPath` element's: its coordinates begin in the corner of the border box (6).
+        const node = bridge.getNodeBase(asked.node) orelse return 0;
+        const clip_element = svg_geometry.Drawing.referenced(node, value, .clip_path) orelse return 0;
+        const its = (try svg_geometry.Drawing.beginAlone(asked.source.allocator, svg_geometry.outermostOf(clip_element) orelse return 0, asked.picturing.drawing_host)) orelse return 0;
+        defer its.end();
+        var painter: svg_picture.Painter = .{ .drawing = its, .to = asked.to, .scratch = asked.scratch, .corner = .{ box.x, box.y } };
+        return if (try painter.clipElement(node, value, .{ .box = .{ box.width, box.height } })) 1 else 0;
+    }
     const all: [4]f64 = @splat(0);
     // Of a CSS box "the used value for fill-box is content-box and for stroke-box and view-box is border-box" (5.1).
     var by = switch (value.shape.box orelse .border_box) {
