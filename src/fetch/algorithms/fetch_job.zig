@@ -179,6 +179,8 @@ pub const FetchJob = struct {
     /// (`retryEmptyResponse`). 0: not told (an observer's answer, a request
     /// never sent).
     network_requests_sent: u32 = 0,
+    /// And whether a proxy may be what failed it (`noteRequestsSent`).
+    network_by_proxy: bool = false,
     /// Why the client that held the waiting request, or its answer, failed it
     /// (`failedByClient`), until the failure is read.
     client_failure: ?internal_response.NetError = null,
@@ -995,8 +997,10 @@ pub const FetchJob = struct {
     /// The driver's word, before it hands the network's answer to
     /// `resumeNetwork`, of how many times the network sent the request
     /// (curl_backend `Transfer.requestsSent`).
-    pub fn noteRequestsSent(self: *FetchJob, count: u32) void {
+    /// `by_proxy`: through a proxy that this process does not know of.
+    pub fn noteRequestsSent(self: *FetchJob, count: u32, by_proxy: bool) void {
         self.network_requests_sent = count;
+        self.network_by_proxy = by_proxy;
     }
 
     /// The client that held the waiting request, or its answer, fails it for
@@ -1983,42 +1987,13 @@ pub const FetchJob = struct {
     /// Preserve the known transport failure for HTML 9.2.2 step 15.2's
     /// retry decision. Policy, scheme and CORS errors keep the default;
     /// a failed preflight is not a retryable event-stream connection either.
-    /// Chrome's proxy fallback (net/proxy_resolution/
-    /// configured_proxy_resolution_service.cc ReconsiderProxyAfterError ->
-    /// ProxyList::Fallback, for the connection errors net::
-    /// CanFalloverToNextProxy names - a response, a 407 included, is none):
-    /// the proxy the request went through is marked bad for its retry delay
-    /// (ProxyRetryInfo, NetworkContext.proxyFailed) and the request takes the
-    /// next proxy of its URL's list - direct:// when listed. False: it went
-    /// direct, the error is no such failure, or no proxy is left.
-    ///
-    /// A POST, or any other request that is not safe, that has gone out
-    /// through this proxy goes no further: what became of it nobody says
-    /// (RFC 9110 9.2.2; GitHub #1682, [ruling curl1590-8]). Two proxies of
-    /// which the first takes the request and closes without an answer:
-    /// Chrome 160 and Safari 27.3's WebKit end the fetch with an error,
-    /// Firefox 162 sends a POST through the second as well. A GET goes on, as
-    /// in Firefox; Chrome and Safari end that one too.
+    /// Whether the request goes out again by the next proxy of its URL's list
+    /// (NetworkContext.nextRoute). In a page's process the browser's has seen to
+    /// it (`NetworkRelay`).
     fn fallBackToNextProxy(self: *FetchJob, err: NetworkError, requests_sent: u32) bool {
-        switch (err) {
-            NetworkError.DnsResolutionFailed,
-            NetworkError.ConnectionRefused,
-            NetworkError.ConnectionTimeout,
-            NetworkError.ConnectionReset,
-            NetworkError.EmptyResponse,
-            NetworkError.NetworkUnreachable,
-            NetworkError.HostUnreachable,
-            => {},
-            else => return false,
-        }
         const request = if (self.network_request) |*r| r else return false;
-        if (requests_sent > 0 and !request.isSafe()) return false;
-        const route = &self.network_route;
-        const proxy = route.proxy orelse return false;
-        if (proxy.url.len == 0) return false;
-        const context = route.network orelse return false;
-        const next = context.proxyFailed(request.url, proxy.url) orelse return false;
-        route.proxy = .{ .url = next, .no_proxy = proxy.no_proxy };
+        const context = self.network_route.network orelse return false;
+        self.network_route = context.nextRoute(&self.network_route, request, err, requests_sent) orelse return false;
         return true;
     }
 
@@ -2077,6 +2052,7 @@ pub const FetchJob = struct {
         if (self.empty_response_retried) return false;
         if (requests_sent > 1) return false;
         const request = if (self.network_request) |*r| r else return false;
+        if (self.network_by_proxy) return false;
         if (self.network_route.proxy) |proxy| if (proxy.url.len > 0) return false;
         if (request.force_new_connection) return false;
         if (!request.isSafe()) return false;

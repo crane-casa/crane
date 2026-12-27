@@ -288,6 +288,13 @@ fn futexIo() std.Io {
 
 /// Perform HTTP-network fetch's request now, blocking until it is answered.
 fn sendBlocking(allocator: Allocator, job: *FetchJob, request: *const network.NetworkRequest) NetworkError!NetworkResponse {
+    // The network of a page's process is the browser's.
+    if (job.network_route.network) |context| if (context.channel) |channel| {
+        var ended: network.scheduler.StreamClient.Ended = .{ .at_ns = 0, .requests_sent = 0 };
+        const answer = channel.sendAndWait(request, job.options.blocking, &ended);
+        job.noteRequestsSent(ended.requests_sent, ended.by_proxy);
+        return answer;
+    };
     const backend_impl = LibcurlBackend.init(allocator) catch {
         // A backend that cannot be made is a network error, not a lack of
         // memory the caller could act on.
@@ -298,7 +305,7 @@ fn sendBlocking(allocator: Allocator, job: *FetchJob, request: *const network.Ne
     const answer = backend_impl.getBackend().send(allocator, request, &job.network_route);
     // How many times it went out: libcurl's own resend is the one retry
     // (FetchJob.retryEmptyResponse).
-    job.noteRequestsSent(backend_impl.requests_sent);
+    job.noteRequestsSent(backend_impl.requests_sent, false);
     return answer;
 }
 

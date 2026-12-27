@@ -1107,7 +1107,7 @@ pub const AsyncFetch = struct {
     fn networkEnded(context: ?*anyopaque, ended: network.scheduler.StreamClient.Ended) void {
         const self: *AsyncFetch = @ptrCast(@alignCast(context.?));
         self.job.network_end_ms = @as(f64, @floatFromInt(ended.at_ns)) / std.time.ns_per_ms;
-        self.job.noteRequestsSent(ended.requests_sent);
+        self.job.noteRequestsSent(ended.requests_sent, ended.by_proxy);
     }
 
     fn networkEnd(context: ?*anyopaque, result: NetworkError!void) void {

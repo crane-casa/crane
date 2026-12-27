@@ -173,7 +173,7 @@ pub const Head = struct {
     connection_reused: bool,
     queue_wait_ms: f64,
 
-    /// A field that `NetworkResponse` gets has to cross as well.
+    // A field that `NetworkResponse` gets has to cross as well.
     comptime {
         for (@typeInfo(NetworkResponse).@"struct".field_names) |name| {
             if (std.mem.eql(u8, name, "allocator") or std.mem.eql(u8, name, "body")) continue;

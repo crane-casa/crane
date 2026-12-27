@@ -48,6 +48,12 @@ pub const connection_pool = @import("connection_pool.zig");
 pub const streaming_source = @import("streaming_source.zig");
 pub const scheduler = @import("scheduler.zig");
 pub const network_context = @import("network_context.zig");
+/// The network of a page's process, which the browser's has (GitHub #691): what the
+/// two say, and the end in each.
+pub const messages = @import("messages.zig");
+pub const NetworkChannel = @import("channel.zig").NetworkChannel;
+pub const relay = @import("relay.zig");
+pub const NetworkRelay = relay.NetworkRelay;
 /// Chrome's wire order for a request's header fields (queue 247).
 pub const wire_order = @import("wire_order.zig");
 /// Local Network Access 2.1: whose network an address is of, and what a

@@ -5201,6 +5201,8 @@ pub fn build(b: *std.Build) void {
             // What the platform was built with: its HTTP/2 parts' tests run
             // only where it has HTTP/2 (`http2`), as the platform's code does.
             .{ .name = "platform_options", .module = testing_graph.platform_options },
+            // The network of a page's process, over a channel between two threads.
+            .{ .name = "ipc", .module = testing_graph.ipc },
         };
         addTestFilesFromDir(b, test_step, "tests/fetch", target, &fetch_imports, false, test_selection) catch |err| {
             std.debug.print("Warning: Failed to add fetch test files: {}\n", .{err});

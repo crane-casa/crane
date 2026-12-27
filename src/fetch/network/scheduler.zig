@@ -183,6 +183,9 @@ pub const StreamClient = struct {
         /// resent a reused connection's request that received nothing
         /// (curl_backend `Transfer.requestsSent`).
         requests_sent: u32,
+        /// It went through a proxy that this process does not know of
+        /// (`NetworkRelay`), and what failed may be the proxy's.
+        by_proxy: bool = false,
     };
 };
 
@@ -667,7 +670,7 @@ pub const NetworkScheduler = struct {
                     self.finalize(job);
                     if (traced) log.debug("{d} agent took end {x}", .{ traceMs(), @intFromPtr(ex) });
                     if (client.encoded) |report| report(client.context, encoded);
-                    if (client.ended) |report| report(client.context, .{ .at_ns = end.at_ns, .requests_sent = end.requests_sent });
+                    if (client.ended) |report| report(client.context, .{ .at_ns = end.at_ns, .requests_sent = end.requests_sent, .by_proxy = end.by_proxy });
                     client.end(client.context, end.result.stream);
                     return true;
                 }
@@ -984,6 +987,24 @@ pub const Port = struct {
         _ = self.waiters.fetchAdd(1, .seq_cst);
         defer _ = self.waiters.fetchSub(1, .release);
         if (self.hasNews()) return;
+        self.sleep(seen, ms);
+    }
+
+    /// Whoever waits looks again (`waitBehind`): a BlockingWait's sleeper.
+    pub fn look(context: *anyopaque) void {
+        const self: *Port = @ptrCast(@alignCast(context));
+        self.bump();
+    }
+
+    /// Wait until something has been said since `seq` was `seen`, or `ms` pass.
+    /// Spurious returns are allowed.
+    pub fn waitBehind(self: *Port, seen: u32, ms: u32) void {
+        _ = self.waiters.fetchAdd(1, .seq_cst);
+        defer _ = self.waiters.fetchSub(1, .release);
+        self.sleep(seen, ms);
+    }
+
+    fn sleep(self: *Port, seen: u32, ms: u32) void {
         const timeout: std.Io.Timeout = .{ .duration = .{
             .raw = .fromNanoseconds(@as(u64, ms) * std.time.ns_per_ms),
             .clock = .awake,
@@ -1140,6 +1161,14 @@ pub const Exchange = struct {
     /// In the browser's process: its request, for another go (`NetworkRelay`).
     /// OWNED.
     again: ?*Again = null,
+    /// And of it: whether it goes on when the page's process has gone, whether a
+    /// proxy was asked, and whether the page's process has its head.
+    keepalive: bool = false,
+    by_proxy: bool = false,
+    head_said: bool = false,
+    /// When nobody waits for it any longer (the monotonic clock, ns). 0: somebody
+    /// does.
+    give_up_at_ns: std.atomic.Value(u64) = .init(0),
 
     /// A body buffer: the transfer's `response_body` (curl_backend), with the
     /// thread's allocator.
@@ -1155,6 +1184,8 @@ pub const Exchange = struct {
         /// How many times curl sent the request (`Transfer.requestsSent`):
         /// 2 when libcurl itself resent it; 0 for one never sent.
         requests_sent: u32 = 0,
+        /// `StreamClient.Ended.by_proxy`.
+        by_proxy: bool = false,
     };
 
     /// What the browser's process keeps of a request that it may have to send
@@ -1268,7 +1299,7 @@ pub const Exchange = struct {
     /// The agent: give the buffers it has handed on back to the thread, to
     /// be filled again (`spare`), and keep the rest. Only where no callback
     /// handed a piece of them can still be running (NetworkScheduler.pump).
-    fn recycle(self: *Exchange) void {
+    pub fn recycle(self: *Exchange) void {
         const done = self.taken_head;
         if (done == 0) return;
         const delivered = self.taken.items[0..done];
@@ -1515,7 +1546,8 @@ pub const NetworkThread = struct {
         while (i < self.driving.items.len) {
             const ex = self.driving.items[i];
             lock(&ex.mutex);
-            const cancelled = ex.cancelled;
+            const give_up_at = ex.give_up_at_ns.load(.acquire);
+            const cancelled = ex.cancelled or (give_up_at != 0 and now >= give_up_at);
             const want_receiving = !(ex.reader_paused or ex.buffer_full);
             unlock(&ex.mutex);
             if (cancelled) {
@@ -1900,6 +1932,8 @@ pub const NetworkThread = struct {
             if (due != Tidier.never) wait = due -| now;
         }
         for (self.driving.items) |ex| {
+            const give_up_at = ex.give_up_at_ns.load(.acquire);
+            if (give_up_at != 0) wait = @min(wait, give_up_at -| now);
             // A wait for a session ends at its throttle (`endThrottles`).
             if (ex.in_multi and ex.waits_for_session and !ex.throttle_over and ex.ended == null) {
                 wait = @min(wait, (ex.added_at_ns + session_wait_ns) -| now);

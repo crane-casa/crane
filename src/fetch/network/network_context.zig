@@ -75,6 +75,7 @@ const MissingIcons = @import("missing_icons.zig").MissingIcons;
 const Share = @import("kit_curl_share").Share;
 const NetworkThread = @import("scheduler.zig").NetworkThread;
 const Tidier = NetworkThread.Tidier;
+const NetworkChannel = @import("channel.zig").NetworkChannel;
 const TrustStore = @import("kit_curl_share").trust.Store;
 const TrustCollector = @import("kit_curl_share").trust.Collector;
 const TrustSource = @import("kit_curl_share").trust.Source;
@@ -213,6 +214,11 @@ pub const NetworkContext = struct {
     /// Whether making it failed: then every transfer fails as a network
     /// error, and it is not tried again.
     network_thread_failed: bool = false,
+    /// In a page's process: the browser's, which has the network, and every
+    /// transfer (channel.zig; GitHub #691). This context has none of its own then,
+    /// nor a proxy or a certificate option that counts. BORROWED: the process's,
+    /// set before anything runs in it.
+    channel: ?*NetworkChannel = null,
     /// The fetch observers (observer.zig): each told of a fetch's progress
     /// and able to hold a request before the network. One per thread that
     /// installed one (`setObserver`): the window thread of each Browser that
@@ -775,7 +781,56 @@ pub const NetworkContext = struct {
     /// checks of the server's certificate, and its connections. Borrowed for the
     /// Browser's life.
     pub fn routeFor(self: *NetworkContext, url: []const u8) backend.Route {
+        // In a page's process that is the browser's to say.
+        if (self.channel != null) return .{ .network = self };
         return .{ .proxy = self.proxyFor(url), .cert_options = self.certOptions(), .network = self };
+    }
+
+    /// Whether a request that goes by `route` may go by another way after it
+    /// (`nextRoute`): only a list of proxies has a next one.
+    pub fn mayTryAnotherProxy(self: *const NetworkContext, route: *const backend.Route) bool {
+        const proxy = route.proxy orelse return false;
+        return self.proxy == .rules and proxy.url.len != 0;
+    }
+
+    /// By which way `request`, which failed by `route` with `err`, goes next, if
+    /// it does.
+    ///
+    /// Chrome's proxy fallback (net/proxy_resolution/
+    /// configured_proxy_resolution_service.cc ReconsiderProxyAfterError ->
+    /// ProxyList::Fallback, for the connection errors net::
+    /// CanFalloverToNextProxy names - a response, a 407 included, is none):
+    /// the proxy the request went through is marked bad for its retry delay
+    /// (ProxyRetryInfo, `proxyFailed`) and the request takes the next proxy of
+    /// its URL's list - direct:// when listed. Null: it went direct, the error is
+    /// no such failure, or no proxy is left.
+    ///
+    /// A POST, or any other request that is not safe, that has gone out
+    /// through this proxy goes no further: what became of it nobody says
+    /// (RFC 9110 9.2.2; GitHub #1682, [ruling curl1590-8]). Two proxies of
+    /// which the first takes the request and closes without an answer:
+    /// Chrome 160 and Safari 27.3's WebKit end the fetch with an error,
+    /// Firefox 162 sends a POST through the second as well. A GET goes on, as
+    /// in Firefox; Chrome and Safari end that one too.
+    pub fn nextRoute(self: *NetworkContext, route: *const backend.Route, request: *const backend.NetworkRequest, err: backend.NetworkError, requests_sent: u32) ?backend.Route {
+        switch (err) {
+            error.DnsResolutionFailed,
+            error.ConnectionRefused,
+            error.ConnectionTimeout,
+            error.ConnectionReset,
+            error.EmptyResponse,
+            error.NetworkUnreachable,
+            error.HostUnreachable,
+            => {},
+            else => return null,
+        }
+        if (requests_sent > 0 and !request.isSafe()) return null;
+        const proxy = route.proxy orelse return null;
+        if (proxy.url.len == 0) return null;
+        const url = self.proxyFailed(request.url, proxy.url) orelse return null;
+        var next = route.*;
+        next.proxy = .{ .url = url, .no_proxy = proxy.no_proxy };
+        return next;
     }
 
     /// The certificate options a request of this Browser is verified with.
@@ -1083,6 +1138,8 @@ pub const NetworkContext = struct {
     /// The Browser's network thread, made on first use (curl's global state
     /// initialized first: the caller's); null when it could not be made.
     pub fn networkThread(self: *NetworkContext) ?*NetworkThread {
+        // A page's process has no network.
+        invariant.assert(self.channel == null, @src());
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
         if (self.network_thread) |thread| return thread;

@@ -63,10 +63,10 @@ pub const NetworkRelay = struct {
     /// BORROWED: the page's browser context's, there after every relay.
     context: *NetworkContext,
     channel: *ipc.Channel,
-    /// Where the network thread finds this relay. Null once the page's process has
-    /// gone; each exchange has a reference of its own.
-    port: ?*Port,
     mutex: std.Io.Mutex = .init,
+    /// Under `mutex`: where the network thread finds this relay. Null once the page's
+    /// process has gone; each exchange has a reference of its own.
+    port: ?*Port,
     /// Under `mutex`: what is on its way, each with a reference.
     transfers: std.AutoHashMapUnmanaged(messages.Id, *Exchange) = .empty,
     /// Nobody is left to tell anything.
@@ -138,7 +138,8 @@ pub const NetworkRelay = struct {
     fn heard(context: *anyopaque, _: *ipc.Channel, message: ipc.Message) ipc.wire.Error!void {
         const self: *NetworkRelay = @ptrCast(@alignCast(context));
         defer _ = self.arena.reset(.{ .retain_with_limit = kept_arena });
-        switch (try ipc.wire.decode(message.bytes, self.arena.allocator(), FromPage)) {
+        const all = try ipc.wire.decode(message.bytes, self.arena.allocator(), FromPage);
+        switch (all) {
             .start => |*said| try self.asked(said),
             .more_body => |said| {
                 // (One that was refused, or cancelled, has pieces that were on their way.)
@@ -217,6 +218,8 @@ pub const NetworkRelay = struct {
         lock(&self.mutex);
         var transfers = self.transfers;
         self.transfers = .empty;
+        const port = self.port.?;
+        self.port = null;
         unlock(&self.mutex);
         var each = transfers.valueIterator();
         while (each.next()) |one| {
@@ -229,8 +232,7 @@ pub const NetworkRelay = struct {
         }
         transfers.deinit(self.allocator);
         // Its exchanges have it for as long as they go on.
-        self.port.?.release();
-        self.port = null;
+        port.release();
     }
 
     /// `request`, which may be sent, goes out.
@@ -251,17 +253,20 @@ pub const NetworkRelay = struct {
             transfer.destroy();
             return NetworkError.Unknown;
         };
-        const ex = try Exchange.of(thread, transfer, self.port orelse {
+        const port = self.portOfTransfer() orelse {
             transfer.destroy();
             return NetworkError.Aborted;
-        }, request, route, true);
+        };
+        defer port.release();
+        const ex = try Exchange.of(thread, transfer, port, request, route, true);
         defer ex.release();
         ex.id = id;
-        ex.keepalive = request.keepalive and (request.body orelse "").len <= kept_body;
+        ex.keepalive = request.keepalive and (if (request.body) |body| body.len else 0) <= kept_body;
         ex.by_proxy = if (route.proxy) |proxy| proxy.url.len != 0 else false;
         {
             lock(&self.mutex);
             defer unlock(&self.mutex);
+            if (self.port == null) return NetworkError.Aborted;
             self.transfers.put(self.allocator, id, ex) catch return NetworkError.OutOfMemory;
             _ = ex.retain();
         }
@@ -271,6 +276,13 @@ pub const NetworkRelay = struct {
             if (self.takeOut(id)) |one| one.release();
             return NetworkError.OutOfMemory;
         };
+    }
+
+    /// With a reference. Null: the page's process has gone.
+    fn portOfTransfer(self: *NetworkRelay) ?*Port {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        return (self.port orelse return null).retain();
     }
 
     fn remember(allocator: Allocator, request: *const NetworkRequest, route: *const Route) Allocator.Error!*Exchange.Again {
@@ -327,15 +339,21 @@ pub const NetworkRelay = struct {
         lock(&ex.mutex);
         const head = ex.head;
         ex.head = null;
-        var body = ex.body;
-        ex.body = .empty;
+        const is_kept = if (ex.taken.appendSlice(ex.allocator, ex.body.items)) |_| true else |_| false;
+        if (!is_kept) for (ex.body.items) |*buffer| buffer.deinit(ex.allocator);
+        ex.body.clearRetainingCapacity();
         const more = ex.body_len;
         ex.body_len = 0;
         ex.buffer_full = false;
         const encoded = ex.encoded;
-        const ended = ex.end;
+        var ended = ex.end;
         ex.end = null;
         const is_wanted = !ex.cancelled;
+        if (!is_kept) {
+            // No memory for what came: it ends here.
+            ex.cancelled = true;
+            ended = .{ .result = .{ .stream = NetworkError.OutOfMemory }, .at_ns = platform.monotonicNow().ns };
+        }
         // The page has not read so much of it: the thread reads no more until it has.
         ex.under_way += more;
         if (ex.under_way >= scheduler.max_buffered) ex.reader_paused = true;
@@ -353,7 +371,7 @@ pub const NetworkRelay = struct {
                 unlock(&ex.mutex);
             }
         }
-        for (body.items) |*buffer| {
+        for (ex.taken.items) |*buffer| {
             var rest: []const u8 = buffer.items;
             while (is_wanted and rest.len != 0) {
                 const piece = rest[0..@min(rest.len, messages.piece_len)];
@@ -361,13 +379,14 @@ pub const NetworkRelay = struct {
                 self.say(.{ .data = .{ .id = ex.id, .bytes = piece, .encoded = encoded } });
             }
         }
-        ex.giveBack(&body);
-        const over_ = ended orelse return;
+        ex.taken_head = ex.taken.items.len;
+        ex.recycle();
+        const last = ended orelse return;
         const its = self.takeOut(ex.id);
         defer if (its) |one| one.release();
         if (!is_wanted) return;
-        over_.result.stream catch |err| if (self.goesAgain(ex, err, over_.requests_sent)) return;
-        self.sayEnd(ex.id, over_.result.stream, .{ .encoded = encoded, .at_ns = over_.at_ns, .requests_sent = over_.requests_sent, .by_proxy = ex.by_proxy });
+        last.result.stream catch |err| if (self.goesAgain(ex, err, last.requests_sent)) return;
+        self.sayEnd(ex.id, last.result.stream, .{ .encoded = encoded, .at_ns = last.at_ns, .requests_sent = last.requests_sent, .by_proxy = ex.by_proxy });
     }
 
     /// Whether `ex`, which failed with `err` before there was any answer, goes out once
