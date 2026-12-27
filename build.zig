@@ -5193,6 +5193,9 @@ pub fn build(b: *std.Build) void {
         // Engine-linked: each test starts a Browser.
         const webdriver_test_imports = [_]std.Build.Module.Import{
             .{ .name = "webdriver", .module = testing_graph.webdriver },
+            // This program again is each page's process of a session (tests/test_runner/runner.zig).
+            .{ .name = "devtools", .module = testing_graph.devtools },
+            .{ .name = "platform", .module = testing_graph.platform },
             .{ .name = "browser", .module = testing_graph.browser },
             .{ .name = "runtime", .module = testing_graph.runtime },
             .{ .name = "engine", .module = testing_graph.engine },
