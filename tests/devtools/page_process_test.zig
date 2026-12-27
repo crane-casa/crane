@@ -301,8 +301,8 @@ test "a BroadcastChannel reaches a page in another process, after what was store
         try tab.navigateIn(fixture.client, site, "/");
         try tab.expect(fixture.client, loaded ++ "(globalThis.news = new BroadcastChannel('news'), globalThis.heard = new Promise((r) => { news.onmessage = r; }), 'open'))", "open");
     }
-    try one.expect(fixture.client, "(localStorage.edition = '7', news.postMessage({ at: new Date(0), cover: new Blob(['ink'], { type: 'image/x' }) }), 'said')", "said");
-    try two.expect(fixture.client, "heard.then(async (e) => [e.origin === origin, e.data.at.getTime(), e.data.cover.type, await e.data.cover.text(), localStorage.edition].join())", "true,0,image/x,ink,7");
+    try one.expect(fixture.client, "(localStorage.edition = '7', news.postMessage({ at: new Map([['page', 3]]), cover: new Blob(['ink'], { type: 'image/x' }) }), 'said')", "said");
+    try two.expect(fixture.client, "heard.then(async (e) => [e.origin === origin, e.data.at.get('page'), e.data.cover.type, await e.data.cover.text(), localStorage.edition].join())", "true,3,image/x,ink,7");
     // The other way, from a worker of the page.
     try two.expect(fixture.client, "(new Worker(URL.createObjectURL(new Blob([\"new BroadcastChannel('news').postMessage('from a worker')\"]))), 'started')", "started");
     try one.expect(fixture.client, "heard.then((e) => e.data)", "from a worker");
