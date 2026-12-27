@@ -495,34 +495,6 @@ const Painter = struct {
         }
     };
 
-    /// A letter's outline, from the font's units to where it stands.
-    const Letter = struct {
-        to: *Outline,
-        scale: f64,
-        slant: f64,
-        x: f64,
-        y: f64,
-
-        fn at(self: *const Letter, x: f64, y: f64) P {
-            return .{ .x = self.x + (x + self.slant * y) * self.scale, .y = self.y - y * self.scale };
-        }
-        pub fn move(self: *Letter, x: f64, y: f64) Allocator.Error!void {
-            return self.to.move(self.at(x, y));
-        }
-        pub fn line(self: *Letter, x: f64, y: f64) Allocator.Error!void {
-            return self.to.line(self.at(x, y));
-        }
-        pub fn quad(self: *Letter, cx: f64, cy: f64, x: f64, y: f64) Allocator.Error!void {
-            return self.to.quad(self.at(cx, cy), self.at(x, y));
-        }
-        pub fn cubic(self: *Letter, ax: f64, ay: f64, bx: f64, by: f64, x: f64, y: f64) Allocator.Error!void {
-            return self.to.cubic(self.at(ax, ay), self.at(bx, by), self.at(x, y));
-        }
-        pub fn close(self: *Letter) Allocator.Error!void {
-            return self.to.close();
-        }
-    };
-
     fn fillShape(self: *Painter, now: *const State, shape: Shape, rule: dl.FillRule, with: *const dl.Paint) Allocator.Error!void {
         return self.paint(now, &try shape.coverage(self.arena, self.width, self.height, rule), with);
     }
@@ -666,15 +638,36 @@ const Painter = struct {
     fn drawGlyphs(self: *Painter, now: *const State, run: *const dl.GlyphRun) Allocator.Error!void {
         const t = &self.list.tables;
         const font = &self.list.fonts[run.font];
-        const face = glyphs.Face.open(font.data, font.face) catch return;
-        const scale = @as(f64, run.size) / face.units_per_em;
-        for (dl.some(t.glyph_ids, run.glyphs), dl.some(t.glyph_places, run.glyphs)) |id, place| {
+        const face = glyphs.Font.open(self.arena, font.data, font.face, dl.some(t.axes, font.axes)) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.BadFont => return,
+        };
+        const m = &now.matrix;
+        const is_level = m[1] == 0 and m[3] == 0 and m[6] == 0 and m[7] == 0 and m[4] != 0;
+        for (dl.some(t.glyph_ids, run.glyphs), dl.some(t.glyph_places, run.glyphs)) |id, given| {
+            // A line of text that is level stands on a whole pixel (`GlyphRun`).
+            const place: P = .{ .x = given.x, .y = if (is_level) (@floor(m[4] * given.y + m[5] + 0.5) - m[5]) / m[4] else given.y };
+            var letter: glyphs.Outline = .{};
+            try face.outline(self.arena, id, run.size, .{ .slant = run.slant, .embolden = if (run.outline > 0) 0 else run.embolden }, &letter);
             var outline: Outline = .{ .arena = self.arena };
-            var letter: Letter = .{ .to = &outline, .scale = scale, .slant = run.slant, .x = place.x, .y = place.y };
-            try face.outline(id, &letter);
+            var points = letter.points.items;
+            for (letter.verbs.items) |verb| {
+                const own = points[0..verb.points()];
+                points = points[own.len..];
+                var at_: [3]P = undefined;
+                for (own, at_[0..own.len]) |p, *to| to.* = .{ .x = p.x + place.x, .y = p.y + place.y };
+                switch (verb) {
+                    .move => try outline.move(at_[0]),
+                    .line => try outline.line(at_[0]),
+                    .quad => try outline.quad(at_[0], at_[1]),
+                    .cubic => try outline.cubic(at_[0], at_[1], at_[2]),
+                    .close => try outline.close(),
+                    _ => {},
+                }
+            }
             try outline.end(true);
             var shape: Shape = .{};
-            const wide: f64 = if (run.outline > 0) run.outline else 2 * @as(f64, run.embolden) * run.size;
+            const wide: f64 = run.outline;
             if (run.outline == 0) for (outline.parts.items) |part| {
                 try shape.points.appendSlice(self.arena, part.points);
                 try shape.end(self.arena);

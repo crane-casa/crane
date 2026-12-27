@@ -28,6 +28,9 @@ pub const Face = enum(u8) {
     }
 };
 
+/// How many there are.
+pub const count = @typeInfo(Face).@"enum".field_names.len;
+
 /// The font's file, which is the caller's.
 pub fn data(allocator: Allocator, face: Face) Allocator.Error![]u8 {
     return unpacked(allocator, face.file()) catch |err| switch (err) {
@@ -45,7 +48,7 @@ pub fn unpacked(allocator: Allocator, small: []const u8) (error{BadFont} || Allo
     var reader: std.Io.Reader = .fixed(small);
     var inflate: std.compress.flate.Decompress = .init(&reader, .gzip, &.{});
     var writer: std.Io.Writer = .fixed(out);
-    const count = inflate.reader.streamRemaining(&writer) catch return error.BadFont;
-    if (count != out.len) return error.BadFont;
+    const written = inflate.reader.streamRemaining(&writer) catch return error.BadFont;
+    if (written != out.len) return error.BadFont;
     return out;
 }

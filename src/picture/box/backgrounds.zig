@@ -1,0 +1,335 @@
+//! `background` and `border-image` (CSS Backgrounds 3 2 and 6, Backgrounds 4 2).
+
+const std = @import("std");
+const css = @import("css");
+const dl = @import("display_list");
+const colors = @import("colors.zig");
+const gradients = @import("gradients.zig");
+const images = @import("images.zig");
+const lengths = @import("lengths.zig");
+const root = @import("root.zig");
+const shapes = @import("shapes.zig");
+
+const Asked = root.Asked;
+const Error = root.Error;
+const Image = images.Image;
+const Keyword = css.image_keywords.Keyword;
+const Longhand = css.properties.Longhand;
+const Shapes = shapes.Shapes;
+const Value = css.style_values.Value;
+const layers = css.image_layers;
+
+pub fn box(asked: *const Asked, own: *const Shapes) Error!void {
+    return paint(asked, own, null);
+}
+
+/// 2.11.1: the root's "is used for the canvas": over all of it, and its images placed by the root's box.
+pub fn canvas(asked: *const Asked, all: dl.Rect) Error!void {
+    const own = try Shapes.of(asked);
+    return paint(asked, &own, all);
+}
+
+fn paint(asked: *const Asked, own: *const Shapes, all: ?dl.Rect) Error!void {
+    const style = asked.style;
+    const given = style.get(.background_image);
+    const count = layers.count(given);
+    // 2.10: "The background color ... is painted below any background images", and is seen where the last layer is.
+    const color = colors.used(style, .background_color);
+    if (color.alpha > 0) if (clipOf(own, layers.atUsed(style.get(.background_clip), count - 1), all)) |shape| try shapes.fill(asked.to, shape, .of(color));
+    if (given == .keyword) return;
+    // Compositing 1 4.4.1: "Each background layer must blend with the element's background layer that is below it and the element's background color", and with nothing else.
+    var i = count;
+    while (i != 0) {
+        i -= 1;
+        const image = try Image.of(asked, layers.at(given, i)) orelse continue;
+        const mode = effectModeOf(layers.atUsed(style.get(.background_blend_mode), i));
+        if (mode != .normal) try asked.to.add(.layer, .{ .bounds = all orelse own.border.rect, .mode = mode });
+        try layer(asked, own, &image, i, all);
+        if (mode != .normal) try asked.to.pop();
+    }
+}
+
+fn effectModeOf(value: Value) dl.Mode {
+    return if (value == .keyword) @import("effects.zig").modeOf(value.keyword) else .normal;
+}
+
+/// Where a layer is seen; null: nowhere.
+fn clipOf(own: *const Shapes, value: Value, all: ?dl.Rect) ?dl.RoundRect {
+    if (all) |rect| return .{ .rect = rect };
+    if (value != .image_keyword) return own.border;
+    return switch (value.image_keyword) {
+        .padding_box => own.padding,
+        .content_box => own.content,
+        // (Seen through the letters alone, which is to come: nothing is better than a box that hides them.)
+        .text => null,
+        else => own.border,
+    };
+}
+
+fn layer(asked: *const Asked, own: *const Shapes, image: *const Image, i: usize, all: ?dl.Rect) Error!void {
+    const style = asked.style;
+    const shape = clipOf(own, layers.atUsed(style.get(.background_clip), i), all) orelse return;
+    if (shape.rect.width <= 0 or shape.rect.height <= 0) return;
+    // 2.5, 2.6: what it is placed in.
+    const attachment = layers.atUsed(style.get(.background_attachment), i);
+    const is_fixed = attachment == .image_keyword and attachment.image_keyword == .fixed;
+    const origin = layers.atUsed(style.get(.background_origin), i);
+    const area = onPixels(if (is_fixed) asked.box.window else switch (if (origin == .image_keyword) origin.image_keyword else .padding_box) {
+        .border_box => own.border.rect,
+        .content_box => own.content.rect,
+        else => own.padding.rect,
+    });
+    const placed = try Placed.of(asked, image, .{
+        .size = layers.atUsed(style.get(.background_size), i),
+        .repeat = layers.atUsed(style.get(.background_repeat), i),
+        .position = .{ layers.atUsed(style.get(.background_position_x), i), layers.atUsed(style.get(.background_position_y), i) },
+    }, area) orelse return;
+    return placed.paint(asked, image, shape);
+}
+
+/// The sides of a box are on whole pixels, and what is placed in it is with them.
+fn onPixels(rect: dl.Rect) dl.Rect {
+    const x = @floor(rect.x + 0.5);
+    const y = @floor(rect.y + 0.5);
+    return .{ .x = x, .y = y, .width = @floor(rect.x + rect.width + 0.5) - x, .height = @floor(rect.y + rect.height + 0.5) - y };
+}
+
+pub const Placed = struct {
+    /// One of them.
+    tile: dl.Rect,
+    /// From one to the next, across and down; 0: there is one alone.
+    step: [2]f64,
+
+    const Says = struct { size: Value, repeat: Value, position: [2]Value };
+
+    /// 2.4 to 2.9: how large an image is in `area`, where, and how often. Null: it has no size.
+    pub fn of(asked: *const Asked, image: *const Image, says: Says, area: dl.Rect) Error!?Placed {
+        const own = [2]f64{ area.width, area.height };
+        const natural = image.natural();
+        var size: [2]f64 = undefined;
+        var is_auto = [2]bool{ false, false };
+        if (says.size == .image_keyword) {
+            const ratio = images.ratioOf(natural);
+            size = if (ratio) |r| images.fitted(r, own, if (says.size.image_keyword == .cover) .cover else .contain) else own;
+        } else {
+            var wanted: [2]?f64 = .{ null, null };
+            if (says.size == .image_size) for (&wanted, says.size.image_size.axes, own) |*to, value, whole| {
+                to.* = try lengths.of(asked.scratch, value, whole);
+                if (to.*) |*n| n.* = @max(0, n.*);
+            };
+            is_auto = .{ wanted[0] == null, wanted[1] == null };
+            size = images.sizeOf(natural, wanted[0], wanted[1], own);
+        }
+        // "A value of zero ... results in the image not being displayed."
+        if (size[0] <= 0 or size[1] <= 0) return null;
+        const repeat: css.image_keywords.Repeat = if (says.repeat == .image_repeat) says.repeat.image_repeat else .{ .x = .repeat, .y = .repeat };
+        const repeats = [2]Keyword{ repeat.x, repeat.y };
+        // "round: ... it is rescaled so that it does"; the other side follows where that is auto (2.4).
+        for (repeats, 0..) |how, axis| if (how == .round and own[axis] > 0) {
+            const before = size[axis];
+            size[axis] = own[axis] / @max(1, @round(own[axis] / before));
+            const other = 1 - axis;
+            if (is_auto[other] and repeats[other] != .round) size[other] *= size[axis] / before;
+        };
+        var at: [2]f64 = undefined;
+        var step: [2]f64 = undefined;
+        for (&at, &step, repeats, says.position, 0..) |*to, *between, how, position, axis| {
+            to.* = if (position == .image_axis) switch (position.image_axis.data) {
+                .computed => |*offset| try gradients.offsetOf(asked, offset, own[axis] - size[axis]),
+                .specified => 0,
+            } else try lengths.of(asked.scratch, position, own[axis] - size[axis]) orelse 0;
+            between.* = if (how == .no_repeat) 0 else size[axis];
+            if (how == .space) {
+                // "The image is repeated as often as will fit within the background positioning area without being clipped and then the images are spaced out to fill the area."
+                const count = @floor(own[axis] / size[axis] + 1e-6);
+                if (count >= 2) {
+                    to.* = 0;
+                    between.* = size[axis] + (own[axis] - count * size[axis]) / (count - 1);
+                } else between.* = 0;
+            }
+        }
+        return .{ .tile = .{ .x = @floatCast(area.x + at[0]), .y = @floatCast(area.y + at[1]), .width = @floatCast(size[0]), .height = @floatCast(size[1]) }, .step = step };
+    }
+
+    /// `image`, so placed, where `shape` is.
+    pub fn paint(self: *const Placed, asked: *const Asked, image: *const Image, shape: dl.RoundRect) Error!void {
+        const to = asked.to;
+        const t = &self.tile;
+        const s = &shape.rect;
+        const covers = t.x <= s.x and t.y <= s.y and t.x + t.width >= s.x + s.width and t.y + t.height >= s.y + s.height;
+        // (One that covers all is there once, however often it would be repeated; one colour is the same everywhere.)
+        const repeats = !covers and image.* != .color and (self.step[0] != 0 or self.step[1] != 0);
+        if (repeats) {
+            try to.beginPattern();
+            try image.draw(asked, t.*);
+            const pattern = try to.endPattern(.{ .tile = t.*, .step = .{ .x = @floatCast(self.step[0]), .y = @floatCast(self.step[1]) } }, 1);
+            return shapes.fill(to, shape, pattern);
+        }
+        if (covers or (image.* == .color and self.step[0] != 0 and self.step[1] != 0)) {
+            if (try image.paint(asked, t.*)) |own| return shapes.fill(to, shape, own);
+            if (image.* != .picture) return;
+        }
+        const is_in = t.x >= s.x and t.y >= s.y and t.x + t.width <= s.x + s.width and t.y + t.height <= s.y + s.height and !shape.isRound();
+        if (!is_in) try to.add(.clip_rect, .{ .shape = shape });
+        try image.draw(asked, t.*);
+        if (!is_in) try to.pop();
+    }
+};
+
+/// 6: whether the box has an image for its border, which is painted then, and its style's borders are not.
+pub fn borderImage(asked: *const Asked, own: *const Shapes) Error!bool {
+    const style = asked.style;
+    const source = style.get(.border_image_source);
+    if (source == .keyword) return false;
+    const image = try Image.of(asked, source) orelse return false;
+    const borders = asked.box.borders;
+    // 6.4: how far it is beyond the border box; a number is of the border's width.
+    const outsets = try quadOf(asked, style.get(.border_image_outset), borders, .{ 0, 0 });
+    const area = onPixels(shapes.inset(own.border.rect, .{ -outsets[0], -outsets[1], -outsets[2], -outsets[3] }));
+    if (area.width <= 0 or area.height <= 0) return true;
+    const size = images.sizeOf(image.natural(), null, null, .{ area.width, area.height });
+    if (size[0] <= 0 or size[1] <= 0) return true;
+    // 6.2: where it is cut, in the image; a number is a pixel of a picture, and a unit of a drawing.
+    const cut = style.get(.border_image_slice);
+    const units = pixelsPerUnit(&image, size);
+    var slices: shapes.Sides = undefined;
+    for (&slices, 0..) |*slice, i| {
+        const axis = 1 - i % 2;
+        const value = sideOf(cut, i);
+        const n = if (value == .number) value.number / units[axis] else try lengths.of(asked.scratch, value, size[axis]) orelse 0;
+        slice.* = std.math.clamp(n, 0, size[axis]);
+    }
+    const fills = cut == .image_quad and cut.image_quad.fill;
+    // 6.3: how thick the border it paints is.
+    var widths = try quadOf(asked, style.get(.border_image_width), borders, .{ area.width, area.height });
+    for (&widths, 0..) |*width, i| {
+        const value = sideOf(style.get(.border_image_width), i);
+        // "auto: the border image width is the intrinsic width or height of the corresponding image slice".
+        if (value == .keyword) width.* = slices[i];
+    }
+    const least = @min(1, @min(area.width / @max(1e-9, widths[1] + widths[3]), area.height / @max(1e-9, widths[0] + widths[2])));
+    for (&widths) |*width| width.* *= least;
+    const how = style.get(.border_image_repeat);
+    const repeat: css.image_keywords.Repeat = if (how == .image_repeat) how.image_repeat else .{ .x = .stretch, .y = .stretch };
+    // The nine parts: three columns by three rows, in the image and in the area.
+    const from_x = [4]f64{ 0, slices[3], @max(slices[3], size[0] - slices[1]), size[0] };
+    const from_y = [4]f64{ 0, slices[0], @max(slices[0], size[1] - slices[2]), size[1] };
+    const to_x = [4]f64{ area.x, area.x + widths[3], area.x + area.width - widths[1], area.x + area.width };
+    const to_y = [4]f64{ area.y, area.y + widths[0], area.y + area.height - widths[2], area.y + area.height };
+    for (0..3) |row| for (0..3) |column| {
+        if (row == 1 and column == 1 and !fills) continue;
+        const from = rectOf(from_x[column], from_y[row], from_x[column + 1], from_y[row + 1]);
+        const at = rectOf(to_x[column], to_y[row], to_x[column + 1], to_y[row + 1]);
+        // "right" and "bottom" begin where the slice does, also where both slices are more than there is.
+        var part = from;
+        if (column == 2) part = rectOf(size[0] - slices[1], part.y, size[0], part.y + part.height);
+        if (row == 2) part = .{ .x = part.x, .y = @floatCast(size[1] - slices[2]), .width = part.width, .height = @floatCast(slices[2]) };
+        if (part.width <= 0 or part.height <= 0 or at.width <= 0 or at.height <= 0) continue;
+        // 6.5: the edges are scaled to the border's thickness, and the middle by what the edges are.
+        var tile = [2]f64{ at.width, at.height };
+        const across = if (row == 0) widths[0] / slices[0] else if (row == 2) widths[2] / slices[2] else if (slices[0] > 0 and widths[0] > 0) widths[0] / slices[0] else if (slices[2] > 0 and widths[2] > 0) widths[2] / slices[2] else 1;
+        const down = if (column == 0) widths[3] / slices[3] else if (column == 2) widths[1] / slices[1] else if (slices[3] > 0 and widths[3] > 0) widths[3] / slices[3] else if (slices[1] > 0 and widths[1] > 0) widths[1] / slices[1] else 1;
+        const ways = [2]Keyword{ if (column == 1) repeat.x else .stretch, if (row == 1) repeat.y else .stretch };
+        if (ways[0] != .stretch) tile[0] = part.width * across;
+        if (ways[1] != .stretch) tile[1] = part.height * down;
+        try tiled(asked, &image, size, part, at, tile, ways);
+    };
+    return true;
+}
+
+fn tiled(asked: *const Asked, image: *const Image, size: [2]f64, part: dl.Rect, at: dl.Rect, given: [2]f64, ways: [2]Keyword) Error!void {
+    var tile = given;
+    var first = [2]f64{ at.x, at.y };
+    var step = [2]f64{ 0, 0 };
+    for (ways, [2]f64{ at.width, at.height }, 0..) |way, long, axis| {
+        if (tile[axis] <= 0) return;
+        switch (way) {
+            // (A picture of many tiles of a pixel's part is no picture.)
+            .round => {
+                tile[axis] = long / @max(1, @round(long / tile[axis]));
+                step[axis] = tile[axis];
+            },
+            .space => {
+                const count = @floor(long / tile[axis] + 1e-6);
+                if (count < 1) return;
+                const gap = (long - count * tile[axis]) / (count + 1);
+                first[axis] += gap;
+                step[axis] = tile[axis] + gap;
+            },
+            .repeat => {
+                // "If centered ... the tile is in the middle of the area".
+                first[axis] += (long - tile[axis]) / 2;
+                step[axis] = tile[axis];
+            },
+            else => {},
+        }
+    }
+    const target = rectOf(first[0], first[1], first[0] + tile[0], first[1] + tile[1]);
+    const to = asked.to;
+    if (step[0] == 0 and step[1] == 0) return partOf(asked, image, size, part, target);
+    try to.beginPattern();
+    try partOf(asked, image, size, part, target);
+    const pattern = try to.endPattern(.{ .tile = target, .step = .{ .x = @floatCast(step[0]), .y = @floatCast(step[1]) } }, 1);
+    try to.add(.fill_rect, .{ .rect = at, .paint = pattern });
+}
+
+/// `part` of an image that is as large as `size`, stretched to `target`.
+fn partOf(asked: *const Asked, image: *const Image, size: [2]f64, part: dl.Rect, target: dl.Rect) Error!void {
+    const to = asked.to;
+    if (image.* == .picture and image.picture.what == .pixels) {
+        const own = image.picture.what.pixels;
+        const x = @as(f64, @floatFromInt(own.width)) / size[0];
+        const y = @as(f64, @floatFromInt(own.height)) / size[1];
+        return to.add(.image, .{
+            .image = own.image,
+            .source = .of(@floatCast(part.x * x), @floatCast(part.y * y), @floatCast(part.width * x), @floatCast(part.height * y)),
+            .target = target,
+            .sampling = images.samplingOf(asked.style),
+        });
+    }
+    const x = @as(f64, target.width) / part.width;
+    const y = @as(f64, target.height) / part.height;
+    const all: dl.Rect = .{ .x = @floatCast(target.x - part.x * x), .y = @floatCast(target.y - part.y * y), .width = @floatCast(size[0] * x), .height = @floatCast(size[1] * y) };
+    if (image.* == .gradient) {
+        // Its angles are those of the image as it is before it is stretched.
+        try to.add(.clip_rect, .{ .shape = .{ .rect = target } });
+        try to.add(.transform, .{ .a = @floatCast(x), .d = @floatCast(y), .e = all.x, .f = all.y });
+        if (try gradients.paint(asked, image.gradient, .of(0, 0, @floatCast(size[0]), @floatCast(size[1])))) |own| {
+            // (A pixel more on each side, so that the clip alone says where it ends.)
+            try to.add(.fill_rect, .{ .rect = .of(@floatCast(part.x - 2 / x), @floatCast(part.y - 2 / y), @floatCast(part.width + 4 / x), @floatCast(part.height + 4 / y)), .paint = own });
+        }
+        try to.pop();
+        return to.pop();
+    }
+    if (image.* == .color) return to.add(.fill_rect, .{ .rect = target, .paint = .of(image.color) });
+    try to.add(.clip_rect, .{ .shape = .{ .rect = target } });
+    try image.draw(asked, all);
+    try to.pop();
+}
+
+/// How many of a picture's own pixels are a px of it.
+fn pixelsPerUnit(image: *const Image, size: [2]f64) [2]f64 {
+    if (image.* == .picture and image.picture.what == .pixels) {
+        const own = image.picture.what.pixels;
+        return .{ @as(f64, @floatFromInt(own.width)) / size[0], @as(f64, @floatFromInt(own.height)) / size[1] };
+    }
+    return .{ 1, 1 };
+}
+
+fn sideOf(value: Value, i: usize) Value {
+    return if (value == .image_quad) value.image_quad.sides[i] else value;
+}
+
+/// The four sides of `value` in px: a number is so many times the one of `units`, a percentage of `whole`, which is a width and a height.
+fn quadOf(asked: *const Asked, value: Value, units: shapes.Sides, whole: [2]f64) Error!shapes.Sides {
+    var out: shapes.Sides = undefined;
+    for (&out, units, 0..) |*side, own, i| {
+        const given = sideOf(value, i);
+        side.* = @max(0, if (given == .number) given.number * own else try lengths.of(asked.scratch, given, whole[1 - i % 2]) orelse 0);
+    }
+    return out;
+}
+
+fn rectOf(x0: f64, y0: f64, x1: f64, y1: f64) dl.Rect {
+    return .{ .x = @floatCast(x0), .y = @floatCast(y0), .width = @floatCast(@max(0, x1 - x0)), .height = @floatCast(@max(0, y1 - y0)) };
+}

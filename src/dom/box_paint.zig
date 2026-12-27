@@ -1,0 +1,431 @@
+//! What is seen of the boxes of a document (protocol 6.9 LayoutSource.paint, textLook, fontFile; GitHub #717): whose style a box has, which element has the background of
+//! the page, what picture is in an element or behind an address, and what lines go under a text. How a background or a border looks is src/picture/box's.
+//!
+//! It is asked while a picture is made (`Picturing`), and at no other time.
+
+const std = @import("std");
+const css = @import("css");
+const platform = @import("platform");
+const runtime = @import("runtime");
+const box_picture = @import("box_picture");
+const bridge = @import("instance_bridge.zig");
+const canvas_path = @import("canvas_path.zig");
+const clip_shapes = @import("clip_shapes.zig");
+const element_data = @import("element_data.zig");
+const image_sources = @import("image_sources.zig");
+const layout_source = @import("layout_source.zig");
+const available_images = @import("style/available_images.zig");
+const resource_loading = @import("style/resource_loading.zig");
+const style_engine = @import("style/engine.zig");
+const svg_geometry = @import("svg_geometry.zig");
+const svg_picture = @import("svg_picture.zig");
+const NodeBase = @import("node_base.zig").NodeBase;
+
+const Allocator = std.mem.Allocator;
+const ComputedStyle = css.computed_style.ComputedStyle;
+const Instance = runtime.Instance;
+const Longhand = css.properties.Longhand;
+const Source = layout_source.Source;
+const dl = platform.display_list;
+
+pub const Error = style_engine.Error || error{TooLarge};
+
+/// What the making of one picture has: from its beginning to its end, and as long as its list is there.
+pub const Picturing = struct {
+    /// What the list has slices of - the pixels of pictures - and what stands as long.
+    keep: Allocator,
+    /// Whom a drawing asks how wide its letters are.
+    drawing_host: *const svg_geometry.Host,
+    /// The pictures that are in the list already.
+    images: std.AutoHashMapUnmanaged(*const anyopaque, ?u32) = .empty,
+    lines: std.ArrayList(platform.TextLine) = .empty,
+    shadows: std.ArrayList(platform.TextShadow) = .empty,
+
+    fn image(self: *Picturing, of: *const anyopaque, source: *const image_sources.ImageSource, to: *dl.Builder) Error!?u32 {
+        const entry = try self.images.getOrPut(self.keep, of);
+        if (entry.found_existing) return entry.value_ptr.*;
+        entry.value_ptr.* = null;
+        const size = @as(usize, source.width) * source.height * 4;
+        if (size == 0 or source.pixels.len < size) return null;
+        // (They are lent for this call alone.)
+        entry.value_ptr.* = try listed(source.width, source.height, try self.keep.dupe(u8, source.pixels[0..size]), source.alpha == .premultiplied, to);
+        return entry.value_ptr.*;
+    }
+
+    /// The image of a file, decoded.
+    fn decoded(self: *Picturing, file: *const available_images.Encoded, to: *dl.Builder) error{ OutOfMemory, TooLarge }!?u32 {
+        const entry = try self.images.getOrPut(self.keep, file);
+        if (entry.found_existing) return entry.value_ptr.*;
+        entry.value_ptr.* = null;
+        const its = file.decode(self.keep) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return null,
+        };
+        const pixels = @constCast(its.pixels.slice());
+        if (pixels.len == 0 or pixels.len < @as(usize, its.width) * its.height * 4) return null;
+        entry.value_ptr.* = try listed(its.width, its.height, pixels, false, to);
+        return entry.value_ptr.*;
+    }
+
+    /// Its number in the list, which has `pixels` from here on.
+    fn listed(width: u32, height: u32, pixels: []u8, premultiplied: bool, to: *dl.Builder) error{ OutOfMemory, TooLarge }!u32 {
+        var is_opaque = true;
+        const size = @as(usize, width) * height * 4;
+        var at: usize = 0;
+        while (at < size) : (at += 4) {
+            const alpha = pixels[at + 3];
+            if (alpha == 255) continue;
+            is_opaque = false;
+            if (premultiplied) for (pixels[at..][0..3]) |*part| {
+                part.* = image_sources.unpremultiply(part.*, alpha);
+            };
+        }
+        return to.picture(.{ .width = width, .height = height, .pixels = pixels, .is_opaque = is_opaque });
+    }
+};
+
+/// Whose box it is, and what is asked of it.
+pub const Asked = struct {
+    source: *Source,
+    picturing: *Picturing,
+    node: *Instance,
+    /// Null: the element's own.
+    pseudo: ?[]const u8,
+    what: *const platform.BoxToPaint,
+    to: *dl.Builder,
+    /// Goes with the answer.
+    scratch: Allocator,
+
+    fn styled(self: *const Asked, style: *const ComputedStyle) box_picture.Asked {
+        const what = self.what;
+        var box: box_picture.Box = .of(rectOf(what.box));
+        box.borders = what.border;
+        box.paddings = what.padding;
+        box.whole = rectOf(what.whole);
+        box.is_cut = if (what.on_lines) .{ false, !what.ends, false, !what.begins } else .{ !what.begins, false, !what.ends, false };
+        box.window = rectOf(what.viewport);
+        return .{ .style = style, .box = box, .to = self.to, .scratch = self.scratch, .pictures = .{ .context = @constCast(self), .find = findPicture, .draw = drawPicture } };
+    }
+
+    fn findPicture(context: ?*anyopaque, url: *const css.style_values.ResourceUrl, to: *dl.Builder) box_picture.Error!?box_picture.Picture {
+        const self: *const Asked = @ptrCast(@alignCast(context.?));
+        const node = bridge.getNodeBase(self.node) orelse return null;
+        const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return null;
+        const its = resource_loading.pictureOf(document, url.*) orelse return null;
+        // (A drawing is to come.)
+        if (its.size.vector) return null;
+        const image = try self.picturing.decoded(its.encoded, to) orelse return null;
+        const size = &its.size.metadata;
+        const width: f64 = @floatFromInt(size.width);
+        const height: f64 = @floatFromInt(size.height);
+        return .{ .width = width, .height = height, .ratio = if (height > 0) width / height else null, .what = .{ .pixels = .{ .image = image, .width = size.width, .height = size.height } } };
+    }
+
+    fn drawPicture(_: ?*anyopaque, _: *const anyopaque, _: *dl.Builder, _: dl.Rect) box_picture.Error!void {}
+};
+
+/// How many commands are open (`LayoutSource.paint`).
+pub fn paint(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
+    const it = asked.styled(style);
+    switch (asked.what.part) {
+        .canvas => try canvas(asked, style),
+        .box => try it.decorations(!(asked.pseudo == null and isOnCanvas(asked.source, asked.node, style))),
+        .outline => try it.outline(),
+        .contents => try contents(asked, style),
+        .group => {
+            const cut = try clip(asked, style);
+            return cut + try it.group();
+        },
+        .group_end => {},
+    }
+    return 0;
+}
+
+/// CSS Backgrounds 3 2.11.1: "The background of the root element becomes the background of the canvas", placed by the root's box.
+fn canvas(asked: *const Asked, style: *const ComputedStyle) Error!void {
+    var it = asked.styled(style);
+    it.box.border = it.box.whole;
+    const all = rectOf(asked.what.box);
+    if (bodyForCanvas(asked.node, style)) |body| {
+        const held = (try asked.source.readStyleOf(body, null)) orelse return;
+        defer held.release();
+        if (isContained(held.style)) return;
+        it.style = held.style;
+        return it.canvas(all);
+    }
+    return it.canvas(all);
+}
+
+/// Whether the background of `element` is the page's, and so is not painted in its own box.
+fn isOnCanvas(source: *Source, element: *Instance, style: *const ComputedStyle) bool {
+    const node = bridge.getNodeBase(element) orelse return false;
+    const parent = node.parent_node orelse return false;
+    if (parent.node_type == NodeBase.DOCUMENT_NODE) return true;
+    // (Most elements are no body.)
+    const data = element_data.ofNode(node) orelse return false;
+    if (!data.name.is(.html, "body") or isContained(style)) return false;
+    const above = parent.parent_node orelse return false;
+    if (above.node_type != NodeBase.DOCUMENT_NODE) return false;
+    const root = parent.registeredInstance() orelse return false;
+    const held = (source.readStyleOf(root, null) catch return false) orelse return false;
+    defer held.release();
+    return bodyForCanvas(root, held.style) == element;
+}
+
+/// 2.11.2: the body whose background the page has, where the root, an html element, has none itself. ("... from that element's first HTML BODY or XHTML body child element.")
+fn bodyForCanvas(root: *Instance, style: *const ComputedStyle) ?*Instance {
+    if (style.get(.background_image) != .keyword or style.usedColor(.background_color).a != 0 or isContained(style)) return null;
+    const node = bridge.getNodeBase(root) orelse return null;
+    const data = element_data.ofNode(node) orelse return null;
+    if (!data.name.is(.html, "html")) return null;
+    var child = node.firstChild();
+    while (child) |one| : (child = one.next_sibling) {
+        const own = element_data.ofNode(one) orelse continue;
+        if (own.name.is(.html, "body")) return one.registeredInstance();
+    }
+    return null;
+}
+
+/// 2.11.2, after CSS Contain 2: one with any containment gives nothing on, and takes nothing.
+fn isContained(style: *const ComputedStyle) bool {
+    const value = style.get(.contain);
+    return value == .containment and (value.containment.size != .none or value.containment.layout or value.containment.style or value.containment.paint);
+}
+
+// What is in a replaced element.
+
+fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
+    if (asked.pseudo != null) return;
+    const data = element_data.of(asked.node) orelse return;
+    if (data.name.is(.svg, "svg")) return drawing(asked);
+    const is_image = data.name.is(.html, "img");
+    const usability: image_sources.Usability = if (is_image) image_sources.imageUsability(asked.node) else if (data.name.is(.html, "canvas")) image_sources.canvasUsability(asked.node) else return;
+    if (usability != .good) return;
+    const image = try asked.picturing.image(asked.node, &usability.good, asked.to) orelse return;
+    const natural: box_picture.Natural = if (is_image) natural: {
+        const own = (image_sources.imageSize(asked.node) orelse return).natural();
+        break :natural .{ .width = if (own.has_width) own.width else null, .height = if (own.has_height) own.height else null, .ratio = if (own.ratio > 0) own.ratio else null };
+    } else .{ .width = @floatFromInt(usability.good.width), .height = @floatFromInt(usability.good.height) };
+    var it = asked.styled(style);
+    return it.object(.{ .picture = .{ .width = natural.width, .height = natural.height, .ratio = natural.ratio, .what = .{ .pixels = .{ .image = image, .width = usability.good.width, .height = usability.good.height } } } });
+}
+
+/// An svg element of the page: what it draws, in its content box.
+fn drawing(asked: *const Asked) Error!void {
+    const what = asked.what;
+    const node = bridge.getNodeBase(asked.node) orelse return;
+    const across = what.border[3] + what.padding[3];
+    const down = what.border[0] + what.padding[0];
+    const place: svg_geometry.Rect = .{
+        .x = what.box.x + across,
+        .y = what.box.y + down,
+        .width = what.box.width - across - what.border[1] - what.padding[1],
+        .height = what.box.height - down - what.border[2] - what.padding[2],
+    };
+    const its = (try svg_geometry.Drawing.begin(asked.source.allocator, node, place, asked.picturing.drawing_host)) orelse return;
+    defer its.end();
+    var painter: svg_picture.Painter = .{ .drawing = its, .to = asked.to, .scratch = asked.scratch };
+    return painter.paint();
+}
+
+// What a box is seen through.
+
+/// `clip-path` (CSS Masking 1 5): how many commands it opened.
+fn clip(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
+    const value = style.get(.clip_path);
+    if (value == .keyword) return 0;
+    const what = asked.what;
+    const box = what.box;
+    if (value != .shape) {
+        // A `clipPath` element's: its coordinates begin in the corner of the border box (6).
+        const node = bridge.getNodeBase(asked.node) orelse return 0;
+        const clip_element = svg_geometry.Drawing.referenced(node, value, .clip_path) orelse return 0;
+        const its = (try svg_geometry.Drawing.beginAlone(asked.source.allocator, svg_geometry.outermostOf(clip_element) orelse return 0, asked.picturing.drawing_host)) orelse return 0;
+        defer its.end();
+        var painter: svg_picture.Painter = .{ .drawing = its, .to = asked.to, .scratch = asked.scratch, .corner = .{ box.x, box.y } };
+        return if (try painter.clipElement(node, value, .{ .box = .{ box.width, box.height } })) 1 else 0;
+    }
+    const all: [4]f64 = @splat(0);
+    // Of a CSS box "the used value for fill-box is content-box and for stroke-box and view-box is border-box" (5.1).
+    var by = switch (value.shape.box orelse .border_box) {
+        .padding_box => what.border,
+        .content_box, .fill_box => inner: {
+            var both = what.border;
+            for (&both, what.padding) |*side, more| side.* += more;
+            break :inner both;
+        },
+        else => all,
+    };
+    const about: clip_shapes.Box = .{ .x = box.x + by[3], .y = box.y + by[0], .width = @max(0, box.width - by[1] - by[3]), .height = @max(0, box.height - by[0] - by[2]) };
+    if (value.shape.data == .box) {
+        // One that names a box alone has that one's round corners.
+        const it = asked.styled(style);
+        try asked.to.add(.clip_rect, .{ .shape = try it.edge(&by) });
+        return 1;
+    }
+    var path: canvas_path.Path = .{};
+    const rule = try clip_shapes.outline(asked.scratch, value.shape, about, &path);
+    try asked.to.add(.clip_path, .{ .path = try pathOf(asked.to, path.commands.items), .rule = if (rule == .evenodd) .evenodd else .nonzero });
+    return 1;
+}
+
+/// A path as a list has one: an arc is a curve for each quarter of its circle.
+pub fn pathOf(to: *dl.Builder, commands: []const canvas_path.Command) Error!u32 {
+    try to.beginPath();
+    var is_open = false;
+    var first: canvas_path.Point = .{ .x = 0, .y = 0 };
+    for (commands) |command| {
+        if (!is_open and command != .move and command != .close) {
+            // (What comes after a closed part begins where that one began.)
+            const from = if (command == .arc) command.arc.startPoint() else first;
+            try to.moveTo(number(from.x), number(from.y));
+            is_open = true;
+        }
+        switch (command) {
+            .move => |p| {
+                first = p;
+                try to.moveTo(number(p.x), number(p.y));
+                is_open = true;
+            },
+            .line => |p| try to.lineTo(number(p.x), number(p.y)),
+            .quad => |q| try to.quadTo(pointOf(q[0]), pointOf(q[1])),
+            .cubic => |c| try to.cubicTo(pointOf(c[0]), pointOf(c[1]), pointOf(c[2])),
+            .arc => |arc| try addArc(to, arc),
+            .close => if (is_open) {
+                try to.close();
+                is_open = false;
+            },
+        }
+    }
+    return to.endPath();
+}
+
+fn addArc(to: *dl.Builder, arc: canvas_path.Arc) Error!void {
+    const from = arc.startPoint();
+    try to.lineTo(number(from.x), number(from.y));
+    const parts = @max(1, @ceil(@abs(arc.sweep) / (std.math.pi / 2.0) - 1e-9));
+    const step = arc.sweep / parts;
+    const reach = 4.0 / 3.0 * @tan(step / 4);
+    var angle = arc.start;
+    for (0..@intFromFloat(@min(parts, 1024))) |_| {
+        const next = angle + step;
+        const a = arc.transform.apply(.{ .x = @cos(angle) - reach * @sin(angle), .y = @sin(angle) + reach * @cos(angle) });
+        const b = arc.transform.apply(.{ .x = @cos(next) + reach * @sin(next), .y = @sin(next) - reach * @cos(next) });
+        try to.cubicTo(pointOf(a), pointOf(b), pointOf(arc.pointAt(next)));
+        angle = next;
+    }
+}
+
+// Its letters.
+
+/// How the letters of a text look that is in `element`, or its pseudo-element; false where nobody sees them.
+pub fn textLook(source: *Source, picturing: *Picturing, scratch: Allocator, element: *Instance, pseudo: ?[]const u8, out: *platform.TextLook) Error!bool {
+    const held = (try source.readStyleOf(element, pseudo)) orelse return false;
+    defer held.release();
+    const style = held.style;
+    if (style.keyword(.visibility) == .hidden or style.keyword(.visibility) == .collapse) return false;
+    out.color = box_picture.color.used(style, ._webkit_text_fill_color);
+    out.stroke = try box_picture.lengths.of(scratch, style.get(._webkit_text_stroke_width), 0) orelse 0;
+    if (out.stroke > 0) out.stroke_color = box_picture.color.used(style, ._webkit_text_stroke_color);
+    try shadowsOf(picturing, scratch, style);
+    try linesOf(source, picturing, scratch, element, style, pseudo != null);
+    if (picturing.shadows.items.len != 0) {
+        out.shadows = picturing.shadows.items.ptr;
+        out.shadow_count = @intCast(picturing.shadows.items.len);
+    }
+    if (picturing.lines.items.len != 0) {
+        out.lines = picturing.lines.items.ptr;
+        out.line_count = @intCast(picturing.lines.items.len);
+    }
+    return true;
+}
+
+fn shadowsOf(picturing: *Picturing, scratch: Allocator, style: *const ComputedStyle) Error!void {
+    picturing.shadows.clearRetainingCapacity();
+    const value = style.get(.text_shadow);
+    if (value != .text_shadow) return;
+    for (value.text_shadow.items) |*shadow| {
+        var numbers: [3]f64 = @splat(0);
+        for (shadow.lengths[0..shadow.count], numbers[0..shadow.count]) |length, *to| to.* = try box_picture.lengths.of(scratch, length, 0) orelse 0;
+        const color = if (shadow.color) |own| try box_picture.color.within(scratch, style, own) else box_picture.color.used(style, .color);
+        try picturing.shadows.append(picturing.keep, .{ .x = numbers[0], .y = numbers[1], .blur = @max(0, numbers[2]), .color = color });
+    }
+}
+
+/// CSS Text Decoration 3 2.1: the lines of the element and of those around it: they go on "to all in-flow inline-level boxes" in an element, and to its blocks, and "are not propagated
+/// to floating and absolutely positioned descendants, nor to the contents of atomic inline-level descendants such as inline blocks and inline tables".
+fn linesOf(source: *Source, picturing: *Picturing, scratch: Allocator, element: *Instance, own: *const ComputedStyle, is_pseudo: bool) Error!void {
+    picturing.lines.clearRetainingCapacity();
+    try addLines(picturing, scratch, own);
+    if (endsLines(own)) return;
+    var at: ?*Instance = if (is_pseudo) element else source.elementAround(element);
+    while (at) |around| : (at = source.elementAround(around)) {
+        const held = (try source.readStyleOf(around, null)) orelse break;
+        defer held.release();
+        try addLines(picturing, scratch, held.style);
+        if (endsLines(held.style)) break;
+    }
+    std.mem.reverse(platform.TextLine, picturing.lines.items);
+}
+
+fn endsLines(style: *const ComputedStyle) bool {
+    const position = style.keyword(.position);
+    if (position == .absolute or position == .fixed or style.keyword(.float) != .none) return true;
+    const display = style.display();
+    return display.box == .normal and display.outer == .inline_ and display.inner != .flow and display.inner != .ruby;
+}
+
+fn addLines(picturing: *Picturing, scratch: Allocator, style: *const ComputedStyle) Error!void {
+    const value = style.get(.text_decoration_line);
+    var wanted: [4]css.style_values.Keyword = @splat(.none);
+    var count: usize = 0;
+    switch (value) {
+        .keyword => |keyword| {
+            if (keyword == .none) return;
+            wanted[0] = keyword;
+            count = 1;
+        },
+        .decoration_keywords => |all| {
+            wanted = all.items;
+            count = all.count;
+        },
+        else => return,
+    }
+    const size = try box_picture.lengths.of(scratch, style.get(.font_size), 0) orelse 16;
+    const nan = std.math.nan(f64);
+    for (wanted[0..count]) |keyword| {
+        const where: platform.TextLine.Where = switch (keyword) {
+            .underline => .under,
+            .overline => .over,
+            .line_through => .through,
+            else => continue,
+        };
+        try picturing.lines.append(picturing.keep, .{
+            .where = where,
+            .style = switch (style.keyword(.text_decoration_style)) {
+                .double => .double,
+                .dotted => .dotted,
+                .dashed => .dashed,
+                .wavy => .wavy,
+                else => .solid,
+            },
+            .color = box_picture.color.used(style, .text_decoration_color),
+            .thickness = try box_picture.lengths.of(scratch, style.get(.text_decoration_thickness), size) orelse nan,
+            .offset = if (where == .under) try box_picture.lengths.of(scratch, style.get(.text_underline_offset), size) orelse nan else nan,
+            .font_size = size,
+        });
+    }
+}
+
+fn rectOf(rect: platform.Rect) dl.Rect {
+    return .of(number(rect.x), number(rect.y), number(@max(0, rect.width)), number(@max(0, rect.height)));
+}
+
+fn pointOf(p: canvas_path.Point) dl.Point {
+    return .{ .x = number(p.x), .y = number(p.y) };
+}
+
+/// A number that a list may have: none that is infinite.
+fn number(n: f64) f32 {
+    return @floatCast(std.math.clamp(if (std.math.isNan(n)) 0 else n, -1e9, 1e9));
+}

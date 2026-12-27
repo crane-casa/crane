@@ -58,6 +58,7 @@ const sticky = @import("sticky.zig");
 const columns = @import("columns.zig");
 const letters = @import("letters.zig");
 const page_text = @import("page_text.zig");
+const paint = @import("paint.zig");
 const scratch_arena = @import("scratch_arena.zig");
 pub const verify = @import("verify.zig");
 
@@ -399,14 +400,17 @@ pub const Layout = struct {
     /// document (`ensure`), and says here that it would have.
     asking: bool = false,
     would_pass: bool = false,
+    /// What pictures of its pages are drawn with (paint.zig).
+    font_files: paint.Files,
 
     pub const CleanCheck = enum { off, count, assert };
 
     pub fn init(allocator: Allocator) Layout {
-        return .{ .allocator = allocator };
+        return .{ .allocator = allocator, .font_files = .{ .allocator = allocator } };
     }
 
     pub fn deinit(self: *Layout) void {
+        self.font_files.deinit();
         for (self.documents.values()) |doc| {
             doc.deinit(self.allocator);
             self.allocator.destroy(doc);
@@ -1152,6 +1156,28 @@ pub const Layout = struct {
         return boxes;
     }
 
+    /// Protocol 6.9 displayList (paint.zig).
+    pub fn displayList(self: *Layout, document: LayoutNode, canvas: platform.Rect, to: *platform.display_list.Builder) platform.Error!bool {
+        const doc = self.ensure(document) orelse return false;
+        const src = self.source orelse return false;
+        if (src.paint == null or doc.tree.root == box_tree.none) return false;
+        self.bringOrder(document, &doc.tree) catch return error.OutOfMemory;
+        // (What it takes is let go of with the picture: a page's fonts are open in it.)
+        var arena: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena.deinit();
+        var painter: paint.Painter = .{
+            .tree = &doc.tree,
+            .frame = self.frameOf(document, doc),
+            .reader = .{ .source = src, .scratch = arena.allocator() },
+            .to = to,
+            .files = &self.font_files,
+            .canvas = canvas,
+            .corners = .{ .tree = &doc.tree, .allocator = arena.allocator() },
+        };
+        painter.page(doc.tree.paint_order.?) catch return error.OutOfMemory;
+        return true;
+    }
+
     /// Protocol 6.9 boxSize: `layoutBox`'s sizes alone (fragments.sizes):
     /// no position walk, no offsetParent, no scroll extent. It still takes
     /// the frame through `frameOf`, as every read does: its re-clamp of
@@ -1520,6 +1546,10 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
 
         pub fn textBoxes(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, allocator: Allocator) platform.Error![]platform.TextBox {
             return layoutOf(browser).textBoxes(document, node, allocator);
+        }
+
+        pub fn displayList(browser: *BrowserPlatform, document: LayoutNode, canvas: platform.Rect, to: *platform.display_list.Builder) platform.Error!bool {
+            return layoutOf(browser).displayList(document, canvas, to);
         }
 
         pub fn textMetrics(browser: *BrowserPlatform, family: platform.Str, generic: platform.LayoutGenericFamily, request: platform.FontRequest) ?platform.FontMetrics {

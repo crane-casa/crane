@@ -33,6 +33,7 @@ const platform = @import("platform");
 const sfnt = @import("kit_sfnt");
 
 pub const decodeFont = sfnt.decodeFont;
+pub const openTypeFont = sfnt.openTypeFont;
 
 const Face = struct {
     family: []const u8,
