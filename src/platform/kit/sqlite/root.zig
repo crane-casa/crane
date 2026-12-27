@@ -38,8 +38,8 @@
 //! - temp_store=MEMORY: WebKit's SQLiteDatabase::open.
 //!
 //! The write-ahead log: a commit is written there, and copied into the store
-//! by a checkpoint, SQLite's own at the commit that brings the log to 1000
-//! pages (4 MB). Both end where a transaction still reads from the log: what
+//! by a checkpoint, at the commit that brings the log to 1000 pages (4 MB:
+//! `logGrew`, as SQLite's own hook does it). Both end where a transaction still reads from the log: what
 //! came after that one began is not copied, and the file is begun again only
 //! once nobody reads from it (sqlite.org/wal.html, "Avoiding Excessively
 //! Large WAL Files": "checkpoint starvation"). It never gets shorter by
@@ -100,6 +100,9 @@ const c = struct {
     extern fn sqlite3_close_v2(db: ?*sqlite3) c_int;
     extern fn sqlite3_exec(db: *sqlite3, sql: [*:0]const u8, callback: ?*const anyopaque, arg: ?*anyopaque, errmsg: ?*?[*:0]u8) c_int;
     extern fn sqlite3_busy_timeout(db: *sqlite3, ms: c_int) c_int;
+    const WalHook = *const fn (context: ?*anyopaque, db: *sqlite3, name: [*:0]const u8, pages: c_int) callconv(.c) c_int;
+    extern fn sqlite3_wal_hook(db: *sqlite3, hook: ?WalHook, context: ?*anyopaque) ?*anyopaque;
+    extern fn sqlite3_wal_checkpoint(db: *sqlite3, name: ?[*:0]const u8) c_int;
     extern fn sqlite3_prepare_v2(db: *sqlite3, sql: [*]const u8, bytes: c_int, stmt: *?*sqlite3_stmt, tail: ?*?[*]const u8) c_int;
     extern fn sqlite3_step(stmt: *sqlite3_stmt) c_int;
     extern fn sqlite3_finalize(stmt: ?*sqlite3_stmt) c_int;
@@ -141,9 +144,16 @@ const schema =
     \\CREATE TABLE IF NOT EXISTS kv(key BLOB PRIMARY KEY NOT NULL, value BLOB NOT NULL) WITHOUT ROWID;
 ;
 
-/// How large a store's log stays, on the disk: twice what brings SQLite to
-/// copy it, so that the small commits never come here.
+/// The pages of a log which a commit copies into the store, SQLite's own
+/// number (sqlite.org/c3ref/wal_autocheckpoint.html).
+const copied_pages = 1000;
+
+/// How large a store's log stays, on the disk: twice what a commit copies,
+/// so that the small commits never come here.
 const log_limit = 8 << 20;
+
+/// SQLite's pages, where nobody asks for others (sqlite.org/pgszchng2016.html).
+const page_bytes = 4096;
 
 /// How long a connection waits for a lock (the pragmas above).
 const busy_ms = 100;
@@ -152,9 +162,9 @@ const busy_ms = 100;
 const Connection = struct {
     db: *c.sqlite3,
 
-    fn open(path: [:0]const u8) StoreError!Connection {
+    fn open(data: *StoreData) StoreError!Connection {
         var db: ?*c.sqlite3 = null;
-        const code = c.sqlite3_open_v2(path.ptr, &db, c.OPEN_READWRITE | c.OPEN_CREATE | c.OPEN_URI | c.OPEN_NOMUTEX, null);
+        const code = c.sqlite3_open_v2(data.path.ptr, &db, c.OPEN_READWRITE | c.OPEN_CREATE | c.OPEN_URI | c.OPEN_NOMUTEX, null);
         if (code != c.OK) {
             _ = c.sqlite3_close_v2(db);
             return storeError(code);
@@ -162,8 +172,20 @@ const Connection = struct {
         const handle = db.?;
         errdefer _ = c.sqlite3_close_v2(handle);
         _ = c.sqlite3_busy_timeout(handle, busy_ms);
+        // In the place of SQLite's own, which only copies.
+        _ = c.sqlite3_wal_hook(handle, logGrew, data);
         try check(c.sqlite3_exec(handle, schema, null, null, null));
         return .{ .db = handle };
+    }
+
+    /// A commit has left `pages` in the log.
+    fn logGrew(context: ?*anyopaque, db: *c.sqlite3, name: [*:0]const u8, pages: c_int) callconv(.c) c_int {
+        const data: *StoreData = @ptrCast(@alignCast(context.?));
+        if (pages > log_limit / page_bytes) data.log_is_due.store(true, .monotonic);
+        // As SQLite's own hook (main.c, sqlite3WalDefaultHook), whatever comes
+        // of it: the commit stands.
+        if (pages >= copied_pages) _ = c.sqlite3_wal_checkpoint(db, name);
+        return c.OK;
     }
 
     /// Copy the whole log into the store and cut it to nothing: not while a
@@ -223,6 +245,11 @@ const StoreData = struct {
     /// The path of its write-ahead log; null for an in_memory store, which
     /// has none.
     log: ?[]u8 = null,
+    /// Whether the log may be over its limit, so that a commit has to look at
+    /// the file: set by a commit that has left so much there (`logGrew`),
+    /// by a write that was taken back, whose size nobody says, and by a try
+    /// to empty the log that a transaction which reads has stopped.
+    log_is_due: std.atomic.Value(bool) = .init(false),
     /// An in_memory store's own connection, kept open for the store's life:
     /// a shared-cache memory database lives while one is.
     anchor: ?Connection = null,
@@ -231,7 +258,7 @@ const StoreData = struct {
         lock(&self.mutex);
         const reused = self.idle.pop();
         unlock(&self.mutex);
-        return reused orelse Connection.open(self.path);
+        return reused orelse Connection.open(self);
     }
 
     fn give(self: *StoreData, connection: Connection) void {
@@ -250,11 +277,16 @@ const StoreData = struct {
     /// Its log is not large, or not any more. False: a transaction reads
     /// from it, or the disk said no.
     fn emptyLog(self: *StoreData, readers: platform.StoreReaders) bool {
+        // First: what grows it from now on says so again.
+        self.log_is_due.store(false, .monotonic);
         if (!self.hasLargeLog()) return true;
-        const connection = self.take() catch return false;
-        defer self.give(connection);
-        connection.emptyLog(if (readers == .wait) busy_ms else 0);
-        return !self.hasLargeLog();
+        if (self.take()) |connection| {
+            defer self.give(connection);
+            connection.emptyLog(if (readers == .wait) busy_ms else 0);
+            if (!self.hasLargeLog()) return true;
+        } else |_| {}
+        self.log_is_due.store(true, .monotonic);
+        return false;
     }
 
     fn destroy(self: *StoreData) void {
@@ -328,7 +360,7 @@ pub const Stores = struct {
         data.* = .{ .allocator = self.allocator, .name = owned_name, .path = path, .log = log };
         // The first connection makes the file and its table now, so a store
         // that cannot be made fails at its open.
-        const first = try Connection.open(path);
+        const first = try Connection.open(data);
         if (options.in_memory) data.anchor = first else data.idle.append(self.allocator, first) catch {
             first.close();
             return error.OutOfMemory;
@@ -479,17 +511,22 @@ pub fn commitTransaction(handle: *platform.StoreTransaction) StoreError!void {
     {
         defer end(transaction);
         transaction.connection.exec("COMMIT;") catch |err| {
-            transaction.connection.exec("ROLLBACK;") catch {};
+            takeBack(transaction);
             return err;
         };
     }
-    _ = data.emptyLog(.now);
+    if (data.log_is_due.load(.monotonic)) _ = data.emptyLog(.now);
 }
 
 pub fn abortTransaction(handle: *platform.StoreTransaction) void {
     const transaction = transactionOf(handle);
-    transaction.connection.exec("ROLLBACK;") catch {};
+    takeBack(transaction);
     end(transaction);
+}
+
+fn takeBack(transaction: *Transaction) void {
+    transaction.connection.exec("ROLLBACK;") catch {};
+    if (transaction.mode == .write) transaction.data.log_is_due.store(true, .monotonic);
 }
 
 pub fn storeGet(handle: *platform.StoreTransaction, allocator: std.mem.Allocator, key: Bytes) StoreError!?[]u8 {

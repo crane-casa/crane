@@ -91,6 +91,25 @@ test "commits one after another leave a small log" {
     try testing.expectEqual(0, try fx.logged());
 }
 
+test "a write that is taken back leaves no large log behind the next commit" {
+    var fx = try Fixture.start();
+    defer fx.stop();
+    {
+        const writer = try platform.beginTransaction(fx.store, .write);
+        defer platform.abortTransaction(writer);
+        for (0..30) |i| {
+            var key: [2]u8 = undefined;
+            try platform.storePut(writer, .from(try std.fmt.bufPrint(&key, "{d}", .{i})), .from(fx.block));
+        }
+    }
+    try fx.write("k", "after");
+    try testing.expect(try fx.logged() <= 8);
+    const reader = try platform.beginTransaction(fx.store, .read);
+    defer platform.abortTransaction(reader);
+    try fx.expectRead(reader, "0", null);
+    try fx.expectRead(reader, "k", 5);
+}
+
 test "a transaction that reads keeps the log, and sees what it saw before; the log goes when it ends" {
     var fx = try Fixture.start();
     defer fx.stop();
