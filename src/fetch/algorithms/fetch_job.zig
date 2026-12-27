@@ -233,7 +233,7 @@ pub const FetchJob = struct {
     /// until its answer (cache/transaction.zig `AfterNetwork.hold`; [ruling
     /// orb1-3]): committed when the check let it through, dropped when it
     /// blocked it or the job went first.
-    held_store: ?cache_transaction.Transaction = null,
+    held_store: ?HeldStore = null,
     /// Set once the job is `.done`.
     response: ?*InternalResponse = null,
     /// Main fetch step 23's response, owned until its full body is checked.
@@ -970,6 +970,8 @@ pub const FetchJob = struct {
     pub fn observeResponseHead(self: *FetchJob, head: *const NetworkResponse) void {
         const watched = self.watchedRequest() orelse return;
         const o = self.observer() orelse return;
+        // (A stored response is no answer of the network's.)
+        if (head.cache_state == .local) return;
         if (o.response_head_received) |received| received(o.context, watched, head);
     }
 
@@ -1046,6 +1048,7 @@ pub const FetchJob = struct {
         };
         defer network_response.deinit();
         if (self.network_request_is_preflight) return self.corsPreflightAnswered(&network_response);
+        if (network_response.cache_state != .empty or network_response.held_store != 0) self.noteCache(&network_response);
 
         const response = http_fetch.httpNetworkFetchFinish(allocator, self.params, &network_response, self.network_start_time, null) catch |err| {
             return self.httpFetchFailed(err);
@@ -1077,12 +1080,20 @@ pub const FetchJob = struct {
             body.release();
             return self.corsPreflightAnswered(&network_response);
         }
+        if (network_response.cache_state != .empty or network_response.held_store != 0) self.noteCache(&network_response);
 
         const response = http_fetch.httpNetworkFetchFinish(allocator, self.params, &network_response, self.network_start_time, body) catch |err| {
             return self.httpFetchFailed(err);
         };
         return self.httpNetworkOrCacheFetchReturned(try self.cacheAfterNetwork(&transaction, &request, response));
     }
+
+    /// A store that waits for HTTP fetch: this process's, or one of the browser's, whose
+    /// cache a page's process asks (network/relay_cache.zig).
+    const HeldStore = union(enum) {
+        own: cache_transaction.Transaction,
+        far: struct { channel: *network.NetworkChannel, transfer: u64 },
+    };
 
     /// HTTP-network-or-cache fetch steps 11.3-11.5 for `response`,
     /// forwardResponse to `sent`: invalidation, a 304's stored response, the
@@ -1099,10 +1110,22 @@ pub const FetchJob = struct {
         };
         if (t.isHolding()) {
             self.releaseHeldStore(true);
-            self.held_store = t.*;
+            self.held_store = .{ .own = t.* };
             transaction.* = null;
         }
         return handed;
+    }
+
+    /// The browser's process answered the waiting request with `answer`: what its HTTP
+    /// cache has to do with that.
+    fn noteCache(self: *FetchJob, answer: *const NetworkResponse) void {
+        if (answer.held_store != 0) {
+            self.releaseHeldStore(true);
+            if (self.request.network) |context| if (context.channel) |channel| {
+                self.held_store = .{ .far = .{ .channel = channel, .transfer = answer.held_store } };
+            };
+        }
+        if (answer.cache_state == .local) if (self.observer()) |o| if (o.served_from_cache) |served| served(o.context, self.request);
     }
 
     /// The held store's answer: published (`keep`) or dropped. Nothing held:
@@ -1110,8 +1133,13 @@ pub const FetchJob = struct {
     fn releaseHeldStore(self: *FetchJob, keep: bool) void {
         var held = self.held_store orelse return;
         self.held_store = null;
-        if (keep) held.commit();
-        held.deinit();
+        switch (held) {
+            .own => |*own| {
+                if (keep) own.commit();
+                own.deinit();
+            },
+            .far => |far| far.channel.decideStore(far.transfer, keep),
+        }
     }
 
     /// The result, once the job is `.done`. Called once.

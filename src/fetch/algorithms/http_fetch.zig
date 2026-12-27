@@ -1079,8 +1079,10 @@ pub fn httpNetworkOrCacheFetchStart(
     // Emulated network conditions (CDP Network.emulateNetworkConditions*):
     // evaluated right before the network request (below the HTTP cache, as
     // Chrome's ThrottlingNetworkTransaction sits below HttpCache::Transaction).
+    // In a page's process the cache is not asked yet: the browser's does both.
     const net_cond = try networkConditionsOf(allocator, request);
-    if (net_cond.offline) {
+    const asks_browser = if (request.network) |context| context.channel != null else false;
+    if (net_cond.offline and !asks_browser) {
         const failed = try internal_response.networkErrorWith(allocator, .internet_disconnected);
         if (transaction) |*t| t.deinit();
         for (added.items) |header| allocator.free(header.value);
@@ -1112,7 +1114,24 @@ pub fn httpNetworkOrCacheFetchStart(
     network_request.emulated_latency_ms = net_cond.latency_ms;
     network_request.max_recv_speed_bps = net_cond.download_bps;
     network_request.max_send_speed_bps = net_cond.upload_bps;
+    if (asks_browser) {
+        @branchHint(.unlikely);
+        network_request.offline = net_cond.offline;
+        network_request.cache = cacheAskOf(request, options);
+    }
     return .{ .network = .{ .request = network_request, .cache = transaction } };
+}
+
+/// Steps 24-26 as the browser's process runs them for `request` (network/relay_cache.zig).
+/// Null: no network partition key, no cache.
+fn cacheAskOf(request: *const InternalRequest, options: HttpFetchOptions) ?NetworkRequest.CacheAsk {
+    return .{
+        .partition = request.network_partition_key orelse return null,
+        .mode = http_cache.effectiveMode(request),
+        .credentialed = httpNetworkFetchUsesCookies(request),
+        .may_wait = options.may_wait_for_cache,
+        .hold = safelistCheckMayApply(request),
+    };
 }
 
 pub const HttpNetworkFinish = union(enum) {
@@ -2192,7 +2211,8 @@ pub fn httpNetworkFetchFinish(
     // named `Clear-Site-Data`, then execute clear site data for response" -
     // the credentials flag being includeCredentials. Before the response is
     // handed on, by the request's Browser (clear_site_data.zig).
-    if (httpNetworkFetchUsesCookies(request) and response.header_list.contains(clear_site_data.header_name)) {
+    // (A stored response's was heard when it came.)
+    if (httpNetworkFetchUsesCookies(request) and response.header_list.contains(clear_site_data.header_name) and network_response.cache_state == .empty) {
         clear_site_data.clearSiteDataForResponse(allocator, request, &response.header_list) catch return HttpFetchError.OutOfMemory;
     }
 
@@ -2242,7 +2262,23 @@ pub fn httpNetworkFetchFinish(
     }
     params.timing_info.end_time = end_time;
 
+    if (network_response.cache_state != .empty) {
+        @branchHint(.unlikely);
+        answeredByCache(params, network_response, response);
+    }
     return response;
+}
+
+/// `response` is one that the HTTP cache of the browser's process gave
+/// (network/relay_cache.zig): it is as `httpNetworkOrCacheFetchStart` has one of the
+/// cache in this process, whose comments say why.
+fn answeredByCache(params: *FetchParams, answer: *const NetworkResponse, response: *InternalResponse) void {
+    response.cache_state = answer.cache_state;
+    response.http_version = null;
+    if (answer.cache_state != .local) return;
+    params.timing_info.final_connection_timing_info = @import("../internal/fetch_timing.zig").ConnectionTimingInfo.noConnection(params.timing_info.post_redirect_start_time);
+    params.timing_info.final_network_request_start_time = params.timing_info.end_time;
+    params.timing_info.final_network_response_start_time = params.timing_info.end_time;
 }
 
 /// Fetch "record connection timing info" for the connection that answered

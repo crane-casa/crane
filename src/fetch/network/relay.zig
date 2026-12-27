@@ -41,6 +41,12 @@ const sockets = @import("sockets.zig");
 const RelayedSocket = sockets.RelayedSocket;
 const CookieJar = @import("cookiestore").CookieJar;
 const cookies = @import("../algorithms/cookies.zig");
+const clear_site_data = @import("../algorithms/clear_site_data.zig");
+const relay_cache = @import("relay_cache.zig");
+const Cached = relay_cache.Cached;
+const Waiting = relay_cache.Waiting;
+const Answer = relay_cache.Answer;
+const StoredResponse = @import("../cache/stored_response.zig").StoredResponse;
 
 const log = std.log.scoped(.network_relay);
 
@@ -54,6 +60,8 @@ fn unlock(mutex: *std.Io.Mutex) void {
 
 /// What the reading thread keeps of the memory that a message took to read.
 const kept_arena: usize = 64 * 1024;
+/// How much of a body may be under way to the page's process.
+const max_under_way = scheduler.max_buffered;
 /// What a request may have as its body that goes on when its page's process has gone:
 /// Fetch's limit for all that one group keeps (HTTP-network-or-cache fetch 8.10.5).
 const kept_body: usize = 64 * 1024;
@@ -73,8 +81,14 @@ pub const NetworkRelay = struct {
     /// Under `mutex`: where the network thread finds this relay. Null once the page's
     /// process has gone; each exchange has a reference of its own.
     port: ?*Port,
-    /// Under `mutex`: what is on its way, each with a reference.
-    transfers: std.AutoHashMapUnmanaged(messages.Id, *Exchange) = .empty,
+    /// Under `mutex`: what the page asked for, until it was told the end of it or wants it
+    /// no more.
+    transfers: std.AutoHashMapUnmanaged(messages.Id, Going) = .empty,
+    /// The stores that wait for the page's word (`FromPage.decided`), each with a
+    /// reference.
+    stores: std.AutoHashMapUnmanaged(messages.Id, *Cached) = .empty,
+    /// The network thread looks after what waits for another response (`lookAtWaiting`).
+    is_attended: bool = false,
     /// And the page's WebSockets.
     sockets_open: std.AutoHashMapUnmanaged(messages.Id, *RelayedSocket) = .empty,
     /// Nobody is left to tell anything.
@@ -86,6 +100,25 @@ pub const NetworkRelay = struct {
     last: messages.Id = 0,
     /// For one message at a time.
     arena: std.heap.ArenaAllocator,
+
+    /// What becomes of a request.
+    const Going = union(enum) {
+        /// The network has it. A reference, OWNED.
+        exchange: *Exchange,
+        /// It waits for another one's response. OWNED, unless it `begins`.
+        waiting: *Waiting,
+        /// A stored response is on its way to the page. OWNED.
+        answer: *Answer,
+
+        fn is(self: Going, other: *const anyopaque) bool {
+            return switch (self) {
+                inline else => |its| @as(*const anyopaque, @ptrCast(its)) == other,
+            };
+        }
+    };
+
+    /// `Gone`: the page wants it no more, or its process has gone. Nobody is told anything.
+    const BeginError = NetworkError || error{Gone};
 
     const Upload = struct {
         arena: std.heap.ArenaAllocator,
@@ -120,8 +153,9 @@ pub const NetworkRelay = struct {
 
     pub fn release(self: *NetworkRelay) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
-        std.debug.assert(self.transfers.count() == 0 and self.sockets_open.count() == 0);
+        std.debug.assert(self.transfers.count() == 0 and self.sockets_open.count() == 0 and self.stores.count() == 0);
         self.transfers.deinit(self.allocator);
+        self.stores.deinit(self.allocator);
         self.sockets_open.deinit(self.allocator);
         self.dropUploads();
         self.uploads.deinit(self.allocator);
@@ -164,16 +198,16 @@ pub const NetworkRelay = struct {
                 upload.body.appendSlice(upload.arena.allocator(), said.bytes) catch return self.dropUpload(said.id, NetworkError.OutOfMemory);
                 if (upload.body.items.len < upload.body_len) return;
                 upload.request.body = upload.body.items;
-                self.begin(said.id, &upload.request.asked());
+                _ = self.begin(upload.arena.allocator(), said.id, &upload.request.asked(), null);
                 self.dropUpload(said.id, null);
             },
             .taken => |said| {
-                const ex = self.find(said.id) orelse return if (said.id > self.last) error.Malformed;
+                const ex = (try self.taken(said.id, said.bytes)) orelse return;
                 defer ex.release();
                 lock(&ex.mutex);
                 const is_true = said.bytes <= ex.under_way;
                 if (is_true) ex.under_way -= @intCast(said.bytes);
-                const goes_on = ex.reader_paused and ex.under_way <= scheduler.max_buffered / 2;
+                const goes_on = ex.reader_paused and ex.under_way <= max_under_way / 2;
                 if (goes_on) ex.reader_paused = false;
                 unlock(&ex.mutex);
                 if (!is_true) return error.Malformed;
@@ -182,7 +216,24 @@ pub const NetworkRelay = struct {
             .cancel => |id| {
                 if (id > self.last) return error.Malformed;
                 self.dropUpload(id, null);
-                if (self.takeOut(id)) |ex| end(ex);
+                lock(&self.mutex);
+                const going = if (self.transfers.fetchRemove(id)) |its| its.value else null;
+                const is_ours = if (going) |its| its != .waiting or !its.waiting.begins else false;
+                unlock(&self.mutex);
+                if (is_ours) switch (going.?) {
+                    .exchange => |ex| end(ex),
+                    .waiting => |waiting| waiting.destroy(),
+                    .answer => |its| its.destroy(self.allocator),
+                };
+            },
+            .decided => |said| {
+                if (said.id > self.last) return error.Malformed;
+                lock(&self.mutex);
+                const store = self.stores.fetchRemove(said.id);
+                unlock(&self.mutex);
+                const cached = if (store) |its| its.value else return;
+                defer cached.unref();
+                if (cached.decide(said.keep)) if (self.context.networkThread()) |thread| thread.poke();
             },
             .socket => |*said| try self.askedOfSocket(said),
         }
@@ -278,7 +329,10 @@ pub const NetworkRelay = struct {
             log.warn("a page's process asked for what may not be sent: {s}", .{why});
             return self.sayEnd(said.id, NetworkError.InvalidUrl, .{});
         }
-        if (first.len == body_len) return self.begin(said.id, &said.request.asked());
+        if (first.len == body_len) {
+            _ = self.begin(self.arena.allocator(), said.id, &said.request.asked(), null);
+            return;
+        }
         self.keepUpload(said, body_len) catch return self.sayEnd(said.id, NetworkError.OutOfMemory, .{});
     }
 
@@ -316,6 +370,13 @@ pub const NetworkRelay = struct {
         lock(&self.mutex);
         var transfers = self.transfers;
         self.transfers = .empty;
+        var each_waiting = transfers.valueIterator();
+        while (each_waiting.next()) |going| switch (going.*) {
+            .waiting => |waiting| if (!waiting.begins) waiting.destroy(),
+            else => {},
+        };
+        var stores = self.stores;
+        self.stores = .empty;
         const port = self.port.?;
         self.port = null;
         var open = self.sockets_open;
@@ -328,9 +389,23 @@ pub const NetworkRelay = struct {
         }
         if (open.count() != 0) if (self.context.networkThread()) |thread| thread.poke();
         open.deinit(self.allocator);
+        // (Nobody has said that they may be stored.)
+        var each_store = stores.valueIterator();
+        while (each_store.next()) |cached| {
+            _ = cached.*.decide(false);
+            cached.*.unref();
+        }
+        stores.deinit(self.allocator);
         var each = transfers.valueIterator();
-        while (each.next()) |one| {
-            const ex = one.*;
+        while (each.next()) |going| {
+            const ex = switch (going.*) {
+                .exchange => |ex| ex,
+                .waiting => continue,
+                .answer => |its| {
+                    its.destroy(self.allocator);
+                    continue;
+                },
+            };
             if (ex.keepalive) {
                 ex.give_up_at_ns.store(platform.monotonicNow().ns + kept_ns, .release);
                 ex.far.thread.poke();
@@ -342,25 +417,265 @@ pub const NetworkRelay = struct {
         port.release();
     }
 
-    /// `request`, which may be sent, goes out.
-    fn begin(self: *NetworkRelay, id: messages.Id, request: *const NetworkRequest) void {
-        const route = self.context.routeFor(request.url);
-        const whole = self.withCookies(request) catch return self.sayEnd(id, NetworkError.OutOfMemory, .{});
-        self.send(id, &whole, &route, null) catch |err| self.sayEnd(id, err, .{});
+    // -- What becomes of a request (the reading thread, or the network thread) ---------
+
+    /// `request`, which may be sent, is answered or goes out. `from`: it waited until now.
+    /// Whether it waits, again. `arena` has what it takes until then.
+    fn begin(self: *NetworkRelay, arena: Allocator, id: messages.Id, request: *const NetworkRequest, from: ?*Waiting) bool {
+        return self.tryToBegin(arena, id, request, from) catch |err| {
+            if (from) |waiting| _ = self.takeOut(id, waiting);
+            switch (err) {
+                error.Gone => {},
+                else => |why| self.sayEnd(id, why, .{}),
+            }
+            return false;
+        };
     }
 
-    /// `request` with the cookies that the jar has for it, in the message's memory.
-    fn withCookies(self: *NetworkRelay, request: *const NetworkRequest) !NetworkRequest {
-        const facts = request.cookies orelse return request.*;
-        const arena = self.arena.allocator();
-        const value = if (self.jar) |jar| try cookies.headerOf(arena, jar, &facts, request.url) else null;
-        var headers: std.ArrayList(NetworkRequest.Header) = try .initCapacity(arena, request.headers.len);
+    fn tryToBegin(self: *NetworkRelay, arena: Allocator, id: messages.Id, request: *const NetworkRequest, from: ?*Waiting) BeginError!bool {
+        var headers = try self.headersOf(arena, request);
+        var whole = request.*;
+        whole.headers = headers.items;
+        var cached: ?*Cached = null;
+        if (request.cache) |*ask| if (self.context.http_cache) |cache| {
+            const may_wait = ask.may_wait and (if (from) |waiting| !waiting.has_given_up else true);
+            switch (try Cached.begin(self.allocator, cache, &whole, ask, may_wait)) {
+                .bypass => {},
+                .refused => return NetworkError.Unknown,
+                .stored => |stored| {
+                    // Local Network Access 3.1.1's step for a stored response, or a page
+                    // would learn what was fetched from somebody's router.
+                    if (!request.reach.has(stored.address_space orelse .public)) {
+                        stored.release();
+                        return NetworkError.LocalNetworkAccess;
+                    }
+                    try self.answer(id, stored, null, from);
+                    return false;
+                },
+                .wait => |record| {
+                    try self.wait(id, request, record, from);
+                    return true;
+                },
+                .network => |its| {
+                    cached = its.cached;
+                    if (its.if_none_match) |value| headers.appendAssumeCapacity(.{ .name = "If-None-Match", .value = value });
+                    if (its.if_modified_since) |value| headers.appendAssumeCapacity(.{ .name = "If-Modified-Since", .value = value });
+                    whole.headers = headers.items;
+                },
+            }
+        };
+        if (request.offline) {
+            if (cached) |its| its.unref();
+            return NetworkError.NetworkUnreachable;
+        }
+        try self.send(id, &whole, &self.context.routeFor(request.url), null, cached, from);
+        return false;
+    }
+
+    /// The headers of `request` as they go on the wire, with the cookies that the jar has for
+    /// it, and room for the validators of a stored response.
+    fn headersOf(self: *NetworkRelay, arena: Allocator, request: *const NetworkRequest) NetworkError!std.ArrayList(NetworkRequest.Header) {
+        var headers: std.ArrayList(NetworkRequest.Header) = try .initCapacity(arena, request.headers.len + 2);
+        const facts = if (request.cookies) |*its| its else {
+            headers.appendSliceAssumeCapacity(request.headers);
+            return headers;
+        };
+        const value = if (self.jar) |jar| cookies.headerOf(arena, jar, facts, request.url) catch return NetworkError.OutOfMemory else null;
         for (request.headers) |header| {
             if (!std.ascii.eqlIgnoreCase(header.name, "Cookie")) headers.appendAssumeCapacity(header) else if (value) |its| headers.appendAssumeCapacity(.{ .name = header.name, .value = its });
         }
-        var whole = request.*;
-        whole.headers = headers.items;
-        return whole;
+        return headers;
+    }
+
+    /// `id` is `to` from here on, whose reference is the relay's then. `from`: what it was,
+    /// unless it has only just been asked for; a transfer's reference goes.
+    fn become(self: *NetworkRelay, id: messages.Id, to: Going, from: ?*const anyopaque) (Allocator.Error || error{Gone})!void {
+        var old: ?Going = null;
+        {
+            lock(&self.mutex);
+            defer unlock(&self.mutex);
+            if (self.port == null) return error.Gone;
+            if (from) |was| {
+                const place = self.transfers.getPtr(id) orelse return error.Gone;
+                if (!place.is(was)) return error.Gone;
+                old = place.*;
+                place.* = to;
+            } else try self.transfers.put(self.allocator, id, to);
+        }
+        if (old) |was| if (was == .exchange) was.exchange.release();
+    }
+
+    /// `id`, if it is still `what`, is on its way no more; a transfer's reference goes.
+    fn takeOut(self: *NetworkRelay, id: messages.Id, what: *const anyopaque) bool {
+        lock(&self.mutex);
+        const place = self.transfers.getPtr(id);
+        const old: ?Going = if (place) |its| (if (its.is(what)) its.* else null) else null;
+        if (old != null) _ = self.transfers.remove(id);
+        unlock(&self.mutex);
+        const was = old orelse return false;
+        if (was == .exchange) was.exchange.release();
+        return true;
+    }
+
+    /// `id` waits for the response that `record` is of (whose reference passes in).
+    fn wait(self: *NetworkRelay, id: messages.Id, request: *const NetworkRequest, record: *relay_cache.InFlight, from: ?*Waiting) BeginError!void {
+        const now = platform.monotonicNow().ns;
+        if (from) |waiting| {
+            lock(&self.mutex);
+            defer unlock(&self.mutex);
+            waiting.waitFor(record, now);
+            const place = self.transfers.getPtr(id) orelse return error.Gone;
+            if (!place.is(waiting)) return error.Gone;
+            waiting.begins = false;
+            return;
+        }
+        const waiting = blk: {
+            errdefer record.release();
+            var arena: std.heap.ArenaAllocator = .init(self.allocator);
+            errdefer arena.deinit();
+            var copy = (try copyOf(arena.allocator(), &.of(request))).asked();
+            if (request.body) |body| copy.body = try arena.allocator().dupe(u8, body);
+            break :blk try Waiting.create(arena, &copy, record, now);
+        };
+        self.become(id, .{ .waiting = waiting }, null) catch |err| {
+            waiting.destroy();
+            return err;
+        };
+        self.attend() catch |err| {
+            // (The reading thread alone ends one that waits, and this is it.)
+            if (self.takeOut(id, waiting)) waiting.destroy();
+            return err;
+        };
+    }
+
+    /// The network thread looks after what waits.
+    fn attend(self: *NetworkRelay) NetworkError!void {
+        const thread = self.context.networkThread() orelse return NetworkError.Unknown;
+        lock(&self.mutex);
+        const is_attended = self.is_attended;
+        self.is_attended = true;
+        unlock(&self.mutex);
+        if (is_attended) return thread.poke();
+        thread.attendTo(.{ .context = self.ref(), .turn = lookAtWaiting, .gone = letGo }) catch {
+            lock(&self.mutex);
+            self.is_attended = false;
+            unlock(&self.mutex);
+            self.release();
+            return NetworkError.OutOfMemory;
+        };
+    }
+
+    /// (`NetworkThread.Attendant.turn`.)
+    fn lookAtWaiting(context: *anyopaque, now: u64, _: *scheduler.NetworkThread.Waits) ?u64 {
+        const self: *NetworkRelay = @ptrCast(@alignCast(context));
+        while (true) {
+            var ready: ?struct { id: messages.Id, waiting: *Waiting } = null;
+            var next: ?u64 = null;
+            {
+                lock(&self.mutex);
+                defer unlock(&self.mutex);
+                var each = self.transfers.iterator();
+                while (each.next()) |one| switch (one.value_ptr.*) {
+                    .waiting => |waiting| if (waiting.lookAgainAt(now)) |at| {
+                        next = @min(next orelse at, at);
+                    } else {
+                        waiting.begins = true;
+                        ready = .{ .id = one.key_ptr.*, .waiting = waiting };
+                        break;
+                    },
+                    else => {},
+                };
+                if (ready == null and next == null) self.is_attended = false;
+            }
+            const its = ready orelse return next;
+            // (The memory that the request came in is what is needed of it now.)
+            if (!self.begin(its.waiting.arena.allocator(), its.id, &its.waiting.request, its.waiting)) its.waiting.destroy();
+        }
+    }
+
+    /// `stored` (whose reference passes in) is the response to `id`: as it was stored, or
+    /// (`checked`) as the server has just said that it still is.
+    fn answer(self: *NetworkRelay, id: messages.Id, stored: *StoredResponse, checked: ?*const NetworkResponse, from: ?*const anyopaque) BeginError!void {
+        var is_mine = true;
+        defer if (is_mine) stored.release();
+        const headers = try self.allocator.alloc(NetworkResponse.Header, stored.headers.len);
+        defer self.allocator.free(headers);
+        for (stored.headers, headers) |header, *to| to.* = .{ .name = header.name, .value = header.value };
+        const nothing: NetworkResponse = .{
+            .allocator = self.allocator,
+            .status = 0,
+            .http_version = .http_1_1,
+            .headers = &.{},
+            .body = null,
+            .final_url = null,
+            .total_time_ms = 0,
+            .time_to_first_byte_ms = 0,
+            .redirect_count = 0,
+            .remote_ip = null,
+            .remote_port = null,
+        };
+        var head: messages.Head = .of(checked orelse &nothing);
+        head.status = stored.status;
+        head.status_message = stored.status_message;
+        head.headers = headers;
+        head.address_space = stored.address_space;
+        head.encoded_body_size = null;
+        head.cache_state = if (checked != null) .validated else .local;
+        head.held_store = 0;
+
+        const body = stored.body.bytes;
+        const first = body[0..@min(body.len, max_under_way)];
+        const rest: ?*Answer = if (first.len == body.len) null else blk: {
+            const rest = try self.allocator.create(Answer);
+            rest.* = .{ .stored = stored, .at = first.len, .under_way = first.len };
+            break :blk rest;
+        };
+        errdefer if (rest) |one| self.allocator.destroy(one);
+        var old: ?Going = null;
+        {
+            // (All of it, or the reading thread would say what comes next before this.)
+            lock(&self.mutex);
+            defer unlock(&self.mutex);
+            if (self.port == null) return error.Gone;
+            if (from) |was| {
+                const place = self.transfers.getPtr(id) orelse return error.Gone;
+                if (!place.is(was)) return error.Gone;
+                old = place.*;
+                if (rest) |one| place.* = .{ .answer = one } else _ = self.transfers.remove(id);
+            } else if (rest) |one| try self.transfers.put(self.allocator, id, .{ .answer = one });
+            if (rest != null) is_mine = false;
+            self.say(.{ .head = .{ .id = id, .head = head } });
+            self.sayBody(id, first, 0);
+            if (rest == null) self.sayEnd(id, {}, .{ .encoded = body.len });
+        }
+        if (old) |was| if (was == .exchange) was.exchange.release();
+    }
+
+    /// The page has read `bytes` more of the body of `id`. A transfer's: that is a reference
+    /// to it.
+    fn taken(self: *NetworkRelay, id: messages.Id, bytes: u64) ipc.wire.Error!?*Exchange {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        switch (self.transfers.get(id) orelse return if (id > self.last) error.Malformed else null) {
+            .exchange => |ex| return ex.retain(),
+            // Nothing of it was sent.
+            .waiting => return error.Malformed,
+            .answer => |its| {
+                if (bytes > its.under_way) return error.Malformed;
+                its.under_way -= @intCast(bytes);
+                if (its.under_way > max_under_way / 2) return null;
+                const all = its.body();
+                const piece = all[its.at..][0..@min(all.len - its.at, max_under_way - its.under_way)];
+                self.sayBody(id, piece, its.at);
+                its.at += piece.len;
+                its.under_way += piece.len;
+                if (its.at < all.len) return null;
+                self.sayEnd(id, {}, .{ .encoded = all.len });
+                _ = self.transfers.remove(id);
+                its.destroy(self.allocator);
+                return null;
+            },
+        }
     }
 
     /// The cookies of the answer to `ex` go into the jar, and none of them to the page: its
@@ -378,11 +693,26 @@ pub const NetworkRelay = struct {
         return response.headers[0..kept];
     }
 
+    /// Clear Site Data 3.2's step 15 (http_fetch.zig httpNetworkFetchFinish), for the answer to
+    /// `ex`: what this process keeps for its site. The page's clears what that one does.
+    fn clearSiteData(self: *NetworkRelay, ex: *const Exchange, headers: []const NetworkResponse.Header) void {
+        for (headers) |header| {
+            if (std.ascii.eqlIgnoreCase(header.name, clear_site_data.header_name)) break;
+        } else return;
+        const facts = ex.facts orelse return;
+        clear_site_data.clearSiteDataFor(self.allocator, &facts.its, headers, self.jar, self.context, if (ex.cached) |cached| @intFromPtr(cached) else 0) catch |err| {
+            log.warn("a site's data was not cleared: {s}", .{@errorName(err)});
+        };
+    }
+
     /// Start the transfer `id`. `again`: what is kept of the request for another go,
-    /// the relay's whether or not this fails; null: it is kept if there may be one.
-    fn send(self: *NetworkRelay, id: messages.Id, request: *const NetworkRequest, route: *const Route, again: ?*Exchange.Again) NetworkError!void {
+    /// null: it is kept if there may be one. That and `cached`, the cache's part in it, are
+    /// the transfer's, or gone if this fails. `from`: what `id` was (`become`).
+    fn send(self: *NetworkRelay, id: messages.Id, request: *const NetworkRequest, route: *const Route, again: ?*Exchange.Again, cached: ?*Cached, from: ?*const anyopaque) BeginError!void {
         var kept = again;
         errdefer if (kept) |one| one.destroy(self.allocator);
+        var store = cached;
+        errdefer if (store) |one| one.unref();
         if (kept == null and self.context.mayTryAnotherProxy(route)) kept = remember(self.allocator, request, route) catch return NetworkError.OutOfMemory;
         // (First: it takes curl's global state, which the thread needs too.)
         const transfer = try Transfer.create(self.allocator, request, route, .{});
@@ -392,7 +722,7 @@ pub const NetworkRelay = struct {
         };
         const port = self.portOfTransfer() orelse {
             transfer.destroy();
-            return NetworkError.Aborted;
+            return error.Gone;
         };
         defer port.release();
         const ex = try Exchange.of(thread, transfer, port, request, route, true);
@@ -401,17 +731,18 @@ pub const NetworkRelay = struct {
         ex.id = id;
         ex.keepalive = request.keepalive and (if (request.body) |body| body.len else 0) <= kept_body;
         ex.by_proxy = if (route.proxy) |proxy| proxy.url.len != 0 else false;
-        {
-            lock(&self.mutex);
-            defer unlock(&self.mutex);
-            if (self.port == null) return NetworkError.Aborted;
-            self.transfers.put(self.allocator, id, ex) catch return NetworkError.OutOfMemory;
-            _ = ex.retain();
-        }
+        if (again == null) if (cached) |its| try its.goes(request.headers);
+        ex.cached = store;
+        store = null;
         ex.again = kept;
         kept = null;
+        const its = ex.retain();
+        self.become(id, .{ .exchange = its }, from) catch |err| {
+            its.release();
+            return err;
+        };
         ex.handOver() catch {
-            if (self.takeOut(id)) |one| one.release();
+            _ = self.takeOut(id, ex);
             return NetworkError.OutOfMemory;
         };
     }
@@ -445,20 +776,8 @@ pub const NetworkRelay = struct {
         for (request.headers, headers) |header, *to| to.* = .{ .name = try arena.dupe(u8, header.name), .value = try arena.dupe(u8, header.value) };
         copy.headers = headers;
         if (request.cookies) |*facts| copy.cookies = try facts.copy(arena);
+        if (request.cache) |*ask| copy.cache.?.partition = try arena.dupe(u8, ask.partition);
         return copy;
-    }
-
-    fn find(self: *NetworkRelay, id: messages.Id) ?*Exchange {
-        lock(&self.mutex);
-        defer unlock(&self.mutex);
-        return (self.transfers.get(id) orelse return null).retain();
-    }
-
-    /// The transfer `id` is on its way no more, and its reference is the caller's.
-    fn takeOut(self: *NetworkRelay, id: messages.Id) ?*Exchange {
-        lock(&self.mutex);
-        defer unlock(&self.mutex);
-        return (self.transfers.fetchRemove(id) orelse return null).value;
     }
 
     /// Nobody wants `ex` any more, whose reference goes.
@@ -487,11 +806,11 @@ pub const NetworkRelay = struct {
         const encoded = ex.encoded;
         var ended = ex.end;
         ex.end = null;
-        const is_wanted = !ex.cancelled;
+        var is_wanted = !ex.cancelled and !ex.is_answered;
         if (!is_kept) {
             // No memory for what came: it ends here.
             ex.cancelled = true;
-            ended = .{ .result = .{ .stream = NetworkError.OutOfMemory }, .at_ns = platform.monotonicNow().ns };
+            ended = out_of_memory;
         }
         // The page has not read so much of it: the thread reads no more until it has.
         ex.under_way += more;
@@ -504,9 +823,27 @@ pub const NetworkRelay = struct {
             ex.head_said = true;
             // Before the page hears of it: its script may ask for them at once.
             const headers = self.keepCookies(ex, &its);
+            self.clearSiteData(ex, headers);
+            const stored: ?*StoredResponse = if (ex.cached) |cached| cached.answered(&its, headers) catch blk: {
+                lock(&ex.mutex);
+                ex.cancelled = true;
+                unlock(&ex.mutex);
+                ended = out_of_memory;
+                break :blk null;
+            } else null;
+            if (stored) |one| {
+                // Nothing more is said of this transfer, whose response has no body.
+                ex.is_answered = true;
+                if (!is_wanted) one.release() else self.answer(ex.id, one, &its, ex) catch |err| switch (err) {
+                    error.Gone => {},
+                    else => if (self.takeOut(ex.id, ex)) self.sayEnd(ex.id, NetworkError.OutOfMemory, .{}),
+                };
+                is_wanted = false;
+            }
             if (is_wanted) {
                 var said: messages.Head = .of(&its);
                 said.headers = headers;
+                said.held_store = self.holdStore(ex);
                 self.say(.{ .head = .{ .id = ex.id, .head = said } });
             }
             // Nobody reads the answer to what a page left behind.
@@ -517,6 +854,7 @@ pub const NetworkRelay = struct {
             }
         }
         for (ex.taken.items) |*buffer| {
+            if (ex.cached) |cached| cached.data(buffer.items);
             var rest: []const u8 = buffer.items;
             while (is_wanted and rest.len != 0) {
                 const piece = rest[0..@min(rest.len, messages.piece_len)];
@@ -527,11 +865,24 @@ pub const NetworkRelay = struct {
         ex.taken_head = ex.taken.items.len;
         ex.recycle();
         const last = ended orelse return;
-        const its = self.takeOut(ex.id);
-        defer if (its) |one| one.release();
-        if (!is_wanted) return;
-        last.result.stream catch |err| if (self.goesAgain(ex, err, last.requests_sent)) return;
-        self.sayEnd(ex.id, last.result.stream, .{ .encoded = encoded, .at_ns = last.at_ns, .requests_sent = last.requests_sent, .by_proxy = ex.by_proxy });
+        // Before the page hears of the end: what it asks for next may be this.
+        if (ex.cached) |cached| cached.ended(if (last.result.stream) |_| true else |_| false);
+        if (is_wanted) last.result.stream catch |err| if (self.goesAgain(ex, err, last.requests_sent)) return;
+        if (self.takeOut(ex.id, ex)) self.sayEnd(ex.id, last.result.stream, .{ .encoded = encoded, .at_ns = last.at_ns, .requests_sent = last.requests_sent, .by_proxy = ex.by_proxy });
+    }
+
+    const out_of_memory: Exchange.End = .{ .result = .{ .stream = NetworkError.OutOfMemory }, .at_ns = 0 };
+
+    /// The transfer whose store waits for the page's word, if that of `ex` does. 0: none.
+    fn holdStore(self: *NetworkRelay, ex: *Exchange) messages.Id {
+        const cached = ex.cached orelse return 0;
+        if (!cached.waitsForPage()) return 0;
+        lock(&self.mutex);
+        const is_kept = self.port != null and (if (self.stores.put(self.allocator, ex.id, cached.ref())) |_| true else |_| false);
+        unlock(&self.mutex);
+        if (is_kept) return ex.id;
+        _ = cached.decide(false);
+        return 0;
     }
 
     /// Whether `ex`, which failed with `err` before there was any answer, goes out once
@@ -541,8 +892,16 @@ pub const NetworkRelay = struct {
         if (ex.head_said or self.is_over.load(.acquire)) return false;
         again.route = self.context.nextRoute(&again.route, &again.request, err, requests_sent) orelse return false;
         ex.again = null;
+        const cached = ex.cached;
+        ex.cached = null;
         const route = again.route;
-        self.send(ex.id, &again.request, &route, again) catch return false;
+        self.send(ex.id, &again.request, &route, again, cached, ex) catch |why| switch (why) {
+            error.Gone => {},
+            else => {
+                _ = self.takeOut(ex.id, ex);
+                self.sayEnd(ex.id, err, .{ .requests_sent = requests_sent, .by_proxy = ex.by_proxy });
+            },
+        };
         return true;
     }
 
@@ -550,6 +909,16 @@ pub const NetworkRelay = struct {
 
     fn say(self: *NetworkRelay, said: FromBrowser) void {
         _ = self.channel.tell(.network, FromBrowser, said);
+    }
+
+    /// A piece of a stored body, of which `before` has been said.
+    fn sayBody(self: *NetworkRelay, id: messages.Id, bytes: []const u8, before: usize) void {
+        var at: usize = 0;
+        while (at < bytes.len) {
+            const piece = bytes[at..@min(bytes.len, at + messages.piece_len)];
+            at += piece.len;
+            self.say(.{ .data = .{ .id = id, .bytes = piece, .encoded = before + at } });
+        }
     }
 
     const Told = struct { encoded: u64 = 0, at_ns: u64 = 0, requests_sent: u32 = 0, by_proxy: bool = false };

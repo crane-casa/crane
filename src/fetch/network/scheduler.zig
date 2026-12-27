@@ -110,6 +110,7 @@ const Multi = kit_curl.multi.Multi;
 const NetworkContext = network_context.NetworkContext;
 const NetworkChannel = @import("channel.zig").NetworkChannel;
 const cookies = @import("../algorithms/cookies.zig");
+const Cached = @import("relay_cache.zig").Cached;
 
 const log = std.log.scoped(.network_scheduler);
 
@@ -1162,6 +1163,11 @@ pub const Exchange = struct {
     /// In the browser's process: its request, for another go (`NetworkRelay`).
     /// OWNED.
     again: ?*Again = null,
+    /// And the HTTP cache's part in it (relay_cache.zig). A reference, OWNED.
+    cached: ?*Cached = null,
+    /// The network thread's: the page has a stored response for it, and hears nothing more
+    /// of this.
+    is_answered: bool = false,
     /// And by what its response's cookies are kept. OWNED.
     facts: ?*Facts = null,
     /// And of it: whether it goes on when the page's process has gone, whether a
@@ -1304,6 +1310,7 @@ pub const Exchange = struct {
         // one never handed over is destroyed here.
         if (self.transfer) |t| t.destroy();
         if (self.again) |again| again.destroy(self.allocator);
+        if (self.cached) |cached| cached.unref();
         if (self.facts) |facts| facts.destroy(self.allocator);
         if (self.head) |*h| h.deinit();
         for ([_]*std.ArrayListUnmanaged(Bytes){ &self.body, &self.spare, &self.taken }) |list| {
