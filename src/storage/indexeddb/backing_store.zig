@@ -1074,18 +1074,27 @@ pub const Transaction = struct {
         var walk = try self.iterate(bounds, direction);
         defer walk.close();
         // (One of them is wanted.)
-        if (walk.source == .far) walk.source.far.most = 1;
+        if (walk.far) |far| far.most = 1;
         return walk.next(allocator);
     }
 
     /// Walk the merged view over `bounds` in `direction`. Close it before
     /// the transaction changes.
     pub fn iterate(self: *Transaction, bounds: Bounds, direction: Direction) platform.StoreError!Iterator {
-        const source: Iterator.Source = if (self.reads) |reads| .{ .far = .init(reads, bounds, direction) } else .{
-            .store = try platform.openCursor(try self.view(), bounds.platformRange(), if (direction == .forward) .forward else .reverse),
-        };
+        if (self.reads) |reads| return self.iterateFar(reads, bounds, direction);
+        const cursor = try platform.openCursor(try self.view(), bounds.platformRange(), if (direction == .forward) .forward else .reverse);
         self.walks += 1;
-        var iterator: Iterator = .{ .transaction = self, .bounds = bounds, .direction = direction, .source = source };
+        var iterator: Iterator = .{ .transaction = self, .bounds = bounds, .direction = direction, .cursor = cursor };
+        iterator.change_at = iterator.firstChange();
+        return iterator;
+    }
+
+    /// `iterate` in a page's process.
+    noinline fn iterateFar(self: *Transaction, reads: away_mod.DatabaseChannel.Reads, bounds: Bounds, direction: Direction) platform.StoreError!Iterator {
+        const walk = try self.backing.allocator.create(away_mod.DatabaseChannel.Walk);
+        walk.* = .init(reads, bounds, direction);
+        self.walks += 1;
+        var iterator: Iterator = .{ .transaction = self, .bounds = bounds, .direction = direction, .cursor = undefined, .far = walk };
         iterator.change_at = iterator.firstChange();
         return iterator;
     }
@@ -1096,23 +1105,23 @@ pub const Transaction = struct {
         transaction: *Transaction,
         bounds: Bounds,
         direction: Direction,
-        source: Source,
+        /// The snapshot's, but where `far` is.
+        cursor: *platform.StoreCursor,
         /// The snapshot's next entry, read ahead. OWNED (`held_allocator`).
         held: ?platform.KeyValue = null,
         held_allocator: ?Allocator = null,
         snapshot_done: bool = false,
         /// The next change to look at (forward: index; reverse: one past it).
         change_at: usize = 0,
-
-        /// The snapshot's entries: this process's store, or the browser's.
-        const Source = union(enum) { store: *platform.StoreCursor, far: away_mod.DatabaseChannel.Walk };
+        /// In a page's process: the browser's snapshot, walked. OWNED (`gpa`).
+        far: ?*away_mod.DatabaseChannel.Walk = null,
 
         pub fn close(self: *Iterator) void {
             self.dropHeld();
-            switch (self.source) {
-                .store => |cursor| platform.closeCursor(cursor),
-                .far => |*walk| walk.close(),
-            }
+            if (self.far) |walk| {
+                walk.close();
+                self.transaction.backing.allocator.destroy(walk);
+            } else platform.closeCursor(self.cursor);
             self.transaction.walks -= 1;
             self.transaction.rest();
         }
@@ -1162,11 +1171,20 @@ pub const Transaction = struct {
         fn peekSnapshot(self: *Iterator, allocator: Allocator) platform.StoreError!?platform.KeyValue {
             if (self.held) |kv| return kv;
             if (self.snapshot_done) return null;
-            const next_one = switch (self.source) {
-                .store => |cursor| try platform.cursorNext(cursor, allocator),
-                .far => |*walk| try walk.next(allocator),
+            const kv = (try platform.cursorNext(self.cursor, allocator)) orelse {
+                self.snapshot_done = true;
+                return null;
             };
-            const kv = next_one orelse {
+            self.held = kv;
+            self.held_allocator = allocator;
+            return kv;
+        }
+
+        /// `peekSnapshot` in a page's process.
+        noinline fn peekFar(self: *Iterator, walk: *away_mod.DatabaseChannel.Walk, allocator: Allocator) platform.StoreError!?platform.KeyValue {
+            if (self.held) |kv| return kv;
+            if (self.snapshot_done) return null;
+            const kv = (try walk.next(allocator)) orelse {
                 self.snapshot_done = true;
                 return null;
             };
@@ -1186,7 +1204,7 @@ pub const Transaction = struct {
         pub fn next(self: *Iterator, allocator: Allocator) platform.StoreError!?Entry {
             while (true) {
                 const from_change = self.peekChange();
-                const from_snapshot = try self.peekSnapshot(allocator);
+                const from_snapshot = if (self.far) |walk| try self.peekFar(walk, allocator) else try self.peekSnapshot(allocator);
                 if (from_change == null and from_snapshot == null) return null;
                 const take_change = if (from_change) |c| if (from_snapshot) |s| !self.before(s.key.slice(), c.key) else true else false;
                 if (take_change) {

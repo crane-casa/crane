@@ -613,7 +613,10 @@ pub const DatabaseRelay = struct {
                 const entry = try self.entryOf(number);
                 self.answerer.answer(id, .{ .yes = server.awaitAcknowledgements(entry.database.record, entry.id) });
             },
-            .has_connections => |number| self.answerer.answer(id, .{ .yes = server.hasConnections((try self.databaseOf(number)).record) }),
+            .is_blocked => |number| {
+                const entry = try self.entryOf(number);
+                self.answerer.answer(id, .{ .yes = server.isBlocked(entry.database.record, entry.id) });
+            },
             .are_closed => |number| {
                 const entry = try self.entryOf(number);
                 self.answerer.answer(id, .{ .yes = server.awaitCloses(entry.database.record, entry.id) });
@@ -981,7 +984,9 @@ pub const DatabaseRelay = struct {
         transaction.reads = null;
         const server_id = transaction.id.?;
         transaction.id = null;
-        server.finishTransaction(record, server_id, version);
+        // The page hears of the end first, and then what starts for it: its events come in that order.
+        var others = server.unschedule(record, server_id, version);
         self.answerer.answer(id, .done);
+        server.deliver(&others);
     }
 };
