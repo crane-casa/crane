@@ -5745,8 +5745,8 @@ fn operationType(comptime decl_name: []const u8) ?std.builtin.Type.Fn {
     return if (f.attrs.@"callconv" == .@"inline") f else null;
 }
 
-/// The check of one operation. A function, so a test can hold a platform of
-/// its own to it.
+/// The check of one operation, by its type: it compiles nothing of it. A
+/// function, so a test can hold a platform of its own to it.
 pub fn checkOperation(comptime label: []const u8, comptime platform: type, comptime operation: []const u8, comptime expected: std.builtin.Type.Fn) void {
     switch (conformance(platform, operation, expected)) {
         .matches => {},
@@ -5755,9 +5755,21 @@ pub fn checkOperation(comptime label: []const u8, comptime platform: type, compt
         .mistyped => @compileError(label ++ ": `" ++ operation ++ "` is " ++
             @typeName(@TypeOf(@field(platform, operation))) ++ "; the protocol's signature is " ++ signatureText(expected)),
     }
-    // In a test build, compile the implementation's function whole: a stub
-    // nothing calls still has to type-check.
-    if (@import("builtin").is_test) _ = &@field(platform, operation);
+}
+
+/// Compiles every operation of the bound platform whole, for a stub that
+/// nothing calls has to type-check too. The contract's own tests ask for it,
+/// once for each platform (tests/platform/protocol_conformance_test.zig), and
+/// no other program: what a program asks for here is in its code, and the
+/// operations of a platform were seven eighths of the small test programs
+/// that call none of them (GitHub #1937).
+pub fn compileEveryOperation() void {
+    comptime {
+        @setEvalBranchQuota(200_000);
+        for (@typeInfo(@This()).@"struct".decl_names) |decl_name| {
+            if (operationType(decl_name) != null) _ = &@field(impl, decl_name);
+        }
+    }
 }
 
 fn isStringLiteral(comptime T: type) bool {

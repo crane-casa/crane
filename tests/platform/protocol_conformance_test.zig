@@ -4,8 +4,8 @@
 //! build.zig binds this file once per built-in platform (darwin, linux,
 //! testing) with `platformProtocolBinding`, and once more with
 //! `-Dplatform-without=camera,clipboard`; each binding compiles the facade, so
-//! its comptime conformance check runs against that platform, and in a test
-//! build every operation of the platform is compiled whole. The comparison
+//! its comptime conformance check runs against that platform, and this file has
+//! every operation of the platform compiled whole. The comparison
 //! the check uses is a function, tested here on a matching, a mistyped and a
 //! missing operation (a compile error cannot be a test's expected outcome).
 
@@ -146,6 +146,10 @@ test "conformance: the bound platform matches every operation" {
     // about go back; GitHub #1529); 292 since gridTracks (6.9: how large the
     // tracks of a grid container are; GitHub #512).
     try testing.expectEqual(@as(usize, 292), count);
+}
+
+test "conformance: every operation of the bound platform compiles, whether or not anything calls it" {
+    platform.compileEveryOperation();
 }
 
 test "address space (6.11): this platform reserves, commits, decommits and releases" {
