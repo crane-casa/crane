@@ -1398,6 +1398,12 @@ pub fn installDeclared(comptime Interfaces: type) void {
     declared.install(comptime declaredStepsOf(Interfaces));
 }
 
+/// Audit the steps that the interfaces of `Interfaces` declare, and no others, until it is restored: a
+/// test's own, of which no node is one, stand for steps that the dispatch skipped.
+pub fn overrideDeclaredForTest(comptime Interfaces: type) @TypeOf(declared).Override {
+    return declared.overrideForTest(comptime declaredStepsOf(Interfaces));
+}
+
 /// Every interface of `Interfaces` whose OWN impl level declares steps: found through each
 /// generated State's `internal_state` (runtime.FlattenedState), as runtime finds them, so nothing
 /// names an impl.
