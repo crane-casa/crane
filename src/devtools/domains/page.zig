@@ -596,6 +596,12 @@ fn noteNavigationInFlight(side: *BrowserSide, milestone: *const frames.Milestone
 /// end holds the record, as Chrome's and Gecko's do: a copy would not do,
 /// since it needs the record's navigations and sessions when it runs, and
 /// the record's `uninstalled` says they are gone.
+///
+/// The document that has come may stand in a dialog by then, which its first
+/// script opened: that does not hold up the end, and what needs nothing of the
+/// page is answered beside the dialog (`Server.goesBesideDialogs`; GitHub
+/// #1951). A command that was posted before the end is overtaken there: it runs
+/// in the document that has come, once the dialog is answered, as it would held.
 const NavigationEnd = struct {
     /// Held: `retain` at the post, `release` once run or dropped.
     side: *BrowserSide,
@@ -612,7 +618,7 @@ const NavigationEnd = struct {
         };
         task.* = .{ .side = side.retain(), .navigable = navigable, .navigation_id = navigation_id };
         // Refused, the Browser ends: `drop` ran and let go of the record.
-        _ = host_bridge.postSessionMessage(side.host, task, run, drop);
+        _ = host_bridge.postSessionMessageBesideDialogs(side.host, task, run, drop);
     }
 
     fn run(context: ?*anyopaque, browser: *host_bridge.Browser) void {

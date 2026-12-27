@@ -375,9 +375,15 @@ pub const SessionLink = struct {
     tracks: bool = false,
     expect_lock: std.Io.Mutex = .init,
     expected: std.ArrayListUnmanaged(i64) = .empty,
+    /// The navigations of the client's among them, as they came: Chrome's browser carries those
+    /// out, and a page that goes before it has answered one takes none with it
+    /// (Server.rendererCrashed). OWNED, under the same lock.
+    navigations: std.ArrayListUnmanaged(Navigation) = .empty,
     /// In a page's process (GitHub #691): what is sent goes to the browser's, which has
     /// the connection. Null: `outbound` takes it.
     away: ?Away = null,
+
+    const Navigation = struct { id: i64, raw: []u8 };
 
     /// The other process, and what it knows this session by.
     pub const Away = struct {
@@ -414,6 +420,8 @@ pub const SessionLink = struct {
     pub fn release(self: *SessionLink) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
         self.expected.deinit(self.allocator);
+        for (self.navigations.items) |navigation| self.allocator.free(navigation.raw);
+        self.navigations.deinit(self.allocator);
         self.outbound.release();
         self.allocator.destroy(self);
     }
@@ -450,10 +458,35 @@ pub const SessionLink = struct {
         return true;
     }
 
+    /// `expect`, for `raw`, which starts a navigation. (With no memory for it a crash leaves it as
+    /// it leaves the rest.)
+    pub fn expectNavigation(self: *SessionLink, id: i64, raw: []const u8) void {
+        if (!self.expect(id) or !self.tracks) return;
+        std.Io.Threaded.mutexLockUncancelable(&self.expect_lock);
+        defer std.Io.Threaded.mutexUnlock(&self.expect_lock);
+        const copy = self.allocator.dupe(u8, raw) catch return;
+        self.navigations.append(self.allocator, .{ .id = id, .raw = copy }) catch self.allocator.free(copy);
+    }
+
+    /// The first navigation that has no answer yet, as it came: the caller's (`allocator`).
+    pub fn takeNavigation(self: *SessionLink) ?[]u8 {
+        std.Io.Threaded.mutexLockUncancelable(&self.expect_lock);
+        defer std.Io.Threaded.mutexUnlock(&self.expect_lock);
+        if (self.navigations.items.len == 0) return null;
+        const navigation = self.navigations.orderedRemove(0);
+        if (std.mem.indexOfScalar(i64, self.expected.items, navigation.id)) |i| _ = self.expected.orderedRemove(i);
+        return navigation.raw;
+    }
+
     /// `id`'s answer will not come through this link (it went elsewhere).
     pub fn answered(self: *SessionLink, id: i64) void {
         std.Io.Threaded.mutexLockUncancelable(&self.expect_lock);
         defer std.Io.Threaded.mutexUnlock(&self.expect_lock);
+        for (self.navigations.items, 0..) |navigation, i| if (navigation.id == id) {
+            self.allocator.free(navigation.raw);
+            _ = self.navigations.orderedRemove(i);
+            break;
+        };
         for (self.expected.items, 0..) |e, i| if (e == id) {
             _ = self.expected.orderedRemove(i);
             return;
@@ -672,6 +705,18 @@ test "a tracking link forgets each id its response answers, keeps the rest in or
     defer left.deinit(std.testing.allocator);
     try link.takeExpected(std.testing.allocator, &left);
     try std.testing.expectEqualSlices(i64, &.{ 3, 5, 6 }, left.items);
+    // A navigation is kept as it came, until it is answered or taken.
+    const again = try SessionLink.create(std.testing.allocator, out, "T");
+    defer again.release();
+    again.tracks = true;
+    for ([_]i64{ 7, 8, 9 }) |id| again.expectNavigation(id, "{\"method\":\"Page.navigate\"}");
+    again.answered(7);
+    const taken_back = again.takeNavigation().?;
+    defer std.testing.allocator.free(taken_back);
+    try std.testing.expectEqualStrings("{\"method\":\"Page.navigate\"}", taken_back);
+    left.clearRetainingCapacity();
+    try again.takeExpected(std.testing.allocator, &left);
+    try std.testing.expectEqualSlices(i64, &.{9}, left.items);
     var taken: std.ArrayList(Item) = .empty;
     defer {
         for (taken.items) |m| std.testing.allocator.free(m.bytes);

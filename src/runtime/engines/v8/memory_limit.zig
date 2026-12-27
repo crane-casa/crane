@@ -63,6 +63,16 @@
 //! nothing of the others in two seconds (`takeOfTheOthers`): killed here as at
 //! its own limit.
 //!
+//! V8 calls the callback for more than a heap at its limit. Its last resort
+//! for any piece that it did not get comes here (src/heap/heap-allocator.cc
+//! RetryCustomAllocate), and a buffer, a resizable one and a WebAssembly
+//! memory are such pieces although none of them is in the heap: script hears
+//! of their refusal, a RangeError, and goes on. V8 does not say what the piece
+//! is. So an agent that may have no more, and whose heap is not near its
+//! limit, is not killed at once: it has the room for one piece, and the heap
+//! says at the script's next interrupt check whether it took it
+//! (`Callback.scriptGoesOn`; GitHub #1941).
+//!
 //! The flag lives on the agent's record (`AgentRecord.memory_limit`): the
 //! callback's data is the record, never a global. The callback runs on the
 //! agent's own thread, inside the collection that found the limit, with the
@@ -137,6 +147,10 @@ pub const State = struct {
     /// limit, by such a piece: until a collection has taken it back
     /// (`takeRoomBack`).
     has_room: bool = false,
+    /// V8 asked for a piece, and the callback could not tell whether for one of
+    /// the heap: `Callback.scriptGoesOn` sees when the script goes on. The
+    /// agent's thread only.
+    unknown_piece: bool = false,
     /// The last full collection left the agent more than its own limit
     /// (`takeRoomBack`).
     over_limit: bool = false,
@@ -353,6 +367,23 @@ fn hasMoreThanItsLimit(state: *const State, isolate: *ffi.Isolate) bool {
     return used > state.cap;
 }
 
+/// What the agent's old generation may come to, without the room for a piece.
+fn ceilingOf(state: *const State) usize {
+    return @min(state.old_ceiling, state.cap);
+}
+
+/// Whether the heap is near the agent's limit, by V8's own measure: 95 % of
+/// it, from where on V8 takes collections that free little for a full heap
+/// (src/flags/flag-definitions.h ineffective_gc_size_threshold, src/heap/heap.cc
+/// IsIneffectiveMarkCompact). `current_heap_limit`, V8's limit as it asks, may
+/// have the room for a piece in it, which the ceiling has not. The heap holds
+/// its old generation's pages, which are what V8 compares with that limit
+/// (Heap::CanExpandOldGeneration).
+fn isNearItsLimit(state: *const State, isolate: *ffi.Isolate, current_heap_limit: usize) bool {
+    const limit = @min(current_heap_limit, ceilingOf(state));
+    return ffi.v8_Isolate_OldGenerationPages(isolate) >= limit - limit / 20;
+}
+
 /// The room for a piece that came with the agent's grant ends: V8's limit is
 /// the agent's ceiling again, or what V8 leaves a heap that has come to more with
 /// that piece (Heap::RestoreHeapLimit: a quarter above its objects), and then
@@ -426,15 +457,50 @@ pub fn Callback(comptime agentOf: fn (*anyopaque) Agent) type {
                     state.has_room = true;
                     return limit +| piece_room;
                 }
+                // It may have no more. A heap that is not near its limit is
+                // not full, and V8 asks for one piece, of the heap or not:
+                // with the room for the largest the heap has it, if it is one
+                // of its own, and that is seen as soon as the script goes on.
+                if (!isNearItsLimit(state, agent.isolate, current_heap_limit)) {
+                    state.has_room = true;
+                    if (!state.unknown_piece) {
+                        state.unknown_piece = true;
+                        protocol_agents.lookWhenScriptGoesOn(agent.isolate);
+                    }
+                    return current_heap_limit +| piece_room;
+                }
             }
             // The termination again on every call: one that has unwound
             // (V8 ends it at call depth zero) is asked anew while anything
             // of the agent still allocates. Its raises come out of the
             // budget's headroom, never a grant.
             kill(agent, current_heap_limit, initial_heap_limit);
+            // One long call that had the room for a piece, and has not come
+            // back to its script since, has had the first raise with it.
+            if (state.unknown_piece) state.raises += 1;
+            state.unknown_piece = false;
             if (state.raises >= max_raises) return current_heap_limit;
             state.raises += 1;
             return current_heap_limit +| (raise_step + piece_room);
+        }
+
+        /// The agent's script goes on after the callback gave it the room for a
+        /// piece that it did not know (`State.unknown_piece`): an interrupt of
+        /// V8's, on the agent's thread. A piece of the heap is in it now, and
+        /// takes it past what the agent may have, or V8 had not asked: the
+        /// agent is killed, as at its limit. A piece outside the heap has left
+        /// it as it was, whether the agent got it or not: the room for it
+        /// ends, and nothing else has happened.
+        pub fn scriptGoesOn(data: *anyopaque) void {
+            const agent = agentOf(data);
+            const state = agent.state;
+            if (!state.unknown_piece) return;
+            state.unknown_piece = false;
+            if (!state.installed or state.isExceeded()) return;
+            var heap_size_limit: usize = 0;
+            var used: usize = 0;
+            ffi.v8_Isolate_HeapSizeLimit(agent.isolate, &heap_size_limit, &used);
+            if (used > ceilingOf(state) or (state.has_room and !takeRoomBack(state, agent.isolate, false, &restore))) kill(agent, state.old_ceiling, state.old_ceiling);
         }
 
         /// V8's limit for the old generation is `limit`, or what V8 leaves it

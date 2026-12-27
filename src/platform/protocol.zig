@@ -284,6 +284,10 @@ pub const BrowserOptions = struct {
     /// ui/linux/linux_ui_factory.cc GetLinuxUi). A host's emulation (CDP
     /// Emulation.setEmulatedMedia) overrides it per tab.
     preferences: UserPreferences = .{},
+    /// Whether the platform watches the system's memory for this Browser and posts
+    /// `memory_pressure` when it runs short. False: its host tells it. Where pages are processes of
+    /// their own the browser's watches for all of them (GitHub #691), as WebKit's UI process does.
+    watches_memory: bool = true,
     platform: PlatformBrowserOptions = .{},
 };
 
@@ -929,8 +933,8 @@ pub inline fn currentThreadToken() usize {
 /// platform did not start: the process's main thread (a root sets
 /// `std_options.signal_stack_size = null` - std's own is a 256 KB
 /// thread-local that every thread touching a thread-local pays for - and
-/// calls this first in `main`), a host's own threads, and Crane's worker and
-/// IndexedDB threads until they move to `spawnThread`. A thread nobody
+/// calls this first in `main`), a host's own threads, and Crane's IndexedDB
+/// threads until they move to `spawnThread`. A thread nobody
 /// attached - the JavaScript engine's own worker threads - has none, as it
 /// never had: a stack overflow there ends the process without a report.
 pub inline fn attachSignalStack() SignalStack {
@@ -1206,6 +1210,18 @@ pub inline fn cursorNext(cursor: *StoreCursor, allocator: std.mem.Allocator) Sto
 
 pub inline fn closeCursor(cursor: *StoreCursor) void {
     return impl.closeCursor(cursor);
+}
+
+/// Whether `compactStore` waits for the transactions that read: no, or for as long as a commit may take.
+pub const StoreReaders = enum(u8) { now, wait };
+
+/// Give back the room that a store has taken on the disk to write what it has, and needs no more. The commits do so by themselves; but none
+/// can while a transaction reads that began before it, and what an earlier Browser left is there until somebody asks. True when `store`
+/// takes no more than it should (any more), and for one in memory; false when a transaction that reads needs it still: then ask again when
+/// it is over. Null: every store of the Browser's profile, those that it has not opened too, which may take as long as they are large.
+/// Nothing that was committed is lost, whenever the process ends. Any thread that may write to the store.
+pub inline fn compactStore(browser: *BrowserPlatform, store: ?*Store, readers: StoreReaders) bool {
+    return impl.compactStore(browser, store, readers);
 }
 
 /// Bytes the store uses, for Storage 6. Any thread.
@@ -2152,6 +2168,10 @@ pub const LayoutLineHeight = extern struct {
     pub const Kind = enum(u8) { normal = 0, number = 1, length = 2 };
 };
 
+/// What of a font a box of text ends at (CSS Inline 3 5.1, `<text-edge>`): its ascent and its
+/// descent, how high its capitals or its low letters are, the baseline, or an ideograph's.
+pub const TextEdge = enum(u8) { text = 0, cap = 1, ex = 2, alphabetic = 3, ideographic = 4, ideographic_ink = 5 };
+
 /// `vertical-align` computed (CSS 2 10.8.1; CSS Inline 3 4).
 pub const LayoutVerticalAlign = extern struct {
     kind: Kind = .baseline,
@@ -2346,6 +2366,14 @@ pub const LayoutStyle = extern struct {
     /// 4.2.1): `auto` is the last one's of an inline-block, and the first one's of
     /// a flex or grid container and of a table.
     baseline_source: BaselineSource = .auto,
+    /// `text-box-trim` (CSS Inline 3 6.2): the first line of a block container begins at
+    /// the edge of its letters that `text_box_over` names, and its last one ends at that
+    /// which `text_box_under` names; an inline box reaches from the one to the other.
+    text_box_trim_start: bool = false,
+    text_box_trim_end: bool = false,
+    /// `text-box-edge` (6.3), of which `auto` is `text`.
+    text_box_over: TextEdge = .text,
+    text_box_under: TextEdge = .text,
     /// `table-layout: fixed` (CSS Tables 3 3.5.1): a table with it and with a width
     /// is as wide as that says, however wide what is in it is.
     table_layout_fixed: bool = false,
@@ -6254,24 +6282,45 @@ fn checkPlatform(comptime platform: type) void {
     if (@TypeOf(platform.identity) != Identity) @compileError(label ++ ": `identity` must be a platform.Identity");
     if (@TypeOf(platform.general_memory) != GeneralMemoryPolicy) @compileError(label ++ ": `general_memory` must be a platform.GeneralMemoryPolicy");
     checkBrowserOptions(label, platform.PlatformBrowserOptions);
-    // Every public inline function here is an operation.
-    const protocol = @This();
-    for (@typeInfo(protocol).@"struct".decl_names) |decl_name| {
-        const expected = switch (@typeInfo(@TypeOf(@field(protocol, decl_name)))) {
-            .@"fn" => |f| f,
-            else => continue,
-        };
-        if (expected.attrs.@"callconv" != .@"inline") continue;
-        switch (conformance(platform, decl_name, expected)) {
-            .matches => {},
-            .missing => @compileError(label ++ " lacks protocol operation `" ++ decl_name ++ "`"),
-            .not_a_function => @compileError(label ++ ": `" ++ decl_name ++ "` is not a function"),
-            .mistyped => @compileError(label ++ ": `" ++ decl_name ++ "` is " ++
-                @typeName(@TypeOf(@field(platform, decl_name))) ++ "; the protocol's signature is " ++ signatureText(expected)),
+    for (@typeInfo(@This()).@"struct".decl_names) |decl_name| {
+        if (operationType(decl_name)) |expected| checkOperation(label, platform, decl_name, expected);
+    }
+}
+
+/// The type of the operation of this name - every public inline function here
+/// is one - or null for any other declaration.
+fn operationType(comptime decl_name: []const u8) ?std.builtin.Type.Fn {
+    const f = switch (@typeInfo(@TypeOf(@field(@This(), decl_name)))) {
+        .@"fn" => |f| f,
+        else => return null,
+    };
+    return if (f.attrs.@"callconv" == .@"inline") f else null;
+}
+
+/// The check of one operation, by its type: it compiles nothing of it. A
+/// function, so a test can hold a platform of its own to it.
+pub fn checkOperation(comptime label: []const u8, comptime platform: type, comptime operation: []const u8, comptime expected: std.builtin.Type.Fn) void {
+    switch (conformance(platform, operation, expected)) {
+        .matches => {},
+        .missing => @compileError(label ++ " lacks protocol operation `" ++ operation ++ "`"),
+        .not_a_function => @compileError(label ++ ": `" ++ operation ++ "` is not a function"),
+        .mistyped => @compileError(label ++ ": `" ++ operation ++ "` is " ++
+            @typeName(@TypeOf(@field(platform, operation))) ++ "; the protocol's signature is " ++ signatureText(expected)),
+    }
+}
+
+/// Compiles every operation of the bound platform whole, for a stub that
+/// nothing calls has to type-check too. The contract's own tests ask for it,
+/// once for each platform (tests/platform/protocol_conformance_test.zig), and
+/// no other program: what a program asks for here is in its code, and the
+/// operations of a platform were seven eighths of the small test programs
+/// that call none of them (GitHub #1937).
+pub fn compileEveryOperation() void {
+    comptime {
+        @setEvalBranchQuota(200_000);
+        for (@typeInfo(@This()).@"struct".decl_names) |decl_name| {
+            if (operationType(decl_name) != null) _ = &@field(impl, decl_name);
         }
-        // In a test build, compile the implementation's function whole: a stub
-        // nothing calls still has to type-check.
-        if (@import("builtin").is_test) _ = &@field(platform, decl_name);
     }
 }
 

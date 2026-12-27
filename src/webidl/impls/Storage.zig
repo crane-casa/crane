@@ -408,13 +408,13 @@ fn fireRemote(scope: *runtime.BrowserScope, change: *const dom.storage_events.Ch
     // copy keeps what it had until the next notice.
     if (dom.browser_state.existingCachedAreasIn(scope)) |areas| {
         if (scope.of(storage_standard.UserAgentStorage)) |shared| {
-            areas.refresh(shared, change.storage_key, change.key) catch {};
+            areas.hear(shared, &change.told()) catch {};
         } else |_| {}
     }
     // A reload notice changes nothing this Browser's Windows were told of:
     // the writes it brings came before this Browser heard (#413-5b,
     // [ruling conc1-72]).
-    if (change.reload) return;
+    if (change.reload or change.written != 0) return;
     const navigables = dom.browser_state.existingNavigablesIn(scope) orelse return;
     for (navigables.contexts()) |context| {
         if (context.orphaned or context.is_closed) continue;

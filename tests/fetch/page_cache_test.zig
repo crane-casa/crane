@@ -90,7 +90,10 @@ test "a fresh stored response answers a page's second request, and the page's pr
     try its.init();
     defer its.deinit();
     try its.expect(try its.request("/fresh"), "fresh", .empty);
+    // One message each way.
+    const said = its.rig.browser_end.sent.load(.acquire);
     try its.expect(try its.request("/fresh"), "fresh", .local);
+    try testing.expectEqual(1, its.rig.browser_end.sent.load(.acquire) - said);
     try testing.expectEqual(1, its.server.count());
     try testing.expectEqual(1, its.rig.browser.http_cache.?.entryCount());
     try testing.expectEqual(null, its.rig.page.http_cache);

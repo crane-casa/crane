@@ -46,19 +46,27 @@ pub const Change = struct {
     /// No storage event: the receiving Browser's cached copy of the area
     /// reloads (UserAgentStorage.Change.reload; GH #413, #413-5b).
     reload: bool = false,
+    /// No storage event: a page's process's own writes have been applied
+    /// (UserAgentStorage.Change.written; GitHub #691).
+    written: u64 = 0,
 
     fn create(allocator: Allocator, from: *const UserAgentStorage.Change) !*Change {
         const self = try allocator.create(Change);
         errdefer allocator.destroy(self);
         var storage_key = try from.storage_key.clone(allocator);
         errdefer storage_key.deinit();
-        self.* = .{ .allocator = allocator, .storage_key = storage_key, .reload = from.reload };
+        self.* = .{ .allocator = allocator, .storage_key = storage_key, .reload = from.reload, .written = from.written };
         errdefer self.freeParts();
         if (from.key) |v| self.key = try allocator.dupe(u8, v);
         if (from.old_value) |v| self.old_value = try allocator.dupe(u8, v);
         if (from.new_value) |v| self.new_value = try allocator.dupe(u8, v);
         self.url = try allocator.dupe(u8, from.url);
         return self;
+    }
+
+    /// BORROWED.
+    pub fn told(self: *const Change) UserAgentStorage.Change {
+        return .{ .key = self.key, .old_value = self.old_value, .new_value = self.new_value, .url = self.url, .storage_key = self.storage_key, .reload = self.reload, .written = self.written };
     }
 
     fn freeParts(self: *Change) void {
@@ -204,6 +212,19 @@ const Posted = struct {
         allocator.destroy(self);
     }
 };
+
+/// `window` shows a document from now on. In a page's process the browser's says what the pages
+/// of other processes write to its local storage, whether its script reads that or not
+/// (storage.LocalStorageChannel.hear); in one process every Browser hears every area. On its
+/// Browser's window thread.
+pub fn hearFor(window: *runtime.Instance) void {
+    const scope = window.ctx.browser_scope orelse return;
+    const areas = scope.existing(UserAgentStorage) orelse return;
+    const away = areas.away orelse return;
+    const key = (@import("global_settings.zig").storageKeyOf(window) catch return) orelse return;
+    // (No memory for it: its windows hear nothing of the others'.)
+    away.hear(key) catch {};
+}
 
 /// `realm`'s Browser's own hearer of its Profile's shared storage (its
 /// Relay's), or null: its cached areas' (storage.CachedAreas.bind), whose

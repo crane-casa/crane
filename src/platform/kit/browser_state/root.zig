@@ -94,7 +94,7 @@ pub fn BrowserState(comptime Extra: type) type {
                 .preferences = options.preferences,
                 .extra = extra,
             };
-            if (@hasDecl(Extra, "start")) self.extra.start(events);
+            if (@hasDecl(Extra, "start")) self.extra.start(options, events);
             return @ptrCast(self);
         }
 
@@ -207,6 +207,15 @@ pub fn BrowserState(comptime Extra: type) type {
         pub fn closeCursor(cursor: *platform.StoreCursor) void {
             if (persistentHandle(cursor)) return Persistent.closeCursor(cursor);
             memory_store.closeCursor(cursor);
+        }
+
+        /// kit/memory_store keeps what it has and no more.
+        pub fn compactStore(browser: *platform.BrowserPlatform, store: ?*platform.Store, readers: platform.StoreReaders) bool {
+            if (store) |one| return !persistentHandle(one) or Persistent.emptyLog(one, readers);
+            if (has_persistent) {
+                if (of(browser).persistent) |*opened| return opened.emptyLogs(readers);
+            }
+            return true;
         }
 
         pub fn storeSize(store: *platform.Store) platform.StoreError!u64 {

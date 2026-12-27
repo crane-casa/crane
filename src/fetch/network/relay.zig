@@ -91,6 +91,9 @@ pub const NetworkRelay = struct {
     stores: std.AutoArrayHashMapUnmanaged(messages.Id, *Cached) = .empty,
     /// The network thread looks after what waits for another response (`lookAtWaiting`).
     is_attended: bool = false,
+    /// The proxies that have asked the page for a password, by the number, from 1, that it
+    /// hears (`NetworkResponse.asked_by_proxy`). Their names are the network context's.
+    proxies: std.ArrayListUnmanaged([]const u8) = .empty,
     /// And the page's WebSockets.
     sockets_open: std.AutoArrayHashMapUnmanaged(messages.Id, *RelayedSocket) = .empty,
     /// Nobody is left to tell anything.
@@ -173,6 +176,7 @@ pub const NetworkRelay = struct {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
         invariant.assert(self.transfers.count() == 0 and self.sockets_open.count() == 0 and self.stores.count() == 0, @src());
         self.transfers.deinit(self.allocator);
+        self.proxies.deinit(self.allocator);
         self.stores.deinit(self.allocator);
         self.sockets_open.deinit(self.allocator);
         self.dropUploads();
@@ -455,14 +459,14 @@ pub const NetworkRelay = struct {
             its.preflight = try Relayed.preflighted(self.allocator, self.context, request.url, asked_);
             if (!try http_fetch.corsPreflightNeeded(self.allocator, its.preflight.?)) {
                 // One has said so, to this page's process or another one.
-                self.sayStored(id, &.{ .status = 204 }, null);
-                self.sayEnd(id, {}, .{});
+                self.sayStored(id, &.{ .status = 204 }, null, "");
                 return false;
             }
         }
         const arena = its.arena.allocator();
         var headers = try self.headersOf(arena, request);
-        its.passwords = try relay_passwords.add(arena, self.context, request, &headers);
+        its.route = self.context.routeFor(request.url);
+        its.passwords = try relay_passwords.add(arena, self.context, request, NetworkContext.proxyName(its.route.proxy, request.url), self.proxyNumbered(request.proxy_password_for), &headers);
         var whole = request.*;
         whole.headers = headers.items;
         if (request.cache) |*ask| if (self.context.http_cache) |cache| {
@@ -494,7 +498,6 @@ pub const NetworkRelay = struct {
             }
         };
         if (request.offline) return NetworkError.NetworkUnreachable;
-        its.route = self.context.routeFor(request.url);
         if (self.context.mayTryAnotherProxy(&its.route)) {
             const copy = try copyOf(arena, &.of(&whole));
             its.again = copy.asked();
@@ -503,6 +506,23 @@ pub const NetworkRelay = struct {
         is_sent = true;
         try self.send(id, &whole, its, from);
         return false;
+    }
+
+    /// The proxy that `its` request went by, as the page hears it: 0, it went by none, or there
+    /// is no memory for it, and then it is asked once more.
+    fn numberOf(self: *NetworkRelay, its: *const Relayed) u32 {
+        const name = NetworkContext.proxyName(its.route.proxy, its.url) orelse return 0;
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        for (self.proxies.items, 1..) |one, number| if (std.mem.eql(u8, one, name)) return @intCast(number);
+        self.proxies.append(self.allocator, name) catch return 0;
+        return @intCast(self.proxies.items.len);
+    }
+
+    fn proxyNumbered(self: *NetworkRelay, number: u32) ?[]const u8 {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        return if (number == 0 or number > self.proxies.items.len) null else self.proxies.items[number - 1];
     }
 
     /// The headers of `request` with the cookies that the jar has for it, and room for the
@@ -655,9 +675,11 @@ pub const NetworkRelay = struct {
                 if (rest) |one| place.* = .{ .answer = one } else _ = self.transfers.swapRemove(id);
             } else if (rest) |one| try self.transfers.put(self.allocator, id, .{ .answer = one });
             if (rest != null) is_mine = false;
-            self.sayStored(id, &head, checked);
-            self.sayBody(id, first, 0);
-            if (rest == null) self.sayEnd(id, {}, .{ .encoded = body.len });
+            self.sayStored(id, &head, checked, if (body.len <= messages.piece_len) body else null);
+            if (body.len > messages.piece_len) {
+                self.sayBody(id, first, 0);
+                if (rest == null) self.sayEnd(id, {}, .{ .encoded = body.len });
+            }
         }
         if (old) |was| if (was == .exchange) was.exchange.release();
     }
@@ -670,8 +692,8 @@ pub const NetworkRelay = struct {
     };
 
     /// The head of `id` is one that was stored: with no network at all, or (`checked`) with
-    /// what the server's answer to the question took.
-    fn sayStored(self: *NetworkRelay, id: messages.Id, stored: *const Stored, checked: ?*const NetworkResponse) void {
+    /// what the server's answer to the question took. `body`: all of it, and that is the end.
+    fn sayStored(self: *NetworkRelay, id: messages.Id, stored: *const Stored, checked: ?*const NetworkResponse, body: ?[]const u8) void {
         const nothing: NetworkResponse = .{
             .allocator = self.allocator,
             .status = 0,
@@ -690,7 +712,7 @@ pub const NetworkRelay = struct {
         head.encoded_body_size = null;
         head.cache_state = if (checked != null) .validated else .local;
         head.held_store = 0;
-        self.say(.{ .head = .{ .id = id, .head = head } });
+        self.say(if (body) |bytes| .{ .whole = .{ .head = head, .bytes = bytes, .end = endOf(id, {}, .{ .encoded = bytes.len }) } } else .{ .head = .{ .id = id, .head = head } });
     }
 
     /// The page has read `bytes` more of the body of `id`. A transfer's: that is a reference
@@ -893,7 +915,21 @@ pub const NetworkRelay = struct {
             if (is_wanted) {
                 var said: messages.Head = .of(&its);
                 said.headers = headers;
+                if (its.status == 407) said.asked_by_proxy = self.numberOf(relayed);
                 said.held_store = self.holdStore(ex);
+                if (smallBody(ex, ended)) |body| {
+                    const last = ended.?;
+                    // Before the page hears of it: what it asks for next may be this.
+                    if (relayed.cached) |cached| {
+                        cached.data(body);
+                        cached.ended(true);
+                    }
+                    self.say(.{ .whole = .{ .head = said, .bytes = body, .end = endOf(ex.id, {}, .{ .encoded = encoded, .at_ns = last.at_ns, .requests_sent = last.requests_sent, .by_proxy = relayed.isThroughProxy() }) } });
+                    ex.taken_head = ex.taken.items.len;
+                    ex.recycle();
+                    _ = self.takeOut(ex.id, ex);
+                    return;
+                }
                 self.say(.{ .head = .{ .id = ex.id, .head = said } });
             }
             // Nobody reads the answer to what a page left behind.
@@ -919,6 +955,15 @@ pub const NetworkRelay = struct {
         if (relayed.cached) |cached| cached.ended(if (last.result.stream) |_| true else |_| false);
         if (is_wanted) last.result.stream catch |err| if (self.goesAgain(ex, err, last.requests_sent)) return;
         if (self.takeOut(ex.id, ex)) self.sayEnd(ex.id, last.result.stream, .{ .encoded = encoded, .at_ns = last.at_ns, .requests_sent = last.requests_sent, .by_proxy = relayed.isThroughProxy() });
+    }
+
+    /// The body of `ex`, if all of a small answer is there (`FromBrowser.whole`).
+    fn smallBody(ex: *const Exchange, ended: ?Exchange.End) ?[]const u8 {
+        const last = ended orelse return null;
+        if (last.result.stream) |_| {} else |_| return null;
+        if (ex.taken.items.len > 1) return null;
+        const body: []const u8 = if (ex.taken.items.len == 0) "" else ex.taken.items[0].items;
+        return if (body.len <= messages.piece_len) body else null;
     }
 
     const out_of_memory: Exchange.End = .{ .result = .{ .stream = NetworkError.OutOfMemory }, .at_ns = 0 };
@@ -947,7 +992,7 @@ pub const NetworkRelay = struct {
         if (its.has_head or self.is_over.load(.acquire)) return false;
         const told: Told = .{ .requests_sent = requests_sent, .by_proxy = its.isThroughProxy() };
         its.route = self.context.nextRoute(&its.route, request, err, requests_sent) orelse return false;
-        request.headers = relay_passwords.forNextProxy(&its.passwords, its.arena.allocator(), self.context, request.headers) catch return false;
+        request.headers = relay_passwords.forNextProxy(&its.passwords, its.arena.allocator(), self.context, NetworkContext.proxyName(its.route.proxy, request.url), request.headers) catch return false;
         {
             lock(&self.mutex);
             defer unlock(&self.mutex);
@@ -982,14 +1027,18 @@ pub const NetworkRelay = struct {
     const Told = struct { encoded: u64 = 0, at_ns: u64 = 0, requests_sent: u32 = 0, by_proxy: bool = false };
 
     fn sayEnd(self: *NetworkRelay, id: messages.Id, result: NetworkError!void, told: Told) void {
-        self.say(.{ .end = .{
+        self.say(.{ .end = endOf(id, result, told) });
+    }
+
+    fn endOf(id: messages.Id, result: NetworkError!void, told: Told) FromBrowser.End {
+        return .{
             .id = id,
             .result = result,
             .encoded = told.encoded,
             .at_ns = if (told.at_ns != 0) told.at_ns else platform.monotonicNow().ns,
             .requests_sent = told.requests_sent,
             .by_proxy = told.by_proxy,
-        } });
+        };
     }
 };
 

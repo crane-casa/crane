@@ -82,10 +82,6 @@ pub const HttpFetchOptions = struct {
     /// beside it so the URL the page sees carries none, as in every
     /// browser. Borrowed from the FetchJob.
     prompted: ?Credentials = null,
-    /// Step 16.4's proxy-authentication entry, for step 8.22 ("if there's a
-    /// proxy-authentication entry, use it as appropriate"): sent as
-    /// `Proxy-Authorization`. Borrowed from the FetchJob.
-    proxy_credentials: ?Credentials = null,
     /// Step 26 may wait for a response of the request's cache key that
     /// another fetch is bringing (HttpNetworkStart.wait; GitHub #570): the
     /// driver asks again every turn of its loop. A blocking fetch cannot.
@@ -999,11 +995,8 @@ pub fn httpNetworkOrCacheFetchStart(
     errdefer for (added.items) |header| allocator.free(header.value);
     httpRequestHeaders(allocator, request, &added) catch return HttpFetchError.OutOfMemory;
     try appendAuthorization(allocator, request, options.is_authentication_fetch, options.prompted, &added);
-    // 8.22: a proxy-authentication entry (step 16.4's), as appropriate - a
-    // request the author gave none.
-    if (options.proxy_credentials) |credentials| if (!request.header_list.contains("Proxy-Authorization")) {
-        try appendBasicNamed(allocator, &added, "Proxy-Authorization", credentials.username, credentials.password);
-    };
+    // 8.22, a proxy-authentication entry (step 16.4's), is the driver's to add once it
+    // is known by which proxy the request goes (FetchJob.giveProxyPassword).
 
     // 24-26: the HTTP cache partition, and in it a stored response - the
     // response, or the validators the request carries to the network.
@@ -1119,7 +1112,6 @@ pub fn httpNetworkOrCacheFetchStart(
         network_request.offline = net_cond.offline;
         network_request.cache = cacheAskOf(request, options);
         network_request.password_ask = passwordAskOf(request, options, added.items);
-        network_request.proxy_password_given = options.proxy_credentials != null;
     }
     return .{ .network = .{ .request = network_request, .cache = transaction } };
 }
@@ -1207,26 +1199,11 @@ pub const PromptAnswer = union(enum) {
 /// (step 15.4: HTTP-network-or-cache fetch given fetchParams and true), the
 /// same for a 407 (16.5: given fetchParams; the caller keeps the
 /// proxy-authentication entry). Consumes `prompt`.
-pub fn promptAnswered(allocator: Allocator, params: *FetchParams, options: HttpFetchOptions, prompt: Prompt, answer: PromptAnswer) HttpFetchError!HttpNetworkFinish {
+pub fn promptAnswered(allocator: Allocator, params: *FetchParams, prompt: Prompt, answer: PromptAnswer) HttpFetchError!HttpNetworkFinish {
     const request = params.request;
     switch (answer) {
         .none, .cancel => {
             allocator.free(prompt.realm);
-            // An authentication fetch's second 401 with no new answer: the
-            // URL's credentials were wrong, and the entry they made goes
-            // (Chromium's HttpAuthController InvalidateRejectedAuthFromCache).
-            if (prompt.source == .server and options.is_authentication_fetch and options.prompted == null) {
-                if (try urlCredentials(allocator, request.currentUrl())) |credentials| {
-                    defer credentials.deinit(allocator);
-                    if (!request.header_list.contains("Authorization")) if (options.authentication_realm) |realm| {
-                        if (request.network) |context| if (request.network_partition_key) |partition| {
-                            const origin = try origins.serializedOriginOf(allocator, request.currentUrl());
-                            defer allocator.free(origin);
-                            context.auth_entries.removeMatching(partition, origin, realm, credentials.username, credentials.password);
-                        };
-                    };
-                }
-            }
             if (prompt.source == .proxy) return unansweredProxyChallenge(allocator, request, prompt.response);
             return .{ .response = prompt.response };
         },
@@ -1247,6 +1224,36 @@ pub fn promptAnswered(allocator: Allocator, params: *FetchParams, options: HttpF
             return .{ .authentication_retry = prompt.realm };
         },
     }
+}
+
+/// The server answered `request` with a 401, which had gone out with `sent` as its header
+/// list: the password in it is refused, and is remembered no longer - unless another one has
+/// been given in its place since. An authentication fetch's (`options`), of which the realm
+/// is known, or one that was remembered. Every engine forgets it at the challenge: Chromium's
+/// HttpAuthController::InvalidateRejectedAuthFromCache, Gecko's
+/// nsHttpChannelAuthProvider::GetCredentialsForChallenge ("clearing bad auth cache entry").
+pub fn forgetRefusedPassword(allocator: Allocator, request: *const InternalRequest, options: HttpFetchOptions, sent: []const NetworkRequest.Header) Allocator.Error!void {
+    const context = request.network orelse return;
+    const partition = request.network_partition_key orelse return;
+    // (The author's own is not the browser's.)
+    if (context.auth_entries.isEmpty() or request.header_list.contains("Authorization")) return;
+    const refused = for (sent) |header| {
+        if (std.ascii.eqlIgnoreCase(header.name, "Authorization")) break header.value;
+    } else return;
+    const url = request.currentUrl();
+    const origin = try origins.serializedOriginOf(allocator, url);
+    defer allocator.free(origin);
+    if (options.is_authentication_fetch) if (options.authentication_realm) |realm| {
+        const of_url = if (options.prompted == null) try urlCredentials(allocator, url) else null;
+        defer if (of_url) |its| its.deinit(allocator);
+        const given: Credentials = options.prompted orelse if (of_url) |its| .{ .username = its.username, .password = its.password } else return;
+        return context.auth_entries.removeMatching(partition, origin, realm, given.username, given.password);
+    };
+    const kept = (try context.auth_entries.lookup(allocator, partition, origin, urlPath(url))) orelse return;
+    defer kept.deinit(allocator);
+    const value = try basicValue(allocator, kept.username, kept.password);
+    defer allocator.free(value);
+    if (std.mem.eql(u8, value, refused)) context.auth_entries.removeMatching(partition, origin, kept.realm, kept.username, kept.password);
 }
 
 /// Whether HTTP-network-or-cache fetch will prompt the end user (step
@@ -1532,19 +1539,15 @@ fn appendAuthorization(allocator: Allocator, request: *InternalRequest, authenti
     try appendBasic(allocator, added, credentials.username, credentials.password);
 }
 
-fn appendBasic(allocator: Allocator, added: *std.ArrayListUnmanaged(NetworkRequest.Header), username: []const u8, password: []const u8) !void {
-    return appendBasicNamed(allocator, added, "Authorization", username, password);
-}
-
-/// `name: Basic base64(username:password)` (RFC 7617), its value OWNED by
+/// `Authorization: Basic base64(username:password)`, its value OWNED by
 /// `added`'s list (freed with it).
-fn appendBasicNamed(allocator: Allocator, added: *std.ArrayListUnmanaged(NetworkRequest.Header), name: []const u8, username: []const u8, password: []const u8) !void {
+fn appendBasic(allocator: Allocator, added: *std.ArrayListUnmanaged(NetworkRequest.Header), username: []const u8, password: []const u8) !void {
     const value = try basicValue(allocator, username, password);
     errdefer allocator.free(value);
-    try added.append(allocator, .{ .name = name, .value = value });
+    try added.append(allocator, .{ .name = "Authorization", .value = value });
 }
 
-/// `Basic base64(username:password)`. OWNED.
+/// `Basic base64(username:password)` (RFC 7617). OWNED.
 pub fn basicValue(allocator: Allocator, username: []const u8, password: []const u8) Allocator.Error![]u8 {
     const plain = try std.fmt.allocPrint(allocator, "{s}:{s}", .{ username, password });
     defer allocator.free(plain);

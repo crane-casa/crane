@@ -327,8 +327,11 @@ pub fn formatNavigationEvent(
 
 const PageLogSink = if (browser_cli.page_processes_built_in) devtools.renderer_process.LogSink else void;
 
-/// devtools.renderer_process.Hooks.attach_log: a page's process logs as this one does, and tells it.
-fn attachPageLog(host: *BrowserHost, sink: devtools.renderer_process.LogSink) void {
+/// devtools.renderer_process.Hooks.started: a page's process counts its tabs for its crash
+/// report, and logs as this one does, but tells it.
+fn pageProcessStarted(host: *BrowserHost, tells: ?devtools.renderer_process.LogSink) void {
+    browser_cli.countTabsOf(host);
+    const sink = tells orelse return;
     const allocator = std.heap.c_allocator;
     // For the process's life.
     const logger = allocator.create(Logger) catch return;
@@ -604,7 +607,7 @@ pub fn serveDaemon(allocator: std.mem.Allocator, options: Options, mcp_token: br
                 .user_data_dir = options.user_data_dir,
                 .user_agent = options.user_agent orelse "",
                 .default_host = own_host,
-                .page_processes = if (processes) .{ .keeps_one_ready = true } else null,
+                .page_processes = if (processes) .{ .keeps_one_ready = true, .started = options.page_process } else null,
                 .first_window = browser_cli.firstWindow(&options),
                 .log = if (processes) .{ .context = &logger, .write = writePageLog } else null,
                 .context_config = config,
@@ -840,11 +843,20 @@ fn smokeHotCheck(allocator: std.mem.Allocator) void {
     @call(.never_inline, Bytes.append, .{ &bytes, 'x' }) catch {};
 }
 
+/// Whether every page of this run is a process of its own (`Options.process_per_tab`): asked before
+/// the options are parsed, for the engine's first step comes before the process's first thread.
+fn pagesAreElsewhere(args: std.process.Args) bool {
+    if (comptime !browser_cli.page_processes_built_in) return false;
+    var each = args.iterate();
+    while (each.next()) |arg| if (std.mem.eql(u8, arg, "--process-per-tab")) return true;
+    return false;
+}
+
 pub fn main(init: std.process.Init) !u8 {
     _ = platform.attachSignalStack();
     crash_handler.installSignalHandlers(build_info);
     platform.initializeBeforeThreadCreation();
-    engine.initializeBeforeThreadCreation();
+    if (!pagesAreElsewhere(init.minimal.args)) engine.initializeBeforeThreadCreation();
 
     const io = init.io;
     var stderr_buffer: [1024]u8 = undefined;
@@ -874,7 +886,7 @@ pub fn main(init: std.process.Init) !u8 {
     if (comptime browser_cli.page_processes_built_in) if (rest.len == 1 and std.mem.eql(u8, rest[0], devtools.renderer_process.argument)) {
         crash_handler.setEntry(.page);
         browser_cli.setUpCrashLogOf(.page, init.arena.allocator(), logDirectoryName(channel), reports);
-        devtools.renderer_process.main(std.heap.c_allocator, .{ .attach_log = attachPageLog }) catch |err| {
+        devtools.renderer_process.main(std.heap.c_allocator, .{ .started = pageProcessStarted }) catch |err| {
             try err_out.print("crane: {s} is for crane itself to start: {t}\n", .{ devtools.renderer_process.argument, err });
             try err_out.flush();
             return 2;
@@ -976,7 +988,12 @@ pub fn main(init: std.process.Init) !u8 {
     // starts with it - never a file found beside it or in the current
     // directory, which may be any build's. A build that carries none says
     // why when the process starts.
-    var process = try browser_mod.Process.init(.{});
+    // Where every page has a process of its own the first one's starts beside this one's, which
+    // has no engine to start.
+    if (comptime browser_cli.page_processes_built_in) if (options.process_per_tab) {
+        options.page_process = devtools.remote_renderer.Program.startProcess(.{}) catch null;
+    };
+    var process = try browser_mod.Process.init(.{ .runs_pages = !options.process_per_tab });
     defer process.deinit();
 
     if (options.smoke_crash_script) {

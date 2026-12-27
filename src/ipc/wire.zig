@@ -26,6 +26,7 @@
 //! error its place in its set.
 
 const std = @import("std");
+const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 
 pub const Error = error{ OutOfMemory, Malformed };
@@ -102,13 +103,13 @@ pub const Writer = struct {
                         return self.write(Field, &@field(value.*, name));
                     }
                 }
-                unreachable;
+                invariant.fail(@src(), "a union has one of its tags");
             },
             .error_set => |set| {
                 inline for (comptime set.error_names.?, 0..) |name, place| {
                     if (value.* == @field(anyerror, name)) return self.number(u16, place);
                 }
-                unreachable;
+                invariant.fail(@src(), "an error is one of its set");
             },
             .error_union => |both| if (value.*) |*payload| {
                 try self.raw(&.{1});
@@ -130,6 +131,9 @@ pub const Reader = struct {
     arena: Allocator,
     at: usize = 0,
     depth: u32 = 0,
+    /// The message is the reader's own, to be written to: a `[]u8` stands in it too
+    /// (`decodeIn`).
+    lends: bool = false,
 
     pub fn init(bytes: []const u8, arena: Allocator) Reader {
         return .{ .bytes = bytes, .arena = arena };
@@ -212,7 +216,8 @@ pub const Reader = struct {
                                 @memcpy(copy, bytes);
                                 out.* = copy;
                             } else {
-                                out.* = if (pointer.attrs.@"const") bytes else try self.arena.dupe(u8, bytes);
+                                // (Written through only where `decodeIn` was given bytes that may be.)
+                                out.* = if (pointer.attrs.@"const") bytes else if (self.lends) @constCast(bytes) else try self.arena.dupe(u8, bytes);
                             }
                             return;
                         }
@@ -289,6 +294,16 @@ pub fn encode(allocator: Allocator, comptime T: type, value: T) Allocator.Error!
 /// The one value that `bytes` are, all of them (`Reader` says where it stands).
 pub fn decode(bytes: []const u8, arena: Allocator, comptime T: type) Error!T {
     var reader: Reader = .init(bytes, arena);
+    const value = try reader.take(T);
+    try reader.finish();
+    return value;
+}
+
+/// `decode` of bytes that the value may have for its own: every text of it stands in them, a
+/// `[]u8` too, and nothing long is copied.
+pub fn decodeIn(bytes: []u8, arena: Allocator, comptime T: type) Error!T {
+    var reader: Reader = .init(bytes, arena);
+    reader.lends = true;
     const value = try reader.take(T);
     try reader.finish();
     return value;
@@ -593,4 +608,22 @@ test "writing fails cleanly wherever memory runs out" {
         }
     };
     try testing.checkAllAllocationFailures(testing.allocator, Try.run, .{});
+}
+
+test "a value may stand in its message whole" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const Text = struct { one: []u8, many: [][]u8 };
+    var one = "one".*;
+    var two = "two".*;
+    var many = [_][]u8{ &one, &two };
+    const bytes = try encode(testing.allocator, Text, .{ .one = &two, .many = &many });
+    defer testing.allocator.free(bytes);
+    const said = try decodeIn(bytes, arena.allocator(), Text);
+    try testing.expectEqualStrings("two", said.one);
+    try testing.expectEqualStrings("one", said.many[0]);
+    for ([_][]u8{ said.one, said.many[0], said.many[1] }) |text| {
+        try testing.expect(@intFromPtr(text.ptr) >= @intFromPtr(bytes.ptr) and @intFromPtr(text.ptr) + text.len <= @intFromPtr(bytes.ptr) + bytes.len);
+        text[0] = 'x';
+    }
 }

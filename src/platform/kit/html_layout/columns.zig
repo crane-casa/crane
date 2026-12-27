@@ -1061,7 +1061,10 @@ pub const Filling = struct {
     fn balance(self: *Filling, row: u32, first: u32, last: u32, from: f64, room: f64, count: usize) Allocator.Error!f64 {
         const runner = &self.runner;
         const is_taken = self.used > 1 and self.used >= self.shape.count;
-        var height = @min(room, @max(runner.tallest, evenly(runner.filled.items, self.shape.count)));
+        // (Each column but one has a line less high than in the one, where they are trimmed.)
+        const columns_count: f64 = @floatFromInt(self.shape.count);
+        const trimmed = self.list.most_trimmed * (columns_count - 1) / columns_count;
+        var height = @min(room, @max(runner.tallest, evenly(runner.filled.items, self.shape.count) - trimmed));
         var tries: usize = 0;
         while (true) : (tries += 1) {
             _ = try self.fillRow(row, first, last, height, from, count);

@@ -58,7 +58,9 @@ pub const Service = enum(u16) {
     broadcast_channel,
     blob_urls,
     downloads,
-    /// Shared and service workers, and the message ports that lead out of a process.
+    /// Message ports whose two ends are in two processes.
+    ports,
+    /// Shared and service workers.
     workers,
 
     pub const count = @typeInfo(Service).@"enum".field_names.len;
@@ -166,7 +168,7 @@ pub const Channel = struct {
 
     // -- Calls: under `calling` --------------------------------------------
     calling: std.Io.Mutex = .init,
-    calls: std.AutoHashMapUnmanaged(u64, *Call) = .empty,
+    calls: std.AutoArrayHashMapUnmanaged(u64, *Call) = .empty,
     last_call: u64 = 0,
     answers_nothing: bool = false,
 
@@ -235,6 +237,11 @@ pub const Channel = struct {
     /// End the channel from this side. Any thread; `run` returns soon after.
     pub fn close(self: *Channel) void {
         self.finish(.closed);
+    }
+
+    /// `error.Malformed` of a message that its listener has handed on, as `close`.
+    pub fn refuseMessage(self: *Channel, service: Service) void {
+        self.finish(self.refusedMessage("none of its service's", @backingInt(service)));
     }
 
     pub fn isOver(self: *const Channel) bool {
@@ -420,7 +427,7 @@ pub const Channel = struct {
     fn takeCall(self: *Channel, id: u64) ?*Call {
         lock(&self.calling);
         defer unlock(&self.calling);
-        return (self.calls.fetchRemove(id) orelse return null).value;
+        return (self.calls.fetchSwapRemove(id) orelse return null).value;
     }
 
     // ------------------------------------------------------------------
@@ -433,15 +440,14 @@ pub const Channel = struct {
         const end = self.readAll();
         self.finish(end);
         // The calls first: a listener's end may wait for a thread that stands in one.
-        var left: std.AutoHashMapUnmanaged(u64, *Call) = .empty;
+        var left: std.AutoArrayHashMapUnmanaged(u64, *Call) = .empty;
         {
             lock(&self.calling);
             defer unlock(&self.calling);
             self.answers_nothing = true;
             std.mem.swap(@TypeOf(left), &left, &self.calls);
         }
-        var each = left.valueIterator();
-        while (each.next()) |waiting| waiting.*.settle(error.Gone);
+        for (left.values()) |waiting| waiting.settle(error.Gone);
         left.deinit(self.allocator);
         for (self.listeners) |maybe| if (maybe) |listener| if (listener.over) |over| over(listener.context, self);
     }
@@ -458,11 +464,11 @@ pub const Channel = struct {
             var wants: usize = @sizeOf(Header);
             while (have - at >= @sizeOf(Header)) {
                 const header = std.mem.bytesToValue(Header, buffer[at..][0..@sizeOf(Header)]);
-                if (header.length > max_frame) return self.refusedMessage("longer than any may be");
+                if (header.length > max_frame) return self.refusedMessage("longer than any may be", header.service);
                 wants = @sizeOf(Header) + header.length;
                 if (have - at < wants) break;
                 self.dispatch(header, buffer[at + @sizeOf(Header) ..][0..header.length]) catch |err| switch (err) {
-                    error.Malformed => return self.refusedMessage("none of its service's"),
+                    error.Malformed => return self.refusedMessage("none of its service's", header.service),
                     error.OutOfMemory => return .closed,
                 };
                 at += wants;
@@ -481,8 +487,8 @@ pub const Channel = struct {
         }
     }
 
-    fn refusedMessage(self: *const Channel, what: []const u8) End {
-        log.warn("the {s} said what is no message: {s}", .{ if (self.side == .browser) "page's process" else "browser", what });
+    fn refusedMessage(self: *const Channel, what: []const u8, service: u16) End {
+        log.warn("the {s} said what is no message: {s} ({s})", .{ if (self.side == .browser) "page's process" else "browser", what, if (std.enums.fromInt(Service, service)) |its| @tagName(its) else "no service" });
         return .malformed;
     }
 

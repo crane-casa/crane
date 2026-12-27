@@ -38,6 +38,8 @@ const browser_mod = @import("browser");
 const Browser = browser_mod.Browser;
 const Context = browser_mod.Context;
 
+const BrowserSideEnd = @import("browser_side_end.zig").BrowserSideEnd;
+const WorkerHomes = @import("browser_side_end.zig").WorkerHomes;
 const test_harness = @import("test_harness.zig");
 const testdriver_client = @import("testdriver_client.zig");
 const test_parser = @import("test_parser.zig");
@@ -48,6 +50,7 @@ const clock = @import("clock");
 /// The JavaScript engine, for one operation: abortRunningScript at a run's
 /// ceiling (script_deadline.zig), when the engine has it.
 const engine = @import("engine");
+const cookiestore = @import("cookiestore");
 const runtime = @import("runtime");
 const dom = @import("dom");
 /// The shared workers' manager (html.worker_host.SharedWorkerManager), for
@@ -100,6 +103,10 @@ pub const WptBrowser = struct {
     /// (tools/browser_cli.zig defaultProfile): in memory, as with crane's
     /// --isolated. This holds it, as the Browser does, and lets it go last.
     profile: *browser_mod.Profile,
+    /// Where the Browser asks for what is in `profile`; null: it has it.
+    side_end: ?*BrowserSideEnd = null,
+    /// And where its shared workers are then.
+    worker_homes: ?*WorkerHomes = null,
     /// WPT root directory for loading scripts
     wpt_root: []const u8,
     /// wptrunner's executors/test-wait.js with its class name filled in
@@ -123,6 +130,17 @@ pub const WptBrowser = struct {
     /// Browser poisons the platform objects' freed state too
     /// (BrowserConfig.poison_freed_state).
     pub fn init(allocator: std.mem.Allocator, wpt_root: []const u8, poison_freed_state: bool) !*WptBrowser {
+        return initWith(allocator, wpt_root, .{ .poison_freed_state = poison_freed_state });
+    }
+
+    pub const Make = struct {
+        poison_freed_state: bool,
+        /// What the page shares with others is asked for over a channel, as crane's pages
+        /// ask that have a process each (browser_side_end.zig).
+        process_per_tab: bool = false,
+    };
+
+    pub fn initWith(allocator: std.mem.Allocator, wpt_root: []const u8, make: Make) !*WptBrowser {
         const self = try allocator.create(WptBrowser);
         errdefer allocator.destroy(self);
 
@@ -166,14 +184,20 @@ pub const WptBrowser = struct {
         // crosses goes from one to the other (GitHub #1823).
         const profile = try browser_mod.Profile.create(allocator, .{ .enable_test_utils = true });
         errdefer profile.release();
-        const browser_instance = try Browser.init(allocator, .{
+        var browser_config: browser_mod.BrowserConfig = .{
             .profile = profile,
             .ca_bundle_path = ca,
-            .poison_freed_state = poison_freed_state,
+            .poison_freed_state = make.poison_freed_state,
             .enable_test_utils = true,
             .downloads = .{ .max_files = std.math.maxInt(u32) },
             .address_space_overrides = wpt_address_spaces,
-        });
+        };
+        const side_end: ?*BrowserSideEnd = if (make.process_per_tab) try .start(allocator, profile, browser_config) else null;
+        errdefer if (side_end) |end| end.stop();
+        const worker_homes: ?*WorkerHomes = if (make.process_per_tab) try .start(allocator, profile, browser_config) else null;
+        errdefer if (worker_homes) |homes| homes.stop();
+        if (side_end) |end| browser_config = end.configOf(browser_config);
+        const browser_instance = try Browser.init(allocator, browser_config);
         errdefer browser_instance.deinit();
         // The production configuration only: the Browser's general memory is
         // its heap's (BrowserConfig.general_memory = .crane, allocator-
@@ -183,11 +207,14 @@ pub const WptBrowser = struct {
 
         const client = try testdriver_client.Client.create(allocator, browser_instance);
         errdefer client.destroy();
+        if (side_end != null) client.remote.cookies = profile.scope.existing(cookiestore.CookieJar);
 
         self.* = WptBrowser{
             .allocator = allocator,
             .browser = browser_instance,
             .profile = profile,
+            .side_end = side_end,
+            .worker_homes = worker_homes,
             .wpt_root = try allocator.dupe(u8, wpt_root),
             .tests_run = 0,
             .client = client,
@@ -210,6 +237,12 @@ pub const WptBrowser = struct {
         self.resume_js = self.loadWptScript("tools/wptrunner/wptrunner/executors/testharness_webdriver_resume.js") catch null;
 
         return self;
+    }
+
+    /// The cookies of what it runs: the Browser's, which are its Profile's, whichever end of a
+    /// channel that is at.
+    fn cookies(self: *WptBrowser) *cookiestore.CookieJar {
+        return if (self.side_end != null) self.profile.scope.existing(cookiestore.CookieJar).? else self.browser.cookie_jar;
     }
 
     /// WPT's window for the file's fresh top-level traversable, before its
@@ -366,8 +399,10 @@ pub const WptBrowser = struct {
         if (self.test_wait_js) |js| self.allocator.free(js);
         if (self.resume_js) |js| self.allocator.free(js);
         self.allocator.free(self.wpt_root);
-        const downloads: ?[]u8 = if (self.browser.scope.existing(html.downloads.Store)) |store| if (store.temporary) |folder| self.allocator.dupe(u8, folder) catch null else null else null;
+        const downloads: ?[]u8 = if (self.profile.scope.existing(html.downloads.Store)) |store| if (store.temporary) |folder| self.allocator.dupe(u8, folder) catch null else null else null;
         self.browser.deinit();
+        if (self.worker_homes) |homes| homes.stop();
+        if (self.side_end) |end| end.stop();
         self.profile.release();
         if (downloads) |folder| {
             host.cwd().deleteTree(host.io(), folder) catch {};
@@ -494,7 +529,7 @@ pub const WptBrowser = struct {
 
         // Each test file starts with an empty cookie jar, no permission
         // override and an empty clipboard, as runTest's do.
-        self.browser.cookie_jar.clear();
+        self.cookies().clear();
         resetPermissions(self.browser.scope);
         emptyClipboard(self.browser.scope);
 
@@ -603,7 +638,7 @@ pub const WptBrowser = struct {
         var phase: ?clock.Timer = clock.Timer.start();
 
         self.closeOldWindows();
-        self.browser.cookie_jar.clear();
+        self.cookies().clear();
         resetPermissions(self.browser.scope);
         emptyClipboard(self.browser.scope);
         try self.browser.navigateWithOptions(test_url, .window, .{ .skip_load = true });

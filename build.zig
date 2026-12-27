@@ -28,6 +28,7 @@ const configure_absence = @import("tools/configure_absence.zig");
 const counted_bar = @import("tools/counted_bar.zig");
 const thread_local_size_scope = @import("tools/thread_local_size_scope.zig");
 const crane_channel = @import("tools/crane_channel.zig");
+const runner_globals = @import("tools/runner_globals.zig");
 
 /// Crane's version: build.zig.zon's `.version`, the one place it is written
 /// (docs/releasing.md, "Versions"). Everything Crane states as its version
@@ -422,6 +423,8 @@ const TestLaunch = struct {
     /// with `TestSelection`: runtime input directory walks record each listed
     /// directory here so Zig's configure cache stays valid (`check-configure-cache`).
     inputs: *ConfigureInputs,
+    /// The global variables that the runners compare (`useCraneTestRunner`).
+    globals: *RunnerGlobals,
     /// -Dtest-filter=PATTERN, repeatable: run-time test selection. Each is
     /// passed to every suite's launcher as `--filter=` (a test runs when any
     /// pattern matches its whole name, `*` any run of characters;
@@ -436,6 +439,39 @@ const TestLaunch = struct {
 };
 
 const FilterNote = struct { run: *std.Build.Step.Run, suite: []const u8, note: std.Build.LazyPath };
+
+/// The global variables of src/ which the runner of a test executable compares
+/// before and after each test (`useCraneTestRunner`, tools/runner_globals.zig):
+/// lint-global-state's inventory, read once, and which of its variables some
+/// executable has been given.
+const RunnerGlobals = struct {
+    variables: []const runner_globals.Variable,
+    given: []bool,
+
+    const inventory = "tools/global_state_baseline.txt";
+
+    fn read(b: *std.Build, inputs: *ConfigureInputs) *RunnerGlobals {
+        inputs.file(b, inventory);
+        const text = b.root.root_dir.handle.readFileAlloc(b.graph.io, inventory, b.allocator, .limited(1 << 20)) catch |err|
+            std.debug.panic("build.zig: cannot read {s}, the global variables that test runners compare: {t}", .{ inventory, err });
+        const globals = b.allocator.create(RunnerGlobals) catch @panic("OOM");
+        const variables = runner_globals.parse(b.allocator, text) catch @panic("OOM");
+        globals.* = .{ .variables = variables, .given = b.allocator.alloc(bool, variables.len) catch @panic("OOM") };
+        @memset(globals.given, false);
+        return globals;
+    }
+
+    /// Fails `step` where a variable lies under no module root that a test
+    /// executable imports, though a runner may read it: no test would ever say
+    /// that it was left changed. Asked once every suite exists.
+    fn check(globals: *const RunnerGlobals, b: *std.Build, step: *std.Build.Step) void {
+        const lost = runner_globals.lost(b.allocator, globals.variables, globals.given) catch @panic("OOM");
+        if (lost.len > 0) step.dependOn(&b.addFail(b.fmt(
+            "{d} global variables of {s} are in no test executable, so no test runner compares them: a suite has to import the root.zig of their directory, or tools/runner_globals.zig (never_read) says why none may:{s}",
+            .{ std.mem.count(u8, lost, "\n"), inventory, lost },
+        )).step);
+    }
+};
 
 /// `zig build test-verify` (the approved test plan, section 6: Gecko's
 /// test-verify, Chromium's 20x, WebKit's 10x): every test of each named
@@ -602,7 +638,7 @@ fn addSuiteRunWith(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
     // Whether this executable can run the many-Browsers variant's busy
     // Browser: -Dmany-browsers, and it links the engine and the browser module. The
     // others run as usual under -Dmany-browsers, and say nothing about it.
-    const many_browsers = useCraneTestRunner(b, test_exe, launch.engine, name, config.state_checks, config.standalone_runtime, groups, launch.many_browsers, launch.log_level);
+    const many_browsers = useCraneTestRunner(b, test_exe, launch.engine, launch.globals, name, config.state_checks, config.standalone_runtime, groups, launch.many_browsers, launch.log_level);
     const run = b.addRunArtifact(launch.launcher);
     run.setName(b.fmt("test {s}", .{name}));
     // The build runner speaks the test-runner protocol to the launcher.
@@ -914,9 +950,9 @@ fn addGroupArgs(b: *std.Build, run: *std.Build.Step.Run, launch: *const TestLaun
 /// it may read - every import whose root is a `src/<dir>/root.zig`, keyed by
 /// that directory - and the engine only where the root module links it.
 /// Zig gives a custom test runner a copy of the root module's imports, so
-/// the runner's `@import("dom")` is the executable's own dom. And
-/// tools/global_state_baseline.txt, lint-global-state's inventory, from which
-/// the runner makes its table of global variables.
+/// the runner's `@import("dom")` is the executable's own dom. And of
+/// lint-global-state's inventory it names the variables that lie under those
+/// directories (`globals`), which the runner compares.
 ///
 /// `many_browsers` (-Dmany-browsers): the runner may run the busy Browser of
 /// the many-Browsers variant (tests/test_runner/neighbour.zig) - `browser`,
@@ -1374,8 +1410,8 @@ fn appendMaker(b: *std.Build, file: std.Build.LazyPath, steps: *std.ArrayList(*s
 
 /// Every unoptimized program of the build whose target needs it is compiled
 /// with a section for each of its functions (kit_build.zig
-/// `sectionPerFunction`, GitHub #935): the test executables, and the programs
-/// that share their code. Called once every program exists.
+/// `sectionPerFunction`, GitHub #935, #1900): the test executables, and the
+/// programs that share their code. Called once every program exists.
 fn giveFunctionsTheirSections(b: *std.Build) void {
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var stack: std.ArrayList(*std.Build.Step) = .empty;
@@ -1518,7 +1554,8 @@ fn claimMemory(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.E
             if (names) 18_000 else 13_000
         else if (program.kind == .lib)
             11_000 // the engine's archives are in it
-        else if (names) 7_000 else 6_000;
+            // The one program of `-Dtest-binaries=engine` took 7,900 with its names.
+        else if (names) 9_500 else 6_000;
         step.max_rss = megabytes * 1_000_000;
     }
 }
@@ -1909,11 +1946,10 @@ fn checkCrossLinks(b: *std.Build, check: *std.Build.Step, roots: []const []const
     )).step);
 }
 
-fn useCraneTestRunner(b: *std.Build, test_exe: *std.Build.Step.Compile, engine: *const engine_build.Engine, name: []const u8, checks: StateChecks, standalone: StandaloneRuntime, members: []const SuiteGroup, many_browsers: bool, log_level: ?std.log.Level) bool {
+fn useCraneTestRunner(b: *std.Build, test_exe: *std.Build.Step.Compile, engine: *const engine_build.Engine, globals: *RunnerGlobals, name: []const u8, checks: StateChecks, standalone: StandaloneRuntime, members: []const SuiteGroup, many_browsers: bool, log_level: ?std.log.Level) bool {
     const root = test_exe.root_module;
     const wf = b.addWriteFiles();
     _ = wf.addCopyDirectory(b.path("tests/test_runner"), "", .{ .include_extensions = &.{".zig"} });
-    _ = wf.addCopyFile(b.path("tools/global_state_baseline.txt"), "global_state_baseline.txt");
     // A copy: a suite may hold tools/crash_handler.zig's module, which has the
     // file itself.
     _ = wf.addCopyFile(b.path("tools/engine_checks.zig"), "engine_checks.zig");
@@ -1965,6 +2001,7 @@ fn useCraneTestRunner(b: *std.Build, test_exe: *std.Build.Step.Compile, engine: 
     }
     var has_dom = false;
     var has_runtime = false;
+    var roots: std.ArrayList(runner_globals.Root) = .empty;
     outer: for (dirs.items) |entry| {
         const counters = (std.mem.eql(u8, entry.name, "dom") and std.mem.eql(u8, entry.dir, "src/dom/")) or
             (std.mem.eql(u8, entry.name, "runtime") and std.mem.eql(u8, entry.dir, "src/runtime/"));
@@ -1972,10 +2009,12 @@ fn useCraneTestRunner(b: *std.Build, test_exe: *std.Build.Step.Compile, engine: 
             if (other.dir.len > entry.dir.len and std.mem.startsWith(u8, other.dir, entry.dir)) continue :outer;
         };
         w.print("    .{{ \"{s}\", @import(\"{s}\") }},\n", .{ entry.dir, entry.name }) catch @panic("OOM");
+        roots.append(b.allocator, .{ .directory = entry.dir, .import = entry.name }) catch @panic("OOM");
         if (std.mem.eql(u8, entry.name, "dom") and std.mem.eql(u8, entry.dir, "src/dom/")) has_dom = true;
         if (std.mem.eql(u8, entry.name, "runtime") and std.mem.eql(u8, entry.dir, "src/runtime/")) has_runtime = true;
     }
     w.writeAll("};\n\n") catch @panic("OOM");
+    runner_globals.write(w, globals.variables, roots.items, globals.given) catch @panic("OOM");
     w.print("pub const dom: ?type = {s};\n", .{if (has_dom) "@import(\"dom\")" else "null"}) catch @panic("OOM");
     w.print("pub const runtime: ?type = {s};\n", .{if (has_runtime) "@import(\"runtime\")" else "null"}) catch @panic("OOM");
     const has_engine = root.import_table.get("engine") != null and engine.isLinkedInto(root);
@@ -3085,7 +3124,7 @@ fn addAloneCheck(
     const name = builder.fmt("{s}-alone", .{dir_name});
     const exe = makeTestExe(builder, empty, name, target, modules, runs_engine, launch, engine_link);
     const config = suiteConfig(launch.engine, dir_name);
-    _ = useCraneTestRunner(builder, exe, launch.engine, name, config.state_checks, config.standalone_runtime, &.{}, false, launch.log_level);
+    _ = useCraneTestRunner(builder, exe, launch.engine, launch.globals, name, config.state_checks, config.standalone_runtime, &.{}, false, launch.log_level);
     linkCheck(exe);
     check.dependOn(&exe.step);
 }
@@ -3117,7 +3156,7 @@ fn addTestCompileCheck(
 ) *std.Build.Step {
     const exe = makeTestExe(builder, root, builder.fmt("{s}-check", .{name}), target, modules, false, launch, .{ .engine = launch.engine });
     const config = suiteConfig(launch.engine, name);
-    _ = useCraneTestRunner(builder, exe, launch.engine, name, config.state_checks, config.standalone_runtime, &.{}, false, launch.log_level);
+    _ = useCraneTestRunner(builder, exe, launch.engine, launch.globals, name, config.state_checks, config.standalone_runtime, &.{}, false, launch.log_level);
     return &exe.step;
 }
 
@@ -4244,6 +4283,9 @@ pub fn build(b: *std.Build) void {
         });
         const launcher_fixture_options = b.addOptions();
         launcher_fixture_options.addOptionPath("path", launcher_fixture.getEmittedBin());
+        const configure_inputs = b.allocator.create(ConfigureInputs) catch @panic("OOM");
+        configure_inputs.* = .{};
+        const compared_globals: *RunnerGlobals = .read(b, configure_inputs);
         // The Crane test runner's state check, failing, over tests that each
         // leave one kind of state behind (tests/test_runner_fixture/): run as
         // real processes by child.zig's tests, which read each test's
@@ -4261,7 +4303,7 @@ pub fn build(b: *std.Build) void {
                 },
             }),
         });
-        _ = useCraneTestRunner(b, state_fixture, &engine, "test_state_fixture", .fail, .per_test, &.{}, false, test_log_level);
+        _ = useCraneTestRunner(b, state_fixture, &engine, compared_globals, "test_state_fixture", .fail, .per_test, &.{}, false, test_log_level);
         launcher_fixture_options.addOptionPath("state_path", state_fixture.getEmittedBin());
         // A joined executable as -Dtest-binaries=engine makes one (tests/
         // test_runner_fixture/joined_fixture.zig): two members, "start."
@@ -4281,7 +4323,7 @@ pub fn build(b: *std.Build) void {
                 },
             }),
         });
-        _ = useCraneTestRunner(b, joined_fixture, &engine, "test_joined_fixture", .fail, .per_test, &.{
+        _ = useCraneTestRunner(b, joined_fixture, &engine, compared_globals, "test_joined_fixture", .fail, .per_test, &.{
             .{ .prefix = "start.", .config = .{ .standalone_runtime = .process_start }, .plain = false },
             .{ .prefix = "held.", .config = .{}, .plain = false },
         }, false, test_log_level);
@@ -4301,7 +4343,7 @@ pub fn build(b: *std.Build) void {
                 .link_libc = true,
             }),
         });
-        _ = useCraneTestRunner(b, poison_fixture, &engine, "test_poison_fixture", .fail, .per_test, &.{}, false, test_log_level);
+        _ = useCraneTestRunner(b, poison_fixture, &engine, compared_globals, "test_poison_fixture", .fail, .per_test, &.{}, false, test_log_level);
         launcher_fixture_options.addOptionPath("poison_path", poison_fixture.getEmittedBin());
         // What a test build reads of the held-loop variant (tests/
         // test_runner_fixture/held_loop_fixture.zig; GitHub #1447).
@@ -4312,7 +4354,7 @@ pub fn build(b: *std.Build) void {
                 .target = target,
             }),
         });
-        _ = useCraneTestRunner(b, held_fixture, &engine, "test_held_loop_fixture", .fail, .per_test, &.{}, false, test_log_level);
+        _ = useCraneTestRunner(b, held_fixture, &engine, compared_globals, "test_held_loop_fixture", .fail, .per_test, &.{}, false, test_log_level);
         launcher_fixture_options.addOptionPath("held_loop_path", held_fixture.getEmittedBin());
         // A test that races, built with ThreadSanitizer: child.zig's tests
         // check that the launcher's TSAN_OPTIONS make the race a crash of
@@ -4368,7 +4410,7 @@ pub fn build(b: *std.Build) void {
                 }),
             });
             tests_engine_link.into(b, many_fixture.root_module);
-            _ = useCraneTestRunner(b, many_fixture, &engine, "test_many_browsers_fixture", .fail, .per_test, &.{}, true, test_log_level);
+            _ = useCraneTestRunner(b, many_fixture, &engine, compared_globals, "test_many_browsers_fixture", .fail, .per_test, &.{}, true, test_log_level);
             launcher_fixture_options.addOptionPath("many_browsers_path", many_fixture.getEmittedBin());
             // Under -Dsanitize-thread the fixture shares the tests'
             // instrumented modules: child.zig's tests run it as the launcher
@@ -4445,11 +4487,8 @@ pub fn build(b: *std.Build) void {
                 break :filter_notes list;
             },
             .verify = testVerifySelection(b, build_probe),
-            .inputs = inputs: {
-                const tracked = b.allocator.create(ConfigureInputs) catch @panic("OOM");
-                tracked.* = .{};
-                break :inputs tracked;
-            },
+            .inputs = configure_inputs,
+            .globals = compared_globals,
             .filters = b.option([]const []const u8, "test-filter", "Run only the tests this pattern matches (repeatable: any of them): the whole test name, `*` any run of characters - names start with the file's stem, so 'mutation_test*' is a file and '*removes*' any name holding 'removes'. Selected at run time: nothing recompiles, and a suite with no match runs nothing") orelse &.{},
         };
         break :launch l;
@@ -4506,6 +4545,24 @@ pub fn build(b: *std.Build) void {
         addTestVerify(b, launch, poisoning_tests, "test_runner-poisoning", "tests/test_runner", &.{"poisoning.zig"});
         if (spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) test_step.dependOn(&run_poisoning_tests.step);
         b.top_level_steps.get("test-launcher").?.step.dependOn(&run_poisoning_tests.step);
+    }
+
+    // The table that std.debug follows a stack by (tests/test_runner/
+    // unwind_table.zig): made as std.debug makes it, for this very program,
+    // and given to it by the Crane test runner before the first test.
+    {
+        const table_tests = b.addTest(.{
+            .name = "test_runner-unwind_table",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tests/test_runner/unwind_table.zig"),
+                .target = target,
+                .optimize = optimize,
+            }),
+        });
+        const run_table_tests = addSuiteRun(b, launch, table_tests, "test_runner-unwind_table", null);
+        addTestVerify(b, launch, table_tests, "test_runner-unwind_table", "tests/test_runner", &.{"unwind_table.zig"});
+        if (spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) test_step.dependOn(&run_table_tests.step);
+        b.top_level_steps.get("test-launcher").?.step.dependOn(&run_table_tests.step);
     }
 
     // What -Dtarget can build without running anything there: the artifacts
@@ -4757,6 +4814,10 @@ pub fn build(b: *std.Build) void {
             .{ .name = "enums", .module = testing_graph.enums },
             // tests/dom/hr_time_coarsen_exactness_test.zig: the coarsening grid's exact arithmetic.
             .{ .name = "hr_time", .module = testing_graph.hr_time },
+            // tests/dom/broadcast_away_test.zig: two processes' BroadcastChannels.
+            .{ .name = "ipc", .module = testing_graph.ipc },
+            .{ .name = "platform", .module = testing_graph.platform },
+            .{ .name = "file", .module = testing_graph.file },
         };
         // runs_engine = true: tests/dom/mutation_test.zig calls dom.mutation.insert
         // and .adopt, and src/dom/mutation.zig reaches the NodeList, Range and
@@ -5042,6 +5103,8 @@ pub fn build(b: *std.Build) void {
             .{ .name = "infra", .module = testing_graph.infra },
             .{ .name = "runtime", .module = testing_graph.runtime },
             .{ .name = "platform", .module = testing_graph.platform },
+            // The downloads of a page that is a process of its own (download_channel_test.zig), and its locks (web_locks_away_test.zig).
+            .{ .name = "ipc", .module = testing_graph.ipc },
             // The engine protocol html already reaches, for tests whose host
             // makes an agent and a realm (the worker-thread tests).
             .{ .name = "engine", .module = testing_graph.engine },
@@ -5073,6 +5136,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "host", .module = testing_graph.host },
             .{ .name = "clock", .module = testing_graph.clock },
             .{ .name = "service_worker", .module = testing_graph.service_worker },
+            .{ .name = "ipc", .module = testing_graph.ipc },
             .{ .name = "storage", .module = testing_graph.storage },
             .{ .name = "html", .module = testing_graph.html },
             .{ .name = "html_core", .module = testing_graph.html_core },
@@ -5355,6 +5419,8 @@ pub fn build(b: *std.Build) void {
             .{ .name = "host", .module = testing_graph.host },
             .{ .name = "clock", .module = testing_graph.clock },
             .{ .name = "permissions", .module = testing_graph.permissions },
+            .{ .name = "ipc", .module = testing_graph.ipc },
+            .{ .name = "platform", .module = testing_graph.platform },
         };
         addTestFilesFromDir(b, test_step, "tests/permissions", target, &permissions_imports, false, test_selection) catch |err| {
             std.debug.print("Warning: Failed to add permissions test files: {}\n", .{err});
@@ -5376,6 +5442,7 @@ pub fn build(b: *std.Build) void {
             // infra.tombstones: the slot counts of storage's long-lived maps.
             .{ .name = "infra", .module = testing_graph.infra },
             .{ .name = "platform", .module = testing_graph.platform },
+            .{ .name = "ipc", .module = testing_graph.ipc },
         };
         if (addTestFilesFromDirCompile(b, test_step, "tests/storage", target, &storage_imports, false, test_selection) catch |err| blk: {
             std.debug.print("Warning: Failed to add storage test files: {}\n", .{err});
@@ -7043,7 +7110,7 @@ pub fn build(b: *std.Build) void {
             const alone_name = "mcp_flags_test-alone";
             const alone = makeTestExe(b, b.path("tests/cli/mcp_flags_test.zig"), alone_name, target, &cli_test_imports, true, test_selection.launch, test_selection.engine_link);
             const alone_config = suiteConfig(test_selection.launch.engine, "tests-cli");
-            _ = useCraneTestRunner(b, alone, test_selection.launch.engine, alone_name, alone_config.state_checks, alone_config.standalone_runtime, &.{}, false, test_selection.launch.log_level);
+            _ = useCraneTestRunner(b, alone, test_selection.launch.engine, test_selection.launch.globals, alone_name, alone_config.state_checks, alone_config.standalone_runtime, &.{}, false, test_selection.launch.log_level);
             // Linked, not only analyzed: a compile whose binary nothing asks
             // for runs with -fno-emit-bin and never reaches the linker - the
             // first form of this check passed with the fix removed for that
@@ -7247,6 +7314,10 @@ pub fn build(b: *std.Build) void {
             .{ .name = "html_full", .module = testing_graph.html },
             .{ .name = "dom", .module = testing_graph.dom },
             .{ .name = "browser", .module = testing_graph.browser },
+            // The channel to the browser's end of what pages share, and the platform's stream
+            // under it (browser_side_end.zig).
+            .{ .name = "ipc", .module = testing_graph.ipc },
+            .{ .name = "platform", .module = testing_graph.platform },
             .{ .name = "cookiestore", .module = testing_graph.cookiestore },
             .{ .name = "permissions", .module = testing_graph.permissions },
             .{ .name = "credentials", .module = testing_graph.credentials },
@@ -7999,6 +8070,14 @@ pub fn build(b: *std.Build) void {
     }) });
     test_step.dependOn(&addSuiteRun(b, launch, test_suites_tests, "tools-test_suites", null).step);
 
+    // tools/runner_globals.zig: which global variables each test executable's
+    // runner compares (RunnerGlobals), std-only.
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/runner_globals.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    }) }), "tools-runner_globals", null).step);
+
     // tools/lint_steps.zig: which steps `lints` must run (checkLints), std-only.
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("tools/lint_steps.zig"),
@@ -8317,7 +8396,7 @@ pub fn build(b: *std.Build) void {
         .name = "configurations_agree",
         .root_module = configurations_agree_module,
     });
-    const suite_facts_step = b.step("check-suite-facts", "Check that what a test executable is told about the engine and the busy Browser is the same with and without -Dsanitize-thread (configures only; nothing is built)");
+    const suite_facts_step = b.step("check-suite-facts", "Check that what a test executable is told about the engine and the busy Browser is the same with and without -Dsanitize-thread, and that some test executable compares each global variable of src/ (configures only; nothing is built)");
     // An engine that cannot be built links into nothing: there is no fact to
     // compare.
     if (engine.unavailable == null) {
@@ -9958,6 +10037,7 @@ pub fn build(b: *std.Build) void {
     // suite has been added - when no -Dspec or -Dtest-file skipped some.
     if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) {
         checkEveryTestDirectoryIsASuite(b, test_selection.suite_dirs.items, test_selection.inputs);
+        launch.globals.check(b, suite_facts_step);
     }
     failUnheldTestFile(b, test_selection, spec_filter, &.{ test_step, eventsource_test_step, test_browser_step, test_c_abi_step });
     // test-launch and check-tests take the file's suite whatever step it
@@ -10497,6 +10577,8 @@ fn addWptRunner(b: *std.Build, which: runner_build_mode.RunnerBuild, config: run
         .{ .name = "infra", .module = graph.infra },
         // Browser module for single-isolate WPT execution
         .{ .name = "browser", .module = graph.browser },
+        // The channel to the browser's end of what pages share (browser_side_end.zig)
+        .{ .name = "ipc", .module = graph.ipc },
         // WebIDL module for Optional type wrappers
         .{ .name = "webidl", .module = graph.webidl },
         // Dictionaries module for Event init dictionaries
@@ -12036,12 +12118,14 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     ipc_mod.addImport("platform", platform_mod);
     fetch_mod.addImport("ipc", ipc_mod);
     cookiestore_mod.addImport("ipc", ipc_mod);
+    storage_mod.addImport("ipc", ipc_mod);
     compression_mod.addImport("platform", platform_mod);
     fetch_mod.addImport("platform", platform_mod);
     // A profile directory's HTTP cache commits on storage's commit timer
     // (fetch/cache/persistence.zig).
     fetch_mod.addImport("storage", storage_mod);
     dom_mod.addImport("platform", platform_mod);
+    dom_mod.addImport("ipc", ipc_mod);
     storage_mod.addImport("platform", platform_mod);
     // A scope with no Browser (a unit test's, the standalone one) reserves
     // its heap at its first object with the platform's address space
@@ -12113,6 +12197,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     });
     // Import html_core as a module (not file import) to avoid file ownership conflicts
     html_mod.addImport("html_core", html_core_mod);
+    html_mod.addImport("ipc", ipc_mod); // the downloads and the locks of a page that is a process of its own (GitHub #691)
     // Interface access for script execution files (now in src/html/)
     html_mod.addImport("interfaces", interfaces_mod);
     html_mod.addImport("runtime", runtime_mod);
@@ -12212,6 +12297,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     service_worker_mod.addImport("runtime", runtime_mod);
     service_worker_mod.addImport("engine", engine_mod);
     service_worker_mod.addImport("platform", platform_mod);
+    service_worker_mod.addImport("ipc", ipc_mod);
     service_worker_mod.addImport("html", html_mod);
     service_worker_mod.addImport("html_core", html_core_mod);
     service_worker_mod.addImport("fetch", fetch_mod);
@@ -12250,6 +12336,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
 
     // Add permissions to impls for navigator.permissions implementation
     permissions_mod.addImport("runtime", runtime_mod);
+    permissions_mod.addImport("ipc", ipc_mod);
     impls_mod.addImport("permissions", permissions_mod);
 
     // Credential Management and Web Authentication (src/credentials; lane
@@ -12300,6 +12387,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     browser_mod.addImport("html", html_mod);
     // The platform protocol: the Browser's platform state, clock and seed.
     browser_mod.addImport("platform", platform_mod);
+    browser_mod.addImport("permissions", permissions_mod);
     // A page's process: what the browser keeps of one (page_process.zig).
     browser_mod.addImport("ipc", ipc_mod);
     // A navigation's URL string is parsed and serialized before it is fetched.

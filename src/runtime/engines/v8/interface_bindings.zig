@@ -1832,6 +1832,21 @@ pub fn wrapperIsBornChanged(interface_name: []const u8) bool {
     return wrapperFactsOf(interface_name).born_changed;
 }
 
+/// The members that a page has only while its tab emulates touch or a phone (codegen's `emulated_properties`), on the objects of a realm that
+/// is there already: Window's on its global, every other interface's on its prototype. In the realm.
+pub fn installEmulatedProperties(isolate: *v8.Isolate, context: *v8.Context, global: *v8.Object) void {
+    @setEvalBranchQuota(10_000_000);
+    Window.installEmulatedProperties(context, global);
+    inline for (@typeInfo(interfaces).@"struct".decl_names) |decl_name| {
+        const T = @field(interfaces, decl_name);
+        // hasdecl: what is no interface of codegen's has no `Meta`, and nothing to install.
+        if (@typeInfo(T) != .@"struct" or !@hasDecl(T, "Meta")) continue;
+        // hasdecl: T is a generated interface or a mixin's; codegen writes both as `pub const` (writer.zig).
+        if (comptime !@hasDecl(T, "emulated_properties") or T.Meta.is_mixin or T == interfaces.Window) continue;
+        V8Interface(T).emulateOnPrototype(isolate, context);
+    }
+}
+
 /// Give `object`, a new wrapper of the interface named `interface_name`, the
 /// unforgeable members whose exposure the realm decides (they cannot be on
 /// the isolate's shared template). Whether the interface has any.

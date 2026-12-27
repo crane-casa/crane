@@ -142,7 +142,7 @@ pub const BrowserConfig = struct {
     /// In a page's process (GitHub #691): where the Browser asks for what the pages of a
     /// browser context share, and the browser's process has. With it there is no
     /// Profile here. BORROWED for the Browser's life.
-    away: ?Away = null,
+    away: ?@import("shared_state.zig").Away = null,
     /// The Browser's profile directory (docs/instances.md): its stores
     /// persist under it, and it is the Browser's alone while it lives - a
     /// second live Browser given the same directory fails to start with
@@ -292,11 +292,6 @@ pub const BrowserConfig = struct {
     pub const HttpCacheConfig = NetworkContext.HttpCacheConfig;
     /// One of `address_space_overrides`.
     pub const AddressSpaceOverride = @import("fetch").network.address_space.Override;
-
-    pub const Away = struct {
-        cookies: *cookiestore.CookieChannel,
-        network: *@import("fetch").network.NetworkChannel,
-    };
 
     /// `focus`: every tab has system focus, or only the active one.
     pub const FocusModel = enum { every_tab, active_tab };
@@ -645,6 +640,8 @@ pub const Browser = struct {
             // A Profile's Browser opens no directory: its stores are the Profile's.
             .profile_dir = if (config.profile == null) if (config.profile_dir) |dir| platform.Str.from(dir) else null else null,
             .preferences = config.preferences,
+            // In a page's process the browser's says it (devtools/remote_renderer.zig).
+            .watches_memory = config.away == null,
         }, platform_events.eventSink()) catch |err| return switch (err) {
             // Another live Browser holds the profile directory.
             error.Busy => error.ProfileInUse,
@@ -860,16 +857,28 @@ pub const Browser = struct {
         // its shared local storage, for the storage event (lane conc1 B3;
         // dom.storage_events): on its window thread, through its loop's
         // sink, from before any realm can change the storage until its end.
-        if (config.profile != null) {
+        // In a page's process it is the browser's process that tells of them.
+        if (config.profile != null or config.away != null) {
             const user_agent_storage = try scope.of(@import("storage").UserAgentStorage);
+            if (config.away) |away| away.local_storage.serve(user_agent_storage);
             if (user_agent_storage.shared) (try scope.of(@import("dom").storage_events.Relay)).hearIn(user_agent_storage, scope, event_loop.taskSink());
+        }
+        if (config.away) |away| {
+            away.permissions.serve(try scope.of(@import("permissions").BrowserStore));
+            try away.broadcast_channels.serve(try scope.of(@import("dom").broadcast_channels.Registry));
+            away.web_locks.serve(try scope.of(@import("html").web_locks.Registry));
+            away.blob_urls.serve(try scope.of(@import("dom").browser_state.BlobURLStore));
+            away.shared_workers.serve(try scope.of(@import("html").worker_host.SharedWorkerManager), scope, event_loop.taskSink(), event_loop.timerInterface());
         }
         // The Browser's network: its connections, its TLS options, its
         // WebSocket gate - every request of its realms carries it. A
         // Profile's when the Browser shares one, configured at the start
         // (`init`, lane conc1 B5b).
         const network = try scope.of(@import("fetch").network.NetworkContext);
-        if (config.away) |away| network.channel = away.network;
+        if (config.away) |away| {
+            network.channel = away.network;
+            away.cache_storage.serve(try scope.of(@import("service_worker").cache.store.Storage));
+        }
         if (config.profile == null) try network.configure(networkOptions(config, if (scope.existing(@import("html").platform_state.PlatformState)) |state| state.browser else null));
         // What a response's Clear-Site-Data header clears: this Browser's
         // state, never another's (src/browser/clear_site_data.zig) - or,
@@ -894,6 +903,7 @@ pub const Browser = struct {
                 // store platform, which Profile.create attached (lane conc1
                 // B3).
                 if (config.profile == null) try @import("profile_stores.zig").attachPlatform(scope, browser_platform);
+                if (config.away) |away| away.indexed_db.serve(try scope.of(@import("storage").indexeddb.IDBServer));
                 if (config.profile == null) if (config.profile_dir) |profile_dir| try @import("profile_stores.zig").attach(scope, browser_platform, event_loop, profile_dir);
             }
         }
@@ -939,7 +949,9 @@ pub const Browser = struct {
         // And its download hook (html.navigation.download_events), with the
         // host's own folder for them.
         navigables.downloads = .{ .context = browser, .changed = downloadChanged };
-        if (config.downloads) |own| try (try scope.of(html_mod.downloads.Store)).setOwn(own, null);
+        const downloads = try scope.of(html_mod.downloads.Store);
+        if (config.away) |away| downloads.away = away.downloads;
+        if (config.downloads) |own| try downloads.setOwn(own, null);
         // And its file chooser hook (html.navigation.file_chooser).
         navigables.file_chooser = .{ .context = browser, .opening = fileChooserOpening };
         // And its first-touch hook for frames on their initial about:blank.

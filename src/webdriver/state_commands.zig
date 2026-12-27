@@ -101,7 +101,7 @@ pub fn cookies(remote: *RemoteEnd, command: CookieCommand, name: []const u8, com
     defer document.ctx.allocator.free(url);
     // The user agent's store as this context reaches it: a frame's is its
     // top-level context's (`cookie_jar` is set on top-level contexts only).
-    const jar = context.cookieJar() orelse {
+    const its_jar = context.cookieJar() orelse {
         // No store: a document no cookie can be associated with.
         return switch (command) {
             .get_all => remote_end.succeedWith(completion, "[]"),
@@ -109,6 +109,7 @@ pub fn cookies(remote: *RemoteEnd, command: CookieCommand, name: []const u8, com
             .delete_all => remote_end.succeedWith(completion, "null"),
         };
     };
+    const jar = remote.cookies orelse its_jar;
     // The document's own partition of it: a partitioned cookie of the page is
     // one of the page's, as in Chrome and Firefox (WPT cookies/partitioned-
     // cookies/partitioned-cookies-samesite-attribute).

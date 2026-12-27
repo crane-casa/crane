@@ -293,13 +293,17 @@ fn stackOfALevel(styles: []const LayoutStyle, beside: bool) !usize {
     return (lowest[0] - lowest[1]) / (depths[1] - depths[0]);
 }
 
+/// What a box around another may take of the stack. Debug information costs 48 to 96 bytes
+/// of each: Zig's own code generator then keeps what a debugger may ask for (GitHub #1963).
+const most_bytes: usize = if (builtin.mode != .debug) 2048 else if (builtin.strip_debug_info) 3072 else 3200;
+
 test "a page as deep as a box can be takes 3 MB of the stack at the most, and 2 MB in an optimized build" {
     // For each box around, that is; a main thread has 8 MB. The frames are the same
     // whatever the page is, so a function that takes more for each is seen here, and
     // not by the page that ends there (GitHub #830; block.Midway). In December 2026
     // the most were 2,800 bytes in a Debug build and 1,728 in an optimized one, of
     // the floats and the inline-blocks; the blocks took 2,656 and 1,472.
-    const most: usize = if (builtin.mode == .debug) 3072 else 2048;
+    const most = most_bytes;
     // How many boxes each of the elements of `styles` is for, too: a cell that is in no table is in one of nobody.
     const Kind = struct { what: []const u8, styles: []const LayoutStyle, beside: bool = false, boxes: usize = 1 };
     const kinds = [_]Kind{
@@ -398,7 +402,7 @@ fn stackInColumns(styles: []const LayoutStyle, beside: bool) !usize {
 
 test "what is in columns takes no more of the stack for each box around it than a layout does (GitHub #1372, #830)" {
     // (A layout has given back what it took for them when it is shared out: columns.zig.)
-    const most: usize = if (builtin.mode == .debug) 3072 else 2048;
+    const most = most_bytes;
     var high = test_tree.block();
     high.height = LayoutLength.fixed(5000);
     const Kind = struct { what: []const u8, styles: []const LayoutStyle, beside: bool = false };

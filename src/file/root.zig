@@ -82,6 +82,8 @@ pub const FileListData = @import("file_list_internals.zig").FileListData;
 /// supplement of its scope (runtime.BrowserScope; dom.browser_state reaches
 /// it from a realm), so a blob URL one Browser made resolves in no other.
 pub const BlobURLStore = @import("blob_url_store.zig").BlobURLStore;
+/// Those of other processes (dom.blob_urls_away).
+pub const OtherBlobURLs = @import("blob_url_store.zig").OtherBlobURLs;
 
 /// Entry in the blob URL store.
 pub const BlobURLEntry = @import("blob_url_store.zig").BlobURLEntry;

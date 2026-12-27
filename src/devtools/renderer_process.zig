@@ -14,6 +14,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const invariant = @import("invariant");
 const platform = @import("platform");
 const ipc = @import("ipc");
 const browser = @import("browser");
@@ -21,7 +22,6 @@ const messages = @import("renderer_messages.zig");
 const outbound = @import("outbound.zig");
 const dispatch = @import("dispatch.zig");
 const protocol = @import("protocol/root.zig");
-const cookiestore = @import("cookiestore");
 const ids = @import("ids.zig");
 const host_bridge = @import("host_bridge.zig");
 const browser_side = @import("browser_side.zig");
@@ -36,6 +36,7 @@ const worker_fetch_observer = @import("worker_fetch_observer.zig");
 const held_tab = @import("held_tab.zig");
 const page_domains = @import("domains/page_domains.zig");
 const joint_history = @import("html").navigation.joint_history;
+const downloads_domain = @import("domains/downloads.zig");
 const WorkerRelay = worker_relay.WorkerRelay;
 const WorkerSession = worker_session.WorkerSession;
 const BrowserSide = browser_side.BrowserSide;
@@ -60,9 +61,9 @@ pub const argument = "--type=page";
 
 /// The program's part in a page's process.
 pub const Hooks = struct {
-    /// Tell `sink` what the pages of `host` log, as the program would write it: asked for once, before
-    /// any page is there, by a browser that writes it (ServerOptions.log).
-    attach_log: ?*const fn (host: *host_bridge.BrowserHost, sink: LogSink) void = null,
+    /// `host` runs, and no page is there yet. `tells`: the browser writes what its pages log
+    /// (ServerOptions.log), and is told it, as the program would write it.
+    started: ?*const fn (host: *host_bridge.BrowserHost, tells: ?LogSink) void = null,
 };
 
 /// Where a page's process says what its pages log.
@@ -78,7 +79,7 @@ pub const LogSink = struct {
 pub fn main(allocator: Allocator, hooks: Hooks) !noreturn {
     const stream = try platform.inheritedPageChannel();
     // The engine and the hooks, before anybody has said which page it will be.
-    _ = try browser.Process.init(.{});
+    _ = try browser.Process.init(.{ .has_network = false });
     try live(allocator, stream, true, hooks);
     platform.endProcess(0);
 }
@@ -97,7 +98,7 @@ fn live(allocator: Allocator, stream: platform.PageChannel, own_process: bool, h
     defer channel.release();
     const nobody: *outbound.Outbound = try .create(allocator);
     errdefer nobody.release();
-    var self: RendererProcess = .{ .allocator = allocator, .channel = channel, .settings = .init(allocator), .nobody = nobody, .own_process = own_process, .hooks = hooks, .away = try RendererProcess.askingEnds(allocator, channel) };
+    var self: RendererProcess = .{ .allocator = allocator, .channel = channel, .settings = .init(allocator), .nobody = nobody, .own_process = own_process, .hooks = hooks, .away = try .create(allocator, channel) };
     // The system takes a process's memory back, all of it at once.
     defer if (!own_process) self.deinit();
     channel.listen(.process, .{ .context = &self, .heard = RendererProcess.started });
@@ -112,7 +113,7 @@ const RendererProcess = struct {
     own_process: bool,
     hooks: Hooks,
     /// What its Browser asks for what the pages of a browser context share.
-    away: browser.BrowserConfig.Away,
+    away: browser.shared_state.Away,
     /// What the first message said, for the process's life.
     settings: std.heap.ArenaAllocator,
     /// The connection that a session's link here has: nothing is ever written to it
@@ -125,23 +126,16 @@ const RendererProcess = struct {
     fetches: ?*fetch_interception.BrowserFetch = null,
     door: ?*worker_relay.WorkerDoor = null,
     /// The sessions attached here, by the browser's numbers for them. The reading thread's.
-    sessions: std.AutoHashMapUnmanaged(Line, *PageSession) = .empty,
+    sessions: std.AutoArrayHashMapUnmanaged(Line, *PageSession) = .empty,
     /// The same of its workers' sessions, each a reference.
-    worker_sessions: std.AutoHashMapUnmanaged(Line, *WorkerSession) = .empty,
+    worker_sessions: std.AutoArrayHashMapUnmanaged(Line, *WorkerSession) = .empty,
     /// The workers that the browser knows of, by the number that it has for each
     /// (WorkerRelay.id), each a reference. Any thread, under `workers_lock`.
-    workers: std.AutoHashMapUnmanaged(u64, *WorkerRelay) = .empty,
+    workers: std.AutoArrayHashMapUnmanaged(u64, *WorkerRelay) = .empty,
     workers_lock: std.Io.Mutex = .init,
     /// What was said of each of its tabs, for the tab's next page (held_tab.zig). The Browser's
     /// thread's.
     tellers: std.AutoArrayHashMapUnmanaged(host_bridge.TabId, held_tab.Teller) = .empty,
-
-    /// The asking ends of what the browser's process has. Before `channel` runs.
-    fn askingEnds(allocator: Allocator, channel: *ipc.Channel) Allocator.Error!browser.BrowserConfig.Away {
-        const cookies: *cookiestore.CookieChannel = try .create(allocator, channel);
-        errdefer cookies.destroy();
-        return .{ .cookies = cookies, .network = try .create(allocator, channel) };
-    }
 
     /// For a process that goes on (`serve` in a test): the Browser ends, and its record.
     fn deinit(self: *RendererProcess) void {
@@ -149,25 +143,21 @@ const RendererProcess = struct {
         if (self.host) |host| host.stop();
         for (self.tellers.values()) |*teller| teller.deinit(self.allocator);
         self.tellers.deinit(self.allocator);
-        var each = self.sessions.valueIterator();
-        while (each.next()) |session| if (!session.*.attached) session.*.discard();
+        for (self.sessions.values()) |session| if (!session.attached) session.discard();
         self.sessions.deinit(self.allocator);
-        var halves = self.worker_sessions.valueIterator();
-        while (halves.next()) |half| half.*.release();
+        for (self.worker_sessions.values()) |half| half.release();
         self.worker_sessions.deinit(self.allocator);
         if (self.door) |door| {
             door.close();
             door.release();
         }
-        var relays = self.workers.valueIterator();
-        while (relays.next()) |relay| relay.*.release();
+        for (self.workers.values()) |relay| relay.release();
         self.workers.deinit(self.allocator);
         if (self.side) |side| side.release();
         if (self.fetches) |fetches| fetches.release();
         self.nobody.release();
         // The Browser has ended, and the channel runs no more.
-        self.away.network.destroy();
-        self.away.cookies.destroy();
+        self.away.destroy();
         self.settings.deinit();
     }
 
@@ -177,27 +167,38 @@ const RendererProcess = struct {
 
     fn started(context: *anyopaque, _: *ipc.Channel, message: ipc.Message) ipc.wire.Error!void {
         const self: *RendererProcess = @ptrCast(@alignCast(context));
-        if (self.host != null) return error.Malformed;
         const arena = self.settings.allocator();
         // It lives as long as the process: the settings' texts stand in it.
         const bytes = try arena.dupe(u8, message.bytes);
-        const start = try ipc.wire.decode(bytes, arena, messages.Start);
-        if (!std.mem.eql(u8, start.build, messages.build_id)) {
-            log.err("this program is {s} and its browser {s}: it was replaced while the browser ran", .{ messages.build_id, start.build });
-            return error.Malformed;
-        }
-        self.begin(&start) catch |err| {
+        const done = switch (try ipc.wire.decode(bytes, arena, messages.ToProcess)) {
+            .prepare => |p| prepared: {
+                if (self.host != null) return error.Malformed;
+                if (!std.mem.eql(u8, p.build, messages.build_id)) {
+                    log.err("this program is {s} and its browser {s}: it was replaced while the browser ran", .{ messages.build_id, p.build });
+                    return error.Malformed;
+                }
+                break :prepared self.prepare(p.first_id, &p.settings);
+            },
+            .begin => |b| begun: {
+                if (self.host == null or self.side != null) return error.Malformed;
+                break :begun self.begin(b);
+            },
+        };
+        done catch |err| {
             log.err("a page's process could not start its Browser: {t}", .{err});
             return error.Malformed;
         };
     }
 
-    fn begin(self: *RendererProcess, start: *const messages.Start) !void {
-        @import("html").window.browsing_context.startContextIdsAt(start.first_id);
-        var config = start.settings.config();
+    fn prepare(self: *RendererProcess, first_id: u64, settings: *const messages.Settings) !void {
+        @import("html").window.browsing_context.startContextIdsAt(first_id);
+        var config = settings.config();
         config.away = self.away;
-        const host = try host_bridge.BrowserHost.start(self.allocator, config);
-        self.host = host;
+        self.host = try host_bridge.BrowserHost.start(self.allocator, config);
+    }
+
+    fn begin(self: *RendererProcess, start: anytype) !void {
+        const host = self.host.?;
         const side = try BrowserSide.create(self.allocator, host, start.token, start.context_id, .{ .context = self, .post = postEvent });
         side.own_token = start.own_token;
         self.side = side;
@@ -206,7 +207,7 @@ const RendererProcess = struct {
         side.worker_door = self.door.?.retain();
         try browser_side.InstallTask.post(side);
         _ = host.post(self, tellAfterTurns, nothingToDrop);
-        if (start.tells_log) if (self.hooks.attach_log) |attachTo| attachTo(host, .{ .context = self, .say = sayLog });
+        if (self.hooks.started) |tell_program| tell_program(host, if (start.tells_log) .{ .context = self, .say = sayLog } else null);
     }
 
     // ------------------------------------------------------------------
@@ -254,7 +255,7 @@ const RendererProcess = struct {
                 // The page's thread may stand in a request that it holds.
                 fetch_interception.release(side, session, .blocking);
             },
-            .detach => |line| if (self.sessions.fetchRemove(line)) |session| {
+            .detach => |line| if (self.sessions.fetchSwapRemove(line)) |session| {
                 fetch_interception.disablePage(side, session.value);
                 fetch_interception.release(side, session.value, .blocking);
                 browser_side.DetachTask.post(side, session.value);
@@ -274,7 +275,7 @@ const RendererProcess = struct {
                 var one: targets.Session = .{ .id = half.id, .implicit = false, .kind = .worker, .connection_id = 0, .link = half.link, .worker = half, .server = self };
                 dispatch.dispatch(server.FetchWorkerHandlers, &one, arena, &command);
             },
-            .detach_worker => |line| if (self.worker_sessions.fetchRemove(line)) |half| {
+            .detach_worker => |line| if (self.worker_sessions.fetchSwapRemove(line)) |half| {
                 worker_fetch_observer.disable(half.value);
                 worker_session.DetachTask.post(half.value);
             },
@@ -296,6 +297,7 @@ const RendererProcess = struct {
             .window => |w| try self.window(side, w.answer, w.tab, w.window_id, w.what),
             .resize => |r| try Resize.post(self, host, r.tab, r.change),
             .memory_pressure => |level| MemoryPressure.post(self, host, level),
+            .cancel_download => |guid| try downloads_domain.CancelTask.post(self.side.?, guid),
         }
     }
 
@@ -403,7 +405,7 @@ const RendererProcess = struct {
                 const known = known: {
                     std.Io.Threaded.mutexLockUncancelable(&self.workers_lock);
                     defer std.Io.Threaded.mutexUnlock(&self.workers_lock);
-                    break :known self.workers.fetchRemove(relay.id);
+                    break :known self.workers.fetchSwapRemove(relay.id);
                 };
                 if (known) |one| {
                     self.tell(.{ .worker_destroyed = relay.id });
@@ -525,7 +527,7 @@ const RendererProcess = struct {
                 defer side.allocator.free(e.url);
                 // Its script may run on for good in this very turn.
                 if (side.browser) |b| tellTabs(self, b);
-                self.tell(.{ .navigated = .{ .navigable = e.navigable, .url = e.url, .cross_document = e.cross_document } });
+                self.tell(.{ .navigated = .{ .navigable = e.navigable, .url = e.url, .cross_document = e.cross_document, .group = e.group } });
             },
             .title_changed => |e| {
                 defer side.allocator.free(e.title);
@@ -535,9 +537,12 @@ const RendererProcess = struct {
             .dialog_opening => |e| self.tell(.{ .dialog_opening = e.tab }),
             .dialog_closed => |e| self.tell(.{ .dialog_closed = e.tab }),
             // The browser's words to itself (`MakeTab` says the first of them here).
-            .tab_made, .log, .process_gone => unreachable,
-            // TODO(#691, downloads): the browser's process has the folder and the clients.
-            .download => |change| change.destroy(),
+            .tab_made, .log, .process_gone => invariant.fail(@src(), "these are the browser's own"),
+            .download => |change| {
+                defer change.destroy();
+                const told = &change.told;
+                self.tell(.{ .download = .{ .guid = told.guid[0..36].*, .navigable = told.navigable, .tab = told.tab, .url = told.url, .suggested_filename = told.suggested_filename, .state = told.state, .received = told.received, .total = told.total, .refused = told.refused } });
+            },
             .crashed => |keep| {
                 if (self.own_process) platform.endProcess(crashed_exit);
                 if (keep) |k| k.destroy();

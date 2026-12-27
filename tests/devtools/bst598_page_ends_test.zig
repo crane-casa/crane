@@ -130,7 +130,7 @@ test "a process that went before its page began is no crash: another one takes i
     var third = try two.connect();
     defer third.close();
     try third.open("/plain");
-    const ready = two.server.ready_process.?.id;
+    const ready = two.server.ready.?.process;
     @import("platform").killPageProcess(ready);
     var fourth = try two.connect();
     defer fourth.close();

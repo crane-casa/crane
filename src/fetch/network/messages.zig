@@ -14,6 +14,7 @@
 //!   taken, how much of that is read       reads on once enough is
 //!   cancel: nothing more is wanted
 //!                                         end, once, the last word
+//!                                         (whole: all three, of a small answer)
 //!   decided, where the head said that
 //!     its store waits for it
 //!
@@ -80,6 +81,9 @@ pub const FromBrowser = union(enum) {
         encoded: u64,
     },
     end: End,
+    /// Head, body and end at once: a small answer that was all there. One message wakes the
+    /// page's process once.
+    whole: struct { head: Head, bytes: []const u8, end: End },
     socket: Socket.News,
 
     pub const End = struct {
@@ -183,7 +187,7 @@ pub const Request = struct {
     /// The HTTP cache is the browser's process's too (relay_cache.zig).
     cache: ?NetworkRequest.CacheAsk,
     password_ask: ?NetworkRequest.PasswordAsk,
-    proxy_password_given: bool,
+    proxy_password_for: u32,
     preflight: ?NetworkRequest.PreflightAsk,
     watched: ?NetworkRequest.Watched,
 
@@ -215,7 +219,7 @@ pub const Request = struct {
             .offline = request.offline,
             .cache = request.cache,
             .password_ask = request.password_ask,
-            .proxy_password_given = request.proxy_password_given,
+            .proxy_password_for = request.proxy_password_for,
             .preflight = request.preflight,
             .watched = request.watched,
         };
@@ -245,7 +249,7 @@ pub const Request = struct {
             .offline = self.offline,
             .cache = self.cache,
             .password_ask = self.password_ask,
-            .proxy_password_given = self.proxy_password_given,
+            .proxy_password_for = self.proxy_password_for,
             .preflight = self.preflight,
             .watched = self.watched,
         };
@@ -270,6 +274,7 @@ pub const Head = struct {
     address_space: ?@import("address_space.zig").AddressSpace,
     cache_state: @FieldType(NetworkResponse, "cache_state"),
     held_store: Id,
+    asked_by_proxy: u32,
     dns_lookup_time_ms: f64,
     connect_time_ms: f64,
     app_connect_time_ms: f64,
@@ -347,6 +352,7 @@ test "a response's head crosses whole, and nothing of it is lost when memory end
         .address_space = .loopback,
         .cache_state = .validated,
         .held_store = 7,
+        .asked_by_proxy = 2,
         .connection_reused = true,
         .queue_wait_ms = 0.25,
     };
@@ -383,7 +389,7 @@ test "what a request says is what the browser's process hears" {
         .offline = true,
         .cache = .{ .partition = "https://a.test", .mode = .no_cache, .credentialed = true, .may_wait = true, .hold = true },
         .password_ask = .{ .partition = "https://a.test", .realm = "r" },
-        .proxy_password_given = true,
+        .proxy_password_for = 3,
         .preflight = .{ .partition = "https://a.test", .origin = "https://b.test", .method = "PUT", .headers = &.{.{ .name = "x", .value = "y" }}, .includes_credentials = true, .is_always_needed = true },
         .watched = .{ .request = 1, .tab = 2, .worker = 3 },
     };

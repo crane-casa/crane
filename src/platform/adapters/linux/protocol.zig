@@ -111,8 +111,8 @@ const Extra = struct {
     }
 
     /// kit/browser_state calls this once the state is at its final address.
-    pub fn start(self: *Extra, events: platform.EventSink) void {
-        self.memory_pressure.start(events);
+    pub fn start(self: *Extra, options: *const platform.BrowserOptions, events: platform.EventSink) void {
+        if (options.watches_memory) self.memory_pressure.start(events);
     }
 
     pub fn deinit(self: *Extra) void {
@@ -325,6 +325,7 @@ pub const protocol = struct {
     pub const openCursor = State.openCursor;
     pub const cursorNext = State.cursorNext;
     pub const closeCursor = State.closeCursor;
+    pub const compactStore = State.compactStore;
     pub const storeSize = State.storeSize;
     pub const hostRequestBlocking = curl.hostRequestBlocking;
     pub const createEventLoopPort = curl.createEventLoopPort;

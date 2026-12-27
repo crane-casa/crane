@@ -312,6 +312,8 @@ pub const StoreResult = enum {
     /// The cookie is in the store - replacing one of the same identity, if
     /// there was one - or, if it had already expired, removed that one.
     stored,
+    /// In a page's process (CookieJar.away): the browser's decides, and nobody waits for what.
+    said,
 };
 
 /// Layered cookies "Store a Cookie": `parsed`'s cookie into `jar`, as
@@ -451,7 +453,10 @@ fn startsWithLower(bytes: []const u8, prefix: []const u8) bool {
 /// path is `request_path`. Then "Garbage Collect Cookies" for its host
 /// (the jar does, as it stores).
 pub fn parseAndStoreCookie(allocator: std.mem.Allocator, jar: *CookieJar, input: []const u8, request_path: []const u8, options: StoreOptions) !StoreResult {
-    if (jar.away) |away| return away.storeLine(allocator, input, request_path, options);
+    if (jar.away) |away| {
+        try away.storeLine(input, request_path, options);
+        return .said;
+    }
     // 1-2. Parse it; failure stores nothing.
     var parsed = (try parseCookie(allocator, input, request_path)) orelse return .ignored;
     defer parsed.deinit();
