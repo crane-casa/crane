@@ -253,7 +253,7 @@ test "a configuration crosses whole" {
         .js_memory_limit = 123456789,
         .enable_automation = true,
     };
-    const bytes = try ipc.wire.encode(arena, ToProcess, .{ .prepare = .{ .build = build_id, .settings = .of(&given) } });
+    const bytes = try ipc.wire.encode(arena, ToProcess, .{ .prepare = .{ .build = build_id, .settings = .of(&given), .is_copied = true } });
     const heard = try ipc.wire.decode(bytes, arena, ToProcess);
     const config = heard.prepare.settings.config();
     try std.testing.expectEqualStrings("Somebody/1.0", config.user_agent.?);
