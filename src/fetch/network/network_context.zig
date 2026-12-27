@@ -225,7 +225,14 @@ pub const NetworkContext = struct {
     /// holds that thread's id, and only that thread reads its observer or
     /// frees the slot again (`clearObserver`). Null: nobody ever observed.
     observers: std.atomic.Value(?*ObserverSlot) = .init(null),
+    /// Where the workers of each Browser that uses this context leave the
+    /// requests that outlive them (fetch.algorithms.LeftFetches): a window
+    /// agent's each, from its Browser's start to its end. Guarded, with what is
+    /// left there, by `leaving`, which nothing of a request's way takes.
+    left_fetches: ?*LeftFetches = null,
+    leaving: std.Io.Mutex = .init,
 
+    const LeftFetches = @import("../algorithms/left_fetches.zig").LeftFetches;
     pub const SiteDataClearer = @import("../algorithms/clear_site_data.zig").Clearer;
 
     /// Who gives the allocator's free memory back to the system.
@@ -454,6 +461,7 @@ pub const NetworkContext = struct {
     /// connection closed only by the process exiting ends with a bare FIN,
     /// and WPT's h2 server (:9000) spins a thread forever on each of those.
     pub fn deinit(self: *NetworkContext) void {
+        invariant.assert(self.left_fetches == null, @src());
         // The network thread first: it drops what it still drives (nothing,
         // once every agent ended its transfers) and its multi handle, before
         // the share and the trust store its connections use go.
