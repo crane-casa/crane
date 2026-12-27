@@ -686,13 +686,8 @@ pub const NetworkContext = struct {
     const proxy_partition = "\x00proxy";
 
     /// `proxy`, by which a request to `url` goes (`proxyFor`), as `auth_entries`
-    /// names it; null when the request goes to its site directly. The system may
-    /// have one proxy for http: and another for https:.
-    ///
-    /// By the proxy that the request goes by and not by its URL: the URL's proxy may
-    /// be another one by the time its password is asked for or refused, when a
-    /// request has found that the first of a list cannot be reached
-    /// (`proxyFailed`), and what one proxy is told is no other's to hear.
+    /// names it: a password is one proxy's. Null when the request goes to its site
+    /// directly. The system may have one proxy for http: and another for https:.
     pub fn proxyName(proxy: ?backend.ProxyConfig, url: []const u8) ?[]const u8 {
         const its = proxy orelse {
             const secure = std.ascii.startsWithIgnoreCase(url, "https:") or std.ascii.startsWithIgnoreCase(url, "wss:");

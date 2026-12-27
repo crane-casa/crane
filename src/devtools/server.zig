@@ -1947,6 +1947,7 @@ pub const Server = struct {
         };
         try self.sessions.append(self.allocator, session);
         self.noteAttached(target);
+        if (session.kind == .worker) if (parent.page) |half| half.link.has_workers.store(true, .release);
         if (wait_now) hold.waiting.append(self.allocator, id) catch {};
         // The event that creates the session goes before anything on it.
         parent.emit(protocol.Target.attachedToTarget, .{
@@ -2124,6 +2125,13 @@ pub const Server = struct {
         }
     }
 
+    /// Whether each session on `page` has sessions on workers, for its page half (`SessionLink.has_workers`).
+    fn noteWorkers(self: *Server, page: *const targets.Target) void {
+        for (self.sessions.items) |s| if (s.target == page) if (s.page) |half| {
+            half.link.has_workers.store(self.lastSessionWhere(s, sessionChildOf) != null, .release);
+        };
+    }
+
     /// A session attached to `target`: its first makes it `attached`, which
     /// the discoverers hear (targetInfoChanged) before the attachedToTarget
     /// (Chrome: TargetHandler::DevToolsAgentHostAttached; the vue-e2e log's
@@ -2184,7 +2192,7 @@ pub const Server = struct {
     /// The pages that have processes of their own hear what `session`, of the browser target, holds of their
     /// requests (`browser_fetch`) from here on.
     pub fn tellHolds(self: *Server, session: *targets.Session) void {
-        for (self.contexts.items) |c| if (c.side.remote) |remote| self.tellHoldsTo(remote, session);
+        for (self.contexts.items) |c| if (!c.disposed) if (c.side.remote) |remote| self.tellHoldsTo(remote, session);
     }
 
     fn tellHoldsTo(self: *Server, remote: *RemoteRenderer, session: *targets.Session) void {
@@ -2205,7 +2213,7 @@ pub const Server = struct {
         if (command.params != .object) return null;
         const given = command.params.object.get("requestId") orelse return null;
         const id = if (given == .string) fetch_interception.parseId(given.string) orelse return null else return null;
-        for (self.contexts.items) |c| if (c.side.remote) |remote| if (remote.gave(id.job)) return remote;
+        for (self.contexts.items) |c| if (!c.disposed) if (c.side.remote) |remote| if (remote.gave(id.job)) return remote;
         return null;
     }
 
@@ -2920,7 +2928,13 @@ pub const Server = struct {
             // URL stands for it, Chrome's fallback); a same-document
             // navigation keeps the title.
             .navigated => |e| if (self.pageTargetOf(context, e.navigable)) |page| {
-                if (e.group) |number| page.page_number = number;
+                if (e.page) |shown| {
+                    // Its workers are on their way out: the next page's number may be the same.
+                    if (shown.left_is_gone) for (self.target_list.items) |t| {
+                        if (t.type == .worker and t.context == context and t.tab == page.tab and t.page_number == page.page_number) t.page_number = null;
+                    };
+                    page.page_number = shown.number;
+                }
                 // Chrome's order: the workers of the page that was left, then
                 // the page's own news.
                 self.letGoOfWorkers(page);
@@ -2936,6 +2950,7 @@ pub const Server = struct {
                 }
                 if (e.cross_document) {
                     self.rematchWorkers(page);
+                    self.noteWorkers(page);
                     // Its sessions wait for its new origin's service workers.
                     self.updateWorkerHolds();
                 }
@@ -4171,7 +4186,10 @@ const TargetEventTask = struct {
 
     pub fn drop(self: *TargetEventTask, allocator: Allocator) void {
         switch (self.event) {
-            .navigated => |e| allocator.free(e.url),
+            .navigated => |e| {
+                allocator.free(e.url);
+                BrowserSide.letGo(allocator, e.held);
+            },
             .title_changed => |e| allocator.free(e.title),
             .log => |l| allocator.free(l.text),
             .download => |change| change.destroy(),

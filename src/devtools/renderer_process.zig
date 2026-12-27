@@ -613,9 +613,11 @@ const RendererProcess = struct {
             },
             .navigated => |e| {
                 defer side.allocator.free(e.url);
+                // (What its links have to wait for is in the browser's process, and so is that wait.)
+                defer BrowserSide.letGo(side.allocator, e.held);
                 // Its script may run on for good in this very turn.
                 if (side.browser) |b| tellTabs(self, b);
-                self.tell(.{ .navigated = .{ .navigable = e.navigable, .url = e.url, .cross_document = e.cross_document, .group = e.group } });
+                self.tell(.{ .navigated = .{ .navigable = e.navigable, .url = e.url, .cross_document = e.cross_document, .page = e.page } });
             },
             .title_changed => |e| {
                 defer side.allocator.free(e.title);

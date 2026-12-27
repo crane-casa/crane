@@ -140,7 +140,8 @@
 //!       control within noise: crane_control, the binary that round
 //!       measured as crane (docs/performance.md, "Re-measuring Crane")
 //!   perf_bench report --journals=<Linux series dir> --archive=<macOS rounds dir>
-//!                  [--safari=<Safari weekly dir>] --out=<dir> [--site-url=<url>]
+//!                  [--safari=<Safari weekly dir>]
+//!                  [--speedometer=<dir with linux/ and macos/>] --out=<dir> [--site-url=<url>]
 //!       the Linux series' page (linux_report.zig, docs/performance.md "The
 //!       Linux series"): <out>/index.html and card.png from the Linux
 //!       journals and Safari's weekly ones; the archived macOS series' own
@@ -204,6 +205,7 @@ pub const daily = @import("daily.zig");
 pub const linux_report = @import("linux_report.zig");
 pub const words = @import("words.zig");
 pub const standing = @import("standing.zig");
+pub const speedometer = @import("speedometer.zig");
 pub const relabel = @import("relabel.zig");
 pub const shadow = @import("shadow.zig");
 pub const toolchain = @import("toolchain.zig");
@@ -1565,6 +1567,26 @@ test "how much of its counted profile a build could use is read from the report 
     }
 }
 
+/// Speedometer's files below `dir` (speedometer.zig). One that does not read is
+/// named and left out: the page is not held back by a benchmark beside it.
+fn readSpeedometer(arena: Allocator, io: Io, dir_path: []const u8) ![]const speedometer.Line {
+    var dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch return &.{};
+    defer dir.close(io);
+    var all: std.ArrayList(speedometer.Line) = .empty;
+    var it = dir.iterate();
+    while (try it.next(io)) |e| {
+        if (e.kind != .file or !std.mem.endsWith(u8, e.name, ".jsonl")) continue;
+        const bytes = try dir.readFileAlloc(io, e.name, arena, .limited(1 << 26));
+        var failure: journal.Failure = .{};
+        const lines = speedometer.parse(arena, bytes, &failure) catch |err| {
+            std.debug.print("perf_bench: left out: {s}/{s}:{d}: {t}\n", .{ dir_path, e.name, failure.line, err });
+            continue;
+        };
+        try all.appendSlice(arena, lines);
+    }
+    return all.items;
+}
+
 fn writeLinuxReport(arena: Allocator, io: Io, args: *const Args) !void {
     const linux = try report.build(arena, try readJournals(arena, io, args.need("journals")));
     const archive = try report.build(arena, try readJournals(arena, io, args.need("archive")));
@@ -1580,7 +1602,11 @@ fn writeLinuxReport(arena: Allocator, io: Io, args: *const Args) !void {
     }
     const site_url = args.get("site-url") orelse report.default_site_url;
     const remarks = try readRemarks(arena, io, args.need("journals"));
-    const page = try linux_report.render(arena, .{ .linux = &linux, .remarks = remarks, .safari = safari, .week_words = if (args.get("safari")) |dir| try readWeekWords(arena, io, dir) else null }, .{ .site_url = site_url });
+    const speed: linux_report.Speedometer = if (args.get("speedometer")) |dir| .{
+        .linux = try readSpeedometer(arena, io, try std.fmt.allocPrint(arena, "{s}/linux", .{dir})),
+        .macos = try readSpeedometer(arena, io, try std.fmt.allocPrint(arena, "{s}/macos", .{dir})),
+    } else .{};
+    const page = try linux_report.render(arena, .{ .speedometer = speed, .linux = &linux, .remarks = remarks, .safari = safari, .week_words = if (args.get("safari")) |dir| try readWeekWords(arena, io, dir) else null }, .{ .site_url = site_url });
     const archive_page = try linux_report.renderArchive(arena, &archive, .{ .site_url = site_url });
     const out_dir = args.need("out");
     const written = try writePageFiles(io, arena, out_dir, page);
@@ -1617,6 +1643,7 @@ test {
     _ = linux_report;
     _ = words;
     _ = standing;
+    _ = speedometer;
     _ = relabel;
     _ = shadow;
     _ = toolchain;

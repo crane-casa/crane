@@ -550,8 +550,13 @@ const Open = struct {
     numbers: bool = false,
     /// Something in it or below it counts, or could not be asked.
     counts: bool,
-    /// Around it, where what counts in it stays in it (CSS Contain 2 3.4).
-    around: ?struct { floor: u32, quotes: u32 } = null,
+    /// What is around it, where what counts in it stays in it (CSS Contain 2 3.4).
+    around: ?Around = null,
+    /// What is around its contents, where they are skipped: what counts in them stays in them, and is over before its ::after, which is none of them. They are
+    /// boxes in a box of their own then, also those of an element that has none, which would stand among its siblings.
+    skipped: ?Around = null,
+
+    const Around = struct { floor: u32, quotes: u32 };
 
     const Children = union(enum) {
         none,
@@ -642,7 +647,7 @@ const Walk = struct {
                 if (!in.shown) {
                     if (!self.kept.everywhere) return null;
                     in.shown = true;
-                    if (open.around == null) self.contain(open);
+                    self.skip(open);
                 }
                 const node = in.next orelse return null;
                 in.next = node.next_sibling;
@@ -652,10 +657,21 @@ const Walk = struct {
         };
     }
 
-    /// What counts in `open` stays in it from here on.
-    fn contain(self: *Walk, open: *Open) void {
-        open.around = .{ .floor = self.floor, .quotes = self.quotes };
-        self.floor = @intCast(self.counters.items.len);
+    /// What counts from here on stays in what the walk is in: what is around that, for `endContained`.
+    fn contain(self: *Walk) Open.Around {
+        defer self.floor = @intCast(self.counters.items.len);
+        return .{ .floor = self.floor, .quotes = self.quotes };
+    }
+
+    fn endContained(self: *Walk, around: Open.Around) void {
+        self.floor = around.floor;
+        self.quotes = around.quotes;
+    }
+
+    /// The contents of `open`, which are skipped, begin.
+    fn skip(self: *Walk, open: *Open) void {
+        open.skipped = self.contain();
+        self.depth += 1;
     }
 
     fn enter(self: *Walk, node: *NodeBase) Error!void {
@@ -687,12 +703,12 @@ const Walk = struct {
         const marked = boxed and display.list_item and (generated.marker or numbered and Marker.of(style) == .number);
         if (boxed) {
             open.numbers = try self.change(style, display.list_item);
-            if (layout_source.containsStyle(style)) self.contain(&open);
+            if (layout_source.containsStyle(style)) open.around = self.contain();
             self.depth += 1;
         }
         if (marked) try self.marker(element, numbered);
         if (generated.before and try self.pseudo(element, .before)) open.counts = true;
-        if (skipped and self.kept.everywhere and open.around == null) self.contain(&open);
+        if (skipped and self.kept.everywhere and open.around == null) self.skip(&open);
         if (!skipped or self.kept.everywhere) open.children = self.childrenOf(element, node);
         try self.open.append(self.scratch, open);
     }
@@ -713,6 +729,11 @@ const Walk = struct {
 
     fn leave(self: *Walk) Error!void {
         const open = self.open.items[self.open.items.len - 1];
+        if (open.skipped) |around| {
+            self.depth -= 1;
+            self.end();
+            self.endContained(around);
+        }
         const counts = open.after and try self.pseudo(open.element, .after) or open.counts;
         _ = self.open.pop();
         if (counts) self.countsIn();
@@ -722,10 +743,7 @@ const Walk = struct {
         if (!open.boxed) return;
         self.depth -= 1;
         self.end();
-        if (open.around) |around| {
-            self.floor = around.floor;
-            self.quotes = around.quotes;
-        }
+        if (open.around) |around| self.endContained(around);
         if (!open.numbers) return;
         // By 4.4.1 a counter goes on in the siblings after the element that made it. A list in another one, and beside its items as many
         // pages have it, would count those that come after it: the number of a list item is that of its own list (HTML 4.4.8), so the
