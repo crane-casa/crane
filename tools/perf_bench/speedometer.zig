@@ -169,14 +169,16 @@ test "what a machine's files show: the newest Crane, the round before it, and ea
     defer arena.deinit();
     const a = arena.allocator();
     const elsewhere = try std.mem.replaceOwned(u8, a, machine, "\"cores\":32", "\"cores\":16");
-    // A restart into another kernel is the same machine, as it is for the suite's figures.
-    const restarted = try std.mem.replaceOwned(u8, a, machine, "7.0.0-48", "7.0.0-49");
+    // A restart leaves a few MB less, on the same machine; another kernel makes it another one (standing.zig).
+    const restarted = try std.mem.replaceOwned(u8, a, machine, "131730464768", "131725000000");
+    const upgraded = try std.mem.replaceOwned(u8, a, machine, "7.0.0-48", "7.0.0-49");
     var failure: journal.Failure = .{};
     const lines = try parse(a, try std.mem.concat(a, u8, &.{
         try lineOf(a, 33, "crane", "c33", restarted, "c1", "ok", 18),
         try lineOf(a, 33, "chrome", "161.0", restarted, "c1", "failed", 1),
         try lineOf(a, 34, "firefox", "163.0", elsewhere, "c1", "ok", 9),
         try lineOf(a, 32, "firefox", "162.1", machine, "c0", "ok", 8),
+        try lineOf(a, 32, "chrome", "160.1", upgraded, "c1", "ok", 30),
         try lineOf(a, 31, "firefox", "162.0", machine, "c1", "ok", 19),
         try lineOf(a, 31, "chrome", "160.0", machine, "c1", "ok", 24),
         try lineOf(a, 30, "chrome", "159.0", machine, "c1", "ok", 23),
@@ -191,5 +193,5 @@ test "what a machine's files show: the newest Crane, the round before it, and ea
     try testing.expectEqualStrings("160.0", shown.others[0].engine.version);
     try testing.expectEqualStrings("162.0", shown.others[1].engine.version);
     // No Crane, nothing to show.
-    try testing.expect(try Shown.of(a, lines[3..6], &.{.chrome}) == null);
+    try testing.expect(try Shown.of(a, lines[3..7], &.{.chrome}) == null);
 }

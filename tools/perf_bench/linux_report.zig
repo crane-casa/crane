@@ -3222,7 +3222,7 @@ test "Speedometer 3.1 on a Mac: the same browsers and Safari, on the day that th
     try expectSays(text, "On a Mac, with Safari");
     try expectSays(text, "Apple M4 Pro, December 28, 2026: Crane 8f3e0dc9d82 , Chrome 160.0.8195.19, Firefox 162.0 and Safari 27.3 ran each test 4 times");
     try expectSays(text, "Score a longer bar is better Crane 22.4 Chrome 41.3 Firefox 33.7 Safari 45.9");
-    try expectSays(text, "Script 2 tests once Crane 180 ms Chrome 62 ms Firefox 80 ms Safari 56 ms");
+    try expectSays(text, "Script 2 tests once Crane 180 ms Chrome 62.0 ms Firefox 80.0 ms Safari 56.0 ms");
     try expectSays(text, "TodoMVC-Vue 30.0 12.0 20.0 11.0 3.00 1.20 2.00 1.10");
 }
 
