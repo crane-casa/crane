@@ -891,7 +891,7 @@ pub fn windowDocumentChanged(window: *engine.Instance) Error!void {
     // it tries again (`refreshStaleDocument`), so the Window answers script
     // with its document once memory is back.
     var ok = refreshCachedDocument(main, window);
-    var worlds: [16]Context = undefined;
+    var worlds: [few_worlds]Context = undefined;
     const count = @import("protocol_worlds.zig").worldRealmsOf(main, &worlds);
     if (count > worlds.len) {
         // More worlds than the buffer: a list of them all.
@@ -909,6 +909,39 @@ pub fn windowDocumentChanged(window: *engine.Instance) Error!void {
         if (!refreshCachedDocument(world_realm, window)) ok = false;
     }
     if (!ok) return error.OutOfMemory;
+}
+
+/// How many isolated worlds of a Window are listed without an allocation.
+const few_worlds = 16;
+
+/// engine.windowEmulationChanged: what a realm that is made now for a tab that
+/// emulates `emulates` has (`createWindowRealm`), on the objects of the
+/// Window's own realm and of each of its isolated worlds'.
+pub fn windowEmulationChanged(window: *engine.Instance, emulates: runtime.Emulates) Error!void {
+    if (!isRealmWindow(window)) return;
+    const agent_entry = AgentEntry.of(window.ctx);
+    defer agent_entry.leave();
+    const main = window.ctx;
+    const protocol_worlds = @import("protocol_worlds.zig");
+    var few: [few_worlds]Context = undefined;
+    const count = protocol_worlds.worldRealmsOf(main, &few);
+    const all: []Context = if (count > few.len) try main.allocator.alloc(Context, count) else &few;
+    defer if (count > few.len) main.allocator.free(all);
+    const worlds = all[0..@min(if (count > few.len) protocol_worlds.worldRealmsOf(main, all) else count, all.len)];
+    const Steps = struct {
+        fn run(data: ?*anyopaque) void {
+            const context: *ffi.Context = @ptrCast(@alignCast(data.?));
+            const isolate = ffi.v8_Isolate_GetCurrent() orelse return;
+            // realm-global: the tab's first Window, which no document has followed yet: its WindowProxy is its own
+            const global = ffi.v8_Context_Global(context) orelse return;
+            defer ffi.v8_Object_Dispose(global);
+            interface_bindings.installEmulatedProperties(isolate, context, global);
+        }
+    };
+    main.emulates = emulates;
+    for (worlds) |world| world.emulates = emulates;
+    try @import("protocol.zig").runInRealm(main, Steps.run, main.engine_ctx orelse return);
+    for (worlds) |world| if (world.engine_ctx) |context| try @import("protocol.zig").runInRealm(world, Steps.run, context);
 }
 
 /// The wrapper cache of `realm`, an adapter realm's own; null for a realm
