@@ -160,6 +160,7 @@ fn hears(context: *anyopaque, window: *runtime.Instance, message: *const dom.con
         },
         .level = switch (message.level) {
             .info => .info,
+            .warning => .warning,
             .@"error" => .@"error",
         },
         .text = printable(arena, message.text),
