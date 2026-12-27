@@ -43,10 +43,11 @@ fn freePattern(pattern: *anyopaque, allocator: Allocator) void {
 /// pattern "match". A rule's pattern has no regexp group (Verify Router
 /// Condition step 2.3), so its generated expressions are run directly
 /// (urlpattern/direct.zig): where the registrations are there may be no
-/// engine (away.zig). Chrome's routers match a SafeUrlPattern, which has no
-/// regexp groups for the same reason, with liburlpattern in the browser's and
-/// the renderer's processes (third_party/blink/common/service_worker/
-/// service_worker_router_rule.cc, third_party/liburlpattern).
+/// engine (away.zig). Chrome matches such a pattern with RE2, in its browser
+/// and its renderer processes (content/common/service_worker/
+/// service_worker_router_evaluator.cc), and WebKit in its networking process
+/// without JavaScript's regular expressions (Source/WebCore/workers/service/
+/// ServiceWorkerRoute.cpp matchURLPattern); Firefox has no addRoutes().
 pub fn patternMatches(allocator: Allocator, pattern: *anyopaque, url: []const u8) bool {
     const p: *const urlpattern.URLPattern = @ptrCast(@alignCast(pattern));
     return urlpattern.matcher.testMatch(allocator, null, p, url, null) catch false;

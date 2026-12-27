@@ -18,10 +18,9 @@
 //! browser context has no registration.
 //!
 //! In WebKit such a fetch goes through the networking process (Source/WebKit/NetworkProcess/ServiceWorker/ServiceWorkerFetchTask.cpp), in Firefox through
-//! the parent (dom/serviceworkers/ServiceWorkerManager.cpp DispatchFetchEvent, dom/fetch/FetchParent.cpp); Chrome's renderer has a pipe to the
-//! worker's for its subresources, and only a navigation's goes by the browser (third_party/blink/renderer/platform/loader/fetch/url_loader/
-//! service_worker_subresource_loader.cc, controller_service_worker.mojom). A pipe between the two would save the browser's turn here too; what it says
-//! would be the same.
+//! the parent (dom/serviceworkers/ServiceWorkerManager.cpp DispatchFetchEvent); Chrome's renderer has a pipe to the worker's for its subresources, and
+//! only a navigation's goes by the browser (content/renderer/service_worker/service_worker_subresource_loader.cc, third_party/blink/public/mojom/
+//! service_worker/controller_service_worker.mojom). A pipe between the two would save the browser's turn here too; what it says would be the same.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
