@@ -191,12 +191,31 @@ pub const Abbreviations = struct {
         return if (n <= 32) @intCast(n) else error.Malformed;
     }
 
+    /// What `operands[i]` is written as. The compiler gives the number of an entry of a table
+    /// just the bits that the table of the whole file asks for. A part is not to say how long
+    /// that one is, so such a field is written with as many bits as its own number needs. It
+    /// looks like any other with more than five bits, or eight in a list, so all of these are.
+    fn written(operands: []const Operand, i: usize) Operand {
+        const most: u7 = if (i > 0 and operands[i - 1] == .array) 8 else 5;
+        return if (operands[i] == .fixed and operands[i].fixed > most) .{ .vbr = 6 } else operands[i];
+    }
+
+    /// Whether a record of abbreviation `id` is written with the bits that it was read from.
+    pub fn sameBits(self: *const Abbreviations, id: u64) !bool {
+        if (id == 3) return true;
+        const operands = try self.of(id);
+        return for (operands, 0..) |operand, i| {
+            if (std.meta.activeTag(operand) != std.meta.activeTag(written(operands, i))) break false;
+        } else true;
+    }
+
     /// Writes the definitions of all of them, each with its number (2) of `block_width` bits.
     pub fn writeDefinitions(self: *const Abbreviations, writer: *Writer, block_width: u7) !void {
         for (self.list.items) |operands| {
             try writer.bits(2, block_width);
             try writer.vbr(operands.len, 5);
-            for (operands) |operand| {
+            for (0..operands.len) |i| {
+                const operand = written(operands, i);
                 try writer.bits(@intFromBool(operand == .literal), 1);
                 switch (operand) {
                     .literal => |value| try writer.vbr(value, 8),
@@ -347,7 +366,8 @@ pub const Abbreviations = struct {
             if (operand == .array) {
                 if (i + 2 != operands.len) return error.Malformed;
                 try writer.vbr(fields.len - next, 6);
-                for (fields[next..]) |value| try writeScalar(writer, operands[i + 1], value);
+                const each = written(operands, i + 1);
+                for (fields[next..]) |value| try writeScalar(writer, each, value);
                 return;
             }
             if (operand == .blob) {
@@ -359,7 +379,7 @@ pub const Abbreviations = struct {
                 continue;
             }
             if (next >= fields.len) return error.Malformed;
-            try writeScalar(writer, operand, fields[next]);
+            try writeScalar(writer, written(operands, i), fields[next]);
             next += 1;
         }
         if (next != fields.len) return error.Malformed;
@@ -445,14 +465,14 @@ test "a record is written in the abbreviation that it was read in" {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     var abbreviations: Abbreviations = .{ .arena = arena };
-    try abbreviations.list.append(arena, &.{ .{ .literal = 34 }, .{ .fixed = 7 }, .{ .vbr = 6 }, .array, .{ .vbr = 6 } });
+    try abbreviations.list.append(arena, &.{ .{ .literal = 34 }, .{ .fixed = 5 }, .{ .vbr = 6 }, .array, .{ .vbr = 6 } });
     try abbreviations.list.append(arena, &.{ .{ .literal = 9 }, .array, .{ .fixed = 8 } });
-    const records = [_]struct { u64, []const u64 }{ .{ 4, &.{ 34, 127, 1 << 40 } }, .{ 4, &.{ 34, 0, 5, 77, 0, 1 << 33 } }, .{ 5, &.{ 9, 'a', 'b', 255 } }, .{ 5, &.{9} }, .{ 3, &.{ 12, 1, 2, std.math.maxInt(u64) } } };
+    const records = [_]struct { u64, []const u64 }{ .{ 4, &.{ 34, 31, 1 << 40 } }, .{ 4, &.{ 34, 0, 5, 77, 0, 1 << 33 } }, .{ 5, &.{ 9, 'a', 'b', 255 } }, .{ 5, &.{9} }, .{ 3, &.{ 12, 1, 2, std.math.maxInt(u64) } } };
     var writer: Writer = .{ .gpa = arena };
     for (records) |r| try abbreviations.write(&writer, 3, r[0], r[1]);
     // No room for it, no place for it, and too few.
     var other: Writer = .{ .gpa = arena };
-    try testing.expectError(error.Malformed, abbreviations.write(&other, 3, 4, &.{ 34, 128, 1 }));
+    try testing.expectError(error.Malformed, abbreviations.write(&other, 3, 4, &.{ 34, 32, 1 }));
     try testing.expectError(error.Malformed, abbreviations.write(&other, 3, 4, &.{ 35, 1, 1 }));
     try testing.expectError(error.Malformed, abbreviations.write(&other, 3, 4, &.{34}));
     try writer.alignWord();
@@ -463,6 +483,37 @@ test "a record is written in the abbreviation that it was read in" {
         try testing.expectEqual(r[0], id);
         try abbreviations.read(&reader, id, arena, &fields);
         try testing.expectEqualSlices(u64, r[1], fields.items);
+    }
+}
+
+test "a field as wide as a table of the file is long is written the same for every file" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const values = [_]u64{ 12, 300, 1, 2, 511 };
+    var first: ?[]const u8 = null;
+    // The file's type numbers have 9, 14 and 17 bits.
+    for ([_]u7{ 9, 14, 17 }) |width| {
+        var abbreviations: Abbreviations = .{ .arena = arena };
+        try abbreviations.list.append(arena, &.{ .{ .literal = 12 }, .{ .fixed = width }, .{ .fixed = 1 }, .array, .{ .fixed = width } });
+        try abbreviations.list.append(arena, &.{ .{ .fixed = 5 }, .array, .{ .fixed = 8 } });
+        try testing.expect(!try abbreviations.sameBits(4) and try abbreviations.sameBits(5) and try abbreviations.sameBits(3));
+        var writer: Writer = .{ .gpa = arena };
+        try abbreviations.writeDefinitions(&writer, 4);
+        try abbreviations.write(&writer, 4, 4, &values);
+        try writer.alignWord();
+        const text = writer.bytes.items;
+        if (first) |of_another| try testing.expectEqualSlices(u8, of_another, text) else first = text;
+        // And it is read back.
+        var reader: Reader = .{ .bytes = try padded(arena, text) };
+        var again: Abbreviations = .{ .arena = arena };
+        for (0..2) |_| {
+            try testing.expectEqual(@as(u64, 2), reader.bits(4));
+            try again.define(&reader);
+        }
+        var fields: std.ArrayList(u64) = .empty;
+        try again.read(&reader, reader.bits(4), arena, &fields);
+        try testing.expectEqualSlices(u64, &values, fields.items);
     }
 }
 

@@ -363,7 +363,7 @@ const Body = struct { in: Entered, of: u32 = 0, part: u32 = 0 };
 
 /// What stands in the module, in its order.
 const Piece = struct {
-    what: enum { record, block, types, groups, lists, globals, constants, metadata, bodies },
+    what: enum { record, block, abbreviations, types, groups, lists, globals, constants, metadata, bodies },
     /// Where a record or a block begins that names nothing of another table.
     at: usize = 0,
 };
@@ -559,9 +559,10 @@ pub const Splitter = struct {
                         },
                         block.constants => try self.learnConstants(inner),
                         block.metadata => try self.learnMetadata(inner),
-                        block.abbreviations, block.told, block.metadata_kinds, block.scopes => {
-                            if (inner.block == block.abbreviations) try self.learnAbbreviations(inner);
-                            try self.pieces.append(self.arena, .{ .what = .block, .at = start });
+                        block.told, block.metadata_kinds, block.scopes => try self.pieces.append(self.arena, .{ .what = .block, .at = start }),
+                        block.abbreviations => {
+                            try self.learnAbbreviations(inner);
+                            try self.pieces.append(self.arena, .{ .what = .abbreviations });
                         },
                         block.function => {
                             if (self.bodies.items.len == 0) try self.pieces.append(self.arena, .{ .what = .bodies });
@@ -577,9 +578,11 @@ pub const Splitter = struct {
                     switch (self.fields.items[0]) {
                         module_code.function, module_code.variable, module_code.alias => try self.learnNamed(start),
                         module_code.section => try self.sections.append(self.arena, start),
-                        module_code.version, module_code.triple, module_code.data_layout, module_code.source, module_code.assembly => {
+                        module_code.version, module_code.triple, module_code.data_layout, module_code.assembly => {
                             try self.pieces.append(self.arena, .{ .what = .record, .at = start });
                         },
+                        // What the file is called: another program has the same part.
+                        module_code.source => {},
                         else => return error.UnknownTable,
                     }
                 },
@@ -803,27 +806,28 @@ pub const Splitter = struct {
 
     /// The block with the abbreviations of the blocks inside a body.
     fn learnAbbreviations(self: *Splitter, in: Entered) Error!void {
-        var of: ?u64 = null;
-        var others: bitstream.Abbreviations = .{ .arena = self.arena };
+        var of: ?*bitstream.Abbreviations = null;
         while (true) {
             if (self.reader.at >= in.end) return error.Malformed;
             switch (self.reader.bits(in.width)) {
                 0 => return,
-                2 => try (switch (of orelse return error.Malformed) {
-                    block.function => &self.of_bodies,
-                    block.names_in_body => &self.of_names,
-                    block.metadata => &self.of_metadata,
-                    block.metadata_of_instructions => &self.of_attachments,
-                    else => &others,
-                }).define(&self.reader),
+                2 => try (of orelse return error.Malformed).define(&self.reader),
                 // Which block those after it are for.
                 3 => {
                     if (try self.reader.vbr(6) != 1 or try self.reader.vbr(6) != 1) return error.UnknownTable;
-                    of = try self.reader.vbr(6);
+                    const id = try self.reader.vbr(6);
+                    of = for (self.inBodies()) |each| {
+                        if (each[0] == id) break each[1];
+                    } else return error.UnknownTable;
                 },
                 else => return error.UnknownTable,
             }
         }
+    }
+
+    /// The blocks whose abbreviations stand before all bodies.
+    fn inBodies(self: *Splitter) [4]struct { u64, *bitstream.Abbreviations } {
+        return .{ .{ block.function, &self.of_bodies }, .{ block.names_in_body, &self.of_names }, .{ block.metadata, &self.of_metadata }, .{ block.metadata_of_instructions, &self.of_attachments } };
     }
 
     /// The bodies stand in the order of the functions that are defined.
@@ -1055,10 +1059,7 @@ pub const Splitter = struct {
                     switch (inner.block) {
                         block.metadata => try self.walkMetadata(b.in.width, inner, &self.of_metadata, &visitor),
                         block.metadata_of_instructions => try self.walkMetadata(b.in.width, inner, &self.of_attachments, &visitor),
-                        // Blocks have the same numbers everywhere.
-                        block.names_in_body => if (writes) {
-                            try copyBlock(w, &self.reader, b.in.width, inner);
-                        } else try self.onlyBlocksHaveNames(inner),
+                        block.names_in_body => try self.walkNames(b.in.width, inner, writes),
                         else => return error.UnknownTable,
                     }
                     self.reader.at = inner.end;
@@ -1099,16 +1100,21 @@ pub const Splitter = struct {
         if (visitor.writes) try leaveBlock(w, in.width, head);
     }
 
-    /// Refuses names of a body's values: they would need the part's numbers.
-    fn onlyBlocksHaveNames(self: *Splitter, in: Entered) Error!void {
+    /// The names of a body's blocks, which have the same numbers everywhere. Names of its values
+    /// are refused: they would need the part's numbers.
+    fn walkNames(self: *Splitter, outer: u7, in: Entered, writes: bool) Error!void {
+        const w = &self.out;
+        const head = if (writes) try enterBlock(w, outer, in.block, in.width) else 0;
         while (true) {
             if (self.reader.at >= in.end) return error.Malformed;
             const id = self.reader.bits(in.width);
-            if (id == 0) return;
+            if (id == 0) break;
             if (id < 3) return error.UnknownTable;
             try self.of_names.read(&self.reader, id, self.arena, &self.fields);
             if (self.fields.items[0] != name_of_block) return error.UnknownTable;
+            if (writes) try self.of_names.write(w, in.width, id, self.fields.items);
         }
+        if (writes) try leaveBlock(w, in.width, head);
     }
 
     /// The number of the first value that a body has for itself.
@@ -1149,6 +1155,15 @@ pub const Splitter = struct {
                 self.reader.at = piece.at + width;
                 const inner = try enter(&self.reader);
                 try copyBlock(w, &self.reader, width, inner);
+            },
+            .abbreviations => {
+                const inner_width = 3;
+                const inner_head = try enterBlock(w, width, block.abbreviations, inner_width);
+                for (self.inBodies()) |each| {
+                    try record(w, inner_width, &.{ 1, each[0] });
+                    try each[1].writeDefinitions(w, inner_width);
+                }
+                try leaveBlock(w, inner_width, inner_head);
             },
             .types => try self.writeTypes(),
             .groups => {
@@ -1232,9 +1247,12 @@ pub const Splitter = struct {
                     for (self.entry.items[1..], letters) |*letter, c| letter.* = c;
                 } else try records.ofConstant(self.entry.items, InTable{ .splitter = self });
                 try self.constants.abbreviations.write(w, in.width, abbreviation, self.entry.items);
-            } else {
+            } else if (try self.constants.abbreviations.sameBits(abbreviation)) {
                 _ = try self.constants.abbreviations.pass(&self.reader, abbreviation);
                 try w.copy(&self.reader, at, self.reader.at);
+            } else {
+                try self.constants.abbreviations.read(&self.reader, abbreviation, self.arena, &self.entry);
+                try self.constants.abbreviations.write(w, in.width, abbreviation, self.entry.items);
             }
         }
         try leaveBlock(w, in.width, head);

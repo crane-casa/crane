@@ -80,6 +80,7 @@ const code = struct {
     const variable = 7;
     const function = 8;
     const alias = 14;
+    const source = 16;
 };
 
 /// What the operands of a record are: `t` the number of a type, `c` of a value, `v` of a value
@@ -368,17 +369,17 @@ pub const Items = struct {
                 try self.enter(b);
                 return true;
             } else if (b.id == block.abbreviations) {
-                _ = try self.learnGiven(b);
+                try self.learnGiven(b);
             } else self.pass(b),
             .record => {},
         };
     }
 
-    /// Learns the abbreviations for other blocks from the block that has them. Its bytes.
-    pub fn learnGiven(self: *Items, b: Block) ![]const u8 {
+    /// Learns the abbreviations for other blocks from the block that has them.
+    pub fn learnGiven(self: *Items, b: Block) !void {
         var of: ?*bitstream.Abbreviations = null;
         while (self.reader.at < b.end) switch (self.reader.bits(b.width)) {
-            0 => return self.bytesOf(b),
+            0 => return self.pass(b),
             2 => try (of orelse return error.Malformed).define(&self.reader),
             // Which block those after it are for.
             3 => {
@@ -631,9 +632,10 @@ pub const Checker = struct {
                     try items.enter(entered);
                     if (try self.checkBody(b.file, items, numbers.?, of)) |wrong| return wrong;
                 } else items.pass(entered),
+                // Only how the records are written. What they say is compared as they are read.
+                block.abbreviations => try items.learnGiven(entered),
                 else => {
-                    const bytes = if (entered.id == block.abbreviations) try items.learnGiven(entered) else items.bytesOf(entered);
-                    if (!try self.same(&self.others, if (beside != null) other else null, hashOf(entered.id, bytes))) return .{ "a table is another", @intCast(entered.id) };
+                    if (!try self.same(&self.others, if (beside != null) other else null, hashOf(entered.id, items.bytesOf(entered)))) return .{ "a table is another", @intCast(entered.id) };
                     other += 1;
                 },
             },
@@ -646,6 +648,7 @@ pub const Checker = struct {
                     }
                 },
                 code.assembly => assembly = hashOf(record.code, std.mem.sliceAsBytes(record.values)),
+                code.source => if (beside != null) return .{ "it says what the file is called", 0 },
                 else => {
                     if (!try self.same(&self.others, if (beside != null) other else null, hashOf(record.code, std.mem.sliceAsBytes(record.values)))) return .{ "a record of the module is another", @intCast(record.code) };
                     other += 1;

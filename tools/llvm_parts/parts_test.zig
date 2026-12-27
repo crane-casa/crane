@@ -26,9 +26,13 @@ const Sample = struct {
     numbers: [2]u32 = .{ 21207, 21311 },
     /// Whether the third function needs a type, a constant and a function that no other does.
     more: bool = false,
+    /// How many types and lists of attributes the third function has for itself.
+    types: u32 = 0,
+    /// What the file says of its source.
+    source: []const u8 = "sample",
 
     fn text(self: Sample, arena: Allocator) ![]const u8 {
-        var b: Builder = try .init(.{ .allocator = arena, .name = "sample", .target = &builtin.target });
+        var b: Builder = try .init(.{ .allocator = arena, .name = self.source, .target = &builtin.target });
         const kind = try b.fnType(.i32, &.{.i32}, .normal);
         var functions: [8]Builder.Function.Index = undefined;
         for (&functions, 0..) |*f, i| {
@@ -60,6 +64,15 @@ const Sample = struct {
                 const another = try b.addFunction(wide, try b.strtabString("another"), .default);
                 const back = try wip.call(.normal, .default, .none, wide, another.toValue(&b), &.{try b.intValue(.i128, 77)}, "");
                 value = try wip.bin(.xor, value, try wip.cast(.trunc, back, .i32, ""), "");
+            }
+            if (i == 2 and self.types > 0) {
+                const taker = try b.fnType(.void, &.{.ptr}, .normal);
+                const takes = try b.addFunction(taker, try b.strtabString("takes"), .default);
+                for (0..self.types) |n| {
+                    const place = try wip.alloca(.normal, try b.arrayType(1000 + n, .i8), .none, .default, .default, "");
+                    var of_place = [_]Builder.Attribute.Index{try b.attr(.{ .dereferenceable = @intCast(1000 + n) })};
+                    _ = try wip.call(.normal, .default, try b.fnAttrs(&.{ .none, .none, try b.attrs(&of_place) }), taker, takes.toValue(&b), &.{place}, "");
+                }
             }
             // A body of its own size for each.
             for (0..1 + i * 3) |_| value = try wip.bin(.add, value, try wip.load(.normal, .i32, (if (i % 2 == 0) state else constant).toValue(&b), .default, ""), "");
@@ -229,7 +242,7 @@ test "the reader of records reads what the one of Zig's own library does" {
             var other = (try ours.next()).?;
             // That one takes the abbreviations for other blocks for itself.
             while (other == .block and other.block.id == split.block.abbreviations) {
-                _ = try ours.learnGiven(other.block);
+                try ours.learnGiven(other.block);
                 other = (try ours.next()).?;
             }
             switch (item) {
@@ -359,6 +372,23 @@ test "a program whose private names have other numbers of the compiler's has the
     const again = try split.split(arena, later, 3);
     for (made.parts, again.parts) |part, same| try testing.expectEqualSlices(u8, part.text, same.text);
     try expectParts(later, made);
+}
+
+test "a part says neither how much else its file has nor what the file is called" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // The compiler writes the number of a type with 9 bits in the one, with 11 in the other,
+    // and that of a list of attributes as well.
+    const text = try (Sample{ .types = 300 }).text(arena);
+    const other = try (Sample{ .types = 1100, .source = "another" }).text(arena);
+    const made = try split.split(arena, text, 8);
+    const again = try split.split(arena, other, 8);
+    try expectParts(text, made);
+    try expectParts(other, again);
+    var same: usize = 0;
+    for (made.parts, again.parts) |a, b| same += @intFromBool(std.mem.eql(u8, a.text, b.text));
+    try testing.expectEqual(@as(usize, 7), same);
 }
 
 test "a file with nothing in it is for the same machine" {
