@@ -279,6 +279,10 @@ test "two pages of a site in two processes have one localStorage, and hear each 
     try other.expect(fixture.client, "localStorage.clear(), localStorage.c = 'later'", "later");
     try one.navigateIn(fixture.client, site, "/one");
     try one.expect(fixture.client, loaded ++ "Object.entries(localStorage).join())", "c,later");
+    // What a page has written before it answers is there for whoever hears the answer, however long its task goes on after that.
+    try one.expect(fixture.client, "new Promise((r) => setTimeout(() => { localStorage.mark = 'now'; r('written');" ++
+        " const later = (n) => queueMicrotask(() => { if (n) return later(n - 1); const end = performance.now() + 500; while (performance.now() < end); }); later(8); }))", "written");
+    try other.expect(fixture.client, "localStorage.mark", "now");
 }
 
 test "a BroadcastChannel reaches a page in another process, after what was stored before it" {

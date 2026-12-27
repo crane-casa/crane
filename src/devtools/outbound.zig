@@ -30,6 +30,8 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const dom = @import("dom");
+const runtime = @import("runtime");
 
 fn futexIo() std.Io {
     return std.Io.Threaded.global_single_threaded.io();
@@ -382,6 +384,10 @@ pub const SessionLink = struct {
     /// In a page's process (GitHub #691): what is sent goes to the browser's, which has
     /// the connection. Null: `outbound` takes it.
     away: ?Away = null,
+    /// A page half's, while it is attached (`speakFor`): its Browser's, and that one's thread, to
+    /// which alone it is there as long as it is set. BORROWED.
+    speaks_for: std.atomic.Value(?*runtime.BrowserScope) = .init(null),
+    speaks_on: std.Thread.Id = undefined,
 
     const Navigation = struct { id: i64, raw: []u8 };
 
@@ -430,6 +436,13 @@ pub const SessionLink = struct {
         return self.id_buffer[0..self.id_len];
     }
 
+    /// The Browser's thread: what is sent from here on is what a page of `scope`'s Browser says or
+    /// does; null: no more, before that Browser ends.
+    pub fn speakFor(self: *SessionLink, scope: ?*runtime.BrowserScope) void {
+        if (scope != null) self.speaks_on = std.Thread.getCurrentId();
+        self.speaks_for.store(scope, .release);
+    }
+
     /// Send `message` (OWNED, allocated with `allocator`) unless the
     /// session has ended. A tracking link forgets the id a response answers
     /// (`expected`); an ended link forgets nothing.
@@ -438,6 +451,10 @@ pub const SessionLink = struct {
             self.allocator.free(message);
             return;
         }
+        // Who hears it may ask a page of another thread, or of another process, for what this one has
+        // written to localStorage by now, and its task may go on for long. (Chrome's and Safari's
+        // pages send each write as it is made, Firefox's once the task ends.)
+        if (self.speaks_for.load(.acquire)) |scope| if (self.speaks_on == std.Thread.getCurrentId()) dom.storage_checkpoint.flushIn(scope);
         if (self.away) |away| {
             defer self.allocator.free(message);
             return away.say(away.context, away.line, message);
