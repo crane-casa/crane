@@ -410,6 +410,8 @@ test "the last line of a block stands where text-align-last has it, and one that
         style.white_space_collapse = .preserve_breaks;
         const box = try f.tree.element(3, "div", style);
         const text = try f.tree.text(box, "cccccccc aa bb\naa bb");
+        // (Beside a block the lines are in a box without a node.)
+        if (row[1] != 0) _ = try f.tree.element(box, "div", blockOf(10));
         try f.start();
         for ([_]usize{ 9, 15 }) |first| {
             try testing.expectEqual(if (all == .justify) row[1] else row[3], (try of(&f, text, first)).caret.x);

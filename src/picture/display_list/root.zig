@@ -250,7 +250,8 @@ pub const Layer = extern struct {
     mode: Mode = .normal,
     /// Of `filters`: done to the sheet, in their order, before it is put down.
     filters: Range = .{},
-    /// Done to what is under it, within `bounds` and the clips, before the sheet is put on that (`backdrop-filter`).
+    /// Done to what is under it, within `bounds` and the clips, before the sheet is put on that (`backdrop-filter`): as much of it as `opacity` says, which is of this as of the
+    /// sheet (Filter Effects 2 2).
     backdrop_filters: Range = .{},
 };
 
