@@ -44,6 +44,7 @@ const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
 const replaced = @import("replaced.zig");
 const style_mod = @import("style.zig");
+const gaps_mod = @import("gaps.zig");
 const text_metrics = @import("text_metrics.zig");
 
 const Allocator = std.mem.Allocator;
@@ -63,7 +64,7 @@ const inf = std.math.inf(f64);
 
 /// How a container's two axes lie on the page (CSS Flexbox 1 2, 5; CSS Writing
 /// Modes 4 6.4).
-const Axes = struct {
+pub const Axes = struct {
     /// The main axis goes across the page, the cross axis down.
     across: bool,
     /// The main axis is the inline axis of the container.
@@ -1718,7 +1719,23 @@ const Flex = struct {
     noinline fn finish(self: *Flex, level: *block.Midway) Allocator.Error!void {
         level.content_height = self.end;
         if (self.items.len != 0) level.flow.baseline = self.ownBaseline();
+        if (self.ctx.tree.get(self.index).style.has_rules) try self.keepLines();
         try self.standPositioned();
+    }
+
+    /// Where its lines are, for who draws something between them (gaps.zig).
+    fn keepLines(self: *const Flex) Allocator.Error!void {
+        const allocator = self.ctx.allocator;
+        const lines = try allocator.alloc(gaps_mod.Lines.One, self.lines.items.len);
+        errdefer allocator.free(lines);
+        for (lines, self.lines.items) |*to, *line| {
+            const from = if (self.axes.cross_far) self.cross - line.at - line.cross else line.at;
+            to.* = .{ .first = line.first, .count = line.count, .from = from, .to = from + line.cross };
+        }
+        const items = try allocator.alloc(Index, self.items.len);
+        errdefer allocator.free(items);
+        for (items, self.items) |*to, *item| to.* = item.box;
+        try self.ctx.tree.keepFlexLines(allocator, self.index, .{ .axes = self.axes, .main = self.main, .lines = lines, .items = items });
     }
 
     /// 8.5: the one that items of its first line share, else that of the first item

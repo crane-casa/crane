@@ -110,7 +110,7 @@ fn effectModeOf(value: Value) dl.Mode {
 }
 
 /// Where a layer is seen; null: nowhere.
-fn clipOf(own: *const Shapes, value: Value, all: ?dl.Rect) ?dl.RoundRect {
+fn clipOf(own: *const Shapes, value: Value, all: ?dl.Rect) ?shapes.Edge {
     if (all) |rect| return .{ .rect = rect };
     if (value != .image_keyword) return own.border;
     return switch (value.image_keyword) {
@@ -127,7 +127,7 @@ const Where = struct { size: Longhand, repeat: Longhand, origin: Longhand, x: Lo
 const background: Where = .{ .size = .background_size, .repeat = .background_repeat, .origin = .background_origin, .x = .background_position_x, .y = .background_position_y, .attachment = .background_attachment };
 const mask_layer: Where = .{ .size = .mask_size, .repeat = .mask_repeat, .origin = .mask_origin, .x = .mask_position, .y = null, .attachment = null };
 
-fn layer(asked: *const Asked, own: *const Shapes, image: *const Image, i: usize, all: ?dl.Rect, shape: dl.RoundRect, where: *const Where) Error!void {
+fn layer(asked: *const Asked, own: *const Shapes, image: *const Image, i: usize, all: ?dl.Rect, shape: shapes.Edge, where: *const Where) Error!void {
     _ = all;
     const style = asked.style;
     if (shape.rect.width <= 0 or shape.rect.height <= 0) return;
@@ -156,7 +156,7 @@ fn isLocal(attachment: Value) bool {
 }
 
 /// Where a layer is seen that scrolls with what is in the box: `shape`, its painting area with nothing scrolled, or null.
-fn clipOfLocal(asked: *const Asked, own: *const Shapes, i: usize, clip: Value, shape: ?dl.RoundRect) ?dl.RoundRect {
+fn clipOfLocal(asked: *const Asked, own: *const Shapes, i: usize, clip: Value, shape: ?shapes.Edge) ?shapes.Edge {
     const scrolled = asked.box.scrolled orelse return shape;
     if (shape == null or !isLocal(layers.atUsed(asked.style.get(.background_attachment), i))) return shape;
     if (clip != .image_keyword or clip.image_keyword != .content_box) return own.padding;
@@ -216,7 +216,7 @@ pub fn mask(asked: *const Asked) Error!void {
             try asked.masks.draw(asked.masks.context, its.element, asked.to);
         } else if (image) |*picture| {
             const clip = layers.atUsed(style.get(.mask_clip), i);
-            const shape: dl.RoundRect = if (clip == .image_keyword) switch (clip.image_keyword) {
+            const shape: shapes.Edge = if (clip == .image_keyword) switch (clip.image_keyword) {
                 .padding_box => own.padding,
                 .content_box, .fill_box => own.content,
                 .no_clip => .{ .rect = everywhere },
@@ -306,7 +306,7 @@ pub const Placed = struct {
     }
 
     /// `image`, so placed, where `shape` is.
-    pub fn paint(self: *const Placed, asked: *const Asked, image: *const Image, shape: dl.RoundRect) Error!void {
+    pub fn paint(self: *const Placed, asked: *const Asked, image: *const Image, shape: shapes.Edge) Error!void {
         const to = asked.to;
         const t = &self.tile;
         const s = &shape.rect;
@@ -324,7 +324,7 @@ pub const Placed = struct {
             if (image.* != .picture) return;
         }
         const is_in = t.x >= s.x and t.y >= s.y and t.x + t.width <= s.x + s.width and t.y + t.height <= s.y + s.height and !shape.isRound();
-        if (!is_in) try to.add(.clip_rect, .{ .shape = shape });
+        if (!is_in) try shape.clip(to);
         try image.draw(asked, t.*);
         if (!is_in) try to.pop();
     }

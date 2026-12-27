@@ -33,6 +33,7 @@ pub const lengths = @import("lengths.zig");
 /// What a browser draws where the page leaves the look of a control to it, and before a list item.
 pub const controls = @import("controls.zig");
 pub const missing = @import("missing.zig");
+pub const gap_rules = @import("gap_rules.zig");
 /// The strokes of borders, outlines and lines under a text.
 pub const lines = @import("lines.zig");
 
@@ -133,9 +134,9 @@ pub const Asked = struct {
         return borders.strip(self, which);
     }
 
-    /// The line between two of its columns, in the middle of which `box` is.
-    pub fn columnRule(self: *const Asked) Error!void {
-        return borders.columnRule(self);
+    /// The lines in the gaps between its items.
+    pub fn rules(self: *const Asked, kind: gap_rules.Kind, gaps: []const gap_rules.Gap) Error!void {
+        return gap_rules.draw(self, kind, gaps);
     }
 
     /// The background of the page, on all of `canvas`, placed by the root's box (CSS Backgrounds 3 2.11.1), which `box` is.
@@ -154,7 +155,7 @@ pub const Asked = struct {
         if (area.width <= 0 or area.height <= 0) return;
         const place = try self.placeOfObject(area, image.natural());
         const is_cut = own.content.isRound() or place.x < area.x or place.y < area.y or place.x + place.width > area.x + area.width + 0.01 or place.y + place.height > area.y + area.height + 0.01;
-        if (is_cut) try self.to.add(.clip_rect, .{ .shape = own.content });
+        if (is_cut) try own.content.clip(self.to);
         try image.draw(self, place);
         if (is_cut) try self.to.pop();
     }
@@ -181,7 +182,7 @@ pub const Asked = struct {
     }
 
     /// The edge that is so far inside of the border box, with its round corners.
-    pub fn edge(self: *const Asked, by: *const Sides) Error!dl.RoundRect {
+    pub fn edge(self: *const Asked, by: *const Sides) Error!shapes.Edge {
         return shapes.within((try shapes.Shapes.of(self)).border, by.*);
     }
 

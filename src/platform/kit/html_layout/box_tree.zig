@@ -64,6 +64,7 @@ const platform = @import("platform");
 const source_mod = @import("source.zig");
 const replaced_mod = @import("replaced.zig");
 const text_metrics = @import("text_metrics.zig");
+const gaps_mod = @import("gaps.zig");
 const grid_mod = @import("grid.zig");
 const columns_mod = @import("columns.zig");
 const text_trim = @import("text_trim.zig");
@@ -955,6 +956,8 @@ pub const Tree = struct {
     line_tops: std.AutoArrayHashMapUnmanaged(Index, []f64) = .empty,
     /// Where the lines of each grid container are that was laid out (grid.zig `Kept`).
     grid_lines: std.AutoArrayHashMapUnmanaged(Index, grid_mod.Kept) = .empty,
+    /// The lines of each flex container that has rules between its items (gaps.zig).
+    flex_lines: std.AutoArrayHashMapUnmanaged(Index, gaps_mod.Lines) = .empty,
     /// The rows of columns of each multi-column container, whose contents were laid out in one
     /// column (columns.zig): a tree that has one keeps where the lines of each block container
     /// are too (`line_boxes`), and one with a break that is asked for, or with a box that stands
@@ -1179,6 +1182,8 @@ pub const Tree = struct {
         self.line_tops.deinit(allocator);
         for (self.grid_lines.values()) |*lines| lines.deinit(allocator);
         self.grid_lines.deinit(allocator);
+        for (self.flex_lines.values()) |*lines| lines.deinit(allocator);
+        self.flex_lines.deinit(allocator);
         self.clearColumns(allocator);
         self.columns.deinit(allocator);
         self.line_boxes.deinit(allocator);
@@ -1256,6 +1261,8 @@ pub const Tree = struct {
         self.line_tops.clearRetainingCapacity();
         for (self.grid_lines.values()) |*lines| lines.deinit(allocator);
         self.grid_lines.clearRetainingCapacity();
+        for (self.flex_lines.values()) |*lines| lines.deinit(allocator);
+        self.flex_lines.clearRetainingCapacity();
         self.trims.clearRetainingCapacity();
         self.has_run_ins = false;
         self.clearColumns(allocator);
@@ -1826,6 +1833,14 @@ pub const Tree = struct {
 
     pub fn dropGridLines(self: *Tree, allocator: Allocator, index: Index) void {
         if (self.grid_lines.count() != 0) if (self.grid_lines.fetchSwapRemove(index)) |entry| entry.value.deinit(allocator);
+        if (self.flex_lines.count() != 0) if (self.flex_lines.fetchSwapRemove(index)) |entry| entry.value.deinit(allocator);
+    }
+
+    /// `flex_lines` of `index`, which the tree has from here on.
+    pub fn keepFlexLines(self: *Tree, allocator: Allocator, index: Index, lines: gaps_mod.Lines) Allocator.Error!void {
+        const entry = try self.flex_lines.getOrPut(allocator, index);
+        if (entry.found_existing) entry.value_ptr.deinit(allocator);
+        entry.value_ptr.* = lines;
     }
 
     pub fn setTrims(self: *Tree, allocator: Allocator, index: Index, sides: text_trim.Sides) Allocator.Error!void {

@@ -2326,6 +2326,8 @@ pub const LayoutStyle = extern struct {
     /// Blink's LayoutBlock::HasLineIfEmpty, Gecko's and WebKit's editable
     /// blocks alike.
     line_if_empty: bool = false,
+    /// Of a flex and a grid container: there are lines in its gaps (`GapLines`), which its layout keeps something for.
+    has_rules: bool = false,
     /// A select with `appearance: base-select` (HTML's customizable select):
     /// not a replaced box but its own children's; `picker_open` while it
     /// matches :open (its picker shows its options), and until its picker has
@@ -3096,6 +3098,8 @@ pub const BoxToPaint = extern struct {
     gap: Rect = .{},
     /// Of a picture in what is generated, `contents` of a pseudo-element: which of its pictures (LayoutStyle.pictures).
     picture: u32 = 0,
+    /// Of `rules`: the gaps between its items.
+    gaps: ?*const GapLines = null,
     /// Who writes the letters of a drawing, for the source has no fonts. Null: nobody sees them.
     letters: ?*const LetterWriter = null,
     /// Of an `edge`: 0 the upper one, and on with the clock.
@@ -3120,10 +3124,53 @@ pub const BoxToPaint = extern struct {
         marker = 6,
         /// One border of the box's, side `side`, where it is between two cells of a table whose borders collapse: `box` is the strip that it fills.
         edge = 7,
-        /// The line between two columns of the box (`column-rule`): `box` is 0 wide in the middle of the gap, and as high as they are.
-        column_rule = 8,
         /// Whether it has an outline, which is seen when all else of its stacking context is: nothing is written, and the answer is 1 for yes.
-        has_outline = 9,
+        has_outline = 8,
+        /// The lines in the gaps of a grid, a flex or a multi-column container (`column-rule` and `row-rule`, CSS Gap Decorations 1). `box` is its content box, where that is scrolled to now.
+        rules = 9,
+    };
+};
+
+/// The gaps between the items of a grid or a flex container, or between columns (`BoxToPaint.gaps`), on the page.
+pub const GapLines = extern struct {
+    kind: Kind,
+    lines: [*]const Line,
+    count: u32,
+    parts: [*]const Part,
+
+    pub const Kind = enum(u8) { grid, flex, lanes, columns };
+
+    pub const Line = extern struct {
+        /// It is a gap between columns, `column-rule` says what is in it; else between rows.
+        is_column: bool,
+        /// It goes down the page.
+        is_upright: bool,
+        /// Of lanes (CSS Grid 3): it is between two tracks, and not one before an item.
+        is_grid_axis: bool = false,
+        /// Which one of so many it is, from where the items are placed first.
+        index: u32,
+        count: u32,
+        /// Where it begins and ends on the other axis.
+        across: [2]f64,
+        /// What meets it before its first part and behind its last one; twice the same: nothing.
+        before: [2]f64 = .{ 0, 0 },
+        behind: [2]f64 = .{ 0, 0 },
+        first_part: u32,
+        part_count: u32,
+    };
+
+    /// A gap from its start to its end is as many parts as other gaps meet it between them.
+    pub const Part = extern struct {
+        /// (The end is before the start where the page goes that way.)
+        from: f64,
+        to: f64,
+        /// An item lies over it.
+        is_covered: bool = false,
+        /// Something is on its near side, and on its far one.
+        has_near: bool = true,
+        has_far: bool = true,
+        /// On both of its sides is an item that goes on beside the next part.
+        is_flanked: bool = false,
     };
 };
 

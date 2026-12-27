@@ -82,17 +82,9 @@ pub fn strip(asked: *const Asked, which: u8) Error!void {
     return drawAlong(asked, &side, which % 2 == 0);
 }
 
-/// The line between two columns (Multicol 1 4), whose middle `asked.box` is, with no width: up to the ends of the columns.
-pub fn columnRule(asked: *const Asked) Error!void {
-    const width = switch (asked.style.get(.column_rule_width)) {
-        .length => |length| length.value,
-        else => return,
-    };
-    var it = asked.*;
-    it.box.border.x -= @floatCast(width / 2);
-    it.box.border.width = @floatCast(width);
-    var side: Side = .{ .style = asked.style.keyword(.column_rule_style), .color = colors.used(asked.style, .column_rule_color) };
-    return drawAlong(&it, &side, false);
+/// A line of `style` and `color` in the strip `asked.box`: as long as that is, and as thick.
+pub fn drawLine(asked: *const Asked, style: Keyword, color: dl.Color, is_level: bool) Error!void {
+    return drawAlong(asked, &.{ .style = style, .color = color }, is_level);
 }
 
 fn drawAlong(asked: *const Asked, given: *const Side, is_level: bool) Error!void {
@@ -139,7 +131,7 @@ pub fn outline(asked: *const Asked) Error!void {
 /// `outline-style: auto`, which is the browser's to draw (UI 4 3.3): two lines that are seen on any ground, a dark one of 2 px on the edge `edge`, half of it outside, and a light one of
 /// 1 px around it; the other way round on a dark page. A colour that the page gives is the first one's. (Chrome 160's is such; Firefox 162 has a blue one of 2 px outside of the edge
 /// and Safari 27.3 a light blue one of 4 px, whatever colour the page gives.)
-fn ring(asked: *const Asked, edge: dl.RoundRect, given: css.style_values.Value) Error!void {
+fn ring(asked: *const Asked, edge: shapes.Edge, given: css.style_values.Value) Error!void {
     const is_dark = asked.style.flags.used_color_scheme == .dark;
     var inner: dl.Color = if (is_dark) .white else .hex(0x101010);
     if (given != .color or given.color != .current) inner = colors.used(asked.style, .outline_color);
@@ -186,7 +178,7 @@ fn stripesOf(side: *const Side, which: usize) [2]?Stripe {
 }
 
 /// The sides of a box whose outer edge is `outer`.
-fn paint(to: *dl.Builder, outer: dl.RoundRect, sides: *const [4]Side) Error!void {
+fn paint(to: *dl.Builder, outer: shapes.Edge, sides: *const [4]Side) Error!void {
     if (outer.rect.width <= 0 or outer.rect.height <= 0) return;
     var widths: Sides = undefined;
     for (&widths, sides) |*width, *side| width.* = side.width;
@@ -224,7 +216,7 @@ fn paint(to: *dl.Builder, outer: dl.RoundRect, sides: *const [4]Side) Error!void
                 for (&later, left_over) |*is, stripe| is.* = if (stripe) |own| own.color.alpha == 1 else false;
                 try to.add(.clip_path, .{ .path = try wedges(to, outer.rect, &widths, &these, &later) });
             }
-            try to.add(.fill_ring, .{ .outer = shapes.within(outer, from), .inner = shapes.within(outer, until), .paint = .of(first.color) });
+            try shapes.ring(to, &shapes.within(outer, from), &shapes.within(outer, until), .of(first.color));
             if (!is_all) try to.pop();
         }
     }
@@ -232,7 +224,7 @@ fn paint(to: *dl.Builder, outer: dl.RoundRect, sides: *const [4]Side) Error!void
 }
 
 /// Dotted and dashed sides.
-fn gapped(to: *dl.Builder, given: dl.RoundRect, sides: *const [4]Side, widths: *const Sides) Error!void {
+fn gapped(to: *dl.Builder, given: shapes.Edge, sides: *const [4]Side, widths: *const Sides) Error!void {
     var any = false;
     var same = true;
     for (sides) |*side| {
@@ -247,8 +239,12 @@ fn gapped(to: *dl.Builder, given: dl.RoundRect, sides: *const [4]Side, widths: *
         var half: Sides = undefined;
         for (&half, widths) |*to_, width| to_.* = width / 2;
         const middle = shapes.within(outer, half);
-        const length = perimeterOf(&middle);
-        const path = try roundPath(to, &middle);
+        const length = perimeterOf(&middle.round());
+        const path = if (middle.contour == null) try roundPath(to, &middle.round()) else around: {
+            try to.beginPath();
+            try middle.addTo(to);
+            break :around try to.endPath();
+        };
         if (same) return lines.Stroke.add(.of(sides[0].gaps().?, length, sides[0].width, true), to, path, sides[0].width, sides[0].color);
         for (sides, 0..) |*side, i| {
             const gaps = (if (side.isSeen()) side.gaps() else null) orelse continue;

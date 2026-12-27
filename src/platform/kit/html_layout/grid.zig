@@ -30,6 +30,7 @@ const flex = @import("flex.zig");
 const replaced = @import("replaced.zig");
 const style_mod = @import("style.zig");
 const Lanes = @import("lanes.zig").Lanes;
+const gaps_mod = @import("gaps.zig");
 
 const Allocator = std.mem.Allocator;
 const Box = box_tree.Box;
@@ -261,6 +262,10 @@ fn rowsFar(style: *const LayoutStyle) bool {
 /// whatever is in them (5.3).
 pub const Kept = struct {
     sides: [2]Edges,
+    /// Where its items are, of one that has rules between them (gaps.zig); of lanes, which side has the tracks, and the gap along them.
+    cells: []const gaps_mod.Cell = &.{},
+    lanes: ?usize = null,
+    gap: f64 = 0,
 
     pub const Edges = struct {
         axis: Axis,
@@ -274,6 +279,8 @@ pub const Kept = struct {
         times: u32,
         /// Where each track begins and ends, from the left or the top of the content box.
         tracks: []const [2]f64,
+        /// Which of them are none (7.2.3.2), of one that has rules.
+        collapsed: []const bool = &.{},
 
         /// Where the area is, from the left or the top, that begins at line `from` and ends at
         /// line `to`, null for those that are the edges of `room`.
@@ -306,7 +313,9 @@ pub const Kept = struct {
         for (&self.sides) |*side| {
             allocator.free(side.names.named);
             allocator.free(side.tracks);
+            allocator.free(side.collapsed);
         }
+        allocator.free(self.cells);
     }
 };
 
@@ -2102,12 +2111,25 @@ pub const Grid = struct {
         const tree = self.ctx.tree;
         const allocator = self.ctx.allocator;
         const has_names = tree.get(self.index).holdsPositioned();
-        var kept: Kept = undefined;
+        var kept: Kept = .{ .sides = undefined };
         var count: usize = 0;
-        errdefer for (kept.sides[0..count]) |*side| {
-            allocator.free(side.names.named);
-            allocator.free(side.tracks);
-        };
+        errdefer {
+            for (kept.sides[0..count]) |*side| {
+                allocator.free(side.names.named);
+                allocator.free(side.tracks);
+                allocator.free(side.collapsed);
+            }
+            allocator.free(kept.cells);
+        }
+        if (self.style.has_rules) {
+            const cells = try allocator.alloc(gaps_mod.Cell, self.items.len);
+            for (cells, self.items) |*to, *item| to.* = .{ .first = item.first, .last = item.last, .at = item.at, .to = item.at + @max(0, item.long) };
+            kept.cells = cells;
+            if (self.lanes) |*lanes| {
+                kept.lanes = lanes.side;
+                kept.gap = self.sides[lanes.side ^ 1].gap;
+            }
+        }
         for (&self.sides, &kept.sides) |*side, *to| {
             const tracks = try allocator.alloc([2]f64, side.tracks.len);
             errdefer allocator.free(tracks);
@@ -2123,6 +2145,12 @@ pub const Grid = struct {
                 .first = -@as(i32, @intCast(side.before)),
                 .times = side.times,
                 .tracks = tracks,
+                .collapsed = collapsed: {
+                    if (!self.style.has_rules) break :collapsed &.{};
+                    const all = try allocator.alloc(bool, side.tracks.len);
+                    for (all, side.tracks) |*is, *track| is.* = track.collapsed;
+                    break :collapsed all;
+                },
                 .names = .{ .explicit = side.names.explicit, .named = try allocator.dupe(Names.Named, if (has_names) side.names.named else &.{}) },
             };
             count += 1;

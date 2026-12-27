@@ -360,7 +360,7 @@ fn paintBox(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
         .contents => if (control) |kind| try control_paint.contents(&it, asked.node, kind) else try contents(asked, style),
         .marker => try besideItem(asked, &it),
         .edge => try it.side(asked.what.side),
-        .column_rule => try it.columnRule(),
+        .rules => if (asked.what.gaps) |gaps| try rules(asked, &it, gaps),
         .group => {
             it.is_root = asked.pseudo == null and isRootElement(asked.node);
             var sheet: Referenced = .{ .asked = asked };
@@ -377,6 +377,36 @@ fn paintBox(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
         },
     }
     return 0;
+}
+
+/// The gaps as the picture of a box has them, in px of its style.
+fn rules(asked: *const Asked, it: *const box_picture.Asked, gaps: *const platform.GapLines) Error!void {
+    const Gap = box_picture.gap_rules.Gap;
+    const by = 1 / asked.zoom;
+    const all = try asked.scratch.alloc(Gap, gaps.count);
+    for (all, gaps.lines[0..gaps.count]) |*to, *line| {
+        const parts = try asked.scratch.alloc(Gap.Part, line.part_count);
+        for (parts, gaps.parts[line.first_part..][0..line.part_count]) |*part, *own| {
+            part.* = .{ .from = own.from * by, .to = own.to * by, .is_covered = own.is_covered, .has_near = own.has_near, .has_far = own.has_far, .is_flanked = own.is_flanked };
+        }
+        to.* = .{
+            .is_column = line.is_column,
+            .is_upright = line.is_upright,
+            .is_grid_axis = line.is_grid_axis,
+            .index = line.index,
+            .count = line.count,
+            .across = .{ line.across[0] * by, line.across[1] * by },
+            .before = .{ line.before[0] * by, line.before[1] * by },
+            .behind = .{ line.behind[0] * by, line.behind[1] * by },
+            .parts = parts,
+        };
+    }
+    return it.rules(switch (gaps.kind) {
+        .grid => .grid,
+        .flex => .flex,
+        .lanes => .lanes,
+        .columns => .columns,
+    }, all);
 }
 
 /// Whether the box is an option's that is chosen in a list box, which its style does not say (HTML 15.5.16).
@@ -608,7 +638,7 @@ fn page(asked: *const Asked, style: *const ComputedStyle, document: *Instance) E
     if (inner.rect.width <= 0 or inner.rect.height <= 0) return;
     asked.picturing.depth += 1;
     defer asked.picturing.depth -= 1;
-    try asked.to.add(.clip_rect, .{ .shape = inner });
+    try inner.clip(asked.to);
     try asked.to.add(.transform, .translation(inner.rect.x, inner.rect.y));
     _ = platform.displayList(browser, layout_source.nodeId(document), .{ .width = inner.rect.width, .height = inner.rect.height }, asked.to) catch return error.OutOfMemory;
     try asked.to.pop();
@@ -765,7 +795,7 @@ fn clipByPath(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
     if (value.shape.data == .box) {
         // One that names a box alone has that one's round corners.
         const it = asked.styled(style);
-        try asked.to.add(.clip_rect, .{ .shape = try it.edge(&by) });
+        try (try it.edge(&by)).clip(asked.to);
         return 1;
     }
     var path: canvas_path.Path = .{};

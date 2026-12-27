@@ -17,6 +17,7 @@ const sorting = @import("sorting");
 const box_tree = @import("box_tree.zig");
 const control_text = @import("control_text.zig");
 const fragments = @import("fragments.zig");
+const gaps = @import("gaps.zig");
 const hit_test = @import("hit_test.zig");
 const inline_layout = @import("inline.zig");
 const moved = @import("moved.zig");
@@ -235,22 +236,41 @@ pub const Painter = struct {
             }
             try self.marker(index);
         }
-        if (self.tree.columns.getPtr(index)) |kept| {
-            var gaps: std.ArrayList(Rect) = .empty;
-            try kept.gaps(self.scratch(), &gaps);
-            const place = try self.placeOf(index);
-            const border = box.border();
-            for (gaps.items) |gap| {
-                const at: Rect = .{ .x = place.x + border[3] + box.padding[3] + gap.x, .y = place.y + border[0] + box.padding[0] + gap.y, .height = gap.height };
-                _ = try self.askOf(box.node, .{ .part = .column_rule, .box = at, .whole = at, .viewport = self.window() });
-            }
-        }
+        if (box.style.has_rules or self.tree.has_columns and self.tree.columns.contains(index)) try self.rules(index);
         if (box.replaced != .no) {
             const waits = box.out_of_flow == .no and box.isBlockLevel() and hit_test.layerOf(self.tree, index) == null and box.parent != box_tree.none and !self.tree.get(box.parent).isItemContainer();
             if (waits) try self.replaced_blocks.append(self.scratch(), .{ .box = index, .layer = self.layerAround(index) }) else try self.replacedContents(index);
         }
         const nowhere: Rect = .{};
         if (try self.ask(index, .has_outline, nowhere, .{ .whole = nowhere }) != 0) try self.outlines.append(self.scratch(), .{ .box = index, .layer = self.layerAround(index) });
+    }
+
+    /// The lines in the gaps of a grid, a flex or a multi-column container: "just above the border of the container", and scrolled with what is in it (CSS Gap Decorations 1 3).
+    fn rules(self: *Painter, index: Index) Error!void {
+        const box = self.tree.get(index);
+        const place = try self.placeOf(index);
+        const border = box.border();
+        var at: Rect = .{
+            .x = place.x + border[3] + box.padding[3],
+            .y = place.y + border[0] + box.padding[0],
+            .width = @max(0, place.width - border[3] - border[1] - box.padding[3] - box.padding[1]),
+            .height = @max(0, place.height - border[0] - border[2] - box.padding[0] - box.padding[2]),
+        };
+        if (fragments.isScrollContainer(self.tree, index)) {
+            const by: platform.Point = if (self.frame.positions) |positions| scroll_mod.positionOf(self.tree, positions, index) else .{};
+            at.x -= by.x;
+            at.y -= by.y;
+        }
+        var finder: gaps.Finder = .{ .allocator = self.scratch(), .tree = self.tree, .origin = .{ at.x, at.y } };
+        const found = try finder.of(index) orelse return;
+        if (scroll_mod.shows(self.tree, index, self.tree.sizeOf(index)) != null) {
+            const held = try self.under(index);
+            const all = try self.scratch().alloc(Held, held.len + 1);
+            @memcpy(all[0..held.len], held);
+            all[held.len] = .{ .kind = .clip, .box = index };
+            try self.open(all);
+        }
+        _ = try self.askOf(box.node, .{ .part = .rules, .box = at, .whole = at, .viewport = self.window(), .gaps = &found });
     }
 
     /// Whether the box, or one that it is in, shows its back and says that nothing is seen there.
@@ -571,10 +591,21 @@ pub const Painter = struct {
         const right = @min(place.x + shows.edges.right, self.canvas.x + self.canvas.width + 1);
         const bottom = @min(place.y - above + shows.edges.bottom, self.canvas.y + self.canvas.height + 1);
         var clip: dl.ClipRect = .{ .shape = .{ .rect = rectOf(.{ .x = left, .y = top, .width = @max(0, right - left), .height = @max(0, bottom - top) }) } };
-        if (self.corners.inside(index, shows)) |own| for (own.radii, &clip.shape.radii) |radius, *to| {
-            to.* = .{ .x = number(radius[0]), .y = number(radius[1]) };
-        };
+        if (self.corners.inside(index, shows)) |own| {
+            if (!std.mem.allEqual(f64, &own.shapes, 1)) return self.addShapedClip(index, place, &shows.edges);
+            for (own.radii, &clip.shape.radii) |radius, *to| to.* = .{ .x = number(radius[0]), .y = number(radius[1]) };
+        }
         return self.to.add(.clip_rect, clip);
+    }
+
+    /// The same with corners of another shape than round ones (CSS Borders 4 3.9.4: "an element's overflow area is shaped by its inner contour").
+    fn addShapedClip(self: *Painter, index: Index, place: Rect, edges: *const scroll_mod.Edges) Error!void {
+        const own = self.corners.ofBox(index, place.width, place.height).?;
+        var contour: dl.Contour = .{ .outer = .{ .rect = rectOf(place) }, .shapes = own.shapes, .insets = .{ edges.top, place.width - edges.right, place.height - edges.bottom, edges.left } };
+        for (own.radii, &contour.outer.radii) |radius, *to| to.* = .{ .x = number(radius[0]), .y = number(radius[1]) };
+        try self.to.beginPath();
+        try contour.addTo(self.to);
+        return self.to.add(.clip_path, .{ .path = try self.to.endPath() });
     }
 
     /// Box `index` keeps the room of the sign for a picture beside the text that stands in for it (box_tree.zig `signIn`).

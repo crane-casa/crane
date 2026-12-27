@@ -27,6 +27,8 @@
 const std = @import("std");
 
 pub const Builder = @import("builder.zig").Builder;
+pub const Contour = @import("contour.zig").Contour;
+pub const halfCorner = @import("contour.zig").halfCorner;
 pub const Owned = @import("builder.zig").Owned;
 pub const check = @import("check.zig").check;
 pub const Bad = @import("check.zig").Bad;
@@ -637,6 +639,7 @@ pub fn some(table: anytype, range: Range) @TypeOf(table) {
 test {
     _ = @import("builder.zig");
     _ = @import("check.zig");
+    _ = @import("contour.zig");
     _ = @import("file.zig");
     _ = @import("text.zig");
     _ = @import("samples.zig");

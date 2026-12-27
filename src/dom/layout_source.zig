@@ -2617,7 +2617,8 @@ pub const layout_longhands = [_]Longhand{
     .widows,               .font_size_adjust,    .text_align_last,         .text_wrap_style,
     .shape_outside,        .shape_margin,        .text_box_trim,           .text_box_edge,
     .tab_size,             .hyphenate_character, .text_autospace,          .zoom,
-    .grid_lanes_direction, .grid_lanes_pack,     .fit_tolerance,
+    .grid_lanes_direction, .grid_lanes_pack,     .fit_tolerance,           .column_rule_style,
+    .row_rule_style,
 } ++ longhands_of_own_fonts;
 
 /// What a font of the page's own goes by, beside what every text does (style/layout_fonts.zig).
@@ -3224,9 +3225,15 @@ fn flexContainer(computed: Read, calculations: Calculations, out: *LayoutStyle) 
     try alignsContents(computed, calculations, out);
 }
 
+/// Whether a `column-rule-style` or a `row-rule-style` has a line for any gap.
+fn hasRule(value: Value) bool {
+    return if (value == .keyword) value.keyword != .none and value.keyword != .hidden else value == .gap_list;
+}
+
 /// How a flex or a grid container places what is in it, and the gaps (CSS Align 3 5, 6,
 /// 8).
 fn alignsContents(computed: Read, calculations: Calculations, out: *LayoutStyle) std.mem.Allocator.Error!void {
+    out.has_rules = hasRule(computed.get(.column_rule_style)) or hasRule(computed.get(.row_rule_style));
     if (!computed.hasOwn(.justify_content)) return;
     out.justify_content = alignment(computed.get(.justify_content));
     out.align_content = alignment(computed.get(.align_content));

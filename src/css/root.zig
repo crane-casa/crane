@@ -179,6 +179,7 @@ test {
     std.testing.refAllDecls(@This());
 }
 
+pub const gap_decorations = @import("gap_decorations.zig");
 pub const grid_tracks = @import("grid_tracks.zig");
 pub const ui_values = @import("ui_values.zig");
 

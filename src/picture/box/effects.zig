@@ -38,7 +38,7 @@ pub fn open(asked: *const Asked) Error!u32 {
         .mode = if (is_split) .normal else mode,
         .filters = filters,
         .backdrop_filters = below,
-        .behind = if (below.len != 0) (try shapes.Shapes.of(asked)).border else .{},
+        .behind = if (below.len != 0) (try shapes.Shapes.of(asked)).border.round() else .{},
         .root = root_,
     });
     return if (is_split) 2 else 1;
