@@ -552,9 +552,16 @@ pub const Painter = struct {
         try self.cutText(index, &text);
         // (Behind that, which asks for the look of the block.)
         var look: platform.TextLook = .{};
-        const node = if (box.node.id != 0) box.node else self.tree.elementOf(index);
+        const node = self.whoSays(index);
         if (self.reader.source.textLook) |ask_look| if (!ask_look(self.reader.source.context, node, &look)) return;
         return self.write(&text, &font, box.style, &look);
+    }
+
+    /// Whose style the letters of text box `index` have: a Text's, or the element's or the pseudo-element's that they were generated for.
+    fn whoSays(self: *const Painter, index: Index) platform.LayoutNode {
+        var at = index;
+        while (at != box_tree.none) : (at = self.tree.get(at).parent) if (self.tree.get(at).node.id != 0) return self.tree.get(at).node;
+        return .none;
     }
 
     /// Takes away what of `text` is behind a "…" (page_text.zig `Cuts`).
@@ -567,7 +574,7 @@ pub const Painter = struct {
             const cuts_off = tree.get(own).style.overflow_x != .visible;
             if (cuts_off or tree.suppressed.count() != 0) {
                 var look: platform.TextLook = .{};
-                const node = if (tree.get(own).node.id != 0) tree.get(own).node else tree.elementOf(own);
+                const node = self.whoSays(own);
                 if (self.reader.source.textLook) |ask_look| _ = ask_look(self.reader.source.context, node, &look);
                 const place = try self.placeOf(block);
                 const box = tree.get(block);
