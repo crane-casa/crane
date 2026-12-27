@@ -642,7 +642,11 @@ const Painter = struct {
             error.OutOfMemory => return error.OutOfMemory,
             error.BadFont => return,
         };
-        for (dl.some(t.glyph_ids, run.glyphs), dl.some(t.glyph_places, run.glyphs)) |id, place| {
+        const m = &now.matrix;
+        const is_level = m[1] == 0 and m[3] == 0 and m[6] == 0 and m[7] == 0 and m[4] != 0;
+        for (dl.some(t.glyph_ids, run.glyphs), dl.some(t.glyph_places, run.glyphs)) |id, given| {
+            // A line of text that is level stands on a whole pixel (`GlyphRun`).
+            const place: P = .{ .x = given.x, .y = if (is_level) (@floor(m[4] * given.y + m[5] + 0.5) - m[5]) / m[4] else given.y };
             var letter: glyphs.Outline = .{};
             try face.outline(self.arena, id, run.size, .{ .slant = run.slant, .embolden = if (run.outline > 0) 0 else run.embolden }, &letter);
             var outline: Outline = .{ .arena = self.arena };
@@ -651,7 +655,7 @@ const Painter = struct {
                 const own = points[0..verb.points()];
                 points = points[own.len..];
                 var at_: [3]P = undefined;
-                for (own, at_[0..own.len]) |p, *to| to.* = .{ .x = @as(f64, p.x) + place.x, .y = @as(f64, p.y) + place.y };
+                for (own, at_[0..own.len]) |p, *to| to.* = .{ .x = p.x + place.x, .y = p.y + place.y };
                 switch (verb) {
                     .move => try outline.move(at_[0]),
                     .line => try outline.line(at_[0]),

@@ -337,6 +337,9 @@ pub const DrawImage = extern struct {
 /// Some letters. A letter is a number of the font's (0: the one for what it has not got) and stands with its origin, which is on the baseline, at a place of its own.
 /// One text may show as fewer or more of them than it has characters, so `glyph_text` says for each at which byte of `text` begins what it shows: for who looks for a
 /// word in a PDF, or copies it.
+///
+/// Where the matrix leaves lines level, the baseline is put on the nearest whole pixel (half of one: down), and each letter stays where it is across: else one line would be
+/// sharp and the next one grey. So it is in every browser (Skia's `SkFont::setBaselineSnap`, Core Text's in WebKit, WebRender's `snap_glyph_offset`).
 pub const GlyphRun = extern struct {
     /// Of `fonts`.
     font: u32,

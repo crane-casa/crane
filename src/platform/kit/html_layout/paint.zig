@@ -365,9 +365,9 @@ pub const Painter = struct {
                 if (until <= from) continue;
                 const top = switch (line.where) {
                     // As far below the baseline as half of it is thick, and a pixel at least.
-                    .under => row.baseline + if (std.math.isNan(line.offset)) @max(1, @ceil(thick / 2)) else line.offset,
-                    .over => row.baseline - font.ascent() - if (line.style == .double) thick else 0,
-                    .through => row.baseline - font.ascent() / 3 - thick / 2,
+                    .under => (row.top + row.baseline) + if (std.math.isNan(line.offset)) @max(1, @ceil(thick / 2)) else line.offset,
+                    .over => (row.top + row.baseline) - font.ascent() - if (line.style == .double) thick else 0,
+                    .through => (row.top + row.baseline) - font.ascent() / 3 - thick / 2,
                     _ => continue,
                 };
                 try self.draw(line, from, until, @round(top), thick);
