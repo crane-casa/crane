@@ -3452,7 +3452,9 @@ const Fuzz = struct {
     /// some sizes are `stretch`, and what is in some blocks stands in their middle or at
     /// their end; 31: and half of those that were flex containers are grids, which say
     /// something of their tracks, and some of the boxes say where they are to be in one;
-    /// 34: and half of the elements are fieldsets and legends).
+    /// 34: and half of the elements are fieldsets and legends; 37: and pseudo-elements have
+    /// pictures among what is written in them, and a third of them are markers, in their
+    /// items or beside them).
     version: u8 = 2,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
@@ -3937,7 +3939,7 @@ const Fuzz = struct {
     /// them) under a random element now and then.
     fn addPseudo(self: *Fuzz, parent: u64) !void {
         const r = self.rand;
-        const kind: platform.LayoutNodeKind = if (self.version >= 17 and r.uintLessThan(u8, 3) == 0) .backdrop else if (r.boolean()) .before else .after;
+        const kind: platform.LayoutNodeKind = if (self.version >= 37 and r.uintLessThan(u8, 3) == 0) .marker else if (self.version >= 17 and r.uintLessThan(u8, 3) == 0) .backdrop else if (r.boolean()) .before else .after;
         // One of each kind at most, as an element has.
         for (self.f.tree.at(parent).children.items) |child| if (self.f.tree.at(child).kind == kind) return;
         var pseudo_style = if (r.boolean()) test_tree.inlineBox() else test_tree.inlineBlock();
@@ -3948,16 +3950,50 @@ const Fuzz = struct {
             pseudo_style.inset = @splat(LayoutLength.fixed(@floatFromInt(r.uintLessThan(u32, 300))));
             pseudo_style.top_layer = true;
         }
+        if (kind == .marker) pseudo_style = test_tree.inlineBox();
         const id = try self.f.tree.create(.{ .kind = kind, .text = if (kind == .backdrop) "" else self.word(), .style = pseudo_style });
+        if (self.version >= 37 and kind != .backdrop) try self.illustrate(id);
         const children = self.f.tree.at(parent).children.items;
-        // A ::backdrop stands before a ::before.
-        const first = for (children) |child| {
-            if (kind != .before or self.f.tree.at(child).kind != .backdrop) break child;
+        // A ::backdrop stands before a ::marker, and that before a ::before.
+        const before = for (children) |child| {
+            if (rank(self.f.tree.at(child).kind) > rank(kind)) break child;
         } else 0;
-        const before: u64 = if (kind != .after) first else 0;
         self.decide(id);
         try self.f.tree.insertBefore(parent, id, before);
         try self.pseudos.append(testing.allocator, id);
+    }
+
+    /// Which of an element's children comes first.
+    fn rank(kind: platform.LayoutNodeKind) u8 {
+        return switch (kind) {
+            .backdrop => 0,
+            .marker => 1,
+            .before => 2,
+            .after => 4,
+            else => 3,
+        };
+    }
+
+    /// Version 37: other pictures are among what is written in pseudo-element `id`, or none, each before one of its letters or behind them all; and a
+    /// marker is on the one side of the edge of its item, or on the other.
+    fn illustrate(self: *Fuzz, id: u64) !void {
+        const r = self.rand;
+        const own = self.f.tree.at(id);
+        if (own.kind == .marker and r.boolean()) own.style.list_style_position = if (r.boolean()) .inside else .outside;
+        const pictures = try self.grids.allocator().alloc(platform.LayoutPicture, r.uintLessThan(usize, 4));
+        var at: u32 = 0;
+        for (pictures) |*picture| {
+            while (at < own.text.len and r.boolean()) at += std.unicode.utf8ByteSequenceLength(own.text[at]) catch 1;
+            const side: f64 = @floatFromInt(r.uintLessThan(u32, 40));
+            picture.* = .{ .at = at, .size = switch (r.uintLessThan(u8, 6)) {
+                0 => .{ .ratio = 2 },
+                1 => .{ .has_width = true, .width = side },
+                2 => .{},
+                else => .{ .has_width = true, .has_height = true, .width = side, .height = @floatFromInt(r.uintLessThan(u32, 40)) },
+            } };
+        }
+        own.style.pictures = pictures.ptr;
+        own.style.picture_count = @intCast(pictures.len);
     }
 
     /// Where a child inserted into `parent` before `before` (0: last)
@@ -3970,7 +4006,7 @@ const Fuzz = struct {
         var at = before;
         if (at != 0) {
             var i = std.mem.indexOfScalar(u64, children, at).?;
-            while (i < children.len and (tree.at(children[i]).kind == .before or tree.at(children[i]).kind == .backdrop)) i += 1;
+            while (i < children.len and rank(tree.at(children[i]).kind) < 3) i += 1;
             at = if (i < children.len) children[i] else 0;
         }
         if (at == 0 and children.len > 0 and tree.at(children[children.len - 1]).kind == .after) at = children[children.len - 1];
@@ -4108,8 +4144,13 @@ const Fuzz = struct {
                 const pseudo = self.pseudos.items[r.uintLessThan(usize, self.pseudos.items.len)];
                 const owner = f.tree.at(pseudo).parent;
                 if (owner == 0) return;
-                if (r.boolean()) {
+                const illustrated = self.version >= 37 and f.tree.at(pseudo).kind != .backdrop;
+                if (illustrated and r.boolean()) {
+                    try self.illustrate(pseudo);
+                } else if (r.boolean()) {
                     f.tree.at(pseudo).text = self.word();
+                    // (Those that it had stood in the other text.)
+                    if (illustrated) try self.illustrate(pseudo);
                 } else {
                     f.tree.at(pseudo).style.font_size = @floatFromInt(8 + r.uintLessThan(u32, 10));
                 }
@@ -5353,6 +5394,11 @@ test "fuzz (version 31): tables and their parts, in one another and in anything 
 test "fuzz (version 33): tables and grids in one another and in anything else: every box is where the whole layout has it (GitHub #512)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x33512);
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 33, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
+}
+
+test "fuzz (version 37): pictures in what pseudo-elements have written, and markers in and beside their items, which come, go and are others: every box is where the whole layout has it (GitHub #1708)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1708);
+    for (0..90) |n| try fuzzRoundWith(prng.random().int(u64), 37, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }
 
 test "a positioned box between two insets fills them by the alignment that is along the lines of its containing block, whose lines go another way now (GitHub #1325)" {

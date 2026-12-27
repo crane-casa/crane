@@ -516,10 +516,15 @@ pub const TestTree = struct {
         self.lists_read += 1;
         const n = self.nodeOf(node) orelse return 0;
         if (!self.keeps_marks) n.marked = false;
-        for (n.children.items, 0..) |child, i| {
-            if (i < capacity) out[i] = .{ .id = child };
+        // A ::marker is a list item's, which has a box: Crane lists none of an element without one.
+        const has_no_marker = n.kind == .element and self.valueOf(n).display.box == .contents;
+        var count: u32 = 0;
+        for (n.children.items) |child| {
+            if (has_no_marker and kindOf(self, .{ .id = child }) == .marker) continue;
+            if (count < capacity) out[count] = .{ .id = child };
+            count += 1;
         }
-        return @intCast(n.children.items.len);
+        return count;
     }
 
     fn kindOf(context: ?*anyopaque, node: LayoutNode) callconv(.c) platform.LayoutNodeKind {

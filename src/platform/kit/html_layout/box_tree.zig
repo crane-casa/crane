@@ -20,9 +20,11 @@
 //!   LayoutNG. The inline box is not split, nor are blocks made around the
 //!   lines.
 //! - ::before and ::after are the boxes Crane hands as children (CSS
-//!   Pseudo 4); their text is their `content`. ::marker boxes of inside
-//!   markers join the inline content; outside markers take no space in their
-//!   list item and are kept as boxes of no size.
+//!   Pseudo 4); their text is their `content`, and a picture in that a box of
+//!   nobody's between two texts (`Builder.write`). ::marker boxes of inside
+//!   markers join the inline content; an outside marker takes no room beside
+//!   the text and has no box, but makes the first line of its item as high as
+//!   its pictures are (`Tree.markers`).
 //! - HTML's rendering section (HTML 15.4, 15.5): replaced elements
 //!   (img, video, canvas, iframe, embed, object, input, textarea, select,
 //!   svg, audio with controls, meter, progress) are atomic and their
@@ -63,6 +65,7 @@ const replaced_mod = @import("replaced.zig");
 const grid_mod = @import("grid.zig");
 const date_fields = replaced_mod.date_fields;
 const style_mod = @import("style.zig");
+const text_metrics = @import("text_metrics.zig");
 const moved_mod = @import("moved.zig");
 const foreign = @import("foreign.zig");
 
@@ -866,6 +869,28 @@ pub const Answers = struct {
     }
 };
 
+/// How far the pictures of the marker that stands beside a list item, and its letters where it has pictures, go above and below the baseline of
+/// the item's first line, whose height has them: "the size or contents of the marker box may affect [...] the height of its first line box,
+/// and in some cases may cause the creation of a new line box" (CSS Lists 3 3.5). A list with a small sign beside each item is as high as it
+/// was without.
+pub const Marker = struct {
+    above: f64,
+    below: f64,
+
+    /// Of a ::marker of `style`, which stands outside of its item; null for one without a picture. (APPROXIMATION: letters of another size than
+    /// the item's make its line higher too.)
+    pub fn of(style: *const LayoutStyle) ?Marker {
+        const pictures = style_mod.picturesOf(style);
+        if (pictures.len == 0) return null;
+        const font: text_metrics.Font = .of(style);
+        const line = style_mod.lineHeight(style, font);
+        const above = font.ascent() + style_mod.leadingAbove(line - (font.ascent() + font.descent()));
+        var out: Marker = .{ .above = above, .below = line - above };
+        for (pictures) |*picture| out.above = @max(out.above, replaced_mod.ownHeight(&picture.size));
+        return out;
+    }
+};
+
 /// How far the text of a control goes, from its content box's origin
 /// (control_text.zig).
 pub const ControlText = struct { index: Index, left: f64, right: f64, height: f64 };
@@ -1025,6 +1050,8 @@ pub const Tree = struct {
     stretches_down: bool = false,
     /// Every box of a sticky element (sticky.zig).
     sticky: std.AutoArrayHashMapUnmanaged(Index, void) = .empty,
+    /// What the marker beside each list item adds to its first line, by the item's box: few have pictures.
+    markers: std.AutoArrayHashMapUnmanaged(Index, Marker) = .empty,
     /// What the attributes say of each cell and column that is over more than one, or `nowrap` (`spanOf`).
     spans: std.AutoArrayHashMapUnmanaged(Index, Span) = .empty,
     /// The tables whose borders collapse, and whether which border is where is to be found again (table_borders.zig).
@@ -1099,6 +1126,7 @@ pub const Tree = struct {
         self.contents.deinit(allocator);
         self.positioned.deinit(allocator);
         self.sticky.deinit(allocator);
+        self.markers.deinit(allocator);
         self.drawings.deinit(allocator);
         self.spans.deinit(allocator);
         self.collapsing.deinit(allocator);
@@ -1167,6 +1195,7 @@ pub const Tree = struct {
         self.contents.clearRetainingCapacity();
         self.positioned.clearRetainingCapacity();
         self.sticky.clearRetainingCapacity();
+        self.markers.clearRetainingCapacity();
         self.stretches_down = false;
         self.drawings.clearRetainingCapacity();
         self.has_foreign = false;
@@ -1521,6 +1550,7 @@ pub const Tree = struct {
         };
         if (box.out_of_flow.isPositioned()) _ = self.positioned.swapRemove(index);
         if (self.sticky.count() != 0) _ = self.sticky.swapRemove(index);
+        if (self.markers.count() != 0) _ = self.markers.swapRemove(index);
         if (box.isDrawing()) _ = self.drawings.swapRemove(index);
         // A positioned box met in this box's flow keeps its record until its
         // own box goes or its next static position replaces it.
@@ -1740,17 +1770,52 @@ pub const Tree = struct {
     }
 
     /// The text box of `index`, a Text node's box or a pseudo-element's, whose text
-    /// is in it.
+    /// is in it: the first one of those that pictures stand between.
     pub fn textOn(self: *const Tree, index: Index) ?Index {
-        const box = self.get(index);
-        switch (box.node_kind) {
-            .text => return index,
-            .before, .after, .marker => {},
-            else => return null,
-        }
-        var it = self.children(index);
-        while (it.next()) |child| if (self.get(child).kind == .text) return child;
+        return switch (self.get(index).node_kind) {
+            .text => index,
+            .before, .after, .marker => self.textIn(index),
+            else => null,
+        };
+    }
+
+    /// The first text box in `index`, which has nothing but what is written in it (`Builder.write`): what comes after it there, if anything,
+    /// `following` has.
+    pub fn textIn(self: *const Tree, index: Index) ?Index {
+        var at = self.get(index).first_child;
+        while (at != none) : (at = self.following(at, index)) if (self.get(at).kind == .text) return at;
         return null;
+    }
+
+    /// The box that follows `index` in the order of the page, of those in box `within`; `none` behind the last one.
+    pub fn following(self: *const Tree, index: Index, within: Index) Index {
+        var box = self.get(index);
+        if (box.first_child != none) return box.first_child;
+        while (box.next_sibling == none) {
+            if (box.parent == within or box.parent == none) return none;
+            box = self.get(box.parent);
+        }
+        return box.next_sibling;
+    }
+
+    /// What the marker beside a list item adds to the first line of block container `index`: that of the item itself, or of the first block of
+    /// nobody's in it, which has the lines of one with blocks in it too. (An item that begins with a block has the marker on the first line of
+    /// that in Chrome 160 and Safari 27.3. Here it stands beside it and moves nothing, as in Firefox 162: what is in the block is laid out as it is
+    /// anywhere else.)
+    pub fn markerOn(self: *const Tree, index: Index) ?Marker {
+        if (self.markers.count() == 0) return null;
+        const box = self.get(index);
+        if (box.kind != .anonymous_block) return self.markers.get(index);
+        return if (box.parent != none and self.isFirstInFlow(index)) self.markers.get(box.parent) else null;
+    }
+
+    /// The marker beside the list item of box `index` is `marker` from here on, or none. Whether it was another one.
+    pub fn setMarker(self: *Tree, allocator: Allocator, index: Index, marker: ?Marker) Allocator.Error!bool {
+        const now = marker orelse return self.markers.count() != 0 and self.markers.swapRemove(index);
+        const kept = try self.markers.getOrPut(allocator, index);
+        if (kept.found_existing and std.meta.eql(kept.value_ptr.*, now)) return false;
+        kept.value_ptr.* = now;
+        return true;
     }
 
     /// The box whose content box `index`'s position is relative to: its
@@ -2111,6 +2176,7 @@ pub const StyleStore = struct {
         if (shared.style.step_count != 0) allocator.free(style_mod.stepsOf(&shared.style));
         if (shared.style.grid) |grid| style_mod.freeGrid(allocator, grid);
         if (shared.style.placement) |placement| allocator.destroy(placement);
+        if (shared.style.picture_count != 0) allocator.free(style_mod.picturesOf(&shared.style));
         allocator.destroy(shared);
     }
 
@@ -2126,6 +2192,7 @@ pub const StyleStore = struct {
         shared.* = .{ .style = value.*, .refs = 1 };
         // Its own: the source's are the next style's (LayoutStyle.steps, `grid`).
         shared.style.step_count = 0;
+        shared.style.picture_count = 0;
         shared.style.grid = null;
         shared.style.placement = null;
         errdefer destroy(allocator, shared);
@@ -2138,6 +2205,10 @@ pub const StyleStore = struct {
             const copy = try allocator.create(platform.LayoutPlacement);
             copy.* = placement.*;
             shared.style.placement = copy;
+        }
+        if (value.picture_count != 0) {
+            shared.style.pictures = (try allocator.dupe(platform.LayoutPicture, style_mod.picturesOf(value))).ptr;
+            shared.style.picture_count = value.picture_count;
         }
         entry.key_ptr.* = shared;
         return &shared.style;
@@ -2609,17 +2680,43 @@ pub const Builder = struct {
         if (self.tree.skips(style) or self.tree.get(index).isBarren()) return index;
         if (role == .alternative) try self.signIn(index, style);
         if (node_kind != .element or role == .input_button or role == .alternative) {
-            // A pseudo-element's generated text, or the label of a button or of a
-            // picture, read when laid out.
-            const content = self.reader.text(node);
-            if (content.len > 0) {
-                self.tree.styles.retain(style);
-                _ = try self.append(index, .{ .node = .none, .node_kind = .text, .kind = .text, .style = style, .cache = .{ .width = Box.textHash(content) } });
-            }
+            try self.write(index);
             return index;
         }
         inside.* = if (base_select) .select else .children;
         return index;
+    }
+
+    /// What is written in box `index`: a pseudo-element's text, or the label of a button or of a picture, which is read when it is laid out;
+    /// and the pictures among it (LayoutStyle.pictures). "Each value specified contributes an inline-level box to the element's contents, in the
+    /// order specified. For <image>, this is an inline anonymous replaced element; for the others, it's an anonymous inline run of text" (CSS
+    /// Content 3 1.1).
+    pub noinline fn write(self: *Builder, index: Index) Allocator.Error!void {
+        const tree = self.tree;
+        const style = tree.nodeStyle(index);
+        const content = self.reader.text(tree.get(index).node);
+        const hash = Box.textHash(content);
+        const length = content.len;
+        var at: usize = 0;
+        for (style_mod.picturesOf(style)) |*picture| {
+            if (picture.at > at and at < length) try self.writeText(index, style, hash);
+            at = @max(at, picture.at);
+            // An item where it is in a flex container or a grid, as in Firefox 162. (In Chrome 160 and Safari 27.3 it is on a line of nobody's, with
+            // the texts beside it, and the room for the letters that hang below a line is under it.)
+            const is_item = tree.get(index).isItemContainer();
+            var value = anonymousStyle(style);
+            value.display = .{ .outer = if (is_item) .block else .inline_ };
+            const kept = try tree.styles.intern(self.allocator, &value);
+            const made = try self.append(index, .{ .node = .none, .node_kind = .none, .kind = if (is_item) .block else .atomic_inline, .replaced = .image, .style = kept });
+            try tree.naturals.put(self.allocator, made, picture.size);
+        }
+        if (at < length) try self.writeText(index, style, hash);
+    }
+
+    /// `hash`: of all that is written in `parent` (`Box.textHash`).
+    fn writeText(self: *Builder, parent: Index, style: *const LayoutStyle, hash: f64) Allocator.Error!void {
+        self.tree.styles.retain(style);
+        _ = try self.append(parent, .{ .node = .none, .node_kind = .text, .kind = .text, .style = style, .cache = .{ .width = hash } });
     }
 
     /// What the attributes of cell or column `index` say (HTML 4.9.11, 4.9.4): whether that is another thing than it was.
@@ -2791,8 +2888,8 @@ pub const Builder = struct {
     /// one skips as `content-visibility: hidden` does. `run` is what comes before that block from here on; that block's contents and
     /// what comes after it are the two runs that it interrupts.
     ///
-    /// The two are the items of a details that is a flex container (Chrome and Firefox), and its parent's children where its
-    /// `display` is `contents`, as in the browsers. (APPROXIMATION: one that is a grid lays them out as a block's.)
+    /// The two are the items of a details that is a flex or a grid container, and its parent's children where its `display` is
+    /// `contents`, as in Chrome, Firefox and Safari.
     fn detailsRuns(self: *Builder, outer: *std.ArrayList(Run), run: *Run) Allocator.Error!void {
         const children = run.children;
         const style = run.style;
@@ -2960,8 +3057,15 @@ pub const Builder = struct {
                     else => {},
                 }
                 // An outside ::marker sits outside its list item's content
-                // box and moves nothing in it.
-                if ((kind == .marker and style.list_style_position == .outside) or (columns_alone and (Part.ofDisplay(&style.display) != .column or (kind == .element and try self.isNoPart(child))))) {
+                // box, and moves nothing in it but the first line (`Marker`).
+                if (kind == .marker and style.list_style_position == .outside) {
+                    const marker: ?Marker = .of(style);
+                    self.tree.styles.release(self.allocator, style);
+                    self.noBox(child);
+                    if (marker != null) _ = try self.tree.setMarker(self.allocator, parent, marker);
+                    return .passed;
+                }
+                if (columns_alone and (Part.ofDisplay(&style.display) != .column or (kind == .element and try self.isNoPart(child)))) {
                     self.tree.styles.release(self.allocator, style);
                     self.noBox(child);
                     return .passed;
@@ -3393,16 +3497,30 @@ pub const Builder = struct {
 
 /// A text box's text: its Text node's data, or its pseudo-element's
 /// generated text or its button's label (the node of the box around it, or around
-/// the anonymous one that a flex container has its text in). Borrowed until the next
-/// read.
+/// the anonymous one that a flex container has its text in), what of that is
+/// between the pictures around it. Borrowed until the next read.
 pub fn textOf(tree: *const Tree, reader: source_mod.Reader, index: Index) []const u8 {
     if (tree.given_text) |text| return text;
     var at = index;
     while (at != none) : (at = tree.get(at).parent) {
-        const node = tree.get(at).node;
-        if (node.id != 0) return reader.text(node);
+        const box = tree.get(at);
+        if (box.node.id == 0) continue;
+        const text = reader.text(box.node);
+        if (box.style.picture_count == 0) return text;
+        const first, const last = betweenPictures(tree, at, index);
+        // (A text that is another one since is made again with its boxes: incremental.zig `recheckGeneratedText`.)
+        return text[@min(first, text.len)..@min(last, text.len)];
     }
     return "";
+}
+
+/// Where the text of box `index` begins and ends in what is written in box `around`, which has pictures among it.
+pub noinline fn betweenPictures(tree: *const Tree, around: Index, index: Index) struct { usize, usize } {
+    const pictures = style_mod.picturesOf(tree.get(around).style);
+    var before: usize = 0;
+    var at = tree.get(around).first_child;
+    while (at != index and at != none) : (at = tree.following(at, around)) before += @intFromBool(tree.get(at).replaced != .no);
+    return .{ if (before == 0) 0 else pictures[before - 1].at, if (before == pictures.len) std.math.maxInt(usize) else pictures[before].at };
 }
 
 /// An anonymous box's style: it inherits the inherited properties of its

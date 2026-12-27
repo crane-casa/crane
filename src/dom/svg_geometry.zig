@@ -94,7 +94,7 @@ pub fn outlineLeaves(allocator: Allocator, commands: []const canvas_path.Command
     return around.isBeforeEnd(p) and try canvas_path.contains(allocator, commands, p, rule);
 }
 
-/// Of a clip path alone: nobody measures its letters, and a text in it clips all away. APPROXIMATION.
+/// Of a clip path alone, for an element of HTML: nobody measures its letters, and a text in it clips all away. APPROXIMATION (GitHub #1715).
 const no_page: Host = .{ .measureText = &measuresNothing };
 
 fn measuresNothing(_: *runtime.Instance, _: *const platform.LayoutStyle, _: []const u8, _: []f64) ?platform.TextMeasure {

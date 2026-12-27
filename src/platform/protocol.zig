@@ -2269,9 +2269,10 @@ pub const LayoutStyle = extern struct {
     writing_mode: WritingMode = .horizontal_tb,
     vertical_align: LayoutVerticalAlign = .{},
     list_style_position: ListStylePosition = .outside,
-    /// `list-style-type` and `list-style-image` are both `none`: a list item with
-    /// them has no ::marker (CSS Lists 3 3.4), and with nothing on a line no height
-    /// for one. (APPROXIMATION: one whose ::marker has a `content` has it still.)
+    /// `list-style-type` is `none`, and `list-style-image` is too or its picture is not
+    /// there: a list item with them has no ::marker (CSS Lists 3 3.4), and with nothing
+    /// on a line no height for one. (APPROXIMATION: one whose ::marker has a `content`
+    /// has it still, GitHub #1712.)
     list_style_none: bool = false,
     /// `aspect-ratio`: `auto` (a replaced element's natural ratio) and/or a
     /// ratio; 0 is none.
@@ -2423,7 +2424,11 @@ pub const LayoutStyle = extern struct {
     /// source's, until it is asked for the next style: a layout that keeps the
     /// style copies them.
     step_count: u16 = 0,
+    /// The pictures among what is written in a pseudo-element's box (LayoutSource.text), in their order: `content: url()` and a `list-style-image`
+    /// (CSS Content 3 2, CSS Lists 3 3.3; GitHub #1708). Only those that have come: another one comes as another style. The source's, as `steps` are.
+    picture_count: u16 = 0,
     steps: ?[*]const LayoutStep = null,
+    pictures: ?[*]const LayoutPicture = null,
 
     /// Whether the box holds its contents, the fixed positioned ones too: it
     /// has paint or layout containment. Asked of every box that is laid out.
@@ -2628,6 +2633,16 @@ pub const NaturalSize = extern struct {
     stands_in: bool = false,
 };
 
+/// A picture that a style sheet puts into a pseudo-element's box (LayoutStyle.pictures): "an inline anonymous replaced element" (CSS Content 3 1.1), whose
+/// style is that of an anonymous box in it, so it is as large as it is itself. In a flex container or a grid it is an item, as each child is that is no text (CSS
+/// Flexbox 1 4). The pictures of a ::marker beside its list item (`list_style_position`) stand outside of that, and are on its first line only as far as they make
+/// it higher.
+pub const LayoutPicture = extern struct {
+    /// How many bytes of the text of the box are before it.
+    at: u32 = 0,
+    size: NaturalSize = .{},
+};
+
 pub const QuirksMode = enum(u8) { no_quirks = 0, quirks = 1, limited_quirks = 2 };
 
 pub const Size = extern struct {
@@ -2655,7 +2670,8 @@ pub const LayoutSource = extern struct {
     kind: *const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) LayoutNodeKind,
     /// A Text node's data; a ::before or ::after box's generated text (the
     /// strings of its `content`, the values of its counters and its quotation
-    /// marks); a ::marker's string or number, and nothing for one that is a
+    /// marks), whose pictures its style has (`LayoutStyle.pictures`); a ::marker's
+    /// string or number, and nothing for one that is a picture, or a
     /// symbol, whose box has the symbol's room as its margins and padding; the
     /// texts of counters may change with anything that comes or goes before them,
     /// and are reported then (`invalidateLayout`, .style, of their element, by

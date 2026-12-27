@@ -39,6 +39,7 @@ pub const custom_names = @import("custom_names.zig");
 pub const container_sizes = @import("container_sizes.zig");
 pub const remembered_sizes = @import("remembered_sizes.zig");
 pub const generated_text = @import("generated_text.zig");
+pub const generated_pictures = @import("generated_pictures.zig");
 
 pub const StyleEngine = engine.StyleEngine;
 pub const SheetRecord = sheet.SheetRecord;
@@ -63,6 +64,7 @@ pub const scopeSheets = engine.scopeSheets;
 pub const slotAssignmentChanged = engine.slotAssignmentChanged;
 pub const SlotChange = engine.SlotChange;
 pub const dynamicStateChanged = engine.dynamicStateChanged;
+pub const hintsChanged = engine.hintsChanged;
 pub const inlineValue = inline_style.inlineValue;
 
 /// What a computed CSSStyleDeclaration is of (getComputedStyle's construction
