@@ -79,7 +79,7 @@ const CdpError = error{CdpFailed};
 fn configureWebAuthn(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Response) anyerror!void {
     const target = page.?;
     // configureWebAuthn: the page's DevTools universe holds the model.
-    const universe = target.debugger_session_id orelse return ctx.fail("WebAuthn is not available for page {d}.", .{target.id});
+    const universe = try target.universe(ctx.arena) orelse return ctx.fail("WebAuthn is not available for page {d}.", .{target.id});
     const enabled = registry.boolArg(args, "enabled") orelse false;
     const options: ?Options = if (enabled) try resolveOptions(ctx, target, args) else null;
     var cdp_message: []const u8 = "";
