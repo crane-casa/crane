@@ -1811,10 +1811,10 @@ const PipeStream = struct {
         }
         if (pipe.hasBytes()) {
             const from = pipe.allocator;
-            const bytes = pipe.takeWithRoom();
+            var bytes = pipe.takeWithRoom();
             enqueueBytes(realm, controller, bytes.items) catch {};
             // (The reader may have let the pipe go meanwhile.)
-            if (self.pipe == pipe) pipe.giveRoom(bytes) else infra.bytes.freePayload(from, bytes.allocatedSlice());
+            if (self.pipe == pipe) pipe.giveRoom(bytes) else bytes.deinit(from);
             if (self.detached) return true;
             if (pipe.state == .closed) srd.byteControllerClose(realm, controller) catch {};
             return true;

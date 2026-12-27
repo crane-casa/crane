@@ -17,12 +17,6 @@ pub const ByteError = error{
     OutOfMemory,
 };
 
-/// `allocator.free`, for bytes that come by the hundred thousand, a response's body, and are bytes and nothing else. Zig's own writes over all of them once more
-/// in a build that checks, as a release is, so that one who reads them afterwards finds out; and a body that went through three buffers was written six times.
-pub fn freePayload(allocator: Allocator, bytes: ByteSequence) void {
-    if (bytes.len != 0) allocator.rawFree(@constCast(bytes), .of(u8), @returnAddress());
-}
-
 /// Byte-lowercase a byte sequence.
 /// WHATWG Infra Standard §4.4 line 443
 pub fn byteLowercase(allocator: Allocator, bytes: ByteSequence) !ByteSequence {

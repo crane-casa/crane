@@ -62,7 +62,6 @@
 //! NetworkLoad pause the same way, on a reader that falls behind.
 
 const std = @import("std");
-const infra = @import("infra");
 const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 
@@ -350,8 +349,9 @@ pub const BodyPipe = struct {
 
     /// `room` is `takeWithRoom`'s, of this pipe.
     pub fn giveRoom(self: *BodyPipe, room: std.ArrayListUnmanaged(u8)) void {
-        if (self.state != .open or self.buffered.capacity != 0 or room.capacity > most_room) return infra.bytes.freePayload(self.allocator, room.allocatedSlice());
-        self.buffered = room;
+        var given = room;
+        if (self.state != .open or self.buffered.capacity != 0 or given.capacity > most_room) return given.deinit(self.allocator);
+        self.buffered = given;
         self.buffered.items.len = 0;
     }
 
@@ -405,7 +405,7 @@ pub const BodyPipe = struct {
         const source = self.source;
         self.consumer = null;
         source.detachBranch(self);
-        infra.bytes.freePayload(self.allocator, self.buffered.allocatedSlice());
+        self.buffered.deinit(self.allocator);
         self.allocator.destroy(self);
         // The reader that held it back may be the one that went.
         if (source.branches.items.len > 0) source.goOnIfCaughtUp();

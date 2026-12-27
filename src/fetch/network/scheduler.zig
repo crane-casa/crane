@@ -94,7 +94,6 @@
 //! came, and the agent copied each piece again; [ruling netthread1-2]).
 
 const std = @import("std");
-const infra = @import("infra");
 const Allocator = std.mem.Allocator;
 const platform = @import("platform");
 const invariant = @import("invariant");
@@ -1205,7 +1204,7 @@ pub const Exchange = struct {
         if (self.transfer) |t| t.destroy();
         if (self.head) |*h| h.deinit();
         for ([_]*std.ArrayListUnmanaged(Bytes){ &self.body, &self.spare, &self.taken }) |list| {
-            for (list.items) |b| infra.bytes.freePayload(self.allocator, b.allocatedSlice());
+            for (list.items) |*b| b.deinit(self.allocator);
             list.deinit(self.allocator);
         }
         if (self.end) |*e| switch (e.result) {
@@ -1228,7 +1227,8 @@ pub const Exchange = struct {
         lock(&self.mutex);
         for (delivered) |*b| {
             if (self.spare_capacity + b.capacity > max_buffered) break;
-            // (`clearRetainingCapacity` would write over what it had.)
+            // They are filled again at once, by this response alone: what it had stays in them until then, and `items` says how much of a buffer has been
+            // filled. (`clearRetainingCapacity` would write a pattern over all of it.)
             b.items.len = 0;
             self.spare.append(self.allocator, b.*) catch break;
             self.spare_capacity += b.capacity;
@@ -1236,7 +1236,7 @@ pub const Exchange = struct {
             kept += 1;
         }
         unlock(&self.mutex);
-        for (delivered[kept..]) |b| infra.bytes.freePayload(self.allocator, b.allocatedSlice());
+        for (delivered[kept..]) |*b| b.deinit(self.allocator);
         const rest = self.taken.items.len - done;
         std.mem.copyForwards(Bytes, self.taken.items[0..rest], self.taken.items[done..]);
         self.taken.shrinkRetainingCapacity(rest);
