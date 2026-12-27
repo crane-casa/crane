@@ -181,11 +181,12 @@ pub fn startPageProcess(options: *const platform.PageProcessOptions) Error!platf
     for (arguments, 1..) |argument, i| argv[i] = (try copyText(&text, &used, argument.slice())).ptr;
 
     if (options.is_copied and !is_linux) return error.NotSupported;
-    const pair = try newPageChannelPair();
-    // The child's end is the child's alone from here.
-    defer pageChannelClose(pair[1]);
-    errdefer pageChannelClose(pair[0]);
     const nothing: PageChannel = .{ .handle = -1 };
+    const is_given = options.channel.handle >= 0;
+    const pair: [2]PageChannel = if (is_given) .{ nothing, options.channel } else try newPageChannelPair();
+    // The child's end is the child's alone from here.
+    defer if (!is_given) pageChannelClose(pair[1]);
+    errdefer if (!is_given) pageChannelClose(pair[0]);
     const copier: [2]PageChannel = if (options.is_copied) try newCopierPair() else .{ nothing, nothing };
     defer if (options.is_copied) pageChannelClose(copier[1]);
     errdefer if (options.is_copied) pageChannelClose(copier[0]);
@@ -263,22 +264,18 @@ const OneDescriptor = extern struct {
     padding: c_int = 0,
 };
 
-pub fn copyPageProcess(copier: PageChannel) Error!platform.PageProcess {
+pub fn copyPageProcess(copier: PageChannel, channel: PageChannel) Error!i64 {
     if (comptime !is_linux) return error.NotSupported;
-    const pair = try newPageChannelPair();
-    defer pageChannelClose(pair[1]);
-    errdefer pageChannelClose(pair[0]);
     const word: [1]u8 = .{0};
     const part = [1]c.iovec_const{.{ .base = &word, .len = word.len }};
-    const beside: OneDescriptor = .{ .descriptor = fdOf(pair[1]) };
+    const beside: OneDescriptor = .{ .descriptor = fdOf(channel) };
     const message: c.msghdr_const = .{ .name = null, .namelen = 0, .iov = &part, .iovlen = part.len, .control = &beside, .controllen = @sizeOf(OneDescriptor), .flags = 0 };
     if (c.sendmsg(fdOf(copier), &message, no_signal | no_wait) < 0) return error.Io;
     var one = [_]c.pollfd{.{ .fd = fdOf(copier), .events = c.POLL.IN, .revents = 0 }};
     if (c.poll(&one, one.len, copy_give_up_ms) <= 0) return error.Io;
     var id: i32 = 0;
     if (c.recv(fdOf(copier), std.mem.asBytes(&id), @sizeOf(i32), no_wait) != @sizeOf(i32)) return error.Io;
-    if (id <= 0) return error.OutOfMemory;
-    return .{ .id = id, .channel = pair[0] };
+    return if (id <= 0) error.OutOfMemory else id;
 }
 
 pub fn inheritedPageCopier() Error![2]PageChannel {

@@ -981,8 +981,8 @@ pub fn inheritedPageChannel() Error!platform.PageChannel {
     return error.NotSupported;
 }
 
-pub fn copyPageProcess(copier: platform.PageChannel) Error!platform.PageProcess {
-    _ = copier;
+pub fn copyPageProcess(copier: platform.PageChannel, channel: platform.PageChannel) Error!i64 {
+    _ = .{ copier, channel };
     return error.NotSupported;
 }
 

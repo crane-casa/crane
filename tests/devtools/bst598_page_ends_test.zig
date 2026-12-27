@@ -12,6 +12,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const cdp = @import("cdp_client.zig");
 const ends = @import("bst598_page_ends.zig");
 
@@ -130,7 +131,13 @@ test "a process that went before its page began is no crash: another one takes i
     var third = try two.connect();
     defer third.close();
     try third.open("/plain");
-    const ready = two.server.ready.?.process;
+    const waiting: give_up.Deadline = .default();
+    const ready = while (true) {
+        // (Once the devtools thread has answered it has nothing to do, and changes none.)
+        _ = try third.rec.result(try third.rec.send("Browser.getVersion", "{}", ""));
+        if (two.server.ready) |ready| break ready.process.runs;
+        if (!waiting.on("a process that waits ready")) return error.NoneReady;
+    };
     @import("platform").killPageProcess(ready);
     var fourth = try two.connect();
     defer fourth.close();

@@ -53,6 +53,17 @@ const Fixture = struct {
         return client;
     }
 
+    /// The number of the process that waits ready, as soon as one does. (Once the devtools thread has
+    /// answered it has nothing to do, and changes none.)
+    fn waitsReady(self: *Fixture) !i64 {
+        const waiting: give_up.Deadline = .default();
+        while (true) {
+            (try send(self.client, "Browser.getVersion", "{}", "")).deinit();
+            if (self.server.ready) |ready| return ready.process.runs;
+            if (!waiting.on("a process that waits ready")) return error.NoneReady;
+        }
+    }
+
     fn stop(self: *Fixture) void {
         self.client.close();
         self.server.stop();
@@ -780,9 +791,7 @@ test "a process waits ready for the next tab, and one that was killed as it wait
         const tab = try Tab.open(fixture.client, testing.allocator);
         defer tab.deinit();
         try tab.expect(fixture.client, "String(6 * 7)", "42");
-        // The devtools thread has heard by now that the tab was made, and has nothing to do.
-        (try send(fixture.client, "Browser.getVersion", "{}", "")).deinit();
-        const ready = fixture.server.ready.?.process;
+        const ready = try fixture.waitsReady();
         if (killed) {
             platform.killPageProcess(ready);
             // It goes a little later: its end of the channel is closed then. (One that is killed as it is taken is a page that crashed.)
@@ -792,11 +801,11 @@ test "a process waits ready for the next tab, and one that was killed as it wait
         const next = try Tab.open(fixture.client, testing.allocator);
         defer next.deinit();
         try next.expect(fixture.client, "String(6 * 7)", "42");
-        (try send(fixture.client, "Browser.getVersion", "{}", "")).deinit();
+        const then = try fixture.waitsReady();
         const is_copied = fixture.server.ready.?.copier != null;
         try testing.expectEqual(!killed and !is_copied, try processOf(fixture.server, next.target) == ready);
         // One that is copied stays for the next.
-        if (is_copied) try testing.expectEqual(!killed, fixture.server.ready.?.process == ready);
+        if (is_copied) try testing.expectEqual(!killed, then == ready);
     }
 }
 
@@ -808,7 +817,7 @@ test "pages whose processes are copies of one draw different random numbers, hav
     const fixture = try Fixture.startWith(allocator, .{ .keeps_one_ready = true });
     defer fixture.stop();
     const client = fixture.client;
-    // (The first page's process is none: it was there before that one.)
+    // (The first page's process is none: it was there before that one, and so may the second's be.)
     var tabs: [4]Tab = undefined;
     var made: usize = 0;
     defer for (tabs[0..made]) |tab| tab.deinit();
@@ -817,7 +826,7 @@ test "pages whose processes are copies of one draw different random numbers, hav
         made += 1;
         try tab.navigateIn(client, site, "/");
         try tab.expect(client, loaded ++ "'loaded')", "loaded");
-        (try send(client, "Browser.getVersion", "{}", "")).deinit();
+        _ = try fixture.waitsReady();
     }
     // The numbers that each draws, of the page and of a frame of it, and the ids that are made of the system's.
     const drawn = "(() => { const frame = document.body.appendChild(document.createElement('iframe')); return [Math.random(), frame.contentWindow.Math.random(), crypto.randomUUID(), crypto.getRandomValues(new Uint32Array(2)).join()].join(' '); })()";
@@ -860,8 +869,7 @@ test "the system's memory runs short: the browser tells its pages, and lets the 
     defer tab.deinit();
     // Nothing else holds it: a page that is told collects it.
     try tab.expect(fixture.client, "globalThis.weak = new WeakRef({}), 'held'", "held");
-    (try send(fixture.client, "Browser.getVersion", "{}", "")).deinit();
-    try testing.expect(fixture.server.ready != null);
+    _ = try fixture.waitsReady();
     (try send(fixture.client, "Memory.simulatePressureNotification", "{\"level\":\"critical\"}", "")).deinit();
     try tab.expect(fixture.client, "new Promise((r) => { const look = () => weak.deref() ? setTimeout(look, 1) : r('gone'); look(); })", "gone");
     // (The browser may hear of it after its page has.)
@@ -875,8 +883,7 @@ test "the system's memory runs short: the browser tells its pages, and lets the 
     const next = try Tab.open(fixture.client, testing.allocator);
     defer next.deinit();
     try next.expect(fixture.client, "String(6 * 7)", "42");
-    (try send(fixture.client, "Browser.getVersion", "{}", "")).deinit();
-    try testing.expect(fixture.server.ready != null);
+    _ = try fixture.waitsReady();
 }
 
 test "a server that cannot start leaves no page's process behind" {

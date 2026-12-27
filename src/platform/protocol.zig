@@ -6067,6 +6067,9 @@ pub const PageProcessOptions = extern struct {
     /// Its arguments, behind its name: few and short (what a page's process needs
     /// comes in the channel's first message).
     arguments: StrList = .{},
+    /// Its end of its channel, BORROWED for the call: of a pair that the caller has made
+    /// (`newPageChannelPair`) and may have written to. Below 0: a new pair's.
+    channel: PageChannel = .{ .handle = -1 },
     /// It is to be copied, and has no page itself (`PageProcess.copier`).
     is_copied: bool = false,
 };
@@ -6075,6 +6078,7 @@ pub const PageProcessOptions = extern struct {
 /// answered; the browser's end of its channel is OWNED on its own.
 pub const PageProcess = extern struct {
     id: i64,
+    /// Below 0 where the caller gave the process its end.
     channel: PageChannel,
     /// Of one that `is_copied`: where `copyPageProcess` asks it. OWNED as the channel. Below 0: none.
     copier: PageChannel = .{ .handle = -1 },
@@ -6106,13 +6110,13 @@ pub inline fn inheritedPageChannel() Error!PageChannel {
     return impl.inheritedPageChannel();
 }
 
-/// A process as the one behind `copier` is now, with a channel of its own, and as if
-/// `startPageProcess` had started it: what that one has made is there, in memory that the two
-/// share until one of them writes to it. An error where it does not answer soon: the caller
-/// starts one in the other way. Any thread, one at a time for each `copier`.
-pub inline fn copyPageProcess(copier: PageChannel) Error!PageProcess {
+/// A process as the one behind `copier` is now, with `channel` (BORROWED for the call) for its end of
+/// a channel of its own, and as if `startPageProcess` had started it: what that one has made is there,
+/// in memory that the two share until one of them writes to it. Its id. An error where it does not answer
+/// soon. It waits for that: any thread that may, one at a time for each `copier`.
+pub inline fn copyPageProcess(copier: PageChannel, channel: PageChannel) Error!i64 {
     comptime gate(.page_processes, "copyPageProcess");
-    return impl.copyPageProcess(copier);
+    return impl.copyPageProcess(copier, channel);
 }
 
 /// In a process that `is_copied`, instead of `inheritedPageChannel` and with its rules: its

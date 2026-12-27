@@ -77,19 +77,19 @@ pub const Program = struct {
     /// processes start beside each other. The server's from its start on, whatever becomes of that.
     started: ?platform.PageProcess = null,
 
-    /// Start one: the caller's to give to a renderer (`Started`) or to end (`endProcess`).
+    /// Start one: the caller's to give to a renderer (`Started.of`) or to end (`endProcess`).
     pub fn startProcess(self: Program) platform.Error!platform.PageProcess {
-        return self.startWith(false);
+        return self.startWith(.{ .handle = -1 }, false);
     }
 
     /// Start one that is copied for each page and never has one itself: what the engine and a Browser
     /// make at their start is then in memory once, and not in each page's process.
     /// error.NotSupported: this platform copies none.
     pub fn startCopied(self: Program) platform.Error!platform.PageProcess {
-        return self.startWith(true);
+        return self.startWith(.{ .handle = -1 }, true);
     }
 
-    fn startWith(self: Program, is_copied: bool) platform.Error!platform.PageProcess {
+    fn startWith(self: Program, channel: platform.PageChannel, is_copied: bool) platform.Error!platform.PageProcess {
         const process = @import("renderer_process.zig");
         var arguments: [8]platform.Str = undefined;
         const given = self.arguments;
@@ -98,6 +98,7 @@ pub const Program = struct {
         return platform.startPageProcess(&.{
             .program = if (self.path) |path| .from(path) else .empty,
             .arguments = .from(arguments[0..given.len]),
+            .channel = channel,
             .is_copied = is_copied,
         });
     }
@@ -107,22 +108,79 @@ pub const Program = struct {
         platform.killPageProcess(process.id);
         _ = platform.waitPageProcess(process.id);
         platform.pageChannelClose(process.channel);
+        if (process.copier.handle >= 0) platform.pageChannelClose(process.copier);
     }
 };
 
 pub const Settings = messages.Settings;
 
-/// A page's process that has no tab yet: its Browser is being made.
+/// The process that is copied for each page, for the threads that ask it.
+pub const Copier = struct {
+    allocator: Allocator,
+    refs: std.atomic.Value(u32) = .init(1),
+    /// One asks at a time.
+    mutex: std.Io.Mutex = .init,
+    /// OWNED.
+    end: platform.PageChannel,
+
+    fn retain(self: *Copier) *Copier {
+        _ = self.refs.fetchAdd(1, .monotonic);
+        return self;
+    }
+
+    fn release(self: *Copier) void {
+        if (self.refs.fetchSub(1, .acq_rel) != 1) return;
+        platform.pageChannelClose(self.end);
+        self.allocator.destroy(self);
+    }
+
+    fn copy(self: *Copier, channel: platform.PageChannel) platform.Error!i64 {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        return platform.copyPageProcess(self.end, channel);
+    }
+};
+
+/// A page's process that has no tab yet: its Browser is being made, or it is itself.
 pub const Started = struct {
-    process: i64,
+    process: union(enum) {
+        /// The system's number of one that runs.
+        runs: i64,
+        to_be: ToBe,
+    },
     /// A reference. It does not run yet.
     channel: *ipc.Channel,
     /// What its Browser is made with, as it crossed. OWNED.
     settings: []u8,
     /// The first of its ids (`messages.firstIdOf`).
     first_id: u64,
-    /// Where it is asked for a copy, if it is one that is copied: it has no page itself.
-    copier: ?platform.PageChannel = null,
+    /// Where it is asked for a copy, if it is one that is copied: it has no page itself. A reference.
+    copier: ?*Copier = null,
+
+    /// One that is still to be made, by the thread that hears its channel: neither the system nor the process
+    /// that is copied holds up the devtools thread. What is said to it meanwhile waits in the channel.
+    const ToBe = struct {
+        how: union(enum) {
+            /// BORROWED for the server's life.
+            start: Program,
+            /// A reference.
+            copy: *Copier,
+        },
+        /// Its end of its channel. OWNED.
+        end: platform.PageChannel,
+
+        fn make(self: ToBe) platform.Error!i64 {
+            return switch (self.how) {
+                .start => |program| (try program.startWith(self.end, false)).id,
+                .copy => |copier| copier.copy(self.end),
+            };
+        }
+
+        fn drop(self: ToBe) void {
+            platform.pageChannelClose(self.end);
+            if (self.how == .copy) self.how.copy.release();
+        }
+    };
 
     /// `process` (Program.startProcess) is to make its Browser with `settings`; its ids begin at
     /// `first_id` (`messages.firstIdOf`). Where this fails it has been ended.
@@ -131,21 +189,50 @@ pub const Started = struct {
             Program.endProcess(process);
             return err;
         };
-        var self: Started = .{ .process = process.id, .channel = channel, .settings = &.{}, .first_id = first_id, .copier = if (process.copier.handle < 0) null else process.copier };
+        var self: Started = .{ .process = .{ .runs = process.id }, .channel = channel, .settings = &.{}, .first_id = first_id };
         errdefer self.end(allocator);
+        if (process.copier.handle >= 0) {
+            const copier = allocator.create(Copier) catch |err| {
+                platform.pageChannelClose(process.copier);
+                return err;
+            };
+            copier.* = .{ .allocator = allocator, .end = process.copier };
+            self.copier = copier;
+        }
         self.settings = try ipc.wire.encode(allocator, messages.Settings, settings);
-        // (One that has gone already is no error: who gives it to a renderer hears of it.)
-        _ = channel.tell(.process, messages.ToProcess, .{ .prepare = .{ .build = messages.build_id, .first_id = first_id, .settings = settings, .is_copied = self.copier != null } });
+        self.prepare(settings);
         return self;
     }
 
-    /// A copy of it, for a page.
+    /// One that `program` is still to be started for.
+    pub fn new(allocator: Allocator, program: Program, settings: messages.Settings, first_id: u64) !Started {
+        const self = try toBe(allocator, .{ .start = program }, try ipc.wire.encode(allocator, messages.Settings, settings), first_id);
+        self.prepare(settings);
+        return self;
+    }
+
+    /// One that is still to be copied from this one, for a page: its Browser is made.
     pub fn copy(self: *const Started, allocator: Allocator, first_id: u64) !Started {
         const settings = try allocator.dupe(u8, self.settings);
+        return toBe(allocator, .{ .copy = self.copier.?.retain() }, settings, first_id);
+    }
+
+    /// `settings` is OWNED, and `how`'s reference.
+    fn toBe(allocator: Allocator, how: @FieldType(ToBe, "how"), settings: []u8, first_id: u64) !Started {
         errdefer allocator.free(settings);
-        const process = try platform.copyPageProcess(self.copier.?);
-        errdefer Program.endProcess(process);
-        return .{ .process = process.id, .channel = try .create(allocator, process.channel, .browser), .settings = settings, .first_id = first_id };
+        errdefer if (how == .copy) how.copy.release();
+        const pair = try platform.newPageChannelPair();
+        errdefer platform.pageChannelClose(pair[1]);
+        const channel: *ipc.Channel = ipc.Channel.create(allocator, pair[0], .browser) catch |err| {
+            platform.pageChannelClose(pair[0]);
+            return err;
+        };
+        return .{ .process = .{ .to_be = .{ .how = how, .end = pair[1] } }, .channel = channel, .settings = settings, .first_id = first_id };
+    }
+
+    /// (One that has gone already is no error: who gives it to a renderer hears of it.)
+    fn prepare(self: *const Started, settings: messages.Settings) void {
+        _ = self.channel.tell(.process, messages.ToProcess, .{ .prepare = .{ .build = messages.build_id, .first_id = self.first_id, .settings = settings, .is_copied = self.copier != null } });
     }
 
     /// Whether a page with `settings` can be its.
@@ -157,10 +244,15 @@ pub const Started = struct {
 
     /// End one that no renderer has.
     pub fn end(self: Started, allocator: Allocator) void {
-        platform.killPageProcess(self.process);
-        _ = platform.waitPageProcess(self.process);
+        switch (self.process) {
+            .runs => |id| {
+                platform.killPageProcess(id);
+                _ = platform.waitPageProcess(id);
+            },
+            .to_be => |to_be| to_be.drop(),
+        }
         self.channel.release();
-        if (self.copier) |copier| platform.pageChannelClose(copier);
+        if (self.copier) |copier| copier.release();
         allocator.free(self.settings);
     }
 };
@@ -177,11 +269,17 @@ pub const RemoteRenderer = struct {
     /// `side`'s, for what outlives it here (`NetworkTold`).
     token: u64,
     /// The system's number of the process, until it was waited for: `kill` is how it is ended
-    /// by any thread but the channel's.
+    /// by any thread but the channel's. 0: it is still to be made (`to_be`), or never was.
     process: i64,
+    /// The channel's thread's, until it has.
+    to_be: ?Started.ToBe,
+    /// Under `lines_lock`: it is to go as soon as it is there.
+    is_to_go: bool = false,
     /// Under `lines_lock`. The channel's thread is about to wait for the process: from then on its
     /// number may be another one's.
     waited_for: bool = false,
+    /// The process that is copied gave none: the next one is to be another's.
+    copier_failed: std.atomic.Value(bool) = .init(false),
     /// A client had it crash (`crash`).
     crashed_by_client: std.atomic.Value(bool) = .init(false),
     channel: *ipc.Channel,
@@ -256,7 +354,7 @@ pub const RemoteRenderer = struct {
         }
         profile.retain();
         errdefer profile.release();
-        self.* = .{ .allocator = allocator, .side = side.retain(), .token = side.own_token, .process = started.process, .channel = channel, .profile = profile, .relays = relays };
+        self.* = .{ .allocator = allocator, .side = side.retain(), .token = side.own_token, .process = if (started.process == .runs) started.process.runs else 0, .to_be = if (started.process == .to_be) started.process.to_be else null, .channel = channel, .profile = profile, .relays = relays };
         errdefer side.release();
         // (Its reference is made with the thread, below.)
         relays.network.watcher = .{ .context = self, .sent = NetworkTold.sent, .answered = NetworkTold.answered, .release = NetworkTold.release };
@@ -283,6 +381,7 @@ pub const RemoteRenderer = struct {
 
     fn readerMain(context: ?*anyopaque) callconv(.c) void {
         const self: *RemoteRenderer = @ptrCast(@alignCast(context.?));
+        if (self.to_be) |to_be| self.beMade(to_be);
         self.channel.run();
         {
             lock(&self.lines_lock);
@@ -298,7 +397,7 @@ pub const RemoteRenderer = struct {
             defer unlock(&self.lines_lock);
             self.waited_for = true;
         }
-        self.how = platform.waitPageProcess(self.process);
+        if (self.process != 0) self.how = platform.waitPageProcess(self.process);
         const unasked = !self.ends.load(.acquire);
         self.gone.set();
         const side = self.side;
@@ -313,6 +412,22 @@ pub const RemoteRenderer = struct {
         // The last it does: the devtools thread joins it.
         self.post(.{ .process_gone = self.retain() });
         side.release();
+    }
+
+    /// The process itself, on the channel's thread. Where none comes of it nobody has the other end of the
+    /// channel, which is over at once: a process that went before it had begun.
+    fn beMade(self: *RemoteRenderer, to_be: Started.ToBe) void {
+        self.to_be = null;
+        const id = to_be.make() catch |err| none: {
+            log.warn("devtools: no process for a page: {t}", .{err});
+            if (to_be.how == .copy) self.copier_failed.store(true, .release);
+            break :none 0;
+        };
+        to_be.drop();
+        lock(&self.lines_lock);
+        defer unlock(&self.lines_lock);
+        self.process = id;
+        if (self.is_to_go and id != 0) platform.killPageProcess(id);
     }
 
     /// The channel's thread, its last word heard: what the browser holds of the page, OWNED, for
@@ -369,7 +484,7 @@ pub const RemoteRenderer = struct {
     pub fn kill(self: *RemoteRenderer) void {
         lock(&self.lines_lock);
         defer unlock(&self.lines_lock);
-        if (!self.waited_for) platform.killPageProcess(self.process);
+        if (self.process == 0) self.is_to_go = true else if (!self.waited_for) platform.killPageProcess(self.process);
     }
 
     /// Page.crash: as `kill`, and it is told as a crash whatever the system says of it.

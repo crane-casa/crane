@@ -333,6 +333,8 @@ pub const Server = struct {
     /// The process that waits for the next renderer (Program.keeps_one_ready). As
     /// `renderers`.
     ready: ?remote_renderer.Started = null,
+    /// The thread that starts it.
+    starter: ?platform.Thread = null,
     /// How many page's processes were made: no two have the same ids (`messages.firstIdOf`).
     processes_made: u64 = 0,
 
@@ -1059,17 +1061,43 @@ pub const Server = struct {
         const settings: remote_renderer.Settings = .of(&config);
         // (One that went while it waited is heard of, and another one takes its place: `beginsAgain`.)
         const ready = if (self.ready) |waiting| if (try waiting.fits(self.allocator, settings)) self.takeReady(waiting) else null else null;
-        const remote: *RemoteRenderer = try .start(self.allocator, side, profile, ready orelse try self.madeOf(try program.startProcess(), settings), tells_log);
+        const remote: *RemoteRenderer = try .start(self.allocator, side, profile, ready orelse try self.newProcess(program, settings), tells_log);
         self.renderers.appendAssumeCapacity(remote);
         return remote;
     }
 
-    /// A page's process has its tab: the next one can start without being in its way.
+    /// A page's process has its tab: the next one can start without being in its way, on a thread of
+    /// its own for as long as the system takes for it.
     fn keepOneReady(self: *Server) void {
         const program = self.options.page_processes orelse return;
-        if (!program.keeps_one_ready or self.ready != null) return;
-        const process = program.startCopied();
-        self.prepareOne(if (process == error.NotSupported) program.startProcess() else process) catch |err| log.warn("devtools: no page's process waits ready: {t}", .{err});
+        if (!program.keeps_one_ready or self.ready != null or self.starter != null) return;
+        self.starter = platform.spawnThread(.{ .name = .from("crane-page-start"), .stack_size = 512 * 1024 }, startOneReady, self) catch |err| return log.warn("devtools: no page's process waits ready: {t}", .{err});
+    }
+
+    fn startOneReady(context: ?*anyopaque) callconv(.c) void {
+        const self: *Server = @ptrCast(@alignCast(context.?));
+        const program = self.options.page_processes.?;
+        const copied = program.startCopied();
+        _ = self.postTask(ReadyTask, .{ .process = if (copied == error.NotSupported) program.startProcess() else copied });
+    }
+
+    /// `keepOneReady`'s, at its end; and the server's, before it.
+    const ReadyTask = struct {
+        process: platform.Error!platform.PageProcess,
+
+        fn run(self: *ReadyTask, server: *Server) void {
+            server.joinStarter();
+            server.prepareOne(self.process) catch |err| log.warn("devtools: no page's process waits ready: {t}", .{err});
+        }
+
+        pub fn drop(self: *ReadyTask, _: Allocator) void {
+            if (self.process) |process| remote_renderer.Program.endProcess(process) else |_| {}
+        }
+    };
+
+    fn joinStarter(self: *Server) void {
+        if (self.starter) |starter| platform.joinThread(starter);
+        self.starter = null;
     }
 
     /// `process` is the one that waits. With what every browser context's pages have in common, as
@@ -1092,6 +1120,12 @@ pub const Server = struct {
         };
     }
 
+    /// One that is still to be started (`RemoteRenderer.beMade`).
+    fn newProcess(self: *Server, program: remote_renderer.Program, settings: remote_renderer.Settings) !remote_renderer.Started {
+        defer self.processes_made += 1;
+        return .new(self.allocator, program, settings, messages.firstIdOf(self.processes_made));
+    }
+
     fn madeOf(self: *Server, process: platform.PageProcess, settings: remote_renderer.Settings) !remote_renderer.Started {
         defer self.processes_made += 1;
         return .of(self.allocator, process, settings, messages.firstIdOf(self.processes_made));
@@ -1104,6 +1138,7 @@ pub const Server = struct {
 
     /// The server ends: every page's process has gone after this, and the thread that heard it.
     fn joinRenderers(self: *Server) void {
+        self.joinStarter();
         self.endReadyProcess();
         for (self.renderers.items) |remote| {
             remote.end();
@@ -3034,6 +3069,7 @@ pub const Server = struct {
         const gone = context.side.remote orelse return false;
         if (context.began_again or gone.hasBegun()) return false;
         context.began_again = true;
+        if (gone.copier_failed.load(.acquire)) self.endReadyProcess();
         self.reviveRenderer(context) catch |err| {
             log.warn("devtools: a page's process went before it began, and no other started: {t}", .{err});
             return false;
