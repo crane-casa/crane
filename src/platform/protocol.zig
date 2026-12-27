@@ -926,8 +926,8 @@ pub inline fn currentThreadToken() usize {
 /// platform did not start: the process's main thread (a root sets
 /// `std_options.signal_stack_size = null` - std's own is a 256 KB
 /// thread-local that every thread touching a thread-local pays for - and
-/// calls this first in `main`), a host's own threads, and Crane's worker and
-/// IndexedDB threads until they move to `spawnThread`. A thread nobody
+/// calls this first in `main`), a host's own threads, and Crane's IndexedDB
+/// threads until they move to `spawnThread`. A thread nobody
 /// attached - the JavaScript engine's own worker threads - has none, as it
 /// never had: a stack overflow there ends the process without a report.
 pub inline fn attachSignalStack() SignalStack {
