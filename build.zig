@@ -5073,6 +5073,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "host", .module = testing_graph.host },
             .{ .name = "clock", .module = testing_graph.clock },
             .{ .name = "service_worker", .module = testing_graph.service_worker },
+            .{ .name = "ipc", .module = testing_graph.ipc },
             .{ .name = "storage", .module = testing_graph.storage },
             .{ .name = "html", .module = testing_graph.html },
             .{ .name = "html_core", .module = testing_graph.html_core },
@@ -12212,6 +12213,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     service_worker_mod.addImport("runtime", runtime_mod);
     service_worker_mod.addImport("engine", engine_mod);
     service_worker_mod.addImport("platform", platform_mod);
+    service_worker_mod.addImport("ipc", ipc_mod);
     service_worker_mod.addImport("html", html_mod);
     service_worker_mod.addImport("html_core", html_core_mod);
     service_worker_mod.addImport("fetch", fetch_mod);

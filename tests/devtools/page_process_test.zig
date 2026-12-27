@@ -184,6 +184,31 @@ test "pages in two processes have the browser's cookies and its network" {
     }
 }
 
+test "pages in two processes have one Cache Storage, and what one holds goes with it" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{.{ "/page", "<!doctype html><title>page</title>", "" }});
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const one = try Tab.open(fixture.client, allocator);
+    defer one.deinit();
+    const other = try Tab.open(fixture.client, allocator);
+    defer other.deinit();
+    try testing.expect(try processOf(fixture.server, one.target) != try processOf(fixture.server, other.target));
+    try one.navigateIn(fixture.client, site, "/page");
+    try other.navigateIn(fixture.client, site, "/page");
+
+    try one.expect(fixture.client, "caches.open('v1').then((c) => { globalThis.mine = c; return c.put('/a', new Response('from one', { headers: { 'X-Kept': 'yes' } })) }).then(() => caches.keys()).then(String)", "v1");
+    try other.expect(fixture.client, "caches.match('/a').then(async (r) => `${await r.text()} ${r.headers.get('X-Kept')} ${r.status}`)", "from one yes 200");
+    // Deleted, it is there for the page that has it, and for nobody else.
+    try other.expect(fixture.client, "caches.delete('v1').then(async (d) => `${d} ${await caches.has('v1')}`)", "true false");
+    try one.expect(fixture.client, "mine.match('/a').then((r) => r.text()).then(async (t) => `${t} ${await caches.match('/a')}`)", "from one undefined");
+    // The answers come in the order of the questions, a long one before the short one behind it.
+    try one.expect(fixture.client, "caches.open('v2').then(async (c) => { await c.put('/long', new Response(new Uint8Array(9e6))); await c.put('/b', new Response('b')); const order = [];" ++
+        " await Promise.all([c.match('/long').then((r) => r.arrayBuffer()).then((b) => order.push(b.byteLength)), c.match('/none').then((r) => order.push(String(r)))].reverse()); return order.sort().join() })", "9000000,undefined");
+}
+
 test "a worker of a page in a process of its own is a target: it waits for its client, answers it, and goes" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const fixture = try Fixture.start(testing.allocator);
