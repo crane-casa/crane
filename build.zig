@@ -1518,7 +1518,8 @@ fn claimMemory(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.E
             if (names) 18_000 else 13_000
         else if (program.kind == .lib)
             11_000 // the engine's archives are in it
-        else if (names) 7_000 else 6_000;
+            // The one program of `-Dtest-binaries=engine` took 7,900 with its names.
+        else if (names) 9_500 else 6_000;
         step.max_rss = megabytes * 1_000_000;
     }
 }
