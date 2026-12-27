@@ -2608,8 +2608,36 @@ fn addThreadSanitizerFiles(b: *std.Build, launch: *const TestLaunch, run: *std.B
     if (launch.symbolizer) |symbolizer| run.addPrefixedFileArg("--tsan-symbolizer=", symbolizer.getEmittedBin());
 }
 
-fn instrumentForThreadSanitizer(b: *std.Build, launch: *const TestLaunch) void {
+/// Gives every module of the tests the thread checker, and first every other program
+/// modules of its own. A tool of the build is written with its tests, so both have the
+/// same root module, and with the checker in it the tool costs ten times as much for the
+/// same answer: the one that names the functions of a report did in every process of the
+/// tests that has one. A program with the engine in it has its own modules, or
+/// `checkThreadChecked` names it. One whose own module asks for the checker keeps it.
+fn instrumentForThreadSanitizer(b: *std.Build, engine: *const engine_build.Engine, launch: *const TestLaunch) void {
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step.Compile, void) = .empty;
+    for (launch.test_exes.items) |exe| seen.put(b.allocator, exe, {}) catch @panic("OOM");
+    var copies: std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module) = .empty;
+    for (b.graph.generated_files.items) |owner| {
+        const program = owner.cast(std.Build.Step.Compile) orelse continue;
+        if ((seen.getOrPut(b.allocator, program) catch @panic("OOM")).found_existing) continue;
+        if (program.kind != .exe or program.root_module.owner != b or engine.isLinkedInto(program.root_module)) continue;
+        program.root_module = copyOf(b, &copies, program.root_module);
+    }
     for (modulesOfTests(b, launch).keys()) |module| module.sanitize_thread = true;
+}
+
+/// A module that is as `module` is, with all that it links and compiles; its imports are
+/// copied the same way, one copy per module (`copies`, as `forHost`).
+fn copyOf(b: *std.Build, copies: *std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module), module: *std.Build.Module) *std.Build.Module {
+    if (copies.get(module)) |copy| return copy;
+    const copy = b.createModule(.{});
+    copy.* = module.*;
+    copy.import_table = .empty;
+    copy.cached_graph = .{ .modules = &.{}, .names = &.{} };
+    copies.put(b.allocator, module, copy) catch @panic("OOM");
+    for (module.import_table.keys(), module.import_table.values()) |name, imported| copy.addImport(name, copyOf(b, copies, imported));
+    return copy;
 }
 
 /// The modules of every test program, but for a dependency's.
@@ -9651,7 +9679,7 @@ pub fn build(b: *std.Build) void {
     // test-launch and check-tests take the file's suite whatever step it
     // belongs to, so only a file no suite holds leaves them with nothing.
     if (test_file_holder == null) failUnheldTestFile(b, test_selection, spec_filter, &.{ launch.step, launch.check_tests });
-    if (launch.sanitize_thread) instrumentForThreadSanitizer(b, launch);
+    if (launch.sanitize_thread) instrumentForThreadSanitizer(b, &engine, launch);
     finishTestVerify(b, launch);
 
     // Every C library each build links is compiled in the mode and with the
