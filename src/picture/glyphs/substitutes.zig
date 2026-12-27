@@ -37,7 +37,15 @@ pub const Substitutes = struct {
         @memcpy(both[0..by_themselves.len], &by_themselves);
         const said_count = @min(said.len, most_features);
         @memcpy(both[by_themselves.len..][0..said_count], said[0..said_count]);
-        const features = both[0 .. by_themselves.len + said_count];
+        return ofAll(allocator, gsub, both[0 .. by_themselves.len + said_count]);
+    }
+
+    /// Those of the one feature `tag`.
+    pub fn ofFeature(allocator: Allocator, gsub: []const u8, tag: *const [4]u8) Error!Substitutes {
+        return ofAll(allocator, gsub, &.{.{ .tag = tag.*, .value = 1 }});
+    }
+
+    fn ofAll(allocator: Allocator, gsub: []const u8, features: []const Feature) Error!Substitutes {
         const Asked = struct { lookup: u16, value: u32 };
         var asked: [most]Asked = undefined;
         var count: usize = 0;

@@ -590,6 +590,12 @@ pub const Canvas = struct {
                 const y = geometry.whole(@floor(origin.y));
                 if (x < there.left or x > there.right or y < there.top or y > there.bottom) continue;
                 const mask = try masks.at(font, key, id, @floatCast(size), .{ .slant = run.slant, .embolden = run.embolden }, .{ .x = @floatCast(origin.x), .y = @floatCast(origin.y) }) orelse continue;
+                if (mask.block) |own| {
+                    // One that is a block has its sides on whole pixels as any box has, so that two of them beside one another touch (`dl.GlyphRun`).
+                    const down = @floor(origin.y + 0.5) - m.m[5];
+                    try self.fillRect(&.of(@floatCast(place.x + own.x / m.m[0]), @floatCast((down + own.y) / m.m[4]), @floatCast(own.width / m.m[0]), @floatCast(own.height / m.m[4])), .snapped, paint);
+                    continue;
+                }
                 const box: Box = .{ .left = mask.left, .top = mask.top, .right = mask.left + @as(i32, @intCast(mask.width)), .bottom = mask.top + @as(i32, @intCast(mask.height)) };
                 const part = box.within(clip);
                 if (part.isEmpty()) continue;
@@ -606,12 +612,17 @@ pub const Canvas = struct {
             return;
         }
         const is_level = m.isAffine() and m.m[1] == 0 and m.m[3] == 0 and m.m[4] != 0;
+        const is_upright = m.isAffine() and m.m[0] == 0 and m.m[4] == 0 and m.m[1] != 0;
         for (run.ids, run.places) |id, place| {
-            // A line of text that is level stands on a whole pixel (`dl.GlyphRun`).
-            const y = if (is_level) (@floor(m.m[4] * place.y + m.m[5] + 0.5) - m.m[5]) / m.m[4] else place.y;
+            // A line of text that is level stands on a whole pixel, and one that goes straight down or up (`dl.GlyphRun`).
+            const y = if (is_level) (@floor(m.m[4] * place.y + m.m[5] + 0.5) - m.m[5]) / m.m[4] else if (is_upright) (@floor(m.m[1] * place.y + m.m[2] + 0.5) - m.m[2]) / m.m[1] else place.y;
             const letter = &self.letter;
             letter.clear();
             try font.outline(self.allocator, id, run.size, .{ .slant = run.slant, .embolden = if (run.outline > 0) 0 else run.embolden }, letter);
+            if ((is_level or is_upright) and run.outline == 0) if (font.blockOf(id, run.size, letter)) |own| {
+                try self.fillRect(&.of(@floatCast(place.x + own.x), @floatCast(y + own.y), own.width, own.height), .snapped, paint);
+                continue;
+            };
             const path: shapes.Path = .{ .verbs = letter.verbs.items, .points = letter.points.items };
             const bounds = path.bounds() orelse continue;
             const line: shapes.Line = .{ .width = run.outline, .miter_limit = 4 };

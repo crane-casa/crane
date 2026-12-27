@@ -104,6 +104,15 @@ pub const Font = struct {
         };
     }
 
+    /// The letters that stand in the place of others on a line that goes down (`GSUB` `vert`: a bracket that lies, a full stop in the corner on the right), which the caller frees.
+    pub fn standing(self: *const Font, allocator: Allocator) Allocator.Error!substitutes.Substitutes {
+        const gsub = tableOf(self.data, self.face, "GSUB") catch return .{};
+        return substitutes.Substitutes.ofFeature(allocator, gsub, "vert") catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.BadFont => .{},
+        };
+    }
+
     pub fn deinit(self: *Font, allocator: Allocator) void {
         self.ligatures.deinit(allocator);
         self.substitutes.deinit(allocator);
@@ -164,6 +173,14 @@ pub const Font = struct {
     /// The bytes of a table, for who puts the font into another file.
     pub fn table(self: *const Font, tag: *const [4]u8) bytes.Error![]const u8 {
         return tableOf(self.data, self.face, tag);
+    }
+
+    /// The rectangle that `letter` is, which is the outline of `glyph` at `size`, where it is nothing else and goes from the one side of its advance to the other, so that two of them
+    /// are one box (U+2588, every letter of Ahem). (A line that does so is none: a dash is as thin as the letters around it.)
+    pub fn blockOf(self: *const Font, glyph: u16, size: f32, letter: *const outlines.Outline) ?list.Rect {
+        const own = letter.box() orelse return null;
+        const near = size / 1000;
+        return if (own.x <= near and own.x + own.width >= self.advanceOf(glyph) * size - near and own.height >= size / 8) own else null;
     }
 
     /// Adds letter `glyph` to `out`, `size` to the em, with its origin at 0, 0 and y down. One that the file has no good outline of adds nothing.

@@ -139,6 +139,36 @@ test "one letter for two, for a word, and by a lookup that is far away" {
     for ([_][]const u16{ &.{}, &.{1}, &.{ 1, 3 }, &.{ 2, 2 }, &.{ 4, 4 }, &.{ 0, 1 } }) |none| try testing.expectEqual(null, font.ligatureOf(none));
 }
 
+test "the letters for a line that goes down are for that alone" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var gsub: made.Bytes = .{ .arena = arena };
+    // Latin has the one feature, whose one lookup has letter 4 for letter 1.
+    try gsub.int(u16, &.{ 1, 0, 10, 30, 44 });
+    try gsub.int(u16, &.{1});
+    try gsub.put("latn");
+    try gsub.int(u16, &.{ 8, 4, 0, 0, 0xFFFF, 1, 0 });
+    try gsub.int(u16, &.{1});
+    try gsub.put("vert");
+    try gsub.int(u16, &.{ 8, 0, 1, 0 });
+    try gsub.int(u16, &.{ 1, 4, 1, 0, 1, 8, 2, 8, 1, 4, 1, 1, 1 });
+    const data = try made.with(arena, &.{.{ "GSUB", gsub.all.items }});
+    var font: glyphs.Font = try .open(testing.allocator, data, 0, &.{});
+    defer font.deinit(testing.allocator);
+    var standing = try font.standing(testing.allocator);
+    defer standing.deinit(testing.allocator);
+    try testing.expectEqual(4, standing.instead(1));
+    try testing.expectEqual(2, standing.instead(2));
+    try testing.expectEqual(1, font.substitutes.instead(1));
+    // A font without any has the letters that it has.
+    var plain: glyphs.Font = try .open(testing.allocator, list.samples.font.data, 0, &.{});
+    defer plain.deinit(testing.allocator);
+    var none = try plain.standing(testing.allocator);
+    defer none.deinit(testing.allocator);
+    try testing.expectEqual(1, none.instead(1));
+}
+
 test "a part of a TrueType letter that is turned" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();

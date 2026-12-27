@@ -9,7 +9,7 @@ const invariant = @import("invariant");
 const sorting = @import("sorting");
 const page_text = @import("page_text.zig");
 const text_metrics = @import("text_metrics.zig");
-const isUpright = @import("upright.zig").isUpright;
+const upright = @import("upright.zig");
 const TextLine = @import("inline.zig").TextLine;
 
 const dl = platform.display_list;
@@ -33,6 +33,8 @@ pub const Writer = struct {
     /// Of one line that goes on under some letters, and of one letter.
     gaps: std.ArrayList([2]f64) = .empty,
     outline: glyphs.Outline = .{},
+    /// Of the page's fonts that have letters on lines that go down: those that stand there in the place of others.
+    standing: std.AutoArrayHashMapUnmanaged(*const Font, glyphs.Substitutes) = .empty,
     /// How the lines lie on the page whose letters are written now, for who turns the list with them (paint.zig `alongLines`): from left to right, or down or up it.
     lies: enum { level, down, up } = .level,
     /// A font of the list: `index`. A page's own is bolder or leans where the style says so and it has no such letters.
@@ -186,7 +188,7 @@ pub const Writer = struct {
         }
 
         fn isUprightThere(self: *const Middle, character: u21) bool {
-            return self.style.letters == .upright or isUpright(character);
+            return self.style.letters == .upright or upright.isUpright(character);
         }
 
         /// One that is turned has its own middle there.
@@ -219,6 +221,17 @@ pub const Writer = struct {
         }
     }
 
+    /// The letter that `font` has in the place of `glyph` on a line that goes down.
+    noinline fn standingOf(self: *Writer, font: *const Font, glyph: u16) Error!u16 {
+        const entry = try self.standing.getOrPut(self.scratch, font);
+        if (!entry.found_existing) {
+            entry.value_ptr.* = .{};
+            entry.value_ptr.* = try font.file.standing(self.scratch);
+        }
+        const other = entry.value_ptr.instead(glyph);
+        return if (other < font.file.glyph_count) other else glyph;
+    }
+
     /// The letters of a line, which stand in it as the text has them. Several that a page's font has one for are one (page_fonts.zig `unitsOfWord`, `ofOne`).
     fn placeRow(self: *Writer, row: []const page_text.Drawn.Letter, line: usize, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook, all: *std.ArrayList(Placed)) Error!void {
         // Of the letter that marks stand on, with those that do already.
@@ -239,7 +252,12 @@ pub const Writer = struct {
             var shown = first.shown;
             const stands: Stands = .of(first.character);
             // (A mark stands as the letter does that it is on.)
-            const is_upright = if (middle) |own| if (stands != .no and i > 1 and all.items.len != 0) all.items[all.items.len - 1].is_upright else own.isUprightThere(first.character) else false;
+            var is_upright = if (middle) |own| if (stands != .no and i > 1 and all.items.len != 0) all.items[all.items.len - 1].is_upright else own.isUprightThere(first.character) else false;
+            if (middle != null and owner == .page and stands == .no) {
+                const other = try self.standingOf(its.font, glyph);
+                if (other != glyph and upright.mayStand(first.character)) is_upright = true;
+                if (is_upright) glyph = other;
+            }
             if (owner == .page and !is_upright) if (joinedOf(owner.page, its, row[i - 1 ..], font.face, glyph)) |joined| {
                 glyph = joined.glyph;
                 // (Where the line runs to the left, the last one is where they begin.)

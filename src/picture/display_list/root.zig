@@ -419,7 +419,8 @@ pub const DrawImage = extern struct {
 /// word in a PDF, or copies it.
 ///
 /// Where the matrix leaves lines level, the baseline is put on the nearest whole pixel (half of one: down), and each letter stays where it is across: else one line would be
-/// sharp and the next one grey. So it is in every browser (Skia's `SkFont::setBaselineSnap`, Core Text's in WebKit, WebRender's `snap_glyph_offset`).
+/// sharp and the next one grey. So it is in every browser (Skia's `SkFont::setBaselineSnap`, Core Text's in WebKit, WebRender's `snap_glyph_offset`). And where it has them go straight down or up.
+/// There a letter that is a block as wide as its advance (U+2588, every letter of Ahem) is drawn as a box (`Edges.snapped`), so that two of them beside one another touch.
 pub const GlyphRun = extern struct {
     /// Of `fonts`.
     font: u32,

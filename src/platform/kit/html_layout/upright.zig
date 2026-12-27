@@ -1,6 +1,6 @@
 //! Which characters stand upright on a line that goes down where `text-orientation` is `mixed` (CSS Writing Modes 4 5.1), and are not turned with it: those of the property Vertical_Orientation
 //! that are "U", or "Tu", which stand upright where the font has no form of its own for such a line (Unicode Standard Annex 50, 3.1; version 18.0, VerticalOrientation.txt, whose ranges these are,
-//! two that touch as one). All others are turned: "R", and "Tr", which are turned where the font has none.
+//! two that touch as one). All others are turned: "R", and "Tr", which are turned where the font has none (`mayStand`).
 
 const std = @import("std");
 
@@ -24,20 +24,36 @@ const upright = [_][2]u21{
     .{ 0x1F000, 0x1F7FF }, .{ 0x1F900, 0x1FAFF }, .{ 0x20000, 0x2FFFD }, .{ 0x30000, 0x3FFFD }, .{ 0xF0000, 0xFFFFD }, .{ 0x100000, 0x10FFFD },
 };
 
+/// Those that are "Tr": brackets, the long sign of a vowel, quotation marks.
+const by_font = [_][2]u21{
+    .{ 0x2018, 0x2019 }, .{ 0x201C, 0x201D }, .{ 0x2329, 0x232A }, .{ 0x3008, 0x3011 }, .{ 0x3014, 0x301F }, .{ 0x3030, 0x3030 }, .{ 0x30A0, 0x30A0 }, .{ 0x30FC, 0x30FC },
+    .{ 0xFE59, 0xFE5E }, .{ 0xFF08, 0xFF09 }, .{ 0xFF1A, 0xFF1B }, .{ 0xFF3B, 0xFF3B }, .{ 0xFF3D, 0xFF3D }, .{ 0xFF3F, 0xFF3F }, .{ 0xFF5B, 0xFF60 }, .{ 0xFFE3, 0xFFE3 },
+};
+
 pub fn isUpright(character: u21) bool {
     // (Nothing of the alphabets that most text is in is.)
-    if (character < upright[0][0]) return false;
+    return character >= upright[0][0] and isAmong(&upright, character);
+}
+
+/// Whether it stands upright, and is not turned, where its font has a form of its own for a line that goes down (`vert`).
+pub fn mayStand(character: u21) bool {
+    return character >= by_font[0][0] and isAmong(&by_font, character);
+}
+
+fn isAmong(ranges: []const [2]u21, character: u21) bool {
     var from: usize = 0;
-    var until: usize = upright.len;
+    var until: usize = ranges.len;
     while (from < until) {
         const middle = from + (until - from) / 2;
-        if (character > upright[middle][1]) from = middle + 1 else until = middle;
+        if (character > ranges[middle][1]) from = middle + 1 else until = middle;
     }
-    return from < upright.len and character >= upright[from][0];
+    return from < ranges.len and character >= ranges[from][0];
 }
 
 test "letters of a square's size stand upright, and those of the alphabets are turned" {
     for ([_]u21{ 0xA7, 0xBE, 0x3042, 0x4E00, 0x2FFFD, 0xFF21, 0x1F600, 0x10FFFD }) |character| try std.testing.expect(isUpright(character));
     for ([_]u21{ 'a', 0xA8, 0xBF, 0x3B1, 0x3008, 0x3011, 0xFF08, 0x30FC, 0x5D0, 0x10FFFE, 0x10FFFF }) |character| try std.testing.expect(!isUpright(character));
-    for (upright[1..], upright[0 .. upright.len - 1]) |*range, *before| try std.testing.expect(range[0] <= range[1] and range[0] > before[1] + 1);
+    for ([_][]const [2]u21{ &upright, &by_font }) |ranges| for (ranges[1..], ranges[0 .. ranges.len - 1]) |*range, *before| try std.testing.expect(range[0] <= range[1] and range[0] > before[1] + 1);
+    for (by_font) |range| for (range[0]..range[1] + 1) |character| try std.testing.expect(mayStand(@intCast(character)) and !isUpright(@intCast(character)));
+    for ([_]u21{ 'a', 0x3042, 0x3012, 0xFF0A }) |character| try std.testing.expect(!mayStand(character));
 }
