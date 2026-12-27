@@ -5160,6 +5160,54 @@ test "a list item with columns has no line for its marker, whatever is in it tha
     });
 }
 
+test "what holds a float ends below it in columns, also where the float sticks out of a box that no column parts (CSS 2 10.6.7; GitHub #1372)" {
+    // Chrome 160. Firefox 162 and Safari 27.3 have the end below the float too, but part the two lines above it, for they know no `orphans` and `widows` here.
+    try test_page.expectPieces(&.{
+        .{
+            .what = "a flex item that ends with a float in a box of no height that no column parts",
+            .page =
+            \\<div t=c style="columns:3;column-gap:10px;column-fill:auto;height:30px;width:200px"><div style="height:13px"></div><div t=f style="display:flex"><div t=e></div><div t=i><p t=p style="margin:0">XX<br>XX</p><div t=d style="contain:size"><div t=g style="float:left;width:5px;height:10px"></div></div></div></div></div>
+            ,
+            .browser = "c=0,0,200,30 | f=70,0,60,30 | e=70,0,0,30 | i=70,0,20,30 | p=70,0,20,20 | d=70,20,20,0 | g=70,20,5,10",
+        },
+        .{
+            .what = "an item of a grid",
+            .page =
+            \\<div t=c style="columns:3;column-gap:10px;column-fill:auto;height:30px;width:200px"><div style="height:13px"></div><div t=f style="display:grid;grid-template-columns:20px 30px"><div t=e></div><div t=i><p t=p style="margin:0">XX<br>XX</p><div t=d style="contain:size"><div t=g style="float:left;width:5px;height:10px"></div></div></div></div></div>
+            ,
+            .browser = "c=0,0,200,30 | f=70,0,60,30 | e=70,0,20,30 | i=90,0,30,30 | p=90,0,30,20 | d=90,20,30,0 | g=90,20,5,10",
+        },
+        .{
+            .what = "a block with a formatting context",
+            .page =
+            \\<div t=c style="columns:3;column-gap:10px;column-fill:auto;height:30px;width:200px"><div style="height:13px"></div><div t=f style=""><div t=e></div><div t=i style="display:flow-root"><p t=p style="margin:0">XX<br>XX</p><div t=d style="contain:size"><div t=g style="float:left;width:5px;height:10px"></div></div></div></div></div>
+            ,
+            .browser = "c=0,0,200,30 | f=0,13,60,17 + 70,0,60,30 | e=0,13,60,0 | i=70,0,60,30 | p=70,0,60,20 | d=70,20,60,0 | g=70,20,5,10",
+        },
+        .{
+            .what = "balanced",
+            .page =
+            \\<div t=c style="columns:3;column-gap:10px;width:200px"><div t=i style="display:flow-root"><p t=p style="margin:0">XX<br>XX<br>XX<br>XX</p><div t=d style="contain:size"><div t=g style="float:left;width:5px;height:10px"></div></div></div></div>
+            ,
+            .browser = "c=0,0,200,20 | i=0,0,60,20 + 70,0,60,30 | p=0,0,60,20 + 70,0,60,20 | d=70,20,60,0 | g=70,20,5,10",
+        },
+        .{
+            .what = "with a frame and a height",
+            .page =
+            \\<div t=c style="columns:3;column-gap:10px;column-fill:auto;height:30px;width:200px"><div style="height:13px"></div><div t=f style=""><div t=e></div><div t=i style="display:flow-root"><p t=p style="margin:0">XX<br>XX</p><div t=d style="contain:size;padding:1px;height:3px"><div t=g style="float:left;width:5px;height:10px"></div></div></div></div></div>
+            ,
+            .browser = "c=0,0,200,30 | f=0,13,60,17 + 70,0,60,31 | e=0,13,60,0 | i=70,0,60,31 | p=70,0,60,20 | d=70,20,60,5 | g=71,21,5,10",
+        },
+        .{
+            .what = "one box further in",
+            .page =
+            \\<div t=c style="columns:3;column-gap:10px;column-fill:auto;height:30px;width:200px"><div style="height:13px"></div><div t=f style=""><div t=e></div><div t=i style="display:flow-root"><p t=p style="margin:0">XX<br>XX</p><div t=d style="contain:size"><div><div t=g style="float:left;width:5px;height:10px"></div></div></div></div></div></div>
+            ,
+            .browser = "c=0,0,200,30 | f=0,13,60,17 + 70,0,60,30 | e=0,13,60,0 | i=70,0,60,30 | p=70,0,60,20 | d=70,20,60,0 | g=70,20,5,10",
+        },
+    });
+}
+
 test "a container of columns is never less than 0 high, however far up a box across them goes (CSS Multicol 1 6.1; GitHub #1372)" {
     // Chrome 160, and Safari 27.3 but for a piece without a height more on the page with a block of 4 above. Firefox 162 begins the row below the box at the top of the container, not at the end of
     // that box: it is 2 and 10 high with the blocks of 4 and 20 below, and 2 with the one above. All else is as here.
