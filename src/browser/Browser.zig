@@ -132,6 +132,13 @@ pub const BrowserConfig = struct {
     /// .profile_dir): `profile_dir` names that one or none
     /// (error.ProfileDirectoryDiffers; lane conc1 B5c-1).
     profile: ?*@import("Profile.zig").Profile = null,
+    /// Whether a Browser that is given no `profile` has one of its own, which
+    /// ends with it (Profile.ofItsOwn). So in a test build: a test's page is in
+    /// a browser as the released one is, whose hosts give each Browser a
+    /// Profile. The two have a heap each, and a block that goes back to the
+    /// wrong one is a panic (GitHub #1823). A test of a Browser that is of none
+    /// says false.
+    own_profile: bool = @import("builtin").is_test,
     /// The Browser's profile directory (docs/instances.md): its stores
     /// persist under it, and it is the Browser's alone while it lives - a
     /// second live Browser given the same directory fails to start with
@@ -514,7 +521,10 @@ pub const Browser = struct {
     /// If a V8 snapshot is available, uses it for fast isolate startup (~2ms vs ~40ms).
     /// Note: The snapshot contains V8 builtins only. WebIDL interfaces are registered
     /// at runtime on each context creation.
-    pub fn init(allocator: std.mem.Allocator, config: BrowserConfig) !*Browser {
+    pub fn init(allocator: std.mem.Allocator, given: BrowserConfig) !*Browser {
+        var config = given;
+        const own_profile = try @import("Profile.zig").Profile.ofItsOwn(allocator, &config);
+        defer if (own_profile) |profile| profile.release();
         const browser = try make(allocator, config);
         // From here the Browser owns everything it made. A first page that
         // cannot be made ends it as `deinit` ends every Browser, in the same
