@@ -17,6 +17,8 @@ const mimesniff = @import("mimesniff");
 
 /// Fetch "should response to request be blocked due to its MIME type?"
 pub fn blockedDueToMimeType(allocator: Allocator, destination: Destination, headers: *const HeaderList) !bool {
+    // (3-4. It is a script's alone that is blocked for it.)
+    if (!destination.isScriptLike()) return false;
     // 1. Let mimeType be the result of extracting a MIME type from response's
     //    header list.
     const essence = (try extractMimeEssence(allocator, headers)) orelse {
@@ -26,7 +28,6 @@ pub fn blockedDueToMimeType(allocator: Allocator, destination: Destination, head
     defer allocator.free(essence);
     // 3-4. If destination is script-like and mimeType's essence starts with
     //      "audio/", "image/", or "video/", or is "text/csv": blocked.
-    if (!destination.isScriptLike()) return false;
     return std.mem.startsWith(u8, essence, "audio/") or std.mem.startsWith(u8, essence, "image/") or
         std.mem.startsWith(u8, essence, "video/") or std.mem.eql(u8, essence, "text/csv");
 }
