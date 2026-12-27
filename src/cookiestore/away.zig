@@ -9,10 +9,13 @@
 //! `Set-Cookie` headers are the browser's process's own (fetch/network/relay.zig) - so a
 //! cookie that script may not see never comes to a page's process.
 //!
-//! A read and a write each cost the way there and back, which the page's thread waits
-//! for. Firefox (CookieServiceChild) and Safari (WebCookieCache) keep a copy in the
-//! page's process, Chrome asks (RestrictedCookieManager) and is spared most questions by a version
-//! number in memory that both processes see.
+//! What document.cookie said last is kept in the page's process, and said again without a
+//! question as long as it is true (`CookieChannel.Kept`): the browser says when it is no longer,
+//! on the same stream that everything else comes by which a page could know of the change. So a
+//! page never sees older cookies than what has reached it. A write is said and not waited for.
+//! (Firefox's CookieServiceChild and Safari's WebCookieCache keep a copy of the cookies in the
+//! page's process; Chrome's RestrictedCookieManager is asked, and spared most questions by a
+//! version number in memory that both processes see.)
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -30,7 +33,7 @@ const PartitionKey = cookie_mod.PartitionKey;
 const RetrieveOptions = jar_mod.RetrieveOptions;
 const SetCookieOptions = algorithms.SetCookieOptions;
 const StoreOptions = http_integration.StoreOptions;
-const StoreResult = http_integration.StoreResult;
+const clock = @import("clock");
 
 const log = std.log.scoped(.cookie_jar);
 
@@ -69,6 +72,15 @@ const Retrieval = struct {
         };
     }
 
+    /// Whether the two have one answer. (A name is asked for by the Cookie Store API alone.)
+    fn eql(a: *const Retrieval, b: *const Retrieval) bool {
+        if (a.is_secure != b.is_secure or a.same_site != b.same_site) return false;
+        if (!std.mem.eql(u8, a.host, b.host) or !std.mem.eql(u8, a.path, b.path)) return false;
+        const of_a = a.partition orelse return b.partition == null;
+        const of_b = b.partition orelse return false;
+        return of_a.has_cross_site_ancestor == of_b.has_cross_site_ancestor and std.mem.eql(u8, of_a.top_level_site, of_b.top_level_site);
+    }
+
     fn options(self: Retrieval) RetrieveOptions {
         return .{
             .host = self.host,
@@ -87,7 +99,7 @@ const FromPage = union(enum) {
     header: Retrieval,
     /// The same as a list: `Answer.items`.
     query: Retrieval,
-    /// "Parse and Store a Cookie": `Answer.stored`.
+    /// "Parse and Store a Cookie". Not answered: document.cookie has no answer for a script.
     line: struct {
         line: []const u8,
         request_path: []const u8,
@@ -120,13 +132,22 @@ const FromPage = union(enum) {
 };
 
 const Answer = union(enum) {
-    text: []const u8,
+    text: Text,
     items: []const Item,
-    stored: StoreResult,
     set: Set,
+
+    /// `number`: this answer's, one more than the last one's (`FromBrowser.stale`). `until_ms`:
+    /// when the first of its cookies expires.
+    const Text = struct { text: []const u8, number: u64, until_ms: ?i64 };
 
     const Item = struct { name: []const u8, value: []const u8 };
     const Set = enum { done, no_such_value, no_such_domain, no_such_path, not_secure };
+};
+
+const FromBrowser = union(enum) {
+    /// No `Answer.Text` up to that number is true any more.
+    stale: u64,
+    changed: Changed,
 };
 
 /// A cookie that changed, as script may know of it.
@@ -155,6 +176,31 @@ pub const CookieChannel = struct {
     /// it is there as long as the channel runs.
     jar: std.atomic.Value(?*CookieJar) = .init(null),
 
+    lock: std.Io.Mutex = .init,
+    /// Under `lock`, as all that follows: the last answers for as many documents as a page's
+    /// process reads cookies for by turns, a page's and its frames'.
+    kept: [4]?Kept = @splat(null),
+    /// Which of them the next answer goes to.
+    next: usize = 0,
+    /// No answer up to this number is true (`FromBrowser.stale`).
+    stale_to: u64 = 0,
+    /// How often this process has said that a cookie is to be set: an answer to what was asked
+    /// before is not kept, for whoever set one sees it.
+    writes: u64 = 0,
+
+    const Kept = struct {
+        question: Retrieval,
+        answer: Answer.Text,
+        /// Of the texts of both.
+        arena: std.heap.ArenaAllocator,
+
+        fn holds(self: *const Kept, question: *const Retrieval) bool {
+            if (!self.question.eql(question)) return false;
+            const until = self.answer.until_ms orelse return true;
+            return clock.wallMillis() < until;
+        }
+    };
+
     /// Before `channel` runs.
     pub fn create(allocator: Allocator, channel: *ipc.Channel) Allocator.Error!*CookieChannel {
         const self = try allocator.create(CookieChannel);
@@ -165,7 +211,24 @@ pub const CookieChannel = struct {
 
     /// `channel` runs no more, and nobody has the jar.
     pub fn destroy(self: *CookieChannel) void {
+        self.dropKept(std.math.maxInt(u64));
         self.allocator.destroy(self);
+    }
+
+    /// Locked: the answers up to number `last` go.
+    fn dropKept(self: *CookieChannel, last: u64) void {
+        for (&self.kept) |*slot| if (slot.*) |*kept| if (kept.answer.number <= last) {
+            kept.arena.deinit();
+            slot.* = null;
+        };
+    }
+
+    /// This process sets a cookie: what it reads from now on is asked for again.
+    fn noteWrite(self: *CookieChannel) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.lock);
+        defer std.Io.Threaded.mutexUnlock(&self.lock);
+        self.writes += 1;
+        self.dropKept(std.math.maxInt(u64));
     }
 
     /// `jar` asks here from now on. Before anything reads or writes it.
@@ -187,13 +250,46 @@ pub const CookieChannel = struct {
 
     /// http_integration.generateCookieHeader for script. OWNED.
     pub fn header(self: *CookieChannel, allocator: Allocator, options: RetrieveOptions) Error![]u8 {
-        invariant.assert(!options.is_http, @src());
+        invariant.assert(!options.is_http and options.name == null, @src());
+        const question: Retrieval = .of(options);
+        const writes = writes: {
+            std.Io.Threaded.mutexLockUncancelable(&self.lock);
+            defer std.Io.Threaded.mutexUnlock(&self.lock);
+            for (&self.kept) |*slot| if (slot.*) |*kept| if (kept.holds(&question)) return allocator.dupe(u8, kept.answer.text);
+            break :writes self.writes;
+        };
         var arena: std.heap.ArenaAllocator = .init(allocator);
         defer arena.deinit();
-        return switch (try self.ask(.{ .header = .of(options) }, arena.allocator())) {
-            .text => |text| allocator.dupe(u8, text),
-            else => error.BrowserGone,
+        const answer = switch (try self.ask(.{ .header = question }, arena.allocator())) {
+            .text => |text| text,
+            else => return error.BrowserGone,
         };
+        // (No memory: it is asked for again.)
+        self.keep(&question, answer, writes) catch {};
+        return allocator.dupe(u8, answer.text);
+    }
+
+    fn keep(self: *CookieChannel, question: *const Retrieval, answer: Answer.Text, writes: u64) Allocator.Error!void {
+        var arena: std.heap.ArenaAllocator = .init(self.allocator);
+        errdefer arena.deinit();
+        const own = arena.allocator();
+        var kept: Kept = .{ .question = question.*, .answer = answer, .arena = undefined };
+        kept.question.host = try own.dupe(u8, question.host);
+        kept.question.path = try own.dupe(u8, question.path);
+        if (kept.question.partition) |*partition| partition.top_level_site = try own.dupe(u8, partition.top_level_site);
+        kept.answer.text = try own.dupe(u8, answer.text);
+        kept.arena = arena;
+        std.Io.Threaded.mutexLockUncancelable(&self.lock);
+        defer std.Io.Threaded.mutexUnlock(&self.lock);
+        // Something changed since it was asked for.
+        if (answer.number <= self.stale_to or writes != self.writes) return kept.arena.deinit();
+        // One that is asked for again has expired: its place is free.
+        const place = for (&self.kept, 0..) |*slot, i| {
+            if (slot.*) |*old| if (old.question.eql(question)) break i;
+        } else self.next;
+        if (place == self.next) self.next = (self.next + 1) % self.kept.len;
+        if (self.kept[place]) |*old| old.arena.deinit();
+        self.kept[place] = kept;
     }
 
     /// algorithms.queryCookies, whose `options` these are. OWNED, each item too.
@@ -214,12 +310,11 @@ pub const CookieChannel = struct {
         return result;
     }
 
-    /// http_integration.parseAndStoreCookie for script.
-    pub fn storeLine(self: *CookieChannel, allocator: Allocator, line: []const u8, request_path: []const u8, options: StoreOptions) Error!StoreResult {
+    /// http_integration.parseAndStoreCookie for script: said, and nobody waits for what becomes of it.
+    pub fn storeLine(self: *CookieChannel, line: []const u8, request_path: []const u8, options: StoreOptions) error{BrowserGone}!void {
         invariant.assert(!options.http_only_allowed, @src());
-        var arena: std.heap.ArenaAllocator = .init(allocator);
-        defer arena.deinit();
-        return switch (try self.ask(.{ .line = .{
+        self.noteWrite();
+        if (!self.channel.tell(.cookies, FromPage, .{ .line = .{
             .line = line,
             .request_path = request_path,
             .host = options.host,
@@ -228,14 +323,12 @@ pub const CookieChannel = struct {
             .same_site_strict_or_lax_allowed = options.same_site_strict_or_lax_allowed,
             .partition = .of(options.partition),
             .source = options.source,
-        } }, arena.allocator())) {
-            .stored => |result| result,
-            else => error.BrowserGone,
-        };
+        } })) return error.BrowserGone;
     }
 
     /// algorithms.setCookie.
     pub fn set(self: *CookieChannel, allocator: Allocator, host: []const u8, options: SetCookieOptions) (algorithms.CookieError || Error)!void {
+        self.noteWrite();
         var arena: std.heap.ArenaAllocator = .init(allocator);
         defer arena.deinit();
         const answer = switch (try self.ask(.{ .set = .{
@@ -273,10 +366,18 @@ pub const CookieChannel = struct {
 
     fn heard(context: *anyopaque, _: *ipc.Channel, message: ipc.Message) ipc.wire.Error!void {
         const self: *CookieChannel = @ptrCast(@alignCast(context));
-        const jar = self.jar.load(.acquire) orelse return;
         var arena: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena.deinit();
-        const said = try ipc.wire.decode(message.bytes, arena.allocator(), Changed);
+        const said = switch (try ipc.wire.decode(message.bytes, arena.allocator(), FromBrowser)) {
+            .stale => |number| {
+                std.Io.Threaded.mutexLockUncancelable(&self.lock);
+                defer std.Io.Threaded.mutexUnlock(&self.lock);
+                self.stale_to = @max(self.stale_to, number);
+                return self.dropKept(number);
+            },
+            .changed => |said| said,
+        };
+        const jar = self.jar.load(.acquire) orelse return;
         jar.tellOf(if (said.deleted) .deleted else .changed, &.{
             .name = said.name,
             .value = said.value,
@@ -302,19 +403,26 @@ pub const CookieRelay = struct {
     jar: *CookieJar,
     channel: *ipc.Channel,
     hearer: jar_mod.Hearer,
-    /// The reading thread's: `hearer` is among the jar's.
-    hears: bool = false,
+    /// A script of the page's process hears of each change (`FromPage.hear`).
+    hears: std.atomic.Value(bool) = .init(false),
+    /// The number of the last `Answer.Text`. The reading thread's.
+    number: u64 = 0,
+    /// The same, until a cookie has changed since and the page was told so (`FromBrowser.stale`): a
+    /// jar that changes a thousand times is one message for a page that does not ask between.
+    /// 0: it was.
+    true_yet: std.atomic.Value(u64) = .init(0),
 
     /// Before `channel` runs. It is let go (`destroy`) once that runs no more.
     pub fn create(allocator: Allocator, jar: *CookieJar, channel: *ipc.Channel) Allocator.Error!*CookieRelay {
         const self = try allocator.create(CookieRelay);
         self.* = .{ .allocator = allocator, .jar = jar, .channel = channel.retain(), .hearer = .{ .hook = .{ .callback = changed, .context = self } } };
         channel.listen(.cookies, .{ .context = self, .heard = heard });
+        jar.hear(&self.hearer);
         return self;
     }
 
     pub fn destroy(self: *CookieRelay) void {
-        if (self.hears) self.jar.stopHearing(&self.hearer);
+        self.jar.stopHearing(&self.hearer);
         self.channel.release();
         self.allocator.destroy(self);
     }
@@ -325,11 +433,22 @@ pub const CookieRelay = struct {
         defer arena_state.deinit();
         const arena = arena_state.allocator();
         const question = try ipc.wire.decode(message.bytes, arena, FromPage);
-        if (question == .hear) {
-            if (message.call != null) return error.Malformed;
-            return self.hearChanges(question.hear);
-        }
-        const call = message.call orelse return error.Malformed;
+        const call = message.call orelse return switch (question) {
+            .hear => |hears| self.hears.store(hears, .release),
+            .line => |l| {
+                // (What is refused is refused in silence, as document.cookie's setter has it.)
+                _ = http_integration.parseAndStoreCookie(arena, self.jar, l.line, l.request_path, .{
+                    .host = l.host,
+                    .is_secure = l.is_secure,
+                    .http_only_allowed = false,
+                    .allow_non_host_only_cookie_for_public_suffix = l.allow_non_host_only_cookie_for_public_suffix,
+                    .same_site_strict_or_lax_allowed = l.same_site_strict_or_lax_allowed,
+                    .partition = Partition.keyOf(l.partition),
+                    .source = l.source,
+                }) catch |err| log.warn("a page's cookie was not kept: {t}", .{err});
+            },
+            else => error.Malformed,
+        };
         const answer = self.answerTo(question, arena) catch |err| {
             log.warn("a page's process was not told of its cookies: {t}", .{err});
             return self.channel.refuse(.cookies, call);
@@ -339,7 +458,23 @@ pub const CookieRelay = struct {
 
     fn answerTo(self: *CookieRelay, question: FromPage, arena: Allocator) !Answer {
         switch (question) {
-            .header => |retrieval| return .{ .text = try http_integration.generateCookieHeader(arena, self.jar, retrieval.options()) },
+            .header => |retrieval| {
+                self.number += 1;
+                // First, so that whatever changes from here on is said (`changed`).
+                self.true_yet.store(self.number, .release);
+                var options = retrieval.options();
+                options.memory = arena;
+                const cookies = cookies: {
+                    self.jar.lock();
+                    defer self.jar.unlock();
+                    break :cookies try self.jar.retrieve(options);
+                };
+                var until: ?i64 = null;
+                for (cookies.items) |cookie| if (cookie.expiry_time) |at| {
+                    until = @min(at, until orelse at);
+                };
+                return .{ .text = .{ .text = try http_integration.serializeCookies(arena, cookies.items), .number = self.number, .until_ms = until } };
+            },
             .query => |q| {
                 // The Cookie Store API's: script sees no HttpOnly cookie, whoever says so.
                 const cookies = try algorithms.queryCookies(arena, self.jar, q.host, q.path, q.name, q.same_site, Partition.keyOf(q.partition));
@@ -347,15 +482,6 @@ pub const CookieRelay = struct {
                 for (cookies.items, items) |cookie, *item| item.* = .{ .name = cookie.name, .value = cookie.value };
                 return .{ .items = items };
             },
-            .line => |l| return .{ .stored = try http_integration.parseAndStoreCookie(arena, self.jar, l.line, l.request_path, .{
-                .host = l.host,
-                .is_secure = l.is_secure,
-                .http_only_allowed = false,
-                .allow_non_host_only_cookie_for_public_suffix = l.allow_non_host_only_cookie_for_public_suffix,
-                .same_site_strict_or_lax_allowed = l.same_site_strict_or_lax_allowed,
-                .partition = Partition.keyOf(l.partition),
-                .source = l.source,
-            }) },
             .set => |s| return .{ .set = if (algorithms.setCookie(arena, self.jar, s.host, .{
                 .name = s.name,
                 .value = s.value,
@@ -377,22 +503,20 @@ pub const CookieRelay = struct {
                 error.SecurityError => .not_secure,
                 else => |other| return other,
             } },
-            .hear => invariant.fail(@src(), "it asks nothing"),
+            // These ask nothing.
+            .hear, .line => return error.Unexpected,
         }
-    }
-
-    fn hearChanges(self: *CookieRelay, hears: bool) void {
-        if (hears == self.hears) return;
-        self.hears = hears;
-        if (hears) self.jar.hear(&self.hearer) else self.jar.stopHearing(&self.hearer);
     }
 
     /// The jar's word of a change, on the thread that made it.
     fn changed(context: ?*anyopaque, change_type: ChangeType, cookie: *const Cookie) void {
         const self: *CookieRelay = @ptrCast(@alignCast(context.?));
-        // Nobody in a page's process may see it: no event is told of it.
-        if (cookie.http_only) return;
-        _ = self.channel.tell(.cookies, Changed, .{
+        const last = self.true_yet.swap(0, .acq_rel);
+        if (last != 0) _ = self.channel.tell(.cookies, FromBrowser, .{ .stale = last });
+        // One that nobody in a page's process may see: no event is told of it. (It may have
+        // taken the place of one that script saw, so what was read before is not true.)
+        if (cookie.http_only or !self.hears.load(.acquire)) return;
+        _ = self.channel.tell(.cookies, FromBrowser, .{ .changed = .{
             .deleted = change_type == .deleted,
             .name = cookie.name,
             .value = cookie.value,
@@ -404,6 +528,6 @@ pub const CookieRelay = struct {
             .same_site = cookie.same_site,
             .host_only = cookie.host_only,
             .partition = .of(cookie.partition_key),
-        });
+        } });
     }
 };

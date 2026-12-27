@@ -175,6 +175,11 @@ pub const RemoteRenderer = struct {
         errdefer channel.release();
         const relayed: Relayed = try .create(allocator, profile, channel);
         errdefer relayed.destroy();
+        // It never ran: whoever listens on it hears that it is over.
+        errdefer {
+            channel.close();
+            channel.run();
+        }
         profile.retain();
         errdefer profile.release();
         self.* = .{ .allocator = allocator, .side = side.retain(), .token = side.token, .process = process.id, .channel = channel, .profile = profile, .relayed = relayed };
