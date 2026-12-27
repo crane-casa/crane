@@ -54,10 +54,12 @@ extern fn curl_easy_getinfo(handle: ?*CURL, info: c_uint, ...) c_uint;
 
 const CURLM_OK: c_int = 0;
 
-/// CURLcode values a driver of transfers names: the clean end, and the
-/// failure a transfer the multi handle refused ends with.
+/// CURLcode values a driver of transfers names: the clean end, the failure a
+/// transfer the multi handle refused ends with, and the end of one that its
+/// driver gives up (CURLE_ABORTED_BY_CALLBACK).
 pub const code_ok: c_uint = 0;
 pub const code_out_of_memory: c_uint = 27;
+pub const code_aborted: c_uint = 42;
 const CURLMSG_DONE: c_uint = 1;
 const CURLPAUSE_RECV: c_int = 1 << 0;
 const CURLPAUSE_CONT: c_int = 0;
@@ -72,8 +74,9 @@ const CURLINFO_USED_PROXY: c_uint = 0x200000 + 66;
 /// CURLINFO CURLINFO_POSTTRANSFER_TIME_T (CURLINFO_OFF_T + 67; libcurl 8.10).
 const CURLINFO_POSTTRANSFER_TIME_T: c_uint = 0x600000 + 67;
 
-/// A multi handle. Made, driven and ended on the network thread; `wakeup`
-/// from any thread.
+/// A multi handle. Made, driven and ended on one thread - the network's, or
+/// that of a blocking request (LibcurlBackend.performUntilOver) - and
+/// `wakeup` from any thread.
 pub const Multi = struct {
     handle: *CURLM,
 

@@ -473,7 +473,9 @@ pub fn fetchClassicWorkerImportedScriptWithEntry(ctx: runtime.Context, url: []co
     // The worker agent's engine parses for Fetch's opaque-response-safelist
     // check (its step 15): a cross-origin import is a no-cors request.
     const script_parser = if (fetches) |f| f.script_parser else null;
-    var fetched = fetch_mod.algorithms.fetch(allocator, request, .{ .agent_observer = agent_observer, .script_parser = script_parser }) catch |err| return switch (err) {
+    // The worker's end does not wait for the server.
+    const blocking = if (fetches) |f| f.blocking else null;
+    var fetched = fetch_mod.algorithms.fetch(allocator, request, .{ .agent_observer = agent_observer, .script_parser = script_parser, .blocking = blocking }) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         else => error.NetworkError,
     };
@@ -1075,6 +1077,7 @@ pub const WorkerHost = struct {
         thread.loop.deferred_teardown = &self.agent_host.deferred_teardown;
         // The worker agent's fetches, which its loop pumps.
         thread.loop.fetches = &self.agent_host.fetches;
+        self.agent_host.fetches.blocking = &thread.link.blocking;
         // Its suspension's reports, on its own thread (GitHub #632, #633).
         self.installSuspensionHooks(thread);
         thread.link.network_listener = .{ .context = self, .changed = networkChanged };
@@ -1228,6 +1231,7 @@ pub const WorkerHost = struct {
         thread.loop.deferred_teardown = &self.agent_host.deferred_teardown;
         thread.loop.fetches = &self.agent_host.fetches;
         thread.link.network_listener = .{ .context = self, .changed = networkChanged };
+        self.agent_host.fetches.blocking = &thread.link.blocking;
         const runs = thread.link.publishAgent(agent);
         self.script_url = try allocator.dupe(u8, start.script_url);
         self.name = try allocator.dupe(u8, "");

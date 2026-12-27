@@ -62,10 +62,24 @@ fn remaining(deadline: i128) ?std.Io.Timeout {
     return .{ .duration = .{ .raw = .fromNanoseconds(@intCast(deadline - now)), .clock = .awake } };
 }
 
+/// What wakes a wait on `word` (`Call.wake`, `BodyRelay.wake`): the word
+/// changes, as with every news.
+fn sleeperOn(word: *std.atomic.Value(u32)) BlockingWait.Sleeper {
+    const Word = struct {
+        fn wake(context: *anyopaque) void {
+            const on: *std.atomic.Value(u32) = @ptrCast(@alignCast(context));
+            _ = on.fetchAdd(1, .release);
+            futexIo().futexWake(u32, &on.raw, 1);
+        }
+    };
+    return .{ .context = word, .wake = Word.wake };
+}
+
 fn deadlineAfter(limit_ms: u64) i128 {
     return @as(i128, platform.monotonicNow().ns) + @as(i128, limit_ms) * std.time.ns_per_ms;
 }
 const body_pipe = @import("body_pipe.zig");
+const BlockingWait = @import("blocking_wait.zig").BlockingWait;
 const PipeSource = body_pipe.PipeSource;
 
 /// How a request reaches its Browser's service workers. BORROWED by the
@@ -232,17 +246,21 @@ pub const Call = struct {
     }
 
     /// The fetching side, blocking until the answer comes - for at most
-    /// `limit_ms` (`blocking_wait_limit_ms`). Null: none came in time; the
-    /// caller gives up on the call (`abandon`).
-    pub fn wait(self: *Call, limit_ms: u64) ?Answer {
+    /// `limit_ms` (`blocking_wait_limit_ms`), and no longer than `blocking`,
+    /// where there is one, lets it (FetchOptions.blocking). Null: none came in
+    /// time; the caller gives up on the call (`abandon`).
+    pub fn wait(self: *Call, limit_ms: u64, blocking: ?*BlockingWait) ?Answer {
         if (self.blocking) |b| b.before_wait(b.context, b.data);
         defer if (self.blocking) |b| b.after_wait(b.context, b.data);
         const deadline = deadlineAfter(limit_ms);
+        if (blocking) |b| b.enter(sleeperOn(&self.wake));
+        defer if (blocking) |b| b.leave();
         while (true) {
             // Read the word before asking: an answer that lands after the
             // ask has bumped it, and the wait returns at once.
             const seen = self.wake.load(.acquire);
             if (self.take()) |value| return value;
+            if (blocking) |b| if (b.over()) return null;
             const left = remaining(deadline) orelse return null;
             futexIo().futexWaitTimeout(u32, &self.wake.raw, seen, left) catch {};
         }
@@ -557,13 +575,16 @@ pub const BodyRelay = struct {
     }
 
     /// Wait for the whole body (the blocking fetch's driver) - for at most
-    /// `limit_ms` (`blocking_wait_limit_ms`). OWNED by `allocator`;
+    /// `limit_ms` (`blocking_wait_limit_ms`), and no longer than `blocking`
+    /// lets it (`Call.wait`). OWNED by `allocator`;
     /// error.NetworkError when it failed or had not ended in time (the
     /// caller cancels the relay).
-    pub fn collect(self: *BodyRelay, allocator: Allocator, limit_ms: u64) error{ OutOfMemory, NetworkError }![]u8 {
+    pub fn collect(self: *BodyRelay, allocator: Allocator, limit_ms: u64, blocking: ?*BlockingWait) error{ OutOfMemory, NetworkError }![]u8 {
         var bytes: std.ArrayListUnmanaged(u8) = .empty;
         errdefer bytes.deinit(allocator);
         const deadline = deadlineAfter(limit_ms);
+        if (blocking) |b| b.enter(sleeperOn(&self.wake));
+        defer if (blocking) |b| b.leave();
         while (true) {
             const seen = self.wake.load(.acquire);
             lock(&self.mutex);
@@ -578,6 +599,7 @@ pub const BodyRelay = struct {
                 .errored => return error.NetworkError,
                 .open => {},
             }
+            if (blocking) |b| if (b.over()) return error.NetworkError;
             const left = remaining(deadline) orelse return error.NetworkError;
             futexIo().futexWaitTimeout(u32, &self.wake.raw, seen, left) catch {};
         }
@@ -725,7 +747,7 @@ test "a blocking wait sleeps until another thread answers, with the owner's step
             c.release();
         }
     }.run, .{call});
-    const value = call.wait(5_000) orelse return error.TestUnexpectedTimeout;
+    const value = call.wait(5_000, null) orelse return error.TestUnexpectedTimeout;
     thread.join();
     try testing.expect(value == .network_error);
     try testing.expectEqual(@as(u32, 1), waiting.before);
@@ -959,7 +981,7 @@ test "the blocking driver collects a relay written from another thread, chunk by
             r.release();
         }
     }.run, .{relay});
-    const bytes = try relay.collect(testing.allocator, 5_000);
+    const bytes = try relay.collect(testing.allocator, 5_000, null);
     defer testing.allocator.free(bytes);
     thread.join();
     try testing.expectEqualStrings("abcdef", bytes);
@@ -979,7 +1001,7 @@ test "a blocking wait no answer reaches within its limit gives up, with the owne
             c.release();
         }
     }.run, .{call});
-    try testing.expect(call.wait(10) == null);
+    try testing.expect(call.wait(10, null) == null);
     // The fetching side gives up on it: the late answer is freed, not kept.
     call.abandon();
     thread.join();
@@ -991,7 +1013,7 @@ test "the blocking driver gives up on a body that has not ended within its limit
     const relay = try BodyRelay.create(testing.allocator);
     defer relay.release();
     try testing.expect(relay.write("part"));
-    try testing.expectError(error.NetworkError, relay.collect(testing.allocator, 10));
+    try testing.expectError(error.NetworkError, relay.collect(testing.allocator, 10, null));
     // The writer that never ended it lets go.
     relay.cancel();
     try testing.expect(!relay.write("late"));
