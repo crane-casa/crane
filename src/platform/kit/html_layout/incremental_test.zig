@@ -6382,6 +6382,14 @@ test "an item whose lines go down is asked again how wide it is in the room that
     try fuzzRoundWith(0xaeb52ed89e1a109, 29, .{ .marks = false, .changes = 3 });
 }
 
+test "random pages that lines of another way had wrong once (GitHub #1431)" {
+    // A size container in a column whose lines go across those around it is as high as if it were empty, and not as what is in it wants to be.
+    try fuzzRoundWith(0x555d342f14f04851, 26, .{ .marks = false, .changes = 3 });
+    try fuzzRoundWith(0xef1d6ee698749959, 26, .{ .marks = true, .changes = 40 });
+    // A button whose display is that of a cell stands on its line as `vertical-align` says.
+    try expectTurned(0xaf49ba9e0e122e06, 33, .{ .horizontal_tb, .vertical_lr }, .of(.vertical_lr));
+}
+
 /// What stands at the one side of a line stands so at the other. (The middle, `sub` and `super` are not as far from the line's own middle on both.)
 fn turnOver(at: *platform.LayoutVerticalAlign) void {
     at.kind = switch (at.kind) {

@@ -108,17 +108,18 @@ fn longEnough(ctx: *block.Context, own: Index, said: f64) Allocator.Error!f64 {
 fn wanted(ctx: *block.Context, own: Index) Allocator.Error!block.Intrinsic {
     // (It asks this itself, and lays it out next: what is as it was measured is laid out up to there.)
     const known = ctx.known;
-    const height = ctx.tree.itemOf(own).?.offered.height;
-    ctx.known = .{ .box = own, .height = if (std.math.isNan(height)) null else height };
+    // (How far the lines go is no size that they may be of where it is by them: it is said there all the same once they are laid out, `layout`.)
+    const offered = &ctx.tree.itemOf(own).?.offered;
+    ctx.known = .{ .box = own, .height = if (offered.definite) block.numberOrNull(offered.height) else null };
     defer ctx.known = known;
     return block.intrinsicOuter(ctx, own);
 }
 
 /// The same of item `index`, whose lines go down or up where those around it go across: how high its contents are at the least and at the most, where it says nothing of its height (CSS Writing
-/// Modes 4 7.3: it is its inline size). Null for any other, which is as high as its lines make it.
+/// Modes 4 7.3: it is its inline size). Null for any other, which is as high as its lines make it, or as it is without any (CSS Contain 2 3.2).
 pub noinline fn linesOf(ctx: *block.Context, index: Index) Allocator.Error!?block.Intrinsic {
     const own = ctx.tree.turnedIn(index);
-    if (own == box_tree.none or !ctx.tree.turnOf(own).crosses or ctx.tree.itemOf(own) == null) return null;
+    if (own == box_tree.none or style_mod.holdsHeight(ctx.tree.get(index).style) or !ctx.tree.turnOf(own).crosses or ctx.tree.itemOf(own) == null) return null;
     return try wanted(ctx, own);
 }
 

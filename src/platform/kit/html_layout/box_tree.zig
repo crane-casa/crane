@@ -2881,7 +2881,7 @@ pub const Builder = struct {
         // (A button has its contents in its middle, HTML 15.5.3: here that is across.)
         if (box.html_role == .input_button or (box.html_role == .button and value.display.inner == .flow_root)) value.align_content = .{ .position = .center };
         // "vertical-align" of a cell is about its own lines, whichever way those of the table run (CSS Align 3 5.1.1; Chrome 160, Firefox 162 and Safari 27.3).
-        if (style.display.box == .internal and Turn.of(box.style.writing_mode).crosses) value.align_content = if (style.align_content.position != .normal) style.align_content else switch (style.vertical_align.kind) {
+        if (style.display.box == .internal and !box.html_role.isButton() and Turn.of(box.style.writing_mode).crosses) value.align_content = if (style.align_content.position != .normal) style.align_content else switch (style.vertical_align.kind) {
             .middle => .{ .position = .center },
             .bottom => .{ .position = .end },
             else => .{ .position = .start },
