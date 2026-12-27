@@ -6271,20 +6271,23 @@ fn turnPage(tree: *TestTree, by: Turn) void {
             std.mem.swap(f64, &natural.width, &natural.height);
             std.mem.swap(bool, &natural.has_width, &natural.has_height);
             if (natural.ratio > 0) natural.ratio = 1 / natural.ratio;
+            // (Its own: each of the two pages has made them for itself.)
+            for (@constCast(@import("style.zig").picturesOf(&node.style))) |*picture| {
+                std.mem.swap(f64, &picture.size.width, &picture.size.height);
+                std.mem.swap(bool, &picture.size.has_width, &picture.size.has_height);
+                if (picture.size.ratio > 0) picture.size.ratio = 1 / picture.size.ratio;
+            }
         }
     }
 }
 
-/// A random page of `version`, some of whose elements have lines of the second of `modes` and all others of the first.
-fn turnedFixture(seed: u64, version: u8, modes: [2]LayoutStyle.WritingMode) !Fixture {
+/// A random page of `version`, some of whose elements have lines of the second of `modes` and all others of the first. (`fuzz` has its grids.)
+fn chooseTurned(f: *Fixture, fuzz: *Fuzz, seed: u64, version: u8, modes: [2]LayoutStyle.WritingMode) !void {
     var prng = std.Random.DefaultPrng.init(seed);
     const rand = prng.random();
-    var f = try Fixture.init();
-    errdefer f.deinit();
     f.tree.draws = false;
     _, const body = try test_tree.page(&f.tree);
-    var fuzz: Fuzz = .{ .f = &f, .rand = rand, .body = body, .version = version };
-    defer fuzz.deinit();
+    fuzz.* = .{ .f = f, .rand = rand, .body = body, .version = version };
     try fuzz.build(8 + rand.uintLessThan(usize, 25));
     // Matrices and the sizes of containers are the page's own, whichever way it lies.
     for (f.tree.nodes.items) |*node| {
@@ -6298,7 +6301,6 @@ fn turnedFixture(seed: u64, version: u8, modes: [2]LayoutStyle.WritingMode) !Fix
         if (node.namespace == .svg) node.style.display = .{ .box = .none };
     }
     try chooseModes(&f.tree, rand, TestTree.document.id, modes[0], modes);
-    return f;
 }
 
 /// What is in `id` has the lines of that, or some others.
@@ -6314,10 +6316,14 @@ fn chooseModes(tree: *TestTree, rand: std.Random, id: u64, around: LayoutStyle.W
 
 /// Each box of a page is where the page has it that is the same one turned.
 fn expectTurned(seed: u64, version: u8, modes: [2]LayoutStyle.WritingMode, by: Turn) !void {
-    var straight = try turnedFixture(seed, version, modes);
+    var straight = try Fixture.init();
     defer straight.deinit();
-    var other = try turnedFixture(seed, version, modes);
+    var other = try Fixture.init();
     defer other.deinit();
+    var made: [2]Fuzz = undefined;
+    for (&made, [_]*Fixture{ &straight, &other }) |*fuzz, f| fuzz.* = .{ .f = f, .rand = undefined, .body = 0 };
+    defer for (&made) |*fuzz| fuzz.deinit();
+    for (&made, [_]*Fixture{ &straight, &other }) |*fuzz, f| try chooseTurned(f, fuzz, seed, version, modes);
     turnPage(&other.tree, by);
     try straight.start();
     try other.start();
@@ -6336,7 +6342,9 @@ fn expectTurned(seed: u64, version: u8, modes: [2]LayoutStyle.WritingMode, by: T
         const its = other.layout.layoutBox(TestTree.document, .{ .id = id });
         const scrolls_else = if (own) |a| (if (its) |b| other_scroll: {
             const size = by.size(.{ .width = a.scroll_width, .height = a.scroll_height });
-            const client = by.rectIn(a.client, .{ .width = a.offset.width, .height = a.offset.height });
+            // (The root's is the window.)
+            const is_window = a.client.width == window.width and a.client.height == window.height;
+            const client = if (is_window) by.rectIn(a.client, window) else by.rectIn(a.client, .{ .width = a.offset.width, .height = a.offset.height });
             break :other_scroll @abs(size.width - b.scroll_width) > 1e-6 or @abs(size.height - b.scroll_height) > 1e-6 or
                 @abs(client.x - b.client.x) > 1e-6 or @abs(client.y - b.client.y) > 1e-6 or @abs(client.width - b.client.width) > 1e-6 or @abs(client.height - b.client.height) > 1e-6;
         } else true) else its != null;

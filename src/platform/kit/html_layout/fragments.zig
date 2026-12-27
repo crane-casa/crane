@@ -395,13 +395,26 @@ fn clientBox(tree: *const Tree, index: Index) callconv(hot) Rect {
     if (isInline(box)) return .{};
     const size = tree.sizeOf(index);
     const border = box.edges();
-    const in_left, const in_right = if (box.replaced == .text_input) .{ box.padding[left], box.padding[right] } else .{ 0, 0 };
+    if (box.replaced == .text_input) return fieldClientBox(box, border);
     const from = paddingTop(tree, index, box, border[top]);
     return .{
-        .x = border[left] + in_left,
+        .x = border[left],
         .y = from,
-        .width = @max(0, size.width - border[left] - border[right] - in_left - in_right),
+        .width = @max(0, size.width - border[left] - border[right]),
         .height = @max(0, size.height - from - border[bottom]),
+    };
+}
+
+/// That of a field, whose `border` is this: what is before and after its line is none of it.
+noinline fn fieldClientBox(box: *const Box, border: [4]f64) Rect {
+    const crosses = Turn.of(box.style.writing_mode).crosses;
+    var outside = border;
+    for (if (crosses) [2]usize{ top, bottom } else [2]usize{ left, right }) |side| outside[side] += box.padding[side];
+    return .{
+        .x = outside[left],
+        .y = outside[top],
+        .width = @max(0, box.width - outside[left] - outside[right]),
+        .height = @max(0, box.height - outside[top] - outside[bottom]),
     };
 }
 
@@ -450,11 +463,20 @@ noinline fn controlScrollSize(tree: *const Tree, index: Index, client: Rect) pla
     const box = tree.get(index);
     const text = tree.control orelse return .{ .width = client.width, .height = client.height };
     if (text.index != index) return .{ .width = client.width, .height = client.height };
-    const content = contentBox(tree, index);
-    const across = if (isRightToLeft(box.style)) content.width - text.left else text.right;
-    if (box.replaced == .text_input) return .{ .width = @max(client.width, across), .height = client.height };
-    const before = box.padding[if (isRightToLeft(box.style)) right else left];
-    return .{ .width = @max(client.width, before + across), .height = @max(client.height, box.padding[top] + text.height + box.padding[bottom]) };
+    // (As its own lines see it: they may go down where it stands.)
+    const lines: Turn = .of(box.style.writing_mode);
+    const content = lines.size(sizeIn(contentBox(tree, index)));
+    const shown = lines.size(sizeIn(client));
+    const padding = lines.sidesIn(f64, box.padding);
+    const begins_right = box.style.direction == .rtl;
+    const across = if (begins_right) content.width - text.left else text.right;
+    if (box.replaced == .text_input) return lines.size(.{ .width = @max(shown.width, across), .height = shown.height });
+    const before = padding[if (begins_right) right else left];
+    return lines.size(.{ .width = @max(shown.width, before + across), .height = @max(shown.height, padding[top] + text.height + padding[bottom]) });
+}
+
+fn sizeIn(rect: Rect) platform.Size {
+    return .{ .width = rect.width, .height = rect.height };
 }
 
 /// Whether `index`'s box has a scroll position of its own: a scroll container, and
@@ -671,24 +693,26 @@ pub fn scrollsTo(side: Near, tree: *const Tree, index: Index) bool {
         const from = grid.scrollsFrom(box.style);
         return if (side == .left) from.right else from.bottom;
     }
+    if (control_text.isControl(box) and box.style.writing_mode != .horizontal_tb) return seenBegins(.of(box.style.writing_mode), box.style.direction == .rtl, false)[@backingInt(side)];
     return side == .left and isRightToLeft(box.style) and takesOverflow(box);
 }
 
 /// Whether box `index`, whose contents are in a turned box, is scrolled from its right edge, and from its bottom one: from where these begin.
 fn turnedBegins(tree: *const Tree, index: Index) [2]bool {
     const own = tree.turnedIn(index);
-    const turn = tree.turnOf(own);
-    const across = turn.side(if (scrollsTo(.left, tree, own)) right else left);
-    const down = turn.side(if (scrollsTo(.up, tree, own)) bottom else top);
+    return seenBegins(tree.turnOf(own), scrollsTo(.left, tree, own), scrollsTo(.up, tree, own));
+}
+
+/// Whether what begins `from_right` and `from_bottom` in a space that lies so does that around it.
+fn seenBegins(turn: Turn, from_right: bool, from_bottom: bool) [2]bool {
+    const across = turn.side(if (from_right) right else left);
+    const down = turn.side(if (from_bottom) bottom else top);
     return .{ (if (turn.crosses) down else across) == right, (if (turn.crosses) across else down) == bottom };
 }
 
 /// The same of any box `index`, as the space `from` sees it.
 pub fn beginsAtEnd(tree: *const Tree, index: Index, from: Turn) [2]bool {
-    const turn = tree.spaceOf(index).within(from.back());
-    const across = turn.side(if (scrollsTo(.left, tree, index)) right else left);
-    const down = turn.side(if (scrollsTo(.up, tree, index)) bottom else top);
-    return .{ (if (turn.crosses) down else across) == right, (if (turn.crosses) across else down) == bottom };
+    return seenBegins(tree.spaceOf(index).within(from.back()), scrollsTo(.left, tree, index), scrollsTo(.up, tree, index));
 }
 
 fn isRightToLeft(style: *const platform.LayoutStyle) bool {
