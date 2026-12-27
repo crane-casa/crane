@@ -33,7 +33,7 @@ const PartitionKey = cookie_mod.PartitionKey;
 const RetrieveOptions = jar_mod.RetrieveOptions;
 const SetCookieOptions = algorithms.SetCookieOptions;
 const StoreOptions = http_integration.StoreOptions;
-const clock = @import("clock");
+const platform = @import("platform");
 
 const log = std.log.scoped(.cookie_jar);
 
@@ -197,7 +197,7 @@ pub const CookieChannel = struct {
         fn holds(self: *const Kept, question: *const Retrieval) bool {
             if (!self.question.eql(question)) return false;
             const until = self.answer.until_ms orelse return true;
-            return clock.wallMillis() < until;
+            return platform.wallMillis() < until;
         }
     };
 

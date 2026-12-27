@@ -284,6 +284,10 @@ pub const BrowserOptions = struct {
     /// ui/linux/linux_ui_factory.cc GetLinuxUi). A host's emulation (CDP
     /// Emulation.setEmulatedMedia) overrides it per tab.
     preferences: UserPreferences = .{},
+    /// Whether the platform watches the system's memory for this Browser and posts
+    /// `memory_pressure` when it runs short. False: its host tells it. Where pages are processes of
+    /// their own the browser's watches for all of them (GitHub #691), as WebKit's UI process does.
+    watches_memory: bool = true,
     platform: PlatformBrowserOptions = .{},
 };
 

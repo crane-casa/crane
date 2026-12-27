@@ -21,6 +21,7 @@ const NetworkContext = fetch.network.NetworkContext;
 pub const TabId = host_bridge.TabId;
 const WorkerDoor = @import("worker_relay.zig").WorkerDoor;
 const WorkerKind = @import("html").worker_inspection.Kind;
+const Download = @import("html").navigation.download_events.Change;
 
 /// A session's number between the two processes, or that of one command whose
 /// answer the browser waits for (`Answer`).
@@ -30,20 +31,27 @@ pub const Line = u64;
 /// none is the id of a tab that the browser names before it is made.
 pub const first_own_id: u64 = 1 << 40;
 
-/// The first message: all that a page's process is given.
-pub const Start = struct {
-    /// The program that says it: the same one that hears it, or neither knows what
-    /// the other means (`build_id`).
-    build: []const u8,
-    /// Its half of every frame id (ids.zig), and the browser context it is of.
-    token: u64,
-    context_id: [32]u8,
-    /// Whether the browser writes what its pages log (`ToBrowser.log`).
-    tells_log: bool,
-    settings: Settings,
+/// The start of a page's process (service `.process`): all that it is given, in two messages.
+pub const ToProcess = union(enum) {
+    /// Make a Browser. One that waits ready has heard this and no more: a new tab then costs what
+    /// a tab costs (RemoteRenderer.Started).
+    prepare: struct {
+        /// The program that says it: the same one that hears it, or neither knows what
+        /// the other means (`build_id`).
+        build: []const u8,
+        settings: Settings,
+    },
+    /// It is a renderer of the browser's from now on, and tabs come.
+    begin: struct {
+        /// Its half of every frame id (ids.zig), and the browser context it is of.
+        token: u64,
+        context_id: [32]u8,
+        /// Whether the browser writes what its pages log (`ToBrowser.log`).
+        tells_log: bool,
+    },
 };
 
-/// Which program this is, in the first message.
+/// Which program this is.
 pub const build_id = @import("build_options").crane_version ++ "+" ++ @import("build_options").crane_git_sha;
 
 /// A BrowserConfig as it crosses: what a page may see of how its browser was
@@ -60,9 +68,6 @@ pub const Settings = struct {
     js_memory_limit: ?usize = null,
     enable_test_utils: bool = false,
     enable_automation: bool = false,
-    downloads: ?Downloads = null,
-
-    pub const Downloads = struct { folder: ?[]const u8, max_files: u32, max_bytes: u64 };
 
     /// BORROWS from `given`.
     pub fn of(given: *const browser.BrowserConfig) Settings {
@@ -77,7 +82,6 @@ pub const Settings = struct {
             .js_memory_limit = given.js_memory_limit,
             .enable_test_utils = given.enable_test_utils,
             .enable_automation = given.enable_automation,
-            .downloads = if (given.downloads) |d| .{ .folder = d.folder, .max_files = d.max_files, .max_bytes = d.max_bytes } else null,
         };
     }
 
@@ -101,7 +105,6 @@ pub const Settings = struct {
             .js_memory_limit = self.js_memory_limit,
             .enable_test_utils = self.enable_test_utils,
             .enable_automation = self.enable_automation,
-            .downloads = if (self.downloads) |d| .{ .folder = d.folder, .max_files = d.max_files, .max_bytes = d.max_bytes } else null,
         };
     }
 };
@@ -170,6 +173,8 @@ pub const ToPage = union(enum) {
     /// The same change with nobody who waits for its answer: the first window's size.
     resize: struct { tab: TabId, change: browser.viewport.WindowChange },
     memory_pressure: MemoryPressure,
+    /// A client cancels the download of that id.
+    cancel_download: [36]u8,
 
     pub const Order = enum(u8) {
         /// Behind all that was said before it.
@@ -211,6 +216,9 @@ pub const ToBrowser = union(enum) {
     passed: u64,
     /// `create_tab` was carried out: which tab it made (null: none).
     tab_made: struct { tab: TabId, made: ?TabId },
+    /// A download began, went on or ended (html.navigation.download_events.Change). Its file's path is
+    /// the browser's to know (html.downloads.DownloadRelay).
+    download: struct { guid: [36]u8, navigable: u64, tab: TabId, url: []const u8, suggested_filename: []const u8, state: Download.State, received: u64, total: u64, refused: ?Download.Limit },
 
     tab_created: struct { tab: TabId, opened_by: ?host_bridge.OpenedBy, has_opener: bool, held: bool },
     tab_destroyed: TabId,
@@ -243,10 +251,9 @@ test "a configuration crosses whole" {
         .js_memory_limit = 123456789,
         .enable_automation = true,
     };
-    const start: Start = .{ .build = build_id, .token = 7, .context_id = @splat('A'), .tells_log = false, .settings = .of(&given) };
-    const bytes = try ipc.wire.encode(arena, Start, start);
-    const heard = try ipc.wire.decode(bytes, arena, Start);
-    const config = heard.settings.config();
+    const bytes = try ipc.wire.encode(arena, ToProcess, .{ .prepare = .{ .build = build_id, .settings = .of(&given) } });
+    const heard = try ipc.wire.decode(bytes, arena, ToProcess);
+    const config = heard.prepare.settings.config();
     try std.testing.expectEqualStrings("Somebody/1.0", config.user_agent.?);
     try std.testing.expectEqualStrings("127.0.0.1:80=public", config.address_space_overrides);
     try std.testing.expect(config.enable_automation and !config.first_page);

@@ -41,6 +41,31 @@ pub fn main(init: std.process.Init) !u8 {
         if (got > 0) try say(channel, buffer[0..@intCast(got)]);
         return 0;
     }
+    if (std.mem.eql(u8, what, "name")) {
+        // Linux: what a list of processes has of it.
+        const fd = c.open("/proc/self/comm", .{ .ACCMODE = .RDONLY });
+        var buffer: [16]u8 = undefined;
+        const got = c.read(fd, &buffer, buffer.len);
+        if (got > 0) try say(channel, buffer[0..@intCast(got)]);
+        try say(channel, args[0]);
+        return 0;
+    }
+    if (std.mem.eql(u8, what, "again")) {
+        // Told to, it starts one of its own program, and says what that one answers.
+        try say(channel, "up");
+        var buffer: [4]u8 = undefined;
+        if (try platform.pageChannelRead(channel, &buffer) == 0) return 8;
+        const own = platform.startPageProcess(&.{ .arguments = .from(&.{platform.Str.from("echo")}) }) catch |err| {
+            try say(channel, @errorName(err));
+            return 9;
+        };
+        try say(own.channel, "same");
+        const got = try platform.pageChannelRead(own.channel, &buffer);
+        platform.pageChannelClose(own.channel);
+        _ = platform.waitPageProcess(own.id);
+        try say(channel, if (got == 0) "another" else buffer[0..got]);
+        return 0;
+    }
     if (std.mem.eql(u8, what, "sleep")) {
         try say(channel, "up");
         // It reads nothing and ends by nothing of its own.

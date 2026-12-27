@@ -12,6 +12,9 @@ const site_mod = @import("md1_site.zig");
 const Site = site_mod.Site;
 const Route = site_mod.Route;
 const RefusingPort = @import("loopback_listener").RefusingPort;
+const dump_run = @import("dump_run.zig");
+const both_ways = dump_run.both_ways;
+const runDump = dump_run.runDump;
 
 test "batch 3 flags: several URLs, --json, --fail-on-http-error, --wait-until, --wait-selector and --timeout, each only with a dump" {
     var bad: []const u8 = "";
@@ -83,36 +86,6 @@ const page_gone =
     \\<!doctype html><title>Gone</title><h1>Not here</h1>
 ;
 
-const Run = struct {
-    code: u8,
-    out: std.Io.Writer.Allocating,
-    err: std.Io.Writer.Allocating,
-
-    fn deinit(self: *Run) void {
-        self.out.deinit();
-        self.err.deinit();
-    }
-};
-
-fn runDump(args: []const []const u8) !Run {
-    return runDumpIn(.one_process, args);
-}
-
-/// Every page in this process, or each in one of its own (`--process-per-tab`, GitHub #691;
-/// tools/dump_client.zig): what is printed is the same.
-const Processes = enum { one_process, a_process_each };
-const both_ways: []const Processes = if (cli.page_processes_built_in) &.{ .one_process, .a_process_each } else &.{.one_process};
-
-fn runDumpIn(processes: Processes, args: []const []const u8) !Run {
-    var bad: []const u8 = "";
-    var options = try cli.parse(args, &bad);
-    options.process_per_tab = processes == .a_process_each;
-    var run: Run = .{ .code = 0, .out = .init(testing.allocator), .err = .init(testing.allocator) };
-    errdefer run.deinit();
-    run.code = try cli.runDump(testing.allocator, "crane", options, &run.out.writer, &run.err.writer);
-    return run;
-}
-
 /// `text`'s lines, each parsed as JSON. OWNED: `freeLines`.
 fn jsonLines(text: []const u8) ![]std.json.Parsed(std.json.Value) {
     var list: std.ArrayList(std.json.Parsed(std.json.Value)) = .empty;
@@ -155,7 +128,7 @@ test "runDump --json: several URLs, each in its own tab, one object per URL in o
     defer testing.allocator.free(home);
 
     for (both_ways) |processes| {
-        var run = try runDumpIn(processes, &.{ "--html-dump=markdown,links", "--json", a, b, gone, refused, "http://[bad/" });
+        var run = try runDump(processes, &.{ "--html-dump=markdown,links", "--json", a, b, gone, refused, "http://[bad/" });
         defer run.deinit();
         // Two of the five failed: the run says so in its status.
         try testing.expectEqual(@as(u8, 1), run.code);
@@ -218,7 +191,7 @@ test "runDump: without --json each URL's dumps print under a line naming the for
     defer testing.allocator.free(gone);
 
     for (both_ways) |processes| {
-        var run = try runDumpIn(processes, &.{ "--html-dump=markdown", a, gone });
+        var run = try runDump(processes, &.{ "--html-dump=markdown", a, gone });
         defer run.deinit();
         try testing.expectEqual(@as(u8, 0), run.code);
         const want = try std.fmt.allocPrint(testing.allocator, "<!-- crane html-dump: markdown {s} -->\n[Home]({s}/home)\n\n# Page A\n\nAlpha.\n<!-- crane html-dump: markdown {s} -->\n# Not here\n", .{ a, a[0 .. a.len - "/a".len], gone });
@@ -227,7 +200,7 @@ test "runDump: without --json each URL's dumps print under a line naming the for
         try testing.expectEqualStrings("", run.err.written());
     }
     for (both_ways) |processes| {
-        var run = try runDumpIn(processes, &.{ "--html-dump=markdown", "--fail-on-http-error", gone });
+        var run = try runDump(processes, &.{ "--html-dump=markdown", "--fail-on-http-error", gone });
         defer run.deinit();
         try testing.expectEqual(@as(u8, 1), run.code);
         try testing.expectEqualStrings("# Not here\n", run.out.written());
@@ -249,7 +222,7 @@ test "runDump: a page that cannot be loaded, and a string that is no URL, are na
     const failures = try std.fmt.allocPrint(testing.allocator, "crane: {s}: net::ERR_CONNECTION_REFUSED\ncrane: http://[bad/: net::ERR_INVALID_URL\n", .{refused});
     defer testing.allocator.free(failures);
     for (both_ways) |processes| {
-        var run = try runDumpIn(processes, &.{ "--dump-dom", refused, a, "http://[bad/" });
+        var run = try runDump(processes, &.{ "--dump-dom", refused, a, "http://[bad/" });
         defer run.deinit();
         try testing.expectEqual(@as(u8, 1), run.code);
         try testing.expect(std.mem.indexOf(u8, run.out.written(), "<h1>Page A</h1><p>Alpha.</p>") != null);
@@ -274,7 +247,7 @@ test "runDump --wait-until=domcontentloaded dumps at DOMContentLoaded; at load, 
     const page = try site.url(testing.allocator, "/dcl");
     defer testing.allocator.free(page);
     for (both_ways) |processes| {
-        var run = try runDumpIn(processes, &.{ "--html-dump=markdown", "--json", "--wait-until=domcontentloaded", "--html-markdown-images=none", page });
+        var run = try runDump(processes, &.{ "--html-dump=markdown", "--json", "--wait-until=domcontentloaded", "--html-markdown-images=none", page });
         defer run.deinit();
         try testing.expectEqual(@as(u8, 0), run.code);
         const lines = try jsonLines(run.out.written());
@@ -284,7 +257,7 @@ test "runDump --wait-until=domcontentloaded dumps at DOMContentLoaded; at load, 
         try testing.expectEqualStrings("", run.err.written());
     }
     for (both_ways) |processes| {
-        var run = try runDumpIn(processes, &.{ "--html-dump=markdown", "--json", "--timeout=400", "--html-markdown-images=none", page });
+        var run = try runDump(processes, &.{ "--html-dump=markdown", "--json", "--timeout=400", "--html-markdown-images=none", page });
         defer run.deinit();
         // Giving up is not a failure: the page is dumped as it is.
         try testing.expectEqual(@as(u8, 0), run.code);
@@ -310,19 +283,19 @@ test "runDump --wait-selector waits past load until an element matches; one that
     const page = try site.url(testing.allocator, "/late");
     defer testing.allocator.free(page);
     for (both_ways) |processes| {
-        var run = try runDumpIn(processes, &.{ "--html-dump=markdown", page });
+        var run = try runDump(processes, &.{ "--html-dump=markdown", page });
         defer run.deinit();
         try testing.expectEqualStrings("# Late\n", run.out.written());
     }
     for (both_ways) |processes| {
-        var run = try runDumpIn(processes, &.{ "--html-dump=markdown", "--wait-selector=main > #late", page });
+        var run = try runDump(processes, &.{ "--html-dump=markdown", "--wait-selector=main > #late", page });
         defer run.deinit();
         try testing.expectEqual(@as(u8, 0), run.code);
         try testing.expectEqualStrings("# Late\n\narrived\n", run.out.written());
         try testing.expectEqualStrings("", run.err.written());
     }
     for (both_ways) |processes| {
-        var run = try runDumpIn(processes, &.{ "--html-dump=markdown", "--wait-selector=#never", "--timeout=900", page });
+        var run = try runDump(processes, &.{ "--html-dump=markdown", "--wait-selector=#never", "--timeout=900", page });
         defer run.deinit();
         try testing.expectEqual(@as(u8, 0), run.code);
         try testing.expectEqualStrings("# Late\n\narrived\n", run.out.written());
@@ -331,7 +304,7 @@ test "runDump --wait-selector waits past load until an element matches; one that
         try testing.expectEqualStrings(want, run.err.written());
     }
     for (both_ways) |processes| {
-        var run = try runDumpIn(processes, &.{ "--html-dump=markdown", "--wait-selector=main >", page });
+        var run = try runDump(processes, &.{ "--html-dump=markdown", "--wait-selector=main >", page });
         defer run.deinit();
         try testing.expectEqual(@as(u8, 1), run.code);
         try testing.expectEqualStrings("crane: --wait-selector=main >: not a valid CSS selector\n", run.err.written());
@@ -353,20 +326,22 @@ test "the page record carries the response's X-Robots-Tag, its values combined a
     const plain = try site.url(testing.allocator, "/plain");
     defer testing.allocator.free(plain);
 
-    var run = try runDump(&.{ "--html-dump=links", "--json", robots, plain });
-    defer run.deinit();
-    try testing.expectEqual(@as(u8, 0), run.code);
-    const lines = try jsonLines(run.out.written());
-    defer freeLines(lines);
-    const with = lines[0].value;
-    try testing.expectEqualStrings("noindex, nofollow, googlebot: noarchive", field(with, "x_robots_tag").string);
-    try testing.expectEqualStrings("noarchive", field(with, "robots").array.items[0].string);
-    // A response without the header: none.
-    try testing.expect(lines[1].value.object.get("x_robots_tag") == null);
+    for (both_ways) |processes| {
+        var run = try runDump(processes, &.{ "--html-dump=links", "--json", robots, plain });
+        defer run.deinit();
+        try testing.expectEqual(@as(u8, 0), run.code);
+        const lines = try jsonLines(run.out.written());
+        defer freeLines(lines);
+        const with = lines[0].value;
+        try testing.expectEqualStrings("noindex, nofollow, googlebot: noarchive", field(with, "x_robots_tag").string);
+        try testing.expectEqualStrings("noarchive", field(with, "robots").array.items[0].string);
+        // A response without the header: none.
+        try testing.expect(lines[1].value.object.get("x_robots_tag") == null);
 
-    // The links dump's own page record says the same.
-    var plain_run = try runDump(&.{ "--html-dump=links", robots });
-    defer plain_run.deinit();
-    const record = std.mem.sliceTo(plain_run.out.written(), '\n');
-    try testing.expect(std.mem.indexOf(u8, record, "\"x_robots_tag\":\"noindex, nofollow, googlebot: noarchive\"") != null);
+        // The links dump's own page record says the same.
+        var plain_run = try runDump(processes, &.{ "--html-dump=links", robots });
+        defer plain_run.deinit();
+        const record = std.mem.sliceTo(plain_run.out.written(), '\n');
+        try testing.expect(std.mem.indexOf(u8, record, "\"x_robots_tag\":\"noindex, nofollow, googlebot: noarchive\"") != null);
+    }
 }

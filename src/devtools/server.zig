@@ -77,10 +77,18 @@ const RuntimeDevtoolsHandlers = struct {
 };
 
 /// What is answered here on the session of a page that has a process of its own, because the
-/// network is this process's (domains/security.zig, network.zig).
-const NetworkDevtoolsHandlers = struct {
+/// network and the folder for downloads are this process's (domains/security.zig, network.zig,
+/// downloads.zig).
+const SharedDevtoolsHandlers = struct {
     pub const Security = @import("domains/security.zig").DevtoolsThread;
     pub const Network = network_domain.DevtoolsThread;
+    pub const Page = downloads_domain.DevtoolsThread;
+
+    fn has(method: []const u8) bool {
+        return std.mem.eql(u8, method, protocol.Security.setIgnoreCertificateErrors.method) or
+            std.mem.eql(u8, method, protocol.Network.clearBrowserCache.method) or
+            std.mem.eql(u8, method, protocol.Page.setDownloadBehavior.method);
+    }
 };
 
 /// How long a context's uninstall waits on a page's script before stopping
@@ -321,12 +329,15 @@ pub const Server = struct {
     renderers: std.ArrayList(*RemoteRenderer) = .empty,
     /// The process that waits for the next renderer (Program.keeps_one_ready). As
     /// `renderers`.
-    ready_process: ?platform.PageProcess = null,
+    ready: ?remote_renderer.Started = null,
 
     /// Start the server: its listener and/or pipe, the devtools thread, and
     /// the default browser context's record on its Browser. OWNED by the
     /// caller until `stop`.
     pub fn start(allocator: Allocator, options: Options) !*Server {
+        // One that the program has started ends with whatever fails before it has its place.
+        var started = if (options.page_processes) |program| program.started else null;
+        errdefer if (started) |process| remote_renderer.Program.endProcess(process);
         var random_bytes: [16]u8 = undefined;
         platform.fillRandom(&random_bytes);
         const self = try allocator.create(Server);
@@ -358,6 +369,10 @@ pub const Server = struct {
             self.contexts.deinit(allocator);
             self.joinRenderers();
         };
+        if (started) |process| {
+            started = null;
+            try self.prepareOne(process);
+        }
         // The default context: the embedder's Browser, installed before a
         // connection can come, with its tabs announced
         // (browser_side.installAndWait).
@@ -386,6 +401,8 @@ pub const Server = struct {
         }
 
         if (options.page_processes != null and options.context_config.first_page) try self.openFirstTab(default_context, options.first_window);
+        if (options.page_processes) |program| if (program.keeps_one_ready) try options.default_profile.?.hearPressure(self.pressureHearer());
+        errdefer self.unhearPressure();
 
         if (options.port) |port| {
             const listener = try platform.devtoolsListen(port);
@@ -415,6 +432,28 @@ pub const Server = struct {
         }
         if (options.user_data_dir) |dir| self.writeActivePort(dir);
         return self;
+    }
+
+    fn pressureHearer(self: *Server) host_bridge.Profile.PressureHearer {
+        const Heard = struct {
+            /// The process that waits ready is what nobody misses: the next tab starts its own. All
+            /// three browsers let theirs go (Chrome's SpareRenderProcessHostManager, Firefox's
+            /// PreallocatedProcessManager, WebKit's WebProcessPool).
+            fn call(context: *anyopaque, level: platform.MemoryPressureLevel) void {
+                const server: *Server = @ptrCast(@alignCast(context));
+                if (level != .normal) _ = server.postTask(struct {
+                    pub fn run(_: *const @This(), s: *Server) void {
+                        s.endReadyProcess();
+                    }
+                }, .{});
+            }
+        };
+        return .{ .context = self, .call = Heard.call };
+    }
+
+    fn unhearPressure(self: *Server) void {
+        if (self.options.page_processes == null) return;
+        if (self.options.default_profile) |profile| profile.unhearPressure(self.pressureHearer());
     }
 
     /// The first tab, in a page's process, as Target.createTarget makes one: its targets
@@ -466,6 +505,7 @@ pub const Server = struct {
         for (self.contexts.items) |c| c.door.close();
         self.inbox.close();
         // Nor does a page's process.
+        self.unhearPressure();
         self.joinRenderers();
         self.inbox.release();
         if (self.listener) |l| platform.devtoolsCloseListener(l);
@@ -936,18 +976,20 @@ pub const Server = struct {
         try self.renderers.ensureUnusedCapacity(self.allocator, 1);
         const tells_log = is_default and self.options.log != null;
         const profile = config.profile.?;
-        try profile.configureNetwork(config);
-        const remote = remote: {
-            if (self.ready_process) |ready| {
-                self.ready_process = null;
-                break :remote RemoteRenderer.start(self.allocator, side, profile, ready, tells_log, .of(&config)) catch |err| switch (err) {
-                    // It went while it waited.
-                    error.BrowserGone => break :remote try RemoteRenderer.start(self.allocator, side, profile, try program.startProcess(), tells_log, .of(&config)),
-                    else => return err,
-                };
+        try profile.configureForProcesses(config);
+        const settings: remote_renderer.Settings = .of(&config);
+        if (self.ready) |ready| if (try ready.fits(self.allocator, settings)) {
+            self.ready = null;
+            if (RemoteRenderer.start(self.allocator, side, profile, ready, tells_log)) |remote| {
+                self.renderers.appendAssumeCapacity(remote);
+                return remote;
+            } else |err| switch (err) {
+                // It went while it waited.
+                error.BrowserGone => {},
+                else => return err,
             }
-            break :remote try RemoteRenderer.start(self.allocator, side, profile, try program.startProcess(), tells_log, .of(&config));
         };
+        const remote: *RemoteRenderer = try .start(self.allocator, side, profile, try .of(self.allocator, try program.startProcess(), settings), tells_log);
         self.renderers.appendAssumeCapacity(remote);
         return remote;
     }
@@ -955,17 +997,24 @@ pub const Server = struct {
     /// A page's process has its tab: the next one can start without being in its way.
     fn keepOneReady(self: *Server) void {
         const program = self.options.page_processes orelse return;
-        if (!program.keeps_one_ready or self.ready_process != null) return;
-        self.ready_process = program.startProcess() catch |err| {
-            log.warn("devtools: no page's process waits ready: {t}", .{err});
-            return;
-        };
+        if (!program.keeps_one_ready or self.ready != null) return;
+        self.prepareOne(program.startProcess()) catch |err| log.warn("devtools: no page's process waits ready: {t}", .{err});
+    }
+
+    /// `process` is the one that waits. With what every browser context's pages have in common, as
+    /// a rule: a page that has something else gets a process of its own (`startRemote`).
+    fn prepareOne(self: *Server, process: platform.Error!platform.PageProcess) !void {
+        self.ready = try .of(self.allocator, try process, .of(&self.options.context_config));
+    }
+
+    fn endReadyProcess(self: *Server) void {
+        if (self.ready) |ready| ready.end(self.allocator);
+        self.ready = null;
     }
 
     /// The server ends: every page's process has gone after this, and the thread that heard it.
     fn joinRenderers(self: *Server) void {
-        if (self.ready_process) |ready| remote_renderer.Program.endProcess(ready);
-        self.ready_process = null;
+        self.endReadyProcess();
         for (self.renderers.items) |remote| {
             remote.end();
             remote.join();
@@ -2434,11 +2483,11 @@ pub const Server = struct {
                 fetch_interception.letGoWorkerHolds(t.context.side, page);
             };
         }
-        // Which certificates the network takes, and what its cache keeps, is for the
-        // process to say that has it (GitHub #691). Chrome's SecurityHandler and
-        // NetworkHandler are in the browser's for every page.
-        if (session.kind == .page and (std.mem.eql(u8, command.method, protocol.Security.setIgnoreCertificateErrors.method) or std.mem.eql(u8, command.method, protocol.Network.clearBrowserCache.method))) {
-            if (session.target) |t| if (t.context.side.remote != null) return dispatch.dispatch(NetworkDevtoolsHandlers, session, arena, &command);
+        // Which certificates the network takes, what its cache keeps and where a download goes
+        // is for the process to say that has it (GitHub #691). Chrome's SecurityHandler,
+        // NetworkHandler and PageHandler are in the browser's for every page.
+        if (session.kind == .page and SharedDevtoolsHandlers.has(command.method)) {
+            if (session.target) |t| if (t.context.side.remote != null) return dispatch.dispatch(SharedDevtoolsHandlers, session, arena, &command);
         }
         // Runtime.terminateExecution: answered here, as Chrome sends it on
         // the IO thread to a renderer whose script may never return; it

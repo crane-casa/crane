@@ -640,6 +640,8 @@ pub const Browser = struct {
             // A Profile's Browser opens no directory: its stores are the Profile's.
             .profile_dir = if (config.profile == null) if (config.profile_dir) |dir| platform.Str.from(dir) else null else null,
             .preferences = config.preferences,
+            // In a page's process the browser's says it (devtools/remote_renderer.zig).
+            .watches_memory = config.away == null,
         }, platform_events.eventSink()) catch |err| return switch (err) {
             // Another live Browser holds the profile directory.
             error.Busy => error.ProfileInUse,
@@ -942,7 +944,9 @@ pub const Browser = struct {
         // And its download hook (html.navigation.download_events), with the
         // host's own folder for them.
         navigables.downloads = .{ .context = browser, .changed = downloadChanged };
-        if (config.downloads) |own| try (try scope.of(html_mod.downloads.Store)).setOwn(own, null);
+        const downloads = try scope.of(html_mod.downloads.Store);
+        if (config.away) |away| downloads.away = away.downloads;
+        if (config.downloads) |own| try downloads.setOwn(own, null);
         // And its file chooser hook (html.navigation.file_chooser).
         navigables.file_chooser = .{ .context = browser, .opening = fileChooserOpening };
         // And its first-touch hook for frames on their initial about:blank.

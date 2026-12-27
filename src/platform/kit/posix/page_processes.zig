@@ -132,22 +132,28 @@ extern "c" fn posix_spawnattr_setflags(attributes: *SpawnRecord, flags: c_short)
 extern "c" fn posix_spawnattr_setsigmask(attributes: *SpawnRecord, mask: *const c.sigset_t) c_int;
 extern "c" fn posix_spawn(pid: *c.pid_t, path: [*:0]const u8, actions: *const SpawnRecord, attributes: *const SpawnRecord, argv: [*:null]const ?[*:0]const u8, envp: [*:null]const ?[*:0]const u8) c_int;
 
+/// macOS, <libproc.h>: the path of a process's program; 0 where it has none any more.
+extern "c" fn proc_pidpath(pid: c_int, buffer: *anyopaque, size: u32) c_int;
+/// <sys/proc_info.h> PROC_PIDPATHINFO_MAXSIZE; more is refused.
+const darwin_most_path = 4 * 1024;
+
 /// <spawn.h>: the child's signal mask is the one given.
 const spawn_set_sigmask: c_short = 0x0008;
 /// macOS: nothing is open in the child but what the actions name.
 const spawn_cloexec_default: c_short = if (is_darwin) 0x4000 else 0;
 
-/// This program's own file. Linux: the link that names the very file the process
-/// was started from, though another stands under its name by now - a browser that
-/// was updated while it runs starts its pages from the program that it is. macOS
-/// has no such link: the name is all there is, and the first message's build id
-/// tells a program that is another one by now (browser page process start).
+/// This program's own file: the very one that the process was started from, though another
+/// stands under its name by now. A browser that was updated while it runs starts its pages from
+/// the program that it is (the installer keeps that one until the next: docs/install.md).
+/// Linux has a link that names it, and macOS says where it is now, not which link it was started
+/// by. (The first message's build id tells a program that is another one all the same.)
 fn ownProgram(buffer: []u8) Error![:0]const u8 {
     if (is_linux) return "/proc/self/exe";
     if (is_darwin) {
-        var size: u32 = @intCast(buffer.len);
-        if (c._NSGetExecutablePath(buffer.ptr, &size) != 0) return error.OutOfMemory;
-        return std.mem.sliceTo(@as([*:0]const u8, @ptrCast(buffer.ptr)), 0);
+        const length = proc_pidpath(c.getpid(), buffer.ptr, @intCast(@min(buffer.len, darwin_most_path)));
+        if (length <= 0 or length >= buffer.len) return error.NotFound;
+        buffer[@intCast(length)] = 0;
+        return buffer[0..@intCast(length) :0];
     }
     return error.NotSupported;
 }
@@ -167,7 +173,7 @@ pub fn startPageProcess(options: *const platform.PageProcessOptions) Error!platf
     } else try copyText(&text, &used, options.program.slice());
 
     var argv: [max_arguments + 2]?[*:0]const u8 = @splat(null);
-    argv[0] = program.ptr;
+    argv[0] = if (is_linux and options.program.len == 0) (try whereOwnProgramIs(&text, &used)).ptr else program.ptr;
     const arguments = options.arguments.slice();
     if (arguments.len > max_arguments) return error.OutOfMemory;
     for (arguments, 1..) |argument, i| argv[i] = (try copyText(&text, &used, argument.slice())).ptr;
@@ -202,6 +208,15 @@ pub fn startPageProcess(options: *const platform.PageProcessOptions) Error!platf
     return .{ .id = pid, .channel = pair[0] };
 }
 
+/// Linux: where this program's file is, for whoever reads a list of processes. (What starts it is
+/// the link, which means the same file wherever that is by now.)
+fn whereOwnProgramIs(text: []u8, used: *usize) Error![:0]const u8 {
+    var buffer: [4096]u8 = undefined;
+    const length = c.readlink("/proc/self/exe", &buffer, buffer.len);
+    if (length <= 0) return copyText(text, used, "/proc/self/exe");
+    return copyText(text, used, buffer[0..@intCast(length)]);
+}
+
 fn copyText(text: []u8, used: *usize, value: []const u8) Error![:0]const u8 {
     if (std.mem.indexOfScalar(u8, value, 0) != null) return error.NotFound;
     if (value.len + 1 > text.len - used.*) return error.OutOfMemory;
@@ -222,12 +237,16 @@ pub fn inheritedPageChannel() Error!PageChannel {
     // base/posix/unix_domain_socket.cc and process/launch_posix.cc, CloseSuperfluousFds.)
     if (is_linux) closeFrom(channel_descriptor + 1);
     if (is_linux) standBeforeTheBrowser();
-    // The terminal's Ctrl-C is sent to the browser and to every process it
-    // started, and it is the browser's to answer: it ends its pages in their
-    // order. Chrome's child processes ignore it for the same reason.
+    if (is_linux) nameItself();
+    // Who asks for the end asks all of the browser's processes at once: a terminal at Ctrl-C and
+    // when it goes away, a service manager with SIGTERM (systemd's KillMode=control-group,
+    // its default). It is the browser's to answer: it ends its pages in their order, and what
+    // they write in `pagehide` is kept. Chrome's child processes ignore SIGINT and SIGHUP and
+    // Firefox's SIGINT, and end by SIGTERM (160.0.8195.19 and 162.0, /proc/<pid>/status); Safari's are
+    // the system's own. SIGKILL ends one page.
     var ignore: c.Sigaction = std.mem.zeroes(c.Sigaction);
     ignore.handler = .{ .handler = c.SIG.IGN };
-    for ([_]c.SIG{ .INT, .QUIT, .HUP, .PIPE }) |signal| _ = c.sigaction(signal, &ignore, null);
+    for ([_]c.SIG{ .INT, .QUIT, .HUP, .TERM, .PIPE }) |signal| _ = c.sigaction(signal, &ignore, null);
     return .{ .handle = channel_descriptor };
 }
 
@@ -246,6 +265,24 @@ fn standBeforeTheBrowser() void {
 }
 
 const oom_score = "300";
+
+/// Linux has a name of 15 bytes for each process, that of the file that it was started from: here a
+/// link's, "exe". A page's has its program's, and that it is a page's.
+fn nameItself() void {
+    var line: [1024]u8 = undefined;
+    const fd = c.open("/proc/self/cmdline", c.O{ .ACCMODE = .RDONLY, .CLOEXEC = true });
+    if (fd < 0) return;
+    defer _ = c.close(fd);
+    const got = c.read(fd, &line, line.len);
+    if (got <= 0) return;
+    const program = std.fs.path.basename(std.mem.sliceTo(line[0..@intCast(got)], 0));
+    const suffix = "-page";
+    var name: [16]u8 = @splat(0);
+    const own = program[0..@min(program.len, name.len - 1 - suffix.len)];
+    @memcpy(name[0..own.len], own);
+    @memcpy(name[own.len..][0..suffix.len], suffix);
+    _ = std.os.linux.prctl(@backingInt(std.os.linux.PR.SET_NAME), @intFromPtr(&name), 0, 0, 0);
+}
 
 /// Every descriptor from `first` on, closed. Before any thread.
 fn closeFrom(first: c.fd_t) void {

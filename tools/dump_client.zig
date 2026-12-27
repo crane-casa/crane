@@ -5,26 +5,21 @@
 //! Page.loadEventFired and evaluates the document's outerHTML).
 //!
 //! What it does is browser_cli.runDump's: each URL in a tab of its own, all at once; each
-//! until it is ready or `--timeout` has passed; then their documents in order.
-//!
-//! TODO(#691): the two Markdown options are runDump's alone yet (`missing`).
+//! until it is ready or `--timeout` has passed; then their documents in order. What only an
+//! embedder can say to a navigation there, a client says here by holding the requests for
+//! documents (Fetch.enable): the Accept of `--html-markdown-negotiate`, and that Markdown
+//! which would be saved is shown.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const platform = @import("platform");
 const devtools = @import("devtools");
+const browser_mod = @import("browser");
 const browser_cli = @import("browser_cli.zig");
 const Client = devtools.mcp.client.Client;
 const Response = devtools.mcp.client.Response;
 const Options = browser_cli.Options;
 const Value = std.json.Value;
-
-/// What `options` ask of the dump that a page of another process does not give yet.
-pub fn missing(options: *const Options) ?[]const u8 {
-    if (options.html_markdown_negotiate) return "--html-markdown-negotiate";
-    if (options.html_markdown_alternate) return "--html-markdown-alternate";
-    return null;
-}
 
 /// How long a command may take that waits for no page: its page may be at work, but only
 /// so long (the devtools server ends the script of one that navigates).
@@ -40,6 +35,15 @@ const Page = struct {
     /// ended. OWNED.
     failure: ?[]const u8 = null,
     crashed: bool = false,
+    /// Its requests for documents ask for Markdown first (`--html-markdown-negotiate`).
+    negotiates: bool = false,
+    /// The server gave Markdown to be saved: no document for another format.
+    handed_off: bool = false,
+    /// The Markdown that is printed for it in place of its conversion, and where from. OWNED.
+    markdown: ?[]const u8 = null,
+    markdown_source: []const u8 = "converted",
+    /// The Markdown version that it links to, a tab of its own. In the run's `pages`.
+    alternate: ?*Page = null,
     /// The answer to its last navigation: its status, whose loader.
     status: u16 = 0,
     /// The loader of the document that is there, and of one that is on its way. OWNED.
@@ -58,6 +62,7 @@ const Run = struct {
     arena: Allocator,
     client: Client,
     options: *const Options,
+    /// Those that were asked for, and behind them a place for the Markdown version of each.
     pages: []Page,
     /// Every answer, for what is read of them: they go with the run.
     answers: std.ArrayListUnmanaged(Response) = .empty,
@@ -113,16 +118,77 @@ const Run = struct {
         } else if (is(method, "Network.loadingFailed")) {
             // A document that never comes: a download, a 204.
             if (is(textOf(params, "requestId"), page.coming)) page.coming = "";
+        } else if (is(method, "Fetch.requestPaused")) {
+            try self.letGoOn(page, params);
         } else if (is(method, "Inspector.targetCrashed")) {
             page.crashed = true;
-            page.failure = "its process ended (crashed or killed)";
+            page.failure = "crashed";
         } else if (is(method, "Page.javascriptDialogOpening")) {
             // Nobody is there to answer: as headless Chrome's own handler does.
             var buffer: [40]u8 = undefined;
             const accept = is(textOf(params, "type"), "beforeunload");
             const answer = std.fmt.bufPrint(&buffer, "{{\"accept\":{}}}", .{accept}) catch unreachable;
-            self.client.post("Page.handleJavaScriptDialog", answer, page.session) catch {};
+            self.post(page, "Page.handleJavaScriptDialog", answer);
         }
+    }
+
+    /// A document's request, or the answer to it, stands still until this program has seen it.
+    fn letGoOn(self: *Run, page: *Page, params: Value) Allocator.Error!void {
+        const id = try self.quoted(textOf(params, "requestId"));
+        const is_pages = std.mem.eql(u8, textOf(params, "frameId"), page.target);
+        const is_answer = member(params, "responseStatusCode") != null or member(params, "responseErrorReason") != null;
+        if (is_pages and is_answer) if (try self.shown(params)) |headers| {
+            page.handed_off = true;
+            return self.post(page, "Fetch.continueResponse", try self.print("{{\"requestId\":{s},\"responseCode\":{d},\"responseHeaders\":{s}}}", .{ id, numberOf(params, "responseStatusCode"), headers }));
+        };
+        if (is_pages and !is_answer and page.negotiates) if (try self.negotiated(params)) |headers| {
+            // Each redirect's request stands again.
+            return self.post(page, "Fetch.continueRequest", try self.print("{{\"requestId\":{s},\"headers\":{s}}}", .{ id, headers }));
+        };
+        return self.post(page, "Fetch.continueRequest", try self.print("{{\"requestId\":{s}}}", .{id}));
+    }
+
+    const Header = struct { name: []const u8, value: []const u8 };
+
+    /// The request's headers with the Accept that asks for Markdown first.
+    fn negotiated(self: *Run, params: Value) Allocator.Error!?[]const u8 {
+        const own = member(member(params, "request") orelse return null, "headers") orelse return null;
+        if (own != .object) return null;
+        var headers: std.ArrayListUnmanaged(Header) = .empty;
+        var each = own.object.iterator();
+        while (each.next()) |header| {
+            if (std.ascii.eqlIgnoreCase(header.key_ptr.*, "accept") or header.value_ptr.* != .string) continue;
+            try headers.append(self.arena, .{ .name = header.key_ptr.*, .value = header.value_ptr.string });
+        }
+        try headers.append(self.arena, .{ .name = "Accept", .value = browser_cli.negotiate_accept });
+        return try self.print("{f}", .{std.json.fmt(headers.items, .{})});
+    }
+
+    /// The headers of Markdown that is an attachment, without what makes it one; null for any other
+    /// answer. HTML hands an attachment to external software, and this program is that.
+    fn shown(self: *Run, params: Value) Allocator.Error!?[]const u8 {
+        const own = member(params, "responseHeaders") orelse return null;
+        if (own != .array) return null;
+        var headers: std.ArrayListUnmanaged(Header) = .empty;
+        var is_markdown = false;
+        var is_attachment = false;
+        for (own.array.items) |header| {
+            const name = textOf(header, "name");
+            const value = textOf(header, "value");
+            if (std.ascii.eqlIgnoreCase(name, "content-type")) is_markdown = browser_cli.isMarkdownType(value);
+            if (std.ascii.eqlIgnoreCase(name, "content-disposition")) {
+                is_attachment = true;
+                continue;
+            }
+            try headers.append(self.arena, .{ .name = name, .value = value });
+        }
+        if (!is_markdown or !is_attachment) return null;
+        return try self.print("{f}", .{std.json.fmt(headers.items, .{})});
+    }
+
+    /// `method`, whose answer nobody waits for.
+    fn post(self: *Run, page: *const Page, method: []const u8, params: []const u8) void {
+        self.client.post(method, params, page.session) catch {};
     }
 
     fn call(self: *Run, page: ?*const Page, method: []const u8, params: []const u8) !*const Response {
@@ -155,6 +221,57 @@ const Run = struct {
         page.session = try self.arena.dupe(u8, textOf(try self.ask(null, "Target.attachToTarget", try self.print("{{\"targetId\":\"{s}\",\"flatten\":true}}", .{target})), "sessionId"));
         for ([_][]const u8{ "Page.enable", "Network.enable", "Inspector.enable" }) |method| _ = try self.ask(page, method, "{}");
         _ = try self.ask(page, "Page.setLifecycleEventsEnabled", "{\"enabled\":true}");
+        if (!self.printsMarkdown()) return;
+        const of_answers = "{\"resourceType\":\"Document\",\"requestStage\":\"Response\"}";
+        const of_requests = "{\"resourceType\":\"Document\",\"requestStage\":\"Request\"}";
+        _ = try self.ask(page, "Fetch.enable", if (page.negotiates) "{\"patterns\":[" ++ of_requests ++ "," ++ of_answers ++ "]}" else "{\"patterns\":[" ++ of_answers ++ "]}");
+    }
+
+    fn printsMarkdown(self: *const Run) bool {
+        return std.mem.indexOfScalar(browser_cli.DumpFormat, self.options.dumpFormats(), .markdown) != null;
+    }
+
+    /// What the server gave as Markdown for `page`, or for the version of itself that it links to.
+    fn askServed(self: *Run, page: *Page, alternate: *Page) !void {
+        if (page.failure != null) return;
+        const served = self.ask(page, "Crane._craneServedMarkdown", "{}") catch |err| return switch (err) {
+            error.Refused, error.PageCrashed => {},
+            else => err,
+        };
+        const text = member(served, "text") orelse .null;
+        if (text == .string and browser_cli.isMarkdownType(textOf(served, "contentType"))) {
+            page.markdown = text.string;
+            page.markdown_source = "negotiated";
+            return;
+        }
+        const link = textOf(served, "alternate");
+        if (!self.options.html_markdown_alternate or link.len == 0) return;
+        alternate.* = .{ .requested = link };
+        page.alternate = alternate;
+        try self.open(alternate, false);
+        try self.navigate(alternate);
+    }
+
+    /// The Markdown versions, each once it has loaded, in place of the pages that link to them.
+    fn takeAlternates(self: *Run, pages: []Page, program: []const u8, err_out: *std.Io.Writer) !void {
+        // Their load only: --wait-until and --wait-selector are about the pages.
+        try self.wait(self.pages[pages.len..], .load, null);
+        for (pages) |*page| {
+            const alternate = page.alternate orelse continue;
+            const text: Value = if (alternate.failure != null) .null else text: {
+                const served = self.ask(alternate, "Crane._craneServedMarkdown", "{}") catch |err| switch (err) {
+                    error.Refused, error.PageCrashed => break :text .null,
+                    else => return err,
+                };
+                break :text member(served, "text") orelse .null;
+            };
+            if (text != .string) {
+                try browser_cli.writeAlternateFailure(err_out, program, page.requested, alternate.requested);
+                continue;
+            }
+            page.markdown = text.string;
+            page.markdown_source = "alternate";
+        }
     }
 
     fn navigate(self: *Run, page: *Page) !void {
@@ -173,17 +290,18 @@ const Run = struct {
     }
 
     /// Whether `page` can be dumped (browser_cli.DumpRun.ready).
-    fn ready(self: *Run, page: *Page) !bool {
+    fn ready(self: *Run, page: *Page, until: browser_cli.WaitUntil, wanted: ?[]const u8) !bool {
         if (page.session.len == 0 or page.failure != null) return true;
         if (page.coming.len != 0) return false;
-        const milestone: Milestone = switch (self.options.wait_until) {
+        const milestone: Milestone = switch (until) {
             .load => .load,
             .domcontentloaded => .DOMContentLoaded,
             .networkidle => .networkIdle,
         };
         if (!page.reached.contains(milestone) and !page.reached.contains(.load)) return false;
-        if (milestone == .networkIdle and !page.reached.contains(.networkIdle)) return false;
-        const selector = self.options.wait_selector orelse return true;
+        // (The window's own about:blank asks the network for nothing, and so nobody says that it is idle.)
+        if (milestone == .networkIdle and !page.reached.contains(.networkIdle) and !std.mem.eql(u8, page.requested, "about:blank")) return false;
+        const selector = wanted orelse return true;
         if (page.matches) return true;
         const answer = self.ask(page, "Runtime.evaluate", try self.print("{{\"returnByValue\":true,\"expression\":{s}}}", .{try self.quoted(try self.print("document.querySelector({s}) !== null", .{try self.quoted(selector)}))})) catch |err| return if (err == error.PageCrashed) true else err;
         // Its own error is the selector's.
@@ -193,23 +311,23 @@ const Run = struct {
         return page.matches;
     }
 
-    fn allReady(self: *Run) !bool {
+    fn allReady(self: *Run, pages: []Page, until: browser_cli.WaitUntil, selector: ?[]const u8) !bool {
         var all = true;
-        for (self.pages) |*page| if (!try self.ready(page)) {
+        for (pages) |*page| if (!try self.ready(page, until, selector)) {
             all = false;
         };
         return all;
     }
 
-    /// Until every page is ready, or `--timeout` has passed.
-    fn wait(self: *Run) !void {
+    /// Until every one of `pages` is ready, or `--timeout` has passed.
+    fn wait(self: *Run, pages: []Page, until: browser_cli.WaitUntil, selector: ?[]const u8) !void {
         const end = platform.monotonicMillis() +| std.math.lossyCast(i64, self.options.timeout_ms);
         // A selector is asked for again as often as this; the rest comes by itself.
-        const turn_ms: i64 = if (self.options.wait_selector == null) 1000 else 20;
-        while (!try self.allReady()) {
+        const turn_ms: i64 = if (selector == null) 1000 else 20;
+        while (!try self.allReady(pages, until, selector)) {
             const left = end - platform.monotonicMillis();
             if (left <= 0) {
-                for (self.pages) |*page| page.timed_out = !try self.ready(page);
+                for (pages) |*page| page.timed_out = !try self.ready(page, until, selector);
                 return;
             }
             _ = try self.client.pumpNext(@intCast(@min(left, turn_ms) * std.time.ns_per_ms));
@@ -219,7 +337,12 @@ const Run = struct {
     const Dump = struct { text: []const u8, fell_back_to_raw: bool, truncated: bool, url: []const u8 };
 
     fn dump(self: *Run, page: *const Page, format: browser_cli.DumpFormat) !Dumped {
-        return self.dumpOf(page, format, self.options.html_dump_selector, self.options.html_dump_max_bytes);
+        const max_bytes = self.options.html_dump_max_bytes;
+        if (format == .markdown) if (page.markdown) |served| {
+            const cut = if (max_bytes) |max| try browser_mod.page_dump.truncate(self.arena, served, max, true) else null;
+            return .{ .dump = .{ .text = cut orelse served, .fell_back_to_raw = false, .truncated = cut != null, .url = "" } };
+        };
+        return self.dumpOf(page, format, self.options.html_dump_selector, max_bytes);
     }
 
     const Dumped = union(enum) {
@@ -254,26 +377,29 @@ const Run = struct {
     fn writeJson(self: *Run, page: *const Page, out: *std.Io.Writer, err_out: *std.Io.Writer, program: []const u8) !bool {
         const formats = self.options.dumpFormats();
         var texts: [browser_cli.max_dump_formats]?[]const u8 = @splat(null);
-        var json: browser_cli.JsonPage = .{ .url = page.requested, .requested = page.requested, .status = page.status, .dump_error = null, .timed_out = page.timed_out, .record = null, .texts = &texts, .truncated = false, .fell_back = false };
-        for (formats, 0..) |format, i| switch (try self.dump(page, format)) {
-            .refused => |why| {
-                json.dump_error = browser_cli.dumpErrorName(why);
-                break;
-            },
-            .dump => |dumped| {
-                texts[i] = dumped.text;
-                json.url = dumped.url;
-                json.truncated = json.truncated or dumped.truncated;
-                json.fell_back = json.fell_back or dumped.fell_back_to_raw;
-            },
-        };
+        var json: browser_cli.JsonPage = .{ .url = page.requested, .requested = page.requested, .status = page.status, .dump_error = null, .timed_out = page.timed_out, .record = null, .texts = &texts, .markdown_source = page.markdown_source, .truncated = false, .fell_back = false };
+        for (formats, 0..) |format, i| {
+            if (try browser_cli.noDocumentFor(err_out, program, page, format)) continue;
+            switch (try self.dump(page, format)) {
+                .refused => |why| {
+                    json.dump_error = browser_cli.dumpErrorName(why);
+                    break;
+                },
+                .dump => |dumped| {
+                    texts[i] = dumped.text;
+                    if (dumped.url.len != 0) json.url = dumped.url;
+                    json.truncated = json.truncated or dumped.truncated;
+                    json.fell_back = json.fell_back or dumped.fell_back_to_raw;
+                },
+            }
+        }
         if (json.fell_back) try err_out.print("{s}: {s}: --html-markdown-mode=fit would remove most of the page's text; it is printed raw\n", .{ program, page.requested });
         // The page's crawl signals, whatever the formats: the first line of its links.
         switch (try self.dumpOf(page, .links, null, null)) {
             .refused => {},
             .dump => |links| {
                 json.url = links.url;
-                var lines = std.mem.splitScalar(u8, links.text, '\n');
+                var lines = std.mem.splitScalar(u8, if (page.handed_off) "" else links.text, '\n');
                 while (lines.next()) |line| {
                     const record = std.json.parseFromSliceLeaky(Value, self.arena, line, .{}) catch continue;
                     if (!std.mem.eql(u8, textOf(record, "kind"), "page")) continue;
@@ -326,15 +452,17 @@ pub fn run(allocator: Allocator, program: []const u8, options: *const Options, s
     const link = try server.openLocal();
     defer link.close();
     const urls: []const []const u8 = if (options.url_count == 0) &.{"about:blank"} else options.dumpUrls();
-    const pages = try arena.alloc(Page, urls.len);
-    for (pages, urls) |*page, url| page.* = .{ .requested = url };
-    var self: Run = .{ .arena = arena, .client = .{ .allocator = allocator, .link = link }, .options = options, .pages = pages };
+    const all = try arena.alloc(Page, 2 * urls.len);
+    const pages = all[0..urls.len];
+    for (all) |*page| page.* = .{ .requested = "" };
+    for (pages, urls) |*page, url| page.* = .{ .requested = url, .negotiates = options.html_markdown_negotiate };
+    var self: Run = .{ .arena = arena, .client = .{ .allocator = allocator, .link = link }, .options = options, .pages = all };
     self.client.sink = .{ .context = &self, .on_event = Run.onEvent, .fate = Run.fateOf };
     defer for (self.answers.items) |*answer| answer.deinit();
 
     for (pages, 0..) |*page, i| try self.open(page, i == 0);
     for (pages) |*page| if (!std.mem.eql(u8, page.requested, "about:blank")) try self.navigate(page);
-    self.wait() catch |err| switch (err) {
+    self.wait(pages, options.wait_until, options.wait_selector) catch |err| switch (err) {
         error.InvalidSelector => {
             try err_out.print("{s}: --wait-selector={s}: not a valid CSS selector\n", .{ program, options.wait_selector.? });
             try err_out.flush();
@@ -342,6 +470,10 @@ pub fn run(allocator: Allocator, program: []const u8, options: *const Options, s
         },
         else => return err,
     };
+    if (self.printsMarkdown()) {
+        for (pages, all[pages.len..]) |*page, *alternate| try self.askServed(page, alternate);
+        if (options.html_markdown_alternate) try self.takeAlternates(pages, program, err_out);
+    }
 
     var code: u8 = 0;
     const formats = options.dumpFormats();
@@ -360,22 +492,25 @@ pub fn run(allocator: Allocator, program: []const u8, options: *const Options, s
             if (!try self.writeJson(page, out, err_out, program)) code = 1;
             continue;
         }
-        for (formats) |format| switch (try self.dump(page, format)) {
-            .refused => |why| {
-                code = 1;
-                try browser_cli.writeDumpError(err_out, program, options, page.requested, format, why);
-                break;
-            },
-            .dump => |dumped| {
-                if (urls.len > 1) {
-                    try out.print("<!-- crane html-dump: {t} {s} -->\n", .{ format, page.requested });
-                } else if (formats.len > 1) {
-                    try out.print("<!-- crane html-dump: {t} -->\n", .{format});
-                }
-                try out.writeAll(dumped.text);
-                if (dumped.fell_back_to_raw) try err_out.print("{s}: --html-markdown-mode=fit would remove most of the page's text; it is printed raw\n", .{program});
-            },
-        };
+        for (formats) |format| {
+            if (try browser_cli.noDocumentFor(err_out, program, page, format)) continue;
+            switch (try self.dump(page, format)) {
+                .refused => |why| {
+                    code = 1;
+                    try browser_cli.writeDumpError(err_out, program, options, page.requested, format, why);
+                    break;
+                },
+                .dump => |dumped| {
+                    if (urls.len > 1) {
+                        try out.print("<!-- crane html-dump: {t} {s} -->\n", .{ format, page.requested });
+                    } else if (formats.len > 1) {
+                        try out.print("<!-- crane html-dump: {t} -->\n", .{format});
+                    }
+                    try out.writeAll(dumped.text);
+                    if (dumped.fell_back_to_raw) try err_out.print("{s}: --html-markdown-mode=fit would remove most of the page's text; it is printed raw\n", .{program});
+                },
+            }
+        }
     }
     try out.flush();
     try err_out.flush();

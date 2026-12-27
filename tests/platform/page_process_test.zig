@@ -11,6 +11,10 @@ fn start(what: []const u8) !platform.PageProcess {
     return platform.startPageProcess(&.{ .program = .from(fixture), .arguments = .from(&.{platform.Str.from(what)}) });
 }
 
+fn say(channel: platform.PageChannel, bytes: []const u8) !void {
+    try testing.expectEqual(bytes.len, try platform.pageChannelWrite(channel, .from(bytes), .empty, true));
+}
+
 /// Until the other end closes.
 fn readAll(channel: platform.PageChannel, buffer: []u8) ![]u8 {
     var have: usize = 0;
@@ -106,6 +110,22 @@ fn openInOne(open: *[64]u8) !void {
     try testing.expectEqual(open.len, (try readAll(process.channel, open)).len);
 }
 
+test "who asks all of the browser's processes to end is answered by the browser: a page's process goes on until its channel closes" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const process = try start("echo");
+    defer platform.pageChannelClose(process.channel);
+    // It has said something, so its start is over.
+    var buffer: [8]u8 = undefined;
+    try say(process.channel, "up");
+    try testing.expectEqual(2, try platform.pageChannelRead(process.channel, buffer[0..2]));
+    // Ctrl-C and Ctrl-\ in a terminal, a terminal that goes away, a service manager.
+    for ([_]std.c.SIG{ .INT, .QUIT, .HUP, .TERM }) |signal| try testing.expectEqual(0, std.c.kill(@intCast(process.id), signal));
+    try say(process.channel, "here");
+    try testing.expectEqualStrings("here", try readAll(process.channel, buffer[0..4]));
+    platform.pageChannelShutdown(process.channel);
+    try testing.expectEqual(platform.PageProcessEnd{ .how = .exited, .code = 7 }, platform.waitPageProcess(process.id));
+}
+
 test "where memory is out, Linux ends a page's process before the browser's" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     if (builtin.os.tag != .linux) return error.SkipZigTest;
@@ -116,6 +136,39 @@ test "where memory is out, Linux ends a page's process before the browser's" {
     const said = std.mem.trim(u8, try readAll(process.channel, &buffer), "\n");
     // Never less than what the test's own process says, which the page's began with.
     try testing.expect(try std.fmt.parseInt(i32, said, 10) >= 300);
+}
+
+test "a page's process has its program's name in the system's lists, and that it is a page's" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const process = try start("name");
+    defer platform.pageChannelClose(process.channel);
+    defer _ = platform.waitPageProcess(process.id);
+    var buffer: [4096]u8 = undefined;
+    try testing.expectEqualStrings("page_proce-page\n" ++ fixture, try readAll(process.channel, &buffer));
+}
+
+test "a browser that was updated while it runs starts its pages from the program that it is" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const folder = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(folder);
+    // As the installer has it: a link to the version that is current.
+    const program = try std.Io.Dir.cwd().realPathFileAlloc(testing.io, fixture, testing.allocator);
+    defer testing.allocator.free(program);
+    try tmp.dir.symLink(testing.io, program, "crane", .{});
+    const link = try std.fs.path.join(testing.allocator, &.{ folder, "crane" });
+    defer testing.allocator.free(link);
+    const process = try platform.startPageProcess(&.{ .program = .from(link), .arguments = .from(&.{platform.Str.from("again")}) });
+    defer platform.pageChannelClose(process.channel);
+    defer _ = platform.waitPageProcess(process.id);
+    var buffer: [32]u8 = undefined;
+    try testing.expectEqual(2, try platform.pageChannelRead(process.channel, buffer[0..2]));
+    try tmp.dir.deleteFile(testing.io, "crane");
+    try tmp.dir.symLink(testing.io, "/usr/bin/false", "crane", .{});
+    try say(process.channel, "go");
+    try testing.expectEqualStrings("same", try readAll(process.channel, &buffer));
 }
 
 test "a program that is not there is an error, and starts nothing" {
