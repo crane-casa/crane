@@ -955,6 +955,77 @@ const suite_platform_line = "pub const platform: ?type = @import(\"platform\");"
 const suite_adapter_import = "engine_adapter";
 const suite_adapter_line = "// The engine adapter's root, whose comptime block names its exports.\ncomptime {\n    _ = @import(\"" ++ suite_adapter_import ++ "\");\n}\n";
 
+/// The build's modules by number, and what each imports, for the checks that ask
+/// something of every module of every program. There are about 1,500 for each
+/// platform, with 90,000 imports between them, and a walk by the modules' own tables
+/// asks a hash map about every import: those walks were half of the 12 to 20 s that
+/// each new configuration took. Made when every module has its imports, at the end
+/// of `build`, and each module is numbered when a walk first meets it.
+const ModuleGraph = struct {
+    gpa: std.mem.Allocator,
+    numbers: std.AutoHashMapUnmanaged(*std.Build.Module, u32) = .empty,
+    modules: std.ArrayList(*std.Build.Module) = .empty,
+    imports: std.ArrayList([]const u32) = .empty,
+    /// The walk that met each module last, and the number of this one.
+    met: std.ArrayList(u32) = .empty,
+    walk: u32 = 0,
+    /// The answers so far, by root: a program is asked about more than once.
+    answers: std.AutoHashMapUnmanaged(*std.Build.Module, []const *std.Build.Module) = .empty,
+
+    /// `root` and all that it imports, and what those import, each once.
+    fn of(graph: *ModuleGraph, root: *std.Build.Module) []const *std.Build.Module {
+        if (graph.answers.get(root)) |known| return known;
+        const gpa = graph.gpa;
+        const start = graph.number(root);
+        graph.walk += 1;
+        graph.met.items[start] = graph.walk;
+        var found: std.ArrayList(*std.Build.Module) = .empty;
+        var pending: std.ArrayList(u32) = .empty;
+        defer pending.deinit(gpa);
+        pending.append(gpa, start) catch @panic("OOM");
+        while (pending.pop()) |at| {
+            found.append(gpa, graph.modules.items[at]) catch @panic("OOM");
+            for (graph.importsOf(at)) |imported| if (graph.met.items[imported] != graph.walk) {
+                graph.met.items[imported] = graph.walk;
+                pending.append(gpa, imported) catch @panic("OOM");
+            };
+        }
+        graph.answers.put(gpa, root, found.items) catch @panic("OOM");
+        return found.items;
+    }
+
+    /// The module of the program of root module `root` whose own root file is
+    /// `sub_path` (relative to the build root); null when none is.
+    fn moduleAt(graph: *ModuleGraph, root: *std.Build.Module, sub_path: []const u8) ?*std.Build.Module {
+        for (graph.of(root)) |module| {
+            const source = module.root_source_file orelse continue;
+            if (source == .src_path and std.mem.eql(u8, source.src_path.sub_path, sub_path)) return module;
+        }
+        return null;
+    }
+
+    fn number(graph: *ModuleGraph, module: *std.Build.Module) u32 {
+        const entry = graph.numbers.getOrPut(graph.gpa, module) catch @panic("OOM");
+        if (!entry.found_existing) {
+            entry.value_ptr.* = @intCast(graph.modules.items.len);
+            graph.modules.append(graph.gpa, module) catch @panic("OOM");
+            graph.imports.append(graph.gpa, &.{}) catch @panic("OOM");
+            graph.met.append(graph.gpa, 0) catch @panic("OOM");
+        }
+        return entry.value_ptr.*;
+    }
+
+    fn importsOf(graph: *ModuleGraph, at: u32) []const u32 {
+        const module = graph.modules.items[at];
+        if (graph.imports.items[at].len != module.import_table.count()) {
+            const numbers = graph.gpa.alloc(u32, module.import_table.count()) catch @panic("OOM");
+            for (module.import_table.values(), numbers) |imported, *n| n.* = graph.number(imported);
+            graph.imports.items[at] = numbers;
+        }
+        return graph.imports.items[at];
+    }
+};
+
 /// The module `root` imports as `name`, or the first that one of its imports
 /// - and theirs - imports as `name`; null when none does.
 fn findImportByName(gpa: std.mem.Allocator, root: *std.Build.Module, name: []const u8) ?*std.Build.Module {
@@ -1066,23 +1137,18 @@ fn checkNoEnvironmentCopies(b: *std.Build, check: *std.Build.Step) void {
 /// crashed in std.mem.containsAtLeastScalar). A program built for the host
 /// imports modules built for the host. Walks what the top-level steps reach;
 /// a module that names no target takes its compile's.
-fn checkOneTargetPerCompile(b: *std.Build, check: *std.Build.Step) void {
+fn checkOneTargetPerCompile(b: *std.Build, graph: *ModuleGraph, check: *std.Build.Step) void {
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var stack: std.ArrayList(*std.Build.Step) = .empty;
     for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
     while (stack.pop()) |step| {
         if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
         if (step.cast(std.Build.Step.Compile)) |compile| if (compile.root_module.resolved_target) |own| {
-            var modules: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
-            var pending: std.ArrayList(*std.Build.Module) = .empty;
-            pending.appendSlice(b.allocator, compile.root_module.import_table.values()) catch @panic("OOM");
-            while (pending.pop()) |module| {
-                if ((modules.getOrPut(b.allocator, module) catch @panic("OOM")).found_existing) continue;
+            for (graph.of(compile.root_module)) |module| {
                 if (module.resolved_target) |theirs| if (!sameTarget(b, own, theirs)) check.dependOn(&b.addFail(b.fmt(
                     "'{s}' is built for {s} but imports {s}, built for {s}: one program builds every module for its own target (GitHub #458; a host program imports modules built for b.graph.host)",
                     .{ compile.name, targetName(b, own), moduleRootName(b, module), targetName(b, theirs) },
                 )).step);
-                pending.appendSlice(b.allocator, module.import_table.values()) catch @panic("OOM");
             }
         };
         for (step.dependencies.items) |dependency| stack.append(b.allocator, dependency) catch @panic("OOM");
@@ -1098,7 +1164,7 @@ fn checkOneTargetPerCompile(b: *std.Build, check: *std.Build.Step) void {
 /// process to end, and the build stands still, using no CPU. What two modules
 /// both need is a module that both import. Walks what the top-level steps
 /// reach. A library that the program links is a compile of its own.
-fn checkCFilesOncePerCompile(b: *std.Build, check: *std.Build.Step) void {
+fn checkCFilesOncePerCompile(b: *std.Build, graph: *ModuleGraph, check: *std.Build.Step) void {
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var stack: std.ArrayList(*std.Build.Step) = .empty;
     for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
@@ -1106,15 +1172,10 @@ fn checkCFilesOncePerCompile(b: *std.Build, check: *std.Build.Step) void {
         if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
         stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
         const compile = step.cast(std.Build.Step.Compile) orelse continue;
-        var modules: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
-        var pending: std.ArrayList(*std.Build.Module) = .empty;
-        pending.append(b.allocator, compile.root_module) catch @panic("OOM");
         // How often each file is named, and by which module first.
         const Named = struct { times: usize, by: *std.Build.Module };
         var files: std.StringArrayHashMapUnmanaged(Named) = .empty;
-        while (pending.pop()) |module| {
-            if ((modules.getOrPut(b.allocator, module) catch @panic("OOM")).found_existing) continue;
-            pending.appendSlice(b.allocator, module.import_table.values()) catch @panic("OOM");
+        for (graph.of(compile.root_module)) |module| {
             for (module.link_objects.items) |object| {
                 var one = [_][]const u8{""};
                 const root: std.Build.LazyPath, const names: []const []const u8 = switch (object) {
@@ -1155,7 +1216,7 @@ fn sourceFileName(b: *std.Build, path: std.Build.LazyPath, name: []const u8) []c
 /// #817). -Dstrip-programs leaves few that keep it. A root that says itself that it
 /// is not stripped keeps its own too: its tests read the debug information of the
 /// program that they are. Called once every program exists.
-fn stripTests(b: *std.Build, launch: *const TestLaunch, steps: []const *std.Build.Step) void {
+fn stripTests(b: *std.Build, graph: *ModuleGraph, launch: *const TestLaunch, steps: []const *std.Build.Step) void {
     var kept: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
     keepDebugInformation(b, launch, &kept);
     for (launch.test_exes.items, launch.test_runs.items) |test_exe, run| {
@@ -1163,7 +1224,7 @@ fn stripTests(b: *std.Build, launch: *const TestLaunch, steps: []const *std.Buil
         test_exe.root_module.strip = true;
         run.addArg("--stripped");
     }
-    for (steps) |step| checkStripped(b, step, &kept);
+    for (steps) |step| checkStripped(b, graph, step, &kept);
 }
 
 /// The modules of every program that makes code and keeps its debug information:
@@ -1198,7 +1259,7 @@ fn keepDebugInformation(b: *std.Build, launch: *const TestLaunch, kept: *std.Aut
 /// and 22 minutes in place of 11 GB and two (GitHub #1751). `kept`: the modules
 /// of the programs that keep theirs (`keepDebugInformation`). A root whose debug
 /// information is read says so, with `.strip = false`.
-fn checkStripped(b: *std.Build, step: *std.Build.Step, kept: *const std.AutoHashMapUnmanaged(*std.Build.Module, void)) void {
+fn checkStripped(b: *std.Build, graph: *ModuleGraph, step: *std.Build.Step, kept: *const std.AutoHashMapUnmanaged(*std.Build.Module, void)) void {
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var stack: std.ArrayList(*std.Build.Step) = .empty;
     stack.append(b.allocator, step) catch @panic("OOM");
@@ -1207,10 +1268,10 @@ fn checkStripped(b: *std.Build, step: *std.Build.Step, kept: *const std.AutoHash
         stack.appendSlice(b.allocator, reached.dependencies.items) catch @panic("OOM");
         const compile = reached.cast(std.Build.Step.Compile) orelse continue;
         const root = compile.root_module;
-        appendLinked(b, root, &stack);
+        appendLinked(b, graph, root, &stack);
         // One that nothing asks for its binary makes no code (`addCompileCheck`).
         if (root.strip != null or kept.contains(root) or compile.generated_bin == .none) continue;
-        if (findModuleByRoot(b.allocator, root, "src/dom/root.zig") == null) continue;
+        if (graph.moduleAt(root, "src/dom/root.zig") == null) continue;
         step.dependOn(&b.addFail(b.fmt("-Dstrip-tests: `{s}` makes {s} ({s}) with debug information that nobody reads: strip its root module, or say with `.strip = false` who does", .{ step.name, compile.name, moduleRootName(b, root) })).step);
     }
 }
@@ -1220,7 +1281,7 @@ fn checkStripped(b: *std.Build, step: *std.Build.Step, kept: *const std.AutoHash
 /// to leave out, wherever the program was added. A test executable has an option of
 /// its own (`stripTests`). `products`: the builds of Crane, whose link may be a step
 /// apart from their compile (`addProgram`); a library is none of them.
-fn checkStrippedPrograms(b: *std.Build, launch: *const TestLaunch, products: []const CheckedBuild) void {
+fn checkStrippedPrograms(b: *std.Build, graph: *ModuleGraph, launch: *const TestLaunch, products: []const CheckedBuild) void {
     for (products) |product| {
         if (product.exe.kind != .exe or (product.exe.root_module.strip == true and product.program.strip == true)) continue;
         if (product.step) |step| step.dependOn(&b.addFail(b.fmt("-Dstrip-programs: {s} has debug information all the same", .{product.label()})).step);
@@ -1234,11 +1295,11 @@ fn checkStrippedPrograms(b: *std.Build, launch: *const TestLaunch, products: []c
             stack.appendSlice(b.allocator, reached.dependencies.items) catch @panic("OOM");
             const compile = reached.cast(std.Build.Step.Compile) orelse continue;
             const root = compile.root_module;
-            appendLinked(b, root, &stack);
+            appendLinked(b, graph, root, &stack);
             // One that nothing asks for its binary makes no code (`addCompileCheck`).
             if (compile.kind != .exe or root.strip == true or compile.generated_bin == .none) continue;
             if (std.mem.indexOfScalar(*std.Build.Step.Compile, launch.test_exes.items, compile) != null) continue;
-            if (findModuleByRoot(b.allocator, root, "src/dom/root.zig") == null) continue;
+            if (graph.moduleAt(root, "src/dom/root.zig") == null) continue;
             top.step.dependOn(&b.addFail(b.fmt("-Dstrip-programs: `{s}` makes {s} ({s}) with debug information all the same: give its root module `.strip = strip_programs`", .{ top.step.name, compile.name, moduleRootName(b, root) })).step);
         }
     }
@@ -1254,56 +1315,38 @@ fn refuseToStripWhatShips(b: *std.Build, step: *std.Build.Step, what: []const u8
 /// every program with the engine's Zig in it that it makes with the thread checker
 /// and that is no test's: one that the build runs for the file it writes. The
 /// checker is for the tests; the engine's snapshot generator had it too, and took
-/// 19 GB of memory and 17 to 23 minutes in each such build, in place of 2 to 9 GB
-/// and a minute, to run for a fifth of a second and write the same file
-/// (GitHub #1751). `compared`: the step that makes it so once, to compare the two
-/// files.
-fn checkThreadChecked(b: *std.Build, launch: *const TestLaunch, step: *std.Build.Step, compared: *std.Build.Step) void {
+/// 19 GB of memory and 17 to 23 minutes in each such build, to run for a fifth of
+/// a second and write the same file (GitHub #1751).
+fn checkThreadChecked(b: *std.Build, graph: *ModuleGraph, launch: *const TestLaunch, step: *std.Build.Step) void {
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var stack: std.ArrayList(*std.Build.Step) = .empty;
     stack.append(b.allocator, step) catch @panic("OOM");
     while (stack.pop()) |reached| {
-        if (reached == compared or (seen.getOrPut(b.allocator, reached) catch @panic("OOM")).found_existing) continue;
+        if ((seen.getOrPut(b.allocator, reached) catch @panic("OOM")).found_existing) continue;
         stack.appendSlice(b.allocator, reached.dependencies.items) catch @panic("OOM");
         const compile = reached.cast(std.Build.Step.Compile) orelse continue;
         const root = compile.root_module;
-        appendLinked(b, root, &stack);
+        appendLinked(b, graph, root, &stack);
         // One that nothing asks for its binary makes no code (`addCompileCheck`).
         if (compile.kind != .exe or compile.generated_bin == .none or std.mem.indexOfScalar(*std.Build.Step.Compile, launch.test_exes.items, compile) != null) continue;
-        if (findModuleByRoot(b.allocator, root, "src/dom/root.zig") == null) continue;
-        const checked = threadCheckedModule(b.allocator, root) orelse continue;
+        if (graph.moduleAt(root, "src/dom/root.zig") == null) continue;
+        const checked = threadCheckedModule(graph, root) orelse continue;
         step.dependOn(&b.addFail(b.fmt("-Dsanitize-thread: `{s}` makes {s} ({s}) with the thread checker, which its module {s} has, and it is no test's program: make it from modules that the tests do not share", .{ step.name, compile.name, moduleRootName(b, root), moduleRootName(b, checked) })).step);
     }
 }
 
 /// A module of the program of root module `root` that is compiled with the thread
 /// checker - one is enough to link its runtime - or null.
-fn threadCheckedModule(gpa: std.mem.Allocator, root: *std.Build.Module) ?*std.Build.Module {
-    var seen: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
-    defer seen.deinit(gpa);
-    var stack: std.ArrayList(*std.Build.Module) = .empty;
-    defer stack.deinit(gpa);
-    stack.append(gpa, root) catch @panic("OOM");
-    while (stack.pop()) |module| {
-        if ((seen.getOrPut(gpa, module) catch @panic("OOM")).found_existing) continue;
-        if (module.sanitize_thread == true) return module;
-        stack.appendSlice(gpa, module.import_table.values()) catch @panic("OOM");
-    }
+fn threadCheckedModule(graph: *ModuleGraph, root: *std.Build.Module) ?*std.Build.Module {
+    for (graph.of(root)) |module| if (module.sanitize_thread == true) return module;
     return null;
 }
 
 /// The steps that make what a program of root module `root` links and what its
 /// modules are written by, onto `steps`: the build system adds them to a compile's
 /// dependencies only after `build` has returned.
-fn appendLinked(b: *std.Build, root: *std.Build.Module, steps: *std.ArrayList(*std.Build.Step)) void {
-    var seen: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
-    defer seen.deinit(b.allocator);
-    var modules: std.ArrayList(*std.Build.Module) = .empty;
-    defer modules.deinit(b.allocator);
-    modules.append(b.allocator, root) catch @panic("OOM");
-    while (modules.pop()) |module| {
-        if ((seen.getOrPut(b.allocator, module) catch @panic("OOM")).found_existing) continue;
-        modules.appendSlice(b.allocator, module.import_table.values()) catch @panic("OOM");
+fn appendLinked(b: *std.Build, graph: *ModuleGraph, root: *std.Build.Module, steps: *std.ArrayList(*std.Build.Step)) void {
+    for (graph.of(root)) |module| {
         if (module.root_source_file) |file| appendMaker(b, file, steps);
         for (module.link_objects.items) |object| switch (object) {
             .other_step => |made| steps.append(b.allocator, &made.step) catch @panic("OOM"),
@@ -1353,9 +1396,19 @@ fn forHost(b: *std.Build, copies: *std.AutoHashMapUnmanaged(*std.Build.Module, *
     if (module.link_objects.items.len != 0 or module.include_dirs.items.len != 0 or module.c_macros.items.len != 0 or
         module.lib_paths.items.len != 0 or module.frameworks.count() != 0 or module.link_libcpp == true)
         std.debug.panic("build.zig forHost: {s} compiles or links more than Zig code, so a host program cannot import a copy of it (GitHub #458)", .{moduleRootName(b, module)});
-    const copy = b.createModule(.{
+    const copy = codeOf(b, module, b.graph.host);
+    copies.put(b.allocator, module, copy) catch @panic("OOM");
+    var imports = module.import_table.iterator();
+    while (imports.next()) |entry| copy.addImport(entry.key_ptr.*, forHost(b, copies, entry.value_ptr.*));
+    return copy;
+}
+
+/// A module of `module`'s Zig code for `target`, compiled in the same way: with no
+/// import yet, and with nothing that `module` links or compiles as C.
+fn codeOf(b: *std.Build, module: *const std.Build.Module, target: ?std.Build.ResolvedTarget) *std.Build.Module {
+    return b.createModule(.{
         .root_source_file = module.root_source_file,
-        .target = b.graph.host,
+        .target = target,
         .optimize = module.optimize,
         .link_libc = module.link_libc,
         .single_threaded = module.single_threaded,
@@ -1375,9 +1428,21 @@ fn forHost(b: *std.Build, copies: *std.AutoHashMapUnmanaged(*std.Build.Module, *
         .error_tracing = module.error_tracing,
         .no_builtin = module.no_builtin,
     });
+}
+
+/// `module` as a program imports it that needs what Crane's modules declare, and
+/// nothing that they link (GitHub #1816): a copy of its Zig code, without the
+/// thread checker that a module of the tests is given, whose imports are copied
+/// the same way - one copy per module (`copies`, as `forHost`). What such a program
+/// links, it links in its root. A module of C alone is in none of them.
+fn withoutLibraries(b: *std.Build, copies: *std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module), module: *std.Build.Module) *std.Build.Module {
+    if (copies.get(module)) |copy| return copy;
+    const copy = codeOf(b, module, module.resolved_target);
+    copy.sanitize_thread = null;
     copies.put(b.allocator, module, copy) catch @panic("OOM");
-    var imports = module.import_table.iterator();
-    while (imports.next()) |entry| copy.addImport(entry.key_ptr.*, forHost(b, copies, entry.value_ptr.*));
+    for (module.import_table.keys(), module.import_table.values()) |name, imported| {
+        if (imported.root_source_file != null) copy.addImport(name, withoutLibraries(b, copies, imported));
+    }
     return copy;
 }
 
@@ -1385,6 +1450,9 @@ fn forHost(b: *std.Build, copies: *std.AutoHashMapUnmanaged(*std.Build.Module, *
 /// triple (architecture, operating system and its versions, ABI), CPU model
 /// and CPU features.
 fn sameTarget(b: *std.Build, x: std.Build.ResolvedTarget, y: std.Build.ResolvedTarget) bool {
+    // Nearly always the one value that the whole build has. Then no name of it is
+    // written, which was a third of the work of a new configuration.
+    if (x.query.eql(y.query)) return true;
     return std.mem.eql(u8, targetName(b, x), targetName(b, y)) and x.result.cpu.features.eql(y.result.cpu.features);
 }
 
@@ -1483,6 +1551,34 @@ fn checkStartupInputs(b: *std.Build, engine: *const engine_build.Engine, inputs:
         "{d} Run step(s) run an executable the engine was linked into without declaring the engine's startup data as an input, so a changed snapshot would replay their cached results (GitHub #105; build.zig declareStartupInputs):{s}",
         .{ count, missing.items },
     )).step);
+}
+
+/// Fail `check` for each program that writes the engine's startup data (`inputs`,
+/// the adapter's `StartupRequest.inputs`) and links a library for a module that it
+/// imports. It needs Crane's declarations and the engine, which its root module
+/// links. The browser's C libraries were built for it all the same, and in a
+/// release build that made a second set of them, in the mode of the tests: a
+/// seventh of all that a cold one does (GitHub #1816).
+fn checkStartupPrograms(b: *std.Build, inputs: []const std.Build.LazyPath, check: *std.Build.Step) void {
+    var programs: std.AutoArrayHashMapUnmanaged(*std.Build.Step.Compile, void) = .empty;
+    for (inputs) |input| {
+        if (input != .generated) continue;
+        const run = b.graph.generated_files.items[@backingInt(input.generated.index)].cast(std.Build.Step.Run) orelse continue;
+        for (run.argv.items) |arg| if (arg == .artifact) programs.put(b.allocator, arg.artifact.artifact, {}) catch @panic("OOM");
+    }
+    for (programs.keys()) |program| {
+        var modules: std.AutoArrayHashMapUnmanaged(*std.Build.Module, void) = .empty;
+        modules.put(b.allocator, program.root_module, {}) catch @panic("OOM");
+        var linking: std.ArrayList(u8) = .empty;
+        var next: usize = 0;
+        while (next < modules.count()) : (next += 1) {
+            const module = modules.keys()[next];
+            for (module.import_table.values()) |imported| modules.put(b.allocator, imported, {}) catch @panic("OOM");
+            if (module == program.root_module or module.link_objects.items.len == 0) continue;
+            linking.print(b.allocator, "\n  {s}: {d}", .{ moduleRootName(b, module), module.link_objects.items.len }) catch @panic("OOM");
+        }
+        if (linking.items.len > 0) check.dependOn(&b.addFail(b.fmt("{s}, which writes the engine's startup data, links libraries for the modules that it imports, and runs nothing of them:{s}", .{ program.name, linking.items })).step);
+    }
 }
 
 /// Fail `check` naming every Compile step reachable from the steps `roots`
@@ -2401,8 +2497,7 @@ fn finishTestVerify(b: *std.Build, launch: *const TestLaunch) void {
 /// dropping the interceptors' accesses (`ignore_interceptors_accesses`):
 /// that also drops a Zig free or memcpy racing a Zig read, the class verify
 /// mode exists for. The launcher names the file in every
-/// test child's TSAN_OPTIONS; the snapshot generator, which links the same
-/// instrumented modules, gets it from `useTsanSuppressions`.
+/// test child's TSAN_OPTIONS.
 const tsan_suppressions_path = "tools/test_launcher/tsan_suppressions.txt";
 
 /// What a run of the launcher with --sanitize-thread reads besides.
@@ -2410,23 +2505,6 @@ fn addThreadSanitizerFiles(b: *std.Build, launch: *const TestLaunch, run: *std.B
     run.addPrefixedFileArg("--tsan-suppressions=", b.path(tsan_suppressions_path));
     if (launch.symbolizer) |symbolizer| run.addPrefixedFileArg("--tsan-symbolizer=", symbolizer.getEmittedBin());
 }
-
-/// A run of an instrumented program outside the launcher (the snapshot
-/// generator) reads the suppressions too: TSAN_OPTIONS
-/// (`tsan_suppressions_environment`, which the engine adapter's startupRun
-/// sets through `env`) names the file relative to the build root, which
-/// becomes the run's working directory (the runtime opens a relative path
-/// from there), and the file is an input of the run, so a changed file runs
-/// it again.
-fn useTsanSuppressions(b: *std.Build, run: *std.Build.Step.Run) void {
-    run.setCwd(b.path("."));
-    run.addFileInput(b.path(tsan_suppressions_path));
-}
-
-/// The variable `useTsanSuppressions`' runs get, through the adapter's
-/// `startupRun` (`env`), never Run.setEnvironmentVariable
-/// (checkNoEnvironmentCopies).
-const tsan_suppressions_environment = [_][2][]const u8{.{ "TSAN_OPTIONS", "suppressions=" ++ tsan_suppressions_path }};
 
 fn instrumentForThreadSanitizer(b: *std.Build, launch: *const TestLaunch) void {
     var seen: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
@@ -6039,34 +6117,23 @@ pub fn build(b: *std.Build) void {
     // below waits for an install of it or reads a file beside itself - and
     // this build's copy for its tests. The install is the `snapshot` step's
     // (a file a host may pass explicitly); null when the engine has none.
-    // Its programs link the engine as the tests do and share the products'
-    // modules. Under -Dsanitize-thread those are instrumented for the tests, so
-    // there the programs have a graph of their own that is not: the build runs
-    // them for a file, and the checker would only make them cost ten times as much.
-    // `check-startup-data` holds the file to what the thread-checked program
-    // writes (GitHub #1751). `engine_startup_inputs`
+    // Its programs link the engine as the tests do, in their root, and read what
+    // the products' modules declare: they have copies of those that link nothing
+    // (`withoutLibraries`), so no C library is built for them. Nor have the copies
+    // the thread checker that the tests' modules are given under
+    // -Dsanitize-thread: the build runs these programs for a file, and it would
+    // only make them cost ten times as much. `engine_startup_inputs`
     // collects every file of it a program reads when it starts, which each
     // Run step of such a program declares as an input (`declareStartupInputs`,
     // at the end of this function; GitHub #105).
     var engine_startup_inputs: std.ArrayList(std.Build.LazyPath) = .empty;
-    const startup_compared_step = b.step("check-startup-data", "With -Dsanitize-thread: compile the engine's startup programs with the thread checker, as the tests are, and fail unless they write the same bytes as the plain ones that every build runs (part of the whole test run)");
-    const startup_modules = struct {
-        fn of(owner: *std.Build, module_name: []const u8, graph: CraneModules) []const std.Build.Module.Import {
-            return owner.allocator.dupe(std.Build.Module.Import, &.{
-                .{ .name = "runtime", .module = graph.runtime },
-                .{ .name = module_name, .module = graph.engine_impl },
-                .{ .name = "interfaces", .module = graph.interfaces },
-                .{ .name = "namespaces", .module = graph.namespaces },
-            }) catch @panic("OOM");
-        }
-    }.of;
+    var startup_copies: std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module) = .empty;
     _ = if (engine_startup_tests) |startup_tests| engine.addStartupData(b, .{
-        .modules = startup_modules(b, engine.facts.module_name, if (sanitize_thread_option) plain: {
-            var config = module_config;
-            config.libraries = libraries.forGraphApart(b, platform_build.prepareC(target));
-            config.build_options_module = build_options.createModule();
-            break :plain addCraneModules(b, target, target_platform, config, false);
-        } else crane_graph),
+        .modules = b.allocator.dupe(std.Build.Module.Import, &.{
+            .{ .name = "runtime", .module = withoutLibraries(b, &startup_copies, crane_graph.runtime) },
+            .{ .name = engine.facts.module_name, .module = withoutLibraries(b, &startup_copies, crane_graph.engine_impl) },
+            .{ .name = "interfaces", .module = withoutLibraries(b, &startup_copies, crane_graph.interfaces) },
+        }) catch @panic("OOM"),
         .link = if (sanitize_thread_option) plain: {
             var link = tests_engine_link;
             link.request.thread_sanitized = false;
@@ -6075,20 +6142,7 @@ pub fn build(b: *std.Build) void {
         .test_options = startup_tests,
         .products = engine_startup_products,
         .inputs = &engine_startup_inputs,
-        .thread_checked = if (sanitize_thread_option) .{
-            .modules = startup_modules(b, engine.facts.module_name, crane_graph),
-            .link = tests_engine_link,
-            .prepare_run = &useTsanSuppressions,
-            .run_environment = &tsan_suppressions_environment,
-            .check = startup_compared_step,
-            .probe = build_probe,
-        } else null,
     }) else null;
-    if (!sanitize_thread_option) {
-        startup_compared_step.dependOn(&b.addFail("check-startup-data: compares the thread-checked startup programs' file with the plain one: it needs -Dsanitize-thread").step);
-    } else if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) {
-        test_step.dependOn(startup_compared_step);
-    }
 
     // ========================================================================
     // SHIPPED CRANE CLI (tools/crane.zig)
@@ -7770,10 +7824,6 @@ pub fn build(b: *std.Build) void {
         suite_facts_step.dependOn(&addConfigurationsAgree(b, configurations_agree_exe, "test executables told they link the engine", suite_engine_line, &.{ plain, sanitized }).step);
         suite_facts_step.dependOn(&addConfigurationsAgree(b, configurations_agree_exe, "test executables told they link the engine, in the many-Browsers variant", suite_engine_line, &.{ many, many_sanitized }).step);
         suite_facts_step.dependOn(&addConfigurationsAgree(b, configurations_agree_exe, "test executables that can run the many-Browsers variant's busy Browser", suite_browser_line, &.{ many, many_sanitized }).step);
-        // And under the sanitizer the engine's startup programs run with the
-        // tests' suppressions: the variable is an argument of their runs
-        // (`env`, the adapter's startupRun), never missing.
-        suite_facts_step.dependOn(&addConfigurationsAgree(b, configurations_agree_exe, "the engine's startup programs run with the tests' TSAN suppressions", tsan_suppressions_environment[0][0] ++ "=" ++ tsan_suppressions_environment[0][1], &.{ sanitized, many_sanitized }).step);
     }
     if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) {
         test_step.dependOn(suite_facts_step);
@@ -9365,13 +9415,18 @@ pub fn build(b: *std.Build) void {
     // the engine's startup data as an input (checkStartupInputs), so a
     // changed snapshot runs it again: part of the whole test run.
     declareStartupInputs(b, &engine, engine_startup_inputs.items);
-    const startup_inputs_step = b.step("check-startup-inputs", "Check that every Run step of an executable that links the engine declares the engine's startup data as an input, so a changed snapshot never replays a cached result (nothing is compiled)");
+    const startup_inputs_step = b.step("check-startup-inputs", "Check that every Run step of an executable that links the engine declares the engine's startup data as an input, so a changed snapshot never replays a cached result, and that the program which writes the data links the engine and no library beside it (nothing is compiled)");
     checkStartupInputs(b, &engine, engine_startup_inputs.items, startup_inputs_step);
+    checkStartupPrograms(b, engine_startup_inputs.items, startup_inputs_step);
     if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) test_step.dependOn(startup_inputs_step);
 
     // No Run step replays the configure-time environment from a cached
     // configuration (checkNoEnvironmentCopies): part of check-configure-cache.
     checkNoEnvironmentCopies(b, configure_environment_step);
+
+    // Every module has its imports by now: the checks from here on ask them
+    // by number.
+    var module_graph: ModuleGraph = .{ .gpa = b.allocator };
 
     // Every compile builds all its modules for its own target (GitHub #458),
     // checked in this configuration and - part of the whole test run - in
@@ -9380,7 +9435,7 @@ pub fn build(b: *std.Build) void {
     // modules, so the check also configures this build under -Dcpu=baseline,
     // as the release builds are made (configures only; nothing is built).
     const one_target_step = b.step("check-one-target", "Check that every program builds all its modules for its own target - a host tool never imports the build target's modules (configures only; nothing is built)");
-    checkOneTargetPerCompile(b, one_target_step);
+    checkOneTargetPerCompile(b, &module_graph, one_target_step);
     if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) {
         const baseline_check = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "check-one-target", "-Dcpu=baseline", b.fmt("-Dengine={t}", .{engine.name}) });
         baseline_check.setName("check-one-target under -Dcpu=baseline");
@@ -9394,7 +9449,7 @@ pub fn build(b: *std.Build) void {
     // No program compiles one C file twice (GitHub #899): part of the whole
     // test run.
     const c_files_step = b.step("check-c-files", "Check that no program compiles one C file twice, which can make a build wait for itself for ever (configures only; nothing is built)");
-    checkCFilesOncePerCompile(b, c_files_step);
+    checkCFilesOncePerCompile(b, &module_graph, c_files_step);
     if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) test_step.dependOn(c_files_step);
 
     // What -Dtest-file or -Dspec asks `test-launch` for, and no more: known
@@ -9404,7 +9459,7 @@ pub fn build(b: *std.Build) void {
     // The thread checker is for the tests: known here, once each module of theirs
     // has it (instrumentForThreadSanitizer).
     if (launch.sanitize_thread) {
-        for ([_]*std.Build.Step{ test_step, launch.step, launch.check_tests, test_browser_step, launch.verify.step }) |step| checkThreadChecked(b, launch, step, startup_compared_step);
+        for ([_]*std.Build.Step{ test_step, launch.step, launch.check_tests, test_browser_step, launch.verify.step }) |step| checkThreadChecked(b, &module_graph, launch, step);
     }
 
     // The kit's system library: whatever is built, its WebSocket check
@@ -9414,9 +9469,9 @@ pub fn build(b: *std.Build) void {
         if (&top.step != configure_environment_step) top.step.dependOn(&check.step);
     };
 
-    if (launch.strip_tests and !launch.sanitize_thread) stripTests(b, launch, &.{ test_step, launch.step, launch.check_tests, test_browser_step, eventsource_test_step });
+    if (launch.strip_tests and !launch.sanitize_thread) stripTests(b, &module_graph, launch, &.{ test_step, launch.step, launch.check_tests, test_browser_step, eventsource_test_step });
     if (strip_programs) {
-        checkStrippedPrograms(b, launch, &checked_builds);
+        checkStrippedPrograms(b, &module_graph, launch, &checked_builds);
         if (b.top_level_steps.get("crane-lib-release")) |top| refuseToStripWhatShips(b, &top.step, "libcrane.a");
         if (channel_given != null) for ([_][]const u8{ "crane", "crane-release", "recording-crane" }) |name| {
             if (b.top_level_steps.get(name)) |top| refuseToStripWhatShips(b, &top.step, b.fmt("a crane made for a channel (-Dchannel={t})", .{channel}));
@@ -11783,11 +11838,12 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // And every other module of the graph (webdriver, devtools and the rest
     // no root above reaches), with each impl already given it through the
     // table the impls share.
-    inline for (@typeInfo(CraneModules).@"struct".field_names) |name| {
-        importInEveryModule(b, &.{@field(result, name)}, "sorting", sorting_mod);
-        importInEveryModule(b, &.{@field(result, name)}, "calculation", calculation_mod);
-        importInEveryModule(b, &.{@field(result, name)}, "invariant", invariant_mod);
-    }
+    const field_names = @typeInfo(CraneModules).@"struct".field_names;
+    var roots: [field_names.len]*std.Build.Module = undefined;
+    inline for (field_names, &roots) |name, *root| root.* = @field(result, name);
+    importInEveryModule(b, &roots, "sorting", sorting_mod);
+    importInEveryModule(b, &roots, "calculation", calculation_mod);
+    importInEveryModule(b, &roots, "invariant", invariant_mod);
     if (config.module_mode) |mode| {
         var seen: std.array_hash_map.Auto(*std.Build.Module, void) = .empty;
         inline for (@typeInfo(CraneModules).@"struct".field_names) |name| seen.put(b.allocator, @field(result, name), {}) catch @panic("OOM");

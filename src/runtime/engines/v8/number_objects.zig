@@ -460,6 +460,11 @@ fn bound(isolate: *ffi.Isolate, entry: *anyopaque, kind: u16, object: *ffi.Objec
 }
 
 comptime {
+    // The generator of the snapshot has no interface in it to ask (external_references.zig).
+    if (!@import("external_references.zig").names_only) checkKinds();
+}
+
+fn checkKinds() void {
     @setEvalBranchQuota(400_000);
     for (kinds) |Interface| {
         if (Interface.numbers.len > most) @compileError(Interface.Meta.name ++ " has more numbers than an object has fields for");

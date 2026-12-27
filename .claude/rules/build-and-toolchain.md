@@ -99,7 +99,7 @@ What v0.1.0 and the nightlies up to December 2026 were built with stays publishe
     the cache does not key on the environment, so a cached configuration
     replays an old one. Pass the variable as an argument (the test
     launcher's `--child-env=NAME=VALUE`; for a program run directly,
-    `env NAME=VALUE <program>` - the engine build protocol's `startupRun`);
+    `env NAME=VALUE <program>`);
   - `b.graph.poisonCache()` only for a file that is there and cannot be
     read (the V8 adapter's `readTracked`). `zig build check-configure-cache`
     (part of `zig build test`) configures every gate's flag set with
