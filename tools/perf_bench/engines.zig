@@ -67,6 +67,15 @@ pub const Pin = struct {
     /// record names its pin by its binary's path (runner.pinOf), so two
     /// pins of one binary are one engine twice (`checkPinSet`).
     args: ?[]const u8 = null,
+    /// How much of its counted profile the build could use, in percent
+    /// (journal.zig `Engine.counted`). Read from the report beside the binary
+    /// by `perf_bench run`'s input checks, never from a pin file.
+    counted: ?f64 = null,
+    /// `stand_in=<tests> <time> <instructions> <cycles>`: the browser's engine
+    /// in a web view of the system, and how that did in the control (journal.zig
+    /// `StandIn`). `webdriver=` is then the perf_bench that has the view
+    /// (safari_view.zig).
+    stand_in: ?journal.StandIn = null,
     /// A Crane build's console takes `--enable-test-utils` (GitHub #601):
     /// its usage lists the switch (`usageListsTestUtilsSwitch`, asked once
     /// per pin by `perf_bench run`'s input checks), so a collecting launch
@@ -75,6 +84,24 @@ pub const Pin = struct {
     /// refuses a switch it does not know: it is launched as it was timed.
     /// Never read from a pin file.
     test_utils_switch: bool = false,
+
+    /// What a row says of the engine, but the flags of its own launch.
+    pub fn engine(pin: *const Pin) journal.Engine {
+        return .{
+            .name = pin.name,
+            .version = pin.version,
+            .build = pin.build,
+            .commit = pin.commit,
+            .optimize = pin.optimize,
+            .counted = pin.counted,
+            .stand_in = pin.stand_in,
+            .target_cpu = pin.target_cpu,
+            .v8 = pin.v8,
+            .binary = pin.binary,
+            .binary_sha256 = pin.sha256,
+            .flags = &.{},
+        };
+    }
 
     /// Whether the pin is a counting console's (journal.zig
     /// `counting_console`): `perf_bench run` launches one, for a lane's own
@@ -88,7 +115,7 @@ pub const Pin = struct {
 /// follow (tests/wpt_runner/build_mode.zig `describe`).
 pub const counting_modes_prefix = journal.counting_console ++ ", never a release: ";
 
-pub const PinError = error{ PinMissingKey, PinUnknownEngine, PinBadSha256, PinMissingBuildIdentity, PinWrongBuild, PinMissingWebDriver, PinArgsNotCrane, PinCountingConsole };
+pub const PinError = error{ PinMissingKey, PinUnknownEngine, PinBadSha256, PinMissingBuildIdentity, PinWrongBuild, PinMissingWebDriver, PinArgsNotCrane, PinCountingConsole, PinBadStandIn };
 
 pub const PinSetError = error{ PinDuplicateEngine, PinsSameCommit, PinsTwoCommits, PinBaseWithoutTip, PinWrongTarget, PinCountingBesideRelease };
 
@@ -187,7 +214,7 @@ pub fn writePinLabel(w: *Io.Writer, pins: []const Pin, i: usize) Io.Writer.Error
 
 pub fn parsePin(arena: Allocator, text: []const u8) (PinError || Allocator.Error)!Pin {
     var name: ?Name = null;
-    var fields: struct { version: ?[]const u8 = null, build: ?[]const u8 = null, binary: ?[]const u8 = null, sha256: ?[]const u8 = null, commit: ?[]const u8 = null, optimize: ?[]const u8 = null, target_cpu: ?[]const u8 = null, v8: ?[]const u8 = null, webdriver: ?[]const u8 = null, installed: ?[]const u8 = null, args: ?[]const u8 = null } = .{};
+    var fields: struct { version: ?[]const u8 = null, build: ?[]const u8 = null, binary: ?[]const u8 = null, sha256: ?[]const u8 = null, commit: ?[]const u8 = null, optimize: ?[]const u8 = null, target_cpu: ?[]const u8 = null, v8: ?[]const u8 = null, webdriver: ?[]const u8 = null, installed: ?[]const u8 = null, args: ?[]const u8 = null, stand_in: ?[]const u8 = null } = .{};
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |raw| {
         const line = std.mem.trim(u8, raw, " \t\r");
@@ -214,6 +241,7 @@ pub fn parsePin(arena: Allocator, text: []const u8) (PinError || Allocator.Error
         .webdriver = fields.webdriver,
         .installed = fields.installed,
         .args = fields.args,
+        .stand_in = if (fields.stand_in) |said| standIn(said) orelse return error.PinBadStandIn else null,
     };
     if (!journal.isSha256(pin.sha256)) return error.PinBadSha256;
     if (pin.args != null and !pin.name.isCrane()) return error.PinArgsNotCrane;
@@ -245,6 +273,22 @@ pub fn parsePin(arena: Allocator, text: []const u8) (PinError || Allocator.Error
     }
     if ((pin.name == .safari or pin.name == .ladybird) and pin.webdriver == null) return error.PinMissingWebDriver;
     return pin;
+}
+
+/// "24 1.01 0.99 0.96"; null for anything else.
+fn standIn(text: []const u8) ?journal.StandIn {
+    var parts = std.mem.splitScalar(u8, text, ' ');
+    const said: journal.StandIn = .{
+        .tests = std.fmt.parseInt(u32, parts.first(), 10) catch return null,
+        .time = share(parts.next()) orelse return null,
+        .instructions = share(parts.next()) orelse return null,
+        .cycles = share(parts.next()) orelse return null,
+    };
+    return if (parts.next() == null) said else null;
+}
+
+fn share(text: ?[]const u8) ?f64 {
+    return std.fmt.parseFloat(f64, text orelse return null) catch null;
 }
 
 /// The modes a Crane engine's build has, as build_mode.zig `describe`
@@ -648,9 +692,14 @@ pub fn launchWith(arena: Allocator, pin: Pin, url: []const u8, profile: []const 
             };
         },
         .safari => {
-            const port_text = try std.fmt.allocPrint(arena, "{d}", .{port});
-            try argv.appendSlice(arena, &.{ pin.webdriver.?, "-p", port_text });
-            try flags.appendSlice(arena, &.{ "safaridriver", "-p", "<port>" });
+            if (pin.stand_in != null) {
+                // The web view that stands in for it (safari_view.zig): `webdriver=` is a perf_bench.
+                try argv.appendSlice(arena, &.{ pin.webdriver.?, "safari-view", try std.fmt.allocPrint(arena, "--port={d}", .{port}) });
+                try flags.appendSlice(arena, &.{ "safari-view", "--port=<port>" });
+            } else {
+                try argv.appendSlice(arena, &.{ pin.webdriver.?, "-p", try std.fmt.allocPrint(arena, "{d}", .{port}) });
+                try flags.appendSlice(arena, &.{ "safaridriver", "-p", "<port>" });
+            }
             return .{ .argv = argv.items, .flags = flags.items, .drive = .webdriver, .names = setNames(.safari), .app_names = appNames(.safari) };
         },
         .ladybird => {
@@ -1235,6 +1284,37 @@ test "a pin set's Crane builds share one CPU target; the drift control keeps its
     try checkPinSet(&.{ tip, fast, base, native_control }, .{});
     // Still one pin per engine.
     try testing.expectError(error.PinDuplicateEngine, checkPinSet(&.{ tip, control, control }, .{}));
+}
+
+test "a pin says that a web view stands in for Safari, and how it did against Safari itself (GitHub #1799)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const safari = "name=safari\nversion=27.3\nbuild=x\nbinary=/Applications/Safari.app/Contents/MacOS/Safari\nsha256=" ++ "abababababababababababababababababababababababababababababababab" ++ "\nwebdriver=/usr/bin/safaridriver\n";
+    try testing.expectEqual(null, (try parsePin(a, safari)).engine().stand_in);
+    const view = try parsePin(a, safari ++ "stand_in=24 1.01 0.99 0.96\n");
+    try testing.expectEqualDeep(@as(?journal.StandIn, .{ .tests = 24, .time = 1.01, .instructions = 0.99, .cycles = 0.96 }), view.engine().stand_in);
+    // It is launched as safaridriver is, and is this tool itself.
+    const started = try launch(a, view, "http://x/", "/p", 4444);
+    try expectStrings(&.{ "/usr/bin/safaridriver", "safari-view", "--port=4444" }, started.argv);
+    try expectStrings(&.{ "safari-view", "--port=<port>" }, started.flags);
+    try testing.expectEqual(Drive.webdriver, started.drive);
+    for ([_][]const u8{ "24", "24 1 1", "24 1 1 1 1", "a 1 1 1", "24 1 x 1" }) |bad|
+        try testing.expectError(error.PinBadStandIn, parsePin(a, try std.mem.concat(a, u8, &.{ safari, "stand_in=", bad, "\n" })));
+}
+
+test "each row of a build says how much of its counted profile it could use (GitHub #1703)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var pin = try parsePin(arena.allocator(), crane_pin_text);
+    // A pin file says nothing of it: what the build wrote beside its binary does.
+    try testing.expectEqual(null, pin.engine().counted);
+    pin.counted = 80.5;
+    const says = pin.engine();
+    try testing.expectEqual(@as(?f64, 80.5), says.counted);
+    try testing.expectEqualStrings(pin.version, says.version);
+    try testing.expectEqualStrings(pin.sha256, says.binary_sha256);
+    try testing.expectEqualStrings(pin.target_cpu.?, says.target_cpu.?);
 }
 
 test "Chrome on Linux runs without its namespace sandbox, which an unprofiled copy cannot start there; on macOS as before" {

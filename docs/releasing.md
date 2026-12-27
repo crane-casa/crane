@@ -354,7 +354,9 @@ An asset is never replaced: another profile is another number. One a day would b
 | a day old, a dozen lanes' work | 91 % | 0.912 |
 | a week old | 41 % | 0.986 |
 
-Each release build writes how much of the profile its program still has beside it (`zig-out/bin/crane.counted`) and names the functions that weigh the most among those that lost their counts. Below 75 % it says so in capitals, and so do the daily performance check and the notes of a nightly built that way. It never stops a build, a merge or a nightly: an old profile costs speed and nothing else. `zig build check-counted-profile` is the same as a check: it fails below 75 %.
+Each release build writes how much of the profile its program still has beside it (`zig-out/bin/crane.counted`) and names the functions that weigh the most among those that lost their counts. Below 90 % ([`tools/counted_bar.zig`](../tools/counted_bar.zig), one number for all who ask) it says so in capitals, and so do the notes of a nightly built that way. It never stops a build, a merge or a nightly: an old profile costs speed and nothing else. `zig build check-counted-profile` is the same as a check: it fails below 90 %.
+
+**An aged profile looks like a regression** (GitHub #1703). On December 26, 2026 the day's main could use 80.5 % of a profile that was one day old, and 65 tests took over 5 % more CPU cycles than the day before. The same commit with a fresh profile took 3.2 % fewer cycles over the whole suite, and 11 of the 65 were left. So a profile is recorded for each batch of changes, on its final tree, and pinned before the next nightly; and slow rows of a build under the bar are the profile's until a build with a fresh one has them too. `perf_bench` reads the share from the report beside the binary (`crane.counted`): it stands in every row of the journal (`engine.counted`), in the daily check beside its alert, and on the performance page.
 
 ### The form of a profile
 
