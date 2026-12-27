@@ -378,6 +378,8 @@ pub const Entry = struct {
     status: enum { wanted, pending, complete, failed } = .pending,
     /// How large the image is that it brought, whatever its status says (as for an img); null where there is none, or none that the platform can read.
     size: ?available_images.Size = null,
+    /// That image's file, for a picture of the page (`pictureOf`).
+    encoded: ?*available_images.Encoded = null,
     /// The pseudo-elements that a layout found without this picture, by their numbers (dom.layout_source.idOf): it hears of them when it comes.
     waiting: std.AutoArrayHashMapUnmanaged(u64, void) = .empty,
     handle: ?*fetch.algorithms.AsyncFetch = null,
@@ -456,7 +458,10 @@ pub const Entry = struct {
         const document = self.document orelse return;
         if (self.key.destination != .image) return;
         self.size = available_images.sizeOfResponse(result.response, runtime.allocatorOf(document));
-        if (self.size != null) self.tellLayout(document);
+        if (self.size != null) {
+            self.encoded = available_images.encodedOf(result.response, runtime.allocatorOf(document));
+            self.tellLayout(document);
+        }
     }
 
     /// The picture is there: what `document`'s layout has without it is read again, and an update of the rendering looks at what moved.
@@ -489,6 +494,7 @@ pub const Entry = struct {
 
     fn deinit(self: *Entry, allocator: Allocator) void {
         self.cancel();
+        if (self.encoded) |encoded| encoded.release();
         self.key.deinit(allocator);
         self.waiting.deinit(allocator);
         allocator.destroy(self);
@@ -1701,6 +1707,15 @@ pub fn sizeOfPicture(state: *State, occurrence: css.style_values.ResourceUrl, re
     if (entry.size) |size| return size;
     if (entry.status == .wanted or entry.status == .pending) try entry.waiting.put(state.allocator, reader, {});
     return null;
+}
+
+/// The image that `occurrence` names in a style of `document`, if it is there. BORROWED: the document's.
+pub fn pictureOf(document: *runtime.Instance, occurrence: css.style_values.ResourceUrl) ?struct { size: available_images.Size, encoded: *available_images.Encoded } {
+    if (!occurrence.valid or occurrence.local_fragment) return null;
+    const state = (hooks.engineOf(document) orelse return null).resourceState() orelse return null;
+    // (As a background asks for it, or as a mask does.)
+    const entry = state.cache.entries.get(imageKey(occurrence, .no_cors, .include)) orelse state.cache.entries.get(imageKey(occurrence, .cors, .same_origin)) orelse return null;
+    return .{ .size = entry.size orelse return null, .encoded = entry.encoded orelse return null };
 }
 
 pub const Cache = struct {

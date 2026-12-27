@@ -25,8 +25,8 @@ pub const Mask = struct {
     }
 };
 
-/// A mask no wider and no higher than this: what is larger is for who draws a path.
-pub const most_side = 4096;
+/// A mask has no more pixels than this: what is larger is for who draws a path.
+pub const most_pixels = 1 << 22;
 
 /// The mask of `outline`, whose coverage the caller frees; an empty one where nothing is to be seen, or where it is too large.
 pub fn cover(allocator: Allocator, outline: *const outlines.Outline, rule: list.FillRule) Allocator.Error!Mask {
@@ -35,7 +35,7 @@ pub fn cover(allocator: Allocator, outline: *const outlines.Outline, rule: list.
     const least_y = @floor(box.least.y);
     const wide = @ceil(box.most.x) - least_x;
     const high = @ceil(box.most.y) - least_y;
-    if (!(wide >= 1 and high >= 1 and wide <= most_side and high <= most_side and @abs(least_x) < 1e6 and @abs(least_y) < 1e6)) return .{};
+    if (!(wide >= 1 and high >= 1 and wide * high <= most_pixels and @abs(least_x) < 1e6 and @abs(least_y) < 1e6)) return .{};
     const width: usize = @intFromFloat(wide);
     const height: usize = @intFromFloat(high);
     // (Letters of a text have room here.)

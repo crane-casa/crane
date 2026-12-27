@@ -14,12 +14,15 @@ pub const Request = struct {
     area: ?platform.Rect = null,
     /// How many pixels a CSS pixel has.
     scale: f64 = 1,
+    /// What is under the page where it has no background; a colour that is see-through leaves the picture so.
+    background: platform.display_list.Color = .white,
     mime_type: []const u8 = "image/png",
     /// 0 to 1, for a format that has one; less than 0: the format's own.
     quality: f64 = -1,
 };
 
-/// What traversable `id` shows as a picture's file, OWNED by `allocator`. error.NoDocument where it shows none, or nothing draws it.
+/// What traversable `id` shows as a picture's file, OWNED by `allocator`. error.NoDocument where it shows none, or nothing draws it; error.TooLarge for more pixels than a
+/// picture may have (html.page_picture.most_pixels).
 pub fn ofTraversable(browser: *Browser, id: u64, allocator: Allocator, request: Request) anyerror![]const u8 {
     if (platform.capabilities.image_encoding == .unsupported) return error.NotSupported;
     const window = browser.traversableWindow(id) orelse return error.NoDocument;
@@ -27,7 +30,7 @@ pub fn ofTraversable(browser: *Browser, id: u64, allocator: Allocator, request: 
     const area: platform.Rect = request.area orelse .{ .width = @floatFromInt(try interfaces.Window.get_innerWidth(window)), .height = @floatFromInt(try interfaces.Window.get_innerHeight(window)) };
     var picture = (try html.page_picture.of(document, area, allocator)) orelse return error.NoDocument;
     defer picture.deinit();
-    const pixels = try html.page_picture.pixels(&picture, area, request.scale, allocator);
+    const pixels = try html.page_picture.pixels(&picture, area, request.scale, request.background, allocator);
     defer allocator.free(pixels);
     const file = try platform.encodeImage(allocator, .from(request.mime_type), .{
         .width = html.page_picture.widthOf(area.width, request.scale),

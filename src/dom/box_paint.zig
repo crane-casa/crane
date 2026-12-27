@@ -14,7 +14,11 @@ const clip_shapes = @import("clip_shapes.zig");
 const element_data = @import("element_data.zig");
 const image_sources = @import("image_sources.zig");
 const layout_source = @import("layout_source.zig");
+const available_images = @import("style/available_images.zig");
+const resource_loading = @import("style/resource_loading.zig");
 const style_engine = @import("style/engine.zig");
+const svg_geometry = @import("svg_geometry.zig");
+const svg_picture = @import("svg_picture.zig");
 const NodeBase = @import("node_base.zig").NodeBase;
 
 const Allocator = std.mem.Allocator;
@@ -30,6 +34,12 @@ pub const Error = style_engine.Error || error{TooLarge};
 pub const Picturing = struct {
     /// What the list has slices of - the pixels of pictures - and what stands as long.
     keep: Allocator,
+    /// Whom a drawing asks how wide its letters are.
+    drawing_host: *const svg_geometry.Host,
+    /// The document that a frame shows; null for none.
+    documentIn: *const fn (container: *Instance) ?*Instance,
+    /// How deep the page that is being painted is in others.
+    depth: u32 = 0,
     /// The pictures that are in the list already.
     images: std.AutoHashMapUnmanaged(*const anyopaque, ?u32) = .empty,
     lines: std.ArrayList(platform.TextLine) = .empty,
@@ -42,20 +52,39 @@ pub const Picturing = struct {
         const size = @as(usize, source.width) * source.height * 4;
         if (size == 0 or source.pixels.len < size) return null;
         // (They are lent for this call alone.)
-        const pixels = try self.keep.dupe(u8, source.pixels[0..size]);
+        entry.value_ptr.* = try listed(source.width, source.height, try self.keep.dupe(u8, source.pixels[0..size]), source.alpha == .premultiplied, to);
+        return entry.value_ptr.*;
+    }
+
+    /// The image of a file, decoded.
+    fn decoded(self: *Picturing, file: *const available_images.Encoded, to: *dl.Builder) error{ OutOfMemory, TooLarge }!?u32 {
+        const entry = try self.images.getOrPut(self.keep, file);
+        if (entry.found_existing) return entry.value_ptr.*;
+        entry.value_ptr.* = null;
+        const its = file.decode(self.keep) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return null,
+        };
+        const pixels = @constCast(its.pixels.slice());
+        if (pixels.len == 0 or pixels.len < @as(usize, its.width) * its.height * 4) return null;
+        entry.value_ptr.* = try listed(its.width, its.height, pixels, false, to);
+        return entry.value_ptr.*;
+    }
+
+    /// Its number in the list, which has `pixels` from here on.
+    fn listed(width: u32, height: u32, pixels: []u8, premultiplied: bool, to: *dl.Builder) error{ OutOfMemory, TooLarge }!u32 {
         var is_opaque = true;
+        const size = @as(usize, width) * height * 4;
         var at: usize = 0;
         while (at < size) : (at += 4) {
             const alpha = pixels[at + 3];
             if (alpha == 255) continue;
             is_opaque = false;
-            if (source.alpha == .premultiplied) for (pixels[at..][0..3]) |*part| {
+            if (premultiplied) for (pixels[at..][0..3]) |*part| {
                 part.* = image_sources.unpremultiply(part.*, alpha);
             };
         }
-        const index = try to.picture(.{ .width = source.width, .height = source.height, .pixels = pixels, .is_opaque = is_opaque });
-        entry.value_ptr.* = index;
-        return index;
+        return to.picture(.{ .width = width, .height = height, .pixels = pixels, .is_opaque = is_opaque });
     }
 };
 
@@ -79,8 +108,24 @@ pub const Asked = struct {
         box.whole = rectOf(what.whole);
         box.is_cut = if (what.on_lines) .{ false, !what.ends, false, !what.begins } else .{ !what.begins, false, !what.ends, false };
         box.window = rectOf(what.viewport);
-        return .{ .style = style, .box = box, .to = self.to, .scratch = self.scratch };
+        return .{ .style = style, .box = box, .to = self.to, .scratch = self.scratch, .pictures = .{ .context = @constCast(self), .find = findPicture, .draw = drawPicture } };
     }
+
+    fn findPicture(context: ?*anyopaque, url: *const css.style_values.ResourceUrl, to: *dl.Builder) box_picture.Error!?box_picture.Picture {
+        const self: *const Asked = @ptrCast(@alignCast(context.?));
+        const node = bridge.getNodeBase(self.node) orelse return null;
+        const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return null;
+        const its = resource_loading.pictureOf(document, url.*) orelse return null;
+        // (A drawing is to come.)
+        if (its.size.vector) return null;
+        const image = try self.picturing.decoded(its.encoded, to) orelse return null;
+        const size = &its.size.metadata;
+        const width: f64 = @floatFromInt(size.width);
+        const height: f64 = @floatFromInt(size.height);
+        return .{ .width = width, .height = height, .ratio = if (height > 0) width / height else null, .what = .{ .pixels = .{ .image = image, .width = size.width, .height = size.height } } };
+    }
+
+    fn drawPicture(_: ?*anyopaque, _: *const anyopaque, _: *dl.Builder, _: dl.Rect) box_picture.Error!void {}
 };
 
 /// How many commands are open (`LayoutSource.paint`).
@@ -156,6 +201,8 @@ fn isContained(style: *const ComputedStyle) bool {
 fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
     if (asked.pseudo != null) return;
     const data = element_data.of(asked.node) orelse return;
+    if (data.name.is(.svg, "svg")) return drawing(asked);
+    if (data.name.is(.html, "iframe") or data.name.is(.html, "frame") or data.name.is(.html, "object") or data.name.is(.html, "embed")) if (asked.picturing.documentIn(asked.node)) |document| return page(asked, style, document);
     const is_image = data.name.is(.html, "img");
     const usability: image_sources.Usability = if (is_image) image_sources.imageUsability(asked.node) else if (data.name.is(.html, "canvas")) image_sources.canvasUsability(asked.node) else return;
     if (usability != .good) return;
@@ -168,15 +215,60 @@ fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
     return it.object(.{ .picture = .{ .width = natural.width, .height = natural.height, .ratio = natural.ratio, .what = .{ .pixels = .{ .image = image, .width = usability.good.width, .height = usability.good.height } } } });
 }
 
+/// The page that a frame shows, in its content box: a list of its own in this one's place, by the same renderer.
+fn page(asked: *const Asked, style: *const ComputedStyle, document: *Instance) Error!void {
+    // (As deep as a page may have frames in frames; one that shows itself has an end.)
+    if (platform.capabilities.layout == .unsupported or asked.picturing.depth == 64) return;
+    const browser = asked.source.browser orelse return;
+    const it = asked.styled(style);
+    var by = asked.what.border;
+    for (&by, asked.what.padding) |*side, more| side.* += more;
+    const inner = try it.edge(&by);
+    if (inner.rect.width <= 0 or inner.rect.height <= 0) return;
+    asked.picturing.depth += 1;
+    defer asked.picturing.depth -= 1;
+    try asked.to.add(.clip_rect, .{ .shape = inner });
+    try asked.to.add(.transform, .translation(inner.rect.x, inner.rect.y));
+    _ = platform.displayList(browser, layout_source.nodeId(document), .{ .width = inner.rect.width, .height = inner.rect.height }, asked.to) catch return error.OutOfMemory;
+    try asked.to.pop();
+    try asked.to.pop();
+}
+
+/// An svg element of the page: what it draws, in its content box.
+fn drawing(asked: *const Asked) Error!void {
+    const what = asked.what;
+    const node = bridge.getNodeBase(asked.node) orelse return;
+    const across = what.border[3] + what.padding[3];
+    const down = what.border[0] + what.padding[0];
+    const place: svg_geometry.Rect = .{
+        .x = what.box.x + across,
+        .y = what.box.y + down,
+        .width = what.box.width - across - what.border[1] - what.padding[1],
+        .height = what.box.height - down - what.border[2] - what.padding[2],
+    };
+    const its = (try svg_geometry.Drawing.begin(asked.source.allocator, node, place, asked.picturing.drawing_host)) orelse return;
+    defer its.end();
+    var painter: svg_picture.Painter = .{ .drawing = its, .to = asked.to, .scratch = asked.scratch };
+    return painter.paint();
+}
+
 // What a box is seen through.
 
 /// `clip-path` (CSS Masking 1 5): how many commands it opened.
 fn clip(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
     const value = style.get(.clip_path);
-    // (That of a `clipPath` element is to come: its box is seen whole.)
-    if (value != .shape) return 0;
+    if (value == .keyword) return 0;
     const what = asked.what;
     const box = what.box;
+    if (value != .shape) {
+        // A `clipPath` element's: its coordinates begin in the corner of the border box (6).
+        const node = bridge.getNodeBase(asked.node) orelse return 0;
+        const clip_element = svg_geometry.Drawing.referenced(node, value, .clip_path) orelse return 0;
+        const its = (try svg_geometry.Drawing.beginAlone(asked.source.allocator, svg_geometry.outermostOf(clip_element) orelse return 0, asked.picturing.drawing_host)) orelse return 0;
+        defer its.end();
+        var painter: svg_picture.Painter = .{ .drawing = its, .to = asked.to, .scratch = asked.scratch, .corner = .{ box.x, box.y } };
+        return if (try painter.clipElement(node, value, .{ .box = .{ box.width, box.height } })) 1 else 0;
+    }
     const all: [4]f64 = @splat(0);
     // Of a CSS box "the used value for fill-box is content-box and for stroke-box and view-box is border-box" (5.1).
     var by = switch (value.shape.box orelse .border_box) {
