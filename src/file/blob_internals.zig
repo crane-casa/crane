@@ -488,6 +488,20 @@ pub const BlobData = struct {
         self.allocator.destroy(self);
     }
 
+    /// runtime.VTable.ends_plainly, for the Blob object that has this as its internal state: one whose bytes are in memory has nothing to end but its
+    /// reference. (The last one of a file's closes it: that is the whole chain's.)
+    pub fn endsPlainly(state: anytype) bool {
+        comptime for (@typeInfo(@TypeOf(state.own)).@"struct".field_names) |name| if (!std.mem.eql(u8, name, "_internal")) @compileError("Blob has a field " ++ name ++ " of which this knows nothing");
+        const data = state.own._internal orelse return true;
+        return data.storage == .memory;
+    }
+
+    pub fn letGo(state: anytype) void {
+        const data = state.own._internal orelse return;
+        state.own._internal = null;
+        data.deinit();
+    }
+
     /// True if all bytes are already in memory (no file-backed parts).
     pub fn isMemoryOnly(self: *const BlobData) bool {
         return self.storage == .memory;
