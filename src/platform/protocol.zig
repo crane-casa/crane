@@ -5730,25 +5730,34 @@ fn checkPlatform(comptime platform: type) void {
     if (@TypeOf(platform.identity) != Identity) @compileError(label ++ ": `identity` must be a platform.Identity");
     if (@TypeOf(platform.general_memory) != GeneralMemoryPolicy) @compileError(label ++ ": `general_memory` must be a platform.GeneralMemoryPolicy");
     checkBrowserOptions(label, platform.PlatformBrowserOptions);
-    // Every public inline function here is an operation.
-    const protocol = @This();
-    for (@typeInfo(protocol).@"struct".decl_names) |decl_name| {
-        const expected = switch (@typeInfo(@TypeOf(@field(protocol, decl_name)))) {
-            .@"fn" => |f| f,
-            else => continue,
-        };
-        if (expected.attrs.@"callconv" != .@"inline") continue;
-        switch (conformance(platform, decl_name, expected)) {
-            .matches => {},
-            .missing => @compileError(label ++ " lacks protocol operation `" ++ decl_name ++ "`"),
-            .not_a_function => @compileError(label ++ ": `" ++ decl_name ++ "` is not a function"),
-            .mistyped => @compileError(label ++ ": `" ++ decl_name ++ "` is " ++
-                @typeName(@TypeOf(@field(platform, decl_name))) ++ "; the protocol's signature is " ++ signatureText(expected)),
-        }
-        // In a test build, compile the implementation's function whole: a stub
-        // nothing calls still has to type-check.
-        if (@import("builtin").is_test) _ = &@field(platform, decl_name);
+    for (@typeInfo(@This()).@"struct".decl_names) |decl_name| {
+        if (operationType(decl_name)) |expected| checkOperation(label, platform, decl_name, expected);
     }
+}
+
+/// The type of the operation of this name - every public inline function here
+/// is one - or null for any other declaration.
+fn operationType(comptime decl_name: []const u8) ?std.builtin.Type.Fn {
+    const f = switch (@typeInfo(@TypeOf(@field(@This(), decl_name)))) {
+        .@"fn" => |f| f,
+        else => return null,
+    };
+    return if (f.attrs.@"callconv" == .@"inline") f else null;
+}
+
+/// The check of one operation. A function, so a test can hold a platform of
+/// its own to it.
+pub fn checkOperation(comptime label: []const u8, comptime platform: type, comptime operation: []const u8, comptime expected: std.builtin.Type.Fn) void {
+    switch (conformance(platform, operation, expected)) {
+        .matches => {},
+        .missing => @compileError(label ++ " lacks protocol operation `" ++ operation ++ "`"),
+        .not_a_function => @compileError(label ++ ": `" ++ operation ++ "` is not a function"),
+        .mistyped => @compileError(label ++ ": `" ++ operation ++ "` is " ++
+            @typeName(@TypeOf(@field(platform, operation))) ++ "; the protocol's signature is " ++ signatureText(expected)),
+    }
+    // In a test build, compile the implementation's function whole: a stub
+    // nothing calls still has to type-check.
+    if (@import("builtin").is_test) _ = &@field(platform, operation);
 }
 
 fn isStringLiteral(comptime T: type) bool {

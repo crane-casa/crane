@@ -61,6 +61,17 @@ test "conformance: a missing operation is missing, a non-function is not a funct
     try testing.expectEqual(platform.Conformance.not_a_function, comptime platform.conformance(Fake, "sleepThread", expectedOf(platform.sleepThread)));
 }
 
+/// A platform with an operation that cannot be compiled.
+const Broken = struct {
+    pub fn monotonicNow() platform.Instant {
+        @compileError("the check of a platform compiled an operation that nothing calls");
+    }
+};
+
+test "conformance: the check reads an operation's type and compiles nothing of it" {
+    comptime platform.checkOperation("a platform of this test", Broken, "monotonicNow", expectedOf(platform.monotonicNow));
+}
+
 test "conformance: the bound platform matches every operation" {
     @setEvalBranchQuota(100_000);
     comptime var count: usize = 0;
