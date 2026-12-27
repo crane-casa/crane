@@ -5,8 +5,9 @@
 //! a new style than a list is kept of; and to look at one that is not displayed it made its style, and that of everything in it, which nobody else ever asked
 //! for: 6,300 of 12,500 elements, the menus and the icons, a third of all styles that were made.
 //!
-//! No browser does either. Blink asks for an element's images where its style is made (StyleResolver::ResolveStyle), Gecko and WebKit where a style with
-//! another image is set on a box (ComputedStyle::StartImageLoads, RenderElement::updateFillImages); and none of the three makes a style below `display: none`.
+//! No browser does either. Blink asks for an element's images where its style is made (StyleResolver::ResolveStyle), Gecko where a style is put in the place of
+//! another one, which it compares (nsStyleBackground::TriggerImageLoads and its like, layout/style/nsStyleStruct.cpp), WebKit where a box is given its style
+//! (Style::loadPendingResources, rendering/RenderElement.cpp); and none of the three makes a style below `display: none`.
 //!
 //! - Counted: the styles that are made, and those that are looked at, after a restyle of everything.
 //! - Guarded: that each picture and each face that a restyle does bring is asked for, one that a pseudo-element has too, and what is in a menu once it opens.
@@ -27,7 +28,7 @@ const setup =
     \\  .pic { background-image: url(data:image/png;base64,AAAA) } .on * { outline-offset: 1px } .quote::before { content: "q" } .on .quote::before { color: red }
     \\  @font-face { font-family: Late; src: url(data:font/woff2;base64,AAAB) } @font-face { font-family: Menu; src: url(data:font/woff2;base64,AAAC) }
     \\  .on .p1 { background-image: url(data:image/png;base64,AAA1) } .on .p2::before { content: url(data:image/png;base64,AAA2) } .on .p3 { cursor: url(data:image/png;base64,AAA3), auto }
-    \\  .on .p4::first-line { background-image: url(data:image/png;base64,AAA4) } .on .late { font-family: Late } .m1 { background-image: url(data:image/png;base64,AAA5); font-family: Menu }
+    \\  .on .late { font-family: Late } .m1 { background-image: url(data:image/png;base64,AAA5); font-family: Menu }
     \\</style>`;
     \\globalThis.fill = (shown, hidden) => { document.body.innerHTML = '<p class=pic>x</p><p class=quote>y</p><nav style="display: none"><p class=m1>menu</p>' + '<p><i>z</i></p>'.repeat(hidden / 2) + '</nav>' + '<p><i>z</i></p>'.repeat(shown / 2); };
     \\globalThis.faces = () => [...document.fonts].filter((f) => f.status !== 'unloaded').map((f) => f.family).join();
@@ -106,6 +107,8 @@ fn whatItBrings() !void {
         const page = try Page.open();
         defer page.close();
         try page.run(setup);
+        // (A sheet that gives a ::first-line a picture has every block looked at: nobody makes the style of one because another rule is for it.)
+        try page.run("document.head.insertAdjacentHTML('beforeend', '<style>.on .p4::first-line { background-image: url(data:image/png;base64,AAA4) }</style>');");
         try page.run(filled);
         try page.run("document.body.insertAdjacentHTML('beforeend', '<p class=p1>1</p><p class=p2>2</p><p class=p3>3</p><p class=p4>4</p><p class=late>5</p>');");
         try rest(page);
@@ -124,4 +127,28 @@ fn whatItBrings() !void {
 
 test "each image and each face that a restyle brings is asked for, and what is in a menu once it opens" {
     try helpers.onFreshThread(whatItBrings);
+}
+
+/// An image that is asked for once the element is shown, with the style that it had: a slot's own child, when nothing is in the slot any more, and a child of a
+/// host, when a slot comes for it. (Texts and their fonts: bst598_shown_later_test.zig.)
+fn whatIsShownLater() !void {
+    for ([_]struct { before: []const u8, show: []const u8 }{
+        .{ .before = "host.attachShadow({ mode: 'open' }).innerHTML = '<style>.own { background-image: url(data:image/png;base64,AAA6) }</style><slot><p class=own>1</p></slot>'; host.append('in the slot'); getComputedStyle(host.shadowRoot.querySelector('.own')).color;", .show = "host.textContent = '';" },
+        .{ .before = "document.head.insertAdjacentHTML('beforeend', '<style>.own { background-image: url(data:image/png;base64,AAA6) }</style>'); host.innerHTML = '<p class=own>1</p>'; getComputedStyle(host.firstChild).color; host.attachShadow({ mode: 'open' });", .show = "host.shadowRoot.innerHTML = '<slot></slot>';" },
+    }) |way| {
+        errdefer std.debug.print("{s}\n", .{way.show});
+        const page = try Page.open();
+        defer page.close();
+        try page.run(setup ++ " fill(20, 0); document.body.insertAdjacentHTML('beforeend', '<div id=host></div>');");
+        try page.run(way.before);
+        try rest(page);
+        try testing.expectEqual(@as(usize, 1), try images(page));
+        try page.run(way.show);
+        try rest(page);
+        try testing.expectEqual(@as(usize, 2), try images(page));
+    }
+}
+
+test "an image is asked for once its element is shown with the style that it had" {
+    try helpers.onFreshThread(whatIsShownLater);
 }

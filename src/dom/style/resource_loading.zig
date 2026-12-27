@@ -633,8 +633,8 @@ pub const State = struct {
     /// were skipped and are shown now, or an animation gives it another value that it hands down.
     pub fn touch(self: *State, element: *runtime.Instance, below: bool) void {
         if (self.selecting or self.every_image and self.every_text) return;
-        // What is under it in the flat tree may be elsewhere in the document, where there are slots.
-        if (below and (instance_bridge.getNodeBase(self.document) orelse return).documentBits().shadow_trees_seen) return self.touchAll();
+        // What is under one of a shadow tree in the flat tree may be elsewhere in the document, for a slot has the children of the host.
+        if (below and (instance_bridge.getNodeBase(self.document) orelse return).documentBits().shadow_trees_seen and isInShadowTree(element)) return self.touchAll();
         const items = self.touched.items;
         if (items.len != 0) {
             // Script restyles one element over and over.
@@ -646,6 +646,18 @@ pub const State = struct {
             if (items.len == most_touched) return self.touchAll();
         }
         self.touched.append(self.allocator, .{ .element = element, .generation = runtime.SlabAllocator.generationOf(element), .below = below }) catch self.touchAll();
+    }
+
+    /// `slot` is given other nodes, or `node` came to a slot or went from one: what is in it may be shown now and was not, with the
+    /// style that it had, as in a details that is closed. Of a slot, the texts that are assigned to it, and its own children, which
+    /// stand in where nothing is.
+    pub fn slotChanged(self: *State, slot: *NodeBase) void {
+        self.touch(slot.registeredInstance() orelse return, slot.firstChild() != null);
+        self.invalidate();
+    }
+    pub fn slottedMoved(self: *State, node: *NodeBase) void {
+        if (!self.interested() or node.node_type != NodeBase.ELEMENT_NODE) return;
+        self.touch(node.registeredInstance() orelse return, true);
     }
 
     /// The style of `element`, or of a pseudo-element of it, was made again: `now` in the place of `was` (null: it had none). It is
@@ -1170,10 +1182,12 @@ pub fn sheetJoinedTree(document: *runtime.Instance, record: *@import("sheet.zig"
 /// An element that came is in the style update's walk, and is touched where
 /// its style is made. A text is in none (`State.textsChanged`); its new data
 /// comes by the style invalidation (invalidation.textChanged).
-pub fn childrenChanged(parent: *NodeBase, _: @import("../mutation.zig").ChildrenChange) bool {
+pub fn childrenChanged(parent: *NodeBase, change: @import("../mutation.zig").ChildrenChange) bool {
     if (!parent.is_connected and parent.node_type != NodeBase.DOCUMENT_NODE) return false;
     const state = (@import("invalidation.zig").engineOfNode(parent.getNodeDocument() orelse return false) orelse return false).resourceState() orelse return false;
     state.textsChanged(parent);
+    // One that is moved keeps its style, and is shown where it is now, perhaps, and was not; every style is made again for it.
+    if (change == .moved) state.touchAll();
     state.invalidate();
     return true;
 }
@@ -1183,7 +1197,8 @@ pub fn childrenChanged(parent: *NodeBase, _: @import("../mutation.zig").Children
 /// placeholder, and a details that is opened shows its contents.
 pub fn otherAttributeChanged(node: *NodeBase, document_node: *NodeBase, name: attribute_names.NameId) void {
     const state = (@import("invalidation.zig").engineOfNode(document_node) orelse return).resourceState() orelse return;
-    if (state.readsControls()) if (node.registeredInstance()) |element| state.touch(element, name == comptime attribute_names.comptimeLocalId("open"));
+    const opens = name == comptime attribute_names.comptimeLocalId("open");
+    if (state.readsControls() or opens and state.interested()) if (node.registeredInstance()) |element| state.touch(element, opens);
     state.invalidate();
 }
 
@@ -1384,6 +1399,11 @@ fn selectResourcesIn(state: *State, selection: *ResourceSelection, root: *NodeBa
         };
         if (!try selectElementResources(state, selection, node)) walk.passOver(node);
     }
+}
+
+fn isInShadowTree(element: *runtime.Instance) bool {
+    const node = instance_bridge.getNodeBase(element) orelse return false;
+    return @import("../retarget.zig").isShadowRoot(@import("../retarget.zig").rootOf(node));
 }
 
 pub fn isElementIn(node: *NodeBase, document: *runtime.Instance) bool {

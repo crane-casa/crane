@@ -11562,6 +11562,8 @@ pub const ResourceSelection = struct {
     /// fontStyleForText's check: whether a node or a DOM ancestor of it is a
     /// textarea.
     in_textarea: std.AutoHashMapUnmanaged(*NodeBase, bool) = .empty,
+    /// The last element that `showsTexts` said yes of: its texts are next.
+    shows_texts: ?*NodeBase = null,
     /// One walk's nodes, before its answer is known.
     chain: std.ArrayListUnmanaged(*NodeBase) = .empty,
     /// The styles the selection read: each resolution and each cached style
@@ -11723,7 +11725,8 @@ pub fn fontStyleForText(selection: ?*ResourceSelection, node: *NodeBase) Error!?
         .root, .none => return null,
     };
     // (What is rendered has nothing above it that is not: `isCssImageResourceOriginIn` holds for it too.)
-    if (!try renderedInFlatTree(selection, parent, .{ .delegates = true, .in_document = true })) return null;
+    const known = if (selection) |s| s.shows_texts != null and s.shows_texts == instance_bridge.getNodeBase(parent) else false;
+    if (!known and !try renderedInFlatTree(selection, parent, .{ .delegates = true, .in_document = true })) return null;
     ResourceSelection.noteRead(selection);
     const style = (try resolvedStyle(parent, null)) orelse return null;
     return if (contentsSkipped(parent, style)) null else held_style.hold(parent.ctx, style);
@@ -11732,7 +11735,9 @@ pub fn fontStyleForText(selection: ?*ResourceSelection, node: *NodeBase) Error!?
 /// Whether the element `node` is where `fontStyleForText` finds a style for a text: rendered in the flat tree, for all that the frames
 /// around its document are.
 pub fn showsTexts(selection: ?*ResourceSelection, node: *NodeBase) Error!bool {
-    return renderedInFlatTree(selection, instanceOf(node) orelse return false, .{ .delegates = true, .in_document = true });
+    const shows = try renderedInFlatTree(selection, instanceOf(node) orelse return false, .{ .delegates = true, .in_document = true });
+    if (selection) |s| s.shows_texts = if (shows) node else null;
+    return shows;
 }
 
 /// Q62's control probe: only a rendered control's displayed text and
@@ -11836,8 +11841,8 @@ pub fn slotAssignmentChanged(slot: *NodeBase, old: []const slot_helpers.NodeRef,
         for (list) |ref| designations.slotMoved(base, slot, ref.get() orelse continue);
     };
     if (engine.resourceState()) |resources| {
-        resources.touch(instance, false);
-        resources.invalidate();
+        resources.slotChanged(slot);
+        for ([_][]const slot_helpers.NodeRef{ old, new }) |list| for (list) |ref| resources.slottedMoved(ref.get() orelse continue);
     }
     // The nodes whose slot changed, and the slot (invalidation.
     // slotAssignmentChanged): Blink's SlotAssignment::RecalcAssignment marks
@@ -11874,16 +11879,14 @@ pub const SlotChange = struct {
     /// `document`: the node document of `slot`. Null where it has no style engine.
     pub fn begin(slot: *NodeBase, document: *NodeBase) ?SlotChange {
         const engine = invalidation.engineOfNode(document) orelse return null;
-        if (engine.resourceState()) |resources| {
-            if (slot.registeredInstance()) |instance| resources.touch(instance, false);
-            resources.invalidate();
-        }
+        if (engine.resourceState()) |resources| resources.slotChanged(slot);
         const auto = element_data.mayHaveNamed(slot, &dir_attribute) and isAutoDirection(instanceOf(slot) orelse return null);
         return .{ .engine = engine, .document = document, .slot = slot, .whole = auto or !invalidation.slotChanged(slot, document) };
     }
 
     pub fn moved(self: *SlotChange, node: *NodeBase) void {
         designations.slotMoved(self.document, self.slot, node);
+        if (self.engine.resourceState()) |resources| resources.slottedMoved(node);
         if (!self.whole and !invalidation.slottedMoved(node, self.document)) self.whole = true;
     }
 
