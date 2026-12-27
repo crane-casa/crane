@@ -668,6 +668,21 @@ pub fn raiseMemoryLimitCallback(isolate: *ffi.Isolate) void {
     memory_limit.raiseAbove(isolate, &record.memory_limit, record, memoryLimitAgentOf);
 }
 
+/// [memory_limit] The heap of `isolate`'s agent is looked at when its script
+/// goes on (memory_limit.zig `Callback.scriptGoesOn`): V8 runs an interrupt at
+/// the script's next check, before the script has asked for anything more. On
+/// the agent's thread, from inside a collection too. The interrupt finds the
+/// agent by its isolate, for the record goes before the isolate's last script
+/// has run.
+pub fn lookWhenScriptGoesOn(isolate: *ffi.Isolate) void {
+    ffi.v8_Isolate_RequestInterrupt(isolate, scriptGoesOn, null);
+}
+
+fn scriptGoesOn(isolate: *ffi.Isolate, _: ?*anyopaque) callconv(.c) void {
+    const record = callbackRecordOf(isolate) orelse return;
+    memory_limit.Callback(memoryLimitAgentOf).scriptGoesOn(record);
+}
+
 /// The agent's teardown holds (engine.deferTeardowns); null for an isolate
 /// createAgent did not make, which then holds nothing. Called on the agent's
 /// own thread only.

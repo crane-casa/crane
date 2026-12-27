@@ -3401,22 +3401,57 @@ static constexpr CraneSandboxPageOps kSandboxPageOps = {
 /// NEVER deleted (g_platform.sandbox_allocator says why), so every pointer to
 /// it stays valid: an isolate's ArrayBuffer allocator, a BackingStore freed
 /// after its isolate, V8's own sandbox record.
+///
+/// Two kinds of block come out of it, and V8 tells them apart itself, by the
+/// interface that it asks through:
+///
+/// - v8::Allocator, these methods: what V8 needs for ITSELF - the digits of a
+///   BigInt (src/execution/isolate.cc BigIntPlatform), the matches of an
+///   expression with many groups, a new isolate's caches, the budgets of a
+///   WebAssembly instance (src/sandbox/sandbox-malloc.h). It has no way to go
+///   on without one: it ends the process, every page in it.
+/// - ArrayBuffer::Allocator (CraneArrayBufferAllocator): a page's buffers. One
+///   that is refused is script's RangeError.
+///
+/// So buffers have `kMaxReservation` and no more, and when they have used all
+/// of it V8's own blocks come out of a second range, `kOwnReservation`, that no
+/// buffer is given: a page with 8 GB of buffers, which are only addresses while
+/// nobody writes into them, ended the browser with one division of BigInts, its
+/// own or another tab's (GitHub #1955). One buffer is V8's own need: that of a
+/// typed array of at most 64 bytes, which V8 keeps in its heap until its buffer
+/// is asked for, and then JSTypedArray::GetBuffer has no error to give either.
+/// It is what asks for so few bytes that need not be zero. It has at most half
+/// of the second range, 16 million of them; each has over 200 bytes in V8's
+/// heap besides, of which all agents have 4 GB, so that an agent's heap is full
+/// first. Whatever else asks through the buffers' interface is refused.
+///
+/// Both ranges are addresses in the sandbox's reservation (1 TB, all Browsers
+/// of a process share one), and nothing of them is memory before a block is
+/// used. When the second is used up too, V8 ends the process as before: that
+/// takes 2 GB of V8's own blocks at one time.
 class CraneInSandboxAllocator final : public v8::Allocator {
  public:
     CraneInSandboxAllocator() = default;
     CraneInSandboxAllocator(const CraneInSandboxAllocator&) = delete;
     CraneInSandboxAllocator& operator=(const CraneInSandboxAllocator&) = delete;
 
-    void* Allocate(size_t size) override {
+    /// Who a block is for (above).
+    enum class For { kV8, kBuffer, kSmallTypedArray };
+
+    void* Allocate(size_t size) override { return Allocate(size, For::kV8); }
+
+    void* Allocate(size_t size, For whom) {
         bool zeroed = false;
-        void* block = AllocateBlock(size, &zeroed);
+        void* block = AllocateBlock(size, &zeroed, whom);
         if (block && !zeroed) memset(block, 0, size);
         return block;
     }
 
-    void* AllocateUninitialized(size_t size) override {
+    void* AllocateUninitialized(size_t size) override { return AllocateUninitialized(size, For::kV8); }
+
+    void* AllocateUninitialized(size_t size, For whom) {
         bool zeroed = false;
-        return AllocateBlock(size, &zeroed);
+        return AllocateBlock(size, &zeroed, whom);
     }
 
     void* AllocateUninitializedOrCrash(size_t size) override {
@@ -3429,12 +3464,16 @@ class CraneInSandboxAllocator final : public v8::Allocator {
         return block;
     }
 
-    void Free(void* block) override {
+    void Free(void* block) override { Free(block, For::kV8); }
+
+    void Free(void* block, For whom) {
         if (!block) return;
         std::lock_guard<std::mutex> guard(mutex_);
         // After V8's end the sandbox's memory is gone with every block in it.
         if (ended_) return;
-        crane_SandboxAllocator_free(state_, block);
+        const bool own = own_state_ && reinterpret_cast<uintptr_t>(block) - own_base_ < own_size_;
+        if (own && whom != For::kV8) own_buffers_--;
+        crane_SandboxAllocator_free(own ? own_state_ : state_, block);
     }
 
     /// V8 is about to end (V8::Dispose frees the sandbox's whole reservation):
@@ -3446,11 +3485,13 @@ class CraneInSandboxAllocator final : public v8::Allocator {
         ended_ = true;
     }
 
-    /// The allocator's figures; false before its first allocation.
-    bool Stats(CraneSandboxAllocatorStats* out) {
+    /// The allocator's figures, or those of the range that is V8's own; false
+    /// before its first allocation, and with no such range.
+    bool Stats(CraneSandboxAllocatorStats* out, bool own = false) {
         std::lock_guard<std::mutex> guard(mutex_);
-        if (!state_) return false;
-        crane_SandboxAllocator_stats(state_, out);
+        CraneSandboxAllocatorState* state = own ? own_state_ : state_;
+        if (!state) return false;
+        crane_SandboxAllocator_stats(state, out);
         return true;
     }
 
@@ -3458,48 +3499,72 @@ class CraneInSandboxAllocator final : public v8::Allocator {
     void ReleaseRetained() {
         std::lock_guard<std::mutex> guard(mutex_);
         if (state_ && !ended_) crane_SandboxAllocator_releaseRetained(state_);
+        if (own_state_ && !ended_) crane_SandboxAllocator_releaseRetained(own_state_);
     }
 
- private:
     /// The reservation: 8 GiB of the sandbox's address space, halved down to
     /// 1 GiB while the sandbox has no room - V8's default allocator's sizes
     /// (DefaultInSandboxAllocator::LazyInitialize), so the largest
     /// ArrayBuffer is what it was.
     static constexpr size_t kMaxReservation = size_t{8} << 30;
+    /// The most bytes of a typed array that V8 keeps in its heap until its
+    /// buffer is asked for (JSTypedArray::kMaxSizeInHeap; js-array-buffer.h).
+    static constexpr size_t kMaxOnHeapTypedArray = 64;
+
+ private:
     static constexpr size_t kMinReservation = size_t{1} << 30;
+    /// The range that no buffer is given but a small typed array's.
+    static constexpr size_t kOwnReservation = size_t{2} << 30;
+    static constexpr size_t kMinOwnReservation = size_t{64} << 20;
     /// sandbox_allocator.zig chunk_size: the reservation's alignment.
     static constexpr size_t kChunkSize = size_t{1} << 20;
 
-    void* AllocateBlock(size_t size, bool* zeroed) {
+    void* AllocateBlock(size_t size, bool* zeroed, For whom) {
         std::lock_guard<std::mutex> guard(mutex_);
         if (ended_) return nullptr;
-        if (!state_ && !Reserve()) return nullptr;
-        return crane_SandboxAllocator_allocate(state_, size, zeroed);
+        if (!state_ && !ReserveAll()) return nullptr;
+        if (void* block = crane_SandboxAllocator_allocate(state_, size, zeroed)) return block;
+        if (whom == For::kBuffer || !own_state_) return nullptr;
+        if (whom == For::kSmallTypedArray && own_buffers_ >= own_size_ / 2 / CraneInSandboxAllocator::kMaxOnHeapTypedArray) return nullptr;
+        void* block = crane_SandboxAllocator_allocate(own_state_, size, zeroed);
+        if (block && whom == For::kSmallTypedArray) own_buffers_++;
+        return block;
     }
 
-    /// Reserve the range, inaccessible, on the first allocation (as V8's
-    /// default does): nothing is committed until a block is asked for.
-    bool Reserve() {
-        VirtualAddressSpace* space = V8::GetSandboxAddressSpace();
-        size_t size = kMaxReservation;
+    /// Reserve both ranges, inaccessible, on the first allocation (as V8's
+    /// default does its one): nothing is committed until a block is asked for.
+    /// The second while there is room for it, and not when it is needed.
+    bool ReserveAll() {
         uintptr_t base = 0;
-        while (size >= kMinReservation) {
-            base = space->AllocatePages(VirtualAddressSpace::kNoHint, size, kChunkSize, PagePermissions::kNoAccess);
-            if (base) break;
-            size /= 2;
-        }
-        if (!base) return false;
-        state_ = crane_SandboxAllocator_create(space, &kSandboxPageOps, base, size, space->page_size());
-        if (!state_) {
-            space->FreePages(base, size);
-            return false;
-        }
+        size_t size = 0;
+        state_ = Reserve(kMaxReservation, kMinReservation, &base, &size);
+        if (!state_) return false;
+        own_state_ = Reserve(kOwnReservation, kMinOwnReservation, &own_base_, &own_size_);
         return true;
+    }
+
+    /// A range of `most` bytes, halved down to `least` while the sandbox has no
+    /// room, and the allocator over it; null with none.
+    static CraneSandboxAllocatorState* Reserve(size_t most, size_t least, uintptr_t* base, size_t* size) {
+        VirtualAddressSpace* space = V8::GetSandboxAddressSpace();
+        for (*size = most; *size >= least; *size /= 2) {
+            *base = space->AllocatePages(VirtualAddressSpace::kNoHint, *size, kChunkSize, PagePermissions::kNoAccess);
+            if (*base) break;
+        }
+        if (!*base) return nullptr;
+        CraneSandboxAllocatorState* state = crane_SandboxAllocator_create(space, &kSandboxPageOps, *base, *size, space->page_size());
+        if (!state) space->FreePages(*base, *size);
+        return state;
     }
 
     std::mutex mutex_;
     /// The chunk records (Zig, outside the sandbox). Never destroyed.
     CraneSandboxAllocatorState* state_ = nullptr;
+    /// The range that is V8's own, and how many blocks of it are buffers.
+    CraneSandboxAllocatorState* own_state_ = nullptr;
+    uintptr_t own_base_ = 0;
+    size_t own_size_ = 0;
+    size_t own_buffers_ = 0;
     bool ended_ = false;
 };
 
@@ -3514,10 +3579,15 @@ class CraneArrayBufferAllocator final : public ArrayBuffer::Allocator {
     explicit CraneArrayBufferAllocator(CraneInSandboxAllocator* memory)
         : memory_(memory), v8_default_(ArrayBuffer::Allocator::NewDefaultAllocator()) {}
 
-    void* Allocate(size_t length) override { return memory_->Allocate(length); }
-    void* AllocateUninitialized(size_t length) override { return memory_->AllocateUninitialized(length); }
-    void Free(void* data, size_t) override { memory_->Free(data); }
-    size_t MaxAllocationSize() const override { return v8_default_->MaxAllocationSize(); }
+    void* Allocate(size_t length) override { return memory_->Allocate(length, CraneInSandboxAllocator::For::kBuffer); }
+    void* AllocateUninitialized(size_t length) override {
+        const bool small = length <= CraneInSandboxAllocator::kMaxOnHeapTypedArray;
+        return memory_->AllocateUninitialized(length, small ? CraneInSandboxAllocator::For::kSmallTypedArray : CraneInSandboxAllocator::For::kBuffer);
+    }
+    void Free(void* data, size_t) override { memory_->Free(data, CraneInSandboxAllocator::For::kBuffer); }
+    /// No buffer can have more: V8 refuses a larger one at once, and collects the whole heap four times and more
+    /// before it gives up one that this allocator refuses (src/heap/heap.cc AllocateExternalBackingStore).
+    size_t MaxAllocationSize() const override { return std::min(CraneInSandboxAllocator::kMaxReservation, v8_default_->MaxAllocationSize()); }
     /// The sandbox's page allocator, for the stores V8 maps itself
     /// (resizable buffers, wasm memories): V8's own default's answer.
     PageAllocator* GetPageAllocator() override { return v8_default_->GetPageAllocator(); }
@@ -3549,6 +3619,18 @@ bool v8_test_SandboxAllocator_Stats(void* out) {
 #ifdef V8_ENABLE_SANDBOX
     if (!g_platform.started.load(std::memory_order_acquire) || !g_platform.sandbox_allocator) return false;
     return g_platform.sandbox_allocator->Stats(static_cast<CraneSandboxAllocatorStats*>(out));
+#else
+    (void)out;
+    return false;
+#endif
+}
+
+/// tests/v8: the figures of the range of it that is for what V8 needs for
+/// itself, and not for buffers.
+bool v8_test_SandboxAllocator_OwnStats(void* out) {
+#ifdef V8_ENABLE_SANDBOX
+    if (!g_platform.started.load(std::memory_order_acquire) || !g_platform.sandbox_allocator) return false;
+    return g_platform.sandbox_allocator->Stats(static_cast<CraneSandboxAllocatorStats*>(out), true);
 #else
     (void)out;
     return false;
