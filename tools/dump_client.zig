@@ -293,14 +293,16 @@ const Run = struct {
     fn ready(self: *Run, page: *Page, until: browser_cli.WaitUntil, wanted: ?[]const u8) !bool {
         if (page.session.len == 0 or page.failure != null) return true;
         if (page.coming.len != 0) return false;
-        const milestone: Milestone = switch (until) {
-            .load => .load,
-            .domcontentloaded => .DOMContentLoaded,
-            .networkidle => .networkIdle,
-        };
-        if (!page.reached.contains(milestone) and !page.reached.contains(.load)) return false;
-        // (The window's own about:blank asks the network for nothing, and so nobody says that it is idle.)
-        if (milestone == .networkIdle and !page.reached.contains(.networkIdle) and !std.mem.eql(u8, page.requested, "about:blank")) return false;
+        // One that asks for no page shows the window's own document, which is there.
+        if (!std.mem.eql(u8, page.requested, "about:blank")) {
+            const milestone: Milestone = switch (until) {
+                .load => .load,
+                .domcontentloaded => .DOMContentLoaded,
+                .networkidle => .networkIdle,
+            };
+            if (!page.reached.contains(milestone) and !page.reached.contains(.load)) return false;
+            if (milestone == .networkIdle and !page.reached.contains(.networkIdle)) return false;
+        }
         const selector = wanted orelse return true;
         if (page.matches) return true;
         const answer = self.ask(page, "Runtime.evaluate", try self.print("{{\"returnByValue\":true,\"expression\":{s}}}", .{try self.quoted(try self.print("document.querySelector({s}) !== null", .{try self.quoted(selector)}))})) catch |err| return if (err == error.PageCrashed) true else err;

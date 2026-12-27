@@ -62,6 +62,9 @@ pub const Options = struct {
 pub const Error = error{
     /// `init` ran already, or is running on another thread.
     ProcessAlreadyStarted,
+    /// It was started for a browser whose pages are other processes (Options.runs_pages): there
+    /// is no engine for a Browser here.
+    RunsNoPages,
     /// `deinit` ran: V8 cannot start its platform twice in one process.
     ProcessEnded,
     /// The platform's process-wide start failed
@@ -169,7 +172,7 @@ pub const Process = struct {
         // The UA style sheet's rule sets, which every Browser reads (dom.style;
         // ruling Q2 of the style design).
         if (options.runs_pages) @import("dom").style.ua_sheet.build();
-        process_start.finish(start.taken);
+        if (options.runs_pages) process_start.finish(start.taken) else process_start.finishWithoutEngine();
         return .{ .snapshot = start.owned, .runs_pages = options.runs_pages };
     }
 
@@ -195,7 +198,7 @@ pub const Process = struct {
     /// then stays started until it exits - its snapshot is never freed.
     pub fn ensureStarted(options: Options) Error!void {
         switch (process_start.get().phase) {
-            .running => return,
+            .running => return if (process_start.get().has_no_engine) error.RunsNoPages,
             .ended => return error.ProcessEnded,
             .not_started, .starting => {},
         }
