@@ -315,7 +315,7 @@ fn besideItem(asked: *const Asked, it: *const box_picture.Asked) Error!void {
         const high: f32 = @floatCast(natural.height orelse em);
         const box = it.box.border;
         // (On the baseline, and as far from the item as in Chrome and Safari.)
-        const baseline = box.y + @as(f32, @floatCast(@round(em * 0.9)));
+        const baseline = it.box.whole.y;
         const x = if (it.style.keyword(.direction) == .rtl) box.x + 7 else box.x - 7 - wide;
         return image.draw(it, .of(x, baseline - high, wide, high));
     };

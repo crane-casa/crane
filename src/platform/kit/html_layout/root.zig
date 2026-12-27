@@ -1161,7 +1161,9 @@ pub const Layout = struct {
     pub fn displayList(self: *Layout, document: LayoutNode, canvas: platform.Rect, to: *platform.display_list.Builder) platform.Error!bool {
         const doc = self.ensure(document) orelse return false;
         const src = self.source orelse return false;
-        if (src.paint == null or doc.tree.root == box_tree.none) return false;
+        if (src.paint == null) return false;
+        // (A document whose element is gone, or not displayed, shows its white canvas.)
+        if (doc.tree.root == box_tree.none) return true;
         self.bringOrder(document, &doc.tree) catch return error.OutOfMemory;
         // (What it takes is let go of with the picture: a page's fonts are open in it.)
         var arena: std.heap.ArenaAllocator = .init(self.allocator);

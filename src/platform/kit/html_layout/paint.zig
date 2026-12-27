@@ -49,6 +49,8 @@ pub const Painter = struct {
     /// What the commands that come are under now, the outermost first.
     held: std.ArrayList(Held) = .empty,
     /// Those that are to be painted yet (`outlinesBefore`), the ones of the innermost layer last.
+    /// The blocks whose contents are not painted yet (`replacedBefore`).
+    replaced_blocks: std.ArrayList(Outlined) = .empty,
     outlines: std.ArrayList(Outlined) = .empty,
     /// Writes the letters, on the same list.
     text: text_writer.Writer,
@@ -92,13 +94,47 @@ pub const Painter = struct {
         _ = try self.ask(root, .canvas, self.canvas, .{ .whole = try self.placeOf(root) });
         const last = try self.lastCells(order);
         for (order, 0..) |index, at| {
+            try self.replacedBefore(index);
             try self.outlinesBefore(index);
             try self.one(index);
             // The borders that two cells share are over the backgrounds of both, and under what is in them.
             if (last.get(at)) |table| try self.tableEdges(table);
         }
+        try self.replacedBefore(null);
         try self.outlinesBefore(null);
         try self.close(0);
+    }
+
+    /// What is in a block that is a replaced element - a picture, a frame - is painted with the texts, and over the backgrounds of the blocks behind it (CSS 2.2 E.2 step 7): before `next`, the first
+    /// of those in the same layer, or what is behind all of the layer.
+    fn replacedBefore(self: *Painter, next: ?Index) Error!void {
+        while (self.replaced_blocks.getLastOrNull()) |last| {
+            if (next) |index| if (self.isBefore(index, last.layer) and !self.isInFront(index, last.layer)) return;
+            var from = self.replaced_blocks.items.len;
+            while (from > 0 and self.replaced_blocks.items[from - 1].layer == last.layer) from -= 1;
+            for (self.replaced_blocks.items[from..]) |block| {
+                try self.open(try self.under(block.box));
+                try self.replacedContents(block.box);
+            }
+            self.replaced_blocks.items.len = from;
+        }
+    }
+
+    /// Whether `index` is a text of `layer`, or something else on a line of it, and in no float.
+    fn isInFront(self: *const Painter, index: Index, layer: Index) bool {
+        const tree = self.tree;
+        const box = tree.get(index);
+        if (box.kind != .text and box.kind != .inline_box and box.kind != .atomic_inline) return false;
+        var at = index;
+        while (at != layer and at != box_tree.none) : (at = tree.get(at).parent) {
+            if (tree.get(at).out_of_flow.isFloat() or hit_test.layerOf(tree, at) != null) return false;
+        }
+        return true;
+    }
+
+    fn replacedContents(self: *Painter, index: Index) Error!void {
+        try self.decorate(index, .contents);
+        if (self.tree.get(index).replaced.isControl()) try self.controlText(index);
     }
 
     /// The outlines of what is painted in one layer (hit_test.zig `layerOf`) are over all of that, and under the layers in it whose `z-index` is not less than 0, as in Chrome, Firefox and WebKit:
@@ -197,8 +233,8 @@ pub const Painter = struct {
             }
         }
         if (box.replaced != .no) {
-            try self.decorate(index, .contents);
-            if (box.replaced.isControl()) try self.controlText(index);
+            const waits = box.out_of_flow == .no and box.isBlockLevel() and hit_test.layerOf(self.tree, index) == null and box.parent != box_tree.none and !self.tree.get(box.parent).isItemContainer();
+            if (waits) try self.replaced_blocks.append(self.scratch(), .{ .box = index, .layer = self.layerAround(index) }) else try self.replacedContents(index);
         }
         const nowhere: Rect = .{};
         if (try self.ask(index, .has_outline, nowhere, .{ .whole = nowhere }) != 0) try self.outlines.append(self.scratch(), .{ .box = index, .layer = self.layerAround(index) });
@@ -246,8 +282,9 @@ pub const Painter = struct {
             return self.cutOut(index, try self.ask(index, part, place, .{ .whole = place, .gap = gap }));
         }
         const on_lines = box.kind == .inline_box;
-        const pieces = try fragments.placesOf(self.tree, self.frame, index, self.scratch());
-        const shown = if (on_lines) self.tree.shownFragments(index).len else pieces.len;
+        var pieces = try fragments.placesOf(self.tree, self.frame, index, self.scratch());
+        var shown = if (on_lines) self.tree.shownFragments(index).len else pieces.len;
+        if (on_lines and self.tree.line_areas.count() != 0 and self.tree.line_areas.contains(index)) pieces = try self.withoutBlocks(index, pieces, &shown);
         var length: f64 = 0;
         for (pieces) |piece| length += if (on_lines) piece.width else piece.height;
         // (From right to left the first line's piece is the row's right end: CSS Fragmentation 3 5.4, "in the direction of the containing block".)
@@ -263,6 +300,45 @@ pub const Painter = struct {
             const is_last = i + 1 == pieces.len;
             try self.cutOut(index, try self.ask(index, part, piece, .{ .whole = whole, .begins = if (is_turned) is_last else is_first, .ends = if (is_turned) is_first else is_last, .on_lines = on_lines }));
         }
+    }
+
+    /// `pieces` of inline box `index` without those that are around the blocks in it: "the line boxes before the break and after the break are enclosed in anonymous block boxes, and the
+    /// block-level box becomes a sibling of those anonymous boxes" (CSS 2 9.2.1.1), so nothing of the inline box is seen there, though a script is told of them. `shown` counts what is left too.
+    noinline fn withoutBlocks(self: *Painter, index: Index, pieces: []Rect, shown: *usize) Error![]Rect {
+        const tree = self.tree;
+        var rows: std.ArrayList([2]f64) = .empty;
+        var at = tree.get(index).first_child;
+        walk: while (at != box_tree.none) {
+            const box = tree.get(at);
+            if (box.kind == .inline_box and box.first_child != box_tree.none) {
+                at = box.first_child;
+                continue;
+            }
+            if (box.out_of_flow == .no and box.isBlockLevel()) {
+                const place = try self.placeOf(at);
+                try rows.append(self.scratch(), .{ place.y, place.height });
+            }
+            while (tree.get(at).next_sibling == box_tree.none) {
+                at = tree.get(at).parent;
+                if (at == index) break :walk;
+            }
+            at = tree.get(at).next_sibling;
+        }
+        var count: usize = 0;
+        var left = shown.*;
+        for (pieces, 0..) |piece, i| {
+            const is_around = for (rows.items) |row| {
+                if (@abs(row[0] - piece.y) < 0.01 and @abs(row[1] - piece.height) < 0.01) break true;
+            } else false;
+            if (is_around) {
+                if (i < shown.*) left -= 1;
+                continue;
+            }
+            pieces[count] = piece;
+            count += 1;
+        }
+        shown.* = left;
+        return pieces[0..count];
     }
 
     /// Closes what the source left open: the letters of the box cut out what it painted there (`background-clip: text`).
@@ -488,13 +564,15 @@ pub const Painter = struct {
         const box = self.tree.get(index);
         const border = box.border();
         const is_turned = style.direction == .rtl;
-        const start = if (is_turned) place.x + place.width - border[1] - box.padding[1] else place.x + border[3] + box.padding[3];
+        // "The marker box is outside the principal block box" (CSS 2 12.5.1): beside its border, in the three browsers.
+        const start = if (is_turned) place.x + place.width else place.x;
         const font: text_metrics.Font = .of(style);
         const baseline = try self.firstBaseline(index) orelse place.y + border[0] + box.padding[0] + style_mod.leadingAbove(style_mod.lineHeight(style, font) - font.ascent() - font.descent()) + font.ascent();
         const text = try self.scratch().dupe(u8, reader.text(node));
         if (text.len == 0) {
             const at: Rect = .{ .x = start, .y = baseline - font.ascent(), .height = font.ascent() + font.descent() };
-            _ = try self.askOf(node, .{ .part = .marker, .box = at, .whole = at, .viewport = self.window() });
+            // (`whole`: its baseline.)
+            _ = try self.askOf(node, .{ .part = .marker, .box = at, .whole = .{ .x = start, .y = @round(baseline) }, .viewport = self.window() });
             return;
         }
         var look: platform.TextLook = .{};
