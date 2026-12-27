@@ -114,6 +114,14 @@ pub const PermissionChannel = struct {
         store.replace(key, entries.overrides, entries.answered);
     }
 
+    /// Every change of what is said for `key` that the browser's process has said by now has been
+    /// heard here: the thread waits for its word, which comes behind them.
+    pub fn catchUp(self: *PermissionChannel, key: []const u8) void {
+        var arena: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena.deinit();
+        _ = self.channel.ask(.permissions, FromPage, .{ .ask = key }, Entries, arena.allocator()) catch return;
+    }
+
     pub fn answer(self: *PermissionChannel, key: []const u8, descriptor: types.PermissionDescriptor, state: types.PermissionState) void {
         _ = self.channel.tell(.permissions, FromPage, .{ .answer = .{ .key = key, .descriptor = .of(descriptor), .state = state } });
     }
