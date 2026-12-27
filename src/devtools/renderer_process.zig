@@ -22,7 +22,6 @@ const messages = @import("renderer_messages.zig");
 const outbound = @import("outbound.zig");
 const dispatch = @import("dispatch.zig");
 const protocol = @import("protocol/root.zig");
-const cookiestore = @import("cookiestore");
 const ids = @import("ids.zig");
 const host_bridge = @import("host_bridge.zig");
 const browser_side = @import("browser_side.zig");
@@ -95,7 +94,7 @@ fn live(allocator: Allocator, stream: platform.PageChannel, own_process: bool, h
     defer channel.release();
     const nobody: *outbound.Outbound = try .create(allocator);
     errdefer nobody.release();
-    var self: RendererProcess = .{ .allocator = allocator, .channel = channel, .settings = .init(allocator), .nobody = nobody, .own_process = own_process, .hooks = hooks, .away = try RendererProcess.askingEnds(allocator, channel) };
+    var self: RendererProcess = .{ .allocator = allocator, .channel = channel, .settings = .init(allocator), .nobody = nobody, .own_process = own_process, .hooks = hooks, .away = try .create(allocator, channel) };
     // The system takes a process's memory back, all of it at once.
     defer if (!own_process) self.deinit();
     channel.listen(.process, .{ .context = &self, .heard = RendererProcess.started });
@@ -110,7 +109,7 @@ const RendererProcess = struct {
     own_process: bool,
     hooks: Hooks,
     /// What its Browser asks for what the pages of a browser context share.
-    away: browser.BrowserConfig.Away,
+    away: browser.shared_state.Away,
     /// What the first message said, for the process's life.
     settings: std.heap.ArenaAllocator,
     /// The connection that a session's link here has: nothing is ever written to it
@@ -131,13 +130,6 @@ const RendererProcess = struct {
     workers: std.AutoArrayHashMapUnmanaged(u64, *WorkerRelay) = .empty,
     workers_lock: std.Io.Mutex = .init,
 
-    /// The asking ends of what the browser's process has. Before `channel` runs.
-    fn askingEnds(allocator: Allocator, channel: *ipc.Channel) Allocator.Error!browser.BrowserConfig.Away {
-        const cookies: *cookiestore.CookieChannel = try .create(allocator, channel);
-        errdefer cookies.destroy();
-        return .{ .cookies = cookies, .network = try .create(allocator, channel) };
-    }
-
     /// For a process that goes on (`serve` in a test): the Browser ends, and its record.
     fn deinit(self: *RendererProcess) void {
         if (self.side) |side| browser_side.uninstallAndWaitAborting(side, 0, null);
@@ -156,8 +148,7 @@ const RendererProcess = struct {
         if (self.fetches) |fetches| fetches.release();
         self.nobody.release();
         // The Browser has ended, and the channel runs no more.
-        self.away.network.destroy();
-        self.away.cookies.destroy();
+        self.away.destroy();
         self.settings.deinit();
     }
 

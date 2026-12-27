@@ -104,8 +104,8 @@ pub const RemoteRenderer = struct {
     /// The browser context's: what its pages share is asked of it here. A reference,
     /// which outlives the channel's thread.
     profile: *browser.Profile,
-    /// The reading ends of what the page's process asks, there while the channel runs.
-    relayed: Relayed,
+    /// The answering ends of what the page's process asks, there while the channel runs.
+    relays: browser.shared_state.Relays,
     reader: ?platform.Thread = null,
     /// The browser ends it: whatever its process does from here on is no crash.
     ends: std.atomic.Value(bool) = .init(false),
@@ -122,25 +122,6 @@ pub const RemoteRenderer = struct {
     /// channel's thread's.
     workers: std.AutoArrayHashMapUnmanaged(u64, *WorkerRelay) = .empty,
     markers: std.AutoArrayHashMapUnmanaged(u64, *std.atomic.Value(bool)) = .empty,
-
-    const Relayed = struct {
-        cookies: *cookiestore.CookieRelay,
-        network: *fetch.network.NetworkRelay,
-
-        /// Before `channel` runs.
-        fn create(allocator: Allocator, profile: *browser.Profile, channel: *ipc.Channel) !Relayed {
-            const jar = try profile.scope.of(cookiestore.CookieJar);
-            const jar_relay: *cookiestore.CookieRelay = try .create(allocator, jar, channel);
-            errdefer jar_relay.destroy();
-            return .{ .cookies = jar_relay, .network = try .create(try profile.scope.of(fetch.network.NetworkContext), jar, channel) };
-        }
-
-        /// Once it runs no more.
-        fn destroy(self: Relayed) void {
-            self.network.release();
-            self.cookies.destroy();
-        }
-    };
 
     const Waiting = struct {
         /// A reference.
@@ -173,8 +154,8 @@ pub const RemoteRenderer = struct {
             return err;
         };
         errdefer channel.release();
-        const relayed: Relayed = try .create(allocator, profile, channel);
-        errdefer relayed.destroy();
+        const relays: browser.shared_state.Relays = try .create(allocator, profile, channel);
+        errdefer relays.destroy();
         // It never ran: whoever listens on it hears that it is over.
         errdefer {
             channel.close();
@@ -182,11 +163,11 @@ pub const RemoteRenderer = struct {
         }
         profile.retain();
         errdefer profile.release();
-        self.* = .{ .allocator = allocator, .side = side.retain(), .token = side.token, .process = process.id, .channel = channel, .profile = profile, .relayed = relayed };
+        self.* = .{ .allocator = allocator, .side = side.retain(), .token = side.token, .process = process.id, .channel = channel, .profile = profile, .relays = relays };
         errdefer side.release();
         // (Its reference is made with the thread, below.)
-        relayed.network.watcher = .{ .context = self, .sent = NetworkTold.sent, .answered = NetworkTold.answered, .release = NetworkTold.release };
-        errdefer relayed.network.watcher = null;
+        relays.network.watcher = .{ .context = self, .sent = NetworkTold.sent, .answered = NetworkTold.answered, .release = NetworkTold.release };
+        errdefer relays.network.watcher = null;
         channel.listen(.devtools, .{ .context = self, .heard = heard });
         // It is there before the process looks: the channel holds it.
         if (!channel.tell(.process, messages.Start, .{
@@ -205,7 +186,7 @@ pub const RemoteRenderer = struct {
     fn readerMain(context: ?*anyopaque) callconv(.c) void {
         const self: *RemoteRenderer = @ptrCast(@alignCast(context.?));
         self.channel.run();
-        self.relayed.destroy();
+        self.relays.destroy();
         // Its end of the channel is closed. As a rule it is dead; one that is not - it
         // said what is no message, it does not read - is ended now.
         platform.killPageProcess(self.process);
