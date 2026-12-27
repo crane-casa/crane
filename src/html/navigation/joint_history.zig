@@ -1100,6 +1100,7 @@ pub const JointHistory = struct {
     /// HTML "apply the history step" step 20: the traversable's current
     /// session history step becomes `step`.
     pub fn setCurrentStep(self: *JointHistory, step: u32) void {
+        self.entries.version += 1;
         self.current_step = step;
     }
 
@@ -1140,6 +1141,7 @@ pub const JointHistory = struct {
     /// entry is the one at that step again. Nothing when that apply is not
     /// the running one (another item's, or settled).
     pub fn endApply(self: *JointHistory, token: u64) void {
+        self.entries.version += 1;
         if (!self.isApplying(token)) return;
         var apply = self.apply.?;
         self.apply = null;
@@ -1180,6 +1182,7 @@ pub const JointHistory = struct {
     /// step has it: the traversal changed another frame too, and that one's page has
     /// come or is late as well; or when another apply runs.
     fn stays(self: *JointHistory, navigable: u64) bool {
+        self.entries.version += 1;
         const shown = self.lateEntry(navigable) orelse return false;
         const now = self.entryAt(navigable, self.current_step) orelse return false;
         if (now == shown) return true;
@@ -1259,6 +1262,7 @@ pub const JointHistory = struct {
     /// their targets are active (lane nav2 C1's behaviour for this case;
     /// tests/html/navigation/nav2_apply_history_step_test.zig pins it).
     fn settleApply(self: *JointHistory) void {
+        self.entries.version += 1;
         var apply = self.apply orelse return;
         const left = self.current_step;
         self.apply = null;
@@ -1343,6 +1347,12 @@ pub const JointHistory = struct {
         return self.entryById(kept.entry);
     }
 
+    /// `history.scrollRestoration` of `entry`, one of this history's.
+    pub fn setScrollRestoration(self: *JointHistory, entry: *Entry, manual: bool) void {
+        self.entries.version += 1;
+        entry.scroll_restoration_manual = manual;
+    }
+
     /// "Save persisted state" (HTML 7.4.6.5 step 1) to the entry `navigable`
     /// shows: its scroll position data becomes (`x`, `y`). Run before its
     /// document is unloaded, and as a same-document navigation leaves the entry - the URL and history update
@@ -1351,6 +1361,7 @@ pub const JointHistory = struct {
     /// after-transition-intercept-handler-modifies.html: "state should be
     /// saved before intercept handlers run", Chrome, Firefox and Safari 1/1).
     pub fn saveScrollPosition(self: *JointHistory, navigable: u64, x: f64, y: f64) void {
+        self.entries.version += 1;
         const entry = self.displayedEntry(navigable) orelse return;
         entry.scroll_position = .{ x, y };
     }
@@ -1427,6 +1438,7 @@ pub const JointHistory = struct {
     /// navigable" step 12): `navigable`'s first entry, at the current step -
     /// it adds no step. Nothing when it has one already.
     pub fn addInitialEntry(self: *JointHistory, navigable: u64, url: []const u8, document: ?*anyopaque, origin: []const u8) !void {
+        self.entries.version += 1;
         if (self.hasNavigable(navigable)) return;
         const doc_state = self.next_document_state;
         self.next_document_state += 1;
@@ -1715,6 +1727,7 @@ pub const JointHistory = struct {
     /// `entry` leaves its step: the browser's record of the step, if it has
     /// it, goes to another entry of the step - with none, the step goes too.
     fn handOnRecord(self: *JointHistory, entry: *Entry) void {
+        self.entries.version += 1;
         if (entry.navigation_entry == null or entry.pending) return;
         var others = self.entries.ofStep(entry.step);
         while (others.next()) |other| {
@@ -2005,6 +2018,7 @@ pub const JointHistory = struct {
     /// place (step 5). A view a waiting traversal holds is written so for the
     /// navigable's own document only.
     pub fn navigateSameDocument(self: *JointHistory, navigable: u64, url: []const u8, state: SerializedState, handling: HistoryHandling, api_state: ?SerializedState) !SameDocumentNavigation {
+        self.entries.version += 1;
         const allocator = self.allocator;
         // Nothing changes unless all of it can: the entry comes last.
         var entry: Entry = .{ .id = 0, .navigable = navigable, .step = 0, .url = &.{}, .document_state = 0, .document = null, .state = state, .api_state = api_state orelse .undefined };
@@ -2144,6 +2158,7 @@ pub const JointHistory = struct {
     /// and the current step stays, as when it jumps the traversal that has not
     /// stepped aside, whose step 20 comes after it.
     fn listPending(self: *JointHistory, entry: *Entry) ?Finalized {
+        self.entries.version += 1;
         const late = if (self.lateEntry(entry.navigable) != null) self.held.getPtr(entry.navigable) else null;
         if (entry.pending_push) {
             const after = if (late == null) self.current_step else self.lastShown();
@@ -2320,6 +2335,7 @@ pub const JointHistory = struct {
     /// Record whether `document_state`'s document came from a response the
     /// back/forward cache may keep - on every entry of the state.
     pub fn setKeepableResponse(self: *JointHistory, document_state: u64, keepable: bool) void {
+        self.entries.version += 1;
         var entries = self.entries.ofState(document_state);
         while (entries.next()) |entry| entry.keepable_response = keepable;
     }
@@ -2340,6 +2356,7 @@ pub const JointHistory = struct {
     /// history policy container becomes a clone of `container` - on every
     /// entry of the state.
     pub fn setHistoryPolicyContainer(self: *JointHistory, document_state: u64, container: *const PolicyContainer) !void {
+        self.entries.version += 1;
         var entries = self.entries.ofState(document_state);
         while (entries.next()) |entry| {
             const copy = try container.clone(self.allocator);
@@ -2352,6 +2369,7 @@ pub const JointHistory = struct {
     /// `document_state`'s not restored reasons become `reasons` (taken) - a
     /// copy on every entry of the state. Out of memory, an entry keeps none.
     pub fn setNotRestoredReasons(self: *JointHistory, document_state: u64, reasons: NotRestoredReasons) void {
+        self.entries.version += 1;
         var owned = reasons;
         defer owned.deinit(self.allocator);
         var entries = self.entries.ofState(document_state);
@@ -2393,6 +2411,7 @@ pub const JointHistory = struct {
     ///
     /// Out of memory, an entry keeps what it had.
     pub fn addNotRestoredReason(self: *JointHistory, document_state: u64, node: ?u32, reason: NotRestoredReason) void {
+        self.entries.version += 1;
         var entries = self.entries.ofState(document_state);
         while (entries.next()) |entry| entry.addNotRestoredReason(self.allocator, node, reason) catch {};
     }
@@ -2422,6 +2441,7 @@ pub const JointHistory = struct {
     /// navigation.updateCurrentEntry() and navigate()'s state: `navigable`'s
     /// current entry's navigation API state becomes `api_state` (taken).
     pub fn setCurrentApiState(self: *JointHistory, navigable: u64, api_state: SerializedState) !void {
+        self.entries.version += 1;
         var owned = api_state;
         const entry = self.currentEntry(navigable) orelse {
             owned.deinit(self.allocator);
@@ -2435,6 +2455,7 @@ pub const JointHistory = struct {
     /// serialization, which can run script that changes the current entry.
     /// Takes `api_state` on every path, including a removed entry.
     pub fn setEntryApiState(self: *JointHistory, entry_id: u64, api_state: SerializedState) void {
+        self.entries.version += 1;
         var owned = api_state;
         const entry = self.entryById(entry_id) orelse {
             // Disposed NavigationHistoryEntries currently expose undefined
@@ -2464,6 +2485,7 @@ pub const JointHistory = struct {
     /// `document_state` (`Entry.initiator_origin`): copies on every entry of
     /// the state. Out of memory, an entry keeps none.
     pub fn setInitiator(self: *JointHistory, document_state: u64, initiator_origin: ?[]const u8, request_referrer: ?[]const u8) void {
+        self.entries.version += 1;
         var entries = self.entries.ofState(document_state);
         while (entries.next()) |entry| {
             entry.dropInitiator(self.allocator);
@@ -2476,6 +2498,7 @@ pub const JointHistory = struct {
     /// state's resource of the entry `entry_id` (a cross-document finalize's
     /// new entry, before its navigable's current entry is it).
     pub fn setEntryResource(self: *JointHistory, entry_id: u64, resource: ?[]const u8) !void {
+        self.entries.version += 1;
         const entry = self.entryById(entry_id) orelse return error.NoCurrentEntry;
         const copy: ?[]u8 = if (resource) |r| try self.allocator.dupe(u8, r) else null;
         if (entry.resource) |old| self.allocator.free(old);
@@ -2487,6 +2510,7 @@ pub const JointHistory = struct {
     /// state of the entry `entry_id`, replacing what it held. False, and
     /// `bytes` freed, when the entry is gone.
     pub fn setPersistedUserState(self: *JointHistory, entry_id: u64, bytes: ?[]u8) bool {
+        self.entries.version += 1;
         const entry = self.entryById(entry_id) orelse {
             if (bytes) |b| self.allocator.free(b);
             return false;
@@ -2506,6 +2530,7 @@ pub const JointHistory = struct {
     /// Record `resource` - a srcdoc document's markup - as the document
     /// state's resource of `navigable`'s current entry.
     pub fn setCurrentResource(self: *JointHistory, navigable: u64, resource: ?[]const u8) !void {
+        self.entries.version += 1;
         const entry = self.currentEntry(navigable) orelse return error.NoCurrentEntry;
         const copy: ?[]u8 = if (resource) |r| try self.allocator.dupe(u8, r) else null;
         if (entry.resource) |old| self.allocator.free(old);
@@ -2515,6 +2540,7 @@ pub const JointHistory = struct {
     /// Record `url` as the document state's about base URL of `entry_id`
     /// (HTML "navigate" step 22.3 / "document state"'s about base URL).
     pub fn setEntryAboutBaseUrl(self: *JointHistory, entry_id: u64, url: ?[]const u8) !void {
+        self.entries.version += 1;
         const entry = self.entryById(entry_id) orelse return error.NoCurrentEntry;
         const copy: ?[]u8 = if (url) |u| try self.allocator.dupe(u8, u) else null;
         if (entry.about_base_url) |old| self.allocator.free(old);
@@ -2524,6 +2550,7 @@ pub const JointHistory = struct {
     /// Record `url` as the document state's about base URL of `navigable`'s
     /// current entry.
     pub fn setCurrentAboutBaseUrl(self: *JointHistory, navigable: u64, url: ?[]const u8) !void {
+        self.entries.version += 1;
         const entry = self.currentEntry(navigable) orelse return error.NoCurrentEntry;
         const copy: ?[]u8 = if (url) |u| try self.allocator.dupe(u8, u) else null;
         if (entry.about_base_url) |old| self.allocator.free(old);
@@ -2538,6 +2565,7 @@ pub const JointHistory = struct {
     }
 
     fn commit(self: *JointHistory, navigable: u64, url: []const u8, doc_state: u64, document: ?*anyopaque, origin: []const u8, handling: HistoryHandling, prepared: Prepared) !void {
+        self.entries.version += 1;
         // A document committed to the navigable is the one it displays.
         _ = self.update_only.remove(navigable);
         switch (handling) {
@@ -2621,6 +2649,7 @@ pub const JointHistory = struct {
     /// then records its own (`recordNavigationEntry`). Out of memory: no
     /// record.
     fn introduceStep(self: *JointHistory, entry: *Entry, transition: ?NavigationEntryRecord.Transition) void {
+        self.entries.version += 1;
         var record: NavigationEntryRecord = if (self.stepRecord(self.current_step)) |from|
             from.clone(self.allocator) catch return
         else
@@ -2640,6 +2669,7 @@ pub const JointHistory = struct {
     /// the entry that is the step's - whole, as a replace in a frame keeps
     /// it, until a top-level commit records its own (`recordNavigationEntry`).
     fn takeStepRecord(self: *JointHistory, entry: *Entry) void {
+        self.entries.version += 1;
         var others = self.entries.ofStep(entry.step);
         while (others.next()) |other| {
             if (other == entry or other.navigation_entry == null) continue;
@@ -2656,6 +2686,7 @@ pub const JointHistory = struct {
     /// which has no title yet. Nothing when the entry introduced no step,
     /// or out of memory.
     pub fn recordNavigationEntry(self: *JointHistory, entry_id: u64, transition: NavigationEntryRecord.Transition, user_typed_url: []const u8) void {
+        self.entries.version += 1;
         const entry = self.entryById(entry_id) orelse return;
         const record = if (entry.navigation_entry) |*r| r else return;
         const owned = self.allocator.dupe(u8, user_typed_url) catch return;
@@ -2690,6 +2721,7 @@ pub const JointHistory = struct {
     /// (`introduceStep`), and the entry before keeps its own (Chrome 160,
     /// wpt-results/lanes/str652/old4-evidence/chrome160-titles.txt).
     pub fn recordTitle(self: *JointHistory, title: []const u8) void {
+        self.entries.version += 1;
         const top = self.top_navigable orelse return;
         const record = if (self.lastPending(top)) |entry| blk: {
             if (entry.pending_replaces != 0) break :blk self.stepRecord(self.viewStep()) orelse return;
@@ -2710,6 +2742,7 @@ pub const JointHistory = struct {
     /// commits it as an existing entry, its transition untouched (Chrome
     /// 160, the probe's "reload" and "script" cases).
     pub fn recordReload(self: *JointHistory) void {
+        self.entries.version += 1;
         const record = self.stepRecord(self.current_step) orelse return;
         record.transition = .reload;
     }
@@ -2808,6 +2841,7 @@ pub const JointHistory = struct {
     /// navigates, reloads or traverses. error.HistoryBusy, nothing changed,
     /// when the navigable has more than its initial entry or an apply runs.
     pub fn restore(self: *JointHistory, navigable: u64, saved: *const Saved, current: RestoreCurrent) !void {
+        self.entries.version += 1;
         const own = self.entries.countOf(navigable).all;
         if (self.apply != null or self.entries.pending.items.len != 0 or own > 1 or self.entries.len() != own) return error.HistoryBusy;
         const allocator = self.allocator;
@@ -2815,6 +2849,7 @@ pub const JointHistory = struct {
         // can be made.
         var restored: HistoryEntries = .init(allocator);
         restored.changes = self.entries.changes;
+        restored.version = self.entries.version;
         errdefer restored.deinit();
         const view = try self.views.getOrPut(allocator, navigable);
         if (!view.found_existing) view.value_ptr.* = .{};
@@ -2898,6 +2933,7 @@ pub const JointHistory = struct {
     /// synchronous navigation's entry is still pending (Chrome:
     /// CanPruneAllButLastCommitted is false while a navigation is pending).
     pub fn pruneAllButCurrent(self: *JointHistory) bool {
+        self.entries.version += 1;
         if (self.apply != null or self.entries.pending.items.len != 0) return false;
         for (self.held.keys()) |navigable| if (self.lateEntry(navigable) != null) return false;
         const step = self.current_step;
@@ -3381,6 +3417,7 @@ pub const JointHistory = struct {
     /// load that separates the two readings, passes in Chrome and Safari
     /// only (a 2-of-3 majority).
     pub fn forgetDocumentWithPolicy(self: *JointHistory, document: *anyopaque, referrer_policy: ?ReferrerPolicy) void {
+        self.entries.version += 1;
         const state = self.entries.stateOf(document) orelse return;
         const protect = if (referrer_policy) |policy| protectsUrl(policy) else false;
         var entries = self.entries.ofState(state);
