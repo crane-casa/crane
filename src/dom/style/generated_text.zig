@@ -70,8 +70,20 @@ fn shownItems(content: *const css.style_values.Content) @FieldType(css.style_val
     return if (content.alternate) |alternate| content.items[0..alternate] else content.items;
 }
 
-/// What the marker of a list item has in it, where its own `content` is `normal` (CSS Lists 3 3.2). An image counts as what `list-style-type`
-/// says, as where it could not be loaded: Crane has no size of it (APPROXIMATION).
+/// Whether `content` has a picture in it.
+pub fn hasPicture(content: *const css.style_values.Content) bool {
+    for (shownItems(content)) |item| if (item.kind == .image) return true;
+    return false;
+}
+
+/// Whether the marker of a list item of the style `style` may be a picture, or that of a marker which has it from there. It is one once that has come
+/// (generated_pictures.zig), and what `Marker` says until then, or for good: "If the <image> represents a valid image [...]. Otherwise, the element has no marker image"
+/// (CSS Lists 3 3.3).
+pub fn hasMarkerImage(style: *const ComputedStyle) bool {
+    return !isKeyword(style.get(.list_style_image), .none);
+}
+
+/// What the marker of a list item has in it, where its own `content` is `normal` and no picture is there for it (CSS Lists 3 3.2).
 pub const Marker = union(enum) {
     nothing,
     /// A symbol, which is drawn and not written: a disc, a circle or a square.
@@ -85,7 +97,7 @@ pub const Marker = union(enum) {
 
     pub fn of(style: *const ComputedStyle) Marker {
         return switch (style.get(.list_style_type)) {
-            .keyword => |word| if (word == .none) (if (isKeyword(style.get(.list_style_image), .none)) .nothing else .bullet) else .bullet,
+            .keyword => |word| if (word == .none) .nothing else .bullet,
             .scoped_name => |named| .{ .number = .{ .style = named.name.bytes, .scope = named.scope.serial } },
             .text => |text| named: {
                 const name = text.bytes;
@@ -115,7 +127,7 @@ pub const GeneratedText = struct {
     texts: Texts = .empty,
     characters: std.ArrayList(u8) = .empty,
     /// A count for who reads the texts and not where they stand (`read`): the number of every list item has its text, also of one whose marker is
-    /// beside it, and `ends` has where each item of a `content` ends.
+    /// beside it, and `ends` has where each item of a `content` ends. In any other count it has that of one with a picture in it alone.
     parts: bool = false,
     ends: std.ArrayList(u32) = .empty,
     /// Something that a count reads has changed.
@@ -154,8 +166,15 @@ pub const GeneratedText = struct {
             /// `had` was read, and the layout has not been told.
             waits,
         } = .unread,
-        /// Its first item's place in `ends`.
+        /// Its first item's place in `ends`, and how many it has there; and those of what the layout has.
         ends: u32 = 0,
+        items: u32 = 0,
+        had_ends: u32 = 0,
+        had_items: u32 = 0,
+
+        fn endsOf(self: Text, all: []const u32, of: enum { now, had }) []const u32 {
+            return if (of == .now) all[self.ends..][0..self.items] else all[self.had_ends..][0..self.had_items];
+        }
     };
 
     const Range = struct { start: u32 = 0, end: u32 = 0 };
@@ -258,18 +277,30 @@ pub const GeneratedText = struct {
         while (made.next()) |entry| {
             const old = self.texts.get(entry.key_ptr.*) orelse continue;
             if (old.is == .unread) continue;
-            const had = self.bytes(if (old.is == .waits) old.had else old.now);
+            const place = if (old.is == .waits) old.had else old.now;
+            const had = self.bytes(place);
+            const had_ends = old.endsOf(self.ends.items, if (old.is == .waits) .had else .now);
             const text = entry.value_ptr;
-            if (std.mem.eql(u8, had, walk.characters.items[text.now.start..text.now.end])) {
+            if (std.mem.eql(u8, had, walk.characters.items[text.now.start..text.now.end]) and sameEnds(had_ends, place.start, text.endsOf(walk.ends.items, .now), text.now.start)) {
                 text.is = .read;
                 continue;
             }
             const start = walk.characters.items.len;
             try walk.characters.appendSlice(self.allocator, had);
             text.had = .{ .start = @intCast(start), .end = @intCast(walk.characters.items.len) };
+            text.had_ends = @intCast(walk.ends.items.len);
+            text.had_items = @intCast(had_ends.len);
+            for (had_ends) |end| try walk.ends.append(self.allocator, end - place.start + text.had.start);
             text.is = .waits;
             try self.waiting.append(self.allocator, entry.key_ptr.*);
         }
+    }
+
+    /// Whether the items of two texts, which begin at `a_start` and `b_start`, end at the same places in them: the pictures among one stand where they stood.
+    fn sameEnds(a: []const u32, a_start: u32, b: []const u32, b_start: u32) bool {
+        if (a.len != b.len) return false;
+        for (a, b) |x, y| if (x - a_start != y - b_start) return false;
+        return true;
     }
 
     fn isStale(self: *const GeneratedText, engine: *const engine_mod.StyleEngine) bool {
@@ -332,6 +363,16 @@ pub fn textFor(document: *Instance, number: u64, reader: *Reader) Error!?[]const
     if (text.is == .waits) return kept.bytes(text.had);
     text.is = .read;
     return kept.bytes(text.now);
+}
+
+/// How much of what `textFor` answered for the pseudo-element whose number is `number` is before the item `item` of its `content`, a picture.
+pub fn placeOf(document: *Instance, number: u64, item: usize) usize {
+    const engine = hooks.engineOf(document) orelse return 0;
+    const kept = (engine.rare orelse return 0).generated_text orelse return 0;
+    const text = kept.texts.get(number) orelse return 0;
+    const waits = text.is == .waits;
+    const ends = text.endsOf(kept.ends.items, if (waits) .had else .now);
+    return if (item < ends.len) ends[item] - (if (waits) text.had else text.now).start else 0;
 }
 
 /// Whether texts of `document` are kept, which a pass of its layout has to settle.
@@ -866,6 +907,7 @@ const Walk = struct {
         const a = self.kept.allocator;
         const start = self.characters.items.len;
         const ends = self.ends.items.len;
+        const keeps_ends = self.kept.parts or hasPicture(content);
         var counted = false;
         for (shownItems(content)) |item| {
             switch (item.kind) {
@@ -880,7 +922,7 @@ const Walk = struct {
                 },
                 else => {},
             }
-            if (self.kept.parts) try self.ends.append(a, @intCast(self.characters.items.len));
+            if (keeps_ends) try self.ends.append(a, @intCast(self.characters.items.len));
         }
         if (counted) return self.keep(element, which, start, ends);
         self.characters.items.len = start;
@@ -888,7 +930,7 @@ const Walk = struct {
     }
 
     fn keep(self: *Walk, element: *Instance, which: layout_source.Pseudo, start: usize, ends: usize) Error!void {
-        try self.texts.put(self.kept.allocator, layout_source.idOf(element, which).id, .{ .now = .{ .start = @intCast(start), .end = @intCast(self.characters.items.len) }, .ends = @intCast(ends) });
+        try self.texts.put(self.kept.allocator, layout_source.idOf(element, which).id, .{ .now = .{ .start = @intCast(start), .end = @intCast(self.characters.items.len) }, .ends = @intCast(ends), .items = @intCast(self.ends.items.len - ends) });
     }
 
     /// 4.7: "Outputting Counters".

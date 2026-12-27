@@ -2322,7 +2322,7 @@ pub const StyleEngine = struct {
     pub fn animatedDeclarationsChanged(self: *StyleEngine, document: *runtime.Instance, node: *NodeBase) void {
         if (self.active == null) return;
         const document_node = instance_bridge.getNodeBase(document) orelse return self.animatedOverrideStyleChanged();
-        if (!invalidation.animatedDeclarationsChanged(node, document_node, self)) return self.animatedOverrideStyleChanged();
+        if (!invalidation.declarationsChanged(node, document_node, self)) return self.animatedOverrideStyleChanged();
         self.stateChangeHandled(document);
     }
 
@@ -6604,6 +6604,22 @@ fn inHiddenPicker(parent: *runtime.Instance, child: *NodeBase) bool {
     return picker.cached.style.display().box == .none;
 }
 
+/// The slot that the user agent has between `node`, an element, and its parent: a details has one for its first summary and one for the rest,
+/// which is ::details-content (HTML 15.5.5), and a select, an optgroup and an option have one or two for all that is in them (15.5.16). Chrome
+/// 160, Firefox 162 and Safari 27.3 have them in a details and in a select; Chrome in an option too, and Chrome and Safari in an optgroup.
+inline fn userAgentSlot(node: *NodeBase) css.cascade.Slot {
+    const parent = node.parent_node orelse return .none;
+    const vtable = (instanceOf(parent) orelse return .none).vtable;
+    if (vtable == &interfaces.HTMLDetailsElement.vtable) return if (isFirstSummary(parent, node)) .contents else .block;
+    if (vtable == &interfaces.HTMLSelectElement.vtable or vtable == &interfaces.HTMLOptGroupElement.vtable or vtable == &interfaces.HTMLOptionElement.vtable) return .contents;
+    return .none;
+}
+
+noinline fn isFirstSummary(details: *NodeBase, node: *NodeBase) bool {
+    const data = element_data.ofNode(node) orelse return false;
+    return data.name.is(.html, "summary") and details_contents.firstSummary(details) == node;
+}
+
 /// What base appearance the element or pseudo-element can have
 /// (css.cascade.AppearanceSupport): a select, and a drop-down select's
 /// ::picker(select).
@@ -6819,6 +6835,7 @@ inline fn contextOf(res: *Resolution, providers: *Providers, element: *runtime.I
         .appearance_support = appearanceSupport(element, pseudo),
         // A legend's computed display is blockified (css.cascade adjust).
         .blockify_display = pseudo == null and isHtmlLegend(element),
+        .slot = if (pseudo == null) userAgentSlot(providers.container.node) else .none,
         // Position 4 §3.1: an element in the top layer, or its ::backdrop.
         .top_layer = res.inTopLayer(element, pseudo),
         // CSS Pseudo 4 §3.5 highlight inheritance (pseudoStyle).
@@ -8126,9 +8143,11 @@ pub fn generatedPseudos(element: *runtime.Instance) GeneratedPseudos {
 
 /// generatedPseudos as a layout needs them: an outside ::marker takes no
 /// space in its list item's flow (CSS Lists 3 3.1; Blink places it beside
-/// the first line, outside the content box), so only an inside marker is
-/// looked at - an outside one's style is never resolved for a geometry
-/// read (the platform layout's LayoutSource.children).
+/// the first line, outside the content box), so an inside marker is
+/// looked at, and an outside one that may be a picture, which may be higher
+/// than the item's own letters (GitHub #1708). The style of any other is
+/// never resolved for a geometry read (the platform layout's
+/// LayoutSource.children).
 pub fn generatedPseudosForLayout(element: *runtime.Instance) GeneratedPseudos {
     return generatedPseudosWith(element, false, null);
 }
@@ -8175,9 +8194,19 @@ fn generatedPseudosOf(element: *runtime.Instance, style: *const ComputedStyle, o
     // user agent's list-style makes it.
     if (cached.generated.before) out.before = pseudoGenerates(element, "before", true, reader, failed);
     if (cached.generated.after) out.after = pseudoGenerates(element, "after", true, reader, failed);
-    if (display.list_item and (outside_markers or generated_text.isInside(style))) out.marker = pseudoGenerates(element, "marker", false, reader, failed);
+    if (display.list_item and (outside_markers or generated_text.isInside(style) or mayBePictured(element, style, &cached))) out.marker = pseudoGenerates(element, "marker", false, reader, failed);
     if (inTopLayerOf(element) and style.keyword(.overlay) == .auto) out.backdrop = pseudoGenerates(element, "backdrop", false, reader, failed);
     return out;
+}
+
+/// Whether the marker of the list item `element`, whose style is `style`, may be a picture: its `list-style-image`, or one in the `content` that a rule gives it.
+fn mayBePictured(element: *runtime.Instance, style: *const ComputedStyle, cached: *const element_style.Cached) bool {
+    if (generated_text.hasMarkerImage(style)) return true;
+    if (!cached.generated.marker) return false;
+    // (Most of those rules are for its color.)
+    const node = instance_bridge.getNodeBase(element) orelse return true;
+    const engine = invalidation.engineOfNode(node.getNodeDocument() orelse return true) orelse return true;
+    return engine.picturedPseudos().contains(.marker);
 }
 
 /// The pseudo-element `name` of `element` has a box: its display is not
@@ -8208,7 +8237,7 @@ fn contentGenerates(style: *const ComputedStyle, needs_list: bool, is_marker: bo
     if (needs_list) return false;
     if (content == .keyword and content.keyword == .none) return false;
     // CSS Lists 3 3.2: a marker with nothing in it has no box.
-    return !is_marker or generated_text.Marker.of(style) != .nothing;
+    return !is_marker or generated_text.Marker.of(style) != .nothing or generated_text.hasMarkerImage(style);
 }
 
 pub fn inTopLayerOf(element: *runtime.Instance) bool {
@@ -9286,6 +9315,10 @@ noinline fn appendHints(res: *Resolution, element: *runtime.Instance, node: *Nod
         // 15.3.8: a td's or th's table's cellpadding and border (the table the
         // cell's row is in: tr, then a row group or the table itself).
         if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) attributes.takeTableOf(node);
+        // 15.4.3: an img's are its dimension attribute source's.
+        if (std.mem.eql(u8, local, "img")) attributes.takeSourceOf(element, node);
+        // 15.3.2: a body's margins may be its frame's to say.
+        if (std.mem.eql(u8, local, "body")) attributes.takeFrameOf(res.document);
         try appendHint(res, try dimension_hints.dimensionHint(state, local, attributes), .{ .serial = own_scope });
     }
     // (Few items of a list have any, and few had.)
@@ -10339,6 +10372,20 @@ pub fn dynamicStateChanged(element: *runtime.Instance) void {
     // The styles that read the element's states, invalidated ([ruling
     // stylerecalc1-23]); what that does not model makes every style stale.
     if (invalidation.stateChanged(node, element, document_base, engine)) return engine.stateChangeHandled(document);
+    engine.notifyDynamicStateChanged(document);
+}
+
+/// The presentational hints of `element` are others, and no attribute of its
+/// own says so: an image has its width and its height from the source of its
+/// picture (image_sources.dimensionSource), and a body its margins from the frame
+/// that it is in (dimension_hints.frameMarginsChanged).
+pub fn hintsChanged(element: *runtime.Instance) void {
+    const node = instance_bridge.getNodeBase(element) orelse return;
+    if (!node.is_connected) return;
+    const document_base = node.getNodeDocument() orelse return;
+    const document = document_base.registeredInstance() orelse return;
+    const engine = invalidation.engineOfNode(document_base) orelse return;
+    if (invalidation.declarationsChanged(node, document_base, engine)) return engine.stateChangeHandled(document);
     engine.notifyDynamicStateChanged(document);
 }
 
