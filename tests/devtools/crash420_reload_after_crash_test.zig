@@ -718,7 +718,7 @@ test "the documents and the frames of a crashed tab's next page have ids that th
 }
 
 test "the cookies of a Browser that has no Profile go on in the one that replaces it, and no copy of them is left behind" {
-    const config: browser.BrowserConfig = .{ .js_memory_limit = memory_limit };
+    const config: browser.BrowserConfig = .{ .own_profile = false, .js_memory_limit = memory_limit };
     const host = try browser.BrowserHost.start(testing.allocator, config);
     defer host.stop();
     const server = try devtools.Server.start(testing.allocator, .{ .port = 0, .default_host = host, .renderer_limit = 1, .context_config = config });
