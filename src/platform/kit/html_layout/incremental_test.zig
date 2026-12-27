@@ -6378,24 +6378,8 @@ fn turnPage(tree: *TestTree, by: Turn) void {
 }
 
 test "an item whose lines go down is asked again how wide it is in the room that its container had (GitHub #1431)" {
-    var f = try Fixture.init();
-    defer f.deinit();
-    _, const body = try test_tree.page(&f.tree);
-    var row = sized(test_tree.block(), null, 30);
-    row.display.inner = .flex;
-    row.width = .{ .kind = .min_content };
-    const container = try f.tree.element(body, "div", row);
-    var down = test_tree.block();
-    down.writing_mode = .sideways_lr;
-    const item = try f.tree.element(container, "div", down);
-    const text = try f.tree.text(item, "XX XX");
-    try f.start();
-    // Two lines of 30 px, where one of 50 has no room.
-    try testing.expectEqual(20, (try f.rect(container)).width);
-    f.tree.at(text).text = "XX YY";
-    f.mutated(text, .text);
-    try testing.expectEqual(20, (try f.rect(container)).width);
-    try f.expectWhole();
+    // A button of 6 px whose item, a size container with lines of `sideways-lr`, has other contents and another style in one read: it was 10 px narrower than in the whole layout.
+    try fuzzRoundWith(0xaeb52ed89e1a109, 29, .{ .marks = false, .changes = 3 });
 }
 
 /// What stands at the one side of a line stands so at the other. (The middle, `sub` and `super` are not as far from the line's own middle on both.)
