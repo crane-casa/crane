@@ -38,6 +38,7 @@ const Body = @import("../internal/body.zig").Body;
 const main_fetch = @import("main_fetch.zig");
 const http_fetch = @import("http_fetch.zig");
 const told_headers = @import("told_headers.zig");
+const NetworkContext = network.NetworkContext;
 const fetch_metadata = @import("fetch_metadata.zig");
 const validation = @import("../internal/validation.zig");
 const cookies = @import("cookies.zig");
@@ -249,6 +250,11 @@ pub const FetchJob = struct {
     /// proxy-authentication entry. OWNED.
     prompted: ?OwnedCredentials = null,
     proxy_credentials: ?OwnedCredentials = null,
+    /// Whose `proxy_credentials` are, and by which proxy the last request went that
+    /// the network answered (NetworkContext.proxyName; null: by none). BORROWED: the
+    /// network context's.
+    proxy_credentials_for: []const u8 = "",
+    answered_by_proxy: ?[]const u8 = null,
     /// The answer to the next prompt, given before Fetch reached it: the
     /// driver asked as the challenge arrived (`promptFor`,
     /// `answerPromptEarly`), and the prompt takes it at once. OWNED.
@@ -1023,6 +1029,7 @@ pub const FetchJob = struct {
         }
         const request = self.network_request orelse unreachable; // no request was asked for
         self.network_request = null;
+        self.answered_by_proxy = NetworkContext.proxyName(request.proxy, request.url);
         // Kept until the cache has read its headers (the Vary data).
         defer http_fetch.freeNetworkRequest(allocator, request);
         var transaction = self.cache_transaction;
@@ -1053,6 +1060,7 @@ pub const FetchJob = struct {
         const allocator = self.allocator;
         const request = self.network_request orelse unreachable; // no request was asked for
         self.network_request = null;
+        self.answered_by_proxy = NetworkContext.proxyName(request.proxy, request.url);
         // Kept until the cache has read its headers (the Vary data).
         defer http_fetch.freeNetworkRequest(allocator, request);
         var transaction = self.cache_transaction;
@@ -1528,22 +1536,12 @@ pub const FetchJob = struct {
             .authentication_realm = self.authentication_realm,
             .is_new_connection_fetch = self.is_new_connection_fetch,
             .prompted = if (self.prompted) |c| c.borrowed() else null,
-            .proxy_credentials = if (self.proxy_credentials) |c| c.borrowed() else null,
             .may_wait_for_cache = self.can_wait_for_http_cache and !self.cache_wait_given_up,
         };
     }
 
     fn httpNetworkOrCacheFetch(self: *FetchJob) FetchError!Step {
         const allocator = self.allocator;
-        // The proxy-authentication entry that step 8.22 sends: the one that a
-        // prompt of this fetch was answered with, or the one that the proxy
-        // took from an earlier one.
-        if (self.proxy_credentials == null) if (self.request.network) |context| {
-            if (try context.proxyPassword(allocator, self.request.currentUrl())) |kept| {
-                defer kept.deinit(allocator);
-                self.proxy_credentials = try OwnedCredentials.of(allocator, kept.username, kept.password);
-            }
-        };
         const network_start = http_fetch.httpNetworkOrCacheFetchStart(allocator, self.params, self.networkOrCacheOptions()) catch |err| {
             return self.httpFetchFailed(err);
         };
@@ -1559,6 +1557,7 @@ pub const FetchJob = struct {
                 self.retrying = false;
                 self.empty_response_retried = false;
                 self.cache_transaction = needed.cache;
+                try self.giveProxyPassword();
                 self.network_start_time = http_fetch.getCurrentTimeMs();
                 return .{ .network = .{ .request = &self.network_request.? } };
             },
@@ -1569,6 +1568,54 @@ pub const FetchJob = struct {
                 return .http_cache;
             },
         }
+    }
+
+    /// HTTP-network-or-cache fetch step 8.22 for the waiting request: "If there's a
+    /// proxy-authentication entry, use it as appropriate" - the entry of the proxy that
+    /// it goes by: what a prompt of this fetch was answered with, or what that proxy took
+    /// of an earlier one. (Chromium's HttpAuthController for AUTH_PROXY has the address of
+    /// the proxy that it is for, net/http/http_auth_controller.h `auth_url_`.) One that a
+    /// client of the browser gave every request (CDP's Network.setExtraHTTPHeaders) stays.
+    fn giveProxyPassword(self: *FetchJob) Allocator.Error!void {
+        const context = self.request.network orelse return;
+        const held = self.proxy_credentials;
+        if (held == null and context.auth_entries.isEmpty()) return;
+        if (self.request.header_list.contains("Proxy-Authorization")) return;
+        const allocator = self.allocator;
+        const request = &self.network_request.?;
+        const name = NetworkContext.proxyName(request.proxy, request.url);
+        if (held) |its| if (name == null or !std.mem.eql(u8, name.?, self.proxy_credentials_for)) {
+            its.deinit(allocator);
+            self.proxy_credentials = null;
+        };
+        if (self.proxy_credentials == null) if (name) |proxy| if (try context.proxyPassword(allocator, proxy)) |kept| {
+            defer kept.deinit(allocator);
+            self.proxy_credentials = try OwnedCredentials.of(allocator, kept.username, kept.password);
+            self.proxy_credentials_for = proxy;
+        };
+        var headers: std.ArrayList(NetworkRequest.Header) = .empty;
+        defer headers.deinit(allocator);
+        try headers.appendSlice(allocator, request.headers);
+        const given = self.proxy_credentials orelse {
+            told_headers.remove(&headers, "Proxy-Authorization");
+            if (headers.items.len == request.headers.len) return;
+            const list = try headers.toOwnedSlice(allocator);
+            allocator.free(request.headers);
+            request.headers = list;
+            return;
+        };
+        const value = try http_fetch.basicValue(allocator, given.username, given.password);
+        errdefer allocator.free(value);
+        try told_headers.set(allocator, &headers, .{ .name = "Proxy-Authorization", .value = value });
+        const values = try allocator.alloc([]const u8, request.owned_values.len + 1);
+        errdefer allocator.free(values);
+        @memcpy(values[0..request.owned_values.len], request.owned_values);
+        values[request.owned_values.len] = value;
+        const list = try headers.toOwnedSlice(allocator);
+        allocator.free(request.owned_values);
+        allocator.free(request.headers);
+        request.owned_values = values;
+        request.headers = list;
     }
 
     /// The `.http_cache` step: whether to go on - the response the job
@@ -1631,7 +1678,7 @@ pub const FetchJob = struct {
         // HttpAuthController::HandleAuthChallenge,
         // INVALIDATE_HANDLER_AND_CACHED_CREDENTIALS).
         if (network_response.status == 407) if (self.proxy_credentials) |refused| {
-            if (self.request.network) |context| context.forgetProxyPassword(self.request.currentUrl(), refused.username, refused.password);
+            if (self.request.network) |context| context.forgetProxyPassword(self.proxy_credentials_for, refused.username, refused.password);
             refused.deinit(self.allocator);
             self.proxy_credentials = null;
         };
@@ -1666,8 +1713,9 @@ pub const FetchJob = struct {
                 if (slot.*) |old| old.deinit(allocator);
                 slot.* = owned;
                 // 16.4. "store the result as a proxy-authentication entry".
-                if (prompt.source == .proxy) if (self.request.network) |context| {
-                    context.keepProxyPassword(self.request.currentUrl(), owned.username, owned.password);
+                if (prompt.source == .proxy) if (self.answered_by_proxy) |proxy| {
+                    self.proxy_credentials_for = proxy;
+                    if (self.request.network) |context| context.keepProxyPassword(proxy, owned.username, owned.password);
                 };
                 break :blk .{ .credentials = owned.borrowed() };
             },
@@ -2014,6 +2062,11 @@ pub const FetchJob = struct {
         const context = request.network orelse return false;
         const next = context.proxyFailed(request.url, proxy.url) orelse return false;
         request.proxy = .{ .url = next, .no_proxy = proxy.no_proxy };
+        // (No memory for it: it goes nowhere.)
+        self.giveProxyPassword() catch {
+            request.proxy = proxy;
+            return false;
+        };
         return true;
     }
 
