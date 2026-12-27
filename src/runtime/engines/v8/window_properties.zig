@@ -48,6 +48,7 @@ const runtime = @import("runtime");
 const Window = @import("interfaces").Window;
 const context_manager = @import("context_manager.zig");
 const conv = @import("conversions.zig");
+const external_references = @import("external_references.zig");
 
 /// The name that the template is registered by: no interface's.
 pub const template_name = "WindowProperties";
@@ -210,6 +211,7 @@ fn namedPropertyGetter(
     property: *v8.Name,
     info: *const v8.PropertyCallbackInfo,
 ) callconv(.c) v8.Intercepted {
+    if (comptime external_references.names_only) external_references.called(@src());
     var name_buf: [256]u8 = undefined;
     const name = nameToNative(info.getIsolate(), property, &name_buf) orelse return .kNo;
     return getNamed(info, name);
@@ -283,6 +285,7 @@ fn namedPropertySetter(
     _: *v8.Value,
     info: *const v8.PropertyCallbackInfo,
 ) callconv(.c) v8.Intercepted {
+    if (comptime external_references.names_only) external_references.called(@src());
     return refuse(info, refused_set);
 }
 
@@ -291,6 +294,7 @@ fn namedPropertyQuery(
     property: *v8.Name,
     info: *const v8.PropertyCallbackInfo,
 ) callconv(.c) v8.Intercepted {
+    if (comptime external_references.names_only) external_references.called(@src());
     var name_buf: [256]u8 = undefined;
     const name = nameToNative(info.getIsolate(), property, &name_buf) orelse return .kNo;
     return queryNamed(info, name);
@@ -315,6 +319,7 @@ fn namedPropertyDeleter(
     _: *v8.Name,
     info: *const v8.PropertyCallbackInfo,
 ) callconv(.c) v8.Intercepted {
+    if (comptime external_references.names_only) external_references.called(@src());
     return refuse(info, refused_delete);
 }
 
@@ -324,6 +329,7 @@ fn namedPropertyDefiner(
     _: *const v8.PropertyDescriptor,
     info: *const v8.PropertyCallbackInfoBoolean,
 ) callconv(.c) v8.Intercepted {
+    if (comptime external_references.names_only) external_references.called(@src());
     return refuse(info, refused_define);
 }
 
@@ -344,6 +350,7 @@ fn namedPropertyDefiner(
 fn namedPropertyEnumerator(
     info: *const v8.PropertyCallbackInfo,
 ) callconv(.c) void {
+    if (comptime external_references.names_only) external_references.called(@src());
     const isolate = info.getIsolate();
 
     // Per WebIDL §3.7.4: [[OwnPropertyKeys]] returns only « @@toStringTag »
@@ -363,6 +370,7 @@ fn namedPropertyDescriptor(
     property: *v8.Name,
     info: *const v8.PropertyCallbackInfo,
 ) callconv(.c) v8.Intercepted {
+    if (comptime external_references.names_only) external_references.called(@src());
     var name_buf: [256]u8 = undefined;
     const name = nameToNative(info.getIsolate(), property, &name_buf) orelse return .kNo;
     return describeNamed(info, name);
@@ -453,6 +461,7 @@ fn indexVisible(info: *const v8.PropertyCallbackInfo, name: []const u8) bool {
 }
 
 fn indexedPropertyGetter(index: u32, info: *const v8.PropertyCallbackInfo) callconv(.c) v8.Intercepted {
+    if (comptime external_references.names_only) external_references.called(@src());
     var buf: [10]u8 = undefined;
     const name = indexName(index, &buf);
     if (!indexVisible(info, name)) return .kNo;
@@ -460,6 +469,7 @@ fn indexedPropertyGetter(index: u32, info: *const v8.PropertyCallbackInfo) callc
 }
 
 fn indexedPropertyQuery(index: u32, info: *const v8.PropertyCallbackInfo) callconv(.c) v8.Intercepted {
+    if (comptime external_references.names_only) external_references.called(@src());
     var buf: [10]u8 = undefined;
     const name = indexName(index, &buf);
     if (!indexVisible(info, name)) return .kNo;
@@ -467,6 +477,7 @@ fn indexedPropertyQuery(index: u32, info: *const v8.PropertyCallbackInfo) callco
 }
 
 fn indexedPropertyDescriptor(index: u32, info: *const v8.PropertyCallbackInfo) callconv(.c) v8.Intercepted {
+    if (comptime external_references.names_only) external_references.called(@src());
     var buf: [10]u8 = undefined;
     const name = indexName(index, &buf);
     if (!indexVisible(info, name)) return .kNo;
@@ -474,14 +485,17 @@ fn indexedPropertyDescriptor(index: u32, info: *const v8.PropertyCallbackInfo) c
 }
 
 fn indexedPropertySetter(_: u32, _: *v8.Value, info: *const v8.PropertyCallbackInfo) callconv(.c) v8.Intercepted {
+    if (comptime external_references.names_only) external_references.called(@src());
     return refuse(info, refused_set);
 }
 
 fn indexedPropertyDeleter(_: u32, info: *const v8.PropertyCallbackInfo) callconv(.c) v8.Intercepted {
+    if (comptime external_references.names_only) external_references.called(@src());
     return refuse(info, refused_delete);
 }
 
 fn indexedPropertyDefiner(_: u32, _: *const v8.PropertyDescriptor, info: *const v8.PropertyCallbackInfoBoolean) callconv(.c) v8.Intercepted {
+    if (comptime external_references.names_only) external_references.called(@src());
     return refuse(info, refused_define);
 }
 
@@ -492,26 +506,23 @@ fn setDescriptorField(isolate: *v8.Isolate, context: *v8.Context, desc: *v8.Obje
     _ = v8.v8_Object_Set(desc, context, @ptrCast(key_str), value);
 }
 
-/// Register WindowProperties callbacks as external references for V8 snapshots
-///
-/// This MUST be called before creating or loading a V8 snapshot.
-/// Named property callbacks must be registered so V8 can resolve them at load time.
+/// The callbacks of the named properties object's template, by name, for the
+/// table that V8 reads the snapshot by (external_references.zig).
 pub fn registerExternalReferences() void {
-    const ext_refs = @import("external_references.zig");
-
-    // Register named property handler callbacks
-    ext_refs.registerPointer(@intFromPtr(&namedPropertyGetter));
-    ext_refs.registerPointer(@intFromPtr(&namedPropertySetter));
-    ext_refs.registerPointer(@intFromPtr(&namedPropertyQuery));
-    ext_refs.registerPointer(@intFromPtr(&namedPropertyDeleter));
-    ext_refs.registerPointer(@intFromPtr(&namedPropertyEnumerator));
-    ext_refs.registerPointer(@intFromPtr(&namedPropertyDefiner));
-    ext_refs.registerPointer(@intFromPtr(&namedPropertyDescriptor));
-    // And the indexed ones (array-index property names).
-    ext_refs.registerPointer(@intFromPtr(&indexedPropertyGetter));
-    ext_refs.registerPointer(@intFromPtr(&indexedPropertyQuery));
-    ext_refs.registerPointer(@intFromPtr(&indexedPropertyDescriptor));
-    ext_refs.registerPointer(@intFromPtr(&indexedPropertySetter));
-    ext_refs.registerPointer(@intFromPtr(&indexedPropertyDeleter));
-    ext_refs.registerPointer(@intFromPtr(&indexedPropertyDefiner));
+    inline for (.{
+        "namedPropertyGetter",
+        "namedPropertySetter",
+        "namedPropertyQuery",
+        "namedPropertyDeleter",
+        "namedPropertyEnumerator",
+        "namedPropertyDefiner",
+        "namedPropertyDescriptor",
+        // And the indexed ones (array-index property names).
+        "indexedPropertyGetter",
+        "indexedPropertyQuery",
+        "indexedPropertyDescriptor",
+        "indexedPropertySetter",
+        "indexedPropertyDeleter",
+        "indexedPropertyDefiner",
+    }) |name| external_references.register("window_properties." ++ name, @intFromPtr(&@field(@This(), name)));
 }

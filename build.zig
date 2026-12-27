@@ -4,6 +4,7 @@ const std = @import("std");
 const runner_build_mode = @import("tests/wpt_runner/build_mode.zig");
 /// Which tests/<dir>/ directories hold tests no suite runs, std-only and
 /// pinned by `zig build test` (`checkEveryTestDirectoryIsASuite`).
+const program_in_parts = @import("tools/llvm_parts/program_in_parts.zig");
 const test_suites = @import("tools/test_suites.zig");
 
 /// THE BUILD SIDE OF THE ENGINE PROTOCOL (docs/engine-protocol.md, 7b): an engine adapter's build options, its
@@ -23,6 +24,7 @@ const kit_build = platform_build.kit;
 const zig_toolchain = @import("tools/zig_toolchain.zig");
 const lint_steps = @import("tools/lint_steps.zig");
 const configure_absence = @import("tools/configure_absence.zig");
+const counted_bar = @import("tools/counted_bar.zig");
 const thread_local_size_scope = @import("tools/thread_local_size_scope.zig");
 const crane_channel = @import("tools/crane_channel.zig");
 
@@ -338,7 +340,11 @@ const TestLaunch = struct {
     /// `zig build check-tests`: every test executable compiled, none run
     /// (addSuiteRunWith adds each; lane cdpr, the integrator 2026-11-21
     /// 10:05 PM ET: a test file no step builds hides its compile breaks).
+    /// With -Dspec or -Dtest-file those that `step` runs, and no other
+    /// (`checkEveryTestRunsThroughTheLauncher`).
     check_tests: *std.Build.Step,
+    /// Whether every suite is asked for (`everySuite`).
+    every_suite: bool,
     launcher: *std.Build.Step.Compile,
     /// The launcher's own tests run by the build runner directly: they test
     /// the launcher, so they cannot run through it. The one exception
@@ -420,9 +426,15 @@ const TestLaunch = struct {
     /// pattern matches its whole name, `*` any run of characters;
     /// tools/test_launcher/filter.zig). It changes no compile: every test
     /// executable is the one the build's cache already holds, and a suite
-    /// that has no matching test runs nothing and passes.
+    /// that has no matching test runs nothing and passes. A step in which no
+    /// suite has one fails (`checkTestFilters`).
     filters: []const []const u8 = &.{},
+    /// Under -Dtest-filter, what each suite's run says that the patterns took
+    /// there.
+    filter_notes: *std.ArrayList(FilterNote),
 };
+
+const FilterNote = struct { run: *std.Build.Step.Run, suite: []const u8, note: std.Build.LazyPath };
 
 /// `zig build test-verify` (the approved test plan, section 6: Gecko's
 /// test-verify, Chromium's 20x, WebKit's 10x): every test of each named
@@ -584,7 +596,7 @@ fn addSuiteRun(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Build.St
 /// name prefix (`addGroupArgs`).
 fn addSuiteRunWith(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Build.Step.Compile, name: []const u8, config_name: ?[]const u8, groups: []const SuiteGroup) *std.Build.Step.Run {
     // `check-tests` compiles what the launcher would run.
-    launch.check_tests.dependOn(&test_exe.step);
+    if (launch.every_suite) launch.check_tests.dependOn(&test_exe.step);
     const config = suiteConfig(launch.engine, config_name orelse name);
     // Whether this executable can run the many-Browsers variant's busy
     // Browser: -Dmany-browsers, and it links the engine and the browser module. The
@@ -643,6 +655,11 @@ fn addSuiteRunWith(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
     // -Dtest-filter: run-time selection, so the executable stays the cached
     // one.
     for (launch.filters) |pattern| run.addArg(b.fmt("--filter={s}", .{pattern}));
+    if (launch.filters.len != 0) launch.filter_notes.append(b.allocator, .{
+        .run = run,
+        .suite = name,
+        .note = run.addPrefixedOutputFileArg("--filter-note=", "filter-note.txt"),
+    }) catch @panic("OOM");
     // Relative to the repository root, where tests open their fixtures. A
     // variant's results, and a filtered run's, beside the suite's own, never
     // over them:
@@ -944,6 +961,77 @@ const suite_platform_line = "pub const platform: ?type = @import(\"platform\");"
 const suite_adapter_import = "engine_adapter";
 const suite_adapter_line = "// The engine adapter's root, whose comptime block names its exports.\ncomptime {\n    _ = @import(\"" ++ suite_adapter_import ++ "\");\n}\n";
 
+/// The build's modules by number, and what each imports, for the checks that ask
+/// something of every module of every program. There are about 1,500 for each
+/// platform, with 90,000 imports between them, and a walk by the modules' own tables
+/// asks a hash map about every import: those walks were half of the 12 to 20 s that
+/// each new configuration took. Made when every module has its imports, at the end
+/// of `build`, and each module is numbered when a walk first meets it.
+const ModuleGraph = struct {
+    gpa: std.mem.Allocator,
+    numbers: std.AutoHashMapUnmanaged(*std.Build.Module, u32) = .empty,
+    modules: std.ArrayList(*std.Build.Module) = .empty,
+    imports: std.ArrayList([]const u32) = .empty,
+    /// The walk that met each module last, and the number of this one.
+    met: std.ArrayList(u32) = .empty,
+    walk: u32 = 0,
+    /// The answers so far, by root: a program is asked about more than once.
+    answers: std.AutoHashMapUnmanaged(*std.Build.Module, []const *std.Build.Module) = .empty,
+
+    /// `root` and all that it imports, and what those import, each once.
+    fn of(graph: *ModuleGraph, root: *std.Build.Module) []const *std.Build.Module {
+        if (graph.answers.get(root)) |known| return known;
+        const gpa = graph.gpa;
+        const start = graph.number(root);
+        graph.walk += 1;
+        graph.met.items[start] = graph.walk;
+        var found: std.ArrayList(*std.Build.Module) = .empty;
+        var pending: std.ArrayList(u32) = .empty;
+        defer pending.deinit(gpa);
+        pending.append(gpa, start) catch @panic("OOM");
+        while (pending.pop()) |at| {
+            found.append(gpa, graph.modules.items[at]) catch @panic("OOM");
+            for (graph.importsOf(at)) |imported| if (graph.met.items[imported] != graph.walk) {
+                graph.met.items[imported] = graph.walk;
+                pending.append(gpa, imported) catch @panic("OOM");
+            };
+        }
+        graph.answers.put(gpa, root, found.items) catch @panic("OOM");
+        return found.items;
+    }
+
+    /// The module of the program of root module `root` whose own root file is
+    /// `sub_path` (relative to the build root); null when none is.
+    fn moduleAt(graph: *ModuleGraph, root: *std.Build.Module, sub_path: []const u8) ?*std.Build.Module {
+        for (graph.of(root)) |module| {
+            const source = module.root_source_file orelse continue;
+            if (source == .src_path and std.mem.eql(u8, source.src_path.sub_path, sub_path)) return module;
+        }
+        return null;
+    }
+
+    fn number(graph: *ModuleGraph, module: *std.Build.Module) u32 {
+        const entry = graph.numbers.getOrPut(graph.gpa, module) catch @panic("OOM");
+        if (!entry.found_existing) {
+            entry.value_ptr.* = @intCast(graph.modules.items.len);
+            graph.modules.append(graph.gpa, module) catch @panic("OOM");
+            graph.imports.append(graph.gpa, &.{}) catch @panic("OOM");
+            graph.met.append(graph.gpa, 0) catch @panic("OOM");
+        }
+        return entry.value_ptr.*;
+    }
+
+    fn importsOf(graph: *ModuleGraph, at: u32) []const u32 {
+        const module = graph.modules.items[at];
+        if (graph.imports.items[at].len != module.import_table.count()) {
+            const numbers = graph.gpa.alloc(u32, module.import_table.count()) catch @panic("OOM");
+            for (module.import_table.values(), numbers) |imported, *n| n.* = graph.number(imported);
+            graph.imports.items[at] = numbers;
+        }
+        return graph.imports.items[at];
+    }
+};
+
 /// The module `root` imports as `name`, or the first that one of its imports
 /// - and theirs - imports as `name`; null when none does.
 fn findImportByName(gpa: std.mem.Allocator, root: *std.Build.Module, name: []const u8) ?*std.Build.Module {
@@ -1055,23 +1143,18 @@ fn checkNoEnvironmentCopies(b: *std.Build, check: *std.Build.Step) void {
 /// crashed in std.mem.containsAtLeastScalar). A program built for the host
 /// imports modules built for the host. Walks what the top-level steps reach;
 /// a module that names no target takes its compile's.
-fn checkOneTargetPerCompile(b: *std.Build, check: *std.Build.Step) void {
+fn checkOneTargetPerCompile(b: *std.Build, graph: *ModuleGraph, check: *std.Build.Step) void {
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var stack: std.ArrayList(*std.Build.Step) = .empty;
     for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
     while (stack.pop()) |step| {
         if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
         if (step.cast(std.Build.Step.Compile)) |compile| if (compile.root_module.resolved_target) |own| {
-            var modules: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
-            var pending: std.ArrayList(*std.Build.Module) = .empty;
-            pending.appendSlice(b.allocator, compile.root_module.import_table.values()) catch @panic("OOM");
-            while (pending.pop()) |module| {
-                if ((modules.getOrPut(b.allocator, module) catch @panic("OOM")).found_existing) continue;
+            for (graph.of(compile.root_module)) |module| {
                 if (module.resolved_target) |theirs| if (!sameTarget(b, own, theirs)) check.dependOn(&b.addFail(b.fmt(
                     "'{s}' is built for {s} but imports {s}, built for {s}: one program builds every module for its own target (GitHub #458; a host program imports modules built for b.graph.host)",
                     .{ compile.name, targetName(b, own), moduleRootName(b, module), targetName(b, theirs) },
                 )).step);
-                pending.appendSlice(b.allocator, module.import_table.values()) catch @panic("OOM");
             }
         };
         for (step.dependencies.items) |dependency| stack.append(b.allocator, dependency) catch @panic("OOM");
@@ -1087,7 +1170,7 @@ fn checkOneTargetPerCompile(b: *std.Build, check: *std.Build.Step) void {
 /// process to end, and the build stands still, using no CPU. What two modules
 /// both need is a module that both import. Walks what the top-level steps
 /// reach. A library that the program links is a compile of its own.
-fn checkCFilesOncePerCompile(b: *std.Build, check: *std.Build.Step) void {
+fn checkCFilesOncePerCompile(b: *std.Build, graph: *ModuleGraph, check: *std.Build.Step) void {
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var stack: std.ArrayList(*std.Build.Step) = .empty;
     for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
@@ -1095,15 +1178,10 @@ fn checkCFilesOncePerCompile(b: *std.Build, check: *std.Build.Step) void {
         if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
         stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
         const compile = step.cast(std.Build.Step.Compile) orelse continue;
-        var modules: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
-        var pending: std.ArrayList(*std.Build.Module) = .empty;
-        pending.append(b.allocator, compile.root_module) catch @panic("OOM");
         // How often each file is named, and by which module first.
         const Named = struct { times: usize, by: *std.Build.Module };
         var files: std.StringArrayHashMapUnmanaged(Named) = .empty;
-        while (pending.pop()) |module| {
-            if ((modules.getOrPut(b.allocator, module) catch @panic("OOM")).found_existing) continue;
-            pending.appendSlice(b.allocator, module.import_table.values()) catch @panic("OOM");
+        for (graph.of(compile.root_module)) |module| {
             for (module.link_objects.items) |object| {
                 var one = [_][]const u8{""};
                 const root: std.Build.LazyPath, const names: []const []const u8 = switch (object) {
@@ -1144,7 +1222,7 @@ fn sourceFileName(b: *std.Build, path: std.Build.LazyPath, name: []const u8) []c
 /// #817). -Dstrip-programs leaves few that keep it. A root that says itself that it
 /// is not stripped keeps its own too: its tests read the debug information of the
 /// program that they are. Called once every program exists.
-fn stripTests(b: *std.Build, launch: *const TestLaunch, steps: []const *std.Build.Step) void {
+fn stripTests(b: *std.Build, graph: *ModuleGraph, launch: *const TestLaunch, steps: []const *std.Build.Step) void {
     var kept: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
     keepDebugInformation(b, launch, &kept);
     for (launch.test_exes.items, launch.test_runs.items) |test_exe, run| {
@@ -1152,7 +1230,7 @@ fn stripTests(b: *std.Build, launch: *const TestLaunch, steps: []const *std.Buil
         test_exe.root_module.strip = true;
         run.addArg("--stripped");
     }
-    for (steps) |step| checkStripped(b, step, &kept);
+    for (steps) |step| checkStripped(b, graph, step, &kept);
 }
 
 /// The modules of every program that makes code and keeps its debug information:
@@ -1187,7 +1265,7 @@ fn keepDebugInformation(b: *std.Build, launch: *const TestLaunch, kept: *std.Aut
 /// and 22 minutes in place of 11 GB and two (GitHub #1751). `kept`: the modules
 /// of the programs that keep theirs (`keepDebugInformation`). A root whose debug
 /// information is read says so, with `.strip = false`.
-fn checkStripped(b: *std.Build, step: *std.Build.Step, kept: *const std.AutoHashMapUnmanaged(*std.Build.Module, void)) void {
+fn checkStripped(b: *std.Build, graph: *ModuleGraph, step: *std.Build.Step, kept: *const std.AutoHashMapUnmanaged(*std.Build.Module, void)) void {
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var stack: std.ArrayList(*std.Build.Step) = .empty;
     stack.append(b.allocator, step) catch @panic("OOM");
@@ -1196,10 +1274,10 @@ fn checkStripped(b: *std.Build, step: *std.Build.Step, kept: *const std.AutoHash
         stack.appendSlice(b.allocator, reached.dependencies.items) catch @panic("OOM");
         const compile = reached.cast(std.Build.Step.Compile) orelse continue;
         const root = compile.root_module;
-        appendLinked(b, root, &stack);
+        appendLinked(b, graph, root, &stack);
         // One that nothing asks for its binary makes no code (`addCompileCheck`).
         if (root.strip != null or kept.contains(root) or compile.generated_bin == .none) continue;
-        if (findModuleByRoot(b.allocator, root, "src/dom/root.zig") == null) continue;
+        if (graph.moduleAt(root, "src/dom/root.zig") == null) continue;
         step.dependOn(&b.addFail(b.fmt("-Dstrip-tests: `{s}` makes {s} ({s}) with debug information that nobody reads: strip its root module, or say with `.strip = false` who does", .{ step.name, compile.name, moduleRootName(b, root) })).step);
     }
 }
@@ -1209,7 +1287,7 @@ fn checkStripped(b: *std.Build, step: *std.Build.Step, kept: *const std.AutoHash
 /// to leave out, wherever the program was added. A test executable has an option of
 /// its own (`stripTests`). `products`: the builds of Crane, whose link may be a step
 /// apart from their compile (`addProgram`); a library is none of them.
-fn checkStrippedPrograms(b: *std.Build, launch: *const TestLaunch, products: []const CheckedBuild) void {
+fn checkStrippedPrograms(b: *std.Build, graph: *ModuleGraph, launch: *const TestLaunch, products: []const CheckedBuild) void {
     for (products) |product| {
         if (product.exe.kind != .exe or (product.exe.root_module.strip == true and product.program.strip == true)) continue;
         if (product.step) |step| step.dependOn(&b.addFail(b.fmt("-Dstrip-programs: {s} has debug information all the same", .{product.label()})).step);
@@ -1223,11 +1301,11 @@ fn checkStrippedPrograms(b: *std.Build, launch: *const TestLaunch, products: []c
             stack.appendSlice(b.allocator, reached.dependencies.items) catch @panic("OOM");
             const compile = reached.cast(std.Build.Step.Compile) orelse continue;
             const root = compile.root_module;
-            appendLinked(b, root, &stack);
+            appendLinked(b, graph, root, &stack);
             // One that nothing asks for its binary makes no code (`addCompileCheck`).
             if (compile.kind != .exe or root.strip == true or compile.generated_bin == .none) continue;
             if (std.mem.indexOfScalar(*std.Build.Step.Compile, launch.test_exes.items, compile) != null) continue;
-            if (findModuleByRoot(b.allocator, root, "src/dom/root.zig") == null) continue;
+            if (graph.moduleAt(root, "src/dom/root.zig") == null) continue;
             top.step.dependOn(&b.addFail(b.fmt("-Dstrip-programs: `{s}` makes {s} ({s}) with debug information all the same: give its root module `.strip = strip_programs`", .{ top.step.name, compile.name, moduleRootName(b, root) })).step);
         }
     }
@@ -1240,59 +1318,44 @@ fn refuseToStripWhatShips(b: *std.Build, step: *std.Build.Step, what: []const u8
 }
 
 /// Under -Dsanitize-thread, fails `step`, one that runs or makes test suites, for
-/// every program with the engine's Zig in it that it makes with the thread checker
-/// and that is no test's: one that the build runs for the file it writes. The
-/// checker is for the tests; the engine's snapshot generator had it too, and took
-/// 19 GB of memory and 17 to 23 minutes in each such build, in place of 2 to 9 GB
-/// and a minute, to run for a fifth of a second and write the same file
-/// (GitHub #1751). `compared`: the step that makes it so once, to compare the two
-/// files.
-fn checkThreadChecked(b: *std.Build, launch: *const TestLaunch, step: *std.Build.Step, compared: *std.Build.Step) void {
+/// every program that it makes with the tests' thread checker and that is no test's:
+/// one that the build or a test runs for its answer. The checker is for the tests; the
+/// engine's snapshot generator had it too, and took 19 GB of memory and 17 to 23
+/// minutes in each such build, to run for a fifth of a second and write the same file
+/// (GitHub #1751).
+fn checkThreadChecked(b: *std.Build, graph: *ModuleGraph, launch: *const TestLaunch, step: *std.Build.Step) void {
+    const of_tests = modulesOfTests(b, launch);
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var stack: std.ArrayList(*std.Build.Step) = .empty;
     stack.append(b.allocator, step) catch @panic("OOM");
     while (stack.pop()) |reached| {
-        if (reached == compared or (seen.getOrPut(b.allocator, reached) catch @panic("OOM")).found_existing) continue;
+        if ((seen.getOrPut(b.allocator, reached) catch @panic("OOM")).found_existing) continue;
         stack.appendSlice(b.allocator, reached.dependencies.items) catch @panic("OOM");
         const compile = reached.cast(std.Build.Step.Compile) orelse continue;
         const root = compile.root_module;
-        appendLinked(b, root, &stack);
+        appendLinked(b, graph, root, &stack);
         // One that nothing asks for its binary makes no code (`addCompileCheck`).
         if (compile.kind != .exe or compile.generated_bin == .none or std.mem.indexOfScalar(*std.Build.Step.Compile, launch.test_exes.items, compile) != null) continue;
-        if (findModuleByRoot(b.allocator, root, "src/dom/root.zig") == null) continue;
-        const checked = threadCheckedModule(b.allocator, root) orelse continue;
+        // One whose own module asks for the checker shows what it finds.
+        const checked = for (graph.of(root)) |module| {
+            if (module.sanitize_thread == true and of_tests.contains(module)) break module;
+        } else continue;
         step.dependOn(&b.addFail(b.fmt("-Dsanitize-thread: `{s}` makes {s} ({s}) with the thread checker, which its module {s} has, and it is no test's program: make it from modules that the tests do not share", .{ step.name, compile.name, moduleRootName(b, root), moduleRootName(b, checked) })).step);
     }
 }
 
 /// A module of the program of root module `root` that is compiled with the thread
 /// checker - one is enough to link its runtime - or null.
-fn threadCheckedModule(gpa: std.mem.Allocator, root: *std.Build.Module) ?*std.Build.Module {
-    var seen: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
-    defer seen.deinit(gpa);
-    var stack: std.ArrayList(*std.Build.Module) = .empty;
-    defer stack.deinit(gpa);
-    stack.append(gpa, root) catch @panic("OOM");
-    while (stack.pop()) |module| {
-        if ((seen.getOrPut(gpa, module) catch @panic("OOM")).found_existing) continue;
-        if (module.sanitize_thread == true) return module;
-        stack.appendSlice(gpa, module.import_table.values()) catch @panic("OOM");
-    }
+fn threadCheckedModule(graph: *ModuleGraph, root: *std.Build.Module) ?*std.Build.Module {
+    for (graph.of(root)) |module| if (module.sanitize_thread == true) return module;
     return null;
 }
 
 /// The steps that make what a program of root module `root` links and what its
 /// modules are written by, onto `steps`: the build system adds them to a compile's
 /// dependencies only after `build` has returned.
-fn appendLinked(b: *std.Build, root: *std.Build.Module, steps: *std.ArrayList(*std.Build.Step)) void {
-    var seen: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
-    defer seen.deinit(b.allocator);
-    var modules: std.ArrayList(*std.Build.Module) = .empty;
-    defer modules.deinit(b.allocator);
-    modules.append(b.allocator, root) catch @panic("OOM");
-    while (modules.pop()) |module| {
-        if ((seen.getOrPut(b.allocator, module) catch @panic("OOM")).found_existing) continue;
-        modules.appendSlice(b.allocator, module.import_table.values()) catch @panic("OOM");
+fn appendLinked(b: *std.Build, graph: *ModuleGraph, root: *std.Build.Module, steps: *std.ArrayList(*std.Build.Step)) void {
+    for (graph.of(root)) |module| {
         if (module.root_source_file) |file| appendMaker(b, file, steps);
         for (module.link_objects.items) |object| switch (object) {
             .other_step => |made| steps.append(b.allocator, &made.step) catch @panic("OOM"),
@@ -1327,6 +1390,138 @@ fn giveFunctionsTheirSections(b: *std.Build) void {
     }
 }
 
+/// Has LLVM make every Debug program and library that has no debug information. The
+/// compiler has a back end of its own for x86-64 (`program_in_parts.byLlvm`), and its
+/// code can take the wrong branch after `a == b` of two floats when the answer is asked
+/// twice: it stores the answer for the second time between the comparison and the
+/// branch, which reads the flags that the storing left (GitHub #1861,
+/// tests/infra/float_comparison_test.zig). In a program with debug information every
+/// answer with a name is stored first, so that one keeps the compiler's own back end,
+/// and so does a program that says who makes it.
+fn makeWithLlvm(b: *std.Build) void {
+    for (b.graph.generated_files.items) |step| {
+        const program = step.cast(std.Build.Step.Compile) orelse continue;
+        const root = program.root_module;
+        if (program.use_llvm != null or root.strip != true or (root.optimize orelse .debug) != .debug) continue;
+        if (!program_in_parts.byLlvm(program)) program.use_llvm = true;
+    }
+}
+
+/// Has every Debug program with the whole browser in it that LLVM makes - on x86-64
+/// one with the thread checker or without debug information - made in `parts` parts
+/// (tools/llvm_parts/program_in_parts.zig): the analysis ends before LLVM begins, and
+/// LLVM gets a part at a time. Read once every step exists, and after every check of
+/// the programs' modules: it changes what they are made from.
+fn compileInParts(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, startup_inputs: []const std.Build.LazyPath, tool: *std.Build.Step.Compile, parts: u32) void {
+    const makers = startupDataMakers(b, startup_inputs);
+    var programs: std.ArrayList(*std.Build.Step.Compile) = .empty;
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    // Whoever is compiled for its machine code writes a file, and the build system keeps who
+    // writes each: what only a module links is no step's to wait for yet.
+    for (b.graph.generated_files.items) |step| {
+        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing or makers.contains(step)) continue;
+        const program = step.cast(std.Build.Step.Compile) orelse continue;
+        if (program.kind != .exe and program.kind != .@"test" and !(program.kind == .lib and program.linkage == .static)) continue;
+        if (isDebugThroughLlvm(graph, engine, program)) programs.append(b.allocator, program) catch @panic("OOM");
+    }
+    // The most that was seen on any system in December 2026, all of it with the engine's own
+    // tests and in four parts, and a fifth more. The build says so when a step took more, and runs two
+    // beside each other only where the machine has the memory for both.
+    const Memory = struct { analysis: u64, llvm: u64 };
+    const bare: Memory = .{ .analysis = 6_300_000_000, .llvm = 4_000_000_000 };
+    const with_names: Memory = .{ .analysis = 8_000_000_000, .llvm = 6_100_000_000 };
+    const thread_checked: Memory = .{ .analysis = 8_000_000_000, .llvm = 5_800_000_000 };
+    var made: program_in_parts.Programs = .{ .b = b, .tool = tool, .parts = parts };
+    for (programs.items) |program| {
+        const root = program.root_module;
+        const memory = if (threadCheckedModule(graph, root) != null) thread_checked else if (root.strip != true) with_names else bare;
+        made.analysis_memory = memory.analysis;
+        // Each part has the tables of the whole file, a third of what LLVM holds for one of four.
+        made.llvm_memory = memory.llvm / 3 + memory.llvm * 8 / 3 / parts;
+        _ = made.make(program);
+    }
+}
+
+/// Whether LLVM makes the code of `program`, a Debug one with the whole browser in it.
+fn isDebugThroughLlvm(graph: *ModuleGraph, engine: *const engine_build.Engine, program: *std.Build.Step.Compile) bool {
+    const root = program.root_module;
+    return program.generated_bin != .none and program.expect_errors == null and
+        (root.optimize orelse .debug) == .debug and
+        (threadCheckedModule(graph, root) != null or program_in_parts.byLlvm(program)) and
+        engine.isLinkedInto(root) and graph.moduleAt(root, "src/dom/root.zig") != null;
+}
+
+/// Fails `check` with the names of the Debug programs and libraries that LLVM still makes in
+/// one piece. `compileInParts` has them from the list of who writes each file; this finds them
+/// by what each step waits for and each module links. The tests' library was whole for a day
+/// and nobody saw it: nothing but its memory says so.
+fn checkNoneIsWhole(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, startup_inputs: []const std.Build.LazyPath, check: *std.Build.Step) void {
+    // The program that makes the startup data has the browser's modules and none of its
+    // steps: it is small.
+    const makers = startupDataMakers(b, startup_inputs);
+    var whole: std.ArrayList(u8) = .empty;
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var stack: std.ArrayList(*std.Build.Step) = .empty;
+    for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
+    while (stack.pop()) |step| {
+        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
+        stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
+        const program = step.cast(std.Build.Step.Compile) orelse continue;
+        appendLinked(b, graph, program.root_module, &stack);
+        if (makers.contains(step) or !isDebugThroughLlvm(graph, engine, program)) continue;
+        whole.print(b.allocator, "\n  {s} ({s})", .{ program.name, moduleRootName(b, program.root_module) }) catch @panic("OOM");
+    }
+    if (whole.items.len > 0) check.dependOn(&b.addFail(b.fmt("LLVM makes the code of these Debug programs and libraries, with the browser in them, in one piece (build.zig, compileInParts):{s}", .{whole.items})).step);
+}
+
+/// What each program with the whole browser in it may hold in memory while it is made
+/// (GitHub #1815). The build runs such steps beside each other only where the machine's
+/// memory, or that of `--maxrss`, holds both, and prints an error with both figures when
+/// one took more than it says. The figures are the most that was seen of each kind on
+/// any system in December 2026 and a fifth more. The steps of a program in parts say
+/// theirs where they are made (`compileInParts`). The step that optimizes a release at
+/// its link says none: it takes 18 to 56 GB, as the machine's cores work beside each other
+/// and as the counted profile fits, and runs when the others are over.
+fn claimMemory(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, startup_inputs: []const std.Build.LazyPath) void {
+    const makers = startupDataMakers(b, startup_inputs);
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var stack: std.ArrayList(*std.Build.Step) = .empty;
+    for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
+    while (stack.pop()) |step| {
+        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
+        stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
+        const program = step.cast(std.Build.Step.Compile) orelse continue;
+        const root = program.root_module;
+        appendLinked(b, graph, root, &stack);
+        if (step.max_rss > 0 or makers.contains(step)) continue;
+        // A release's compile is linked by another step, which has the engine.
+        if (!engine.isLinkedInto(root) and program.generated_llvm_bc == .none) continue;
+        if (graph.moduleAt(root, "src/dom/root.zig") == null) continue;
+        const names = root.strip != true;
+        const target = root.resolved_target.?.result;
+        const megabytes: u64 = if (std.mem.endsWith(u8, program.name, "-alone"))
+            // An empty test file: only the start of a program.
+            2_000
+        else if (root.sanitize_thread == true)
+            35_000
+        else if (program.generated_bin == .none and program.generated_llvm_bc == .none)
+            3_500 // its analysis alone
+        else if ((root.optimize orelse .debug) != .debug)
+            if (!names)
+                13_000
+            else if (program.kind != .lib)
+                24_000
+                // LLVM makes a release's library here, and not at a link.
+            else if (target.ofmt == .elf and target.cpu.arch == .aarch64) 41_000 else 31_000
+        else if (program_in_parts.byLlvm(program))
+            if (names) 18_000 else 13_000
+        else if (program.kind == .lib)
+            11_000 // the engine's archives are in it
+        else if (names) 7_000 else 6_000;
+        step.max_rss = megabytes * 1_000_000;
+    }
+}
+
 /// `module` as a program built for the host imports it (GitHub #458): the
 /// module itself when it is built for the host already or names no target
 /// (then it takes its importer's), else a copy built for the host whose
@@ -1342,9 +1537,19 @@ fn forHost(b: *std.Build, copies: *std.AutoHashMapUnmanaged(*std.Build.Module, *
     if (module.link_objects.items.len != 0 or module.include_dirs.items.len != 0 or module.c_macros.items.len != 0 or
         module.lib_paths.items.len != 0 or module.frameworks.count() != 0 or module.link_libcpp == true)
         std.debug.panic("build.zig forHost: {s} compiles or links more than Zig code, so a host program cannot import a copy of it (GitHub #458)", .{moduleRootName(b, module)});
-    const copy = b.createModule(.{
+    const copy = codeOf(b, module, b.graph.host);
+    copies.put(b.allocator, module, copy) catch @panic("OOM");
+    var imports = module.import_table.iterator();
+    while (imports.next()) |entry| copy.addImport(entry.key_ptr.*, forHost(b, copies, entry.value_ptr.*));
+    return copy;
+}
+
+/// A module of `module`'s Zig code for `target`, compiled in the same way: with no
+/// import yet, and with nothing that `module` links or compiles as C.
+fn codeOf(b: *std.Build, module: *const std.Build.Module, target: ?std.Build.ResolvedTarget) *std.Build.Module {
+    return b.createModule(.{
         .root_source_file = module.root_source_file,
-        .target = b.graph.host,
+        .target = target,
         .optimize = module.optimize,
         .link_libc = module.link_libc,
         .single_threaded = module.single_threaded,
@@ -1364,9 +1569,21 @@ fn forHost(b: *std.Build, copies: *std.AutoHashMapUnmanaged(*std.Build.Module, *
         .error_tracing = module.error_tracing,
         .no_builtin = module.no_builtin,
     });
+}
+
+/// `module` as a program imports it that needs what Crane's modules declare, and
+/// nothing that they link (GitHub #1816): a copy of its Zig code, without the
+/// thread checker that a module of the tests is given, whose imports are copied
+/// the same way - one copy per module (`copies`, as `forHost`). What such a program
+/// links, it links in its root. A module of C alone is in none of them.
+fn withoutLibraries(b: *std.Build, copies: *std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module), module: *std.Build.Module) *std.Build.Module {
+    if (copies.get(module)) |copy| return copy;
+    const copy = codeOf(b, module, module.resolved_target);
+    copy.sanitize_thread = null;
     copies.put(b.allocator, module, copy) catch @panic("OOM");
-    var imports = module.import_table.iterator();
-    while (imports.next()) |entry| copy.addImport(entry.key_ptr.*, forHost(b, copies, entry.value_ptr.*));
+    for (module.import_table.keys(), module.import_table.values()) |name, imported| {
+        if (imported.root_source_file != null) copy.addImport(name, withoutLibraries(b, copies, imported));
+    }
     return copy;
 }
 
@@ -1374,6 +1591,9 @@ fn forHost(b: *std.Build, copies: *std.AutoHashMapUnmanaged(*std.Build.Module, *
 /// triple (architecture, operating system and its versions, ABI), CPU model
 /// and CPU features.
 fn sameTarget(b: *std.Build, x: std.Build.ResolvedTarget, y: std.Build.ResolvedTarget) bool {
+    // Nearly always the one value that the whole build has. Then no name of it is
+    // written, which was a third of the work of a new configuration.
+    if (x.query.eql(y.query)) return true;
     return std.mem.eql(u8, targetName(b, x), targetName(b, y)) and x.result.cpu.features.eql(y.result.cpu.features);
 }
 
@@ -1402,12 +1622,8 @@ fn sameGeneratedPath(a: std.Build.LazyPath, b: std.Build.LazyPath) bool {
         std.mem.eql(u8, a.generated.sub_path, b.generated.sub_path);
 }
 
-/// The Run steps every top-level step reaches that run an executable the
-/// engine was linked into and read its startup data `inputs` when it starts:
-/// all of them but the steps that MAKE that data (the snapshot generator's
-/// runs, and whatever those depend on) - which would otherwise depend on
-/// their own output.
-fn startupDataReaders(b: *std.Build, engine: *const engine_build.Engine, inputs: []const std.Build.LazyPath) std.ArrayList(*std.Build.Step.Run) {
+/// The steps that make the engine's startup data `inputs`, and all that those need.
+fn startupDataMakers(b: *std.Build, inputs: []const std.Build.LazyPath) std.AutoHashMapUnmanaged(*std.Build.Step, void) {
     var makers: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var stack: std.ArrayList(*std.Build.Step) = .empty;
     for (inputs) |input| if (input == .generated) {
@@ -1417,6 +1633,17 @@ fn startupDataReaders(b: *std.Build, engine: *const engine_build.Engine, inputs:
         if ((makers.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
         stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
     }
+    return makers;
+}
+
+/// The Run steps every top-level step reaches that run an executable the
+/// engine was linked into and read its startup data `inputs` when it starts:
+/// all of them but the steps that MAKE that data (the snapshot generator's
+/// runs, and whatever those depend on) - which would otherwise depend on
+/// their own output.
+fn startupDataReaders(b: *std.Build, engine: *const engine_build.Engine, inputs: []const std.Build.LazyPath) std.ArrayList(*std.Build.Step.Run) {
+    const makers = startupDataMakers(b, inputs);
+    var stack: std.ArrayList(*std.Build.Step) = .empty;
     var readers: std.ArrayList(*std.Build.Step.Run) = .empty;
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
@@ -1472,6 +1699,34 @@ fn checkStartupInputs(b: *std.Build, engine: *const engine_build.Engine, inputs:
         "{d} Run step(s) run an executable the engine was linked into without declaring the engine's startup data as an input, so a changed snapshot would replay their cached results (GitHub #105; build.zig declareStartupInputs):{s}",
         .{ count, missing.items },
     )).step);
+}
+
+/// Fail `check` for each program that writes the engine's startup data (`inputs`,
+/// the adapter's `StartupRequest.inputs`) and links a library for a module that it
+/// imports. It needs Crane's declarations and the engine, which its root module
+/// links. The browser's C libraries were built for it all the same, and in a
+/// release build that made a second set of them, in the mode of the tests: a
+/// seventh of all that a cold one does (GitHub #1816).
+fn checkStartupPrograms(b: *std.Build, inputs: []const std.Build.LazyPath, check: *std.Build.Step) void {
+    var programs: std.AutoArrayHashMapUnmanaged(*std.Build.Step.Compile, void) = .empty;
+    for (inputs) |input| {
+        if (input != .generated) continue;
+        const run = b.graph.generated_files.items[@backingInt(input.generated.index)].cast(std.Build.Step.Run) orelse continue;
+        for (run.argv.items) |arg| if (arg == .artifact) programs.put(b.allocator, arg.artifact.artifact, {}) catch @panic("OOM");
+    }
+    for (programs.keys()) |program| {
+        var modules: std.AutoArrayHashMapUnmanaged(*std.Build.Module, void) = .empty;
+        modules.put(b.allocator, program.root_module, {}) catch @panic("OOM");
+        var linking: std.ArrayList(u8) = .empty;
+        var next: usize = 0;
+        while (next < modules.count()) : (next += 1) {
+            const module = modules.keys()[next];
+            for (module.import_table.values()) |imported| modules.put(b.allocator, imported, {}) catch @panic("OOM");
+            if (module == program.root_module or module.link_objects.items.len == 0) continue;
+            linking.print(b.allocator, "\n  {s}: {d}", .{ moduleRootName(b, module), module.link_objects.items.len }) catch @panic("OOM");
+        }
+        if (linking.items.len > 0) check.dependOn(&b.addFail(b.fmt("{s}, which writes the engine's startup data, links libraries for the modules that it imports, and runs nothing of them:{s}", .{ program.name, linking.items })).step);
+    }
 }
 
 /// Fail `check` naming every Compile step reachable from the steps `roots`
@@ -1579,6 +1834,8 @@ fn checkCrossLinks(b: *std.Build, check: *std.Build.Step, roots: []const []const
     var problems: std.ArrayList(u8) = .empty;
     var count: usize = 0;
     var programs: usize = 0;
+    // Programs that ask for a system framework and do not say where it is.
+    var lost: std.ArrayList(u8) = .empty;
     var absent: std.ArrayList(u8) = .empty;
     var stack: std.ArrayList(*std.Build.Step) = .empty;
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
@@ -1599,9 +1856,16 @@ fn checkCrossLinks(b: *std.Build, check: *std.Build.Step, roots: []const []const
         var known: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
         modules.append(b.allocator, compile.root_module) catch @panic("OOM");
         known.put(b.allocator, compile.root_module, {}) catch @panic("OOM");
+        var framework: ?[]const u8 = null;
+        var says_where = false;
         var next: usize = 0;
         while (next < modules.items.len) : (next += 1) {
             const module = modules.items[next];
+            if (module.frameworks.count() > 0) framework = module.frameworks.keys()[0];
+            for (module.include_dirs.items) |directory| switch (directory) {
+                .framework_path, .framework_path_system => says_where = true,
+                else => {},
+            };
             for (module.import_table.values()) |imported| {
                 if ((known.getOrPut(b.allocator, imported) catch @panic("OOM")).found_existing) continue;
                 modules.append(b.allocator, imported) catch @panic("OOM");
@@ -1621,11 +1885,25 @@ fn checkCrossLinks(b: *std.Build, check: *std.Build.Step, roots: []const []const
                 else => {},
             };
         }
+        // The compiler looks in the machine's own directories only for a target that is the
+        // machine's own system.
+        const links = compile.generated_bin != .none and switch (compile.kind) {
+            .exe, .@"test" => true,
+            .lib => compile.linkage == .dynamic,
+            .obj, .test_obj => false,
+        };
+        const query = (compile.root_module.resolved_target orelse continue).query;
+        if (framework) |name| if (links and !says_where and !query.isNativeOs())
+            lost.print(b.allocator, "\n  {s} ({s}) asks for {s}", .{ compile.name, target.zigTriple(b.allocator) catch @panic("OOM"), name }) catch @panic("OOM");
     }
+    if (lost.items.len > 0) check.dependOn(&b.addFail(b.fmt(
+        "check-cross-links: a program asks for a system framework, and no module of it says where that is: a build for another target cannot link it (give a module of it what `platform_build.prepareC` has for the target):{s}",
+        .{lost.items},
+    )).step);
     if (absent.items.len > 0 or programs == 0) {
-        check.dependOn(&b.addFail(b.fmt("check-cross-links: the release steps reach no program in this configuration{s}{s}{s}, so it would prove nothing - is the engine unavailable for -Dtarget?", .{ if (absent.items.len > 0) " (absent:" else "", absent.items, if (absent.items.len > 0) ")" else "" })).step);
+        check.dependOn(&b.addFail(b.fmt("check-cross-links: the steps reach no program in this configuration{s}{s}{s}, so it would prove nothing - is the engine unavailable for -Dtarget?", .{ if (absent.items.len > 0) " (absent:" else "", absent.items, if (absent.items.len > 0) ")" else "" })).step);
     } else if (count > 0) check.dependOn(&b.addFail(b.fmt(
-        "check-cross-links: {d} link(s) of an artifact built for another target in the release steps' graph: a program links only artifacts of its own CPU architecture and OS, and a cross build cannot link the rest (lane infra1, queue 244):{s}",
+        "check-cross-links: {d} link(s) of an artifact built for another target: a program links only artifacts of its own CPU architecture and OS, and a cross build cannot link the rest (lane infra1, queue 244):{s}",
         .{ count, problems.items },
     )).step);
 }
@@ -1766,7 +2044,10 @@ fn checkEveryTestRunsThroughTheLauncher(b: *std.Build, launch: *const TestLaunch
     while (stack.pop()) |step| {
         if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
         if (step.cast(std.Build.Step.Run)) |run| if (launchedProgram(launch, run)) |program| {
-            if (test_suites.launched(suiteOf(b, step, program), select.file, spec)) launch.step.dependOn(step);
+            if (test_suites.launched(suiteOf(b, step, program), select.file, spec)) {
+                launch.step.dependOn(step);
+                if (!launch.every_suite) launch.check_tests.dependOn(&program.step);
+            }
             continue;
         };
         for (step.dependencies.items) |dep| stack.append(b.allocator, dep) catch @panic("OOM");
@@ -1778,7 +2059,9 @@ fn checkEveryTestRunsThroughTheLauncher(b: *std.Build, launch: *const TestLaunch
 /// program. Each program too many is a compile that nobody waits for: `-Dtest-file`
 /// had 164 of them, four with the whole engine in it, and a file of
 /// tests/browser was in none of them, so its run passed and had run no test of it
-/// (GitHub #1751). Read once every step exists, so that a suite which joins the
+/// (GitHub #1751). `check-tests` compiles those programs and none beside them: for
+/// one small directory it had 160 more, five with the whole engine in them
+/// (GitHub #1830). Read once every step exists, so that a suite which joins either
 /// step by another way than `checkEveryTestRunsThroughTheLauncher`'s fails it here,
 /// by name.
 fn checkLaunched(b: *std.Build, launch: *const TestLaunch, select: TestSelection, spec: ?[]const u8) void {
@@ -1804,6 +2087,38 @@ fn checkLaunched(b: *std.Build, launch: *const TestLaunch, select: TestSelection
     if (select.file) |file| if (asked_for == 0 and select.file_holder.* != null) {
         launch.step.dependOn(&b.addFail(b.fmt("`test-launch` runs no test of -Dtest-file={s}, which `{s}` runs", .{ file, select.file_holder.*.?.name })).step);
     };
+
+    if (launch.every_suite) return;
+    var programs: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    for (launch.step.dependencies.items) |step| {
+        const run = step.cast(std.Build.Step.Run) orelse continue;
+        if (launchedProgram(launch, run)) |program| programs.put(b.allocator, &program.step, {}) catch @panic("OOM");
+    }
+    beside.clearRetainingCapacity();
+    too_many = 0;
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var stack: std.ArrayList(*std.Build.Step) = .empty;
+    stack.append(b.allocator, launch.check_tests) catch @panic("OOM");
+    while (stack.pop()) |step| {
+        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
+        if (step.cast(std.Build.Step.Compile)) |program| {
+            if (!program.kind.isTest() or programs.contains(step)) continue;
+            too_many += 1;
+            if (too_many > 12) continue;
+            beside.appendSlice(b.allocator, if (too_many == 1) "" else ", ") catch @panic("OOM");
+            // A suite inside a source file has the file for its name, no other.
+            const root = program.root_module.root_source_file;
+            beside.appendSlice(b.allocator, if (root != null and root.? == .src_path) root.?.src_path.sub_path else program.name) catch @panic("OOM");
+            continue;
+        }
+        for (step.dependencies.items) |dep| stack.append(b.allocator, dep) catch @panic("OOM");
+    }
+    if (too_many > 0) launch.check_tests.dependOn(&b.addFail(b.fmt("`check-tests` compiles {d} test programs beside those that `test-launch` runs with the same options: {s}{s}", .{ too_many, beside.items, if (too_many > 12) ", ..." else "" })).step);
+}
+
+/// Whether every suite is asked for: neither -Dspec nor -Dtest-file names one.
+fn everySuite(select: TestSelection, spec: ?[]const u8) bool {
+    return select.file == null and (spec == null or std.mem.eql(u8, spec.?, "all"));
 }
 
 /// The test program that `run`, a run of the launcher, runs; null for a run of
@@ -1825,6 +2140,71 @@ fn suiteOf(b: *std.Build, step: *std.Build.Step, program: *std.Build.Step.Compil
         else => null,
     } else null;
     return .{ .name = std.mem.cutPrefix(u8, step.name, "test ") orelse step.name, .root = root };
+}
+
+/// Under -Dtest-filter, each step that runs suites ends with an error when no
+/// test of any of them matches (tools/test_launcher/filter_check.zig; GitHub
+/// #1796): it ran nothing, which a green run does not say.
+fn checkTestFilters(b: *std.Build, launch: *const TestLaunch) void {
+    if (launch.filters.len == 0) return;
+    const checker = b.addExecutable(.{
+        .name = "test_filter_check",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/test_launcher/filter_check.zig"),
+            // Build-time tool: runs on the host, as codegen does.
+            .target = b.graph.host,
+            .optimize = .Debug,
+        }),
+    });
+    // The suites below each step, and of each suite a step that has it.
+    const notes = launch.filter_notes.items;
+    const tops = b.top_level_steps.values();
+    const below = b.allocator.alloc([]bool, tops.len) catch @panic("OOM");
+    const step_of = b.allocator.alloc(?[]const u8, notes.len) catch @panic("OOM");
+    @memset(step_of, null);
+    for (tops, below) |top, *has| {
+        has.* = b.allocator.alloc(bool, notes.len) catch @panic("OOM");
+        @memset(has.*, false);
+        var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+        var stack: std.ArrayList(*std.Build.Step) = .empty;
+        stack.append(b.allocator, &top.step) catch @panic("OOM");
+        while (stack.pop()) |step| {
+            if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
+            if (step.cast(std.Build.Step.Run)) |run| if (run.producer == launch.launcher) for (notes, 0..) |note, i| if (note.run == run) {
+                has.*[i] = true;
+                if (step_of[i] == null) step_of[i] = top.step.name;
+            };
+            for (step.dependencies.items) |dep| stack.append(b.allocator, dep) catch @panic("OOM");
+        }
+    }
+    // One step may have another one's suites below it, as test-browser has those of test-c-abi, and the patterns mean its own alone: it takes what
+    // that one runs, and not what that one says of the patterns.
+    for (tops, below) |top, has| if (std.mem.indexOfScalar(bool, has, true) != null) {
+        const steps = &top.step.dependencies;
+        var i: usize = 0;
+        while (i < steps.items.len) {
+            const inner = for (tops, below) |other, its| {
+                if (&other.step == steps.items[i] and std.mem.indexOfScalar(bool, its, true) != null) break &other.step;
+            } else {
+                i += 1;
+                continue;
+            };
+            _ = steps.orderedRemove(i);
+            steps.appendSlice(b.allocator, inner.dependencies.items) catch @panic("OOM");
+        }
+    };
+    for (tops, below) |top, has| {
+        if (std.mem.indexOfScalar(bool, has, true) == null) continue;
+        const check = b.addRunArtifact(checker);
+        check.setName(b.fmt("some test of {s} matches -Dtest-filter", .{top.step.name}));
+        check.addArg(b.fmt("--step={s}", .{top.step.name}));
+        for (launch.filters) |pattern| check.addArg(b.fmt("--filter={s}", .{pattern}));
+        for (notes, has, step_of) |note, is_below, other| if (is_below) check.addFileArg(note.note) else if (other) |step| check.addArg(b.fmt("--elsewhere={s}={s}", .{ note.suite, step }));
+        // It looks for the files that the patterns may mean.
+        check.setCwd(b.path("."));
+        check.has_side_effects = true;
+        top.step.dependOn(&check.step);
+    }
 }
 
 /// The impls' shared helpers, each a module of its own beside the impls
@@ -2325,8 +2705,7 @@ fn finishTestVerify(b: *std.Build, launch: *const TestLaunch) void {
 /// dropping the interceptors' accesses (`ignore_interceptors_accesses`):
 /// that also drops a Zig free or memcpy racing a Zig read, the class verify
 /// mode exists for. The launcher names the file in every
-/// test child's TSAN_OPTIONS; the snapshot generator, which links the same
-/// instrumented modules, gets it from `useTsanSuppressions`.
+/// test child's TSAN_OPTIONS.
 const tsan_suppressions_path = "tools/test_launcher/tsan_suppressions.txt";
 
 /// What a run of the launcher with --sanitize-thread reads besides.
@@ -2335,33 +2714,49 @@ fn addThreadSanitizerFiles(b: *std.Build, launch: *const TestLaunch, run: *std.B
     if (launch.symbolizer) |symbolizer| run.addPrefixedFileArg("--tsan-symbolizer=", symbolizer.getEmittedBin());
 }
 
-/// A run of an instrumented program outside the launcher (the snapshot
-/// generator) reads the suppressions too: TSAN_OPTIONS
-/// (`tsan_suppressions_environment`, which the engine adapter's startupRun
-/// sets through `env`) names the file relative to the build root, which
-/// becomes the run's working directory (the runtime opens a relative path
-/// from there), and the file is an input of the run, so a changed file runs
-/// it again.
-fn useTsanSuppressions(b: *std.Build, run: *std.Build.Step.Run) void {
-    run.setCwd(b.path("."));
-    run.addFileInput(b.path(tsan_suppressions_path));
+/// Gives every module of the tests the thread checker, and first every other program
+/// modules of its own. A tool of the build is written with its tests, so both have the
+/// same root module, and with the checker in it the tool costs ten times as much for the
+/// same answer: the one that names the functions of a report did in every process of the
+/// tests that has one. A program with the engine in it has its own modules, or
+/// `checkThreadChecked` names it. One whose own module asks for the checker keeps it.
+fn instrumentForThreadSanitizer(b: *std.Build, engine: *const engine_build.Engine, launch: *const TestLaunch) void {
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step.Compile, void) = .empty;
+    for (launch.test_exes.items) |exe| seen.put(b.allocator, exe, {}) catch @panic("OOM");
+    var copies: std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module) = .empty;
+    for (b.graph.generated_files.items) |owner| {
+        const program = owner.cast(std.Build.Step.Compile) orelse continue;
+        if ((seen.getOrPut(b.allocator, program) catch @panic("OOM")).found_existing) continue;
+        if (program.kind != .exe or program.root_module.owner != b or engine.isLinkedInto(program.root_module)) continue;
+        program.root_module = copyOf(b, &copies, program.root_module);
+    }
+    for (modulesOfTests(b, launch).keys()) |module| module.sanitize_thread = true;
 }
 
-/// The variable `useTsanSuppressions`' runs get, through the adapter's
-/// `startupRun` (`env`), never Run.setEnvironmentVariable
-/// (checkNoEnvironmentCopies).
-const tsan_suppressions_environment = [_][2][]const u8{.{ "TSAN_OPTIONS", "suppressions=" ++ tsan_suppressions_path }};
+/// A module that is as `module` is, with all that it links and compiles; its imports are
+/// copied the same way, one copy per module (`copies`, as `forHost`).
+fn copyOf(b: *std.Build, copies: *std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module), module: *std.Build.Module) *std.Build.Module {
+    if (copies.get(module)) |copy| return copy;
+    const copy = b.createModule(.{});
+    copy.* = module.*;
+    copy.import_table = .empty;
+    copy.cached_graph = .{ .modules = &.{}, .names = &.{} };
+    copies.put(b.allocator, module, copy) catch @panic("OOM");
+    for (module.import_table.keys(), module.import_table.values()) |name, imported| copy.addImport(name, copyOf(b, copies, imported));
+    return copy;
+}
 
-fn instrumentForThreadSanitizer(b: *std.Build, launch: *const TestLaunch) void {
-    var seen: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
-    var stack: std.ArrayList(*std.Build.Module) = .empty;
-    for (launch.test_exes.items) |exe| stack.append(b.allocator, exe.root_module) catch @panic("OOM");
-    while (stack.pop()) |module| {
-        if ((seen.getOrPut(b.allocator, module) catch @panic("OOM")).found_existing) continue;
-        if (module.owner != b) continue;
-        module.sanitize_thread = true;
-        for (module.import_table.values()) |imported| stack.append(b.allocator, imported) catch @panic("OOM");
+/// The modules of every test program, but for a dependency's.
+fn modulesOfTests(b: *std.Build, launch: *const TestLaunch) std.array_hash_map.Auto(*std.Build.Module, void) {
+    var found: std.array_hash_map.Auto(*std.Build.Module, void) = .empty;
+    for (launch.test_exes.items) |exe| found.put(b.allocator, exe.root_module, {}) catch @panic("OOM");
+    var at: usize = 0;
+    while (at < found.count()) : (at += 1) {
+        for (found.keys()[at].import_table.values()) |imported| {
+            if (imported.owner == b) found.put(b.allocator, imported, {}) catch @panic("OOM");
+        }
     }
+    return found;
 }
 
 /// Add the `*_test.zig` files under `dir_path` (recursively) to `step`, as ONE
@@ -2838,6 +3233,34 @@ fn addEngineLateRun(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Bui
     return run;
 }
 
+/// The crane CLI over the shared graph.
+const CraneProgram = struct {
+    name: []const u8,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    imports: []const std.Build.Module.Import,
+    /// The graph's C has the full sanitizer.
+    full_c: bool,
+
+    /// `strip`: without debug information.
+    fn exe(program: CraneProgram, b: *std.Build, engine: *const engine_build.Engine, strip: bool) *std.Build.Step.Compile {
+        const crane = b.addExecutable(.{
+            .name = program.name,
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tools/crane.zig"),
+                .target = program.target,
+                .optimize = program.optimize,
+                .strip = strip,
+                .imports = program.imports,
+            }),
+        });
+        if (program.full_c) crane.bundle_ubsan_rt = true;
+        engine.link(b, crane.root_module, .{});
+        platform_build.linkArtifact(crane.root_module, program.target);
+        return crane;
+    }
+};
+
 /// An executable that is compiled and never linked - nothing asks for its
 /// binary, so Zig analyses all the Zig it reaches (-fno-emit-bin) and still
 /// compiles the engine adapter's own sources, but links nothing: no archive
@@ -3302,12 +3725,17 @@ pub fn build(b: *std.Build) void {
     // -Dstrip-programs: the programs that run Crane, for a machine that only runs
     // them (`checkStrippedPrograms`, `refuseToStripWhatShips`). The thread checker
     // names what it finds, so its builds keep the names.
+    //
+    // A Debug build has none by default where LLVM makes its code: with it a Debug
+    // crane takes half as much work again, and after one changed line more than twice
+    // the work, and it is read only when something crashes (GitHub #1453, #1818).
     const strip_programs_option = b.option(
         bool,
         "strip-programs",
-        "Build the programs that run Crane without debug information: crane, crane-release, wpt-runner, wpt-runner-bug-finding, gc-bench, crane-webdriver, and crane-lib. The compiler does 40 % less work in half of the memory (GitHub #1453). A crash's trace is then bare addresses: build the commit without this option to have the names (docs/building.md, \"A crash of a stripped program\"). Never for what ships, nor to count what ships with: the machine code is not quite the same (default: false)",
-    ) orelse false;
-    const strip_programs = strip_programs_option and !sanitize_thread_option;
+        "Build the programs that run Crane without debug information: crane, crane-release, wpt-runner, wpt-runner-bug-finding, gc-bench, crane-webdriver, and crane-lib. The compiler does much less work in much less memory (GitHub #1453). A crash's trace is then bare addresses: build the commit with -Dstrip-programs=false to have the names (docs/building.md, \"A crash of a stripped program\"). Never for what ships, nor to count what ships with: the machine code is not quite the same (default: true for a Debug build where LLVM makes its code, every target but x86-64; else false)",
+    );
+    const strip_programs = strip_programs_option == true and !sanitize_thread_option;
+    const debug_through_llvm = optimize == .debug and program_in_parts.llvmMakesDebugFor(target.result);
     // -Dchannel: the release channel the crane CLI is built for
     // (tools/crane_channel.zig). A nightly is `crane-nightly` - its binary,
     // its dSYM, its share/ directory and its profile directory named apart
@@ -3319,6 +3747,8 @@ pub fn build(b: *std.Build) void {
         "Release channel of the crane CLI: release (bin/crane) or nightly (bin/crane-nightly, installed beside a release) (default: release)",
     );
     const channel = channel_given orelse .release;
+    // What is built at -Doptimize: a crane made for a channel keeps its names.
+    const strip_debug = (strip_programs_option orelse (debug_through_llvm and channel_given == null)) and !sanitize_thread_option;
     const crane_cli_options = b.addOptions();
     crane_cli_options.addOption([]const u8, "version", crane_version);
     // build.zig.zon's version, which a release's `version` equals.
@@ -3645,17 +4075,18 @@ pub fn build(b: *std.Build) void {
     };
     // The counted profile of the release programs (GitHub #790): the tool
     // that hands one to the optimizer and makes one, and which it is.
+    const counted_bar_module = b.createModule(.{ .root_source_file = b.path("tools/counted_bar.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     const counted_profile_module = b.createModule(.{
         .root_source_file = b.path("tools/release/counted_profile.zig"),
         .target = b.graph.host,
         .optimize = .ReleaseSafe,
         .link_libc = true,
         // What the training pages are served by.
-        .imports = &.{.{ .name = "static_server", .module = b.createModule(.{
+        .imports = &.{ .{ .name = "static_server", .module = b.createModule(.{
             .root_source_file = b.path("tools/fw_matrix/server.zig"),
             .target = b.graph.host,
             .optimize = .ReleaseSafe,
-        }) }},
+        }) }, .{ .name = "counted_bar", .module = counted_bar_module } },
     });
     const counted_profile_tool = b.addExecutable(.{ .name = "counted_profile", .root_module = counted_profile_module });
     const release_counts, const why_uncounted = releaseCounts(b, target.result, production_build.modes, b.option(
@@ -3761,7 +4192,7 @@ pub fn build(b: *std.Build) void {
     // `test-launch` runs the test executables alone, without the lints and
     // checks `test` adds; -Dspec and -Dtest-file select them for both.
     const launch: *const TestLaunch = launch: {
-        const strip_tests = b.option(bool, "strip-tests", "Build every test executable without debug information: a third of the size and less memory to compile; a failure's trace has no line numbers (whole runs; not with -Dsanitize-thread)") orelse false;
+        const strip_tests = b.option(bool, "strip-tests", "Build every test executable without debug information: a third of the size and less memory to compile; a failure's trace has no line numbers: build its file alone with them, -Dtest-file=<file> -Dstrip-tests=false (not with -Dsanitize-thread; default: true for a Debug build where LLVM makes its code, every target but x86-64; else false)") orelse (debug_through_llvm and !sanitize_thread_option);
         const many_browsers = b.option(bool, "many-browsers", "The many-Browsers variant: every test runs beside a second, busy Browser on another thread of its process (suites that link the engine)") orelse false;
         const held_loop = b.option(u32, "held-loop", "The held-loop variant: each call that turns a Browser's event loop loses its own time before its first turn, this many milliseconds at most, as on a machine that has none to spare (500 finds every test that reads an answer after a fixed time; suites with a Browser)");
         const test_log_level = b.option(std.log.Level, "test-log-level", "The test executables' log level: compiled and printed while a test runs (default: compiled at info, printed at warn; debug for a local diagnosis)");
@@ -3948,7 +4379,7 @@ pub fn build(b: *std.Build) void {
         // Every test executable compiled, none run: tests/ directories and
         // src's in-file test roots alike (addSuiteRunWith), and the
         // launcher's own tests.
-        const check_tests_step = b.step("check-tests", "Compile every test executable - the tests/ directories and src's in-file test roots - without running them");
+        const check_tests_step = b.step("check-tests", "Compile every test executable - the tests/ directories and src's in-file test roots - without running them (-Dspec=<dir>, -Dtest-file=<file>: those that test-launch runs with the same option)");
         // queue 43 (lane tools3, [ruling tools3-3]): tests/cli/mcp_flags_test.zig
         // alone (wired with tests/cli) and every directory's configuration
         // around an empty test file, each built and linked as -Dtest-file
@@ -3958,12 +4389,16 @@ pub fn build(b: *std.Build) void {
         // the fix's mutation it failed tests-cli-alone, tests-browser-alone
         // and mcp_flags_test-alone ([ruling tools3-3]).
         test_step.dependOn(test_selection.alone_check.?);
-        check_tests_step.dependOn(test_selection.alone_check.?);
-        check_tests_step.dependOn(&own_tests.step);
+        const every_suite = everySuite(test_selection, spec_filter);
+        if (every_suite) {
+            check_tests_step.dependOn(test_selection.alone_check.?);
+            check_tests_step.dependOn(&own_tests.step);
+        }
         const l = b.allocator.create(TestLaunch) catch @panic("OOM");
         l.* = .{
             .step = launch_step,
             .check_tests = check_tests_step,
+            .every_suite = every_suite,
             .launcher = launcher,
             .own_tests = own_tests,
             .batch = b.option(u32, "launch-batch", "Tests per child process for every suite, overriding build.zig's suite_configs (1 = a process per test; 0 = the whole suite in one process)"),
@@ -3988,6 +4423,11 @@ pub fn build(b: *std.Build) void {
                 const list = b.allocator.create(std.ArrayList(*std.Build.Step.Run)) catch @panic("OOM");
                 list.* = .empty;
                 break :test_runs list;
+            },
+            .filter_notes = filter_notes: {
+                const list = b.allocator.create(std.ArrayList(FilterNote)) catch @panic("OOM");
+                list.* = .empty;
+                break :filter_notes list;
             },
             .verify = testVerifySelection(b, build_probe),
             .inputs = inputs: {
@@ -4149,6 +4589,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "release_sentry", .module = b.createModule(.{ .root_source_file = b.path("tools/release/sentry.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_notes", .module = b.createModule(.{ .root_source_file = b.path("tools/release/notes.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_changes", .module = b.createModule(.{ .root_source_file = b.path("tools/release/changes.zig"), .target = target, .optimize = optimize }) },
+            .{ .name = "release_suffix_age", .module = b.createModule(.{ .root_source_file = b.path("tools/release/suffix_age.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_scan", .module = b.createModule(.{ .root_source_file = b.path("tools/release/scan.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_panic_sites", .module = b.createModule(.{ .root_source_file = b.path("tools/release/panic_sites.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_signing", .module = b.createModule(.{ .root_source_file = b.path("tools/release/signing.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "crane_channel", .module = release_channel }} }) },
@@ -4167,6 +4608,7 @@ pub fn build(b: *std.Build) void {
                     options.addOptionPath("install_script", b.path("install"));
                     options.addOptionPath("notices", b.path("THIRD_PARTY_NOTICES.md"));
                     options.addOptionPath("zon", b.path("build.zig.zon"));
+                    options.addOptionPath("suffix_list", b.path("src/url/public_suffix_data.zig"));
                     options.addOptionPath("changelog", b.path("CHANGELOG.md"));
                     options.addOptionPath("releasing", b.path("docs/releasing.md"));
                     options.addOptionPath("c_consumer", b.path("examples/c-consumer/main.c"));
@@ -4218,10 +4660,11 @@ pub fn build(b: *std.Build) void {
         // tests/infra/: never compiled until lane flakes2 (2026-11-02) - no
         // suite named the directory (checkEveryTestDirectoryIsASuite).
         // invariant_sites_test.zig (queue 273) runs its fixture built
-        // ReleaseSafe, where LLVM merges std.debug.assert's panic calls, and
-        // ReleaseFast, where invariant.assert must be std.debug.assert's code.
+        // ReleaseSafe, where LLVM merges std.debug.assert's panic calls,
+        // ReleaseFast, where invariant.assert must be std.debug.assert's code,
+        // and Debug, where invariant.assert is one function for every site.
         const invariant_fixtures = b.addOptions();
-        for ([_]std.builtin.OptimizeMode{ .safe, .fast }) |mode| {
+        for ([_]std.builtin.OptimizeMode{ .debug, .safe, .fast }) |mode| {
             const fixture = b.addExecutable(.{
                 .name = b.fmt("invariant_sites_fixture_{s}", .{@tagName(mode)}),
                 .root_module = b.createModule(.{
@@ -4236,7 +4679,11 @@ pub fn build(b: *std.Build) void {
                     }) }},
                 }),
             });
-            invariant_fixtures.addOptionPath(if (mode == .safe) "release_safe" else "release_fast", fixture.getEmittedBin());
+            invariant_fixtures.addOptionPath(switch (mode) {
+                .debug => "debug",
+                .safe => "release_safe",
+                else => "release_fast",
+            }, fixture.getEmittedBin());
         }
         const infra_imports = [_]std.Build.Module.Import{
             .{ .name = "infra", .module = testing_graph.infra },
@@ -4604,6 +5051,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "host", .module = testing_graph.host },
             .{ .name = "clock", .module = testing_graph.clock },
             .{ .name = "service_worker", .module = testing_graph.service_worker },
+            .{ .name = "storage", .module = testing_graph.storage },
             .{ .name = "html", .module = testing_graph.html },
             .{ .name = "html_core", .module = testing_graph.html_core },
             .{ .name = "runtime", .module = testing_graph.runtime },
@@ -4899,6 +5347,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "storage", .module = testing_graph.storage },
             // infra.tombstones: the slot counts of storage's long-lived maps.
             .{ .name = "infra", .module = testing_graph.infra },
+            .{ .name = "platform", .module = testing_graph.platform },
         };
         if (addTestFilesFromDirCompile(b, test_step, "tests/storage", target, &storage_imports, false, test_selection) catch |err| blk: {
             std.debug.print("Warning: Failed to add storage test files: {}\n", .{err});
@@ -5373,7 +5822,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/lib_exports.zig"),
         .target = target,
         .optimize = optimize,
-        .strip = if (strip_programs) true else null,
+        .strip = if (strip_debug) true else null,
     });
 
     // Add all module imports
@@ -5708,7 +6157,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/webdriver/main.zig"),
             .target = target,
             .optimize = optimize,
-            .strip = if (strip_programs) true else null,
+            .strip = if (strip_debug) true else null,
         }),
     });
 
@@ -5745,21 +6194,6 @@ pub fn build(b: *std.Build) void {
 
     const crane_webdriver_step = b.step("crane-webdriver", "Build Crane WebDriver browser (zig-out/bin/crane-webdriver)");
     crane_webdriver_step.dependOn(&install_crane_webdriver.step);
-
-    // The shipped programs without a binary: crane-webdriver (src/webdriver)
-    // here and the crane CLI (tools/crane.zig, `crane_cli_check` below), with
-    // the target platform's graph analysed and the engine adapter's C++
-    // compiled, nothing linked. Nothing else compiles them for the build
-    // machine - every test binds `testing` - which is how src/webdriver sat
-    // out the Zig 0.16 migration.
-    const crane_check = addCompileCheck(b, "crane_check", "src/webdriver/main.zig", target, optimize, &crane_webdriver_imports, &engine);
-    crane_check_step.dependOn(&crane_check.step);
-    check_target_step.dependOn(&crane_check.step);
-    // Part of the whole test run (the integrator, 2026-10-23: about 78 s and
-    // 2.3 GB beside a 46-minute test), one more root under its -j.
-    if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) {
-        test_step.dependOn(&crane_check.step);
-    }
 
     // The cross-target checks the platform adapters offer (each its facts'
     // `checks`: platform_build.cross_checks): a top-level step per check, one
@@ -5927,7 +6361,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("tools/interfaces_main.zig"),
             .target = target,
             .optimize = optimize,
-            .strip = if (strip_programs) true else null,
+            .strip = if (strip_debug) true else null,
             .imports = &.{
                 .{ .name = "interfaces", .module = interfaces_mod },
                 .{ .name = "runtime", .module = runtime_mod },
@@ -5954,34 +6388,27 @@ pub fn build(b: *std.Build) void {
     // below waits for an install of it or reads a file beside itself - and
     // this build's copy for its tests. The install is the `snapshot` step's
     // (a file a host may pass explicitly); null when the engine has none.
-    // Its programs link the engine as the tests do and share the products'
-    // modules. Under -Dsanitize-thread those are instrumented for the tests, so
-    // there the programs have a graph of their own that is not: the build runs
-    // them for a file, and the checker would only make them cost ten times as much.
-    // `check-startup-data` holds the file to what the thread-checked program
-    // writes (GitHub #1751). `engine_startup_inputs`
+    // Its programs link the engine as the tests do, in their root, and read what
+    // the products' modules declare: they have copies of those that link nothing
+    // (`withoutLibraries`), so no C library is built for them. Nor have the copies
+    // the thread checker that the tests' modules are given under
+    // -Dsanitize-thread: the build runs these programs for a file, and it would
+    // only make them cost ten times as much. `engine_startup_inputs`
     // collects every file of it a program reads when it starts, which each
     // Run step of such a program declares as an input (`declareStartupInputs`,
     // at the end of this function; GitHub #105).
     var engine_startup_inputs: std.ArrayList(std.Build.LazyPath) = .empty;
-    const startup_compared_step = b.step("check-startup-data", "With -Dsanitize-thread: compile the engine's startup programs with the thread checker, as the tests are, and fail unless they write the same bytes as the plain ones that every build runs (part of the whole test run)");
-    const startup_modules = struct {
-        fn of(owner: *std.Build, module_name: []const u8, graph: CraneModules) []const std.Build.Module.Import {
-            return owner.allocator.dupe(std.Build.Module.Import, &.{
-                .{ .name = "runtime", .module = graph.runtime },
-                .{ .name = module_name, .module = graph.engine_impl },
-                .{ .name = "interfaces", .module = graph.interfaces },
-                .{ .name = "namespaces", .module = graph.namespaces },
-            }) catch @panic("OOM");
-        }
-    }.of;
+    var startup_copies: std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module) = .empty;
+    const startup_engine = withoutLibraries(b, &startup_copies, crane_graph.engine_impl);
+    // Where the system's own libraries are, in a build for another target: the engine
+    // asks for some, and no other module of these programs knows.
+    if (platform_build.prepareC(target)) |prepare| prepare.module(startup_engine);
     _ = if (engine_startup_tests) |startup_tests| engine.addStartupData(b, .{
-        .modules = startup_modules(b, engine.facts.module_name, if (sanitize_thread_option) plain: {
-            var config = module_config;
-            config.libraries = libraries.forGraphApart(b, platform_build.prepareC(target));
-            config.build_options_module = build_options.createModule();
-            break :plain addCraneModules(b, target, target_platform, config, false);
-        } else crane_graph),
+        .modules = b.allocator.dupe(std.Build.Module.Import, &.{
+            .{ .name = "runtime", .module = withoutLibraries(b, &startup_copies, crane_graph.runtime) },
+            .{ .name = engine.facts.module_name, .module = startup_engine },
+            .{ .name = "interfaces", .module = withoutLibraries(b, &startup_copies, crane_graph.interfaces) },
+        }) catch @panic("OOM"),
         .link = if (sanitize_thread_option) plain: {
             var link = tests_engine_link;
             link.request.thread_sanitized = false;
@@ -5990,20 +6417,7 @@ pub fn build(b: *std.Build) void {
         .test_options = startup_tests,
         .products = engine_startup_products,
         .inputs = &engine_startup_inputs,
-        .thread_checked = if (sanitize_thread_option) .{
-            .modules = startup_modules(b, engine.facts.module_name, crane_graph),
-            .link = tests_engine_link,
-            .prepare_run = &useTsanSuppressions,
-            .run_environment = &tsan_suppressions_environment,
-            .check = startup_compared_step,
-            .probe = build_probe,
-        } else null,
     }) else null;
-    if (!sanitize_thread_option) {
-        startup_compared_step.dependOn(&b.addFail("check-startup-data: compares the thread-checked startup programs' file with the plain one: it needs -Dsanitize-thread").step);
-    } else if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) {
-        test_step.dependOn(startup_compared_step);
-    }
 
     // ========================================================================
     // SHIPPED CRANE CLI (tools/crane.zig)
@@ -6031,19 +6445,8 @@ pub fn build(b: *std.Build) void {
         .{ .name = "crane_channel", .module = craneChannelModule(b, target, optimize) },
         .{ .name = "browser_cli", .module = browserCliModule(b, target, optimize, crane_graph.browser, crane_graph.devtools, crane_graph.platform, crash_handler_mod) },
     };
-    const crane_exe = b.addExecutable(.{
-        .name = channel.binaryName(),
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/crane.zig"),
-            .target = target,
-            .optimize = optimize,
-            .strip = strip_programs,
-            .imports = &crane_cli_imports,
-        }),
-    });
-    if (shared_c.compilesFull()) crane_exe.bundle_ubsan_rt = true;
-    engine.link(b, crane_exe.root_module, .{});
-    platform_build.linkArtifact(crane_exe.root_module, target);
+    const crane_cli_program: CraneProgram = .{ .name = channel.binaryName(), .target = target, .optimize = optimize, .imports = &crane_cli_imports, .full_c = shared_c.compilesFull() };
+    const crane_exe = crane_cli_program.exe(b, &engine, strip_debug);
 
     // The engine's startup data is inside it: the browser module's, written
     // by the engine adapter's generator for this target (its
@@ -6059,11 +6462,22 @@ pub fn build(b: *std.Build) void {
     const crane_step = b.step("crane", "Build Crane headless browser CLI (zig-out/bin/crane)");
     crane_step.dependOn(&install_crane_exe.step);
 
-    const crane_cli_check = addCompileCheck(b, "crane_cli_check", "tools/crane.zig", target, optimize, &crane_cli_imports, &engine);
-    crane_check_step.dependOn(&crane_cli_check.step);
-    check_target_step.dependOn(&crane_cli_check.step);
+    // The shipped programs without a binary: this one and crane-webdriver
+    // (src/webdriver), their code analysed as one program over the target
+    // platform's graph (tools/crane_check.zig), and the engine adapter's C++
+    // compiled, nothing linked. Nothing else compiles them for the build
+    // machine - every test binds `testing` - which is how src/webdriver sat
+    // out the Zig 0.16 migration.
+    const crane_check = addCompileCheck(b, "crane_check", "tools/crane_check.zig", target, optimize, &.{
+        .{ .name = "crane_main", .module = b.createModule(.{ .root_source_file = b.path("tools/crane.zig"), .target = target, .imports = &crane_cli_imports }) },
+        .{ .name = "crane_webdriver_main", .module = b.createModule(.{ .root_source_file = b.path("src/webdriver/main.zig"), .target = target, .imports = &crane_webdriver_imports }) },
+    }, &engine);
+    crane_check_step.dependOn(&crane_check.step);
+    check_target_step.dependOn(&crane_check.step);
+    // Part of the whole test run (the integrator, 2026-10-23: about 78 s and
+    // 2.3 GB beside a 46-minute test), one more root under its -j.
     if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) {
-        test_step.dependOn(&crane_cli_check.step);
+        test_step.dependOn(&crane_check.step);
     }
 
     // The release crane's modes are the production graph's (build_mode.zig
@@ -6240,8 +6654,42 @@ pub fn build(b: *std.Build) void {
         .semver => |floor| check_release_linkage.addArg(b.fmt("--max-os-version={d}.{d}", .{ floor.major, floor.minor })),
         else => {},
     }
-    const check_release_linkage_step = b.step("check-release-linkage", "Fail when the release crane loads a library that is not the system's, or needs a glibc above -Dtarget's (tools/release/linkage.zig)");
+    const check_release_linkage_step = b.step("check-release-linkage", "Fail when the release crane loads a library that is not the system's, needs a glibc above -Dtarget's (tools/release/linkage.zig), or has more than 4 MB of code of one function (tools/code_families.zig)");
     check_release_linkage_step.dependOn(&check_release_linkage.step);
+
+    // How much machine code each function of the source became in the release
+    // (tools/code_families.zig): one that the optimizer copied into each of a
+    // thousand callers made it a third larger once, and its link took half as
+    // much memory again, and nothing said so (GitHub #1841). It reads names.
+    const code_families_fixture = b.addExecutable(.{ .name = "code_families_fixture", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/code_families_fixture.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .strip = false,
+    }) });
+    const code_families_fixture_path = b.addOptions();
+    code_families_fixture_path.addOptionPath("path", code_families_fixture.getEmittedBin());
+    const code_families_module = b.createModule(.{
+        .root_source_file = b.path("tools/code_families.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+    });
+    code_families_module.addOptions("code_families_fixture", code_families_fixture_path);
+    const code_families_exe = b.addExecutable(.{ .name = "code_families", .root_module = code_families_module });
+    const code_families_run = b.addRunArtifact(code_families_exe);
+    code_families_run.has_side_effects = true;
+    code_families_run.setCwd(b.path("."));
+    code_families_run.addPassthruArgs();
+    b.step("code-families", "Say how much machine code each function of the source became in a program that has its names (-- [--most=<bytes>] <program>)").dependOn(&code_families_run.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = code_families_module }), "tools-code_families", null).step);
+    if (crane_release_exe.root_module.strip != true) {
+        const check = b.addRunArtifact(code_families_exe);
+        // The largest has 2 MB: the standard library's sort, for each of a hundred types.
+        check.addArgs(&.{ "--most=4000000", "--name=crane-release" });
+        check.addArtifactArg(crane_release_exe);
+        check.expectExitCode(0);
+        check_release_linkage_step.dependOn(&check.step);
+    }
 
     // The program that ships, started as its users start it (tools/release/
     // smoke.zig): what a merge runs with the release crane that it just built,
@@ -6292,6 +6740,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "release_sentry", .module = b.createModule(.{ .root_source_file = b.path("tools/release/sentry.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_notes", .module = b.createModule(.{ .root_source_file = b.path("tools/release/notes.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_changes", .module = b.createModule(.{ .root_source_file = b.path("tools/release/changes.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
+                .{ .name = "release_suffix_age", .module = b.createModule(.{ .root_source_file = b.path("tools/release/suffix_age.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_scan", .module = b.createModule(.{ .root_source_file = b.path("tools/release/scan.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_panic_sites", .module = b.createModule(.{ .root_source_file = b.path("tools/release/panic_sites.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_signing", .module = b.createModule(.{ .root_source_file = b.path("tools/release/signing.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .imports = &.{.{ .name = "crane_channel", .module = release_tool_channel }} }) },
@@ -6501,7 +6950,21 @@ pub fn build(b: *std.Build) void {
         // runtime by itself, so it bundles one, as crane does.
         if (shared_c.compilesFull()) report_fixture_exe.bundle_ubsan_rt = true;
         platform_build.installDebugInfo(b, report_fixture_exe, b.addInstallArtifact(report_fixture_exe, .{}));
+        // How a signal ends crane (GitHub #1844), without a browser.
+        const end_fixture = b.addExecutable(.{
+            .name = "cli_end_fixture",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tests/cli/end_fixture.zig"),
+                .target = target,
+                .optimize = .ReleaseSafe,
+                .link_libc = true,
+                .imports = &.{
+                    .{ .name = "orderly_end", .module = b.createModule(.{ .root_source_file = b.path("tools/orderly_end.zig"), .target = target, .optimize = .ReleaseSafe }) },
+                },
+            }),
+        });
         const cli_fixtures_options = b.addOptions();
+        cli_fixtures_options.addOptionPath("end_fixture", end_fixture.getEmittedBin());
         cli_fixtures_options.addOptionPath("crash_fixture", crash_fixtures[0].getEmittedBin());
         cli_fixtures_options.addOptionPath("stripped_crash_fixture", crash_fixtures[1].getEmittedBin());
         cli_fixtures_options.addOptionPath("crash_lines", crash_lines_exe.getEmittedBin());
@@ -6663,6 +7126,7 @@ pub fn build(b: *std.Build) void {
             "tests/wpt_runner/script_deadline.zig",
             "tests/wpt_runner/build_mode.zig",
             "tests/wpt_runner/file_lock.zig",
+            "tests/wpt_runner/server_share.zig",
             "tests/wpt_runner/work_queue.zig",
             "tests/wpt_runner/build_compare.zig",
             "tests/wpt_runner/handle_gate.zig",
@@ -7004,13 +7468,20 @@ pub fn build(b: *std.Build) void {
         .target = b.graph.host,
         .optimize = .Debug,
     }) }), "tools-taken_symbols", null).step);
-    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("tools/release/training.zig"),
-        .target = b.graph.host,
-        .optimize = .Debug,
-        .link_libc = true,
-        .imports = &.{.{ .name = "static_server", .module = counted_profile_module.import_table.get("static_server").? }},
-    }) }), "tools-training", null).step);
+    for ([_][]const u8{ "training", "by_use", "first_calls" }) |name| test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path(b.fmt("tools/release/{s}.zig", .{name})),
+            .target = b.graph.host,
+            .optimize = .Debug,
+            .link_libc = true,
+            // Its test watches its own program, by the names of its functions.
+            .strip = if (std.mem.eql(u8, name, "first_calls")) false else null,
+            .imports = &.{
+                .{ .name = "static_server", .module = counted_profile_module.import_table.get("static_server").? },
+                .{ .name = "counted_bar", .module = counted_profile_module.import_table.get("counted_bar").? },
+            },
+        }),
+    }), b.fmt("tools-{s}", .{name}), null).step);
 
     // ========================================================================
     // The thread-local block check
@@ -7076,6 +7547,146 @@ pub fn build(b: *std.Build) void {
     b.step("thread-local-size", "Report a binary's thread-local block and its largest thread-local symbols (-- [--budget=tools/thread_local_size_budget.txt] <binary>; -- --budget=<file> --lower=<bytes> records a lower budget)").dependOn(&thread_local_size_run.step);
 
     // ========================================================================
+    // The calls of `inline fn` in a Debug program
+    // ========================================================================
+    // tools/inlined_calls.zig counts them from a program's debug information.
+    // `check-inlined-calls` asks it of a Debug crane, against
+    // tools/inlined_calls_budget.txt, which only goes down
+    // (`zig build inlined-calls -- --budget=<file> --lower=<calls>`). Its
+    // tests read one program made by each back end of the compiler's, and one
+    // without debug information. Each has C with an inlined call, which is not
+    // Zig's.
+    const inlined_calls_fixture_c = b.addWriteFiles().add("inlined_calls_fixture.c",
+        \\static inline __attribute__((always_inline)) int inlinedByClang(int v) { volatile int twice = v * 2; return twice; }
+        \\int fixtureInC(int v) { return inlinedByClang(v) + inlinedByClang(v + 1); }
+        \\
+    );
+    const inlined_calls_fixture_source = b.addWriteFiles().add("inlined_calls_fixture.zig",
+        \\extern fn fixtureInC(v: c_int) c_int;
+        \\var seen: u32 = 0;
+        \\inline fn doubles(v: u32) u32 {
+        \\    const twice = v *% 2;
+        \\    return twice;
+        \\}
+        \\inline fn addsUp(v: u32) void {
+        \\    seen +%= doubles(v);
+        \\}
+        \\noinline fn standsAlone(v: u32) void {
+        \\    seen +%= v;
+        \\}
+        \\noinline fn first(v: u32) void {
+        \\    addsUp(v);
+        \\    addsUp(v +% 1);
+        \\    standsAlone(v);
+        \\}
+        \\noinline fn second(v: u32) void {
+        \\    addsUp(v);
+        \\    addsUp(v +% 3);
+        \\    standsAlone(v);
+        \\}
+        \\pub fn main() void {
+        \\    first(1);
+        \\    second(2);
+        \\    _ = fixtureInC(3);
+        \\}
+        \\
+    );
+    const inlined_calls_fixtures = b.addOptions();
+    for (platform_build.object_format_fixtures) |format| if (std.mem.eql(u8, format.name, "elf")) {
+        const fixture_target = b.resolveTargetQuery(std.Target.Query.parse(.{ .arch_os_abi = format.target }) catch @panic("fixture target"));
+        for ([_][]const u8{ "self_hosted", "llvm", "stripped" }) |variant| {
+            const fixture = b.addExecutable(.{
+                .name = b.fmt("inlined_calls_fixture_{s}", .{variant}),
+                .use_llvm = std.mem.eql(u8, variant, "llvm"),
+                .root_module = b.createModule(.{
+                    .root_source_file = inlined_calls_fixture_source,
+                    .target = fixture_target,
+                    .optimize = .Debug,
+                    .strip = std.mem.eql(u8, variant, "stripped"),
+                }),
+            });
+            fixture.root_module.addCSourceFile(.{ .file = inlined_calls_fixture_c, .flags = &.{} });
+            inlined_calls_fixtures.addOptionPath(variant, fixture.getEmittedBin());
+        }
+    };
+    const inlined_calls_module = b.createModule(.{
+        .root_source_file = b.path("tools/inlined_calls.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+    });
+    inlined_calls_module.addOptions("inlined_calls_fixtures", inlined_calls_fixtures);
+    const inlined_calls_exe = b.addExecutable(.{ .name = "inlined_calls", .root_module = inlined_calls_module });
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = inlined_calls_module }), "tools-inlined_calls", null).step);
+    const inlined_calls_run = b.addRunArtifact(inlined_calls_exe);
+    inlined_calls_run.has_side_effects = true;
+    inlined_calls_run.setCwd(b.path("."));
+    inlined_calls_run.addPassthruArgs();
+    b.step("inlined-calls", "Count the calls of `inline fn` in a Debug program with its debug information (-- <program>; -- --budget=tools/inlined_calls_budget.txt --lower=<calls> records a lower budget)").dependOn(&inlined_calls_run.step);
+    // A step of its own, not a part of `test`: it needs a program with its debug
+    // information, and a run of the tests builds them without (-Dstrip-tests).
+    const inlined_calls_check = b.step("check-inlined-calls", "Build a Debug crane with its debug information and fail if it has more calls of `inline fn` than tools/inlined_calls_budget.txt allows");
+    if (target.result.ofmt != .elf or optimize != .debug) {
+        inlined_calls_check.dependOn(&b.addFail("check-inlined-calls: it reads a Debug program that has its debug information in itself, as an ELF file does; a release has other calls").step);
+    } else {
+        const counted = if (strip_debug) crane_cli_program.exe(b, &engine, false) else crane_exe;
+        const check = b.addRunArtifact(inlined_calls_exe);
+        check.setName("inlined calls of a Debug crane");
+        check.addPrefixedFileArg("--budget=", b.path("tools/inlined_calls_budget.txt"));
+        check.addArg("--name=crane");
+        check.addFileArg(counted.getEmittedBin());
+        check.expectExitCode(0);
+        inlined_calls_check.dependOn(&check.step);
+    }
+
+    // ========================================================================
+    // What a build costs as a whole
+    // ========================================================================
+    // tools/build_cost.zig runs a command - a build of Crane - and says how much
+    // memory all of its processes held at one moment and how many instructions
+    // they took: `zig build build-cost -j2 -- --build=check-tests -- zig build check-tests -j2`.
+    // It fails at 12 GB, which every documented build is to stay under (GitHub
+    // #1453, #1815), and against a file of earlier figures at a tenth more.
+    const build_cost_fixture = b.addExecutable(.{ .name = "build_cost_fixture", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/build_cost_fixture.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+    }) });
+    const build_cost_fixture_path = b.addOptions();
+    build_cost_fixture_path.addOptionPath("path", build_cost_fixture.getEmittedBin());
+    const build_cost_module = b.createModule(.{
+        .root_source_file = b.path("tools/build_cost.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        // The C library has the figures of a process on some systems, and on others
+        // the length of the clock's ticks that they are in.
+        .link_libc = true,
+        .imports = &.{.{ .name = "perf_counters", .module = b.createModule(.{
+            .root_source_file = b.path("tools/perf_bench/counters.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+        }) }},
+    });
+    build_cost_module.addOptions("build_cost_fixture", build_cost_fixture_path);
+    const build_cost_run = b.addRunArtifact(b.addExecutable(.{ .name = "build_cost", .root_module = build_cost_module }));
+    build_cost_run.has_side_effects = true;
+    build_cost_run.setCwd(b.path("."));
+    build_cost_run.addPassthruArgs();
+    b.step("build-cost", "Run a build and say how much memory all of its processes held at once and what it took; fails at 12 GB (-- [--build=<name>] [--limit=<bytes>] [--history=<file>] [--against=<file>] -- zig build <step> -j2)").dependOn(&build_cost_run.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = build_cost_module }), "tools-build_cost", null).step);
+
+    // ========================================================================
+    // A Debug program through LLVM in parts
+    // ========================================================================
+    const llvm_parts = b.option(u32, "llvm-parts", "In how many parts LLVM gets a Debug program with the browser in it, each in a process of its own (default 4; 0: the compiler gives it the whole program, as it does everywhere else). Only where LLVM makes the code of a Debug build: everywhere but on x86-64 with debug information and without -Dsanitize-thread") orelse 4;
+    const llvm_parts_module = b.createModule(.{
+        .root_source_file = b.path("tools/llvm_parts/main.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+    });
+    const llvm_parts_exe = b.addExecutable(.{ .name = "llvm_parts", .root_module = llvm_parts_module });
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = llvm_parts_module }), "tools-llvm_parts", null).step);
+
+    // ========================================================================
     // PERFORMANCE: the benchmark suite's runner and /performance/ (tools/perf_bench/)
     // ========================================================================
     // tools/perf_bench serves tests/perf/ (the engine-neutral workload
@@ -7115,6 +7726,8 @@ pub fn build(b: *std.Build) void {
             // with merge_gate.
             .{ .name = "cost_rows", .module = b.createModule(.{ .root_source_file = b.path("tools/cost_rows.zig"), .target = target, .optimize = .ReleaseSafe }) },
             .{ .name = "crane_link", .module = crane_link_options.createModule() },
+            // How much of its counted profile a build could use.
+            .{ .name = "counted_bar", .module = b.createModule(.{ .root_source_file = b.path("tools/counted_bar.zig"), .target = target, .optimize = .ReleaseSafe }) },
         },
     });
     const perf_bench_exe = b.addExecutable(.{ .name = "perf_bench", .root_module = perf_bench_module });
@@ -7399,7 +8012,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/comprehensive_test.zig"),
             .target = target,
             .optimize = optimize,
-            .strip = if (strip_programs) true else null,
+            .strip = if (strip_debug) true else null,
             .imports = &.{
                 .{ .name = "crane-specs", .module = crane_specs_mod },
                 .{ .name = "infra", .module = infra_mod },
@@ -7669,10 +8282,6 @@ pub fn build(b: *std.Build) void {
         suite_facts_step.dependOn(&addConfigurationsAgree(b, configurations_agree_exe, "test executables told they link the engine", suite_engine_line, &.{ plain, sanitized }).step);
         suite_facts_step.dependOn(&addConfigurationsAgree(b, configurations_agree_exe, "test executables told they link the engine, in the many-Browsers variant", suite_engine_line, &.{ many, many_sanitized }).step);
         suite_facts_step.dependOn(&addConfigurationsAgree(b, configurations_agree_exe, "test executables that can run the many-Browsers variant's busy Browser", suite_browser_line, &.{ many, many_sanitized }).step);
-        // And under the sanitizer the engine's startup programs run with the
-        // tests' suppressions: the variable is an argument of their runs
-        // (`env`, the adapter's startupRun), never missing.
-        suite_facts_step.dependOn(&addConfigurationsAgree(b, configurations_agree_exe, "the engine's startup programs run with the tests' TSAN suppressions", tsan_suppressions_environment[0][0] ++ "=" ++ tsan_suppressions_environment[0][1], &.{ sanitized, many_sanitized }).step);
     }
     if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) {
         test_step.dependOn(suite_facts_step);
@@ -7898,6 +8507,19 @@ pub fn build(b: *std.Build) void {
     line_break_tables_run.addPassthruArgs();
     b.step("line-break-tables", "Regenerate the pinned Unicode line breaking classes from local inputs").dependOn(&line_break_tables_run.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = line_break_tables_module }), "tools-line_break_tables", null).step);
+
+    // Which characters are a word, for the keys and the double click of a text: the same way.
+    const word_break_tables_module = b.createModule(.{
+        .root_source_file = b.path("tools/unicode/generate_word_break_tables.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const word_break_tables_run = b.addRunArtifact(b.addExecutable(.{ .name = "word_break_tables", .root_module = word_break_tables_module }));
+    word_break_tables_run.setCwd(b.path("."));
+    word_break_tables_run.has_side_effects = true;
+    word_break_tables_run.addPassthruArgs();
+    b.step("word-break-tables", "Regenerate the pinned Unicode word breaking classes from local inputs").dependOn(&word_break_tables_run.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = word_break_tables_module }), "tools-word_break_tables", null).step);
 
     // What the glyphs of the kit's faces cover: the same way, from font files.
     const font_ink_module = b.createModule(.{
@@ -8217,6 +8839,66 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_sorts_module }), "tools-lint_sorts", null).step);
 
     // ========================================================================
+    // LINT: a string of script's is read with infra.wtf8, not with std.unicode
+    // ========================================================================
+    // Any 16-bit unit of a script's string may be half of a surrogate pair,
+    // which no UTF-8 can hold, and std.unicode.Utf8Iterator.nextCodepoint ends
+    // the process at one, a release build as well: a page's `bgcolor` closed the
+    // browser (GitHub #1761). tools/lint_code_points.zig counts the uses of
+    // std.unicode's readers in each file of src/ against
+    // tools/code_points_baseline.txt; a use with a `// utf-8: <why>` line above
+    // it is not counted.
+    const lint_code_points_module = b.createModule(.{
+        .root_source_file = b.path("tools/lint_code_points.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const lint_code_points_exe = b.addExecutable(.{
+        .name = "lint_code_points",
+        .root_module = lint_code_points_module,
+    });
+    const lint_code_points_step = b.step("lint-code-points", "Fail on one more use in a file of src/ of std.unicode's readers of characters: read a string with infra.wtf8.codePoints (use -- --update after taking some away, -- --list to see them)");
+    const lint_code_points = b.addRunArtifact(lint_code_points_exe);
+    // It reads src/, which the build graph does not track, and writes the
+    // baseline.
+    lint_code_points.has_side_effects = true;
+    lint_code_points.setCwd(b.path("."));
+    lint_code_points.addPassthruArgs();
+    lint_code_points_step.dependOn(&lint_code_points.step);
+    // The check takes no arguments: `zig build test -- <args>` are the tests'.
+    const lint_code_points_check = b.addRunArtifact(lint_code_points_exe);
+    lint_code_points_check.has_side_effects = true;
+    lint_code_points_check.setCwd(b.path("."));
+    lints_step.dependOn(&lint_code_points_check.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_code_points_module }), "tools-lint_code_points", null).step);
+
+    // ========================================================================
+    // LINT: a number of a client's ends no browser
+    // ========================================================================
+    // `@intFromFloat` and `@intCast` end a safe build on a number that their
+    // type has no room for, and a client of the DevTools protocol, of the MCP
+    // server or of WebDriver can say any (GitHub #1860).
+    // tools/lint_client_numbers.zig fails on either of a client's number. No
+    // baseline and no marker.
+    const lint_client_numbers_module = b.createModule(.{
+        .root_source_file = b.path("tools/lint_client_numbers.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const lint_client_numbers_exe = b.addExecutable(.{
+        .name = "lint_client_numbers",
+        .root_module = lint_client_numbers_module,
+    });
+    const lint_client_numbers_step = b.step("lint-client-numbers", "Fail where a client's number becomes a whole one with a conversion that ends the browser: use std.math.lossyCast");
+    const lint_client_numbers = b.addRunArtifact(lint_client_numbers_exe);
+    // It reads src/, which the build graph does not track.
+    lint_client_numbers.has_side_effects = true;
+    lint_client_numbers.setCwd(b.path("."));
+    lint_client_numbers_step.dependOn(&lint_client_numbers.step);
+    lints_step.dependOn(&lint_client_numbers.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_client_numbers_module }), "tools-lint_client_numbers", null).step);
+
+    // ========================================================================
     // LINT: std.heap.page_allocator stays out of src/
     // ========================================================================
     // Zig's page allocator maps whole pages for every allocation: a small
@@ -8400,6 +9082,34 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_realm_global_module }), "tools-lint_realm_global", null).step);
 
     // ========================================================================
+    // LINT: a new `inline fn` says why it must be one
+    // ========================================================================
+    // A Debug build pays for each call of one, and gains nothing by it
+    // (GitHub #1813). tools/lint_inline.zig counts them for each file of src/
+    // against tools/inline_baseline.txt, which only goes down (`-- --update`;
+    // `-- --list` prints every one). A function that is inline for its speed
+    // alone is `callconv(hot)` (src/base/invariant.zig); one that must be
+    // inline has a line `// inline: <why>` above it.
+    const lint_inline_module = b.createModule(.{
+        .root_source_file = b.path("tools/lint_inline.zig"),
+        // Build-time tool: runs on the host, as codegen does.
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const lint_inline_exe = b.addExecutable(.{ .name = "lint_inline", .root_module = lint_inline_module });
+    const lint_inline = b.addRunArtifact(lint_inline_exe);
+    // It reads src/ and the baseline, which the build graph does not track.
+    lint_inline.has_side_effects = true;
+    lint_inline.setCwd(b.path("."));
+    lint_inline.addPassthruArgs();
+    b.step("lint-inline", "Fail when a file of src/ has more `inline fn` than its baseline without a line `// inline: <why>` above (-- --update after making some plain, -- --list to see them)").dependOn(&lint_inline.step);
+    const lint_inline_check = b.addRunArtifact(lint_inline_exe);
+    lint_inline_check.has_side_effects = true;
+    lint_inline_check.setCwd(b.path("."));
+    lints_step.dependOn(&lint_inline_check.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_inline_module }), "tools-lint_inline", null).step);
+
+    // ========================================================================
     // LINT: a construction that fails frees its object whole
     // ========================================================================
     // WebIDL 3.7.1 makes the object, then runs the constructor steps with it
@@ -8573,6 +9283,9 @@ pub fn build(b: *std.Build) void {
     // The generated tables' tools (`addGeneratedTables`): their own tests.
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = module_config.tables.reverse_index_tool }), "tools-reverse_index_table", null).step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = module_config.tables.psl_tool }), "tools-psl_table", null).step);
+    // What makes src/url/public_suffix_data.zig, by hand before each release (docs/releasing.md).
+    const generate_psl_module = b.createModule(.{ .root_source_file = b.path("tools/url/generate_psl.zig"), .target = b.graph.host, .optimize = .Debug });
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = generate_psl_module }), "tools-generate_psl", null).step);
 
     // ========================================================================
     // The code-size report
@@ -8611,12 +9324,105 @@ pub fn build(b: *std.Build) void {
         .target = b.graph.host,
         .optimize = .Debug,
     });
-    const section_diff_run = b.addRunArtifact(b.addExecutable(.{ .name = "section_diff", .root_module = section_diff_module }));
+    const section_diff_exe = b.addExecutable(.{ .name = "section_diff", .root_module = section_diff_module });
+    const section_diff_run = b.addRunArtifact(section_diff_exe);
     section_diff_run.has_side_effects = true;
     section_diff_run.setCwd(b.path("."));
     section_diff_run.addPassthruArgs();
     b.step("section-diff", "Compare two executables region by region: the same program, or where they differ (-- <a> <b>)").dependOn(&section_diff_run.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = section_diff_module }), "tools-section_diff", null).step);
+
+    // One small program compiled in two ways and in four parts, and its object compiled in
+    // both. The objects must be the same byte for byte: then the arguments that
+    // program_in_parts.zig writes are those of the build system, and LLVM gets the flags
+    // that the compiler gives it. The programs must print the same.
+    const llvm_parts_check = b.step("check-llvm-parts", "Compile one program as ever and with LLVM in processes of its own: the same object byte for byte, and the same output from four parts");
+    lints_step.dependOn(llvm_parts_check);
+    for ([_]struct { said: []const u8, strip: bool, sanitize_thread: ?bool = null }{
+        .{ .said = "", .strip = true },
+        .{ .said = " with debug information", .strip = false },
+        .{ .said = " with the thread checker", .strip = false, .sanitize_thread = true },
+    }) |kind| {
+        const made = b.addOptions();
+        made.addOption([]const u8, "word", "made");
+        const root: std.Build.Module.CreateOptions = .{
+            .root_source_file = b.path("tools/llvm_parts/fixture.zig"),
+            .target = target,
+            .optimize = .debug,
+            .strip = kind.strip,
+            .sanitize_thread = kind.sanitize_thread,
+            .link_libc = true,
+            .imports = &.{
+                .{ .name = "helper", .module = b.createModule(.{
+                    .root_source_file = b.path("tools/llvm_parts/fixture_helper.zig"),
+                    .target = target,
+                    .optimize = .safe,
+                    .omit_frame_pointer = true,
+                    .stack_check = false,
+                    .error_tracing = false,
+                }) },
+                .{ .name = "made", .module = made.createModule() },
+            },
+        };
+        var one: program_in_parts.Programs = .{ .b = b, .tool = llvm_parts_exe, .parts = 1 };
+        var four: program_in_parts.Programs = .{ .b = b, .tool = llvm_parts_exe, .parts = 4, .least = 1 };
+        const object = b.addObject(.{ .name = "llvm_parts_fixture", .use_llvm = true, .root_module = b.createModule(root) });
+        const apart = b.addObject(.{ .name = "llvm_parts_fixture", .use_llvm = true, .root_module = b.createModule(root) });
+        // As `giveFunctionsTheirSections` has them at the end, which `make` cannot wait for.
+        for ([_]*std.Build.Step.Compile{ object, apart }) |compile| compile.link_function_sections = kit_build.sectionPerFunction(target.result);
+        const same = b.addRunArtifact(section_diff_exe);
+        same.setName(b.fmt("LLVM's object of its own process is the compiler's{s}", .{kind.said}));
+        same.addFileArg(object.getEmittedBin());
+        same.addFileArg(one.make(apart)[0]);
+        same.expectExitCode(0);
+        llvm_parts_check.dependOn(&same.step);
+        if (kind.sanitize_thread == true) {
+            // Two faults that cross from one part to another, and what the checker says of them.
+            // It is asked where every thread-checked run of the tests is.
+            if (target.result.ofmt != .elf) continue;
+            const compare = b.addRunArtifact(llvm_parts_exe);
+            compare.setName("the thread checker's reports of a program of 4 parts");
+            compare.addArg("reports");
+            for ([_]bool{ false, true }) |apart_too| {
+                const races = b.addExecutable(.{ .name = "llvm_parts_races", .use_llvm = true, .root_module = b.createModule(.{
+                    .root_source_file = b.path("tools/llvm_parts/races.zig"),
+                    .target = target,
+                    .optimize = .debug,
+                    .sanitize_thread = true,
+                    .link_libc = true,
+                }) });
+                const objects: []const std.Build.LazyPath = if (apart_too) four.make(races) else &.{};
+                compare.addPrefixedArtifactArg("--program=", races);
+                for (objects) |file| compare.addPrefixedFileArg("--part=", file);
+            }
+            compare.expectExitCode(0);
+            compare.skip_foreign_checks = true;
+            llvm_parts_check.dependOn(&compare.step);
+            continue;
+        }
+        for ([_]?*program_in_parts.Programs{ null, &one, &four }) |programs| {
+            const fixture = b.addExecutable(.{ .name = "llvm_parts_fixture", .use_llvm = true, .root_module = b.createModule(root) });
+            if (programs) |p| {
+                const objects = p.make(fixture);
+                // What came out of the link, by the names that a program with debug information
+                // keeps. In an ELF file a name can mean more than itself.
+                if (!kind.strip and target.result.ofmt == .elf) {
+                    const whole = b.addRunArtifact(llvm_parts_exe);
+                    whole.setName(b.fmt("the program of {d} parts has every function of theirs", .{p.parts}));
+                    whole.addArg("linked");
+                    whole.addPrefixedArtifactArg("--program=", fixture);
+                    for (objects) |file| whole.addPrefixedFileArg("--part=", file);
+                    whole.expectExitCode(0);
+                    llvm_parts_check.dependOn(&whole.step);
+                }
+            }
+            const run = b.addRunArtifact(fixture);
+            run.setName(b.fmt("run the program of {d} parts{s}", .{ if (programs) |p| p.parts else 0, kind.said }));
+            run.skip_foreign_checks = true;
+            run.expectStdOutEqual("One Two Three 109 28 2 6 1 12 18 error{One,Three,Two} made root\n");
+            llvm_parts_check.dependOn(&run.step);
+        }
+    }
 
     // ========================================================================
     // WPT: the wpt.fyi upload package
@@ -8736,13 +9542,12 @@ pub fn build(b: *std.Build) void {
     // This includes:
     // - CLDR v46.0.0 JSON data (~745MB) for internationalization
     // - Unicode data files (UnicodeData.txt, IdnaMappingTable.txt, etc.)
-    // - Public Suffix List (PSL) for domain parsing
     // - IDNA test data for URL conformance tests
     // - Encoding index files for legacy encoding support
     //
     // Run: zig build setup
 
-    const setup_step = b.step("setup", "Download external data files (CLDR, Unicode, PSL, etc.)");
+    const setup_step = b.step("setup", "Download external data files (CLDR, Unicode, etc.)");
 
     const setup_data = b.addSystemCommand(&.{
         "bash", "-c",
@@ -8797,22 +9602,6 @@ pub fn build(b: *std.Build) void {
         \\    echo "    Unicode data downloaded successfully"
         \\else
         \\    echo "==> Unicode data already present"
-        \\fi
-        \\
-        \\# ========================================
-        \\# Public Suffix List (~320KB)
-        \\# ========================================
-        \\PSL_DIR="$DATA_DIR/psl"
-        \\
-        \\if [ ! -f "$PSL_DIR/public_suffix_list.dat" ]; then
-        \\    echo "==> Downloading Public Suffix List..."
-        \\    mkdir -p "$PSL_DIR"
-        \\    
-        \\    curl -sL "https://publicsuffix.org/list/public_suffix_list.dat" -o "$PSL_DIR/public_suffix_list.dat"
-        \\    
-        \\    echo "    PSL downloaded successfully"
-        \\else
-        \\    echo "==> PSL already present"
         \\fi
         \\
         \\# ========================================
@@ -9128,8 +9917,9 @@ pub fn build(b: *std.Build) void {
     // test-launch and check-tests take the file's suite whatever step it
     // belongs to, so only a file no suite holds leaves them with nothing.
     if (test_file_holder == null) failUnheldTestFile(b, test_selection, spec_filter, &.{ launch.step, launch.check_tests });
-    if (launch.sanitize_thread) instrumentForThreadSanitizer(b, launch);
+    if (launch.sanitize_thread) instrumentForThreadSanitizer(b, &engine, launch);
     finishTestVerify(b, launch);
+    checkTestFilters(b, launch);
 
     // Every C library each build links is compiled in the mode and with the
     // C sanitizer that build's modes say (build_mode.zig checkCLibraries),
@@ -9230,13 +10020,18 @@ pub fn build(b: *std.Build) void {
     // the engine's startup data as an input (checkStartupInputs), so a
     // changed snapshot runs it again: part of the whole test run.
     declareStartupInputs(b, &engine, engine_startup_inputs.items);
-    const startup_inputs_step = b.step("check-startup-inputs", "Check that every Run step of an executable that links the engine declares the engine's startup data as an input, so a changed snapshot never replays a cached result (nothing is compiled)");
+    const startup_inputs_step = b.step("check-startup-inputs", "Check that every Run step of an executable that links the engine declares the engine's startup data as an input, so a changed snapshot never replays a cached result, and that the program which writes the data links the engine and no library beside it (nothing is compiled)");
     checkStartupInputs(b, &engine, engine_startup_inputs.items, startup_inputs_step);
+    checkStartupPrograms(b, engine_startup_inputs.items, startup_inputs_step);
     if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) test_step.dependOn(startup_inputs_step);
 
     // No Run step replays the configure-time environment from a cached
     // configuration (checkNoEnvironmentCopies): part of check-configure-cache.
     checkNoEnvironmentCopies(b, configure_environment_step);
+
+    // Every module has its imports by now: the checks from here on ask them
+    // by number.
+    var module_graph: ModuleGraph = .{ .gpa = b.allocator };
 
     // Every compile builds all its modules for its own target (GitHub #458),
     // checked in this configuration and - part of the whole test run - in
@@ -9245,7 +10040,7 @@ pub fn build(b: *std.Build) void {
     // modules, so the check also configures this build under -Dcpu=baseline,
     // as the release builds are made (configures only; nothing is built).
     const one_target_step = b.step("check-one-target", "Check that every program builds all its modules for its own target - a host tool never imports the build target's modules (configures only; nothing is built)");
-    checkOneTargetPerCompile(b, one_target_step);
+    checkOneTargetPerCompile(b, &module_graph, one_target_step);
     if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) {
         const baseline_check = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "check-one-target", "-Dcpu=baseline", b.fmt("-Dengine={t}", .{engine.name}) });
         baseline_check.setName("check-one-target under -Dcpu=baseline");
@@ -9259,18 +10054,12 @@ pub fn build(b: *std.Build) void {
     // No program compiles one C file twice (GitHub #899): part of the whole
     // test run.
     const c_files_step = b.step("check-c-files", "Check that no program compiles one C file twice, which can make a build wait for itself for ever (configures only; nothing is built)");
-    checkCFilesOncePerCompile(b, c_files_step);
+    checkCFilesOncePerCompile(b, &module_graph, c_files_step);
     if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) test_step.dependOn(c_files_step);
 
     // What -Dtest-file or -Dspec asks `test-launch` for, and no more: known
     // here, once every step exists.
     checkLaunched(b, launch, test_selection, spec_filter);
-
-    // The thread checker is for the tests: known here, once each module of theirs
-    // has it (instrumentForThreadSanitizer).
-    if (launch.sanitize_thread) {
-        for ([_]*std.Build.Step{ test_step, launch.step, launch.check_tests, test_browser_step, launch.verify.step }) |step| checkThreadChecked(b, launch, step, startup_compared_step);
-    }
 
     // The kit's system library: whatever is built, its WebSocket check
     // runs with it, as the configure-time warning it replaces did - but for
@@ -9279,15 +10068,27 @@ pub fn build(b: *std.Build) void {
         if (&top.step != configure_environment_step) top.step.dependOn(&check.step);
     };
 
-    if (launch.strip_tests and !launch.sanitize_thread) stripTests(b, launch, &.{ test_step, launch.step, launch.check_tests, test_browser_step, eventsource_test_step });
+    if (launch.strip_tests and !launch.sanitize_thread) stripTests(b, &module_graph, launch, &.{ test_step, launch.step, launch.check_tests, test_browser_step, eventsource_test_step });
     if (strip_programs) {
-        checkStrippedPrograms(b, launch, &checked_builds);
+        checkStrippedPrograms(b, &module_graph, launch, &checked_builds);
         if (b.top_level_steps.get("crane-lib-release")) |top| refuseToStripWhatShips(b, &top.step, "libcrane.a");
         if (channel_given != null) for ([_][]const u8{ "crane", "crane-release", "recording-crane" }) |name| {
             if (b.top_level_steps.get(name)) |top| refuseToStripWhatShips(b, &top.step, b.fmt("a crane made for a channel (-Dchannel={t})", .{channel}));
         };
     }
     giveFunctionsTheirSections(b);
+    makeWithLlvm(b);
+    if (llvm_parts > 0) {
+        compileInParts(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_exe, llvm_parts);
+        checkNoneIsWhole(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_check);
+    }
+    claimMemory(b, &module_graph, &engine, engine_startup_inputs.items);
+
+    // The thread checker is for the tests: known here, once each module of theirs has it
+    // (instrumentForThreadSanitizer) and every program is made as it will be.
+    if (launch.sanitize_thread) {
+        for ([_]*std.Build.Step{ test_step, launch.step, launch.check_tests, test_browser_step, launch.verify.step }) |step| checkThreadChecked(b, &module_graph, launch, step);
+    }
 
     // Every lint is under `lints`, and `test` runs none of them but there:
     // read here, once every step exists.
@@ -9295,7 +10096,7 @@ pub fn build(b: *std.Build) void {
 
     // A cross build's graph, read here, once every step exists, and made
     // after the loop above so that it compiles nothing (checkCrossLinks).
-    checkCrossLinks(b, b.step("check-cross-links", "Fail when a program the release steps reach links an artifact built for another CPU architecture or OS: configure a release target with -Dtarget, -Dcpu and the nightly's emulator flag (tools/release/targets.zig checkArgs; nothing is compiled)"), &.{ "crane-release", "crane-lib-release" });
+    checkCrossLinks(b, b.step("check-cross-links", "Fail when a program that the release steps or `crane` reach links an artifact built for another CPU architecture or OS, or asks for a system framework that it would not find: configure a release target with -Dtarget, -Dcpu and the nightly's emulator flag (tools/release/targets.zig checkArgs; nothing is compiled)"), &.{ "crane-release", "crane-lib-release", "crane" });
 }
 
 /// The mode and C sanitizer one part of a build compiles its C with (null:
@@ -9885,10 +10686,11 @@ fn countedFixture(b: *std.Build, tool: *std.Build.Step.Compile, target: std.Buil
             // C code that calls a function of the program by its name.
             const library = owner.addLibrary(.{ .name = "counted_library", .linkage = .static, .root_module = owner.createModule(.{ .target = module.resolved_target, .optimize = module.optimize, .link_libc = true }) });
             library.root_module.addCSourceFile(.{ .file = owner.path("tests/release/counted_library.c") });
-            const optimized = kit_build.optimizeAtLink(owner, .{ .name = name, .target = module.resolved_target.?.result, .tool = optimizer, .code = &.{compiled.getEmittedLlvmBc()}, .archives = &.{library.getEmittedBin()}, .counts = counts });
+            const optimized = kit_build.optimizeAtLink(owner, .{ .name = name, .target = module.resolved_target.?.result, .tool = optimizer, .code = &.{compiled.getEmittedLlvmBc()}, .archives = &.{library.getEmittedBin()}, .counts = counts, .least_counted_percent = counted_bar.least_percent });
             const exe = owner.addExecutable(.{ .name = name, .root_module = owner.createModule(.{ .target = module.resolved_target, .optimize = module.optimize, .link_libc = true }) });
-            for (optimized.objects) |object| exe.root_module.addObjectFile(object);
             exe.root_module.linkLibrary(library);
+            linkArranged(exe, optimized);
+            for (optimized.objects) |object| exe.root_module.addObjectFile(object);
             return .{ .exe = exe, .optimized = optimized };
         }
     };
@@ -9906,6 +10708,19 @@ fn countedFixture(b: *std.Build, tool: *std.Build.Step.Compile, target: std.Buil
     merge.addPrefixedFileArg("--functions=", recording.optimized.functions.?);
     merge.addArgs(&.{ "--target=test", "--commit=none" });
     const profile = merge.addPrefixedOutputFileArg("--out=", "counted.profile");
+    // What runs until it rests, and what with a page: it sums, and its library
+    // does.
+    if (kit_build.arrangesByUse(target.result)) for ([_][]const u8{ "--at-rest=", "--run=" }, [_][]const []const u8{ &.{}, &.{"library"} }) |of, with| {
+        const calls = b.addRunArtifact(tool);
+        calls.addArg("calls");
+        calls.addPrefixedArtifactArg("--program=", recording.exe);
+        merge.addPrefixedFileArg(of, calls.addPrefixedOutputFileArg("--out=", "calls"));
+        // As long as an agent may take in a session (training.zig).
+        calls.addArgs(&.{ "--quiet-ms=60000", "--" });
+        calls.addArgs(with);
+        // What the program prints.
+        _ = calls.captureStdOut(.{});
+    };
     merge.addDirectoryArg(counters);
     // What it says of its work.
     _ = merge.captureStdErr(.{});
@@ -9953,10 +10768,31 @@ fn linkWhole(b: *std.Build, engine: *const engine_build.Engine, request: Program
         .code = code.items,
         .archives = archives.items,
         .counts = counts,
+        .least_counted_percent = counted_bar.least_percent,
     });
+    linkArranged(exe, optimized);
     for (optimized.objects) |object| exe.root_module.addObjectFile(object);
     platform_build.layOut(exe);
     return .{ exe, optimized };
+}
+
+/// Has `exe` link the archives that `optimized` has marked in the places of its
+/// own, and put what is marked in front (kit_build.zig `Optimized.archives`).
+fn linkArranged(exe: *std.Build.Step.Compile, optimized: kit_build.Optimized) void {
+    const arranged = optimized.archives orelse return;
+    var next: usize = 0;
+    for (exe.root_module.link_objects.items) |*object| {
+        const archive = switch (object.*) {
+            .static_path => true,
+            .other_step => |made| !made.isDynamicLibrary(),
+            .system_lib, .assembly_file, .c_source_file, .c_source_files, .win32_resource_file => false,
+        };
+        if (!archive) continue;
+        object.* = .{ .static_path = arranged[next] };
+        next += 1;
+    }
+    std.debug.assert(next == arranged.len);
+    exe.setLinkerScript(optimized.script.?);
 }
 
 /// Everything `compiled` would link, on `into`, in the order in which Zig puts it
@@ -11397,8 +12233,10 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // The Browser owns the user agent's cookie jar.
     browser_mod.addImport("cookiestore", cookiestore_mod);
     // The Browser hands its profile directory's stores to its storage
-    // (src/browser/profile_stores.zig).
+    // (src/browser/profile_stores.zig), and the directory says which Crane
+    // used it last (build_options.crane_version).
     browser_mod.addImport("storage", storage_mod);
+    browser_mod.addImport("build_options", config.build_options_module);
     browser_mod.addImport("webidl", webidl_mod);
     browser_mod.addImport("dom", dom_mod);
     browser_mod.addImport("html", html_mod);
@@ -11646,11 +12484,12 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // And every other module of the graph (webdriver, devtools and the rest
     // no root above reaches), with each impl already given it through the
     // table the impls share.
-    inline for (@typeInfo(CraneModules).@"struct".field_names) |name| {
-        importInEveryModule(b, &.{@field(result, name)}, "sorting", sorting_mod);
-        importInEveryModule(b, &.{@field(result, name)}, "calculation", calculation_mod);
-        importInEveryModule(b, &.{@field(result, name)}, "invariant", invariant_mod);
-    }
+    const field_names = @typeInfo(CraneModules).@"struct".field_names;
+    var roots: [field_names.len]*std.Build.Module = undefined;
+    inline for (field_names, &roots) |name, *root| root.* = @field(result, name);
+    importInEveryModule(b, &roots, "sorting", sorting_mod);
+    importInEveryModule(b, &roots, "calculation", calculation_mod);
+    importInEveryModule(b, &roots, "invariant", invariant_mod);
     if (config.module_mode) |mode| {
         var seen: std.array_hash_map.Auto(*std.Build.Module, void) = .empty;
         inline for (@typeInfo(CraneModules).@"struct".field_names) |name| seen.put(b.allocator, @field(result, name), {}) catch @panic("OOM");

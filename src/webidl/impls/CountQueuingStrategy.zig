@@ -89,9 +89,7 @@ const count_size_key = "crane:count queuing strategy size function";
 /// Every global object has one (7.3.2): 2. Let F be
 /// ! CreateBuiltinFunction(steps, 0, "size", « », globalObject's relevant
 /// Realm) - made on the first read in the realm, the same function after
-/// (Blink's GetCachedSizeFunction). The result is a hold of it, which the
-/// binding releases, as it does every JSValue a getter returns.
+/// (dom.streams_js.relevantGlobalFunction).
 pub fn get_size(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    const function = try engine.globalBuiltinFunction(instance.ctx, count_size_key, "size", 0, &count_size_function);
-    return function.take();
+    return @import("dom").streams_js.relevantGlobalFunction(instance, count_size_key, 0, &count_size_function);
 }

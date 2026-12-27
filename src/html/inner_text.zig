@@ -74,6 +74,8 @@ const Buffers = struct {
 
 fn renderedText(buffers: *Buffers, element: *runtime.Instance, stats: ?*Stats) !runtime.DOMString {
     const node = dom.instance_bridge.getNodeBase(element) orelse return .empty;
+    // What `content-visibility: auto` skips while nobody sees it has no text either (as below), and is rendered for all else.
+    if (dom.style.content_visibility.isInIrrelevant(element) and try dom.style.engine.isSkipped(element)) return .empty;
     // GitHub #598: a walk whose every style, and everything a style read
     // reads, is where the last one left it: nothing is prepared and no
     // reader opened. Debug builds walk again prepared, and compare.
@@ -85,8 +87,8 @@ fn renderedText(buffers: *Buffers, element: *runtime.Instance, stats: ?*Stats) !
     return .initOwned((try preparedText(buffers, element, node, stats, null)) orelse {
         // What `content-visibility: hidden` or a closed details skips is not being
         // rendered, and its text content is no text that anybody sees: it is empty in
-        // Chrome and Firefox (WPT css/css-contain/content-visibility/
-        // content-visibility-029.html; GitHub #1405).
+        // Chrome 160, Firefox 162 and Safari 27.3 (WPT css/css-contain/
+        // content-visibility/content-visibility-029.html; GitHub #1405).
         if (try dom.style.engine.isSkipped(element)) return .empty;
         return (try interfaces.Node.get_textContent(element)) orelse .empty;
     });
@@ -498,6 +500,7 @@ const Kind = enum {
     option,
     optgroup,
     select,
+    legend,
     svg,
     svg_text,
 
@@ -526,6 +529,7 @@ const html_kinds = std.StaticStringMap(Kind).initComptime(.{
     .{ "progress", .progress }, .{ "meter", .meter },       .{ "p", .p },
     .{ "br", .br },             .{ "details", .details },   .{ "option", .option },
     .{ "optgroup", .optgroup }, .{ "select", .select },     .{ "wbr", .wbr },
+    .{ "legend", .legend },
 });
 
 /// The kind of the element `node`, whose name is `name`. An object that has
@@ -575,6 +579,7 @@ inline fn htmlKind(local_name: []const u8) Kind {
             'i' => .{ .name = "iframe", .kind = .iframe },
             'o' => if (local_name[1] == 'b') .{ .name = "object", .kind = .object } else .{ .name = "option", .kind = .option },
             's' => .{ .name = "select", .kind = .select },
+            'l' => .{ .name = "legend", .kind = .legend },
             else => return .other,
         },
         7 => if (local_name[0] == 'd') .{ .name = "details", .kind = .details } else return .other,
@@ -699,9 +704,9 @@ const Style = struct {
     inline fn ofFacts(element: *runtime.Instance, facts: TextFacts) Style {
         return .{
             .facts = facts,
-            // Only content-visibility: hidden skips, and not every box's
-            // contents (CSS Contain 2 section 4).
-            .skips_contents = facts.contents_hidden and dom.style.content_visibility.applies(element, facts.display()),
+            // Only content-visibility skips, `auto` while nobody sees the element, and
+            // not every box's contents (CSS Contain 2 section 4).
+            .skips_contents = (facts.contents_hidden or (facts.contents_auto and dom.style.content_visibility.isIrrelevant(element))) and dom.style.content_visibility.applies(element, facts.display()),
         };
     }
 };
@@ -782,69 +787,9 @@ const Frame = struct {
     };
 };
 
-/// Capitalize's word context (CSS Text 4 2.1.1; the UA-defined word
-/// boundary `startsAt` reads): whether a letter or number has come since the
-/// last character that is no word character - letters, numbers, marks,
-/// connector punctuation and format characters continue a word, an element
-/// boundary or hidden text does not end one, and a required line break that
-/// is a word boundary, a tab or a newline does. A capitalize run's word start
-/// is a letter or number with no letter or number before it in its word.
-const WordState = struct {
-    letter: bool = false,
-
-    fn boundary(self: *WordState) void {
-        self.letter = false;
-    }
-
-    fn step(self: *WordState, cp: u21) void {
-        if (!isWordCharacter(cp)) {
-            self.letter = false;
-        } else if (isLetterOrNumber(cp)) {
-            self.letter = true;
-        }
-    }
-
-    fn startsAt(self: WordState, cp: u21) bool {
-        return !self.letter and isLetterOrNumber(cp);
-    }
-
-    /// infra.unicode_case's, answered without its table search for ASCII,
-    /// where the letters and numbers are A-Z, a-z and 0-9 and the only other
-    /// word character is the connector "_" (a test pins all 128).
-    fn isLetterOrNumber(cp: u21) bool {
-        if (cp < 0x80) return std.ascii.isAlphanumeric(@intCast(cp));
-        return infra.unicode_case.isLetterOrNumber(cp);
-    }
-
-    fn isWordCharacter(cp: u21) bool {
-        if (cp < 0x80) return std.ascii.isAlphanumeric(@intCast(cp)) or cp == '_';
-        return infra.unicode_case.isWordCharacter(cp);
-    }
-
-    /// `step` over each code point of `bytes` (WTF-8), read from its end:
-    /// its last code point that is no word character, or is a letter or a
-    /// number, decides; any other word character leaves the state as it was.
-    /// One code point for nearly every run.
-    inline fn advance(self: *WordState, bytes: []const u8) void {
-        var end = bytes.len;
-        while (end > 0) {
-            var start = end - 1;
-            const cp: u21 = if (bytes[start] < 0x80) bytes[start] else decoded: {
-                while (start > 0 and bytes[start] & 0xc0 == 0x80) start -= 1;
-                break :decoded std.unicode.wtf8Decode(bytes[start..end]) catch return;
-            };
-            if (!isWordCharacter(cp)) {
-                self.letter = false;
-                return;
-            }
-            if (isLetterOrNumber(cp)) {
-                self.letter = true;
-                return;
-            }
-            end = start;
-        }
-    }
-};
+/// Capitalize's word context: an element boundary or hidden text does not end a word, and a required line break that is a word boundary, an atomic
+/// inline, a tab or a newline does.
+const WordState = infra.letter_case.WordState;
 
 /// What an element's box adds around its contents before its table role
 /// and its contents are read (HTML 3.2.7 steps 8-9; CSS Text's whitespace
@@ -1035,9 +980,9 @@ const Collector = struct {
             },
             .required => |boundary| if (boundary.word_boundary) self.word.boundary(),
             .context_break => |word_boundary| if (word_boundary) self.word.boundary(),
-            // A tab or a newline: no word character.
-            .literal => self.word.boundary(),
-            .nothing, .open_atomic, .close_atomic => {},
+            // A tab or a newline: no word character. An atomic inline stands in a line as a letter that is in no word, U+FFFC.
+            .literal, .open_atomic, .close_atomic => self.word.boundary(),
+            .nothing => {},
         }
         try result.apply(token);
     }
@@ -1267,11 +1212,11 @@ const Collector = struct {
     /// takes the whole chain (`enterChain`, out of line).
     inline fn enter(self: *Collector, node: *NodeBase, parent_index: ?usize, comptime reads: Reads) !void {
         const bounded = reads == .bounded;
-        const style: Style = switch (reads) {
+        var style: Style = switch (reads) {
             // GitHub #598: from its node, its instance not asked.
             .unprepared => style: {
                 const facts = self.styles.?.textFacts(node) orelse return error.NotProven;
-                break :style if (facts.contents_hidden) .ofFacts(instanceOf(node) orelse return, facts) else .{ .facts = facts };
+                break :style if (facts.contents_hidden or facts.contents_auto) .ofFacts(instanceOf(node) orelse return, facts) else .{ .facts = facts };
             },
             .bounded, .reader => style: {
                 const element = instanceOf(node) orelse return;
@@ -1283,11 +1228,17 @@ const Collector = struct {
                     Style.readWith(self.reader, element, bounded)) orelse return;
             },
         };
-        const facts = style.facts;
         // Steps 1-3: a display:none subtree has no rendered descendants.
-        if (facts.box == .none) return;
+        if (style.facts.box == .none) return;
         const data = self.elements.?.viewOf(node);
-        const kind = kindAt(node, data.name);
+        const kind = kind: {
+            const named = kindAt(node, data.name);
+            if (named != .legend) break :kind named;
+            // The rendered legend of a fieldset is a block, whatever its style says.
+            if (!style.facts.block and style.facts.box != .contents and dom.style.rendered_legend.isRendered(node)) style.facts = style.facts.blockified();
+            break :kind .other;
+        };
+        const facts = style.facts;
         if (kind == .audio and !dom.element_data.hasAttribute(data, "controls")) return;
         if (bounded) self.current_span = self.range.?.boundarySpan(node, false);
         const childless = kind.ignoresChildren();
@@ -1582,8 +1533,8 @@ const Collector = struct {
             },
             .required => |boundary| if (boundary.word_boundary) word.boundary(),
             .context_break => |word_boundary| if (word_boundary) word.boundary(),
-            .literal => word.boundary(),
-            .nothing, .open_atomic, .close_atomic => {},
+            .literal, .open_atomic, .close_atomic => word.boundary(),
+            .nothing => {},
         };
     }
 
@@ -1598,8 +1549,8 @@ const Collector = struct {
         // Text separately. Only capitalize's word boundary sees preceding
         // inline text (WHATWG/CSS Text, ruling Q8): `word`.
         self.points.clearRetainingCapacity();
-        var codepoints = (try std.unicode.Wtf8View.init(text.bytes)).iterator();
-        while (codepoints.nextCodepoint()) |cp| try self.points.append(self.allocator, cp);
+        var characters = infra.wtf8.codePoints(text.bytes);
+        while (characters.next()) |cp| try self.points.append(self.allocator, cp);
         const points = self.points.items;
         var mapped: std.ArrayList(u8) = .empty;
         errdefer mapped.deinit(self.allocator);
@@ -1609,14 +1560,7 @@ const Collector = struct {
         var mapped_end: ?usize = null;
         for (points, 0..) |cp, index| {
             const previous_mapped = mapped_units;
-            const mode: ?infra.unicode_case.CaseMode = switch (text.transform.case) {
-                .uppercase => .upper,
-                .lowercase => .lower,
-                .capitalize => if (word.startsAt(cp) and !upperAlready(points, index, text.language)) .title else null,
-                .none => null,
-            };
-            word.step(cp);
-            const mapping = if (mode) |m| infra.unicode_case.map(points, index, m, text.language) else infra.unicode_case.Mapping.identity(cp);
+            const mapping = infra.letter_case.shown(points, index, text.transform.case, text.language, word);
             for (mapping.points[0..mapping.len]) |cased| {
                 // CSS Text 4 2.1: the case transformation first, then
                 // full-width, then full-size-kana. Stated: math-auto
@@ -1665,16 +1609,6 @@ fn isAsciiWhitespace(cp: u21) bool {
 /// Whether `transform` changes any code point innerText reads.
 fn transforms(transform: TextTransform) bool {
     return transform.case != .none or transform.full_width or transform.full_size_kana;
-}
-
-/// CSS capitalize leaves an already-uppercase initial unchanged (e.g.
-/// uppercase DZ must not become the titlecase Dz digraph): whether
-/// `points[index]` is its own uppercase. An uppercase mapping reads no
-/// context outside its Text (SpecialCasing's one upper context,
-/// After_Soft_Dotted, applies to U+0307, never a word start).
-fn upperAlready(points: []const u21, index: usize, language: []const u8) bool {
-    const upper = infra.unicode_case.map(points, index, .upper, language);
-    return upper.len == 1 and upper.points[0] == points[index];
 }
 
 /// `data`, the text of the Text node `node` or what a pseudo-element of the element `node` generates, as the `text-transform` of `style` has it on
@@ -2169,29 +2103,6 @@ test "hidden inline text affects capitalize but casing context remains per text 
     try collector.transformText();
     try std.testing.expectEqualStrings("abc", collector.tokens.items[1].text.bytes);
     try std.testing.expectEqualStrings("ος", collector.tokens.items[3].text.bytes);
-}
-
-test "the capitalize context's ASCII answers are infra.unicode_case's" {
-    for (0..0x80) |byte| {
-        const cp: u21 = @intCast(byte);
-        try std.testing.expectEqual(infra.unicode_case.isLetterOrNumber(cp), WordState.isLetterOrNumber(cp));
-        try std.testing.expectEqual(infra.unicode_case.isWordCharacter(cp), WordState.isWordCharacter(cp));
-    }
-}
-
-test "a run's capitalize context read from its end is the one stepped through it" {
-    // GitHub #669: the stream moves the context over a run it does not
-    // transform by its last deciding code point, where the list stepped
-    // through every one.
-    const runs = [_][]const u8{ "", "ab", "ab ", "a_", "_", "\u{345}", "a\u{345}", " \u{345}", "x 12", "\u{3b1}\u{3b2}", "a.", "\xed\xa0\xbd", "\u{2170}" };
-    for ([_]bool{ false, true }) |before| for (runs) |run| {
-        var stepped: WordState = .{ .letter = before };
-        var points = (try std.unicode.Wtf8View.init(run)).iterator();
-        while (points.nextCodepoint()) |cp| stepped.step(cp);
-        var read: WordState = .{ .letter = before };
-        read.advance(run);
-        try std.testing.expectEqual(stepped.letter, read.letter);
-    };
 }
 
 test "capitalize chooses the first letter or number unit after nonletter word prefixes" {

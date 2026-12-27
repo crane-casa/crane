@@ -15,6 +15,7 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const builtin = @import("builtin");
 const infra = @import("infra");
 const runtime = @import("runtime");
@@ -341,7 +342,7 @@ pub const NodeBase = extern struct {
     /// and for a leaf, whose word is its own data. The one read of the word
     /// as a child (Blink's Node::firstChild(): "DynamicTo<ContainerNode>",
     /// else nullptr; WebKit's the same).
-    pub inline fn firstChild(self: *const NodeBase) ?*NodeBase {
+    pub fn firstChild(self: *const NodeBase) callconv(hot) ?*NodeBase {
         if (self.child_facts.leaf) return null;
         return self.child_or_leaf.first_child;
     }
@@ -540,7 +541,7 @@ pub const NodeBase = extern struct {
         /// The generic steps' eight facts, as one number (dom.node_steps' `Facts`).
         pub const StepFacts = u8;
 
-        pub inline fn stepFacts(self: DocumentBits) StepFacts {
+        pub fn stepFacts(self: DocumentBits) callconv(hot) StepFacts {
             return @truncate(@as(u64, @bitCast(self)));
         }
 
@@ -610,7 +611,7 @@ pub const NodeBase = extern struct {
     }
 
     /// `documentBits`, read off a const Document.
-    pub inline fn documentBitsConst(self: *const NodeBase) DocumentBits {
+    pub fn documentBitsConst(self: *const NodeBase) callconv(hot) DocumentBits {
         if (builtin.mode == .debug and self.node_type != DOCUMENT_NODE) @panic("NodeBase.documentBitsConst on a node that is not a Document");
         return @bitCast(self.document_generation);
     }
@@ -884,7 +885,7 @@ pub const NodeBase = extern struct {
     /// `instance()`. The plan's H3 (the Instance folded into the node block)
     /// makes this a "registered" bit of the block's stamp: the callers of
     /// this function are its list.
-    pub inline fn registeredInstance(self: *const NodeBase) ?*runtime.Instance {
+    pub fn registeredInstance(self: *const NodeBase) callconv(hot) ?*runtime.Instance {
         self.checkBlockNotFreed();
         if (self.owner & not_an_instance_bit != 0) return null;
         return @ptrFromInt(self.owner);
@@ -897,7 +898,7 @@ pub const NodeBase = extern struct {
     /// the binding's direct members (engines/v8 direct_members.zig, lane
     /// bind621), which read a node with no Instance: the one test they make
     /// of it before they read it, in every build ([ruling lean1-5]).
-    pub inline fn ownerIsAddress(self: *const NodeBase) bool {
+    pub fn ownerIsAddress(self: *const NodeBase) callconv(hot) bool {
         self.checkBlockNotFreed();
         return (self.owner -% 1) >> 48 == 0;
     }
@@ -936,7 +937,7 @@ pub const NodeBase = extern struct {
     /// modules only - the unit tests and the bug-finding WPT runner - and
     /// never a release build: the liveness tests are on the DOM's hot paths,
     /// and there the comparison is compiled out.
-    pub inline fn freedBlockReadPanics(mode: std.builtin.OptimizeMode, owner: usize) bool {
+    pub fn freedBlockReadPanics(mode: std.builtin.OptimizeMode, owner: usize) callconv(hot) bool {
         return mode == .debug and owner == freed_owner_word;
     }
 
@@ -944,7 +945,7 @@ pub const NodeBase = extern struct {
     /// (`registeredInstance`, and through it `instance`, `allocator`,
     /// `keyAsDocument`; `stands`): a freed block is a panic that names the
     /// read, in the builds that can tell.
-    inline fn checkBlockNotFreed(self: *const NodeBase) void {
+    fn checkBlockNotFreed(self: *const NodeBase) callconv(hot) void {
         if (freedBlockReadPanics(builtin.mode, self.owner)) freedBlockRead(self);
     }
 
@@ -961,7 +962,7 @@ pub const NodeBase = extern struct {
     /// unregistered node here is a bug in the caller, and a panic in every
     /// build - one predictable test, where `ownerInstance() orelse return`
     /// was one too, and silently did nothing.
-    pub inline fn instance(self: *const NodeBase) *runtime.Instance {
+    pub fn instance(self: *const NodeBase) callconv(hot) *runtime.Instance {
         return self.registeredInstance() orelse deadNode();
     }
 
@@ -1610,7 +1611,7 @@ pub const offset_in_state: usize = @offsetOf(interfaces.Node.State, "_embedded")
 /// State of a node, since each starts at the block's first byte. Only for a
 /// State the caller knows is a node's (an impl holding its own node's
 /// state): nothing is checked.
-pub inline fn ofState(state: *const anyopaque) *NodeBase {
+pub fn ofState(state: *const anyopaque) callconv(hot) *NodeBase {
     return @ptrFromInt(@intFromPtr(state) + offset_in_state);
 }
 

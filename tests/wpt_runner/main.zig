@@ -51,14 +51,17 @@
 //!   the rest; over another worklist, start afresh.
 //! - `--files-per-runner=N` - A child ends after N files and its runner starts
 //!   a fresh one (default 0: no limit).
+//! - `--server-places=N` - How many files at once, of all the runs on this
+//!   host, have the test server hand their pages' messages about (default and
+//!   reason: server_share.zig; 0: as many as there are).
 //! - `--handle-baseline=path` - The bug-finding runner's per-file V8 handle
 //!   caps (handle_gate.zig; default tools/wpt_handle_leaks_baseline.txt from
 //!   the run's directory, or 0 / 0 for every file when there is none). Each
 //!   runner process ends with a `handle gate:` summary line, which
 //!   wpt_build_compare reconciles with the run's OK files.
 //! - `--capabilities` - Print what this runner supports (`shared-queue
-//!   stop-file resume files-per-runner handle-baseline`) and exit: how a sweep
-//!   script tells it from a frozen runner without them.
+//!   stop-file resume files-per-runner handle-baseline server-places`) and
+//!   exit: how a sweep script tells it from a frozen runner without them.
 //!
 //! Flakiness (repeat.zig):
 //! - `--repeat=N` - Run the worklist (normally one file: name it as an
@@ -135,6 +138,7 @@ const discovery_mod = @import("discovery.zig");
 const output = @import("output.zig");
 const stall_watchdog = @import("stall_watchdog.zig");
 const file_lock = @import("file_lock.zig");
+const server_share = @import("server_share.zig");
 const work_queue = @import("work_queue.zig");
 const runner_allocator = @import("runner_allocator.zig");
 const handle_gate = @import("handle_gate.zig");
@@ -886,7 +890,10 @@ pub fn executeTests(
     else
         null;
     defer if (run_journal) |*j| j.deinit();
-    if (run_journal) |*j| j.build = journal_build;
+    if (run_journal) |*j| {
+        j.build = journal_build;
+        j.server_places = options.server_places;
+    }
 
     // A supervised child beats once per run (stall_watchdog.Heartbeat) into the
     // file its supervisor names: a file is `globals x variants` runs, each
@@ -1032,6 +1039,20 @@ pub fn executeTests(
         var expected_results = result_reporter.loadExpectedResults(allocator, options.wpt_root, test_file.path) catch null;
         defer if (expected_results) |*e| e.deinit();
 
+        // A file whose pages send messages by the server has a place among the
+        // few that do at once (server_share.zig). Taken before the file's own
+        // lock: whoever runs a file has its place, so nobody waits for a file
+        // that waits.
+        var waiting: WaitingForFile = .{ .heartbeat = &heartbeat, .deadline = deadline, .index = tally.index, .path = test_file.path };
+        const server_place: ?server_share.Place = if (lock_notes) |dir| (if (options.server_places > 0 and server_share.sendsByServer(content)) server_share.Place.take(io, dir, options.server_places, .{
+            .bound_ms = server_place_bound_ms,
+            .waiting = .{ .context = &waiting, .beat = WaitingForFile.beat },
+        }) catch null else null) else null;
+        defer if (server_place) |held| held.giveBack(io);
+        if (server_place) |held| if (held.waited_ms >= 1000) {
+            print("wpt_runner: {s}: waited {d} ms for a place at the test server (server_share.zig)\n", .{ test_file.path, held.waited_ms });
+        };
+
         // Wait while another runner on this host runs this file - beating, so
         // neither watchdog takes the wait for a hang - then hold the file for
         // ALL of its runs, every global times every variant, to the end of
@@ -1041,7 +1062,7 @@ pub fn executeTests(
         // the holder's file and gave up at ONE run's bound (file_lock.zig).
         // Give up once the other has held the file longer than all of its
         // runs last: then every run of this file is journalled as not run.
-        var waiting: WaitingForFile = .{ .heartbeat = &heartbeat, .deadline = deadline, .index = tally.index, .path = test_file.path };
+        waiting.beats = 0;
         const lock_bound_ms = file_lock.fileBound(parsed.metadata.runCount(), parsed.metadata.timeout.toMillis(), file_lock_margin_ms);
         var holder_buf: [128]u8 = undefined;
         var held_by: ?[]const u8 = null;
@@ -1306,6 +1327,8 @@ const SelfStall = struct {
     /// Files in the run: a mark at or past this index is the teardown, which
     /// is no file's TIMEOUT.
     files: usize,
+    /// The run's places at the test server, for the record.
+    server_places: u32,
     journal_buf: [std.Io.Dir.max_path_bytes + 1]u8 = undefined,
     journal_len: usize = 0,
 
@@ -1333,6 +1356,7 @@ const SelfStall = struct {
             .status = .timeout,
             .message = message,
             .build = journal_build,
+            .server_places = self.server_places,
         }) catch return;
         const path: [*:0]const u8 = @ptrCast(self.journal_buf[0..self.journal_len :0].ptr);
         const fd = std.c.open(path, .{ .ACCMODE = .WRONLY, .APPEND = true, .CREAT = true }, @as(c_uint, 0o644));
@@ -1556,6 +1580,10 @@ fn heapGcRequested() bool {
 /// the file): the holder's run, its script-deadline slack, its harness
 /// report and its page's teardown, under load.
 const file_lock_margin_ms: u64 = 30_000;
+
+/// How long a file waits for a place at the server (server_share.zig) before it
+/// runs without one: longer than all the list's files that take one need.
+const server_place_bound_ms: u64 = 10 * 60_000;
 
 /// What a run does while it waits for another runner to finish its file: a
 /// heartbeat and a deadline mark every second, so neither the supervisor's
@@ -1881,6 +1909,11 @@ fn run(init: std.process.Init) !u8 {
                 if (runner_allocator.tracesNote(builtin.mode, want_traces)) |note| print("{s}: {s}\n", .{ runner_build.binaryName(), note });
             },
         }
+        if (options.server_places > 0) {
+            print("{s}: {d} files at once, of all the runs on this host, have the test server hand their messages about; the others wait (server_share.zig, --server-places=N)\n", .{ runner_build.binaryName(), options.server_places });
+        } else {
+            print("{s}: as many files at once as there are have the test server hand their messages about (--server-places=0)\n", .{runner_build.binaryName()});
+        }
     }
 
     if (options.allocator_self_check and production) {
@@ -2028,7 +2061,7 @@ fn run(init: std.process.Init) !u8 {
     // Nobody supervises this process, so nobody else can end it: give it the
     // deadline a supervisor gives its child, on a thread of its own. It stays
     // up through teardown and the report, which are unbounded too.
-    var self_stall: SelfStall = .{ .files = discovery.test_files.items.len };
+    var self_stall: SelfStall = .{ .files = discovery.test_files.items.len, .server_places = options.server_places };
     const self_journal = try options.journalPath(allocator);
     defer if (self_journal) |p| allocator.free(p);
     if (self_journal) |p| self_stall.setJournal(p);
@@ -2188,6 +2221,8 @@ const Shard = struct {
     io: std.Io,
     options: *const Options,
     self_exe: []const u8,
+    /// Whether that is this very runner, and not a repeat series' other one.
+    this_runner: bool,
     worklist_path: []const u8,
     journal_path: []const u8,
     /// Shard-local order, so `paths[i]` is the test at local index `i`.
@@ -2248,6 +2283,7 @@ fn runShard(allocator: std.mem.Allocator, shard: Shard) !void {
             .journal = shard.journal_path,
             .output_dir = options.output_dir,
             .heartbeat = heartbeat_path,
+            .this_runner = shard.this_runner,
         });
 
         print("{s}running tests {d}..{d}\n", .{ shard.label orelse "--> ", next, total });
@@ -2303,6 +2339,7 @@ fn runShard(allocator: std.mem.Allocator, shard: Shard) !void {
             var j = try journal.Journal.append(allocator, shard.journal_path);
             defer j.deinit();
             j.build = journal_build;
+            j.server_places = shard.options.server_places;
             const message = try std.fmt.allocPrint(
                 allocator,
                 "supervisor killed a child that made no progress for {d}ms",
@@ -2350,6 +2387,7 @@ fn runShard(allocator: std.mem.Allocator, shard: Shard) !void {
         var j = try journal.Journal.append(allocator, shard.journal_path);
         defer j.deinit();
         j.build = journal_build;
+        j.server_places = shard.options.server_places;
         const message = try std.fmt.allocPrint(allocator, "process terminated: {any}", .{term});
         defer allocator.free(message);
         try j.record(.{
@@ -2362,7 +2400,7 @@ fn runShard(allocator: std.mem.Allocator, shard: Shard) !void {
 }
 
 /// What `--capabilities` prints: the options a sweep script may rely on.
-const capabilities = "shared-queue stop-file resume files-per-runner handle-baseline";
+const capabilities = "shared-queue stop-file resume files-per-runner handle-baseline server-places";
 
 /// The exit status of a run its `--stop-file` stopped with files left: what
 /// finished is journalled, and `--resume` runs the rest.
@@ -2476,7 +2514,7 @@ fn runQueue(
         .reporter = .{ .write = printText },
         .build = journal_build,
     });
-    const counts = try work_queue.writeMerged(allocator, options.output_dir, paths.len, journal_path, journal_build);
+    const counts = try work_queue.writeMerged(allocator, options.output_dir, paths.len, journal_path, journal_build, options.server_places);
     if (counts.duplicates > 0) print("\nSupervisor: WARNING: {d} record(s) of files already journalled; the first record of each file stands\n", .{counts.duplicates});
     if (outcome == .finished and counts.missing > 0) print("\nSupervisor: WARNING: {d} file(s) of the worklist have no record\n", .{counts.missing});
     return outcome;
@@ -2842,6 +2880,7 @@ fn superviseRepeat(
                 .io = io,
                 .options = &run_options,
                 .self_exe = exe,
+                .this_runner = side == .this,
                 .worklist_path = worklist_path,
                 .journal_path = run_journal,
                 .paths = paths,

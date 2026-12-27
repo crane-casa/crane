@@ -220,6 +220,9 @@ const drawn = [_][]const u8{ "g", "g", "g", "path", "path", "rect", "circle", "l
 
 const attributes = [_][]const u8{ "class", "style", "id", "fill", "stroke", "opacity", "fill-opacity", "fill-rule", "stroke-width", "stroke-dasharray", "stroke-dashoffset", "stroke-opacity", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stop-color", "stop-opacity", "offset", "font-size", "transform", "paint-order", "display", "color", "visibility", "d", "points", "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry", "fx", "fy", "width", "height", "viewBox", "preserveAspectRatio", "gradientUnits", "gradientTransform", "spreadMethod", "href", "xlink:href", "media", "type", "mask", "clip-path" };
 
+/// What a rule's selector is made of, right and wrong.
+const selectors = [_][]const u8{ ".a", ".a", ".b", ".c", ".a.b", ".c.b.a", "#a", "#b", "*", "g", "g", "rect", "path", "svg", "stop", "title", "g.a", "rect#a.b", ":first-child", "g:first-child", ":root", ":root.a", "[a]", "[a=\",.b,\"]", ":not(.a,.b)", ".a::before", "\\61 ", ".\\62", ".1", "..a", "#", "&", "a|b", "-", "--a", "" };
+
 const values = [_][]const u8{ "a", "b", "c", "a b", "c b a", "#a", "#b", "#c", "url(#a)", "url(#b)", "url(#c)", "url(#a) red", "none", "inherit", "currentColor", "transparent", "red", "lime", "Blue", "#f00", "#f008", "#112233", "#11223344", "#1", "rgb(1,2,3)", "rgb(300%,0%,-1%)", "rgba(1,2,3,.5)", "rgb(1 2 3 / 50%)", "hsl(120,100%,50%)", "hsla(1e30,1%,1%,1)", "round", "miter", "bevel", "butt", "square", "evenodd", "nonzero", "pad", "reflect", "repeat", "userSpaceOnUse", "objectBoundingBox", "xMinYMin slice", "xMaxYMax meet", "0 0 9 9", "0 0 1e-30 1", "0 0 0 0", "stroke fill", "markers", "5", "50%", "1em", "2ex", "3mm", "translate(5)", "translate()", "translate(1px,2px)", "scale(2)", "scale(0)", "scale(1e-20)", "scale()", "rotate(45)", "rotate(45 5 5)", "rotate(9 9)", "skewX(80)", "skewY(90)", "matrix(1 0 0 1 5 5)", "matrix(1 1 1 1 1 1)", "matrix(1)", "scale(", ")", "1 2", "0 .1", "3,0,1", "fill:red", "fill:url(#a)", "class:a", "class:b", "style:class:a", "style:style:fill:red", "id:a", "fill:red!important", "transform:scale(2)", "transform:translate(1px)", "stroke:lime;stroke-width:3", ";", ":", "{", "}", "/*", "*/", "!important", "@media print{", "&a;", "&#60;", "M0 0h9v9z", "M0 0c9 9 9 0 0 9s9 9 1 1", "M5 5a5 5 0 1 1 1 1z", "M0 0a1e30 1e30 0 0 1 9 9", "M1 1q9 0 9 9t1 1", "M0 0h0 0 0 0", "M0 0L9 9 0 9 9 0z", "m9 9l-9 9", "0,0 9,9 0,9" };
 
 /// A file with some of its bytes changed, made again and again in the same memory.
@@ -372,10 +375,9 @@ pub const Damager = struct {
             if (std.mem.eql(u8, name, "style")) {
                 try to.append(gpa, '>');
                 for (0..random.uintLessThan(usize, 5)) |_| {
-                    for (0..random.uintAtMost(usize, 2)) |i| {
-                        if (i > 0) try to.append(gpa, ',');
-                        try to.append(gpa, pick(u8, random, ".....#* "));
-                        try self.word(random, values[0..3]);
+                    for (0..random.uintAtMost(usize, 5)) |i| {
+                        if (i > 0) try to.append(gpa, pick(u8, random, ",,  >+~"));
+                        try to.appendSlice(gpa, pick([]const u8, random, &selectors));
                     }
                     try to.append(gpa, '{');
                     try self.declarations(random);

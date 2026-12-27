@@ -613,7 +613,7 @@ pub const TextTransform = struct {
     full_size_kana: bool = false,
     math_auto: bool = false,
 
-    pub const Case = enum(u8) { none, capitalize, uppercase, lowercase };
+    pub const Case = @import("infra").letter_case.Case;
 
     pub fn isNone(self: TextTransform) bool {
         return self.case == .none and !self.full_width and !self.full_size_kana and !self.math_auto;

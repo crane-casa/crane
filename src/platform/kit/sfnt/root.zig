@@ -25,6 +25,7 @@ const platform = @import("platform");
 const bytes = @import("bytes.zig");
 pub const sfnt = @import("sfnt.zig");
 pub const tables = @import("tables.zig");
+pub const letters = @import("letters.zig");
 const names = @import("names.zig");
 const describe_ = @import("describe.zig");
 const woff = @import("woff.zig");
@@ -110,6 +111,7 @@ fn decodeSfnt(allocator: std.mem.Allocator, data: []const u8, postscript_name: [
     var font = try describe_.describe(allocator, checked, try describe_.metrics(checked));
     errdefer font.deinit(allocator);
     font.matched_name = matched;
+    font.letters = try letters.read(allocator, face, checked);
     const standalone = if (options.standalone) try sfnt.writeStandalone(allocator, face) else null;
     return .{ .font = font, .standalone = standalone };
 }

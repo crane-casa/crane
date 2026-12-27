@@ -285,8 +285,7 @@ pub fn get_ownerElement(instance: *runtime.Instance) anyerror!?*runtime.Instance
     return liveElement(internal);
 }
 
-/// Getter for specified
-/// DOM §4.9 - Always returns true (this is a legacy attribute).
+// spec: "The specified getter steps are to return true" (DOM 4.9.2).
 pub fn get_specified(instance: *runtime.Instance) anyerror!bool {
     _ = instance;
     return true;

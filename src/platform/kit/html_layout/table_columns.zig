@@ -308,12 +308,13 @@ pub const Columns = struct {
                 left -= size.*;
             };
         }
-        const only_nothing = counts.get(.nothing) == all;
-        const count = if (only_nothing) all else counts.get(.automatic);
+        const rest = @max(0, left);
+        // (Asked once: a stripped test program on x86-64 loses a comparison of two floats that is used twice, GitHub #1861.)
+        const of_nothing = if (counts.get(.nothing) == all) rest / all else 0;
         for (self.list, sizes) |*column, *size| switch (kindOf(column)) {
             .length, .percent => {},
-            .nothing => size.* = if (only_nothing) @max(0, left) / count else 0,
-            .automatic => size.* = @max(0, left) / count,
+            .nothing => size.* = of_nothing,
+            .automatic => size.* = rest / counts.get(.automatic),
         };
     }
 };

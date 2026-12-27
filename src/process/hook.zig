@@ -40,6 +40,7 @@
 //! `installing()` at start and read through `read().slice()`.
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const builtin = @import("builtin");
 const process_start = @import("start.zig");
 
@@ -71,13 +72,13 @@ pub fn Hook(comptime T: type) type {
         }
 
         /// The installed value.
-        pub inline fn get(self: *const Self) T {
+        pub fn get(self: *const Self) callconv(hot) T {
             return self.value;
         }
 
         /// The installed value, borrowed: for a registry or a table, read
         /// in place.
-        pub inline fn read(self: *const Self) *const T {
+        pub fn read(self: *const Self) callconv(hot) *const T {
             return &self.value;
         }
 

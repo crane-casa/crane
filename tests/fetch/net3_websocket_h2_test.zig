@@ -204,6 +204,35 @@ test "an extended CONNECT opens a WebSocket tunnel on an HTTP/2 stream" {
     try testing.expectEqual(ng.NO_ERROR, client.close_code);
 }
 
+test "the authority of an extended CONNECT is the caller's own Host where it gives one, and a field that HTTP/2 has no place for stays out" {
+    if (comptime !http2) return error.SkipZigTest;
+    var server: Server = .{};
+    try server.init(true);
+    defer server.deinit();
+    const client = try h2.Session.init(testing.allocator);
+    defer client.deinit();
+    try pump(client, &server);
+    try client.connect(.{ .scheme = "https", .authority = "a.test:9000", .path = "/" }, &.{
+        .{ .name = "Host", .value = "other.test" },
+        .{ .name = "X-Test", .value = "yes" },
+        // RFC 9113 8.2.2: a message with one of these is malformed, but for a TE that says "trailers".
+        .{ .name = "Connection", .value = "x-test" },
+        .{ .name = "Keep-Alive", .value = "timeout=5" },
+        .{ .name = "Proxy-Connection", .value = "keep-alive" },
+        .{ .name = "Transfer-Encoding", .value = "chunked" },
+        .{ .name = "Upgrade", .value = "h2c" },
+        .{ .name = "TE", .value = "gzip" },
+        .{ .name = "te", .value = "Trailers" },
+    });
+    try pump(client, &server);
+    // The server's nghttp2 refuses a malformed request: then there is no field at all.
+    try testing.expect(server.request_done);
+    try testing.expectEqualStrings("other.test", server.field(":authority").?);
+    try testing.expectEqualStrings("yes", server.field("x-test").?);
+    try testing.expectEqualStrings("trailers", server.field("te").?);
+    for ([_][]const u8{ "host", "connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade" }) |absent| try testing.expect(server.field(absent) == null);
+}
+
 test "a server that did not enable the extended CONNECT is not sent one" {
     if (comptime !http2) return error.SkipZigTest;
     var server: Server = .{};

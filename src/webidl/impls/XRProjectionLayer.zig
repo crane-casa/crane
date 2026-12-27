@@ -63,13 +63,13 @@ pub fn get_ignoreDepthValues(instance: *runtime.Instance) anyerror!bool {
     return error.NotImplemented;
 }
 
-/// Getter for fixedFoveation
+// not yet: #1465
 pub fn get_fixedFoveation(instance: *runtime.Instance) anyerror!?f32 {
     _ = instance;
     return null;
 }
 
-/// Getter for deltaPose
+// not yet: #1465
 pub fn get_deltaPose(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;

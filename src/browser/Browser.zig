@@ -132,11 +132,19 @@ pub const BrowserConfig = struct {
     /// .profile_dir): `profile_dir` names that one or none
     /// (error.ProfileDirectoryDiffers; lane conc1 B5c-1).
     profile: ?*@import("Profile.zig").Profile = null,
+    /// Whether a Browser that is given no `profile` has one of its own, which
+    /// ends with it (Profile.ofItsOwn). So in a test build: a test's page is in
+    /// a browser as the released one is, whose hosts give each Browser a
+    /// Profile. The two have a heap each, and a block that goes back to the
+    /// wrong one is a panic (GitHub #1823). A test of a Browser that is of none
+    /// says false.
+    own_profile: bool = @import("builtin").is_test,
     /// The Browser's profile directory (docs/instances.md): its stores
     /// persist under it, and it is the Browser's alone while it lives - a
     /// second live Browser given the same directory fails to start with
-    /// error.ProfileInUse, as Chrome's profile lock refuses one. Null (the
-    /// default): in memory, nothing written to disk. The console's
+    /// error.ProfileInUse. A directory that a newer Crane used, in a form that
+    /// this one does not know, is error.ProfileTooNew, and nothing in it
+    /// changes. Null (the default): in memory, nothing written to disk.
     /// --user-data-dir / --profile set it. BORROWED for `init`.
     profile_dir: ?[]const u8 = null,
     /// Whether the Browser opens a page as it starts, as a browser does. One
@@ -381,6 +389,9 @@ pub const Browser = struct {
     /// The open tabs the host has been told of (`tab_created`), so that
     /// each is told gone (`tab_destroyed`) exactly once.
     known_tabs: std.ArrayListUnmanaged(TabId) = .empty,
+    /// The tabs closed below a script (`closeTabLater`): gone for the host, and
+    /// to go at the loop's next task boundary.
+    closing_tabs: std.ArrayListUnmanaged(TabId) = .empty,
     /// The URL `createTab` is about to navigate the tab it is making to,
     /// for the call that makes it: the host hears its `tab_created` as the
     /// traversable is made, at about:blank, before that navigation starts
@@ -511,7 +522,10 @@ pub const Browser = struct {
     /// If a V8 snapshot is available, uses it for fast isolate startup (~2ms vs ~40ms).
     /// Note: The snapshot contains V8 builtins only. WebIDL interfaces are registered
     /// at runtime on each context creation.
-    pub fn init(allocator: std.mem.Allocator, config: BrowserConfig) !*Browser {
+    pub fn init(allocator: std.mem.Allocator, given: BrowserConfig) !*Browser {
+        var config = given;
+        const own_profile = try @import("Profile.zig").Profile.ofItsOwn(allocator, &config);
+        defer if (own_profile) |profile| profile.release();
         const browser = try make(allocator, config);
         // From here the Browser owns everything it made. A first page that
         // cannot be made ends it as `deinit` ends every Browser, in the same
@@ -627,6 +641,9 @@ pub const Browser = struct {
             error.Busy => error.ProfileInUse,
             else => err,
         };
+        // One that a newer Crane used may be in a form that this one does not know:
+        // error.ProfileTooNew, before a store of it is opened (GitHub #1699).
+        if (config.profile == null) if (config.profile_dir) |dir| try @import("profile_stores.zig").claim(allocator, dir);
         const browser_clock = platform.browserClock(browser_platform);
         var random_seed: u64 = undefined;
         const seeded = platform.fillBrowserRandom(browser_platform, std.mem.asBytes(&random_seed));
@@ -756,7 +773,14 @@ pub const Browser = struct {
             .local_network = config.local_network,
             .address_space_overrides = config.address_space_overrides,
             .http_cache = config.http_cache,
+            .memory = .{ .release = releaseIdleMemory },
         };
+    }
+
+    /// As a window's event loop asks once it is idle, through the process's
+    /// gate (memory_release.zig).
+    fn releaseIdleMemory(_: ?*anyopaque) bool {
+        return @import("memory_release.zig").processGate().release(.idle);
     }
 
     /// Complete browser initialization with its agent.
@@ -841,6 +865,9 @@ pub const Browser = struct {
         // when it shares a Profile, the Profile's Browsers' (the Profile's
         // handler, Profile.create), this one among them until its end.
         if (config.profile == null) network.site_data = @import("clear_site_data.zig").clearerFor(scope);
+        // What its workers send as they end goes on with its window agent
+        // (fetch.algorithms.LeftFetches), until that ends (AgentHost.deinit).
+        agent_host.fetches.left.open(network, scope, &agent_host.fetches.scheduler.waker);
         const site_data_browsers = if (config.profile != null) try scope.of(@import("clear_site_data.zig").ProfileBrowsers) else null;
         if (site_data_browsers) |browsers| try browsers.attach(scope);
         errdefer if (site_data_browsers) |browsers| browsers.detach(scope);
@@ -953,11 +980,11 @@ pub const Browser = struct {
     /// is a tenth to a third of the instructions of a whole `--dump-dom` run,
     /// and the system takes all of the memory back at once.
     ///
-    /// Here only what is there after the process is seen to: what the pages
-    /// want sent whatever becomes of them has left (AgentFetches.sendKept) -
-    /// a beacon, a fetch with keepalive, a fetchLater(), which a page's end
-    /// sends - or `send_limit_ms` have gone by; the workers end, which may be
-    /// writing; what the stores have pending is written, with the Profile's
+    /// Here only what is there after the process is seen to: the workers end,
+    /// which may be writing; what they and the pages want sent whatever becomes
+    /// of them has left (AgentFetches.sendKept) - a beacon, a fetch with
+    /// keepalive, a fetchLater(), which a page's end sends - or `send_limit_ms`
+    /// have gone by; what the stores have pending is written, with the Profile's
     /// where this Browser is its last holder; whoever waits on another thread
     /// for what it asked of the Browser is told that it is gone. As at `deinit`
     /// no page hears of its end. Everything else stands as it is, and the
@@ -970,11 +997,11 @@ pub const Browser = struct {
     /// profile is written (AppShutdown::DoImmediateExit).
     pub fn leave(self: *Browser) void {
         @import("dom").deferred_fetches.terminateAll(self.scope);
-        self.agent_host.fetches.sendKept(send_limit_ms);
         if (self.scope.existing(@import("html").WorkerRegistry)) |registry| {
             registry.terminateAll();
             registry.joinAll();
         }
+        self.agent_host.fetches.sendKept(send_limit_ms);
         self.failPendingEvaluations();
         @import("dom").indexeddb.browserLeaves(self.scope);
         // As at `deinit`: this Browser's own writes, then its stores'.
@@ -1031,6 +1058,7 @@ pub const Browser = struct {
         }
         self.tabs.deinit(self.allocator);
         self.paused_tabs.deinit(self.allocator);
+        self.closing_tabs.deinit(self.allocator);
         // What the pages' end tells the host from here on reaches nobody.
         self.listeners.deinit(self.allocator);
         self.listeners = .{};
@@ -2292,6 +2320,7 @@ pub const Browser = struct {
     /// answered "stay" (nothing changed).
     pub fn closeTab(self: *Browser, tab: TabId, options: CloseTabOptions) !void {
         const bc = self.openTraversable(tab) orelse return error.NoSuchTab;
+        if (self.belowScript()) return self.closeTabLater(tab, options.prompt_unload);
         const prompt: @import("dom").auxiliary_navigables.Prompt = if (options.prompt_unload) .prompt else .skip;
         if (self.hostContextOf(bc)) |ctx| {
             if (unloadHostPage(ctx, prompt) == .canceled) return error.CloseCanceled;
@@ -2307,6 +2336,56 @@ pub const Browser = struct {
         self.tabGone(tab);
         self.releaseIfNoTabLeft();
     }
+
+    /// Whether a script stands below this call: a session's message runs in the
+    /// debugger's pause, and in a window.open() that waits, which are on that
+    /// script's stack (runtime.BrowserPause).
+    fn belowScript(self: *Browser) bool {
+        const agent = self.agent orelse return false;
+        return engine.hasRunningScript(agent);
+    }
+
+    /// `closeTab` below a script (`belowScript`), which may be of the tab, or
+    /// have been called by one of the tab, and needs its page to return into
+    /// (GitHub #1842). The page is asked now, where it is to be asked, and the
+    /// host hears that the tab is gone, as another tab may stand at the
+    /// breakpoint for as long as it likes; the page goes at the loop's next task
+    /// boundary, where no script stands. window.close() does the same in Chrome
+    /// 160, Firefox 162 and Safari 27.3 (wpt-results/lanes/cmds1/evidence/closes/):
+    /// `closed` is true at once, the script goes on with its page as it was, and
+    /// pagehide and unload come when it has ended.
+    fn closeTabLater(self: *Browser, tab: TabId, asks: bool) !void {
+        if (asks and !self.asksToUnload(tab)) return error.CloseCanceled;
+        const event_loop = self.event_loop orelse return error.NoSuchTab;
+        // What was asked ran script.
+        const bc = self.openTraversable(tab) orelse return;
+        if (std.mem.indexOfScalar(TabId, self.closing_tabs.items, tab) != null) return;
+        try self.closing_tabs.append(self.allocator, tab);
+        bc.is_closing = true;
+        if (self.forgetKnownTab(tab)) self.listeners.emit(.{ .tab_destroyed = .{ .tab = tab } });
+        _ = event_loop.taskSink().postUrgent(.{ .run = closeTabsNow, .drop = dropClosing, .data = self, .source = .internal });
+    }
+
+    /// "Checking if unloading is canceled" for the documents of `tab`, and no
+    /// more: whether it may be closed.
+    pub fn asksToUnload(self: *Browser, tab: TabId) bool {
+        const bc = self.openTraversable(tab) orelse return true;
+        const window: *runtime.Instance = @ptrCast(@alignCast(bc.getActiveWindow() orelse return true));
+        return @import("dom").auxiliary_navigables.definitelyClose(window, .ask) != .canceled;
+    }
+
+    fn closeTabsNow(data: ?*anyopaque) void {
+        const self: *Browser = @ptrCast(@alignCast(data.?));
+        while (self.closing_tabs.items.len > 0) {
+            const tab = self.closing_tabs.items[0];
+            // Gone already: a script below has closed it.
+            self.closeTab(tab, .{}) catch {};
+            _ = self.closing_tabs.orderedRemove(0);
+        }
+    }
+
+    /// The Browser ends first, and every tab with it.
+    fn dropClosing(_: ?*anyopaque) void {}
 
     /// The Browser's last tab is closed: no page is left for its agent to
     /// keep anything of, and what the closed ones held is garbage. Chrome
@@ -2940,7 +3019,9 @@ pub const Browser = struct {
             },
             .navigable_destroyed => {
                 self.forgetWorlds(id);
-                if (self.forgetKnownTab(id)) {
+                if (std.mem.indexOfScalar(TabId, self.closing_tabs.items, id) != null) {
+                    // Told already (`closeTabLater`).
+                } else if (self.forgetKnownTab(id)) {
                     if (self.pausedIndex(id)) |index| _ = self.paused_tabs.orderedRemove(index);
                     self.listeners.emit(.{ .tab_destroyed = .{ .tab = id } });
                     // A tab its page closed (window.close()) that was the

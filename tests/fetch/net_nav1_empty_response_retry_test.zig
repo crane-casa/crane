@@ -1,10 +1,11 @@
 //! A request whose connection closed with no response (`EmptyResponse`): sent
 //! once more on a new connection for GET, HEAD and OPTIONS (user ruling
 //! 2026-11-28, the browsers' majority per mechanism; FetchJob
-//! retryEmptyResponse has the evidence), and resent by libcurl whatever its
-//! method when the connection was a reused one - which is the one resend:
-//! libcurl's resend that closes empty again is not sent a third time (lane
-//! smalls5, ruling smalls5-2; RFC 9110 9.2.2).
+//! retryEmptyResponse has the evidence), and resent by libcurl when the
+//! connection was a reused one and the request may go out again
+//! (kept_connection_ends_test.zig) - which is the one resend: libcurl's
+//! resend that closes empty again is not sent a third time (lane smalls5,
+//! ruling smalls5-2; RFC 9110 9.2.2).
 
 const std = @import("std");
 const testing = std.testing;
@@ -13,6 +14,7 @@ const fetch = @import("fetch");
 const InternalRequest = fetch.internal.InternalRequest;
 const NetworkContext = fetch.network.NetworkContext;
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
+const RefusingPort = @import("loopback_listener").RefusingPort;
 const clock = @import("clock");
 
 /// Loopback TCP server that:
@@ -209,7 +211,9 @@ test "a connection that always closes empty fails after one resend (RFC 9110 9.2
 //   POST, fresh                     1        1       1
 //   GET, reused keep-alive conn     resent on a new connection, in all three
 //   POST, reused keep-alive conn    Chrome resent; Safari not; Firefox opened
-//                                   a new connection for it (not exercised)
+//                                   a new connection for it (not exercised;
+//                                   on 2026-12-26 Firefox 162 resent it, over
+//                                   HTTP/1.1 and HTTP/2, as Chrome 160 did)
 //
 // Engine code: Chromium net/http/http_network_transaction.cc HandleIOError ->
 // ShouldResendRequest (`stream_->IsConnectionReused() &&
@@ -227,8 +231,11 @@ test "a connection that always closes empty fails after one resend (RFC 9110 9.2
 ///   connection as the request arrived); answered 200 `recovered`, keep-alive,
 ///   when it is.
 /// - `/always-empty`: closed with no response byte.
+/// It is an HTTP proxy as well: of a request's URL it reads the path alone.
 const KeepAliveServer = struct {
     allocator: Allocator,
+    /// Every request is answered 200, whatever its path.
+    answers: bool,
     listener: LoopbackListener,
     thread: ?std.Thread = null,
     active: std.atomic.Value(u32) = .init(0),
@@ -239,9 +246,13 @@ const KeepAliveServer = struct {
     const Hit = struct { connection: u32, index: u32, method: [8]u8, method_len: u8, path: [32]u8, path_len: u8 };
 
     fn start(allocator: Allocator) !*KeepAliveServer {
+        return startAs(allocator, false);
+    }
+
+    fn startAs(allocator: Allocator, answers: bool) !*KeepAliveServer {
         const self = try allocator.create(KeepAliveServer);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .listener = try LoopbackListener.open(.{}) };
+        self.* = .{ .allocator = allocator, .answers = answers, .listener = try LoopbackListener.open(.{}) };
         errdefer self.listener.close();
         self.thread = try std.Thread.spawn(.{}, acceptLoop, .{self});
         return self;
@@ -318,7 +329,8 @@ const KeepAliveServer = struct {
             const method = method_buf[0..@min(method_src.len, 8)];
             @memcpy(method, method_src[0..method.len]);
             var path_buf: [32]u8 = undefined;
-            const path_src = parts.next() orelse return;
+            var path_src = parts.next() orelse return;
+            if (std.mem.startsWith(u8, path_src, "http://")) path_src = path_src[std.mem.indexOfScalarPos(u8, path_src, "http://".len, '/') orelse return ..];
             const path = path_buf[0..@min(path_src.len, 32)];
             @memcpy(path, path_src[0..path.len]);
             var content_len: usize = 0;
@@ -338,8 +350,8 @@ const KeepAliveServer = struct {
             index += 1;
             self.record(connection, index, method, path);
 
-            if (std.mem.eql(u8, path, "/always-empty")) return;
-            if (std.mem.eql(u8, path, "/reused-close") and index >= 2) return;
+            if (!self.answers and std.mem.eql(u8, path, "/always-empty")) return;
+            if (!self.answers and std.mem.eql(u8, path, "/reused-close") and index >= 2) return;
             const body: []const u8 = if (std.mem.eql(u8, path, "/prime")) "primed" else "recovered";
             writer.interface.print("HTTP/1.1 200 OK\r\nContent-Length: {d}\r\nConnection: keep-alive\r\nKeep-Alive: timeout=30\r\n\r\n{s}", .{ body.len, body }) catch return;
             writer.interface.flush() catch return;
@@ -347,13 +359,12 @@ const KeepAliveServer = struct {
     }
 };
 
-test "netnav2: a request on a reused keep-alive connection that closes with no response is resent on a new connection, POST included" {
-    // Mechanism (1): a reused connection's request that received nothing is
-    // sent again on a new connection, whatever its method - Chromium
-    // ShouldResendRequest and Gecko's `connReused` clause; libcurl, Crane's
-    // HTTP/1.1 client, does it itself (Curl_retry_request, a reused
-    // connection with no byte received). Safari resends a GET but not a POST
-    // (the 2-of-3 majority: any method).
+test "a GET that a reused keep-alive connection's end left without a response is sent again on a new one, and a POST that the server had read is not" {
+    // Mechanism (1): libcurl asks whether a reused connection's request that
+    // received nothing may go out again (curl_backend.zig mayGoOutAgain). A
+    // GET may, in every browser. A POST that the server has acknowledged may
+    // not: the server may have applied it (RFC 9110 9.2.2, GitHub #1669).
+    // Chrome and Firefox send it again, Safari does not.
     const allocator = testing.allocator;
     const server = try KeepAliveServer.start(allocator);
     defer server.stop();
@@ -364,26 +375,86 @@ test "netnav2: a request on a reused keep-alive connection that closes with no r
     const target_url = try server.url(&target_buf, "/reused-close");
 
     for ([_][]const u8{ "GET", "POST" }) |method| {
+        const posts = std.mem.eql(u8, method, "POST");
         var ctx = NetworkContext.init(allocator);
         defer ctx.deinit();
         const primed = try doRequest(allocator, &ctx, "GET", prime_url, null);
         defer allocator.free(primed.body);
         try testing.expectEqualStrings("primed", primed.body);
 
-        const r = try doRequest(allocator, &ctx, method, target_url, if (std.mem.eql(u8, method, "POST")) "payload" else null);
+        const r = try doRequest(allocator, &ctx, method, target_url, if (posts) "payload" else null);
         defer allocator.free(r.body);
-        try testing.expect(!r.is_error);
-        try testing.expectEqualStrings("recovered", r.body);
+        try testing.expectEqual(posts, r.is_error);
+        if (!posts) try testing.expectEqualStrings("recovered", r.body);
     }
-    // Each target went first on its primed connection (index 2, closed),
+    // Each went first on its primed connection (index 2, closed), and the GET
     // then on a new one (index 1, answered).
     var hits_buf: [8]KeepAliveServer.Hit = undefined;
     const hits = server.hitsOn("/reused-close", &hits_buf);
-    try testing.expectEqual(@as(usize, 4), hits.len);
-    for (0..2) |i| {
-        try testing.expectEqual(@as(u32, 2), hits[2 * i].index);
-        try testing.expectEqual(@as(u32, 1), hits[2 * i + 1].index);
-        try testing.expect(hits[2 * i].connection != hits[2 * i + 1].connection);
+    try testing.expectEqual(@as(usize, 3), hits.len);
+    try testing.expectEqual(@as(u32, 2), hits[0].index);
+    try testing.expectEqual(@as(u32, 1), hits[1].index);
+    try testing.expect(hits[0].connection != hits[1].connection);
+    try testing.expectEqual(@as(u32, 2), hits[2].index);
+}
+
+test "a POST that one proxy has taken is not sent through the next one; a GET is, and so is a POST that the first proxy never had" {
+    // GitHub #1682, [ruling curl1590-8]: what became of a request that a
+    // proxy has taken nobody says, so a POST goes no further (RFC 9110
+    // 9.2.2). Two proxies of which the first takes the POST and closes
+    // without an answer: Chrome 160 and Safari 27.3's WebKit end the fetch
+    // with an error; Firefox 162 sends the POST through the second proxy,
+    // and the server behind them has it twice.
+    const allocator = testing.allocator;
+    const refusing = try RefusingPort.hold();
+    defer refusing.release();
+    const cases = [_]struct {
+        what: []const u8,
+        method: []const u8,
+        path: []const u8,
+        /// The first proxy's connection is a kept one: a GET went before.
+        kept: bool = false,
+        refused: bool = false,
+        first: usize,
+        second: usize,
+    }{
+        .{ .what = "a POST that the first proxy took", .method = "POST", .path = "/always-empty", .first = 1, .second = 0 },
+        .{ .what = "a PUT that the first proxy took", .method = "PUT", .path = "/always-empty", .first = 1, .second = 0 },
+        .{ .what = "a POST that it took on a kept connection", .method = "POST", .path = "/reused-close", .kept = true, .first = 1, .second = 0 },
+        .{ .what = "a GET that the first proxy took", .method = "GET", .path = "/always-empty", .first = 1, .second = 1 },
+        .{ .what = "a POST that the first proxy never had", .method = "POST", .path = "/always-empty", .refused = true, .first = 0, .second = 1 },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("in the case: {s}\n", .{case.what});
+        const first = try KeepAliveServer.start(allocator);
+        defer first.stop();
+        const second = try KeepAliveServer.startAs(allocator, true);
+        defer second.stop();
+        var rules_buf: [96]u8 = undefined;
+        var rules = try NetworkContext.ProxyRules.parse(allocator, try std.fmt.bufPrint(&rules_buf, "http=127.0.0.1:{d},127.0.0.1:{d}", .{
+            if (case.refused) refusing.port() else first.listener.port(),
+            second.listener.port(),
+        }), "");
+        defer rules.deinit();
+        var ctx = NetworkContext.init(allocator);
+        defer ctx.deinit();
+        try ctx.configure(.{ .proxy = .{ .rules = &rules } });
+        if (case.kept) {
+            const primed = try doRequest(allocator, &ctx, "GET", "http://shop.test/prime", null);
+            defer allocator.free(primed.body);
+            try testing.expectEqualStrings("primed", primed.body);
+        }
+        var url_buf: [64]u8 = undefined;
+        const url = try std.fmt.bufPrint(&url_buf, "http://shop.test{s}", .{case.path});
+        const r = try doRequest(allocator, &ctx, case.method, url, if (std.mem.eql(u8, case.method, "GET")) null else "pay 1");
+        defer allocator.free(r.body);
+        var hits_buf: [8]KeepAliveServer.Hit = undefined;
+        try testing.expectEqual(case.first, first.hitsOn(case.path, &hits_buf).len);
+        try testing.expectEqual(case.second, second.hitsOn(case.path, &hits_buf).len);
+        try testing.expectEqual(case.second == 0, r.is_error);
+        if (case.second == 0) {
+            try testing.expectEqual(fetch.internal.response.NetError.empty_response, r.net_error);
+        } else try testing.expectEqualStrings("recovered", r.body);
     }
 }
 

@@ -813,7 +813,7 @@ pub fn acrossWorlds(isolate: *ffi.Isolate, value: *ffi.Value, context: *ffi.Cont
     // a structured clone cannot carry one.
     if (ffi.v8_Value_IsPromise(value)) {
         const source_realm = context_manager.get(creation) orelse return jsNull(isolate);
-        return mirrorPromise(isolate, value, source_realm, context);
+        return mirrorPromise(isolate, value, source_realm, context, .value);
     }
 
     // Any other object: a structured clone into the target realm, its
@@ -827,6 +827,40 @@ pub fn acrossWorlds(isolate: *ffi.Isolate, value: *ffi.Value, context: *ffi.Cont
     _ = ffi.v8_RunCatching(isolate, Clone.run, &clone, &exception);
     if (exception) |thrown| ffi.v8_Global_Dispose(thrown);
     return clone.result orelse jsNull(isolate);
+}
+
+/// What the browser itself made as an operation's result, around platform
+/// objects or script's own values: the operation's IDL type says it (codegen's
+/// `made_results`), for the value looks like any other. `.value` is what it did
+/// not make: an `any`, a platform object, a primitive.
+pub const Made = enum { value, sequence, frozen_array, dictionary };
+
+/// `value`, an operation's result or the promise of one, as script of `context`'s
+/// realm reads it (`acrossWorlds`), where the browser made it (`made`): an array
+/// or an object of that realm's own, each part across worlds. WebIDL 3.2.17,
+/// 3.2.20 and 3.2.27 make it in the realm that asked, and in Blink that is the
+/// calling world's (ToV8Traits<IDLSequence<T>> and a dictionary's ToV8 take its
+/// ScriptState). A structured clone, which is what another object becomes,
+/// carries no platform object - getRegistrations() was null, and Playwright could
+/// not write the storage of a site with a service worker - and copies what the
+/// world itself had put in, a stream's chunk (GitHub #1647).
+/// OWNED; null when `value` is kept as it is. OutOfMemory as `acrossWorlds`'s,
+/// for any part.
+pub fn resultAcrossWorlds(isolate: *ffi.Isolate, value: *ffi.Value, context: *ffi.Context, made: Made) error{OutOfMemory}!?*ffi.Value {
+    if (made == .value) return acrossWorlds(isolate, value, context);
+    if (!ffi.v8_Value_IsObject(value)) return null;
+    const creation = ffi.v8_Object_GetCreationContext(@ptrCast(value)) orelse return null;
+    defer ffi.v8_Context_Dispose(creation);
+    if (worldOfContext(creation) == worldOfContext(context)) return null;
+    if (ffi.v8_Value_IsPromise(value)) return mirrorPromise(isolate, value, context_manager.get(creation) orelse return jsNull(isolate), context, made);
+    if (made == .dictionary) return try dictionaryAcrossWorlds(isolate, @ptrCast(value), creation, context) orelse jsNull(isolate);
+    if (!ffi.v8_Value_IsArray(value)) return acrossWorlds(isolate, value, context);
+    const array = try arrayAcrossWorlds(isolate, value, creation, context) orelse return jsNull(isolate);
+    if (made == .frozen_array and !ffi.v8_Object_Freeze(@ptrCast(array), context)) {
+        ffi.v8_Global_Dispose(array);
+        return jsNull(isolate);
+    }
+    return array;
 }
 
 /// `value`, the array a FrozenArray<T> attribute's getter returned - the
@@ -859,31 +893,57 @@ fn mirrorFrozenArray(isolate: *ffi.Isolate, source: *ffi.Value, source_context: 
     const target_realm = context_manager.get(context) orelse return jsNull(isolate);
     const state = stateOf(target_realm);
     if (state != null) if (ffi.v8_Object_RealmEntryGet(source, .world_mirrors, context)) |kept| return kept;
-    const length = ffi.v8_Array_Length(@ptrCast(source));
-    const array = ffi.v8_Array_NewInContext(context, @intCast(length)) orelse return jsNull(isolate);
-    const made: *ffi.Value = @ptrCast(array);
-    var index: u32 = 0;
-    while (index < length) : (index += 1) {
-        const element = ffi.v8_Array_Get(source_context, @ptrCast(source), index) orelse {
-            ffi.v8_Global_Dispose(made);
-            return jsNull(isolate);
-        };
-        defer ffi.v8_Global_Dispose(element);
-        const across = acrossWorlds(isolate, element, context) catch |err| {
-            ffi.v8_Global_Dispose(made);
-            return err;
-        };
-        defer if (across) |converted| ffi.v8_Global_Dispose(converted);
-        if (!ffi.v8_Array_Set(array, context, index, across orelse element)) {
-            ffi.v8_Global_Dispose(made);
-            return jsNull(isolate);
-        }
-    }
-    if (!ffi.v8_Object_Freeze(@ptrCast(array), context)) {
+    const made = try arrayAcrossWorlds(isolate, source, source_context, context) orelse return jsNull(isolate);
+    if (!ffi.v8_Object_Freeze(@ptrCast(made), context)) {
         ffi.v8_Global_Dispose(made);
         return jsNull(isolate);
     }
     if (state) |w| keepMirror(w, source, made);
+    return made;
+}
+
+/// A new array of `context`'s realm with the elements of `source`, each across
+/// worlds. OWNED; null when it could not be made.
+fn arrayAcrossWorlds(isolate: *ffi.Isolate, source: *ffi.Value, source_context: *ffi.Context, context: *ffi.Context) error{OutOfMemory}!?*ffi.Value {
+    const length = ffi.v8_Array_Length(@ptrCast(source));
+    const array = ffi.v8_Array_NewInContext(context, @intCast(length)) orelse return null;
+    const made: *ffi.Value = @ptrCast(array);
+    var whole = false;
+    defer if (!whole) ffi.v8_Global_Dispose(made);
+    var index: u32 = 0;
+    while (index < length) : (index += 1) {
+        const element = ffi.v8_Array_Get(source_context, @ptrCast(source), index) orelse return null;
+        defer ffi.v8_Global_Dispose(element);
+        const across = try acrossWorlds(isolate, element, context);
+        defer if (across) |converted| ffi.v8_Global_Dispose(converted);
+        if (!ffi.v8_Array_Set(array, context, index, across orelse element)) return null;
+    }
+    whole = true;
+    return made;
+}
+
+/// A new object of `context`'s realm with the members of `source`, a dictionary's
+/// object, in their order, each across worlds. OWNED; null when it could not be
+/// made.
+fn dictionaryAcrossWorlds(isolate: *ffi.Isolate, source: *ffi.Object, source_context: *ffi.Context, context: *ffi.Context) error{OutOfMemory}!?*ffi.Value {
+    const names = ffi.v8_Object_GetOwnPropertyNamesAsStrings(source_context, source) orelse return null;
+    defer ffi.v8_Global_Dispose(@ptrCast(names));
+    const object = ffi.v8_Object_NewInContext(context) orelse return null;
+    const made: *ffi.Value = @ptrCast(object);
+    var whole = false;
+    defer if (!whole) ffi.v8_Global_Dispose(made);
+    const count = ffi.v8_Array_Length(names);
+    var index: u32 = 0;
+    while (index < count) : (index += 1) {
+        const name = ffi.v8_Array_Get(source_context, names, index) orelse return null;
+        defer ffi.v8_Global_Dispose(name);
+        const member = ffi.v8_Object_Get(source, source_context, name) orelse return null;
+        defer ffi.v8_Global_Dispose(member);
+        const across = try acrossWorlds(isolate, member, context);
+        defer if (across) |converted| ffi.v8_Global_Dispose(converted);
+        if (!ffi.v8_Object_CreateDataProperty(object, context, @ptrCast(name), across orelse member)) return null;
+    }
+    whole = true;
     return made;
 }
 
@@ -967,8 +1027,10 @@ const Clone = struct {
 /// handed a new one each read, its reaction the main realm's.
 ///
 /// Marked handled: a rejection is reported once, by `source`'s own realm.
+/// `made`: what the browser settles `source` with (`resultAcrossWorlds`), the
+/// same for every read of one promise.
 /// OWNED; null when it cannot be made.
-fn mirrorPromise(isolate: *ffi.Isolate, source: *ffi.Value, source_realm: Context, context: *ffi.Context) *ffi.Value {
+fn mirrorPromise(isolate: *ffi.Isolate, source: *ffi.Value, source_realm: Context, context: *ffi.Context, made: Made) *ffi.Value {
     const target_realm = context_manager.get(context) orelse return jsNull(isolate);
     const state = stateOf(target_realm);
     // The one this realm made before, found by its creation context.
@@ -985,7 +1047,7 @@ fn mirrorPromise(isolate: *ffi.Isolate, source: *ffi.Value, source_realm: Contex
         ffi.v8_Global_Dispose(promise);
         return jsNull(isolate);
     };
-    mirror.* = .{ .allocator = mirror_alloc, .resolver = resolver, .realm = target_realm };
+    mirror.* = .{ .allocator = mirror_alloc, .resolver = resolver, .realm = target_realm, .made = made };
     // A world realm's: on its pending list, to be cut at its end. No room:
     // no mirror.
     if (state) |w| w.pending.append(w.allocator, mirror) catch {
@@ -1081,6 +1143,8 @@ const Mirror = struct {
     resolver: ?*ffi.PromiseResolver,
     /// The target realm: read only while `resolver` is set.
     realm: Context,
+    /// What the browser fulfills the source with.
+    made: Made,
     /// Its place on its world realm's `pending` list; null for a main
     /// realm's mirror, which is on none.
     index: ?usize = null,
@@ -1114,7 +1178,7 @@ const Mirror = struct {
         // wrapper there could not be recorded rejects the world's promise
         // with an Error of its own - never settles it with a null in the
         // object's place (lane traceerr1, ruling traceerr1-4).
-        const across = acrossWorlds(entered.isolate, raw.ptr, context) catch {
+        const across = resultAcrossWorlds(entered.isolate, raw.ptr, context, if (is_rejection) .value else self.made) catch {
             const text = "Out of memory mirroring the promise's value into this world";
             const message = ffi.v8_String_NewFromUtf8(entered.isolate, text, text.len) orelse return;
             defer ffi.v8_String_Dispose(message);

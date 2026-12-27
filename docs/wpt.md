@@ -172,7 +172,9 @@ zig build wpt-runner -j2 -Dv8-collect-young=12
 zig build wpt-runner -j2 -Dv8-collect-full=80
 ```
 
-The bug-finding runner takes them too. Only the files that end in a crash say something: each is one that a page can meet. The numbers of subtests and the times of such a run are nobody's.
+In the bug-finding runner a test can also name the place: `TestUtils.collectAt(place, full)`, Crane's own (specs/supplementary/testutils-collect-at.idl). `crane/bst598-gc-places-*.html` go through every place of some 700 attributes and calls of a page's, and some 80 of a worker's, with it, each as the first of its kind and as the second (GitHub #1662). New attributes come by themselves. In the production runner each is done once.
+
+The bug-finding runner takes the two options too. With `-Dv8-extra-flags='--gc-global --compact-on-every-full-gc'` beside `-Dv8-collect-full=40` every collection is a full one that moves what it can. A file that ends in a crash is one that a page can meet. So is a subtest that the plain runner passes and this one does not, unless it is about time: #1652, #1671 and #1672 were found so. The numbers of subtests and the times of such a run are nobody's otherwise.
 
 ## Understanding Results
 

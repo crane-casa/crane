@@ -10,6 +10,7 @@
 //! Reference: https://v8.github.io/api/head/
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 /// RUNTIME_V8_FLAGS: the flags v8_Isolate_New starts V8 with (startForIsolate).
 const snapshot_loader = @import("snapshot_loader.zig");
 
@@ -385,15 +386,15 @@ pub const FunctionCallbackInfo = opaque {
 
     /// The call's isolate and argument count, read from the call's own frame
     /// (v8_layout.zig, lane bind621): no call across the FFI.
-    pub inline fn getIsolate(self: *const FunctionCallbackInfo) *Isolate {
+    pub fn getIsolate(self: *const FunctionCallbackInfo) callconv(hot) *Isolate {
         return v8_layout.isolateOf(self);
     }
 
-    pub inline fn length(self: *const FunctionCallbackInfo) c_int {
+    pub fn length(self: *const FunctionCallbackInfo) callconv(hot) c_int {
         return v8_layout.argumentCount(self);
     }
 
-    pub inline fn get(self: *const FunctionCallbackInfo, index: c_int) *Value {
+    pub fn get(self: *const FunctionCallbackInfo, index: c_int) callconv(hot) *Value {
         return v8_FunctionCallbackInfo_GetArgument(self, index);
     }
 
@@ -409,7 +410,7 @@ pub const FunctionCallbackInfo = opaque {
         return v8_FunctionCallbackInfo_Holder(self);
     }
 
-    pub inline fn setReturnValue(self: *const FunctionCallbackInfo, value: *Value) void {
+    pub fn setReturnValue(self: *const FunctionCallbackInfo, value: *Value) callconv(hot) void {
         // Use the Global variant - our FFI functions (v8_String_NewFromUtf8, v8_Number_New, etc.)
         // return Global<T>* handles, not Local<Value> internal pointers.
         // The Global variant properly converts Global to Local before setting.
@@ -537,7 +538,7 @@ pub const PropertyCallbackInfo = opaque {
     /// answers for (a Value one says false in strict mode too).
     pub extern fn v8_PropertyCallbackInfo_ShouldThrowOnError(self: *const PropertyCallbackInfo) bool;
 
-    pub inline fn getIsolate(self: *const PropertyCallbackInfo) *Isolate {
+    pub fn getIsolate(self: *const PropertyCallbackInfo) callconv(hot) *Isolate {
         return v8_PropertyCallbackInfo_GetIsolate(self);
     }
 
@@ -561,7 +562,7 @@ pub const PropertyCallbackInfo = opaque {
         v8_PropertyCallbackInfo_SetReturnValueBool(self, value);
     }
 
-    pub inline fn setReturnValue(self: *const PropertyCallbackInfo, value: *Value) void {
+    pub fn setReturnValue(self: *const PropertyCallbackInfo, value: *Value) callconv(hot) void {
         v8_PropertyCallbackInfo_SetReturnValue(self, value);
     }
 
@@ -612,7 +613,7 @@ pub const PropertyCallbackInfoBoolean = opaque {
     /// Object.defineProperty's TypeError, Reflect.defineProperty's false.
     pub extern fn v8_PropertyCallbackInfo_Boolean_SetFalse(self: *const PropertyCallbackInfoBoolean) void;
 
-    pub inline fn getIsolate(self: *const PropertyCallbackInfoBoolean) *Isolate {
+    pub fn getIsolate(self: *const PropertyCallbackInfoBoolean) callconv(hot) *Isolate {
         return v8_PropertyCallbackInfo_Boolean_GetIsolate(self);
     }
 
@@ -4559,12 +4560,12 @@ pub extern fn v8_test_Isolate_MinorGC(isolate: *Isolate, n: u32) void;
 /// allocation they are too few for begins a young collection. Whole words;
 /// false when `room` cannot be reached.
 pub extern fn v8_test_Isolate_LeaveYoung(isolate: *Isolate, room: u32) bool;
-/// tests/v8/every_allocation.zig: `isolate`, the current one, collects at the
-/// `place`th place from here on where the adapter asks V8 for memory
-/// (collects.h) - everything, or its young generation - and with 0 at none.
-/// How many places were left to the one that it was told before: 0 when that
-/// one has come.
-pub extern fn v8_test_Isolate_CollectAt(isolate: *Isolate, place: u32, full: bool) u32;
+/// engine.collectAtPlace and tests/v8/every_allocation.zig: `isolate`, the
+/// current one, collects at the `place`th place from here on where the adapter
+/// asks V8 for memory (collects.h) - everything, or its young generation - and
+/// with 0 at none. How many places were left to the one that it was told
+/// before: 0 when that one has come, and always in a build that has no places.
+pub extern fn v8_Isolate_CollectAt(isolate: *Isolate, place: u32, full: bool) u32;
 /// The same, and V8 begins to mark for a full collection there, beside the page's script.
 pub extern fn v8_test_Isolate_MarkAt(isolate: *Isolate, place: u32) u32;
 /// tests/v8/wr8_anchor_free_test.zig: a full collection V8 does not force
@@ -4824,10 +4825,9 @@ pub const SnapshotCreator = opaque {};
 /// The SnapshotCreator owns an isolate that is set up for serialization.
 /// The isolate is automatically entered when created.
 ///
-/// @param external_references - Null-terminated array of external reference pointers.
-///                              These are C++ callback function pointers that will be
-///                              called from snapshotted code. MUST be in same order
-///                              at snapshot creation and loading time.
+/// @param external_references - Null-terminated array of the addresses of the callbacks that the
+///                              snapshot names, in the same order at creation and loading time
+///                              (external_references.zig).
 /// @return Opaque pointer to SnapshotCreator (caller owns, must call Dispose)
 pub extern fn v8_SnapshotCreator_New(external_references: ?[*]const isize) ?*SnapshotCreator;
 
@@ -5058,40 +5058,6 @@ pub extern fn v8_Snapshot_CanBeRehashed(
     snapshot_data: [*]const u8,
     snapshot_size: c_int,
 ) bool;
-
-// ============================================================================
-// C++ Callback Pointers for External References
-// ============================================================================
-//
-// These functions return pointers to C++ callbacks that are used by V8
-// FunctionTemplates. For V8 snapshots to work correctly, ALL callback
-// function pointers must be registered in the external references array.
-
-/// Get pointer to AsyncIteratorNextCallback
-///
-/// This callback is used when creating async iterator objects via
-/// v8_CreateAsyncIterator. It wraps the Zig next function and handles
-/// the V8-specific Promise wrapping.
-///
-/// @return Function pointer to AsyncIteratorNextCallback
-pub extern fn v8_GetAsyncIteratorNextCallback() FunctionCallback;
-
-/// Get pointer to AsyncIteratorReturnCallback
-///
-/// This callback is used when creating async iterator objects via
-/// v8_CreateAsyncIterator. It wraps the Zig return function and handles
-/// the V8-specific Promise wrapping.
-///
-/// @return Function pointer to AsyncIteratorReturnCallback
-pub extern fn v8_GetAsyncIteratorReturnCallback() FunctionCallback;
-
-/// Get pointer to AsyncIteratorSelfCallback
-///
-/// This callback is used for Symbol.asyncIterator on async iterator objects.
-/// It simply returns 'this', making the iterator both an iterator and iterable.
-///
-/// @return Function pointer to AsyncIteratorSelfCallback
-pub extern fn v8_GetAsyncIteratorSelfCallback() FunctionCallback;
 
 // ============================================================================
 // V8 Locker/Unlocker API - Thread Safety for Multi-Threaded Access
@@ -5523,15 +5489,23 @@ pub extern fn v8_Isolate_SetNativeErrorInstancePredicate(isolate: *Isolate, pred
 
 /// [system_time_zone] An ICU time zone that a host named to an isolate, which keeps it until it ends.
 pub const TimeZone = opaque {};
-/// The zone that `identifier` names; null when ICU knows none by it. The isolate is entered, here and in the two below.
+/// [default_locale] A locale's BCP 47 tag, which a host named to an isolate in the same way.
+pub const LocaleTag = opaque {};
+/// What a tab, or a worker, has in the place of the machine's; null: the machine's own. v8_wrapper.cpp Region.
+pub const Region = extern struct { zone: ?*const TimeZone = null, locale: ?*const LocaleTag = null };
+/// The zone that `identifier` names; null when ICU knows none by it. The isolate is entered, here and in all below.
 pub extern fn v8_Isolate_TimeZoneNamed(isolate: *Isolate, identifier: [*]const u8, length: usize) ?*const TimeZone;
+/// The locale that `name` names, as BCP 47 or as ICU writes it; null for what names none.
+pub extern fn v8_Isolate_LocaleNamed(isolate: *Isolate, name: [*]const u8, length: usize) ?*const LocaleTag;
 /// `zone` is every realm's of the isolate, `realm` among them; null: the machine's.
 pub extern fn v8_Isolate_SetSystemTimeZone(isolate: *Isolate, realm: *Context, zone: ?*const TimeZone) void;
-/// `of_realm` says the zone of a realm (context_manager.ContextEntry), false for one of no tab; null: no tab has one of its
-/// own. Called again whenever a tab's changed.
-pub extern fn v8_Isolate_SetTimeZoneOfRealm(isolate: *Isolate, of_realm: ?*const fn (realm_entry: *anyopaque, zone: *?*const TimeZone) callconv(.c) bool) void;
-/// How often V8 or the adapter asked a realm of the isolate for its zone; for tests.
-pub extern fn v8_Debug_TimeZoneAsks(isolate: *Isolate) u64;
+/// `locale` is every realm's of the isolate; null: the machine's.
+pub extern fn v8_Isolate_SetDefaultLocale(isolate: *Isolate, locale: ?*const LocaleTag) void;
+/// `of_realm` says what the tab of a realm (context_manager.ContextEntry) has, false for one of no tab; null: no tab has
+/// anything of its own. Called again whenever a tab's changed.
+pub extern fn v8_Isolate_SetRegionOfRealm(isolate: *Isolate, of_realm: ?*const fn (realm_entry: *anyopaque, region: *Region) callconv(.c) bool) void;
+/// How often V8 or the adapter asked a realm of the isolate for what its tab has; for tests.
+pub extern fn v8_Debug_RegionAsks(isolate: *Isolate) u64;
 
 /// Remove HostPromiseRejectionTracker from `isolate` alone.
 pub extern fn v8_Isolate_ClearProtocolPromiseRejectCallback(isolate: *Isolate) void;
@@ -6134,9 +6108,11 @@ pub extern fn v8_ObjectTemplate_SetMemberAccessor(self: *ObjectTemplate, name: *
 pub extern fn v8_CreateLocationObject(context: *Context, target: *Object) ?*Object;
 
 pub extern fn v8_ObjectTemplate_SetLocationValueOfAndToPrimitive(tpl: *ObjectTemplate) void;
+/// A callback of v8_wrapper.cpp's by its name there (its NamedCallback, field for field).
+pub const NamedCallback = extern struct { name: [*:0]const u8, address: usize };
 /// The cross-origin template callbacks, for the snapshot's external
 /// references: writes up to `capacity`, answers the count.
-pub extern fn v8_CrossOrigin_ExternalReferences(out: [*]usize, capacity: usize) usize;
+pub extern fn v8_CrossOrigin_ExternalReferences(out: [*]NamedCallback, capacity: usize) usize;
 // ---- end lane: xorigin2 ----
 
 // ---- lane: regexop ----

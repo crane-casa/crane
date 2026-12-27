@@ -395,6 +395,34 @@ test "a process that exits while a release runs, and never ends the process, exi
     platform.detachThread(thread);
 }
 
+fn networkAsksThroughTheProcessGate() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    const network = try page.browser.scope.of(@import("fetch").network.NetworkContext);
+    const memory = network.memory orelse return error.NobodyGivesItBack;
+    const gate = memory_release.processGate();
+    const before = gate.count();
+    // The process's record holds the next release off after any Browser's:
+    // opened here, and again if another Browser asks in between.
+    const deadline: give_up.Deadline = .default();
+    while (true) {
+        const seen = gate.hold.not_before_ns.load(.acquire);
+        if (!memory_release.HoldOff.isRunning(seen) and
+            gate.hold.not_before_ns.cmpxchgStrong(seen, memory_release.HoldOff.open, .acq_rel, .acquire) == null and
+            memory.release(memory.context)) break;
+        deadline.check("the network's release") catch return error.NeverStarted;
+        platform.sleepThread(100 * std.time.ns_per_us);
+    }
+    gate.settle();
+    try testing.expect(gate.count() > before);
+}
+
+test "a Browser's network, once it is at rest, asks for the allocator's free memory through the process's gate" {
+    // When it asks: tests/fetch/kept_connections_test.zig. Nothing of it runs
+    // on the window's loop, which a host may have stopped turning.
+    try helpers.onFreshThread(networkAsksThroughTheProcessGate);
+}
+
 fn residentMemoryFallsWhenThePageGoesIdle() !void {
     var hold: memory_release.HoldOff = .{};
     const gate: memory_release.Gate = .{ .hold = &hold };

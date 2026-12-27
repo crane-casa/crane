@@ -30,20 +30,23 @@
 //! measured it in the harness's baseline.
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const platform = @import("platform");
 const font_advances = @import("font_advances.zig");
 const font_ink = @import("font_ink.zig");
 const font_kerning = @import("font_kerning.zig");
 const line_breaks = @import("line_breaks.zig");
+const PageFonts = @import("page_fonts.zig").PageFonts;
 
 pub const units_per_em: f64 = 2048;
 
 /// A face's metrics: hhea's ascender, descender (positive) and line gap,
-/// and the advances of U+0020..U+00FF, all in 1/2048 em.
+/// and the advances of U+0020..U+00FF, all in 1/2048 em. (The first three with
+/// their fractions, where the font has another em.)
 pub const Face = struct {
-    ascent: u16,
-    descent: u16,
-    line_gap: u16,
+    ascent: f64,
+    descent: f64,
+    line_gap: f64,
     /// How high its small letters and its capitals are: OS/2 sxHeight and
     /// sCapHeight, and in DejaVu's, which have neither, the tops of "x" and "H",
     /// as Skia takes them. (Ahem's em is 1,000 units of its own.)
@@ -52,8 +55,8 @@ pub const Face = struct {
     /// The advance of an average character (OS/2 xAvgCharWidth), and how wide a
     /// box around every glyph is (head xMax less xMin): what a field is sized by
     /// (replaced.zig).
-    average: u16,
-    widest: u16,
+    average: f64,
+    widest: ?f64,
     advances: [224]u16,
     /// Those of the characters past U+00FF, and of the face that has them where this one has not.
     past: *const font_advances.Advances = &.{},
@@ -66,6 +69,8 @@ pub const Face = struct {
     square: bool = false,
     /// The advances of the letters and the digits of ASCII, by their bytes, and 0 for any other byte (`Reading.addWord`).
     letters: [256]u16 = @splat(0),
+    /// It is of several fonts, some of them the page's own: whose the characters past U+00FF are, that says.
+    page: ?*PageFonts = null,
 
     fn of(comptime face: Face) Face {
         var whole = face;
@@ -101,8 +106,10 @@ pub const Font = struct {
     pub fn of(style: *const platform.LayoutStyle) Font {
         const families = style.family();
         const bold = style.font_weight >= 600;
-        const settled: ?u8 = if (families.len > 0 and families.len <= 2 and families[0] -% 1 < names.len) families[0] - 1 else null;
-        const face = if (settled) |number| names[number].face(bold) else faceFor(families, style.font_generic, bold);
+        // (A list that holds a font of the page's own stands as it is: page_fonts.zig.)
+        const settled: ?u8 = if (style.fonts == null and families.len > 0 and families.len <= 2 and families[0] -% 1 < names.len) families[0] - 1 else null;
+        const of_page = if (style.fonts) |fonts| PageFonts.faceOf(fonts, style) else null;
+        const face = of_page orelse if (settled) |number| names[number].face(bold) else faceFor(families, style.font_generic, bold);
         return .{
             .face = face,
             .size = if (style.font_size_adjust < 0) style.font_size else adjusted(style, face),
@@ -124,21 +131,35 @@ pub const Font = struct {
         return @as(f32, @floatCast(@min(style.font_size * style.font_size_adjust * units_per_em / own, platform.max_layout_length)));
     }
 
+    /// How far the font goes above the baseline and below it, the A and the D of CSS 2 10.8.1: as the font says, and no whole px (GitHub #1664). So has WebKit
+    /// them; Chrome 160 rounds each, and Firefox 162 rounds each up, and the lines of a long page are pixels away from where they are by the specification.
     pub fn ascent(self: Font) f64 {
-        return @round(@as(f64, @floatFromInt(self.face.ascent)) * self.size / units_per_em);
+        return exact(self.face.ascent * self.size / units_per_em);
     }
 
     pub fn descent(self: Font) f64 {
-        return @round(@as(f64, @floatFromInt(self.face.descent)) * self.size / units_per_em);
+        return exact(self.face.descent * self.size / units_per_em);
+    }
+
+    /// To a 4096th of a px. What a font of 2048 units an em says at a whole size stands as it is then, and so does its half, and every sum of such numbers is
+    /// exact: letters as high as their line stand at its top and not a hair beside it, in a font of 1000 units too, whose tenths no sum has.
+    fn exact(length: f64) f64 {
+        return @round(length * 4096) / 4096;
+    }
+
+    /// The two in whole px, each by itself: as high as a line of the letters alone, without the gap that the font wants between two lines.
+    pub fn wholeAscent(self: Font) f64 {
+        return @round(self.face.ascent * self.size / units_per_em);
+    }
+
+    pub fn wholeDescent(self: Font) f64 {
+        return @round(self.face.descent * self.size / units_per_em);
     }
 
     /// How much of the em is over the baseline (CSS Inline 3 A.1): "the ascent and descent are both proportionally augmented or reduced to add up to
-    /// exactly 1em". Of the face's own, before they are rounded for a line.
+    /// exactly 1em".
     pub fn emAscent(self: Font) f64 {
-        // (Ahem's em is 1,000 units of its own.)
-        if (self.face.square) return 0.8 * self.size;
-        const over: f64 = @floatFromInt(self.face.ascent);
-        return self.size * over / (over + @as(f64, @floatFromInt(self.face.descent)));
+        return self.size * self.face.ascent / (self.face.ascent + self.face.descent);
     }
 
     /// The x-height (CSS Values 4's ex).
@@ -146,10 +167,10 @@ pub const Font = struct {
         return self.face.x_height * self.size / units_per_em;
     }
 
-    /// `line-height: normal` (Blink's LineSpacing: each part rounded).
+    /// `line-height: normal`: what the font wants, each part of it in whole px. So in Chrome 160 and in WebKit (Blink's and WebKit's `lineSpacing`); Firefox 162
+    /// has it to a 60th of a px.
     pub fn normalLineHeight(self: Font) f64 {
-        const gap = @round(@as(f64, @floatFromInt(self.face.line_gap)) * self.size / units_per_em);
-        return self.ascent() + self.descent() + gap;
+        return self.wholeAscent() + self.wholeDescent() + @round(self.face.line_gap * self.size / units_per_em);
     }
 
     /// How wide an average character is, in whole px where that is more, and the
@@ -157,16 +178,19 @@ pub const Font = struct {
     /// Chrome 160 answers. In `style` the list may begin with the name of a font whose
     /// files on a Mac do not say the first: it is a zero's advance then, and nothing is
     /// known of the widest, whatever font the list comes to (LayoutTextControl::
-    /// HasValidAvgCharWidth; so does WebKit).
+    /// HasValidAvgCharWidth; so does WebKit). A font of the page's own says that by itself
+    /// (`FontAdvances.widest`).
     pub fn characterWidths(self: Font, style: *const platform.LayoutStyle) [2]f64 {
-        if (countsZeros(style.family())) return .{ self.ofFace(self.face.advances['0' - 0x20]), 0 };
-        const exact = self.ofFace(self.face.average);
-        return .{ @max(exact, @round(exact)), @round(self.ofFace(self.face.widest)) };
+        const begins_with_own = if (style.fonts) |fonts| fonts.faces[0].behind == 0 else false;
+        if (!begins_with_own and countsZeros(style.family())) return .{ self.ofFace(@floatFromInt(self.face.advances['0' - 0x20])), 0 };
+        const average = self.ofFace(self.face.average);
+        const widest = self.face.widest orelse return .{ average, 0 };
+        return .{ @max(average, @round(average)), @round(self.ofFace(widest)) };
     }
 
     /// `units` of the face at the size that FreeType gives it, in 64ths of a px: 13.3333 px is 13.328.
-    fn ofFace(self: Font, units: u16) f64 {
-        return @as(f64, @floatFromInt(units)) * (@floor(self.size * 64) / 64) / units_per_em;
+    fn ofFace(self: Font, units: f64) f64 {
+        return units * (@floor(self.size * 64) / 64) / units_per_em;
     }
 
     /// The advance of one code point, before letter- and word-spacing.
@@ -200,7 +224,32 @@ pub const Font = struct {
         return self.widthOf(text, false);
     }
 
+    /// The width of `word` where its font shows it as one glyph (page_fonts.zig `unitsOfWord`); null for any other.
+    pub fn widthAsOne(self: Font, word: []const u8) callconv(hot) ?f64 {
+        const page = self.face.page orelse return null;
+        if (!page.has_words) return null;
+        return @as(f64, @floatFromInt(page.unitsOfWord(word) orelse return null)) * self.size / units_per_em + self.letter_spacing;
+    }
+
     fn widthOf(self: Font, text: []const u8, comptime spaces_pair: bool) f64 {
+        if (self.face.page) |page| if (page.has_words) return self.widthInParts(text, spaces_pair);
+        return self.widthByLetters(text, spaces_pair);
+    }
+
+    /// `widthOf` for a font that may show a whole word as one glyph.
+    noinline fn widthInParts(self: Font, text: []const u8, comptime spaces_pair: bool) f64 {
+        var all: f64 = 0;
+        var at: usize = 0;
+        while (at < text.len) {
+            const end = std.mem.indexOfScalarPos(u8, text, at, ' ') orelse text.len;
+            all += self.widthAsOne(text[at..end]) orelse self.widthByLetters(text[at..end], spaces_pair);
+            if (end != text.len) all += self.widthByLetters(" ", spaces_pair);
+            at = end + 1;
+        }
+        return all;
+    }
+
+    fn widthByLetters(self: Font, text: []const u8, comptime spaces_pair: bool) f64 {
         var read: Reading = .{};
         var i: usize = 0;
         while (i < text.len) {
@@ -327,6 +376,19 @@ pub fn ends(text: []const u8) [2]u21 {
     return .{ first, decoded(text, &last) };
 }
 
+/// The last letter of `text` that takes room, for what stands between it and the next one: a mark stands on one. 0 for none.
+pub fn lastLetter(text: []const u8) u21 {
+    var end = text.len;
+    while (end != 0) {
+        var at = end - 1;
+        while (at != 0 and text[at] & 0xC0 == 0x80) at -= 1;
+        end = at;
+        const cp = decoded(text, &at);
+        if (!isZeroWidth(cp)) return cp;
+    }
+    return 0;
+}
+
 /// The first letter of `text`, which has one, in bytes: what is one character for a reader (UAX #29's clusters), a code point with the marks that
 /// stand on it, a syllable of Korean letters, a flag, an emoji of several people. There is no place for a caret or a line break in it.
 pub fn letterLength(text: []const u8) usize {
@@ -342,32 +404,165 @@ pub fn letterLength(text: []const u8) usize {
     return at;
 }
 
-/// CSS Text 3 2.1's text-transform, for ASCII letters (APPROXIMATION: the
-/// full Unicode mappings change few widths): `data` itself for none, else a
-/// copy in `allocator`.
-pub fn transformed(allocator: std.mem.Allocator, data: []const u8, transform: platform.LayoutStyle.TextTransform) std.mem.Allocator.Error![]const u8 {
-    if (transform == .none) return data;
-    const out = try allocator.dupe(u8, data);
-    var word_start = true;
-    for (out) |*c| {
-        switch (transform) {
-            .uppercase => c.* = std.ascii.toUpper(c.*),
-            .lowercase => c.* = std.ascii.toLower(c.*),
-            .capitalize => {
-                if (word_start) c.* = std.ascii.toUpper(c.*);
-            },
-            .none => {},
-        }
-        word_start = c.* == ' ' or c.* == '\n' or c.* == '\t';
+/// A text of the document, and the letters that are shown for it (LayoutSource.shownText): borrowed, both.
+pub const Text = struct {
+    /// What the offsets are of that the layout is asked about and answers with.
+    own: []const u8 = "",
+    /// What is laid out.
+    shown: []const u8 = "",
+    /// Where in `shown` what is shown for each byte of `own` begins, and behind the last one where it ends. Null: at the same offset.
+    starts: ?[*]const u32 = null,
+    /// What `starts` says of the first byte of `shown`, where that is a part of a longer text (`part`).
+    base: u32 = 0,
+
+    pub fn same(text: []const u8) Text {
+        return .{ .own = text, .shown = text };
     }
-    return out;
+
+    /// What stands from `first` to `last` in `own`, or to its end, and what is shown for that: pictures are among a pseudo-element's text.
+    pub fn part(self: *const Text, first: usize, last: usize) Text {
+        const from = @min(first, self.own.len);
+        const to = @min(last, self.own.len);
+        const starts = self.starts orelse return .{ .own = self.own[from..to], .shown = self.shown[from..to] };
+        return .{ .own = self.own[from..to], .shown = self.shownFor(from, to - from), .starts = starts + from, .base = starts[from] };
+    }
+
+    /// What is shown for the `len` bytes of `own` at `from`, which are whole letters.
+    pub fn shownFor(self: *const Text, from: usize, len: usize) []const u8 {
+        const starts = self.starts orelse return self.shown[from..][0..len];
+        return self.shown[starts[from] - self.base .. starts[from + len] - self.base];
+    }
+
+    /// The offset in `own` of the letter that shows what is at `at` in `shown`.
+    pub fn ownOffset(self: *const Text, at: usize) usize {
+        const starts = (self.starts orelse {
+            // (Two letters of one byte may be shown for one of two, "SS" for "ß".)
+            var letter = at;
+            while (letter != 0 and letter < self.own.len and self.own[letter] & 0xC0 == 0x80) letter -= 1;
+            return letter;
+        })[0 .. self.own.len + 1];
+        // The first byte of the last letter that begins there or before; of some that begin at one place, the first that shows something.
+        const behind = std.sort.partitionPoint(u32, starts, at + self.base, beginsBy);
+        if (behind == 0) return 0;
+        const begins = starts[behind - 1];
+        return std.sort.partitionPoint(u32, starts, @as(usize, begins), beginsBefore);
+    }
+
+    /// The first letter from `from` on that shows something; the end of the text where none does. (An accent of its own under
+    /// `uppercase` in Greek shows nothing, and stands nowhere.)
+    pub fn nextShown(self: *const Text, from: usize) usize {
+        const starts = self.starts orelse return from;
+        var at = from;
+        while (at < self.own.len and starts[at] == starts[at + letterLength(self.own[at..])]) at += letterLength(self.own[at..]);
+        return at;
+    }
+
+    /// The last letter that shows something; null where none does.
+    pub fn lastShown(self: *const Text) ?usize {
+        var at = self.own.len;
+        if (self.starts) |starts| while (at != 0 and starts[at - 1] == starts[self.own.len]) : (at -= 1) {};
+        while (at != 0) {
+            at -= 1;
+            if (self.own[at] & 0xC0 != 0x80) return at;
+        }
+        return null;
+    }
+
+    /// Whether `at`, in `shown`, is within what is shown for one letter: no line ends there, so that each letter is on one line.
+    pub fn isInside(self: *const Text, at: usize) bool {
+        const own = self.ownOffset(at);
+        return if (self.starts) |starts| starts[own] - self.base != at else own != at;
+    }
+
+    /// How long the first letter is of what is shown from `at` to `end`, with all else that is shown for the same one.
+    pub fn letterAt(self: *const Text, at: usize, end: usize) usize {
+        var len = letterLength(self.shown[at..end]);
+        while (at + len < end and self.isInside(at + len)) len += letterLength(self.shown[at + len .. end]);
+        return len;
+    }
+
+    fn beginsBy(at: usize, start: u32) bool {
+        return start <= at;
+    }
+
+    fn beginsBefore(at: usize, start: u32) bool {
+        return start < at;
+    }
+
+    /// The text with `more` behind it, which is shown as it is.
+    pub fn with(self: *const Text, allocator: std.mem.Allocator, more: []const u8) std.mem.Allocator.Error!Text {
+        const own = try std.mem.concat(allocator, u8, &.{ self.own, more });
+        const starts = self.starts orelse return .same(if (self.own.ptr == self.shown.ptr) own else try std.mem.concat(allocator, u8, &.{ self.shown, more }));
+        const all = try allocator.alloc(u32, own.len + 1);
+        for (all[0..self.own.len], starts) |*start, was| start.* = was - self.base;
+        for (all[self.own.len..], 0..) |*start, i| start.* = @intCast(self.shown.len + i);
+        return .{ .own = own, .shown = try std.mem.concat(allocator, u8, &.{ self.shown, more }), .starts = all.ptr };
+    }
+};
+
+test "the last letter of a text that shows something is before those that show nothing" {
+    // ("ß" is shown as "SS", and an accent as nothing.)
+    const whole: Text = .{ .own = "\u{301}a \u{301}\u{DF}\u{301}\u{301}", .shown = "A SS", .starts = &.{ 0, 0, 0, 1, 2, 2, 2, 2, 4, 4, 4, 4, 4 } };
+    for ([_]struct { usize, ?usize }{ .{ 0, null }, .{ 2, null }, .{ 3, 2 }, .{ 4, 3 }, .{ 6, 3 }, .{ 8, 6 }, .{ 10, 6 }, .{ 12, 6 } }) |row| {
+        errdefer std.debug.print("the first {d} bytes\n", .{row[0]});
+        try testing.expectEqual(row[1], whole.part(0, row[0]).lastShown());
+    }
+    try testing.expectEqual(1, Text.same("a\u{DF}").lastShown());
+    try testing.expectEqual(null, Text.same("").lastShown());
 }
 
-inline fn unitsOf(face: *const Face, cp: u21) u16 {
+test "a part of a text says of its letters what the whole says of them" {
+    // ("ß" is shown as "SS", and an accent as nothing.)
+    const whole: Text = .{ .own = "a\u{DF}\u{301}-b", .shown = "ASS-B", .starts = &.{ 0, 1, 1, 3, 3, 3, 4, 5 } };
+    for (0..whole.own.len + 1) |first| for (first..whole.own.len + 2) |last| {
+        const part = whole.part(first, last);
+        const from: usize = whole.starts.?[@min(first, whole.own.len)];
+        try testing.expectEqualStrings(whole.own[@min(first, whole.own.len)..@min(last, whole.own.len)], part.own);
+        try testing.expectEqualStrings(whole.shownFor(@min(first, whole.own.len), part.own.len), part.shown);
+        for (0..part.own.len) |at| try testing.expectEqualStrings(whole.shownFor(first + at, 1), part.shownFor(at, 1));
+        for (0..part.shown.len) |at| {
+            try testing.expect(part.ownOffset(at) >= whole.ownOffset(from + at) -| first);
+            if (whole.ownOffset(from + at) >= first) try testing.expectEqual(whole.ownOffset(from + at) - first, part.ownOffset(at));
+        }
+    };
+}
+
+test "a place in what is shown leads back to its letter, and a letter to what is shown for it" {
+    // "aßŉb" in capitals: "ASSʼNB". The first two are as long as what they show, the third is a byte shorter.
+    const starts = [_]u32{ 0, 1, 1, 3, 3, 6, 7 };
+    const text: Text = .{ .own = "a\u{DF}\u{149}b", .shown = "ASS\u{2BC}NB", .starts = &starts };
+    try std.testing.expectEqualStrings("SS", text.shownFor(1, 2));
+    try std.testing.expectEqualStrings("\u{2BC}N", text.shownFor(3, 2));
+    try std.testing.expectEqualStrings("B", text.shownFor(5, 1));
+    for ([_]bool{ false, false, true, false, true, true, false, false }, 0..) |inside, at| try std.testing.expectEqual(inside, text.isInside(at));
+    // As long as what it shows.
+    const same_length: Text = .{ .own = "a\u{DF}b", .shown = "ASSB" };
+    for ([_]bool{ false, false, true, false, false }, [_]usize{ 0, 1, 1, 3, 4 }, 0..) |inside, own, at| {
+        try std.testing.expectEqual(inside, same_length.isInside(at));
+        try std.testing.expectEqual(own, same_length.ownOffset(at));
+    }
+    for ([_][2]usize{ .{ 0, 1 }, .{ 1, 2 }, .{ 3, 3 }, .{ 6, 1 } }) |row| try std.testing.expectEqual(row[1], text.letterAt(row[0], 7));
+    for ([_][2]usize{ .{ 0, 0 }, .{ 1, 1 }, .{ 2, 1 }, .{ 3, 3 }, .{ 5, 3 }, .{ 6, 5 }, .{ 7, 6 } }) |row| try std.testing.expectEqual(row[1], text.ownOffset(row[0]));
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const longer = try text.with(arena.allocator(), ".-");
+    try std.testing.expectEqualStrings("ASS\u{2BC}NB.-", longer.shown);
+    try std.testing.expectEqualStrings(".", longer.shownFor(6, 1));
+    try std.testing.expectEqual(@as(usize, 8), longer.ownOffset(9));
+    try std.testing.expectEqual(@as(usize, 7), longer.ownOffset(8));
+}
+
+pub fn unitsOf(face: *const Face, cp: u21) callconv(hot) u16 {
     return if (cp >= 0x20 and cp <= 0xFF) face.advances[cp - 0x20] else unitsPast(face, cp);
 }
 
+/// Whether `face`, an installed one, has a glyph of its own for `cp`.
+pub fn hasCharacter(face: *const Face, cp: u21) bool {
+    return cp >= 0x20 and cp <= 0xFF or face.square or font_advances.of(face.past, &.{}, cp) != null;
+}
+
 noinline fn unitsPast(face: *const Face, cp: u21) u16 {
+    if (face.page) |page| return page.unitsOf(cp);
     // Ideographs, kana and the syllables of Korean: no table has one, and each is an em wide.
     if (cp >= 0x2E80 and cp <= 0xA4CF or cp >= 0xAC00 and cp <= 0xD7A3) return 2048;
     if (face.square) return if (isZeroWidth(cp)) 0 else 2048;
@@ -383,7 +578,7 @@ noinline fn unitsPast(face: *const Face, cp: u21) u16 {
 /// Combining marks advance nothing: they stand over the letter before them. (Those of Latin, Greek and Cyrillic, Hebrew, Arabic, Thai and Hindi;
 /// the ones of other scripts are as wide as a letter, APPROXIMATION.) Nor does what nobody sees, Unicode's default ignorable characters:
 /// joiners, the marks of a direction, variation selectors, and a soft hyphen: where a line ends at one there is a hyphen behind it (`hyphen`).
-fn isZeroWidth(cp: u21) bool {
+pub fn isZeroWidth(cp: u21) bool {
     return switch (cp) {
         0x0300...0x036F, 0x0483...0x0489, 0x1AB0...0x1AFF, 0x1DC0...0x1DFF, 0x20D0...0x20F0, 0xFE20...0xFE2F => true,
         0x0591...0x05BD, 0x05BF, 0x05C1...0x05C2, 0x05C4...0x05C5, 0x05C7 => true,
@@ -434,8 +629,10 @@ pub fn faceFor(families: []const u8, generic: platform.LayoutGenericFamily, bold
 /// The style that a source gave just now, `style`, with a list of families that is taken apart here, once for as long as it stands: the number in `names` of the first family
 /// that a table knows, or nothing, and whether the list begins with one that has no average (`characterWidths`). Nearly every page's list begins with names that none does, and each text, line and strut asked for its face by all of them
 /// (GitHub #1367). Blink keeps the font with the computed style (Font, FontFallbackList), Gecko its gfxFontGroup and WebKit its FontCascade; read for the design.
+///
+/// (Beside fonts of the page's own the list stands as it is: page_fonts.zig goes by the places of its names.)
 pub fn settleFamilies(style: *platform.LayoutStyle) void {
-    if (style.font_family_len == 0) return;
+    if (style.font_family_len == 0 or style.fonts != null) return;
     const known = firstNamed(style.family());
     const by_zeros = countsZeros(style.family());
     style.font_family = @splat(0);
@@ -481,9 +678,9 @@ pub fn metricsOf(family: []const u8, generic: platform.LayoutGenericFamily, bold
     const face = if (family.len != 0) (named(family) orelse return null).face(bold) else ofGeneric(generic, bold) orelse return null;
     return .{
         .units_per_em = 2048,
-        .ascent = @floatFromInt(face.ascent),
-        .descent = @floatFromInt(face.descent),
-        .line_gap = @floatFromInt(face.line_gap),
+        .ascent = @floatCast(face.ascent),
+        .descent = @floatCast(face.descent),
+        .line_gap = @floatCast(face.line_gap),
         .x_height = .of(@floatCast(face.x_height)),
         .cap_height = .of(@floatCast(face.cap_height)),
         .zero_advance = .of(@floatFromInt(face.advances['0' - 0x20])),
@@ -499,7 +696,7 @@ const Name = struct {
     regular: *const Face,
     bold: *const Face,
 
-    fn face(self: *const Name, bold: bool) *const Face {
+    pub fn face(self: *const Name, bold: bool) *const Face {
         return if (bold) self.bold else self.regular;
     }
 };
@@ -529,7 +726,7 @@ comptime {
     if (names.len >= zeros) @compileError("the number of a name in a settled list of families could be a letter");
 }
 
-fn named(name: []const u8) ?*const Name {
+pub fn named(name: []const u8) ?*const Name {
     for (&names) |*known| if (std.ascii.eqlIgnoreCase(known.name, name)) return known;
     return null;
 }
@@ -537,8 +734,8 @@ fn named(name: []const u8) ?*const Name {
 /// WPT's Ahem (tests/wpt/fonts/Ahem.ttf): every glyph a 1 em square,
 /// ascent 0.8 em, descent 0.2 em, no line gap.
 pub const ahem: Face = .of(.{
-    .ascent = 1638,
-    .descent = 410,
+    .ascent = 1638.4,
+    .descent = 409.6,
     .line_gap = 0,
     .x_height = 1638.4,
     .cap_height = 1638.4,
@@ -853,11 +1050,19 @@ pub const dejavu_sans_mono: Face = .of(.{
 
 const testing = std.testing;
 
-test "a 16px paragraph of the default face is 18px of line: 14 + 3 + 1, as Chrome measured" {
+test "a 16px paragraph of the default face is 18px of line, 14 + 3 + 1, and its letters are as high as the font says" {
     const font: Font = .{ .face = &liberation_serif, .size = 16 };
-    try testing.expectEqual(@as(f64, 14), font.ascent());
-    try testing.expectEqual(@as(f64, 3), font.descent());
-    try testing.expectEqual(@as(f64, 18), font.normalLineHeight());
+    try testing.expectEqual(1825.0 / 128.0, font.ascent());
+    try testing.expectEqual(443.0 / 128.0, font.descent());
+    try testing.expectEqual(18, font.normalLineHeight());
+    try testing.expectEqual([2]f64{ 14, 3 }, [2]f64{ font.wholeAscent(), font.wholeDescent() });
+    // A font of 1,000 units an em has tenths, of which no sum is exact: those here are.
+    for ([_]f64{ 13, 13.3333, 16, 17, 21.7 }) |size| {
+        const tenths: Font = .{ .face = &ahem, .size = size };
+        const leading = 40 - tenths.ascent() - tenths.descent();
+        try testing.expectApproxEqAbs(0.8 * size, tenths.ascent(), 1.0 / 8192.0);
+        try testing.expectEqual(40, (tenths.ascent() + leading / 2) + (tenths.descent() + leading / 2));
+    }
 }
 
 test "Ahem is exact: every glyph 1 em, ascent 0.8 em, descent 0.2 em" {

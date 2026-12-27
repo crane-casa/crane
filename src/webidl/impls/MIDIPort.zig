@@ -45,13 +45,13 @@ pub fn get_id(instance: *runtime.Instance) anyerror!runtime.DOMString {
     return error.NotImplemented;
 }
 
-/// Getter for manufacturer
+// not yet: #1465
 pub fn get_manufacturer(instance: *runtime.Instance) anyerror!?runtime.DOMString {
     _ = instance;
     return null;
 }
 
-/// Getter for name
+// not yet: #1465
 pub fn get_name(instance: *runtime.Instance) anyerror!?runtime.DOMString {
     _ = instance;
     return null;
@@ -63,7 +63,7 @@ pub fn get_type(instance: *runtime.Instance) anyerror!enums.MIDIPortType {
     return error.NotImplemented;
 }
 
-/// Getter for version
+// not yet: #1465
 pub fn get_version(instance: *runtime.Instance) anyerror!?runtime.DOMString {
     _ = instance;
     return null;

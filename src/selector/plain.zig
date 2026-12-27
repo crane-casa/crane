@@ -797,8 +797,6 @@ const Writer = struct {
             '#' => self.put(.{ .Id = .{ .id = name } }),
             else => {
                 const kind = parser.Parser.simplePseudoClass(self.source[start..][0..length]) orelse return false;
-                // A UA sheet's alone, and none of these texts is one.
-                if (kind == .InternalListBox) return false;
                 if (kind != .Hover and kind != .Active) self.pointed = false;
                 self.put(.{ .PseudoClass = .{ .kind = kind } });
                 return true;

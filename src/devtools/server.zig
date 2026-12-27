@@ -44,6 +44,7 @@ const storage_domain = @import("domains/storage.zig");
 const permissions_domain = @import("domains/permissions.zig");
 const downloads_domain = @import("domains/downloads.zig");
 const protocol = @import("protocol/root.zig");
+const params_reader = @import("params.zig");
 const PageSession = @import("page_session.zig").PageSession;
 const fetch_interception = @import("fetch_interception.zig");
 const held_commands = @import("held_commands.zig");
@@ -204,9 +205,10 @@ pub const Server = struct {
     devtools_done: std.atomic.Value(u32) = .init(0),
     token_high: u64,
     /// The browser sessions' Fetch.enable, the server's one interception job
-    /// counter and its token source, which a worker's thread also makes its
-    /// target id from (fetch_interception.BrowserFetch; lane cdp2 F3c2c). A
-    /// reference; each context's WorkerDoor holds one too.
+    /// counter, its token source, which a worker's thread also makes its
+    /// target id from (fetch_interception.BrowserFetch; lane cdp2 F3c2c), and
+    /// the icons whose lack its clients know of. A reference; each context's
+    /// WorkerDoor holds one too.
     browser_fetch: *fetch_interception.BrowserFetch,
 
     // The devtools thread's own state.
@@ -227,6 +229,10 @@ pub const Server = struct {
     navigate_watches: std.ArrayList(NavigateWatch) = .empty,
     /// Aborts asked for a tab, renewed while undecided (`watchAbort`).
     abort_watches: std.ArrayList(AbortWatch) = .empty,
+    /// The permissions of features that Crane does not have which a client has
+    /// granted, and which a line of the log has named (domains/permissions.zig
+    /// `sayUnused`).
+    unused_permissions_told: std.EnumSet(protocol.Browser.PermissionType) = .empty,
     /// Security.setIgnoreCertificateErrors' last value on the browser
     /// target, which every renderer started later takes too.
     insecure_certs: ?bool = null,
@@ -303,6 +309,13 @@ pub const Server = struct {
             // The workers its Profile hosts are this context's targets (lane
             // conc1 B6a-1, [ruling conc1-47]): its door on the Profile's
             // scope (WorkerDoor.installOnProfile).
+            default_context.door.installOnProfile(profile.scope) catch |err| log.warn("devtools: the default context's Profile's workers are no targets: {t}", .{err});
+        } else if (options.default_host.config.profile) |profile| {
+            // Its Browser's own: the context keeps the one Browser, and another
+            // is made with it where that one crashes.
+            profile.retain();
+            default_context.profile = profile;
+            default_context.profile_owned = true;
             default_context.door.installOnProfile(profile.scope) catch |err| log.warn("devtools: the default context's Profile's workers are no targets: {t}", .{err});
         }
 
@@ -880,7 +893,7 @@ pub const Server = struct {
         context.retired = true;
         self.dropNavigateWatches(context);
         // Its listener goes, then the Browser - with no page, at once.
-        browser_side.uninstallAndWaitAborting(context.side, 0);
+        self.uninstallSide(context, 0);
         context.host.end();
     }
 
@@ -970,8 +983,21 @@ pub const Server = struct {
         while (self.lastTargetOf(context)) |target| self.removeTarget(target, true);
         self.ending_renderer = null;
         self.dropNavigateWatches(context);
-        browser_side.uninstallAndWaitAborting(context.side, stopAbortAfterMs(context));
+        self.uninstallSide(context, stopAbortAfterMs(context));
         if (context.owned) context.host.stop();
+    }
+
+    /// `context`'s Browser is about to go: its side stops listening, and every
+    /// session on it ends (browser_side.uninstallAndWaitAborting). So does the page
+    /// half of the session whose command ends the context (`running`), which is freed
+    /// once that command is answered: not through the side, whose Browser is freed by then.
+    fn uninstallSide(self: *Server, context: *targets.Context, abort_after_ms: u32) void {
+        const kept: ?*PageSession = if (self.running_halves.page) |*half| kept: {
+            if (half.side != context.side) break :kept null;
+            half.side = null;
+            break :kept half.page;
+        } else null;
+        browser_side.uninstallAndWaitAborting(context.side, abort_after_ms, kept);
     }
 
     fn freeContext(self: *Server, context: *targets.Context) void {
@@ -985,7 +1011,7 @@ pub const Server = struct {
         if (!context.disposed) {
             context.disposed = true;
             self.endPagesIfEnding(context);
-            browser_side.uninstallAndWaitAborting(context.side, stopAbortAfterMs(context));
+            self.uninstallSide(context, stopAbortAfterMs(context));
             if (context.owned) context.host.stop();
         }
         // Its Profile's slot lets go of the door first (a context's first
@@ -1726,8 +1752,9 @@ pub const Server = struct {
                     // Browser's thread lets go of the rest.
                     fetch_interception.disablePage(t.context.side, page);
                     fetch_interception.release(t.context.side, page, .blocking);
-                    // The context, and its side, stand until the server
-                    // stops (freeContext): finishRunning may post it.
+                    // The side stands until the server stops (freeContext), and
+                    // finishRunning may post to it, where its Browser stands
+                    // (uninstallSide).
                     if (halves_wait) self.running_halves.page = .{ .page = page, .side = t.context.side } else browser_side.DetachTask.post(t.context.side, page);
                 }
             } else if (halves_wait) {
@@ -1739,8 +1766,8 @@ pub const Server = struct {
 
     /// `running`'s halves, let go after its command's answer.
     const RunningHalves = struct {
-        /// A page half: discarded (`side` null: never attached) or detached
-        /// on its Browser's thread.
+        /// A page half: discarded (`side` null: never attached, or ended with
+        /// its Browser) or detached on its Browser's thread.
         page: ?struct { page: *PageSession, side: ?*BrowserSide } = null,
         worker: ?*worker_session.WorkerSession = null,
 
@@ -2224,7 +2251,7 @@ pub const Server = struct {
     fn answerDialog(self: *Server, session: *targets.Session, arena: Allocator, command: *const json_rpc.Command) void {
         _ = self;
         const P = protocol.Page.handleJavaScriptDialog;
-        const params = std.json.parseFromValueLeaky(P.Params, arena, command.params, .{ .ignore_unknown_fields = true }) catch |err| {
+        const params = params_reader.read(P.Params, arena, command.params) catch |err| {
             return dispatch.sendError(session.link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", @errorName(err));
         };
         // Chrome's PageHandler::HandleJavaScriptDialog answers InvalidParams
@@ -2540,8 +2567,8 @@ pub const Server = struct {
                 empty.ok(link, command.id);
                 return true;
             }
-            const params = std.json.parseFromValueLeaky(Pg.navigateToHistoryEntry.Params, arena, command.params, .{ .ignore_unknown_fields = true }) catch return false;
-            for (kept.entries, 0..) |e, i| if (@as(i64, @intCast(e.id)) == params.entryId) {
+            const params = params_reader.read(Pg.navigateToHistoryEntry.Params, arena, command.params) catch return false;
+            for (kept.entries, 0..) |e, i| if (e.id == params.entryId) {
                 // The current entry: Chrome's NavigateToExistingPendingEntry
                 // drops it and answers success, the tab still crashed
                 // (result2-chrome-navcurrent.txt). Another: the revive.
@@ -2556,7 +2583,7 @@ pub const Server = struct {
         const page = session.page orelse return false;
         const carried = page.carried orelse return false;
         if (std.mem.eql(u8, method, E.setDeviceMetricsOverride.method)) {
-            const params = std.json.parseFromValueLeaky(E.setDeviceMetricsOverride.Params, arena, command.params, .{ .ignore_unknown_fields = true }) catch |err| {
+            const params = params_reader.read(E.setDeviceMetricsOverride.Params, arena, command.params) catch |err| {
                 dispatch.sendError(link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", @errorName(err));
                 return true;
             };
@@ -2573,7 +2600,7 @@ pub const Server = struct {
             return true;
         }
         if (std.mem.eql(u8, method, E.setGeolocationOverride.method) or std.mem.eql(u8, method, E.clearGeolocationOverride.method)) {
-            const params = if (std.mem.eql(u8, method, E.setGeolocationOverride.method)) std.json.parseFromValueLeaky(E.setGeolocationOverride.Params, arena, command.params, .{ .ignore_unknown_fields = true }) catch |err| {
+            const params = if (std.mem.eql(u8, method, E.setGeolocationOverride.method)) params_reader.read(E.setGeolocationOverride.Params, arena, command.params) catch |err| {
                 dispatch.sendError(link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", @errorName(err));
                 return true;
             } else null;
@@ -2582,7 +2609,7 @@ pub const Server = struct {
             return true;
         }
         if (std.mem.eql(u8, method, protocol.Security.setIgnoreCertificateErrors.method)) {
-            const params = std.json.parseFromValueLeaky(protocol.Security.setIgnoreCertificateErrors.Params, arena, command.params, .{ .ignore_unknown_fields = true }) catch |err| {
+            const params = params_reader.read(protocol.Security.setIgnoreCertificateErrors.Params, arena, command.params) catch |err| {
                 dispatch.sendError(link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", @errorName(err));
                 return true;
             };
@@ -2593,7 +2620,7 @@ pub const Server = struct {
         if (std.mem.eql(u8, method, protocol.Fetch.enable.method) or std.mem.eql(u8, method, protocol.Fetch.disable.method)) {
             const enabling = std.mem.eql(u8, method, protocol.Fetch.enable.method);
             const patterns: ?[]fetch_domain.Pattern = if (enabling) blk: {
-                const params = std.json.parseFromValueLeaky(protocol.Fetch.enable.Params, arena, command.params, .{ .ignore_unknown_fields = true }) catch |err| {
+                const params = params_reader.read(protocol.Fetch.enable.Params, arena, command.params) catch |err| {
                     dispatch.sendError(link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", @errorName(err));
                     return true;
                 };
@@ -2612,7 +2639,7 @@ pub const Server = struct {
     }
 
     fn handleAuthOf(arena: Allocator, command: *const json_rpc.Command) bool {
-        const params = std.json.parseFromValueLeaky(protocol.Fetch.enable.Params, arena, command.params, .{ .ignore_unknown_fields = true }) catch return false;
+        const params = params_reader.read(protocol.Fetch.enable.Params, arena, command.params) catch return false;
         return params.handleAuthRequests orelse false;
     }
 
@@ -2998,31 +3025,35 @@ pub const Server = struct {
     /// cdpworker1-16): each of its auto-attaching sessions takes the running
     /// service workers of its new origin - not waiting, as Chrome reports
     /// them - and lets go of those of another.
+    ///
+    /// Those of another go first, and each is found afresh: with a session its
+    /// children go, and one of them may be the page's too, with a session on
+    /// the worker of its own (GitHub #1853). So does Chromium
+    /// (content/browser/devtools/protocol/target_handler.cc
+    /// SetAttachedTargetsOfType: "Detaching a target ... can synchronously
+    /// dispose child sessions").
     fn rematchServiceWorkers(self: *Server, page: *targets.Target) void {
-        const Change = struct { session: *targets.Session, target: *targets.Target, attach: bool, child: ?*targets.Session };
-        var changes: std.ArrayList(Change) = .empty;
-        defer changes.deinit(self.allocator);
-        for (self.sessions.items) |s| {
-            if (s.kind != .page or s.target != page or !s.auto_attach.enabled) continue;
+        while (for (self.sessions.items) |s| {
+            if (sessionOnLeftWorker(s, page)) break s;
+        } else null) |s| self.detach(s, true);
+        // An attach takes no session away.
+        var at: usize = 0;
+        while (at < self.sessions.items.len) : (at += 1) {
+            const s = self.sessions.items[at];
+            if (s.kind != .page or s.target != page) continue;
             for (self.target_list.items) |t| {
-                if (t.type != .service_worker or !t.started) continue;
-                const child = self.childSessionOn(s, t);
-                const matches = autoAttachesWorker(s, t);
-                if (matches and child == null) changes.append(self.allocator, .{ .session = s, .target = t, .attach = true, .child = null }) catch return;
-                if (!matches and child != null) changes.append(self.allocator, .{ .session = s, .target = t, .attach = false, .child = child }) catch return;
+                if (t.type != .service_worker or !t.started or !autoAttachesWorker(s, t) or self.alreadyAttachedBy(s, t)) continue;
+                _ = self.attach(s, t, false) catch continue;
             }
-        }
-        for (changes.items) |c| {
-            if (c.attach) {
-                _ = self.attach(c.session, c.target, false) catch continue;
-            } else if (c.child) |child| self.detach(child, true);
         }
     }
 
-    /// The session `parent` attached to `target`, if any.
-    fn childSessionOn(self: *Server, parent: *targets.Session, target: *targets.Target) ?*targets.Session {
-        for (self.sessions.items) |s| if (s.parent == parent and s.target == target) return s;
-        return null;
+    /// Whether `s` is on a service worker that a session of `page`, its parent, attaches by itself no more.
+    fn sessionOnLeftWorker(s: *targets.Session, page: *targets.Target) bool {
+        const parent = s.parent orelse return false;
+        const target = s.target orelse return false;
+        return parent.kind == .page and parent.target == page and parent.auto_attach.enabled and
+            target.type == .service_worker and target.started and !autoAttachesWorker(parent, target);
     }
 
     pub fn alreadyAttachedBy(self: *Server, parent: *targets.Session, target: *targets.Target) bool {
@@ -3072,7 +3103,7 @@ const StopTask = struct {
             c.door.close();
             if (!c.disposed) {
                 c.disposed = true;
-                browser_side.uninstallAndWaitAborting(c.side, stopAbortAfterMs(c));
+                server.uninstallSide(c, stopAbortAfterMs(c));
                 if (c.owned) c.host.stop();
             }
         }

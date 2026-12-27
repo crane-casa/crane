@@ -416,7 +416,7 @@ pub fn toJson(arena: Allocator, node: *const Node) !std.json.Value {
                 if (b) try o.put(arena, key, .{ .bool = true });
             },
             .string => |text| try o.put(arena, key, .{ .string = if (eql(key, "url") and std.mem.startsWith(u8, text, "data:")) try text_util.truncateUrl(arena, text) else text }),
-            .number => |n| try o.put(arena, key, if (n == @floor(n) and @abs(n) < 9007199254740992) .{ .integer = @intFromFloat(n) } else .{ .float = n }),
+            .number => |n| try o.put(arena, key, if (n == @floor(n) and @abs(n) < 9007199254740992) .{ .integer = json_value.whole(i64, n) } else .{ .float = n }),
         }
     }
     if (node.children.items.len > 0) {

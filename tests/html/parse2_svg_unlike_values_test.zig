@@ -24,6 +24,11 @@ const rows = [_]Row{
     .{ "d", "M 40 40 L 60 40", "from='x' to='y'", "path(\"M 40 40 L 60 40\") | path(\"M 40 40 L 60 40\") | path(\"M 40 40 L 60 40\") | path(\"M 40 40 L 60 40\")" },
     // Nothing is added to nothing.
     .{ "d", "M 40 40 L 60 40", "from='' to='' additive=sum", "path(\"M 40 40 L 60 40\") | path(\"M 40 40 L 60 40\") | path(\"M 40 40 L 60 40\") | path(\"M 40 40 L 60 40\")" },
+    // Two that are empty have no sum either, though each is what the other is (GitHub #1776): Chrome 160 and WebKit 27.2; Firefox 162 has it of the other two properties.
+    .{ "d", "M 40 40 L 60 40", "from='' by=''", "path(\"M 40 40 L 60 40\") | path(\"M 40 40 L 60 40\") | path(\"M 40 40 L 60 40\") | path(\"M 40 40 L 60 40\")" },
+    .{ "d", "M 40 40 L 60 40", "by=''", "path(\"M 40 40 L 60 40\") | path(\"M 40 40 L 60 40\") | path(\"M 40 40 L 60 40\") | path(\"M 40 40 L 60 40\")" },
+    .{ "stroke-dasharray", "7 7", "from=none by=none", "7px, 7px | 7px, 7px | 7px, 7px | 7px, 7px" },
+    .{ "fill", "blue", "from=none by=none", "rgb(0, 0, 255) | rgb(0, 0, 255) | rgb(0, 0, 255) | rgb(0, 0, 255)" },
     .{ "d", "M 40 40 L 60 40", "values='M 0 0 L 9 9;;M 5 5 L 1 1'", "path(\"M 0 0 L 9 9\") | none | none | path(\"M 5 5 L 1 1\")" },
     .{ "stroke-dasharray", "7 7", "from=none to='4 2'", "none | none | 4px, 2px | 4px, 2px" },
     .{ "fill", "blue", "from=none to='rgb(0, 100, 0)'", "none | none | rgb(0, 100, 0) | rgb(0, 100, 0)" },

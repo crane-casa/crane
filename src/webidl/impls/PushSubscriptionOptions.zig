@@ -45,7 +45,7 @@ pub fn get_userVisibleOnly(instance: *runtime.Instance) anyerror!bool {
     return error.NotImplemented;
 }
 
-/// Getter for applicationServerKey
+// not yet: #275
 pub fn get_applicationServerKey(instance: *runtime.Instance) anyerror!?runtime.JSValue {
     _ = instance;
     return null;

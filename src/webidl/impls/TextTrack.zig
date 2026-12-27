@@ -234,6 +234,7 @@ pub fn get_language(instance: *runtime.Instance) anyerror!runtime.DOMString {
 pub fn get_id(instance: *runtime.Instance) anyerror!runtime.DOMString {
     return internal(instance).id.clone(instance.ctx.allocator);
 }
+// spec: "this's in-band metadata track dispatch type", which only a track in the media resource has, and no decoder tells of one (HTML 4.8.11.11.5).
 pub fn get_inBandMetadataTrackDispatchType(_: *runtime.Instance) anyerror!runtime.DOMString {
     return .initEmpty();
 }
@@ -310,6 +311,7 @@ pub fn get_activeCues(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     };
     return active;
 }
+// spec: null for a track that no SourceBuffer made, and none makes one here (Media Source Extensions 11).
 pub fn get_sourceBuffer(_: *runtime.Instance) anyerror!?*runtime.Instance {
     return null;
 }

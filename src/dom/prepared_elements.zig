@@ -60,6 +60,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
@@ -167,7 +168,7 @@ pub const PreparedElements = struct {
 
     /// The storage of the interface whose vtable is `vtable`, or null when the document has none for it. A page's next node
     /// is, as a rule, of one of the few interfaces its last ones were.
-    pub inline fn storageOf(self: *PreparedElements, vtable: *const runtime.VTable) ?*runtime.DeadStorage {
+    pub fn storageOf(self: *PreparedElements, vtable: *const runtime.VTable) callconv(hot) ?*runtime.DeadStorage {
         // The seventeen interfaces most of a page's nodes are of have a place each.
         const recent = &self.recent[(vtable.interface_key *% 0x51BC758F) >> 16 & (recent_storages - 1)];
         if (recent.*) |storage| if (storage.dead.vtable == vtable) return &storage.dead;
@@ -412,13 +413,13 @@ const DocumentState = @FieldType(interfaces.Document.State, "_embedded");
 
 /// The state of `document`, a live Document's node: both are in its State block (as its counts are:
 /// refcount.countsOfDocumentNode).
-inline fn stateOf(document: *const NodeBase) *DocumentState {
+fn stateOf(document: *const NodeBase) callconv(hot) *DocumentState {
     if (comptime builtin.mode == .debug) invariant.assert(document.node_type == NodeBase.DOCUMENT_NODE, @src());
     return @ptrFromInt(@intFromPtr(document) + comptime (@offsetOf(interfaces.Document.State, "_embedded") - node_base.offset_in_state));
 }
 
 /// Its prepared elements' field.
-inline fn fieldOf(document: *const NodeBase) *?*PreparedElements {
+fn fieldOf(document: *const NodeBase) callconv(hot) *?*PreparedElements {
     return &stateOf(document).prepared_elements;
 }
 
@@ -997,7 +998,7 @@ pub fn storageIn(document: *const NodeBase, vtable: *const runtime.VTable) ?*run
 /// The storage of `document`'s dead nodes of the interface whose vtable is `vtable`, for one who makes such nodes in it, or in
 /// one whose keeper it is (dom.node_copy), and takes from it for each (`runtime.DeadStorage.take`), which is also how it knows
 /// how many the document makes. The first of them makes it; null without memory. Good until script runs, or the event loop turns.
-pub inline fn storageForCopies(document: *const NodeBase, vtable: *const runtime.VTable) ?*runtime.DeadStorage {
+pub fn storageForCopies(document: *const NodeBase, vtable: *const runtime.VTable) callconv(hot) ?*runtime.DeadStorage {
     if (fieldOf(document).*) |elements| if (elements.storageOf(vtable)) |storage| return storage;
     return makeStorageIn(document, vtable);
 }

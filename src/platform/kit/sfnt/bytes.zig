@@ -93,6 +93,12 @@ pub fn slice(data: []const u8, offset: usize, length: usize) Error![]const u8 {
     return data[offset..][0..length];
 }
 
+/// What is in `data` from `offset` on.
+pub fn from(data: []const u8, offset: usize) Error![]const u8 {
+    if (offset > data.len) return error.Corrupt;
+    return data[offset..];
+}
+
 pub fn round4(n: u64) u64 {
     return (n + 3) & ~@as(u64, 3);
 }

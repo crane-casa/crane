@@ -22,6 +22,7 @@ pub const TestUtils = struct {
         /// Method binding hints (JS name, Zig function name, WebIDL length),
         /// only those implemented (GH #216: webidl.exposure)
         pub const methods = webidl.exposure.operations(implemented, .{
+            .{ "collectAt", "call_collectAt", 2 },
             .{ "gc", "call_gc", 0 },
         });
 
@@ -33,10 +34,16 @@ pub const TestUtils = struct {
     /// each operation's impl function exists. An operation is exposed if and
     /// only if it does: Meta.methods keeps only these rows (webidl.exposure).
     pub const implemented = .{
+        .call_collectAt = @hasDecl(TestUtils_impl, "call_collectAt"),
         .call_gc = @hasDecl(TestUtils_impl, "call_gc"),
     };
 
     pub const State = struct {};
+
+    pub fn call_collectAt(ctx: runtime.Context, place: u32, full: bool) anyerror!u32 {
+        if (comptime !implemented.call_collectAt) @compileError("TestUtils_impl declares no call_collectAt: TestUtils.collectAt is not implemented");
+        return try TestUtils_impl.call_collectAt(ctx, place, full);
+    }
 
     pub fn call_gc(ctx: runtime.Context) anyerror!runtime.JSValue {
         if (comptime !implemented.call_gc) @compileError("TestUtils_impl declares no call_gc: TestUtils.gc is not implemented");

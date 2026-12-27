@@ -44,13 +44,13 @@ pub fn get_includeCorrectionExplanations(instance: *runtime.Instance) anyerror!b
     return error.NotImplemented;
 }
 
-/// Getter for expectedInputLanguages
+// not yet: #1465
 pub fn get_expectedInputLanguages(instance: *runtime.Instance) anyerror!?runtime.JSValue {
     _ = instance;
     return null;
 }
 
-/// Getter for correctionExplanationLanguage
+// not yet: #1465
 pub fn get_correctionExplanationLanguage(instance: *runtime.Instance) anyerror!?runtime.DOMString {
     _ = instance;
     return null;

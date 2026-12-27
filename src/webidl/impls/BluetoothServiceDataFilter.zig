@@ -26,6 +26,7 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
     internal.allocator.destroy(internal);
 }
 
+// not yet: #1465
 pub fn call_constructor(instance: *runtime.Instance, init_data: webidl.Opt(runtime.JSValue)) !void {
     _ = instance;
     _ = init_data;

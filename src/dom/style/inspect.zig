@@ -263,5 +263,6 @@ fn originRank(o: css.cascade.Origin) u8 {
         .author => 3,
         .animation => 4,
         .transition => 5,
+        .keyframe => 6,
     };
 }

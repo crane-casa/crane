@@ -11010,6 +11010,11 @@ fn restoreFromBfcache(integration: *IFrameIntegration, bc: *html_core.BrowsingCo
     // Its frames' navigables are its navigable's children again (bfcache
     // phase C): a navigable's children are its active document's.
     unparkNavigables(bc, record.parked.items);
+    // Their documents are active ones again, and so their timelines have a time
+    // (Web Animations 1 4.3.1) and their animations values, before the page hears
+    // anything: one that holds its value says of itself that nothing has moved
+    // (Animation.timeMoved; GitHub #1611).
+    dom_module.animations.registry.valuesChanged(page.realm);
     // "Activate history entry", as for a page that is loaded (`recordInHistory`):
     // an entry that the page before it added as it was left is not listed
     // (JointHistory.settlePending), and the restored page's view of the history is
@@ -11215,7 +11220,7 @@ fn definitelyCloseTraversable(window: *runtime.Instance, prompt: dom_module.auxi
     // shown without sticky activation. A close "without prompting to
     // unload" (`prompt` .skip: BiDi browsingContext.close step 7, Chrome's
     // ClosePage) skips them.
-    if (prompt == .prompt) {
+    if (prompt != .skip) {
         var documents = dom_module.navigables.inclusiveDescendantDocuments(document, allocator);
         defer documents.deinit(allocator);
         var canceled = false;
@@ -11234,6 +11239,7 @@ fn definitelyCloseTraversable(window: *runtime.Instance, prompt: dom_module.auxi
             return .canceled;
         }
     }
+    if (prompt == .ask) return .closed;
     // The handlers ran script: the traversable may have gone meanwhile.
     if (bc.is_closed) return .closed;
     if (integration) |made| if (made.state == .discarded) return .closed;
@@ -11723,7 +11729,7 @@ pub fn set_srcdoc(instance: *runtime.Instance, value: typedefs.TrustedHTMLOrDOMS
 /// The attributes `iframeAttributeChangeSteps` is for (dom.attribute_change_steps.TypeSteps). `name` is none: it initializes the navigable
 /// target name only at creation (HTML 7.3.1.3 steps 4-6). Chrome and Safari preserve an existing target name on mutation; Firefox
 /// synchronizes it (name-attribute.window.js).
-const Stepped = enum { sandbox, loading, srcdoc, src };
+const Stepped = enum { sandbox, loading, srcdoc, src, marginheight, marginwidth };
 
 /// dom.attribute_change_steps for iframe elements (HTML §4.8.5):
 ///
@@ -11738,8 +11744,10 @@ const Stepped = enum { sandbox, loading, srcdoc, src };
 ///   "When an iframe element's sandbox attribute is set or changed while it
 ///   has a non-null content navigable, the user agent must parse the
 ///   sandboxing directive"; removal clears it).
+/// - marginheight and marginwidth say the margins of the page in it (15.3.2).
 fn iframeAttributeChangeSteps(element: *runtime.Instance, name: Stepped, _: ?[]const u8, value: ?[]const u8) void {
     const internal = getInternal(element) orelse return;
+    if (name == .marginheight or name == .marginwidth) return dom_module.navigables.frameMarginsChanged(internal.integration);
     if (name == .sandbox) {
         if (value) |v| internal.integration.setSandbox(v) else internal.integration.clearSandbox();
         return;

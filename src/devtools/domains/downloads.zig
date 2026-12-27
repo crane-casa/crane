@@ -27,6 +27,7 @@ const Allocator = std.mem.Allocator;
 const html = @import("html");
 const protocol = @import("../protocol/root.zig");
 const dispatch = @import("../dispatch.zig");
+const params_reader = @import("../params.zig");
 const json_rpc = @import("../json_rpc.zig");
 const ids = @import("../ids.zig");
 const targets = @import("../targets.zig");
@@ -203,7 +204,7 @@ pub fn dispatchRaw(session: *Session, method: []const u8, raw: []const u8) bool 
 
 fn saveDownloads(session: *Session, arena: Allocator, command: *const json_rpc.Command) error{ Protocol, OutOfMemory }!void {
     const Params = struct { browserContextId: ?[]const u8 = null, downloadPath: ?[]const u8 = null, maxFiles: u32, maxBytes: u64 };
-    const params = std.json.parseFromValueLeaky(Params, arena, command.params, .{ .ignore_unknown_fields = true }) catch return session.failWithCode(.invalid_params, "Invalid parameters");
+    const params = params_reader.readOwn(Params, arena, command.params) catch return session.failWithCode(.invalid_params, "Invalid parameters");
     const server: *Server = @ptrCast(@alignCast(session.server));
     const context = server.findContext(params.browserContextId) orelse return session.failWithCode(.invalid_params, "Failed to find browser context");
     session.download_events = true;

@@ -405,7 +405,12 @@ fn readElf(allocator: Allocator, reader: Reader) anyerror!Functions {
     var symtab: ?Section = null;
     for (0..shnum) |k| {
         const s = sectionAt(sections, shentsize, k);
-        if (s.name < section_names.len and std.mem.eql(u8, std.mem.sliceTo(section_names[s.name..], 0), ".text")) text_size = s.size;
+        // A release program has some of its code in sections in front of the
+        // rest: `.text.start` and its like (tools/release/by_use.zig).
+        if (s.name < section_names.len) {
+            const name = std.mem.sliceTo(section_names[s.name..], 0);
+            if (std.mem.eql(u8, name, ".text") or std.mem.startsWith(u8, name, ".text.")) text_size += s.size;
+        }
         if (s.type == 2) symtab = s; // SHT_SYMTAB
     }
     const table_section = symtab orelse return error.NoSymbolTable;
@@ -745,14 +750,15 @@ test "a Mach-O function's size runs to the next symbol of __text, and the last t
 
 test "an ELF function's size is its symbol's, and only functions count" {
     // ELF64: header, then section headers at 64: [0] null, [1] .text, [2] .symtab
-    // (link 3), [3] .strtab, [4] .shstrtab.
+    // (link 3), [3] .strtab, [4] .shstrtab, [5] .text.start, the code that a
+    // release program has in front (tools/release/by_use.zig).
     var bytes: std.ArrayList(u8) = .empty;
     defer bytes.deinit(testing.allocator);
     const a = testing.allocator;
     const strtab = "\x00f1\x00obj\x00f2\x00";
-    const shstrtab = "\x00.text\x00.symtab\x00.strtab\x00.shstrtab\x00";
+    const shstrtab = "\x00.text\x00.symtab\x00.strtab\x00.shstrtab\x00.text.start\x00";
     const shoff: u64 = 64;
-    const sym_off: u64 = shoff + 5 * 64;
+    const sym_off: u64 = shoff + 6 * 64;
     const str_off: u64 = sym_off + 3 * 24;
     const shstr_off: u64 = str_off + strtab.len;
     var header: [64]u8 = @splat(0);
@@ -761,7 +767,7 @@ test "an ELF function's size is its symbol's, and only functions count" {
     header[5] = 1;
     std.mem.writeInt(u64, header[40..48], shoff, .little);
     std.mem.writeInt(u16, header[58..60], 64, .little);
-    std.mem.writeInt(u16, header[60..62], 5, .little);
+    std.mem.writeInt(u16, header[60..62], 6, .little);
     std.mem.writeInt(u16, header[62..64], 4, .little);
     try bytes.appendSlice(a, &header);
     const sh = struct {
@@ -780,6 +786,7 @@ test "an ELF function's size is its symbol's, and only functions count" {
     try sh.add(&bytes, a, 7, 2, sym_off, 3 * 24, 3); // .symtab
     try sh.add(&bytes, a, 15, 3, str_off, strtab.len, 0); // .strtab
     try sh.add(&bytes, a, 23, 3, shstr_off, shstrtab.len, 0); // .shstrtab
+    try sh.add(&bytes, a, 33, 1, 0, 0x40, 0); // .text.start
     const sym = struct {
         fn add(list: *std.ArrayList(u8), al: Allocator, name: u32, info: u8, size: u64) !void {
             var s: [24]u8 = @splat(0);
@@ -799,7 +806,7 @@ test "an ELF function's size is its symbol's, and only functions count" {
     var functions, const format = try readFunctions(testing.allocator, memory.reader());
     defer functions.deinit(testing.allocator);
     try testing.expectEqual(Format.elf, format);
-    try testing.expectEqual(@as(u64, 0x500), functions.text_size);
+    try testing.expectEqual(@as(u64, 0x540), functions.text_size);
     try testing.expectEqual(@as(usize, 2), functions.list.len);
     try testing.expectEqualStrings("f1", functions.list[0].name);
     try testing.expectEqual(@as(u64, 0x30), functions.list[0].size);

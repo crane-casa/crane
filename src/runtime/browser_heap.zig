@@ -64,6 +64,7 @@
 //! (the 32-bit check in tests/runtime/h1_heap_32bit_check.zig).
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 
@@ -885,7 +886,7 @@ pub const BrowserHeap = extern struct {
 /// never by asking whether `ptr` is a heap pointer. Debug builds check the
 /// header's magic. pointer32: the heap chunk's header names it (H2's chunks,
 /// aligned to `pointer32_chunk_bytes`).
-pub inline fn heapOf(ptr: *const anyopaque) *BrowserHeap {
+pub fn heapOf(ptr: *const anyopaque) callconv(hot) *BrowserHeap {
     switch (profile) {
         .full, .small => {
             const address: u64 = @intFromPtr(ptr) & address_bits_mask;

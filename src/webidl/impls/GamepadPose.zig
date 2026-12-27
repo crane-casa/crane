@@ -51,37 +51,37 @@ pub fn get_hasPosition(instance: *runtime.Instance) anyerror!bool {
     return error.NotImplemented;
 }
 
-/// Getter for position
+// not yet: #276
 pub fn get_position(instance: *runtime.Instance) anyerror!?runtime.JSValue {
     _ = instance;
     return null;
 }
 
-/// Getter for linearVelocity
+// not yet: #276
 pub fn get_linearVelocity(instance: *runtime.Instance) anyerror!?runtime.JSValue {
     _ = instance;
     return null;
 }
 
-/// Getter for linearAcceleration
+// not yet: #276
 pub fn get_linearAcceleration(instance: *runtime.Instance) anyerror!?runtime.JSValue {
     _ = instance;
     return null;
 }
 
-/// Getter for orientation
+// not yet: #276
 pub fn get_orientation(instance: *runtime.Instance) anyerror!?runtime.JSValue {
     _ = instance;
     return null;
 }
 
-/// Getter for angularVelocity
+// not yet: #276
 pub fn get_angularVelocity(instance: *runtime.Instance) anyerror!?runtime.JSValue {
     _ = instance;
     return null;
 }
 
-/// Getter for angularAcceleration
+// not yet: #276
 pub fn get_angularAcceleration(instance: *runtime.Instance) anyerror!?runtime.JSValue {
     _ = instance;
     return null;

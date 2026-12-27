@@ -62,7 +62,7 @@ fn waitFor(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Res
     // The schema made `text` a non-empty array of strings.
     const texts: []const std.json.Value = if (args.get("text")) |t| (if (t == .array) t.array.items else &.{}) else &.{};
     // timeoutSchema: zero or less is "the default".
-    const timeout_ms: i64 = if (registry.numberArg(args, "timeout")) |t| (if (t > 0) @intFromFloat(t) else race_timeout_ms) else race_timeout_ms;
+    const timeout_ms: i64 = if (registry.numberArg(args, "timeout")) |t| (if (t > 0) json_value.whole(i64, t) else race_timeout_ms) else race_timeout_ms;
     if (registry.boolArg(args, "visible") orelse false) return ctx.fail("visible is not supported by Crane's MCP server: Crane has no layout to tell whether text is visible.", .{});
     const deadline = platform.monotonicMillis() + timeout_ms;
     while (!(try textOnPage(ctx, target, texts))) {

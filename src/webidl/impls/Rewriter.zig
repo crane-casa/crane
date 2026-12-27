@@ -64,19 +64,19 @@ pub fn get_length(instance: *runtime.Instance) anyerror!enums.RewriterLength {
     return error.NotImplemented;
 }
 
-/// Getter for expectedInputLanguages
+// not yet: #1465
 pub fn get_expectedInputLanguages(instance: *runtime.Instance) anyerror!?runtime.JSValue {
     _ = instance;
     return null;
 }
 
-/// Getter for expectedContextLanguages
+// not yet: #1465
 pub fn get_expectedContextLanguages(instance: *runtime.Instance) anyerror!?runtime.JSValue {
     _ = instance;
     return null;
 }
 
-/// Getter for outputLanguage
+// not yet: #1465
 pub fn get_outputLanguage(instance: *runtime.Instance) anyerror!?runtime.DOMString {
     _ = instance;
     return null;

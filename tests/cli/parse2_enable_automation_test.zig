@@ -1,8 +1,8 @@
 //! crane honours Chrome's --enable-automation (GitHub #165): a program that runs the Browser says so with it, and
-//! `navigator.webdriver` is true in every page, as WebDriver 4 asks of a user agent under remote control. Puppeteer and Playwright pass
-//! it to the browser that they launch. Without it the member is false, whether a CDP client is there or not: Chrome 160 answers false
-//! with --remote-debugging-port=9222 too. (It answers true for port 0, which is how ChromeDriver starts it. Crane's WebDriver sessions
-//! say it themselves, and a port that is free is no driver's sign.)
+//! `navigator.webdriver` is true in every page, as WebDriver 4 asks of a user agent under remote control. Puppeteer passes it to the
+//! browser that it launches. Without it the member is false, whether a CDP client is there or not: Chrome 160 answers false with
+//! --remote-debugging-port=9222 too. (It answers true for port 0, which is how ChromeDriver starts it, and for --remote-debugging-pipe,
+//! which is how Playwright starts it. Crane's WebDriver sessions say it themselves, and a port that is free is no driver's sign.)
 
 const std = @import("std");
 const testing = std.testing;

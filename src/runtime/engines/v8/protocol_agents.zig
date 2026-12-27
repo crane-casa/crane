@@ -11,6 +11,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const runtime = @import("runtime");
 const engine = @import("engine");
 
@@ -146,7 +147,7 @@ fn usableSnapshot(stamped_data: []const u8) Error![]const u8 {
     // Registered in the order the generator registered them: V8 resolves a
     // callback by its index.
     external_references.registerAllExternalReferences();
-    const count = external_references.getExternalReferenceStats().count;
+    const count = external_references.getExternalReferenceCount();
     // Another engine build's blob is refused before V8 sees it: V8 compares
     // only its version and would abort deserializing it (snapshot_loader.zig
     // stamp_magic).
@@ -388,7 +389,7 @@ comptime {
 
 /// Count one call on the current agent's `read_path_counts` - in Debug
 /// builds; nothing at all in the others.
-pub inline fn countReadPath(isolate: *ffi.Isolate, comptime field: []const u8) void {
+pub fn countReadPath(isolate: *ffi.Isolate, comptime field: []const u8) callconv(hot) void {
     if (comptime @import("builtin").mode != .debug) return;
     const record = callbackRecordOf(isolate) orelse return;
     @field(record.read_path_counts, field) += 1;
@@ -461,10 +462,10 @@ pub const AgentRecord = struct {
     /// regExpBuiltinExecCaptures; v8_wrapper.cpp, PatternMatcher): made on
     /// first use, on the agent's thread; deleted by its end.
     pattern_matcher: ?*ffi.PatternMatcher = null,
-    /// [system_time_zone] The zones of the agent's tabs that a client gave one
-    /// (system_time_zone.zig). The agent's own thread only; ended as the
-    /// agent's end begins (forgetAgent).
-    tab_time_zones: @import("system_time_zone.zig").TabZones = .{},
+    /// [system_time_zone, default_locale] What the agent's tabs have that a client
+    /// gave a zone or a locale (tab_region.zig). The agent's own thread only; ended
+    /// as the agent's end begins (forgetAgent).
+    tab_regions: @import("tab_region.zig").TabRegions = .{},
     /// [repl_mode]: the agent's console session (protocol_repl.Session) - an
     /// inspector of this isolate and one session of it, through which
     /// engine.evaluateReplScript evaluates console input. Made on the
@@ -851,7 +852,7 @@ pub fn recordOf(isolate: *ffi.Isolate) ?*AgentRecord {
 /// registry under its lock anywhere else (lane tpc; the integrator's
 /// design (B), 5:17 PM ET: the realm's own answer for html and the DOM is
 /// runtime.ContextData.host_state, a field read).
-pub inline fn callbackRecordOf(isolate: *ffi.Isolate) ?*AgentRecord {
+pub fn callbackRecordOf(isolate: *ffi.Isolate) callconv(hot) ?*AgentRecord {
     return fastRecordOf(isolate) orelse recordOf(isolate);
 }
 
@@ -894,7 +895,7 @@ fn ownRecordOf(isolate: *ffi.Isolate) ?*AgentRecord {
 /// and after forgetAgent cleared it: the caller asks the registry then. In line:
 /// two loads and their tests, which a call of its own doubled (47 instructions of
 /// a queueMicrotask()).
-pub inline fn fastRecordOf(isolate: *ffi.Isolate) ?*AgentRecord {
+pub fn fastRecordOf(isolate: *ffi.Isolate) callconv(hot) ?*AgentRecord {
     if (ffi.v8_Isolate_GetCurrent() != isolate) return null;
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return null;
     const record = storage.agent_record orelse return null;
@@ -2885,7 +2886,7 @@ pub fn forgetAgent(agent: *Agent) void {
         record.traced_keys.deinit(record.allocator);
         // No realm is asked for its tab's time zone from here on: the realms'
         // entries are freed before the agent's last calls into script.
-        record.tab_time_zones.end(isolate);
+        record.tab_regions.end(isolate);
     }
     // This isolate's tracker alone: the dispatcher is every agent's. Its
     // listener for promise jobs' exceptions too, before the collections of

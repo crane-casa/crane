@@ -442,10 +442,23 @@ fn numberOf(value: ?std.json.Value) error{Invalid}!?f64 {
     return switch (value orelse return null) {
         .integer => |i| @floatFromInt(i),
         .float => |f| f,
-        .number_string => |s| std.fmt.parseFloat(f64, s) catch return error.Invalid,
+        // One that a double has no room for (`1e400`) is no Number.
+        .number_string => |s| if (std.fmt.parseFloat(f64, s)) |f| (if (std.math.isFinite(f)) f else error.Invalid) else |_| error.Invalid,
         .null => null,
         else => error.Invalid,
     };
+}
+
+/// The largest Integer that WebDriver takes (6.7, "maximum safe integer").
+const largest_integer = 9007199254740991;
+
+/// The `duration` of an action: absent, or "an Integer greater than or equal to 0" ("process a pause action" step 2, "process a pointer move
+/// action" step 2, "process a wheel action" step 6).
+fn durationOf(object: std.json.ObjectMap) error{Invalid}!?f64 {
+    const value = object.get("duration") orelse return null;
+    if (value == .null) return error.Invalid;
+    const duration = (try integerOf(object, "duration")).?;
+    return if (duration >= 0 and duration <= largest_integer) duration else error.Invalid;
 }
 
 const element_identifier = "element-6066-11e4-a52e-4f735466cecf";
@@ -480,7 +493,7 @@ fn parseAction(value: std.json.Value, source_type: SourceType, id: []const u8, a
     };
     errdefer action.deinit(allocator);
     switch (subtype) {
-        .pause => action.duration = try numberOf(object.get("duration")),
+        .pause => action.duration = try durationOf(object),
         .key_down, .key_up => {
             const key = stringOf(object.get("value")) orelse return error.Invalid;
             if (firstCodePoint(key) == null) return error.Invalid;
@@ -490,22 +503,19 @@ fn parseAction(value: std.json.Value, source_type: SourceType, id: []const u8, a
         .pointer_down, .pointer_up => {
             const button = (try numberOf(object.get("button"))) orelse 0;
             if (button < 0 or button > 4 or @floor(button) != button) return error.Invalid;
-            action.button = @intFromFloat(button);
+            action.button = std.math.lossyCast(@TypeOf(action.button), button);
             action.properties = try pointerProperties(object);
         },
         .pointer_move => {
             action.properties = try pointerProperties(object);
             action.x = (try numberOf(object.get("x"))) orelse 0;
             action.y = (try numberOf(object.get("y"))) orelse 0;
-            action.duration = try numberOf(object.get("duration"));
+            action.duration = try durationOf(object);
             action.origin = try originOf(object, allocator);
         },
         .scroll => {
             // "Process a wheel action" steps 5-23.
-            if (try integerOf(object, "duration")) |duration| {
-                if (duration < 0) return error.Invalid;
-                action.duration = duration;
-            }
+            action.duration = try durationOf(object);
             action.origin = try originOf(object, allocator);
             // Step 10: from the viewport, or from an element.
             if (action.origin == .pointer) return error.Invalid;
@@ -565,9 +575,9 @@ fn pointerProperties(object: std.json.ObjectMap) error{Invalid}!PointerPropertie
         .height = try Get.number(object, "height", .{ .min = 0, .max = inf }),
         .pressure = try Get.number(object, "pressure", .{ .min = 0, .max = 1 }),
         .tangential_pressure = try Get.number(object, "tangentialPressure", .{ .min = -1, .max = 1 }),
-        .tilt_x = if (tilt_x) |t| @intFromFloat(t) else null,
-        .tilt_y = if (tilt_y) |t| @intFromFloat(t) else null,
-        .twist = if (twist) |t| @intFromFloat(t) else null,
+        .tilt_x = if (tilt_x) |t| std.math.lossyCast(i32, t) else null,
+        .tilt_y = if (tilt_y) |t| std.math.lossyCast(i32, t) else null,
+        .twist = if (twist) |t| std.math.lossyCast(i32, t) else null,
         .altitude_angle = try Get.number(object, "altitudeAngle", .{ .min = 0, .max = pi / 2.0 }),
         .azimuth_angle = try Get.number(object, "azimuthAngle", .{ .min = 0, .max = 2 * pi }),
     };

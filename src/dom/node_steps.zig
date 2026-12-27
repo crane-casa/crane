@@ -44,6 +44,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const runtime = @import("runtime");
 const hook = @import("hook.zig");
 const element_data = @import("element_data.zig");
@@ -261,7 +262,7 @@ pub inline fn of(node: *const NodeBase) ?*const Steps {
 }
 
 /// The steps `instance`'s type declares, or null.
-pub inline fn ofInstance(instance: *const runtime.Instance) ?*const Steps {
+pub fn ofInstance(instance: *const runtime.Instance) callconv(hot) ?*const Steps {
     const steps = instance.vtable.node_steps orelse return null;
     return @ptrCast(@alignCast(steps));
 }
@@ -378,7 +379,7 @@ const Facts = struct {
     const document_values = 1 << (@bitSizeOf(Set) - node_bits);
 
     /// The facts a document's bits give the nodes that name it.
-    inline fn fromDocument(seen: NodeBase.DocumentBits) Set {
+    fn fromDocument(seen: NodeBase.DocumentBits) callconv(hot) Set {
         return @as(Set, seen.stepFacts()) << node_bits;
     }
 
@@ -433,7 +434,7 @@ const Facts = struct {
         const never: Set = std.math.maxInt(Set);
         const all: Asks = .{ .document = document_mask, .attributes_with = element, .names_with = element };
 
-        inline fn none(self: *const Asks) bool {
+        fn none(self: *const Asks) callconv(hot) bool {
             return self.document == 0 and self.nothingOfAttributes();
         }
 
@@ -562,11 +563,11 @@ const Passed = packed struct(u32) {
 
     const all: Passed = @bitCast(@as(u32, std.math.maxInt(u32)));
 
-    inline fn none(self: Passed) bool {
+    fn none(self: Passed) callconv(hot) bool {
         return @as(u32, @bitCast(self)) == 0;
     }
 
-    inline fn both(self: Passed, other: Passed) Passed {
+    fn both(self: Passed, other: Passed) callconv(hot) Passed {
         return @bitCast(@as(u32, @bitCast(self)) & @as(u32, @bitCast(other)));
     }
 
@@ -1372,12 +1373,12 @@ pub fn overrideDirectForTest(on: bool) @TypeOf(auditing).Override {
 }
 
 /// Whether this build checks, now, what a dispatch skipped: Debug, unless a test turned it off.
-pub inline fn auditingNow() bool {
+pub fn auditingNow() callconv(hot) bool {
     return audits and auditing.get().audit;
 }
 
 /// Whether the binding may use a member's direct writer now: always, but where a test turned it off.
-pub inline fn directWritesNow() bool {
+pub fn directWritesNow() callconv(hot) bool {
     return !audits or auditing.get().direct;
 }
 

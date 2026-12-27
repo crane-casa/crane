@@ -32,6 +32,7 @@ const kit_curl = @import("kit_curl_share");
 const scheduler = @import("scheduler.zig");
 const network_context = @import("network_context.zig");
 const content_coding = @import("../content_coding/root.zig");
+const BlockingWait = @import("../internal/blocking_wait.zig").BlockingWait;
 
 // =============================================================================
 // Global State Management
@@ -137,6 +138,10 @@ pub const LibcurlBackend = struct {
     /// (`Transfer.requestsSent`): what the blocking fetch tells FetchJob
     /// (fetch.zig sendBlocking).
     requests_sent: u32 = 0,
+
+    /// What ends a `send` that waits (FetchOptions.blocking). BORROWED for
+    /// the sends.
+    blocking: ?*BlockingWait = null,
 
     const Self = @This();
 
@@ -271,6 +276,8 @@ pub const LibcurlBackend = struct {
         /// (lib/transfer.c Curl_retry_request) - which is the one automatic
         /// retry RFC 9110 9.2.2 allows (FetchJob.retryEmptyResponse).
         requests_sent: u32 = 0,
+        /// `NetworkRequest.isSafe`, for `mayGoOutAgain`.
+        safe: bool = false,
         /// The TLS handshake's own cap (NetworkRequest.
         /// tls_handshake_timeout_ms, Chrome's 30 s), timed from the moment a
         /// handshake begins - kit/curl counts each in `handshakes`, through
@@ -438,6 +445,7 @@ pub const LibcurlBackend = struct {
         if (request.emulated_latency_ms > 0) {
             const deadline_ns = platform.monotonicNow().ns +| @as(u64, request.emulated_latency_ms) * std.time.ns_per_ms;
             while (!self.aborted.load(.seq_cst)) {
+                if (self.blocking) |blocking| if (blocking.over()) return NetworkError.Aborted;
                 const now_ns = platform.monotonicNow().ns;
                 if (now_ns >= deadline_ns) break;
                 const slice_ns = @min(deadline_ns - now_ns, 10 * std.time.ns_per_ms);
@@ -457,9 +465,38 @@ pub const LibcurlBackend = struct {
         // backoff; libcurl itself resends a request once on a reused
         // connection that died before any response, as Chromium does, and
         // `requests_sent` counts it).
-        const result = curl.easy_perform(transfer.handle);
+        const result = if (self.blocking) |blocking| self.performUntilOver(transfer, blocking) else curl.easy_perform(transfer.handle);
         self.requests_sent = transfer.requestsSent();
         return transfer.finish(result);
+    }
+
+    /// curl_easy_perform with a way out: what it does itself (lib/easy.c
+    /// easy_transfer: a multi handle of its own, polled for at most a second at
+    /// a time and performed until the transfer is done), but on a multi handle
+    /// that another thread can wake, and asking `blocking` before each sleep.
+    /// A wait that is over ends the transfer as an aborted one.
+    fn performUntilOver(self: *Self, transfer: *Transfer, blocking: *BlockingWait) c_uint {
+        const multi = kit_curl.multi.Multi.create(1) orelse return kit_curl.multi.code_out_of_memory;
+        defer multi.destroy();
+        if (!multi.add(transfer.handle)) return kit_curl.multi.code_out_of_memory;
+        defer multi.remove(transfer.handle);
+        blocking.enter(.{ .context = multi.handle, .wake = wakeMulti });
+        defer blocking.leave();
+        while (!blocking.over()) {
+            const running = multi.perform();
+            if (multi.nextDone()) |done| return done.result;
+            // Nothing is under way, and nothing has ended: the multi handle
+            // could not go on.
+            if (running == 0) return kit_curl.multi.code_out_of_memory;
+            multi.poll(std.time.ms_per_s);
+        }
+        self.aborted.store(true, .seq_cst);
+        return kit_curl.multi.code_aborted;
+    }
+
+    fn wakeMulti(context: *anyopaque) void {
+        const multi: kit_curl.multi.Multi = .{ .handle = context };
+        multi.wakeup();
     }
 
     fn configureRequest(handle: *curl.CURL, request: *const NetworkRequest, ctx: *CallbackContext) !void {
@@ -604,6 +641,8 @@ pub const LibcurlBackend = struct {
         if (request.network) |context| ctx.overrides = context.address_overrides;
         _ = curl.easy_setopt(handle, curl.c.CURLOPT_PREREQFUNCTION, beforeEachRequest);
         _ = curl.easy_setopt(handle, curl.c.CURLOPT_PREREQDATA, @as(?*anyopaque, @ptrCast(ctx)));
+        ctx.safe = request.isSafe();
+        kit_curl.options.askBeforeSendingAgain(handle, mayGoOutAgain);
 
         // Connection reuse is the request's network context's share
         // (CURLOPT_SHARE), set by Transfer.create - unless the request asks
@@ -884,6 +923,7 @@ pub const Transfer = struct {
             if (network.connectionPool(request.connection_key)) |pool| {
                 self.pool = pool;
                 self.network = network;
+                kit_curl.options.keepConnections(handle, network.keeping.connections);
                 _ = curl.easy_setopt(handle, curl.CURLOPT_SHARE, pool.curlShare());
             }
         }
@@ -1742,6 +1782,33 @@ fn beforeEachRequest(clientp: ?*anyopaque, address: [*c]u8, _: [*c]u8, port: c_i
         ctx.sent_on = kit_curl.multi.connectionId(ctx.easy.?);
     }
     return if (goes) curl.c.CURL_PREREQFUNC_OK else it_ends;
+}
+
+/// libcurl asks whether a request may be sent again: its kept connection has
+/// ended, and nothing of a response has come ([ruling curl1590-6]).
+///
+/// A GET, HEAD or OPTIONS may, once: every browser sends it again. Any other
+/// request only when the server cannot have applied it (RFC 9110 9.2.2, "or
+/// some means to detect that the original request was never applied"): not a
+/// byte of it has left, or the connection ended without an acknowledgement of
+/// any of them, so that it came too late for a server that had closed.
+/// Chrome and Firefox send every request of a reused connection again, and a
+/// server that had read a POST gets it twice; Safari does not. A purchase
+/// made twice is worse than an error that the page hears.
+///
+/// A request that HTTP/2 itself calls untouched (REFUSED_STREAM, a stream
+/// above GOAWAY's last) goes out again without this question.
+fn mayGoOutAgain(clientp: ?*anyopaque, socket: c_int, given: i64) callconv(.c) c_int {
+    const ctx: *LibcurlBackend.CallbackContext = @ptrCast(@alignCast(clientp.?));
+    // "A client SHOULD NOT automatically retry a failed automatic retry."
+    if (ctx.requests_sent > 1) return 0;
+    if (ctx.safe) return 1;
+    if (given == 0) return 1;
+    // The other end of the connection is the proxy: it has taken the request,
+    // and what became of it nobody says.
+    if (kit_curl.multi.isProxied(ctx.easy.?)) return 0;
+    const waiting = kit_curl.send_queue.unacknowledged(socket) orelse return 0;
+    return @intFromBool(waiting >= given);
 }
 
 /// Whether `handle`'s connection negotiated HTTP/2: ALPN chose "h2" in its

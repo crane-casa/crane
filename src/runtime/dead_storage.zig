@@ -73,6 +73,7 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const Instance = @import("instance.zig").Instance;
 const VTable = @import("instance.zig").VTable;
 const SlabAllocator = @import("slab_allocator.zig").SlabAllocator;
@@ -89,7 +90,7 @@ pub const DeadBlocks = StorageOf(SatelliteBlock);
 const line = 64;
 
 /// Ask the processor for the `bytes` at `block`, which are about to be written.
-inline fn askFor(block: [*]const u8, comptime bytes: usize) void {
+fn askFor(block: [*]const u8, comptime bytes: usize) callconv(hot) void {
     inline for (0..(bytes - 1) / line + 1) |i| @prefetch(block + i * line, .{ .rw = .write });
     @prefetch(block + bytes - 1, .{ .rw = .write });
 }
@@ -111,12 +112,12 @@ const NodeBlock = struct {
         return node;
     }
 
-    inline fn ask(one: Stored, comptime StateType: type) void {
+    fn ask(one: Stored, comptime StateType: type) callconv(hot) void {
         @prefetch(one, .{ .rw = .write });
         askFor(heap.nodeStateAt(StateType, one), @sizeOf(StateType));
     }
 
-    inline fn issue(one: Stored, vtable: *const VTable, comptime StateType: type, generation: u64, reads_zero: bool) *Instance {
+    fn issue(one: Stored, vtable: *const VTable, comptime StateType: type, generation: u64, reads_zero: bool) callconv(hot) *Instance {
         SlabAllocator.issueAgain(one, vtable, StateType, generation, reads_zero);
         return one;
     }
@@ -159,12 +160,12 @@ const ObjectBlocks = struct {
         return .{ .instance = inst, .block = SlabAllocator.restObject(inst, engine, vtable) };
     }
 
-    inline fn ask(one: Stored, comptime StateType: type) void {
+    fn ask(one: Stored, comptime StateType: type) callconv(hot) void {
         @prefetch(one.instance, .{ .rw = .write });
         askFor(one.block, comptime SlabAllocator.headFor(StateType) + @sizeOf(StateType));
     }
 
-    inline fn issue(one: Stored, vtable: *const VTable, comptime StateType: type, generation: u64, _: bool) *Instance {
+    fn issue(one: Stored, vtable: *const VTable, comptime StateType: type, generation: u64, _: bool) callconv(hot) *Instance {
         SlabAllocator.issueObjectAgain(one.instance, vtable, StateType, generation, one.block);
         return one.instance;
     }
@@ -207,11 +208,11 @@ const SatelliteBlock = struct {
         return block;
     }
 
-    inline fn ask(one: Stored, comptime _: type) void {
+    fn ask(one: Stored, comptime _: type) callconv(hot) void {
         askFor(one, bytes);
     }
 
-    inline fn issue(one: Stored, _: void, comptime _: type, _: u64, reads_zero: bool) Stored {
+    fn issue(one: Stored, _: void, comptime _: type, _: u64, reads_zero: bool) callconv(hot) Stored {
         heap.Engine.wakeSatellite(bytes, one, reads_zero);
         return one;
     }
@@ -454,7 +455,7 @@ fn StorageOf(comptime Kind: type) type {
 
         /// Storage an object of the type is made in: `allocWithState`'s answer, its State zero, under a new generation. Null
         /// when there is none: the heap's is the caller's to ask for.
-        pub inline fn take(self: *Self, comptime StateType: type) ?Kind.Object {
+        pub fn take(self: *Self, comptime StateType: type) callconv(hot) ?Kind.Object {
             if (self.left == 0) {
                 // Nothing waits, as for most of what a page makes and keeps: one more is counted.
                 if (self.is_busy and !self.has_next) {

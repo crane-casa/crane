@@ -45,6 +45,7 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const Instance = @import("instance.zig").Instance;
 const BrowserScope = @import("browser_scope.zig").BrowserScope;
 const SlabAllocator = @import("slab_allocator.zig").SlabAllocator;
@@ -97,7 +98,7 @@ pub fn OwnState(comptime State: type, comptime T: type) type {
     return struct {
         /// `instance`'s State, or null when its slot is freed or its ancestry
         /// has no `State` - the brand check.
-        inline fn stateOf(instance: *const Instance) ?*State {
+        fn stateOf(instance: *const Instance) callconv(hot) ?*State {
             if (SlabAllocator.generationOf(instance) == SlabAllocator.dead_generation) return null;
             return instance.stateAs(State);
         }
@@ -144,7 +145,7 @@ pub fn OwnState(comptime State: type, comptime T: type) type {
         /// same by construction: a base class's constructor writes its members at offsets of its
         /// own. A `Made` this State is no level of does not compile. A Debug build holds the place
         /// to the one `create` finds.
-        pub inline fn createFor(comptime Made: type, instance: *const Instance) *T {
+        pub fn createFor(comptime Made: type, instance: *const Instance) callconv(hot) *T {
             const made: *Made = @ptrCast(@alignCast(instance.state));
             const state = levelIn(Made, State, made);
             if (@import("builtin").mode == .debug) invariant.assert(stateOf(instance) == state, @src());
@@ -261,13 +262,13 @@ fn levelsBelow(comptime State: type) usize {
 }
 
 /// The root of `state`'s chain: a comptime path through its `base` fields.
-inline fn rootOf(comptime State: type, state: *State) *Root(State) {
+fn rootOf(comptime State: type, state: *State) callconv(hot) *Root(State) {
     if (comptime @FieldType(State, "base") == void) return state;
     return rootOf(@FieldType(State, "base"), &state.base);
 }
 
 /// `State`, a level of `made`'s chain: a comptime path through the `base` fields.
-inline fn levelIn(comptime Made: type, comptime State: type, made: *Made) *State {
+fn levelIn(comptime Made: type, comptime State: type, made: *Made) callconv(hot) *State {
     if (comptime Made == State) return made;
     if (comptime @FieldType(Made, "base") == void) @compileError(@typeName(State) ++ " is no level of the type being made");
     return levelIn(@FieldType(Made, "base"), State, &made.base);
@@ -290,7 +291,7 @@ fn LiveBits(comptime State: type) type {
 
 /// The live bits of `state`'s chain: the root's `_live`, or the bits its
 /// root level's state keeps (`liveBits`).
-inline fn liveOf(comptime State: type, state: *State) *LiveBits(State) {
+fn liveOf(comptime State: type, state: *State) callconv(hot) *LiveBits(State) {
     const root = rootOf(State, state);
     if (comptime @FieldType(Root(State), "_live") != void) return &root._live;
     return root._embedded.liveBits();

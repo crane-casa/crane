@@ -155,9 +155,11 @@ pub const capabilities: engine.Capabilities = .{
     // heap limit is killed, not the process (memory_limit.zig; GH #418).
     .memory_limit = .native,
     // ICU's default time zone, which V8 reads, is an object that answers for
-    // the isolate that asks (v8_wrapper.cpp SystemTimeZone;
-    // system_time_zone.zig).
+    // the isolate that asks (v8_wrapper.cpp SystemTimeZone; tab_region.zig).
     .system_time_zone = .native,
+    // V8's own setter of one isolate's, which is not public (v8_wrapper.cpp
+    // putRegionInForce; tab_region.zig).
+    .default_locale = .native,
 };
 
 /// Every operation is V8 code: a test binary that compiles them all links V8.
@@ -350,6 +352,11 @@ pub fn nextEngineTaskDelay(agent: *Agent) ?u64 {
     return @min(rest, posted orelse rest);
 }
 
+/// The adapter's own places (collects.h), counted on the agent's isolate.
+pub fn collectAtPlace(agent: *Agent, place: u32, full: bool) u32 {
+    return ffi.v8_Isolate_CollectAt(isolateOf(agent), place, full);
+}
+
 /// A realm's agent is its isolate (context_manager records it so).
 /// LowMemoryNotification: a full, synchronous collection.
 pub fn requestGarbageCollection(agent: *Agent) void {
@@ -376,7 +383,11 @@ pub fn notifyMemoryPressure(agent: *Agent, level: engine.MemoryPressure) void {
 }
 
 pub fn setSystemTimeZone(agent: *Agent, tab: ?*engine.TabScope, identifier: ?[]const u8) engine.SystemTimeZoneError!void {
-    return @import("system_time_zone.zig").setSystemTimeZone(agent, tab, identifier);
+    return @import("tab_region.zig").setSystemTimeZone(agent, tab, identifier);
+}
+
+pub fn setDefaultLocale(agent: *Agent, tab: ?*engine.TabScope, identifier: ?[]const u8) engine.DefaultLocaleError!void {
+    return @import("tab_region.zig").setDefaultLocale(agent, tab, identifier);
 }
 
 // ============================================================================

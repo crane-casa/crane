@@ -102,7 +102,7 @@ fn nativeUnchanged() !void {
         \\eq(cs(select).userSelect, 'auto', 'native select user-select');
         \\eq(cs(select).alignContent, 'center', 'native drop-down align-content');
         \\eq(cs(select.options[0]).display, 'block', 'native option display');
-        \\eq(cs(select.options[1]).fontWeight, '700', 'native option in optgroup font-weight');
+        \\eq(cs(select.options[1]).fontWeight, '400', 'native option in optgroup font-weight (Chrome 160, Firefox 162 and WebKit 27.2; GitHub #1403)');
     );
 }
 

@@ -1364,6 +1364,24 @@ pub fn writeHeader(writer: *std.Io.Writer, info: BuildInfo, kind: CrashKind) std
     try writeTraceHeading(writer);
 }
 
+/// What a program without debug information says beside its trace: a Debug build has none
+/// by default where LLVM makes its code (GitHub #1818).
+const no_names = "built without debug information. -Dstrip-programs=false builds it with them, and takes longer";
+/// Whether this program has no debug information. Asked when it crashes, and of its data: a
+/// program with it and the same one without have the same machine code, by which the one can
+/// name the other's frames (tools/crash_lines.zig, `--crashed`). So the compiler must not know
+/// the answer. It reads a constant through any pointer that it can follow, a volatile one too;
+/// this one may have been changed, for all that it can tell.
+fn withoutNames() bool {
+    var said: *const [17]u8 = &names_said;
+    std.mem.doNotOptimizeAway(&said);
+    return said[0] == '-';
+}
+/// Everything else lies where it does in the other program: the two texts are of one length, no
+/// other constant is like either, and it is not of 4, 8, 16 or 32 bytes, which a linker puts in
+/// an order that their bytes decide.
+const names_said: [17]u8 = (if (builtin.strip_debug_info) "- no names in it " else "+ names are in it").*;
+
 fn writeTraceHeading(writer: *std.Io.Writer) std.Io.Writer.Error!void {
     try writer.writeAll("------------------------------------------------------------------------\n");
     try writer.writeAll("Stack trace:\n");
@@ -1386,6 +1404,7 @@ fn writeFacts(writer: *std.Io.Writer, info: BuildInfo, kind: CrashKind) std.Io.W
     // the module offsets after the trace, what symbolizes a crash of a
     // program shipped without its symbols.
     try writer.print("Build ID:   {s}\n", .{if (info.build_id.len > 0) info.build_id else "none"});
+    if (withoutNames()) try writer.writeAll("Names:      none in the trace: " ++ no_names ++ "\n");
     if (info.command) |cmd| {
         if (cmd.len > 0) {
             try writer.print("Command:    {s}\n", .{cmd});
@@ -1828,6 +1847,7 @@ fn writeLoadedAt() void {
     if (image.build_id_len == 0) line.writeAll("-") catch return else line.print("{x}", .{image.buildId()}) catch return;
     line.print(" loaded at 0x{x}\n", .{image.start}) catch return;
     writeAllFd(std.posix.STDERR_FILENO, line.buffered());
+    if (withoutNames()) writeAllFd(std.posix.STDERR_FILENO, "No names: " ++ no_names ++ "\n");
 }
 
 /// Install fatal signal handlers for SIGSEGV, SIGABRT, SIGBUS, SIGILL, SIGFPE and

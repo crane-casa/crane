@@ -30,6 +30,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const json_value = @import("json_value.zig");
 const platform = @import("platform");
 const fetch = @import("fetch");
 const session_mod = @import("session.zig");
@@ -433,21 +434,31 @@ pub const Logpoint = struct {
 };
 
 /// A workspace UISourceCode identity (either a served script/document or an
-/// original source file from a source map).
+/// original source file from a source map). Its URL is the page's own, or its
+/// script's: `copyIn` before the page is asked anything.
 pub const UiSource = struct {
     url: []const u8,
     from_source_map: bool,
+
+    pub fn copyIn(self: UiSource, arena: Allocator) Allocator.Error!UiSource {
+        return .{ .url = try arena.dupe(u8, self.url), .from_source_map = self.from_source_map };
+    }
 };
 
-/// A resolved location in a specific parsed script (0-based).
+/// A resolved location in a specific parsed script (0-based). Its strings are
+/// in the arena of who asked for it.
 pub const RawLocation = struct {
+    /// The script's place among the page's until the page says more: a command
+    /// or a wait later it is found by its id (`State.scriptById`).
     script_idx: usize,
+    script_id: []const u8,
     url: []const u8,
     line: u64,
     column: u64,
 };
 
 /// A normalized UI location (`DebuggerWorkspaceBinding.normalizeUILocation`).
+/// Its URL is its source's, or its script's, which the page may let go of.
 pub const NormalizedLocation = struct {
     url: []const u8,
     from_source_map: bool,
@@ -736,6 +747,13 @@ pub const State = struct {
         self.scripts.replaceRangeAssumeCapacity(0, count, &.{});
     }
 
+    /// The page's script of `id`, unless it has gone. It is good until the page
+    /// says more: another document's scripts take its place.
+    pub fn scriptById(self: *State, id: []const u8) ?*Script {
+        for (self.scripts.items) |*s| if (std.mem.eql(u8, s.id, id)) return s;
+        return null;
+    }
+
     /// Every context went away (Runtime.executionContextsCleared).
     pub fn contextsCleared(self: *State, allocator: Allocator) void {
         for (self.scripts.items) |*s| s.deinit(allocator);
@@ -844,7 +862,8 @@ pub const State = struct {
                     if (raw.line < 0 or raw.column < 0) continue;
                     try out.append(arena, .{
                         .script_idx = idx,
-                        .url = s.url,
+                        .script_id = try arena.dupe(u8, s.id),
+                        .url = try arena.dupe(u8, s.url),
                         .line = @intCast(raw.line),
                         .column = @intCast(raw.column),
                     });
@@ -859,7 +878,8 @@ pub const State = struct {
             if (!s.has_source_url and s.isInlineScript() and !s.containsLocation(@intCast(line), @intCast(column))) continue;
             try out.append(arena, .{
                 .script_idx = idx,
-                .url = s.url,
+                .script_id = try arena.dupe(u8, s.id),
+                .url = try arena.dupe(u8, s.url),
                 .line = line,
                 .column = column,
             });
@@ -950,12 +970,7 @@ fn isNetworkUrl(url: []const u8) bool {
 }
 
 fn int(value: ?std.json.Value) i64 {
-    const v = value orelse return 0;
-    return switch (v) {
-        .integer => |i| i,
-        .float => |f| @intFromFloat(f),
-        else => 0,
-    };
+    return json_value.integer(value) orelse 0;
 }
 
 /// Breakpoint.backendCondition for a logpoint: LOGPOINT_PREFIX, the
@@ -1029,8 +1044,9 @@ pub fn initUniverse(session: *Session, page: *Page) !void {
         .{ "Debugger.setPauseOnExceptions", "{\"state\":\"none\"}" },
         .{ "Debugger.setAsyncCallStackDepth", "{\"maxDepth\":32}" },
     };
+    // The answer's id: the page lets go of its own when the session is over, which it may be in the middle of this.
     for (steps) |step| {
-        var answer = session.client.call(step[0], step[1], page.debugger_session_id.?, session_mod.command_timeout_ms) catch |err| switch (err) {
+        var answer = session.client.call(step[0], step[1], id, session_mod.command_timeout_ms) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return,
         };

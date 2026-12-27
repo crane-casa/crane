@@ -121,15 +121,12 @@ pub fn lineHeight(style: *const LayoutStyle, font: text_metrics.Font) f64 {
     };
 }
 
-/// How much of `leading` - what a line is higher by than its letters - is above
-/// them: half of it (CSS 2 10.8.1), in whole pixels, and the rest is below them.
-/// The letters are whole pixels high, as Blink has them (text_metrics), and so
-/// they stand on whole pixels of their line there (CalculateLeadingSpace);
-/// Gecko and WebKit halve it (docs/deviations.md).
+/// How much of `leading` - what a line is higher by than its letters, or lower - is
+/// above them: "Half the leading is added above A and the other half below D" (CSS 2
+/// 10.8.1; CSS Inline 3 5.3, the same). So in Gecko and WebKit; Blink cuts it down to
+/// whole px (CalculateLeadingSpace).
 pub fn leadingAbove(leading: f64) f64 {
-    // A line height such as 1.15 * 20 may be a hair below its whole number.
-    const hair = 1.0 / 128.0;
-    return @floor(leading / 2 + hair);
+    return leading / 2;
 }
 
 /// Whether the box's overflow makes it a scroll container (CSS Overflow 3
@@ -159,7 +156,7 @@ pub fn holdsHeight(style: *const LayoutStyle) bool {
 /// keeps two equal styles apart). An extern struct's padding is undefined,
 /// so it is never read: the byte ranges that hold fields come from the type.
 /// Nor is where the steps of its calculations are, but the steps; so it is with its grid,
-/// and its place in one.
+/// its place in one, and its pictures.
 /// box_tree shares one LayoutStyle between the elements whose computed
 /// values are equal ([ruling geo2-21]).
 pub fn sameStyle(a: *const LayoutStyle, b: *const LayoutStyle) bool {
@@ -171,6 +168,7 @@ pub fn sameStyle(a: *const LayoutStyle, b: *const LayoutStyle) bool {
     if (a.grid != b.grid or a.placement != b.placement) {
         if (!sameGrid(a.grid, b.grid) or !samePlacement(a.placement, b.placement)) return false;
     }
+    if (a.picture_count != 0 and !samePictures(a, b)) return false;
     if (a.step_count == 0) return true;
     for (stepsOf(a), stepsOf(b)) |*step, *other| if (!sameStep(step, other)) return false;
     return true;
@@ -243,7 +241,7 @@ pub fn freeGrid(allocator: std.mem.Allocator, grid: *const LayoutGrid) void {
 pub fn sameText(a: *const LayoutStyle, b: *const LayoutStyle) bool {
     return a.font_size == b.font_size and a.font_weight == b.font_weight and a.font_generic == b.font_generic and
         std.mem.eql(u8, a.family(), b.family()) and a.letter_spacing == b.letter_spacing and a.word_spacing == b.word_spacing and
-        a.text_transform == b.text_transform and a.font_size_adjust == b.font_size_adjust and a.font_size_adjust_by == b.font_size_adjust_by;
+        a.text_transform == b.text_transform and a.font_size_adjust == b.font_size_adjust and a.font_size_adjust_by == b.font_size_adjust_by and a.fonts == b.fonts;
 }
 
 /// Bit by bit, as the rest: a NaN is itself.
@@ -255,6 +253,15 @@ fn sameStep(a: *const calculation.Step, b: *const calculation.Step) bool {
 /// The steps of all calculations of `style`.
 pub fn stepsOf(style: *const LayoutStyle) []const calculation.Step {
     return if (style.step_count == 0) &.{} else style.steps.?[0..style.step_count];
+}
+
+/// The pictures among what is written in a pseudo-element of `style` (LayoutStyle.pictures).
+pub fn picturesOf(style: *const LayoutStyle) []const platform.LayoutPicture {
+    return if (style.picture_count == 0) &.{} else style.pictures.?[0..style.picture_count];
+}
+
+pub fn samePictures(a: *const LayoutStyle, b: *const LayoutStyle) bool {
+    return sameItems(picturesOf(a), picturesOf(b));
 }
 
 /// The first value that tells two styles apart, for the message of a check that
@@ -278,7 +285,7 @@ pub fn hashStyle(style: *const LayoutStyle) u64 {
         values[at..][0..size].* = bytes[r.start..][0..size].*;
         at += size;
     }
-    if (style.step_count == 0 and style.grid == null and style.placement == null) return std.hash.Wyhash.hash(0, &values);
+    if (style.step_count == 0 and style.grid == null and style.placement == null and style.picture_count == 0) return std.hash.Wyhash.hash(0, &values);
     var hasher = std.hash.Wyhash.init(0);
     hasher.update(&values);
     if (style.grid) |grid| {
@@ -296,6 +303,10 @@ pub fn hashStyle(style: *const LayoutStyle) u64 {
     if (style.placement) |placement| for ([_]*const LayoutPlacement.Line{ &placement.row_start, &placement.row_end, &placement.column_start, &placement.column_end }) |line| {
         std.hash.autoHash(&hasher, .{ line.kind, line.count, line.name });
     };
+    for (picturesOf(style)) |*picture| {
+        const size = &picture.size;
+        std.hash.autoHash(&hasher, .{ picture.at, size.has_width, size.has_height, @as(u64, @bitCast(size.width)), @as(u64, @bitCast(size.height)), @as(u64, @bitCast(size.ratio)) });
+    }
     for (stepsOf(style)) |*step| {
         std.hash.autoHash(&hasher, .{ step.kind, step.function, step.options.rounding, step.options.degrees, step.options.no_clamp, step.count });
         hasher.update(std.mem.asBytes(&step.px));
@@ -307,8 +318,9 @@ pub fn hashStyle(style: *const LayoutStyle) u64 {
 const ByteRange = struct { start: usize, end: usize };
 
 /// LayoutStyle's bytes that hold fields, in order, the touching ones
-/// merged: everything but its padding, and `steps`, `grid` and `placement`, each a
-/// place and no value.
+/// merged: everything but its padding, and `steps`, `grid`, `placement` and `pictures`,
+/// each a place and no value. (`fonts` is both: other fonts are at another place, and those
+/// that a style keeps stay where they are.)
 const value_ranges = ranges: {
     @setEvalBranchQuota(100_000);
     var found: [512]ByteRange = undefined;
@@ -335,11 +347,18 @@ const values_size = size: {
     break :size size;
 };
 
+/// Whether an optional field of a LayoutStyle, the address of something, is a value itself: whoever adds one says it here.
+fn isValue(comptime name: []const u8) bool {
+    for ([_][]const u8{ "steps", "grid", "placement", "pictures" }) |place| if (std.mem.eql(u8, name, place)) return false;
+    if (std.mem.eql(u8, name, "fonts")) return true;
+    @compileError("LayoutStyle." ++ name ++ ": are two styles the same where it is at another place? (style.zig sameStyle, hashStyle)");
+}
+
 fn addRanges(comptime T: type, comptime base: usize, comptime found: *[512]ByteRange, comptime count: *usize) void {
     switch (@typeInfo(T)) {
         .@"struct" => |info| {
             inline for (info.field_names) |name| {
-                if (T == LayoutStyle and (std.mem.eql(u8, name, "steps") or std.mem.eql(u8, name, "grid") or std.mem.eql(u8, name, "placement"))) continue;
+                if (T == LayoutStyle and @typeInfo(@FieldType(T, name)) == .optional and !isValue(name)) continue;
                 addRanges(@FieldType(T, name), base + @offsetOf(T, name), found, count);
             }
         },
@@ -401,6 +420,14 @@ test "equal computed values are the same style whatever their padding bytes; any
     var d = a;
     d.picker_open = true;
     try testing.expect(!sameStyle(&a, &d));
+    // Other fonts of the page's own are another style, though all else is as it was: a layout keeps the ones that it has, so no others are at their place.
+    var fonts: [2]platform.LayoutFonts = undefined;
+    var e = a;
+    e.fonts = &fonts[0];
+    var f = e;
+    try testing.expect(sameStyle(&e, &f) and !sameStyle(&a, &e));
+    f.fonts = &fonts[1];
+    try testing.expect(!sameStyle(&e, &f));
 }
 
 test "a calculation is worked out against its basis, and no number is 0" {

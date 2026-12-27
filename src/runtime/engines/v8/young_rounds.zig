@@ -48,6 +48,7 @@
 //! wait for a full one, for which V8 counts their bytes.
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const platform = @import("platform");
 const ffi = @import("ffi.zig");
 const isolate_templates = @import("isolate_templates.zig");
@@ -158,7 +159,7 @@ pub const Pace = struct {
     };
 
     /// By how much the agent's objects have grown when the next is due.
-    pub inline fn due(self: *const Pace) usize {
+    pub fn due(self: *const Pace) callconv(hot) usize {
         return if (self.in_vain == 0) most_grown else least_told;
     }
 
@@ -284,7 +285,7 @@ fn overHook(raw: ?*anyopaque, live: usize) callconv(.c) void {
 }
 
 /// The event loop's turn, between two tasks of the agent whose isolate this is; it is entered.
-pub inline fn betweenTasks(isolate: *ffi.Isolate) void {
+pub fn betweenTasks(isolate: *ffi.Isolate) callconv(hot) void {
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return;
     const memory = storage.external_memory;
     const nodes = if (memory) |m| m.grown() else 0;
@@ -302,7 +303,7 @@ pub inline fn betweenTasks(isolate: *ffi.Isolate) void {
 
 /// Whether what the last collection found dead has gone: the safe point after it was here (external_memory.zig `collectionOver`). An agent
 /// with no nodes has nothing to wait for.
-inline fn canBeJudged(storage: *const isolate_templates.IsolateTemplates) bool {
+fn canBeJudged(storage: *const isolate_templates.IsolateTemplates) callconv(hot) bool {
     return storage.external_memory == null or storage.external_collection == storage.young_pace.collection;
 }
 

@@ -45,6 +45,7 @@ const tree_helpers = @import("tree_helpers.zig");
 const refcount = @import("refcount.zig");
 const fire_event = @import("fire_event.zig");
 const NodeBase = @import("node_base.zig").NodeBase;
+const dimension_hints = @import("style/dimension_hints.zig");
 const sorting = @import("sorting");
 const csp = @import("csp");
 
@@ -930,6 +931,13 @@ fn activeDocumentOf(integration: *IFrameIntegration) ?*runtime.Instance {
     const browsing_context = integration.browsing_context orelse return null;
     const document = browsing_context.getActiveDocument() orelse return null;
     return @ptrCast(@alignCast(document));
+}
+
+/// `marginheight` or `marginwidth` of the iframe or the frame of `integration` is
+/// another one, or came or went: so are the margins of the page in it (HTML 15.3.2).
+pub fn frameMarginsChanged(integration: *IFrameIntegration) void {
+    if (integration.state == .discarded) return;
+    dimension_hints.frameMarginsChanged(activeDocumentOf(integration) orelse return);
 }
 
 /// One of a document's document-tree child navigables: a navigable

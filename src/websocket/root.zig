@@ -161,6 +161,7 @@ const std = @import("std");
 
 // Export submodules
 pub const close_codes = @import("close_codes.zig");
+pub const client_headers = @import("client_headers.zig");
 pub const connection = @import("connection.zig");
 pub const transport = @import("transport.zig");
 pub const send_buffer = @import("send_buffer.zig");

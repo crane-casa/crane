@@ -42,7 +42,9 @@ pub fn differsAt(incremental: *Tree, whole: *Tree, buffer: []u8, at: *At) ?[]con
     if (incremental.styles.count() != whole.styles.count()) return check.say("{d} distinct styles kept, the whole layout {d} (a style reference not released)", .{ incremental.styles.count(), whole.styles.count() });
     if (incremental.offsets.count() != whole.offsets.count()) return check.say("{d} boxes moved by relative positioning, the whole layout {d}", .{ incremental.offsets.count(), whole.offsets.count() });
     if (incremental.line_tops.count() != whole.line_tops.count()) return check.say("{d} blocks whose lines were put in order, the whole layout {d}", .{ incremental.line_tops.count(), whole.line_tops.count() });
+    if (incremental.columns.count() != whole.columns.count()) return check.say("{d} multi-column containers, the whole layout {d}", .{ incremental.columns.count(), whole.columns.count() });
     if (incremental.suppressed.count() != whole.suppressed.count()) return check.say("{d} boxes that a line-clamp container cuts off, the whole layout {d}", .{ incremental.suppressed.count(), whole.suppressed.count() });
+    if (incremental.markers.count() != whole.markers.count()) return check.say("{d} list items with a picture beside them, the whole layout {d}", .{ incremental.markers.count(), whole.markers.count() });
     if (incremental.positioned.count() != whole.positioned.count()) return check.say("{d} positioned boxes, the whole layout {d}", .{ incremental.positioned.count(), whole.positioned.count() });
     return null;
 }
@@ -117,6 +119,8 @@ const Check = struct {
         const tops_b: []const f64 = self.b.line_tops.get(ib) orelse &.{};
         if (tops_a.len != tops_b.len) return self.say("node {d}: {d} lines in order, the whole layout {d}", .{ node, tops_a.len, tops_b.len });
         for (tops_a, tops_b, 0..) |x, y, i| if (!near(x, y)) return self.say("node {d}: line {d} at {d}, the whole layout {d}", .{ node, i, x, y });
+        if (self.columns(ia, ib)) |difference| return difference;
+        if (self.pieces(ia, ib)) |difference| return difference;
         if (self.a.shownFragments(ia).len != self.b.shownFragments(ib).len or self.a.isSuppressed(ia) != self.b.isSuppressed(ib))
             return self.say("node {d}: {d} fragments shown, cut off={}, the whole layout {d}, {}", .{ node, self.a.shownFragments(ia).len, self.a.isSuppressed(ia), self.b.shownFragments(ib).len, self.b.isSuppressed(ib) });
         const wa, const ha = fragments.overflow(self.a, ia);
@@ -132,6 +136,37 @@ const Check = struct {
         if (ca != box_tree.none or cb != box_tree.none) {
             self.at.* = .{ .incremental = ia, .whole = ib };
             return self.say("node {d}: a different number of child boxes", .{node});
+        }
+        return null;
+    }
+
+    /// Where the columns of a multi-column container end: what is in them is compared as it was
+    /// laid out, in one column, before it is moved to its own (columns.zig).
+    fn columns(self: *Check, ia: Index, ib: Index) ?[]const u8 {
+        const node = self.b.get(ib).node.id;
+        const of_a = self.a.columns.getPtr(ia);
+        const of_b = self.b.columns.getPtr(ib);
+        if ((of_a == null) != (of_b == null)) return self.say("node {d}: a multi-column container={}, the whole layout {}", .{ node, of_a != null, of_b != null });
+        const own = of_a orelse return null;
+        const other = of_b.?;
+        if (own.shape.count != other.shape.count or !near(own.shape.width, other.shape.width) or !near(own.shape.gap, other.shape.gap) or own.shape.from_right != other.shape.from_right)
+            return self.say("node {d}: {d} columns {d} wide, the whole layout {d}, {d}", .{ node, own.shape.count, own.shape.width, other.shape.count, other.shape.width });
+        if (own.rows.len != other.rows.len) return self.say("node {d}: {d} rows of columns, the whole layout {d}", .{ node, own.rows.len, other.rows.len });
+        for (own.rows, other.rows, 0..) |*x, *y, i| {
+            if (!near(x.y, y.y) or !near(x.height, y.height) or x.used != y.used) return self.say("node {d}: row {d} of its columns at {d}, {d} high, {d} of them used, the whole layout at {d}, {d}, {d}", .{ node, i, x.y, x.height, x.used, y.y, y.height, y.used });
+        }
+        return null;
+    }
+
+    /// Where a box is that is in more than one column.
+    fn pieces(self: *Check, ia: Index, ib: Index) ?[]const u8 {
+        const node = self.b.get(ib).node.id;
+        const own: []const platform.Rect = if (self.a.pieces.getPtr(ia)) |of_a| of_a.rects else &.{};
+        const other: []const platform.Rect = if (self.b.pieces.getPtr(ib)) |of_b| of_b.rects else &.{};
+        if (own.len != other.len) return self.say("node {d}: in {d} pieces, the whole layout {d}", .{ node, own.len, other.len });
+        for (own, other, 0..) |x, y, i| {
+            if (!near(x.x, y.x) or !near(x.y, y.y) or !near(x.width, y.width) or !near(x.height, y.height))
+                return self.say("node {d}: piece {d} at {d},{d} {d}x{d}, the whole layout {d},{d} {d}x{d}", .{ node, i, x.x, x.y, x.width, x.height, y.x, y.y, y.width, y.height });
         }
         return null;
     }

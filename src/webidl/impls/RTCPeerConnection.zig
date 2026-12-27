@@ -180,37 +180,37 @@ pub fn call_constructor(instance: *runtime.Instance, configuration: webidl.Opt(d
     // TODO: Implement constructor logic with parameters
 }
 
-/// Getter for localDescription
+// not yet: #267
 pub fn get_localDescription(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;
 }
 
-/// Getter for currentLocalDescription
+// not yet: #267
 pub fn get_currentLocalDescription(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;
 }
 
-/// Getter for pendingLocalDescription
+// not yet: #267
 pub fn get_pendingLocalDescription(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;
 }
 
-/// Getter for remoteDescription
+// not yet: #267
 pub fn get_remoteDescription(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;
 }
 
-/// Getter for currentRemoteDescription
+// not yet: #267
 pub fn get_currentRemoteDescription(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;
 }
 
-/// Getter for pendingRemoteDescription
+// not yet: #267
 pub fn get_pendingRemoteDescription(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;
@@ -225,6 +225,7 @@ pub fn get_signalingState(instance: *runtime.Instance) anyerror!enums.RTCSignali
 /// Getter for iceGatheringState: the aggregate of the connection's
 /// RTCIceTransports' gathering states - "new" with none (4.4.4), and this
 /// engine creates none.
+/// not yet: #267
 pub fn get_iceGatheringState(instance: *runtime.Instance) anyerror!enums.RTCIceGatheringState {
     _ = instance;
     return ._new_;
@@ -243,7 +244,7 @@ pub fn get_connectionState(instance: *runtime.Instance) anyerror!enums.RTCPeerCo
     return internal.connection_state;
 }
 
-/// Getter for canTrickleIceCandidates
+// not yet: #267
 pub fn get_canTrickleIceCandidates(instance: *runtime.Instance) anyerror!?bool {
     _ = instance;
     return null;
@@ -297,7 +298,7 @@ pub fn get_ontrack(instance: *runtime.Instance) anyerror!typedefs.EventHandler {
     return error.NotImplemented;
 }
 
-/// Getter for sctp
+// not yet: #267
 pub fn get_sctp(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;
@@ -315,13 +316,13 @@ pub fn get_peerIdentity(instance: *runtime.Instance) anyerror!runtime.JSValue {
     return error.NotImplemented;
 }
 
-/// Getter for idpLoginUrl
+// not yet: #267
 pub fn get_idpLoginUrl(instance: *runtime.Instance) anyerror!?runtime.DOMString {
     _ = instance;
     return null;
 }
 
-/// Getter for idpErrorInfo
+// not yet: #267
 pub fn get_idpErrorInfo(instance: *runtime.Instance) anyerror!?runtime.DOMString {
     _ = instance;
     return null;

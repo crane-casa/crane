@@ -27,8 +27,55 @@ const storage = @import("storage");
 const cookiestore = @import("cookiestore");
 const fetch = @import("fetch");
 const service_worker = @import("service_worker");
+const build_options = @import("build_options");
 const log = std.log.scoped(.profile_stores);
 const EventLoop = @import("event_loop.zig").EventLoop;
+
+/// The form of a profile directory: how its stores keep what they keep (GitHub
+/// #1699). It goes up only when one of them changes so that the Crane before
+/// cannot read it and must not come to it (docs/releasing.md, "The form of a
+/// profile"): a cookie whose record it does not know it takes for damaged, and
+/// deletes it, and a database it opens empty.
+pub const form: u32 = 1;
+
+/// Where a profile says its form: on the first line, a number in every version of
+/// Crane, and on the second the version of the one that used it last.
+pub const form_file = "CRANE_VERSION";
+pub const form_file_limit = 4096;
+
+const form_text = std.fmt.comptimePrint(
+    \\{d}
+    \\{s}
+    \\The first line is the form of this profile directory, the second the version of Crane that used it last.
+    \\
+, .{ form, build_options.crane_version });
+
+/// With the profile's lock held, and before one of its stores is opened:
+/// error.ProfileTooNew for a profile of a form that is not known here. Nothing in
+/// it has changed then. Any other says from now on that this Crane used it. One that
+/// says nothing is of form 1: 0.1.0 writes no such file, and a power loss can leave
+/// it empty or full of zeros when it was just written.
+///
+/// Firefox does not start on a profile that a newer version used either, unless it
+/// is told to (toolkit/xre/nsAppRunner.cpp, HandleDetectedDowngrade). Chrome starts
+/// on it as it is, but for a device that a company manages, which gets a snapshot
+/// of the older version's back (chrome/browser/downgrade/downgrade_manager.cc).
+/// Safari comes with macOS, and was not asked.
+pub fn claim(allocator: std.mem.Allocator, profile_dir: []const u8) !void {
+    const path = try std.fs.path.join(allocator, &.{ profile_dir, form_file });
+    defer allocator.free(path);
+    if (platform.readFile(allocator, .from(path), form_file_limit)) |text| {
+        defer allocator.free(text);
+        const said = std.mem.trim(u8, text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len], &.{ 0, '\r' });
+        if (said.len != 0 and (std.fmt.parseInt(u32, said, 10) catch return error.ProfileTooNew) > form) return error.ProfileTooNew;
+        if (std.mem.eql(u8, text, form_text)) return;
+    } else |err| if (err != error.NotFound) return err;
+    platform.writeFileAtomic(.from(path), .from(form_text)) catch |err| {
+        // Without its number a profile counts as of form 1.
+        if (form > 1) return err;
+        log.warn("the profile could not be given its form ({s})", .{@errorName(err)});
+    };
+}
 
 /// Hand `browser` - the Browser's platform state, whose stores are under
 /// its profile directory - to each persisting part of the Browser's web

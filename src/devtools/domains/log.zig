@@ -90,7 +90,7 @@ pub fn startViolationsReport(session: *PageSession, params: L.startViolationsRep
     session.states.Log.settings.clearRetainingCapacity();
     for (params.config) |setting| {
         const violation = perf.Violation.ofName(@tagName(setting.name)) orelse continue;
-        const threshold_ns: i64 = @intFromFloat(setting.threshold * std.time.ns_per_ms);
+        const threshold_ns: i64 = std.math.lossyCast(i64, setting.threshold * std.time.ns_per_ms);
         try monitor.subscribe(.{ .context = session, .tab = session.tab, .report = onViolation }, violation, threshold_ns);
         try session.states.Log.settings.append(session.allocator, .{ .violation = violation, .threshold_ns = threshold_ns });
     }
@@ -160,6 +160,7 @@ fn hears(context: *anyopaque, window: *runtime.Instance, message: *const dom.con
         },
         .level = switch (message.level) {
             .info => .info,
+            .warning => .warning,
             .@"error" => .@"error",
         },
         .text = printable(arena, message.text),

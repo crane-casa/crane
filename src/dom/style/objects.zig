@@ -278,7 +278,7 @@ pub fn declarationsObject(rule: *Rule, realm: runtime.Context) anyerror!*runtime
 /// has no parents, and its object and those of its own rules live together from
 /// here, without the sheet's.
 pub fn ruleRemoved(rule: *Rule) void {
-    @import("font_loading.zig").disconnectRule(rule);
+    @import("font_loading.zig").disconnectRules(&.{rule});
     const record = rule.sheet();
     rule.parent_rule = null;
     rule.parent_sheet = null;
