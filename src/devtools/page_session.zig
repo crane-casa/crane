@@ -85,6 +85,11 @@ pub const PageSession = struct {
     /// session attaches to the tab's new Browser, which applies it
     /// (`attach`). OWNED.
     carried: ?*page_domains.Carried = null,
+    /// What runs on its behalf (`enter`): its commands, one in the pause of
+    /// another one's script.
+    running: u32 = 0,
+    /// `detach` has been while something ran: the last that returns frees it.
+    detached: bool = false,
 
     /// Devtools thread: a session for `tab`, not yet attached. `link` is
     /// retained.
@@ -182,8 +187,40 @@ pub const PageSession = struct {
         self.endWithBrowser();
         self.freeCarried();
         self.link.end();
+        self.detached = true;
+        if (self.running == 0) self.free();
+    }
+
+    fn free(self: *PageSession) void {
         self.link.release();
         self.allocator.destroy(self);
+    }
+
+    /// Browser thread: a command of the session's runs from here to `leave`,
+    /// or its scripts in a new document. The page's script may stand in it, at a
+    /// breakpoint, and what the pause runs meanwhile may be the session's own
+    /// end. Its client hears nothing more from that moment, and the debugger lets
+    /// the script go on; the rest of the session stays as it is until the last
+    /// that ran has returned. (Chrome's handlers hold themselves the same way in
+    /// a call that may end them, `protect = this`; GitHub #1867.)
+    pub fn enter(self: *PageSession) void {
+        self.running += 1;
+    }
+
+    /// The session may be freed here.
+    pub fn leave(self: *PageSession) void {
+        self.running -= 1;
+        if (self.running != 0 or self.attached) return;
+        self.endDomains();
+        if (self.detached) self.free();
+    }
+
+    /// Every handler's `sessionEnded`.
+    fn endDomains(self: *PageSession) void {
+        inline for (@typeInfo(page_domains.Handlers).@"struct".decl_names) |name| {
+            const H = @field(page_domains.Handlers, name);
+            if (comptime @hasDecl(H, "sessionEnded")) H.sessionEnded(self);
+        }
     }
 
     /// Browser thread: the session's end with its Browser - every handler's
@@ -193,13 +230,12 @@ pub const PageSession = struct {
     /// devtools thread still holds the session (its Session.page), and
     /// frees it later through DetachTask, whose drop - the Browser gone -
     /// finds it not attached and `discard`s it. Each session is freed
-    /// exactly once either way. Idempotent.
+    /// exactly once either way. Idempotent. While a command of it runs, the
+    /// handlers end with that (`leave`): Runtime's alone ends now, and with it the
+    /// pause that the command may stand in.
     pub fn endWithBrowser(self: *PageSession) void {
         if (self.attached) {
-            inline for (@typeInfo(page_domains.Handlers).@"struct".decl_names) |name| {
-                const H = @field(page_domains.Handlers, name);
-                if (comptime @hasDecl(H, "sessionEnded")) H.sessionEnded(self);
-            }
+            if (self.running == 0) self.endDomains() else page_domains.Handlers.Runtime.sessionEnded(self);
             if (self.side) |side| {
                 for (side.sessions.items, 0..) |s, i| if (s == self) {
                     _ = side.sessions.swapRemove(i);
@@ -236,7 +272,9 @@ pub const PageSession = struct {
             .command => |command| {
                 if (may_hold and self.holds(&command, arena_state.allocator(), raw)) return;
                 // What the command took is one of the page's metrics (domains/performance.zig).
-                // The session may end in it.
+                // The session may end in it (`enter`).
+                self.enter();
+                defer self.leave();
                 const scope = self.browser.?.scope;
                 const before = dom.frame_timing.totalsOf(scope);
                 const began = platform.monotonicNow().ns;
@@ -350,7 +388,8 @@ pub const PageSession = struct {
                 const allocator = session.allocator;
                 defer allocator.free(raw);
                 // A handler may detach the session (inside a debugger pause's
-                // nested loop): the detach clears `task.session`.
+                // nested loop): the detach clears `task.session`, and the
+                // session is freed when the handler has returned.
                 session.handle(raw, false);
             }
             if (task.session) |session| session.release = null;

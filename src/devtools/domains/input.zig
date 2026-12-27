@@ -168,6 +168,8 @@ const InputEvent = struct {
         defer self.destroy();
         self.forget();
         const session = self.session orelse return self.dropReply();
+        session.enter();
+        defer session.leave();
         const arena = self.arena.allocator();
         switch (self.what) {
             .key => |k| answer(session, k.reply, dispatchKeyNow(session, k.params, self.commands[0..self.command_count])),
