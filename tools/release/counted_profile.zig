@@ -16,9 +16,13 @@
 //! page ran is too: what the profile does not know costs speed and nothing
 //! else. It never changes what a program computes, and no check goes with it.
 //!
+//! In its file stands a second thing that the training pages say, for a program
+//! of Linux: which functions run at all, and when. The last link puts those in
+//! front (by_use.zig, GitHub #1704).
+//!
 //!   counted_profile optimize [--profile=<file> --indexed=<out> --report=<out> --least=<percent> | --record=<out>]
-//!                            [--code=<LLVM code>...] [--library=<file>...] [--taken=<out>] [--format=elf|macho]
-//!                            -- <the linker and its arguments>
+//!                            [--code=<LLVM code>...] [--library=<file>...] [--arranged=<out>...] [--taken=<out>]
+//!                            [--format=elf|macho] -- <the linker and its arguments>
 //!       the step that optimizes a program at its link, with a profile: the
 //!       counts are handed over, and the report says how much of the profile
 //!       the program still has, and that it is to be recorded again when that
@@ -29,7 +33,10 @@
 //!       program the objects that come of it are read: none may show the last
 //!       link a function of the program's own under a name of a library's.
 //!       A Mach-O program (--format=macho; else it is ELF) is one of which
-//!       the linker makes the objects and nothing more (`Unread`)
+//!       the linker makes the objects and nothing more (`Unread`).
+//!       With --arranged, one for each --library and in their order, the
+//!       functions that the profile lists by their use are marked for the last
+//!       link: in the objects that come of it, and in a copy of each library
 //!   counted_profile check <report> [--warn=true]
 //!       says the report: exit 1 when there is no profile or it is to be
 //!       recorded again, with --warn 0
@@ -38,12 +45,19 @@
 //!                          --pages=<tests/profile> --wpt=<tests/wpt> --fw-matrix=<tool>
 //!                          --frameworks-dir=<directory> [--at-once=<n>]
 //!       the training pages (training.zig) run in the recording program, and
-//!       what they counted as a profile
+//!       what they counted as a profile; on Linux with the list of what runs
+//!       when
 //!   counted_profile merge --program=<recording program> --functions=<names>
-//!                         --target=<name> --commit=<sha> --out=<file> <directory>[:<weight>]...
+//!                         --target=<name> --commit=<sha> --out=<file>
+//!                         [--at-rest=<names>] [--run=<names>]... <directory>[:<weight>]...
 //!       the profile of the counters that the recording program's processes left
 //!       in those directories: each directory counts by its weight, and in it
-//!       each process for as much as any other
+//!       each process for as much as any other. With --at-rest the list too: the
+//!       names of what ran until the program rested, and of what ran with a page
+//!   counted_profile calls --program=<program> --out=<names> [--quiet-ms=<n>] [--at-most-ms=<n>] -- <argument>...
+//!       runs a program until it rests or ends, and writes the names of the
+//!       functions that ran, by their first calls (first_calls.zig; Linux). Its
+//!       exit code is the program's, 0 for one that was at rest
 //!
 //! LLVM's formats are read and written here, not by its tools: neither the
 //! toolchain nor a release host has them. The ones that are used are the text
@@ -59,6 +73,8 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const testing = std.testing;
 const taken_symbols = @import("taken_symbols.zig");
+const by_use = @import("by_use.zig");
+const first_calls = @import("first_calls.zig");
 const BitcodeReader = std.zig.llvm.BitcodeReader;
 
 // ----------------------------------------------------------------------------
@@ -243,11 +259,18 @@ pub const Profile = struct {
     target: []const u8,
     commit: []const u8,
     functions: []const Counted,
+    /// What runs when, of the whole program, its libraries included
+    /// (by_use.zig). None in a profile that was recorded before there was such
+    /// a list, and in one of another system than Linux.
+    by_use: []const by_use.Listed = &.{},
 };
 
 const first_line = "crane counted profile 1";
 
-/// The profile's text: its head, then a line for each function that ran.
+const list_line = "by use: ";
+
+/// The profile's text: its head, then a line for each function that ran, then
+/// the list of what runs when, if there is one.
 pub fn writeProfile(out: *Io.Writer, profile: Profile) Io.Writer.Error!void {
     try out.print("{s}\ntarget: {s}\ncommit: {s}\nfunctions: {d}\n", .{ first_line, profile.target, profile.commit, profile.functions.len });
     for (profile.functions) |f| {
@@ -255,6 +278,9 @@ pub fn writeProfile(out: *Io.Writer, profile: Profile) Io.Writer.Error!void {
         for (f.counts, 0..) |c, i| try out.print("{s}{d}", .{ if (i == 0) "" else " ", c });
         try out.writeByte('\n');
     }
+    if (profile.by_use.len == 0) return;
+    try out.print("{s}{d}\n", .{ list_line, profile.by_use.len });
+    try by_use.writeLines(out, profile.by_use);
 }
 
 pub const ParseError = error{ NotAProfile, BadLine } || Allocator.Error;
@@ -284,8 +310,13 @@ pub fn parseProfile(arena: Allocator, text: []const u8) ParseError!Profile {
         for (counts) |*c| c.* = std.fmt.parseInt(u64, each.next().?, 10) catch return error.BadLine;
         f.counts = counts;
     }
+    const after = lines.next() orelse "";
+    if (after.len == 0) return .{ .target = target, .commit = commit, .functions = functions };
+    const listed = std.mem.cutPrefix(u8, after, list_line) orelse return error.BadLine;
+    const list = try arena.alloc(by_use.Listed, std.fmt.parseInt(u32, listed, 10) catch return error.BadLine);
+    for (list) |*f| f.* = try by_use.parseLine(lines.next() orelse return error.BadLine);
     if (lines.next()) |last| if (last.len != 0) return error.BadLine;
-    return .{ .target = target, .commit = commit, .functions = functions };
+    return .{ .target = target, .commit = commit, .functions = functions, .by_use = list };
 }
 
 // ----------------------------------------------------------------------------
@@ -741,7 +772,7 @@ pub fn need(args: []const []const u8, comptime key: []const u8) []const u8 {
     return option(args, key) orelse fail("--{s}= is required", .{key});
 }
 
-pub fn read(arena: Allocator, io: Io, path: []const u8) []const u8 {
+pub fn read(arena: Allocator, io: Io, path: []const u8) []u8 {
     return Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(4 << 30)) catch |err| fail("{s}: {t}", .{ path, err });
 }
 
@@ -770,8 +801,9 @@ pub fn main(init: std.process.Init) !u8 {
         for (args) |arg| if (!std.mem.startsWith(u8, arg, "--")) try directories.append(arena, arg);
         return merge(arena, init.io, args, directories.items);
     }
+    if (std.mem.eql(u8, verb, "calls")) return runCalls(arena, init, args);
     if (std.mem.eql(u8, verb, "check")) return runCheck(arena, init.io, args);
-    fail("optimize, record, merge or check (tools/release/counted_profile.zig says how)", .{});
+    fail("optimize, record, merge, calls or check (tools/release/counted_profile.zig says how)", .{});
 }
 
 /// What the optimizer is told beside its own arguments, with a profile and for
@@ -849,8 +881,12 @@ fn runOptimize(gpa: Allocator, arena: Allocator, io: Io, all: []const []const u8
     }
 
     var taken: taken_symbols.Taken = .{};
-    for (args) |arg| if (std.mem.cutPrefix(u8, arg, "--library=")) |library|
-        taken.add(arena, read(arena, io, library)) catch |err| fail("{s}: {t}", .{ library, err });
+    var libraries: std.ArrayList(File) = .empty;
+    for (args) |arg| if (std.mem.cutPrefix(u8, arg, "--library=")) |path| {
+        const library: File = .{ .path = path, .bytes = read(arena, io, path) };
+        taken.add(arena, library.bytes) catch |err| fail("{s}: {t}", .{ path, err });
+        try libraries.append(arena, library);
+    };
     if (option(args, "taken")) |path| {
         var text: Io.Writer.Allocating = .init(arena);
         var at: usize = 0;
@@ -883,16 +919,79 @@ fn runOptimize(gpa: Allocator, arena: Allocator, io: Io, all: []const []const u8
     if (code != 0) {
         if (unread == null or !unread.?.isAll(code) or !try wroteItsObjects(arena, io, command.items)) return code;
     }
+    var objects: std.ArrayList(File) = .empty;
     for (try objectsOf(arena, command.items)) |path| {
-        const seen = taken.exposedBy(arena, read(arena, io, path)) catch |err| fail("{s}: {t}", .{ path, err });
+        const object: File = .{ .path = path, .bytes = read(arena, io, path) };
+        try objects.append(arena, object);
+        const seen = taken.exposedBy(arena, object.bytes) catch |err| fail("{s}: {t}", .{ path, err });
         for (seen) |name| std.debug.print("counted_profile: {s} shows {s} to the last link, and a library uses or has it too: the link could give the library this one, whose arguments the optimizer may have changed (tools/release/taken_symbols.zig; GitHub #1394)\n", .{ path, name });
         if (seen.len > 0) return 1;
     }
+    const list: []const by_use.Listed = if (profile) |p| p.by_use else &.{};
+    const arranged = try arrange(arena, io, args, list, &functions, objects.items, libraries.items);
     if (profile) |p| {
         const least = std.fmt.parseFloat(f64, need(args, "least")) catch fail("--least=: a number", .{});
-        write(io, need(args, "report"), try reportText(arena, p, try measure(arena, p, fitted, &refused), least));
+        const counted = try reportText(arena, p, try measure(arena, p, fitted, &refused), least);
+        write(io, need(args, "report"), try std.mem.concat(arena, u8, &.{ counted, arranged }));
     }
     return 0;
+}
+
+const File = struct { path: []const u8, bytes: []u8 };
+
+/// Marks what `list` names for the last link (by_use.zig): in the optimized
+/// `objects` where they are, and in a copy of each of the `libraries`, under the
+/// names that --arranged gives. Without a list the copies are the libraries
+/// themselves, and nothing is marked. What it says of it is for the report.
+fn arrange(arena: Allocator, io: Io, args: []const []const u8, list: []const by_use.Listed, functions: *const Functions, objects: []const File, libraries: []const File) ![]const u8 {
+    var to: std.ArrayList([]const u8) = .empty;
+    for (args) |arg| if (std.mem.cutPrefix(u8, arg, "--arranged=")) |path| try to.append(arena, path);
+    if (to.items.len == 0) return "";
+    if (to.items.len != libraries.len) fail("optimize: {d} --arranged= for {d} --library=", .{ to.items.len, libraries.len });
+    defer for (to.items, libraries) |path, library| write(io, path, library.bytes);
+    if (list.len == 0) return by_use.reportText(arena, null, .{});
+
+    var wanted: by_use.Wanted = try .init(arena, list, functions);
+    const files = [_][]const File{ objects, libraries };
+    // A second time where a library is another one than when the list was made.
+    for (0..2) |round| {
+        if (round == 1 and !try wanted.loosen(arena)) break;
+        for (files) |some| for (some) |file| by_use.mark(arena, &wanted, file.bytes) catch |err| fail("{s}: {t}", .{ file.path, err });
+    }
+    var marked: by_use.Marked = .{};
+    for (files) |some| for (some) |file| marked.add(file.bytes) catch |err| fail("{s}: {t}", .{ file.path, err });
+    for (objects) |object| {
+        const at, const len = by_use.sectionTable(object.bytes) catch |err| fail("{s}: {t}", .{ object.path, err });
+        var file = Io.Dir.cwd().openFile(io, object.path, .{ .mode = .read_write }) catch |err| fail("{s}: {t}", .{ object.path, err });
+        defer file.close(io);
+        file.writePositionalAll(io, object.bytes[@intCast(at)..][0..len], at) catch |err| fail("{s}: {t}", .{ object.path, err });
+    }
+    return by_use.reportText(arena, &wanted, marked);
+}
+
+/// Runs a program until it rests or ends, and writes what ran.
+fn runCalls(arena: Allocator, init: std.process.Init, all: []const []const u8) !u8 {
+    const divide = for (all, 0..) |arg, i| {
+        if (std.mem.eql(u8, arg, "--")) break i;
+    } else all.len;
+    const args = all[0..divide];
+    const program = need(args, "program");
+    var options: first_calls.Options = .{ .program = program, .args = all[@min(divide + 1, all.len)..], .environ = init.environ_map };
+    if (option(args, "quiet-ms")) |n| options.quiet_ms = std.fmt.parseInt(u32, n, 10) catch fail("--quiet-ms=: a number", .{});
+    if (option(args, "at-most-ms")) |n| options.at_most_ms = std.fmt.parseInt(u32, n, 10) catch fail("--at-most-ms=: a number", .{});
+    const ran = first_calls.run(arena, init.io, options) catch |err| fail("calls: {s}: {t}", .{ program, err });
+    var text: Io.Writer.Allocating = .init(arena);
+    for (ran.names) |name| try text.writer.print("{s}\n", .{name});
+    write(init.io, need(args, "out"), text.written());
+    return ran.exit orelse 0;
+}
+
+/// The names in a file that `runCalls` wrote.
+fn namesIn(arena: Allocator, io: Io, path: []const u8) ![]const []const u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+    var lines = std.mem.tokenizeScalar(u8, read(arena, io, path), '\n');
+    while (lines.next()) |name| try names.append(arena, name);
+    return names.items;
 }
 
 /// How the linker ends with a Mach-O program. The toolchain's ELF linker is the
@@ -956,10 +1055,22 @@ fn runRecord(init: std.process.Init, args: []const []const u8) !u8 {
         .work = work,
         .at_once = if (option(args, "at-once")) |n| std.fmt.parseInt(usize, n, 10) catch fail("--at-once=: a number", .{}) else @max(1, (std.Thread.getCpuCount() catch 4) / 2),
         .environ = init.environ_map,
+        // What runs when, where the last link can make use of it.
+        .calls = if (first_calls.supported) try std.process.executablePathAlloc(io, arena) else null,
     });
     var directories: [training.groups.len][]const u8 = undefined;
     for (&directories, training.groups) |*path, group| path.* = try std.fs.path.join(arena, &.{ work, group });
-    const code = try merge(arena, io, args, &directories);
+    var said: std.ArrayList([]const u8) = .empty;
+    try said.appendSlice(arena, args);
+    if (first_calls.supported) {
+        const lists = try std.fs.path.join(arena, &.{ work, training.lists });
+        var dir = try Io.Dir.cwd().openDir(io, lists, .{ .iterate = true });
+        defer dir.close(io);
+        var it = dir.iterate();
+        while (try it.next(io)) |entry| if (entry.kind == .file)
+            try said.append(arena, try std.fmt.allocPrint(arena, "--{s}={s}/{s}", .{ if (std.mem.eql(u8, entry.name, training.at_rest)) "at-rest" else "run", lists, entry.name }));
+    }
+    const code = try merge(arena, io, said.items, &directories);
     try Io.Dir.cwd().deleteTree(io, work);
     return code;
 }
@@ -969,6 +1080,11 @@ fn merge(arena: Allocator, io: Io, args: []const []const u8, directories: []cons
     const program_path = need(args, "program");
     const program = readProgram(arena, read(arena, io, program_path)) catch |err| fail("{s}: no recording program ({t})", .{ program_path, err });
     const functions = try parseFunctions(arena, read(arena, io, need(args, "functions")));
+    var at_rest: []const []const u8 = &.{};
+    var runs: std.ArrayList([]const []const u8) = .empty;
+    if (option(args, "at-rest")) |path| at_rest = try namesIn(arena, io, path);
+    for (args) |arg| if (std.mem.cutPrefix(u8, arg, "--run=")) |path| try runs.append(arena, try namesIn(arena, io, path));
+    const list = try by_use.listOf(arena, &functions, at_rest, runs.items);
     var tally: Tally = try .init(arena, program);
     for (directories) |arg| {
         const colon = std.mem.lastIndexOfScalar(u8, arg, ':');
@@ -980,9 +1096,10 @@ fn merge(arena: Allocator, io: Io, args: []const []const u8, directories: []cons
     }
     const counted = try tally.functionsOf(arena, program, &functions);
     var text: Io.Writer.Allocating = .init(arena);
-    try writeProfile(&text.writer, .{ .target = need(args, "target"), .commit = need(args, "commit"), .functions = counted });
+    try writeProfile(&text.writer, .{ .target = need(args, "target"), .commit = need(args, "commit"), .functions = counted, .by_use = list });
     write(io, need(args, "out"), text.written());
     std.debug.print("counted_profile: {d} of {d} functions ran; {d} bytes in {s}\n", .{ counted.len, functions.count(), text.written().len, need(args, "out") });
+    if (list.len > 0) std.debug.print("counted_profile: {d} functions are listed by when they run, of {d} runs\n", .{ list.len, runs.items.len });
     return 0;
 }
 
@@ -1024,7 +1141,7 @@ const Age = enum { fits, too_old, no_profile };
 
 fn ageOf(report: []const u8) Age {
     if (counted_bar.percentOf(report) == null) return .no_profile;
-    return if (std.mem.indexOf(u8, report, too_old) == null) .fits else .too_old;
+    return if (std.mem.indexOf(u8, report, too_old) == null and std.mem.indexOf(u8, report, by_use.too_old) == null) .fits else .too_old;
 }
 
 /// What each reader of a report looks for: the check, the daily performance
@@ -1110,6 +1227,22 @@ test "a text that is no profile, or a profile cut short, is refused" {
     try testing.expectError(error.BadLine, parseProfile(arena, head ++ "f\t1/1\ta\t\n"));
     try testing.expectError(error.BadLine, parseProfile(arena, head ++ "f\t1/1\ta\t1 2\ng\t1/1\ta\t1\n"));
     try testing.expectEqual(1, (try parseProfile(arena, head ++ "f\t1/1\ta\t1 2\n")).functions.len);
+}
+
+test "a profile's list of what runs when stands behind its counts, and one without a list has none" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    var with = small;
+    with.by_use = &.{ .{ .use = .start, .name = "same", .of = 1 }, .{ .use = .some, .name = "malloc" } };
+    var out: Io.Writer.Allocating = .init(arena);
+    try writeProfile(&out.writer, with);
+    try testing.expect(std.mem.endsWith(u8, out.written(), "\nby use: 2\nstart\tsame\t1/1\nsome\tmalloc\n"));
+    try testing.expectEqualDeep(with, try parseProfile(arena, out.written()));
+    try testing.expectEqual(0, (try parseProfile(arena, out.written()[0..std.mem.indexOf(u8, out.written(), "by use: ").?])).by_use.len);
+    // Cut short, and more than it says.
+    try testing.expectError(error.BadLine, parseProfile(arena, out.written()[0 .. out.written().len - "some\tmalloc\n".len]));
+    try testing.expectError(error.BadLine, parseProfile(arena, try std.mem.concat(arena, u8, &.{ out.written(), "some\tfree\n" })));
 }
 
 test "each function gets its own counts under the number that it has today" {
@@ -1404,4 +1537,10 @@ test "a report says its share, and another text says none" {
     try testing.expectEqual(.too_old, ageOf(old));
     try testing.expectEqual(98.7, counted_bar.percentOf(old).?);
     try testing.expectEqual(.no_profile, ageOf("no counted profile: -Dcounted-profile=none\n"));
+    const arena = state.allocator();
+    // The counts may be today's and the list of what runs when of last month.
+    try testing.expectEqual(.fits, ageOf(try std.mem.concat(arena, u8, &.{ text, try by_use.reportText(arena, null, .{}) })));
+    const functions = try functionsNamed(arena, &.{});
+    const gone: by_use.Wanted = try .init(arena, &.{.{ .use = .start, .name = "gone" }}, &functions);
+    try testing.expectEqual(.too_old, ageOf(try std.mem.concat(arena, u8, &.{ text, try by_use.reportText(arena, &gone, .{}) })));
 }

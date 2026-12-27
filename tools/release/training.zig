@@ -20,6 +20,12 @@
 //!
 //! Every process that a group starts leaves its counters in the group's
 //! directory (counted_runtime.zig).
+//!
+//! Beside them the program is opened once with nothing and once with each page of
+//! `own`, and stays open as a client of its servers has it; it reads one of the
+//! documents as HTML and as Markdown, and each session of `agent` is held once
+//! more: for the list of what runs when (by_use.zig), `lists`. Those processes
+//! count nothing.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -41,7 +47,15 @@ pub const Options = struct {
     work: []const u8,
     at_once: usize,
     environ: *const std.process.Environ.Map,
+    /// The program that runs another one and writes the names of the functions
+    /// that ran (`counted_profile calls`); null where there is no such thing.
+    calls: ?[]const u8 = null,
 };
+
+/// The directory in `work` that gets those names, a file for each run, and the
+/// file of the one with no page.
+pub const lists = "calls";
+pub const at_rest = "at-rest";
 
 pub const groups = [_][]const u8{ "own", "agent", "todomvc", "wpt" };
 
@@ -68,6 +82,20 @@ pub fn run(gpa: Allocator, arena: Allocator, io: Io, options: Options) !void {
         for ([_][]const []const u8{ &.{"--html-dump=html,links"}, &.{"--html-dump=markdown"}, &.{ "--html-dump=markdown", "--html-markdown-mode=fit" } }) |dump|
             try runner.jobs.append(arena, .{ .group = "own", .what = document.name, .kind = .{ .page = .{ .urls = url, .dump = dump } } });
         try runner.jobs.append(arena, .{ .group = "agent", .what = document.name, .kind = .{ .session = url[0] } });
+    }
+    if (options.calls != null) {
+        try Io.Dir.cwd().createDirPath(io, try std.fs.path.join(arena, &.{ options.work, lists }));
+        try runner.jobs.append(arena, .{ .group = lists, .what = at_rest, .kind = .{ .open = "about:blank" } });
+        for (try htmlFiles(arena, io, options.pages)) |name| try runner.jobs.append(arena, .{ .group = lists, .what = name, .kind = .{ .open = (try urls(arena, own.port(), &.{name}))[0] } });
+        for (documents) |document| {
+            const url = (try urls(arena, own.port(), &.{document.name}))[0];
+            try runner.jobs.append(arena, .{ .group = lists, .what = document.name, .kind = .{ .open = url } });
+            try runner.jobs.append(arena, .{ .group = lists, .what = try std.fmt.allocPrint(arena, "session-{s}", .{document.name}), .kind = .{ .session = url } });
+        }
+        for ([_][]const u8{ "html,links", "markdown" }) |form| try runner.jobs.append(arena, .{ .group = lists, .what = try std.fmt.allocPrint(arena, "dump-{s}", .{form}), .kind = .{ .page = .{
+            .urls = try urls(arena, own.port(), &.{documents[0].name}),
+            .dump = &.{try std.fmt.allocPrint(arena, "--html-dump={s}", .{form})},
+        } } });
     }
 
     const list = try Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(arena, &.{ options.pages, "wpt.txt" }), arena, .limited(1 << 20));
@@ -142,6 +170,8 @@ const Job = struct {
         },
         /// An agent's session on this page.
         session: []const u8,
+        /// The program with this page in it, until it rests.
+        open: []const u8,
     },
 };
 
@@ -177,14 +207,31 @@ const Runner = struct {
 
     /// What went wrong with `job`, the `i`th, or null.
     fn runOne(self: *Runner, arena: Allocator, job: Job, i: usize) !?[]const u8 {
+        // What starts the program, and where its counters go: for a list
+        // nowhere, and what starts it sees what is called.
+        const listed = std.mem.eql(u8, job.group, lists);
+        const starts: []const []const u8 = if (listed) try self.callsOf(arena, job.what, if (job.kind == .open) 3_000 else 60_000) else &.{self.options.program};
+        const group: ?[]const u8 = if (listed) null else job.group;
+        const err_path = try std.fmt.allocPrint(arena, "{s}/{d}.err", .{ self.options.work, i });
+        defer Io.Dir.cwd().deleteFile(self.io, err_path) catch {};
         switch (job.kind) {
             .session => |url| {
-                var environ = try self.environOf(arena, job.group);
-                return try session(arena, self.io, self.options.program, &environ, url);
+                var environ = try self.environOf(arena, group);
+                return try session(arena, self.io, starts, &environ, url);
+            },
+            .open => |url| {
+                const home = try std.fmt.allocPrint(arena, "{s}/{d}.home", .{ self.options.work, i });
+                defer Io.Dir.cwd().deleteTree(self.io, home) catch {};
+                var argv: std.ArrayList([]const u8) = .empty;
+                try argv.appendSlice(arena, starts);
+                try argv.appendSlice(arena, &.{ "--remote-debugging-port=0", "--mcp-port=0", try std.fmt.allocPrint(arena, "--user-data-dir={s}", .{home}), url });
+                const code = try self.finish(arena, argv.items, null, null, err_path);
+                return if (code == 0) null else try self.lastWordsOf(arena, code, err_path);
             },
             .page => |page| {
                 var argv: std.ArrayList([]const u8) = .empty;
-                try argv.appendSlice(arena, &.{ self.options.program, "--isolated" });
+                try argv.appendSlice(arena, starts);
+                try argv.append(arena, "--isolated");
                 try argv.appendSlice(arena, page.dump);
                 if (page.done) |selector| try argv.append(arena, try std.fmt.allocPrint(arena, "--wait-selector={s}", .{selector}));
                 try argv.append(arena, try std.fmt.allocPrint(arena, "--timeout={d}", .{page.give_up_ms}));
@@ -192,14 +239,31 @@ const Runner = struct {
                 // What the program prints is part of what it does, and only a
                 // page of our own says there how it went.
                 const out_path = try std.fmt.allocPrint(arena, "{s}/{d}.out", .{ self.options.work, i });
-                const err_path = try std.fmt.allocPrint(arena, "{s}/{d}.err", .{ self.options.work, i });
-                defer for ([_][]const u8{ out_path, err_path }) |path| Io.Dir.cwd().deleteFile(self.io, path) catch {};
+                defer Io.Dir.cwd().deleteFile(self.io, out_path) catch {};
                 const says = std.mem.eql(u8, job.group, "own") and page.done != null;
-                const code = try self.finish(arena, argv.items, job.group, if (says) out_path else null, err_path);
-                if (code != 0) return try std.fmt.allocPrint(arena, "exit {d}: {s}", .{ code, lastOf(try Io.Dir.cwd().readFileAlloc(self.io, err_path, arena, .limited(1 << 30))) });
+                const code = try self.finish(arena, argv.items, group, if (says) out_path else null, err_path);
+                if (code != 0) return try self.lastWordsOf(arena, code, err_path);
                 return if (says) try saidByPage(arena, try Io.Dir.cwd().readFileAlloc(self.io, out_path, arena, .limited(1 << 30))) else null;
             },
         }
+    }
+
+    fn lastWordsOf(self: *Runner, arena: Allocator, code: u8, err_path: []const u8) ![]const u8 {
+        return std.fmt.allocPrint(arena, "exit {d}: {s}", .{ code, lastOf(try Io.Dir.cwd().readFileAlloc(self.io, err_path, arena, .limited(1 << 30))) });
+    }
+
+    /// The words before the program's arguments that have the names of what
+    /// ran in it written to the file `what`. It is ended when it has been at
+    /// rest for so long: an agent may take its time.
+    fn callsOf(self: *Runner, arena: Allocator, what: []const u8, quiet_ms: u32) ![]const []const u8 {
+        return try arena.dupe([]const u8, &.{
+            self.options.calls.?,
+            "calls",
+            try std.fmt.allocPrint(arena, "--program={s}", .{self.options.program}),
+            try std.fmt.allocPrint(arena, "--out={s}/{s}/{s}", .{ self.options.work, lists, what }),
+            try std.fmt.allocPrint(arena, "--quiet-ms={d}", .{quiet_ms}),
+            "--",
+        });
     }
 
     fn environOf(self: *Runner, arena: Allocator, group: ?[]const u8) !std.process.Environ.Map {
@@ -262,10 +326,10 @@ fn saidByPage(arena: Allocator, html: []const u8) !?[]const u8 {
 }
 
 /// A session over MCP on standard input and output, as an agent holds one with
-/// `url`: what went wrong, or null.
-fn session(arena: Allocator, io: Io, program: []const u8, environ: *std.process.Environ.Map, url: []const u8) !?[]const u8 {
+/// `url`: what went wrong, or null. `program` is what starts the program.
+fn session(arena: Allocator, io: Io, program: []const []const u8, environ: *std.process.Environ.Map, url: []const u8) !?[]const u8 {
     var child = try std.process.spawn(io, .{
-        .argv = &.{ program, "--mcp", "--isolated", "--no-startup-window", "--no-page-id-routing" },
+        .argv = try std.mem.concat(arena, []const u8, &.{ program, &.{ "--mcp", "--isolated", "--no-startup-window", "--no-page-id-routing" } }),
         .environ_map = environ,
         .stdin = .pipe,
         .stdout = .pipe,

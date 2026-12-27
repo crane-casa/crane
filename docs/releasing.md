@@ -324,6 +324,10 @@ The release crane is optimized with a count of how often each block of its own c
 
 **What it is recorded on.** The pages of [`tests/profile`](../tests/profile/README.md), the TodoMVC apps of the framework matrix, and a list of web platform tests. None of them is a page of the performance suite, so a published figure is what a page gets that nobody trained on.
 
+**What a Linux profile says besides: which functions run when** (GitHub #1704). From its start until it rests, its servers waiting for a client, the release crane runs some 4,000 of its 137,000 functions, 7 MB of 90. The linker had them all over the program. The system maps 64 KB of a file around each page that a process touches, so a browser that did nothing held 27 MB of its code in memory. The profile ends in a list of the functions that run until the program rests, of those that run while most of the training pages are open, and of those that run with some, the engine's and the C libraries' among them. The optimizer's step marks them in what the last link takes ([`by_use.zig`](../tools/release/by_use.zig)), and a linker script of three lines puts them in front, in that order. No function is another one for it.
+
+`record-profile` makes the list as well: it opens the recording program with nothing, with each page of `tests/profile` and with an agent's session, and sees which functions are called at all ([`first_calls.zig`](../tools/release/first_calls.zig)). macOS has no such list: Zig's linker for it takes no script, and what macOS says that a process holds leaves out the pages that it has from a file. To see what a program holds: `crane --remote-debugging-port=0 --mcp-port=0`, and the line of its file that is `r-xp` in `/proc/<pid>/smaps`.
+
 **Recording one**, on a host that runs the target's programs, from the commit it is for, with the flags that the release tool gives the target's build ([`tools/release/targets.zig`](../tools/release/targets.zig) `zigArgs`):
 
 ```bash
@@ -391,6 +395,8 @@ The nightly says each night how old the list is, and raises an ALERT when it is 
 - A cookie for a whole domain that is a public suffix now is sent to nobody. It stays in the profile until it runs out.
 - A partitioned cookie is of the site at the top, and is not found under another one.
 
+The last lines are of the list of what runs when: how many of its functions the program has, and how much of its code stands in front. **A list is old when the engine is another one**, whose functions have other names, and it grows old as Crane changes, more slowly than the counts do: it asks for a function's name, not for its shape. Below 75 % the report says `THE LIST IS TOO OLD`, and `check-counted-profile` fails. Until the profile is recorded again the program is laid out by what the list still knows, which costs memory and nothing else. With a profile that has no list the report says that there is none.
+
 ### The release notes
 
 A release's are its section of CHANGELOG.md ([above](#readme-changelog-and-crane-www)). A nightly's "## Changes since <previous>" section is built at publish time ([`tools/release/changes.zig`](../tools/release/changes.zig), `render`) from the first-parent commits of the window, and the notes are the merge commits' own trailers, written by the integrator at merge time ([docs/agents/working-on-crane.md](agents/working-on-crane.md), "The release note on every merge"):
@@ -443,7 +449,7 @@ The nightly of 2026-12-26 (5789253c5), with 104 GB free on the Linux host when i
 
 It was published after 49 minutes, and held the Linux host for 41 of them and the Mac for 46. Beside the lanes' builds the same work took 93 minutes on 2026-12-25 (a dry run of dd86baa82). One build after another, as it was until that day, the nightly held the Linux host for 2 hours 16 minutes and the Mac for 79, and the night before the Linux host for 3 hours 34.
 
-What is kept free is at least a twentieth more than the most that a build of its kind has held in any run (`tests/release/targets_test.zig` has the most of each). The same build holds more on one day than on another: the macos-x86_64 library took 13,309 MB, 16,904 MB and 14,843 MB in three runs of 2026-12-25 and 12-26.
+What is kept free is at least a twentieth more than the most that a build of its kind has held in any run (`tests/release/targets_test.zig` has the most of each). The same build holds more on one day than on another: the macos-x86_64 library took 13,309 MB, 16,904 MB and 14,843 MB in three runs of 2026-12-25 and 12-26. The two Linux programs held 38,774 MB (x86_64) and 47,618 MB (arm64) in a dry run later on 2026-12-26, and the arm64 one 53,115 MB in a build on an arm64 host, so 42 and 55 GB are kept free for them now.
 
 ### Dry runs keep their assets apart
 

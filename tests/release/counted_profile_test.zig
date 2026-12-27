@@ -16,6 +16,33 @@ const report = fixtures.counted_report;
 const edited_report = fixtures.counted_edited_report;
 const program = fixtures.counted_program;
 
+/// Where a program's file has the section `name`: its first address, and the
+/// first behind it. Null: it has none.
+fn sectionOf(file: []const u8, name: []const u8) !?[2]u64 {
+    const head = std.mem.bytesToValue(std.elf.Elf64_Ehdr, file[0..@sizeOf(std.elf.Elf64_Ehdr)]);
+    const sections = std.mem.bytesAsSlice(std.elf.Elf64_Shdr, file[head.e_shoff..][0 .. @as(usize, head.e_shnum) * @sizeOf(std.elf.Elf64_Shdr)]);
+    const names = file[sections[head.e_shstrndx].sh_offset..];
+    for (sections) |section| {
+        if (std.mem.eql(u8, std.mem.sliceTo(names[section.sh_name..], 0), name)) return .{ section.sh_addr, section.sh_addr + section.sh_size };
+    }
+    return null;
+}
+
+/// The address of the function `name` in a program's file.
+fn functionAt(file: []const u8, name: []const u8) !u64 {
+    const head = std.mem.bytesToValue(std.elf.Elf64_Ehdr, file[0..@sizeOf(std.elf.Elf64_Ehdr)]);
+    const sections = std.mem.bytesAsSlice(std.elf.Elf64_Shdr, file[head.e_shoff..][0 .. @as(usize, head.e_shnum) * @sizeOf(std.elf.Elf64_Shdr)]);
+    for (sections) |section| {
+        if (section.sh_type != std.elf.SHT_SYMTAB) continue;
+        const names = file[sections[section.sh_link].sh_offset..];
+        for (std.mem.bytesAsSlice(std.elf.Elf64_Sym, file[section.sh_offset..][0..section.sh_size])) |symbol| {
+            if (symbol.st_type() == std.elf.STT_FUNC and std.mem.eql(u8, std.mem.sliceTo(names[symbol.st_name..], 0), name)) return symbol.st_value;
+        }
+    }
+    std.debug.print("the program has no function {s}\n", .{name});
+    return error.NoSuchFunction;
+}
+
 fn read(arena: std.mem.Allocator, path: []const u8) ![]const u8 {
     if (path.len == 0) return error.SkipZigTest;
     return std.Io.Dir.cwd().readFileAlloc(testing.io, path, arena, .limited(16 << 20));
@@ -105,4 +132,27 @@ test "a library's C code calls a function that the program hides, and hands over
     var sum: u64 = 0;
     for (0..1000) |i| sum += i * (i % 3);
     try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "{d} 999\n", .{sum}), ran.stdout);
+}
+
+test "what a program runs until it rests stands in front, then what it runs with a page (GitHub #1704)" {
+    // A Mac's program is laid out by another linker.
+    if (program.len == 0 or @import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const file = try std.Io.Dir.cwd().readFileAlloc(testing.io, program, state.allocator(), .limited(64 << 20));
+    const start = try sectionOf(file, ".text.start") orelse return error.NothingStandsInFront;
+    const often = try sectionOf(file, ".text.often") orelse return error.NoPageStandsBehindIt;
+    const rest = (try sectionOf(file, ".text")).?;
+    try testing.expect(start[1] <= often[0] and often[1] <= rest[0]);
+    // It sums until it rests, and calls its library with a page alone.
+    const sum = try functionAt(file, "counted_program.sumOf");
+    try testing.expect(start[0] <= sum and sum < start[1]);
+    const step = try functionAt(file, "counted_step");
+    try testing.expect(often[0] <= step and step < often[1]);
+    // The C function that it calls there is a library's, and goes with it.
+    const library = try functionAt(file, "counted_library");
+    try testing.expect(often[0] <= library and library < often[1]);
+    // What no run called stays where the linker puts it.
+    const unasked = try functionAt(file, "counted_program.unasked");
+    try testing.expect(rest[0] <= unasked and unasked < rest[1]);
 }

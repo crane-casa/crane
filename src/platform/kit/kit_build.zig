@@ -185,6 +185,15 @@ pub fn linkTimeParts(target: std.Target) u8 {
     return if (target.ofmt == .macho) 1 else 8;
 }
 
+/// Whether the last link of a program for `target` puts its functions in the
+/// order of their use, by the list in its counted profile
+/// (tools/release/by_use.zig, GitHub #1704). Zig's Mach-O linker takes no
+/// script; and what macOS says that a process holds leaves out the pages that
+/// it shares with a file.
+pub fn arrangesByUse(target: std.Target) bool {
+    return target.ofmt == .elf;
+}
+
 /// A program `optimizeAtLink` optimizes.
 pub const LinkedCode = struct {
     name: []const u8,
@@ -261,6 +270,13 @@ pub const Optimized = struct {
     /// Of the program that a profile is recorded in: its functions' names, one
     /// a line.
     functions: ?std.Build.LazyPath = null,
+    /// `LinkedCode.archives`, in their order, for the last link: with a profile,
+    /// copies in which the functions that it lists by their use are marked, as
+    /// they are in `objects` (GitHub #1704). Null: the last link takes the
+    /// archives themselves.
+    archives: ?[]const std.Build.LazyPath = null,
+    /// The linker's script that puts the marked functions in front.
+    script: ?std.Build.LazyPath = null,
 };
 
 /// The machine code of a program optimized as a whole (`linkTimeOptimization`),
@@ -284,6 +300,10 @@ pub const Optimized = struct {
 /// On every system the tool then reads the objects, and fails the build when one
 /// shows the last link a function that the optimizer took for the program's own
 /// under a name that a library uses or has (GitHub #1394).
+///
+/// A profile also says what of the program runs until it rests and what while
+/// pages are open. The tool marks that in the objects and in copies of the
+/// archives, and the last link puts it in front (`arrangesByUse`).
 pub fn optimizeAtLink(b: *std.Build, linked: LinkedCode) Optimized {
     var made: Optimized = .{ .objects = &.{} };
     const macho = linked.target.ofmt == .macho;
@@ -304,6 +324,12 @@ pub fn optimizeAtLink(b: *std.Build, linked: LinkedCode) Optimized {
     if (macho) run.addArg("--format=macho");
     _ = run.addPrefixedOutputFileArg("--taken=", b.fmt("{s}.taken", .{linked.name}));
     for (linked.archives) |file| run.addPrefixedFileArg("--library=", file);
+    if (linked.counts == .profile and arrangesByUse(linked.target)) {
+        const arranged = b.allocator.alloc(std.Build.LazyPath, linked.archives.len) catch @panic("OOM");
+        for (arranged, 0..) |*file, i| file.* = run.addPrefixedOutputFileArg("--arranged=", b.fmt("{s}-library-{d}.a", .{ linked.name, i }));
+        made.archives = arranged;
+        made.script = b.path("tools/release/by_use.ld");
+    }
     run.addArg("--");
     run.addFileArg(.zig_exe);
     run.addArgs(&.{ "ld.lld", "--lto-O3", "-O3", "--disable-verify" });
