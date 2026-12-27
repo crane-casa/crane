@@ -12,6 +12,8 @@
 - The boxes that stay were looked up by their node, one table read each. They stand in the order of the nodes, so the next one is the one after the last.
 - 37.0 M instructions now. With floats the same page went from 150.3 M to 85.1 M: each float was placed by a look at every float before it, and CSS 2 9.5.1 rule 5 (a float is never higher than an earlier one) makes them a line that only goes down.
 
+**Again** (2026-12-26, GitHub #1834): each rule of a sheet that changes was asked whether it names a resource, whether it animates, whether it sets the sides of a scroll snap. A fourth question, whether an element remembers its size, was written as the third one had been, a walk of its own over the declarations and a scan of its own over the sheet's text, and nine rows of the suite cost 3 to 17 % more. None of the walks was slow. Now a table says for each property and each kind of value which of the four it can answer with yes, and one look asks them all; the next question is a bit in that table. A new question that is a copy of its neighbour is the moment to join the two.
+
 **Fix**:
 1. Count how often one pass asks for the same thing of one row, before making the asking cheaper. Put that count in a test: it does not move with the machine.
 2. Keep the answer where the pass keeps its scratch, and end it with the pass.

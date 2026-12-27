@@ -1212,7 +1212,7 @@ const Collector = struct {
     /// takes the whole chain (`enterChain`, out of line).
     inline fn enter(self: *Collector, node: *NodeBase, parent_index: ?usize, comptime reads: Reads) !void {
         const bounded = reads == .bounded;
-        var style: Style = switch (reads) {
+        const style: Style = switch (reads) {
             // GitHub #598: from its node, its instance not asked.
             .unprepared => style: {
                 const facts = self.styles.?.textFacts(node) orelse return error.NotProven;
@@ -1231,13 +1231,8 @@ const Collector = struct {
         // Steps 1-3: a display:none subtree has no rendered descendants.
         if (style.facts.box == .none) return;
         const data = self.elements.?.viewOf(node);
-        const kind = kind: {
-            const named = kindAt(node, data.name);
-            if (named != .legend) break :kind named;
-            // The rendered legend of a fieldset is a block, whatever its style says.
-            if (!style.facts.block and style.facts.box != .contents and dom.style.rendered_legend.isRendered(node)) style.facts = style.facts.blockified();
-            break :kind .other;
-        };
+        // (A legend takes the whole chain: one that is asked for here is one value more in this loop, and the node goes to the stack for it.)
+        const kind = kindAt(node, data.name);
         const facts = style.facts;
         if (kind == .audio and !dom.element_data.hasAttribute(data, "controls")) return;
         if (bounded) self.current_span = self.range.?.boundarySpan(node, false);
@@ -1352,7 +1347,15 @@ const Collector = struct {
 
     /// `enter` for an element the ordinary path does not decide: its frame
     /// (the last) made, its table and row copied from its parent's.
-    noinline fn enterChain(self: *Collector, node: *NodeBase, style: Style, data: dom.element_data.View, kind: Kind, parent_index: ?usize, own_index: u32, comptime bounded: bool) !void {
+    noinline fn enterChain(self: *Collector, node: *NodeBase, own_style: Style, data: dom.element_data.View, named: Kind, parent_index: ?usize, own_index: u32, comptime bounded: bool) !void {
+        var style = own_style;
+        var kind = named;
+        if (named == .legend) {
+            // The rendered legend of a fieldset is a block, whatever its style says. Otherwise a legend is as any other element.
+            kind = .other;
+            if (!style.facts.block and style.facts.box != .contents and dom.style.rendered_legend.isRendered(node)) style.facts = style.facts.blockified();
+            self.frames.items[own_index].style = style;
+        }
         const element = instanceOf(node) orelse {
             self.frames.items.len -= 1;
             return;

@@ -5,6 +5,7 @@
 //! uses it at once or copies it into the pass's scratch.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const platform = @import("platform");
 
 const LayoutNode = platform.LayoutNode;
@@ -20,8 +21,14 @@ pub const Reader = struct {
     /// The flat-tree children of `node` (pseudo-elements' boxes included),
     /// in the scratch.
     pub fn children(self: Reader, node: LayoutNode) Allocator.Error![]const LayoutNode {
+        // (The declaration alone, as in `block.layoutBlockLevel`: 512 bytes a call, where most nodes have a child or two. What is read of them the source wrote before: as many as it answers.)
+        @setRuntimeSafety(builtin.mode == .debug);
         var buffer: [64]LayoutNode = undefined;
-        const count = self.source.children(self.source.context, node, &buffer, buffer.len);
+        return self.childrenWith(&buffer, node);
+    }
+
+    fn childrenWith(self: Reader, buffer: *[64]LayoutNode, node: LayoutNode) Allocator.Error![]const LayoutNode {
+        const count = self.source.children(self.source.context, node, buffer, buffer.len);
         if (count <= buffer.len) return try self.scratch.dupe(LayoutNode, buffer[0..count]);
         const list = try self.scratch.alloc(LayoutNode, count);
         const again = self.source.children(self.source.context, node, list.ptr, count);

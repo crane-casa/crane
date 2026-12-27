@@ -93,6 +93,39 @@ const without_average: std.StaticStringMap(void) = .initComptime(.{
 });
 
 /// A face at a size: what a run is measured with.
+/// `@round`, which is a call of some seventy instructions where the processor is any x86-64 (its own instruction came with SSE4.1): a line asks for
+/// twenty such numbers (GitHub #1834). What is added to 2^52 has no place left for a fraction, and is rounded as every sum is, a half to the even
+/// neighbour; `@round` has it away from zero.
+fn rounded(x: f64) f64 {
+    const whole_from = 1 << 52;
+    const size = @abs(x);
+    // (Larger ones are whole, and what is no number stays none.)
+    if (!(size < whole_from)) return x;
+    const nearest = (size + whole_from) - whole_from;
+    return std.math.copysign(if (size - nearest == 0.5) nearest + 1 else nearest, x);
+}
+
+test "a number is rounded as @round does it" {
+    for ([_]f64{ 0, 0.5, 0.49999999999999994, 0.5000000000000001, 1, 1.5, 2.5, 3.4999999999999996, 1e15 + 0.5, 4503599627370495.5, 4503599627370496, 9007199254740992, 1e300, std.math.inf(f64), std.math.floatMin(f64), std.math.floatTrueMin(f64) }) |size| {
+        for ([_]f64{ size, -size }) |x| try testing.expectEqual(@as(u64, @bitCast(@round(x))), @as(u64, @bitCast(rounded(x))));
+    }
+    try testing.expect(std.math.isNan(rounded(std.math.nan(f64))));
+    var prng = std.Random.DefaultPrng.init(testing.random_seed);
+    const random = prng.random();
+    for (0..100_000) |i| {
+        // Any number that a line may have, halves and what is right beside them, and any at all.
+        const x: f64 = switch (i % 4) {
+            0 => random.float(f64) * 100_000,
+            1 => @as(f64, @floatFromInt(random.int(u32))) / 2,
+            2 => std.math.nextAfter(f64, @as(f64, @floatFromInt(random.int(u32))) / 2, if (random.boolean()) 0 else 1e18),
+            else => @bitCast(random.int(u64)),
+        };
+        if (std.math.isNan(x)) continue;
+        errdefer std.debug.print("{d}\n", .{x});
+        try testing.expectEqual(@as(u64, @bitCast(@round(x))), @as(u64, @bitCast(rounded(x))));
+    }
+}
+
 pub const Font = struct {
     face: *const Face,
     size: f64,
@@ -144,16 +177,16 @@ pub const Font = struct {
     /// To a 4096th of a px. What a font of 2048 units an em says at a whole size stands as it is then, and so does its half, and every sum of such numbers is
     /// exact: letters as high as their line stand at its top and not a hair beside it, in a font of 1000 units too, whose tenths no sum has.
     fn exact(length: f64) f64 {
-        return @round(length * 4096) / 4096;
+        return rounded(length * 4096) / 4096;
     }
 
     /// The two in whole px, each by itself: as high as a line of the letters alone, without the gap that the font wants between two lines.
     pub fn wholeAscent(self: Font) f64 {
-        return @round(self.face.ascent * self.size / units_per_em);
+        return rounded(self.face.ascent * self.size / units_per_em);
     }
 
     pub fn wholeDescent(self: Font) f64 {
-        return @round(self.face.descent * self.size / units_per_em);
+        return rounded(self.face.descent * self.size / units_per_em);
     }
 
     /// How much of the em is over the baseline (CSS Inline 3 A.1): "the ascent and descent are both proportionally augmented or reduced to add up to
@@ -170,7 +203,7 @@ pub const Font = struct {
     /// `line-height: normal`: what the font wants, each part of it in whole px. So in Chrome 160 and in WebKit (Blink's and WebKit's `lineSpacing`); Firefox 162
     /// has it to a 60th of a px.
     pub fn normalLineHeight(self: Font) f64 {
-        return self.wholeAscent() + self.wholeDescent() + @round(self.face.line_gap * self.size / units_per_em);
+        return self.wholeAscent() + self.wholeDescent() + rounded(self.face.line_gap * self.size / units_per_em);
     }
 
     /// How wide an average character is, in whole px where that is more, and the
@@ -185,7 +218,7 @@ pub const Font = struct {
         if (!begins_with_own and countsZeros(style.family())) return .{ self.ofFace(@floatFromInt(self.face.advances['0' - 0x20])), 0 };
         const average = self.ofFace(self.face.average);
         const widest = self.face.widest orelse return .{ average, 0 };
-        return .{ @max(average, @round(average)), @round(self.ofFace(widest)) };
+        return .{ @max(average, rounded(average)), rounded(self.ofFace(widest)) };
     }
 
     /// `units` of the face at the size that FreeType gives it, in 64ths of a px: 13.3333 px is 13.328.
