@@ -1801,14 +1801,19 @@ pub fn BoundedStdHandler(comptime deadline_s: u32) type {
 /// loaded, in the words of an entry's `Images:` line: std writes each frame's address
 /// as it is in memory, and in a program without debug information (-Dstrip-programs)
 /// nothing more. tools/crash_lines.zig reads the two with a build that has the names.
-/// Every program writes it: one with debug information has the same code (GitHub #1453).
-/// No loader's lock is taken, and nothing is allocated.
+/// Every program writes it (GitHub #1453). Nothing is allocated.
 fn writeLoadedAt() void {
     if (comptime !(is_darwin or is_linux)) return;
-    var image: Image = .{ .start = std.process.getBaseAddress(), .format = native_format };
+    var image: Image = .{ .start = 0, .format = native_format };
     if (comptime is_darwin) {
-        image = machoImage(image.start, image.start) orelse image;
+        // Not std.process.getBaseAddress: in a program whose code LLVM makes, the header
+        // that it names is a placeholder of std's own, somewhere in the program's data.
+        // The loader is asked, as std's trace after this line asks it for every frame.
+        var info: std.c.dl_info = undefined;
+        if (std.c.dladdr(&writeLoadedAt, &info) == 0) return;
+        image = machoImage(@intFromPtr(info.fbase), @intFromPtr(&writeLoadedAt)) orelse return;
     } else {
+        image.start = std.process.getBaseAddress();
         const segments = std.posix.getSelfPhdrs();
         const first: usize = for (segments) |segment| {
             if (segment.type == .LOAD) break @intCast(segment.vaddr);
