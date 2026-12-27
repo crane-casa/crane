@@ -87,8 +87,8 @@ pub fn within(shape: dl.RoundRect, by: Sides) dl.RoundRect {
     return out;
 }
 
-/// The edge outside of `shape`, `by` from it (Backgrounds 3 7.1.1, for a shadow's spread and an outline): the corners get rounder by as much, and one that was
-/// hardly round by less ("the proportion of the outward side's corner radius ... 1 + (r-1)^3"), so that a sharp corner stays one.
+/// The edge outside of `shape`, `by` from it (for a shadow's spread, an outline and a margin): the corners get rounder by as much, and one that is hardly round by less, so that a sharp corner stays
+/// one. (Borders 4 3.3.1, "outset-adjusted border radius", which counts how much of the box is round too: a circle's shadow is a circle, however small the circle is.)
 pub fn around(shape: dl.RoundRect, by: f64) dl.RoundRect {
     if (by == 0) return shape;
     if (by < 0) return within(shape, @splat(-by));
@@ -96,15 +96,19 @@ pub fn around(shape: dl.RoundRect, by: f64) dl.RoundRect {
     if (!shape.isRound()) return out;
     for (&out.radii, shape.radii) |*radius, own| {
         if (own.x <= 0 or own.y <= 0) continue;
-        radius.* = .{ .x = grown(own.x, by), .y = grown(own.y, by) };
+        // "Let coverage be 2 * min(corner radius's width / edge's width, corner radius's height / edge's height)."
+        const coverage = 2 * @min(@as(f64, own.x) / shape.rect.width, @as(f64, own.y) / shape.rect.height);
+        radius.* = .{ .x = grown(own.x, by, coverage), .y = grown(own.y, by, coverage) };
     }
     return fitted(out);
 }
 
-fn grown(radius: f32, by: f64) f32 {
-    const ratio = @as(f64, radius) / by;
-    const share = if (ratio >= 1) 1 else 1 + std.math.pow(f64, ratio - 1, 3);
-    return @floatCast(@as(f64, radius) + by * share);
+/// "If radius is greater than outset, or coverage is greater than 1, then return radius + outset. Let ratio be radius / outset. Return radius + outset * (1 - (1 - ratio)^3 * (1 - coverage^3))."
+fn grown(radius: f32, by: f64, coverage: f64) f32 {
+    const own: f64 = radius;
+    if (own > by or coverage > 1) return @floatCast(own + by);
+    const rest = 1 - own / by;
+    return @floatCast(own + by * (1 - rest * rest * rest * (1 - coverage * coverage * coverage)));
 }
 
 /// `shape` with its corners made smaller where two have no room beside one another (Backgrounds 3 5.5).

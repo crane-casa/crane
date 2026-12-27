@@ -201,6 +201,7 @@ pub const Player = struct {
     /// The pixels that a pattern has in `box`.
     fn tilesOf(self: *Player, pattern: *const dl.Pattern, box: Box) Allocator.Error!Tiles {
         const matrix = self.canvas.now.matrix.multiply(&.of(pattern.matrix));
+        if (try self.asPicture(pattern, &matrix, box)) |own| return .{ .pixels = own, .box = box, .repeats = false };
         if (matrix.keepsRectangles() and matrix.m[1] == 0) {
             const across: ?Period = .of(@abs(matrix.m[0]) * pattern.step.x, box.width());
             const down: ?Period = .of(@abs(matrix.m[4]) * pattern.step.y, box.height());
@@ -217,6 +218,45 @@ pub const Player = struct {
             }
         }
         return .{ .pixels = try self.eachTile(pattern, &matrix, box), .box = box, .repeats = false };
+    }
+
+    /// A pattern of nothing but a picture that stands beside itself, where its edges are between the pixels: it is read there as if it went on, so that no edge is seen. Null: it is another one,
+    /// or on whole pixels, where each by itself is the same.
+    fn asPicture(self: *Player, pattern: *const dl.Pattern, matrix: *const Matrix, box: Box) Allocator.Error!?pixels.Pixels {
+        const tile = &pattern.tile;
+        const step = &pattern.step;
+        const commands = self.list.commandsOf(pattern.commands);
+        if (commands.len != 1 or !(tile.width > 0 and tile.height > 0) or (step.x == 0 and step.y == 0)) return null;
+        const image = switch (self.list.item(commands[0])) {
+            .image => |image| image,
+            else => return null,
+        };
+        const near = struct {
+            fn near(a: f64, b: f64) bool {
+                return @abs(a - b) <= 1e-4 * @max(1, @abs(b));
+            }
+        }.near;
+        if (!near(image.target.x, tile.x) or !near(image.target.y, tile.y) or !near(image.target.width, tile.width) or !near(image.target.height, tile.height)) return null;
+        if ((step.x != 0 and !near(step.x, tile.width)) or (step.y != 0 and !near(step.y, tile.height))) return null;
+        const first = matrix.apply(.{ .x = tile.x, .y = tile.y });
+        const last = matrix.apply(.{ .x = @as(f64, tile.x) + tile.width, .y = @as(f64, tile.y) + tile.height });
+        if (matrix.keepsRectangles()) for ([_]f64{ first.x, first.y, last.x, last.y }) |edge| {
+            if (@abs(edge - @round(edge)) > 1.0 / 256.0) break;
+        } else return null;
+        const canvas = self.canvas;
+        const source: pictures.Source = .of(&self.list.images[image.image], image.source);
+        if (!(source.part.width > 0 and source.part.height > 0)) return null;
+        const across = tile.width / source.part.width;
+        const down = tile.height / source.part.height;
+        try canvas.beginSheet(box, matrix);
+        try canvas.fillAll(box, .{ .picture = .{
+            .of = source,
+            .matrix = .{ .a = across, .b = 0, .c = 0, .d = down, .e = tile.x - source.part.x * across, .f = tile.y - source.part.y * down },
+            .repeats = .{ step.x != 0, step.y != 0 },
+            .sampling = image.sampling,
+            .alpha = image.opacity,
+        } });
+        return canvas.endSheet();
     }
 
     /// After how many pixels, all of them whole, tiles stand on the pixels as they did.
