@@ -5,7 +5,7 @@
    the compiler and the C library bring themselves, where the program begins and
    how it copies memory: no file that is marked has it, and every program runs it. */
 SECTIONS {
-  .text.start : { INPUT_SECTION_FLAGS(0x400000 & !0x800000 & !0x2000000 & !0x4000000) *(.text .text.*) *compiler_rt*(.text .text.*) *crt1.o(.text) }
+  .text.start : { INPUT_SECTION_FLAGS(0x400000 & !0x800000 & !0x2000000 & !0x4000000) *(.text .text.*) *compiler_rt*(.text .text.*) *crt?.o(.text) }
   .text.first : { INPUT_SECTION_FLAGS(!0x400000 & 0x800000 & !0x2000000 & !0x4000000) *(.text .text.*) }
   .text.client : { INPUT_SECTION_FLAGS(0x400000 & 0x800000 & !0x2000000 & !0x4000000) *(.text .text.*) }
   .text.visit : { INPUT_SECTION_FLAGS(!0x400000 & !0x800000 & 0x2000000 & !0x4000000) *(.text .text.*) }
