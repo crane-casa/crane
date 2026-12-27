@@ -7899,6 +7899,19 @@ pub fn build(b: *std.Build) void {
     b.step("line-break-tables", "Regenerate the pinned Unicode line breaking classes from local inputs").dependOn(&line_break_tables_run.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = line_break_tables_module }), "tools-line_break_tables", null).step);
 
+    // Which characters are a word, for the keys and the double click of a text: the same way.
+    const word_break_tables_module = b.createModule(.{
+        .root_source_file = b.path("tools/unicode/generate_word_break_tables.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const word_break_tables_run = b.addRunArtifact(b.addExecutable(.{ .name = "word_break_tables", .root_module = word_break_tables_module }));
+    word_break_tables_run.setCwd(b.path("."));
+    word_break_tables_run.has_side_effects = true;
+    word_break_tables_run.addPassthruArgs();
+    b.step("word-break-tables", "Regenerate the pinned Unicode word breaking classes from local inputs").dependOn(&word_break_tables_run.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = word_break_tables_module }), "tools-word_break_tables", null).step);
+
     // What the glyphs of the kit's faces cover: the same way, from font files.
     const font_ink_module = b.createModule(.{
         .root_source_file = b.path("tools/fonts/generate_font_ink.zig"),

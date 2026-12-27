@@ -234,6 +234,33 @@ fn dispatch(target: *Instance, event: *Instance) bool {
     return dom.fire_event.dispatchTrusted(target, event) catch true;
 }
 
+/// `dispatch` for the press of a button, its release, the click and the double click that those make: none of the user's comes to a disabled form control or option,
+/// nor to anything above one from what stands in it.
+///
+/// HTML 4.10.19.5 has it of the click alone: "A form control that is disabled must prevent any click events that are queued on the user interaction task source from
+/// being dispatched on the element". Chrome 160, Firefox 162 and Safari 27.3 have it of all four and end the event's path below the control, as whatwg/html#2368 and
+/// #5886 propose and WPT asks (html/semantics/disabled-elements/event-propagate-disabled.tentative.html, 256 of 256 in each): a page that listens for mousedown on a
+/// toolbar does nothing for a button of it that is disabled (GitHub #1721; docs/deviations.md). HTML 4.10.10 has the same words of a disabled option, which hears none
+/// of the four in Chrome and in Safari; in Firefox it hears them all.
+fn dispatchPress(target: *Instance, event: *Instance) bool {
+    const generation = runtime.SlabAllocator.generationOf(event);
+    defer event.releaseIfUnwrapped(generation);
+    if (endsPress(target)) return true;
+    return dom.fire_event.dispatchTrustedUpTo(target, event, &endsPress) catch true;
+}
+
+fn endsPress(at: *Instance) bool {
+    if (!isElement(at)) return false;
+    return form_associated.isDisabledControl(at) or (at.stateAs(interfaces.HTMLOptionElement.State) != null and @import("forms/options.zig").isDisabled(at));
+}
+
+/// Whether `event_type` is one that `dispatchPress` sends.
+fn isOfAPress(comptime event_type: []const u8) bool {
+    return comptime for ([_][]const u8{ "mousedown", "mouseup", "click", "dblclick" }) |each| {
+        if (std.mem.eql(u8, event_type, each)) break true;
+    } else false;
+}
+
 /// Whether a listener may cancel the `event_type` event that `target` is about
 /// to get. DOM 2.8 "Observing event listeners": "code dispatching an event is
 /// able to observe the absence of non-passive listeners, and use that to clear
@@ -334,7 +361,7 @@ pub fn fireMouseEvent(target: *Instance, comptime event_type: []const u8, modifi
         return true;
     };
     if (comptime isOfAMove(event_type)) dom.event_construction.setWhich(event, dom.event_construction.whichOfDown(pointer.buttons));
-    return dispatch(target, event);
+    return if (comptime isOfAPress(event_type)) dispatchPress(target, event) else dispatch(target, event);
 }
 
 /// Whether `event_type` is one of the three that Pointer Events 4, 3.3.12 adds to
@@ -385,6 +412,7 @@ fn firePointerEventOnly(target: *Instance, comptime event_type: []const u8, poin
         log.debug("{s} not fired: {}", .{ event_type, err });
         return true;
     };
+    if (comptime isOfAPress(event_type)) return dispatchPress(target, event);
     // Popover light dismiss is independent of preventDefault. Keep the
     // event alive through the activity: its target edge keeps target alive
     // when a dispatch listener removes it and collects wrappers.
@@ -1758,24 +1786,6 @@ fn textControlAncestor(node: *Instance) ?*Instance {
     return null;
 }
 
-/// Whether a click at `target` is one a disabled form control swallows: HTML
-/// 4.10.19.5, "A form control that is disabled must prevent any click events
-/// that are queued on the user interaction task source from being
-/// dispatched on the element" - the element, or a button's content.
-fn isInDisabledFormControl(target: *Instance) bool {
-    var current: ?*Instance = target;
-    while (current) |n| : (current = parentOf(n)) {
-        if (!isElement(n)) return false;
-        // HTML option disabledness also suppresses trusted clicks. An
-        // enabled option must still reach a disabled ancestor select.
-        if (n.stateAs(interfaces.HTMLOptionElement.State) != null and @import("forms/options.zig").isDisabled(n)) return true;
-        if (form_associated.isButton(n) or form_associated.isInput(n) or form_associated.isSelect(n) or form_associated.isTextArea(n)) {
-            return form_associated.isDisabled(n);
-        }
-    }
-    return false;
-}
-
 /// The nearest common inclusive ancestor of `a` and `b`, or null (different
 /// trees).
 fn commonAncestor(a: *Instance, b: *Instance) ?*Instance {
@@ -1882,7 +1892,6 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
         if (!isConnected(pressed) or nodeDocument(pressed) != nodeDocument(click_up)) return;
         break :blk commonAncestor(pressed, click_up) orelse return;
     };
-    if (isInDisabledFormControl(click_target)) return;
     // A press of click count 0 is no click: Blink dispatches click and
     // auxclick only while click_count_ > 0 (third_party/blink/renderer/
     // core/input/mouse_event_manager.cc DispatchMouseClickIfNeeded) - what
@@ -2552,7 +2561,7 @@ fn tap(point: *Pointer, modifiers: Modifiers) void {
     const target = liveTarget(point.touch_start) orelse return;
     if (!isConnected(target)) return;
     if (point.compatibility_suppressed) {
-        if (!isInDisabledFormControl(target)) _ = firePointerEventOnly(target, "click", point, modifiers, 0, 1, null);
+        _ = firePointerEventOnly(target, "click", point, modifiers, 0, 1, null);
         return;
     }
     legacyMouseMoveTo(point, target, modifiers);
@@ -2574,7 +2583,7 @@ fn tap(point: *Pointer, modifiers: Modifiers) void {
         // What was chosen in a list box (the rest is over for a tap: `mousedownDefaults`).
         if (selecting) |held| if (held == .rows) held.rows.released();
     }
-    if (!isReachable(target) or isInDisabledFormControl(target)) return;
+    if (!isReachable(target)) return;
     _ = firePointerEventOnly(target, "click", point, modifiers, 0, 1, null);
 }
 
@@ -3900,7 +3909,20 @@ fn moveTextControlByWord(target: *Instance, forward: bool, extend: bool) void {
     var value = getValue(target) orelse return;
     defer value.deinit(target.ctx.allocator);
     const caret = if (selection.backward) selection.start else selection.end;
-    moveCaretTo(target, selection, .{ .offset = @import("word_navigation.zig").move(value.asSlice(), caret, forward) }, extend);
+    moveCaretTo(target, selection, .{ .offset = wordFrom(target, value.asSlice(), caret, forward) }, extend);
+}
+
+/// Where the key of a word takes the caret of `field` from `offset`. The whole of a password is one word: nobody sees where the spaces are in it, and the caret would
+/// tell who looks on (Chrome 160, Firefox 162 and WebKit 27.2; GitHub #1720).
+fn wordFrom(field: *Instance, value: []const u8, offset: u32, forward: bool) u32 {
+    if (isPassword(field)) return if (forward) form_associated.utf16Length(value) else 0;
+    return @import("word_navigation.zig").move(value, offset, forward);
+}
+
+fn isPassword(field: *Instance) bool {
+    if (!form_associated.isInput(field)) return false;
+    var buffer: [16]u8 = undefined;
+    return std.mem.eql(u8, form_associated.inputType(field, &buffer), "password");
 }
 
 /// setRangeText's optional selectMode argument type, as the interface's own
@@ -4389,28 +4411,19 @@ fn signNotAfterE(text: []const u8) bool {
 
 const DeleteDirection = enum { backward, forward, word_backward, word_forward, cut };
 
-/// The UTF-16 length of what a deletion takes away from the caret at `offset` of
-/// `value`: the code point that ends (backward) or starts (forward) there, or the
-/// word.
-fn deletedUnits(value: []const u8, offset: u32, direction: DeleteDirection) u32 {
+/// The UTF-16 length of the code point that starts (`forward`), or ends, at
+/// `offset` of `value`.
+fn unitsAt(value: []const u8, offset: u32, forward: bool) u32 {
     const byte = form_associated.byteOffsetOfUtf16(value, offset);
-    switch (direction) {
-        .forward => {
-            if (byte >= value.len) return 0;
-            const len = std.unicode.utf8ByteSequenceLength(value[byte]) catch return 1;
-            return if (len == 4) 2 else 1;
-        },
-        .backward => {
-            if (byte == 0) return 0;
-            var start = byte - 1;
-            while (start > 0 and value[start] & 0xC0 == 0x80) start -= 1;
-            return if (byte - start == 4) 2 else 1;
-        },
-        // As far as the word keys take the caret.
-        .word_backward => return offset - @import("word_navigation.zig").move(value, offset, false),
-        .word_forward => return @import("word_navigation.zig").move(value, offset, true) - offset,
-        .cut => return 0,
+    if (forward) {
+        if (byte >= value.len) return 0;
+        const len = std.unicode.utf8ByteSequenceLength(value[byte]) catch return 1;
+        return if (len == 4) 2 else 1;
     }
+    if (byte == 0) return 0;
+    var start = byte - 1;
+    while (start > 0 and value[start] & 0xC0 == 0x80) start -= 1;
+    return if (byte - start == 4) 2 else 1;
 }
 
 /// Backspace (backward) or Delete (forward): the selection, or the code
@@ -4429,10 +4442,15 @@ fn deleteContent(target: *Instance, kind: TextControl, direction: DeleteDirectio
     const length = form_associated.utf16Length(current);
     var range: [2]u32 = selectionOf(target) orelse .{ length, length };
     if (range[0] == range[1]) {
-        if (direction == .cut) return;
-        const units = deletedUnits(current, range[0], direction);
-        if (units == 0) return;
-        if (direction == .backward or direction == .word_backward) range[0] -= units else range[1] += units;
+        switch (direction) {
+            .cut => {},
+            .backward => range[0] -= unitsAt(current, range[0], false),
+            .forward => range[1] += unitsAt(current, range[1], true),
+            // As far as the key of a word takes the caret.
+            .word_backward => range[0] = wordFrom(target, current, range[0], false),
+            .word_forward => range[1] = wordFrom(target, current, range[1], true),
+        }
+        if (range[0] == range[1]) return;
     }
     if (by == .user) {
         if (!fireInputEvent(target, "beforeinput", input_type, null)) return;
@@ -4480,18 +4498,13 @@ test "button bits follow UI Events' buttons" {
 }
 
 test "the code point before or after a caret, in UTF-16 units" {
-    try std.testing.expectEqual(@as(u32, 1), deletedUnits("ab", 2, .backward));
-    try std.testing.expectEqual(@as(u32, 0), deletedUnits("ab", 0, .backward));
-    try std.testing.expectEqual(@as(u32, 1), deletedUnits("ab", 0, .forward));
-    try std.testing.expectEqual(@as(u32, 0), deletedUnits("ab", 2, .forward));
+    try std.testing.expectEqual(@as(u32, 1), unitsAt("ab", 2, false));
+    try std.testing.expectEqual(@as(u32, 0), unitsAt("ab", 0, false));
+    try std.testing.expectEqual(@as(u32, 1), unitsAt("ab", 0, true));
+    try std.testing.expectEqual(@as(u32, 0), unitsAt("ab", 2, true));
     // U+1F600 is two UTF-16 code units.
-    try std.testing.expectEqual(@as(u32, 2), deletedUnits("a\u{1F600}", 3, .backward));
-    try std.testing.expectEqual(@as(u32, 2), deletedUnits("\u{1F600}b", 0, .forward));
-    // By the word: as far as the caret goes.
-    try std.testing.expectEqual(@as(u32, 5), deletedUnits("hello world", 11, .word_backward));
-    try std.testing.expectEqual(@as(u32, 6), deletedUnits("hello world", 0, .word_forward));
-    try std.testing.expectEqual(@as(u32, 0), deletedUnits("hello", 0, .word_backward));
-    try std.testing.expectEqual(@as(u32, 0), deletedUnits("hello", 5, .word_forward));
+    try std.testing.expectEqual(@as(u32, 2), unitsAt("a\u{1F600}", 3, false));
+    try std.testing.expectEqual(@as(u32, 2), unitsAt("\u{1F600}b", 0, true));
 }
 
 test {
