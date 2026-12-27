@@ -2317,7 +2317,8 @@ pub fn markReader(node: *NodeBase, state: *element_style.ElementStyle, document:
 /// its serial stands, and each child in the flat tree is resolved again at its next
 /// read (`markReader`). Whatever a child has from it is in the child's own style, so
 /// what is further below hears of it from that one, where it comes out as another
-/// (GitHub #1929). False when a child cannot be marked.
+/// (GitHub #1929). (Its own pseudo-elements have been marked with it:
+/// `invalidateState`.) False when a child cannot be marked.
 pub fn markChildren(above: *NodeBase, document: *NodeBase) bool {
     // (No mark below a slot leads an update to what is slotted in: it is a child of
     // the slot's host.)
@@ -2643,7 +2644,7 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
         change.relation.ancestor = true;
         change.whole = true;
     }
-    if (reads.auto_dir_ancestor) if (autoDirectionAncestor(node)) |ancestor| if (!invalidate(ancestor, false)) return true;
+    if (reads.auto_dir_ancestor) if (autoDirectionAncestor(node)) |ancestor| if (!textReaderChanged(features, ancestor)) return true;
     const relation = change.relation;
     if (relation.document) return true;
     // A :has() argument names it: the anchors above it and before it
@@ -3704,6 +3705,16 @@ const TextReaders = struct {
     }
 };
 
+/// `element` reads a text that is another one now (`TextReaders.element`): its
+/// direction may be another, and that of what is in it and says none of its own.
+/// What a :dir() reaches beyond them hears of it: the anchors of a :has() and the
+/// siblings.
+fn textReaderChanged(features: *Features, element: *NodeBase) bool {
+    const direction: PseudoGroups = .{ .dir = true };
+    if (features.asksFor(direction) and !(stateReaches(features, element, direction) and stateInsideReaches(features, element, direction))) return false;
+    return invalidate(element, false);
+}
+
 fn textReaders(parent: *NodeBase) TextReaders {
     work_counts.add(.text_readers);
     const found = textReadersByName(parent);
@@ -4335,7 +4346,7 @@ fn childListInvalidation(features: *Features, parent: *NodeBase, of_parent: OfPa
         if (!walkHasAnchors(features, parent, elementAtOrBefore(previous), argumentsReachedBy(features, node))) return false;
     }
 
-    if (readers.element) |element| if (!invalidate(element, false)) return false;
+    if (readers.element) |element| if (!textReaderChanged(features, element)) return false;
     if (readers.select) |select| if (!form_invalidation.selectChanged(features, document, select)) return false;
     if (node.node_type == NodeBase.ELEMENT_NODE and inserted) {
         if (!markInserted(node)) return false;
@@ -4471,13 +4482,11 @@ pub fn textChanged(node: *NodeBase, was_empty: bool, document: *NodeBase, compti
         // A style changed by a text may bring a resource; no other element's does.
         _ = usedResourcesStale(document);
         if (readers.document_wide) return;
-        if (readers.element) |reader| if (!invalidate(reader, false)) return;
-        if (readers.select) |select| {
-            const features = featuresOf(engine) orelse return;
-            if (features.opaque_selector) return;
-            features.noteSerial(parent);
-            if (!form_invalidation.selectChanged(features, document, select)) return;
-        }
+        const features = featuresOf(engine) orelse return;
+        if (features.opaque_selector) return;
+        features.noteSerial(parent);
+        if (readers.element) |reader| if (!textReaderChanged(features, reader)) return;
+        if (readers.select) |select| if (!form_invalidation.selectChanged(features, document, select)) return;
     }
     const emptied = was_empty == isContent(node);
     if (emptied and !emptinessChanged(engine, document, parent, node)) return;
