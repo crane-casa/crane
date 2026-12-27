@@ -545,14 +545,7 @@ pub const RealmEnvironment = struct {
             .reject => |m| {
                 var capability = self.takePromise(m.promise) orelse return;
                 defer engine.releasePromiseCapability(&capability);
-                const exception = switch (m.kind) {
-                    .type_error => try engine.createSimpleException(self.realm, .TypeError, m.message),
-                    .security_error => try engine.createDOMException(self.realm, "SecurityError", m.message),
-                    .invalid_state_error => try engine.createDOMException(self.realm, "InvalidStateError", m.message),
-                    .invalid_access_error => try engine.createDOMException(self.realm, "InvalidAccessError", m.message),
-                    .not_supported_error => try engine.createDOMException(self.realm, "NotSupportedError", m.message),
-                    .abort_error => try engine.createDOMException(self.realm, "AbortError", m.message),
-                };
+                const exception = try exceptionOf(self.realm, m.why.kind(), m.why.text());
                 defer exception.release();
                 try engine.rejectPromise(&capability, exception.borrow());
             },
@@ -1637,15 +1630,23 @@ fn noEnvironment(realm: runtime.Context) !runtime.JSValue {
     return rejected(realm, .invalid_state_error, "The document is in an invalid state");
 }
 
-fn rejected(realm: runtime.Context, kind: registry_mod.ErrorKind, message: []const u8) !runtime.JSValue {
-    const exception = switch (kind) {
-        .type_error => try engine.createSimpleException(realm, .TypeError, message),
-        .security_error => try engine.createDOMException(realm, "SecurityError", message),
-        .invalid_state_error => try engine.createDOMException(realm, "InvalidStateError", message),
-        .invalid_access_error => try engine.createDOMException(realm, "InvalidAccessError", message),
-        .not_supported_error => try engine.createDOMException(realm, "NotSupportedError", message),
-        .abort_error => try engine.createDOMException(realm, "AbortError", message),
+fn exceptionOf(realm: runtime.Context, kind: registry_mod.ErrorKind, message: []const u8) !engine.Owned {
+    return switch (kind) {
+        .type_error => engine.createSimpleException(realm, .TypeError, message),
+        .security_error => engine.createDOMException(realm, "SecurityError", message),
+        .invalid_state_error => engine.createDOMException(realm, "InvalidStateError", message),
+        .invalid_access_error => engine.createDOMException(realm, "InvalidAccessError", message),
+        .not_supported_error => engine.createDOMException(realm, "NotSupportedError", message),
+        .abort_error => engine.createDOMException(realm, "AbortError", message),
     };
+}
+
+fn refused(realm: runtime.Context, why: registry_mod.Refusal) !runtime.JSValue {
+    return rejected(realm, why.kind(), why.text());
+}
+
+fn rejected(realm: runtime.Context, kind: registry_mod.ErrorKind, message: []const u8) !runtime.JSValue {
+    const exception = try exceptionOf(realm, kind, message);
     defer exception.release();
     return (try engine.createRejectedPromise(realm, exception.borrow())).take();
 }
@@ -1851,7 +1852,7 @@ pub fn update(registration: *runtime.Instance, data: *const objects.Registration
     const allocator = environment.allocator;
     // 2-3. newestWorker; null: InvalidStateError.
     var target = (try environment.manager.updateTarget(allocator, data.registration_id)) orelse
-        return rejected(realm, .invalid_state_error, "The registration has no service worker to update");
+        return refused(realm, .no_worker_to_update);
     defer target.deinit(allocator);
     // 4. In a service worker global whose worker is installing:
     // InvalidStateError.
@@ -1859,7 +1860,7 @@ pub fn update(registration: *runtime.Instance, data: *const objects.Registration
         if (try environment.manager.workerInfo(allocator, environment.service_worker_id)) |info| {
             var own = info;
             defer own.deinit(allocator);
-            if (own.state == .installing) return rejected(realm, .invalid_state_error, "The service worker is installing");
+            if (own.state == .installing) return refused(realm, .installing);
         }
     }
     const made = try environment.newPromise();
@@ -2015,11 +2016,11 @@ pub fn cookieSubscriptions(manager_object: *runtime.Instance, registration_id: u
         // 4.2.5. Failure, or not under the scope url: reject p with a
         // TypeError and abort - what came before stays applied.
         const checked = url orelse {
-            call.failure = "The subscription url could not be parsed";
+            call.failure = .subscription_url_unparsed;
             break;
         };
         if (!std.mem.startsWith(u8, checked, scope_url)) {
-            call.failure = "The subscription url is not within the registration's scope";
+            call.failure = .subscription_url_out_of_scope;
             break;
         }
         try call.append(name, checked);
@@ -2097,7 +2098,7 @@ pub fn claim(clients: *runtime.Instance) !runtime.JSValue {
     const environment = environmentOf(realm, true) orelse return noEnvironment(realm);
     // 1. Not an active worker: InvalidStateError.
     if (!environment.manager.isActiveWorker(environment.service_worker_id)) {
-        return rejected(realm, .invalid_state_error, "The service worker is not the active worker");
+        return refused(realm, .not_active);
     }
     const made = try environment.newPromise();
     // 3. In parallel (the job thread); 3.2's resolution comes back.
@@ -2299,7 +2300,7 @@ pub fn navigateClient(window_client: *runtime.Instance, client_id: []const u8, u
     // 4. The client's active service worker must be this global's.
     const environment = environmentOf(realm, true) orelse return noEnvironment(realm);
     if (!environment.manager.clientControlledBy(client_id, environment.service_worker_id)) {
-        return rejected(realm, .type_error, "The client is not controlled by this service worker");
+        return refused(realm, .client_not_controlled);
     }
     // 5-8. In parallel - the manager's, its answer a task here.
     const made = try environment.newPromise();

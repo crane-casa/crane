@@ -173,7 +173,7 @@ const TestEndpoint = struct {
         const line = switch (delivery.*) {
             .worker_state => |m| std.fmt.allocPrint(self.allocator, "state {s}", .{@tagName(m.state)}),
             .resolve_undefined => |m| std.fmt.allocPrint(self.allocator, "resolve {d}", .{m.promise}),
-            .reject => |m| std.fmt.allocPrint(self.allocator, "reject {d} {s}", .{ m.promise, @tagName(m.kind) }),
+            .reject => |m| std.fmt.allocPrint(self.allocator, "reject {d} {s}", .{ m.promise, @tagName(m.why.kind()) }),
             .resolve_cookie_subscriptions => |m| blk: {
                 var text: std.ArrayListUnmanaged(u8) = .empty;
                 defer text.deinit(self.allocator);
@@ -443,7 +443,7 @@ test "a subscription url that failed its check rejects, after the entries before
     // let the first through and stop at the second (4.2.5).
     const call = try Manager.CookieSubscriptionsCall.create(harness.manager.allocator, .subscribe, ids.registration, ids.environment, 5);
     try call.append("first", scope);
-    call.failure = "The subscription url is not within the registration's scope";
+    call.failure = .subscription_url_out_of_scope;
     harness.manager.cookieSubscriptions(call);
     try page.drainUntil(sink, "reject 5 type_error", 10_000);
     try subscriptionCall(&harness.manager, .get, ids.registration, ids.environment, 6, &.{});

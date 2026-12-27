@@ -99,7 +99,7 @@ const TestEndpoint = struct {
                 std.fmt.allocPrint(self.allocator, "client {s}", .{@tagName(client.kind)})
             else
                 std.fmt.allocPrint(self.allocator, "client undefined", .{}),
-            .reject => |m| std.fmt.allocPrint(self.allocator, "reject {s}", .{@tagName(m.kind)}),
+            .reject => |m| std.fmt.allocPrint(self.allocator, "reject {s}", .{@tagName(m.why.kind())}),
             else => std.fmt.allocPrint(self.allocator, "{s}", .{@tagName(delivery.*)}),
         } catch return;
         self.log.append(self.allocator, line) catch self.allocator.free(line);

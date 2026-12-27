@@ -132,7 +132,7 @@ const TestEndpoint = struct {
                 std.fmt.allocPrint(self.allocator, "client undefined", .{}),
             .resolve_preload_state => |m| std.fmt.allocPrint(self.allocator, "preload {d} {} {s}", .{ m.promise, m.enabled, m.header_value }),
             .resolve_undefined => |m| std.fmt.allocPrint(self.allocator, "undefined {d}", .{m.promise}),
-            .reject => |m| std.fmt.allocPrint(self.allocator, "reject {d} {s}", .{ m.promise, @tagName(m.kind) }),
+            .reject => |m| std.fmt.allocPrint(self.allocator, "reject {d} {s}", .{ m.promise, @tagName(m.why.kind()) }),
             else => std.fmt.allocPrint(self.allocator, "{s}", .{@tagName(delivery.*)}),
         } catch return;
         self.log.append(self.allocator, line) catch self.allocator.free(line);

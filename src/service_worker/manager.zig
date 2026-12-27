@@ -275,8 +275,7 @@ pub const Delivery = union(enum) {
     resolve_registration: struct { promise: u64, registration: RegistrationInfo },
     resolve_boolean: struct { promise: u64, value: bool },
     resolve_undefined: struct { promise: u64 },
-    /// `message` is static text.
-    reject: struct { promise: u64, kind: ErrorKind, message: []const u8 },
+    reject: struct { promise: u64, why: registry_mod.Refusal },
     worker_state: struct { worker: u64, state: WorkerState },
     registration_slot: struct { registration: u64, slot: Slot, worker: ?WorkerInfo },
     update_found: struct { registration: u64 },
@@ -371,7 +370,7 @@ pub const Delivery = union(enum) {
             } },
             .resolve_boolean => |m| .{ .resolve_boolean = .{ .promise = m.promise, .value = m.value } },
             .resolve_undefined => |m| .{ .resolve_undefined = .{ .promise = m.promise } },
-            .reject => |m| .{ .reject = .{ .promise = m.promise, .kind = m.kind, .message = m.message } },
+            .reject => |m| .{ .reject = .{ .promise = m.promise, .why = m.why } },
             .worker_state => |m| .{ .worker_state = .{ .worker = m.worker, .state = m.state } },
             .registration_slot => |m| .{ .registration_slot = .{
                 .registration = m.registration,
@@ -1371,7 +1370,7 @@ pub const Manager = struct {
     /// event loop, using the DOM manipulation task source").
     pub fn navigationPreload(self: *Manager, environment_id: u64, registration_id: u64, op: PreloadOp, promise: u64) void {
         const delivery = self.navigationPreloadSteps(registration_id, op, promise) catch
-            Delivery{ .reject = .{ .promise = promise, .kind = .type_error, .message = "Out of memory" } };
+            Delivery{ .reject = .{ .promise = promise, .why = .no_memory } };
         self.deliverLater(environment_id, delivery);
     }
 
@@ -1383,7 +1382,7 @@ pub const Manager = struct {
             .get_state => {
                 // 2.2-2.4. A new NavigationPreloadState: enabled when the
                 // flag is set; headerValue the registration's.
-                const r = registration orelse return .{ .reject = .{ .promise = promise, .kind = .invalid_state_error, .message = "The registration has gone" } };
+                const r = registration orelse return .{ .reject = .{ .promise = promise, .why = .registration_gone } };
                 return .{ .resolve_preload_state = .{
                     .promise = promise,
                     .enabled = r.navigation_preload_enabled,
@@ -1413,7 +1412,7 @@ pub const Manager = struct {
     }
 
     fn noActiveWorker(promise: u64) Delivery {
-        return .{ .reject = .{ .promise = promise, .kind = .invalid_state_error, .message = "The registration has no active worker" } };
+        return .{ .reject = .{ .promise = promise, .why = .no_active_worker } };
     }
 
     /// What `update()` needs of the registration `id`: its storage key,
@@ -1575,11 +1574,7 @@ pub const Manager = struct {
                 // claim() step 1 (checked again here: the worker may have
                 // stopped being active since), step 3.
                 self.registry.claim(r.worker) catch |err| switch (err) {
-                    error.InvalidStateError => return self.settle(r.environment, .{ .reject = .{
-                        .promise = r.promise,
-                        .kind = .invalid_state_error,
-                        .message = "The service worker is not the active worker",
-                    } }),
+                    error.InvalidStateError => return self.settle(r.environment, .{ .reject = .{ .promise = r.promise, .why = .not_active } }),
                     error.OutOfMemory => return error.OutOfMemory,
                 };
                 self.settle(r.environment, .{ .resolve_undefined = .{ .promise = r.promise } });
@@ -1859,7 +1854,7 @@ pub const Manager = struct {
     }
 
     fn navigateFailed(self: *Manager, environment_id: u64, promise: u64) void {
-        self.postDeliveryTo(environment_id, .{ .reject = .{ .promise = promise, .kind = .type_error, .message = "The client could not be navigated" } });
+        self.postDeliveryTo(environment_id, .{ .reject = .{ .promise = promise, .why = .client_not_navigated } });
     }
 
     /// Step 7.2/7.4 from the client's thread: the navigation `id` could not
@@ -2313,13 +2308,13 @@ pub const Manager = struct {
     fn addRoutesNow(self: *Manager, worker_id: u64, rules: []router.Rule, ops: router.PatternOps, environment: u64, promise: u64) Allocator.Error!void {
         const worker = self.registry.findWorker(worker_id) orelse {
             router.freeRules(self.allocator, rules, ops);
-            return self.settle(environment, .{ .reject = .{ .promise = promise, .kind = .invalid_state_error, .message = "The service worker has gone" } });
+            return self.settle(environment, .{ .reject = .{ .promise = promise, .why = .worker_gone } });
         };
         // 9.1-9.2. allRules: a copy of the worker's list, then each rule.
         const existing: []const router.Rule = if (worker.router_rules) |list| list.rules else &.{};
         const all = self.allocator.alloc(router.Rule, existing.len + rules.len) catch |err| {
             router.freeRules(self.allocator, rules, ops);
-            self.settle(environment, .{ .reject = .{ .promise = promise, .kind = .type_error, .message = "Out of memory" } });
+            self.settle(environment, .{ .reject = .{ .promise = promise, .why = .no_memory } });
             return err;
         };
         @memcpy(all[0..existing.len], existing);
@@ -2329,7 +2324,7 @@ pub const Manager = struct {
         if (!router.checkRegistrationLimit(all)) {
             self.allocator.free(all);
             router.freeRules(self.allocator, rules, ops);
-            return self.settle(environment, .{ .reject = .{ .promise = promise, .kind = .type_error, .message = "Too many router conditions" } });
+            return self.settle(environment, .{ .reject = .{ .promise = promise, .why = .too_many_conditions } });
         }
         // 9.4. The worker's list of router rules is allRules. Nothing else
         // holds an installing worker's list (Handle Fetch reads only an
@@ -2338,7 +2333,7 @@ pub const Manager = struct {
             const moved = old.unwrap() orelse {
                 self.allocator.free(all);
                 router.freeRules(self.allocator, rules, ops);
-                return self.settle(environment, .{ .reject = .{ .promise = promise, .kind = .invalid_state_error, .message = "The service worker's routes are in use" } });
+                return self.settle(environment, .{ .reject = .{ .promise = promise, .why = .routes_in_use } });
             };
             self.allocator.free(moved);
             worker.router_rules = null;
@@ -2346,7 +2341,7 @@ pub const Manager = struct {
         self.allocator.free(rules);
         worker.router_rules = router.Rules.create(self.allocator, all, ops) catch |err| {
             router.freeRules(self.allocator, all, ops);
-            self.settle(environment, .{ .reject = .{ .promise = promise, .kind = .type_error, .message = "Out of memory" } });
+            self.settle(environment, .{ .reject = .{ .promise = promise, .why = .no_memory } });
             return err;
         };
         // 9.5. Resolve the promise with undefined.
@@ -2555,10 +2550,10 @@ pub const Manager = struct {
         /// The entries' subscriptions, up to the first that failed.
         entries: std.ArrayListUnmanaged(cookiestore.ChangeSubscription) = .empty,
         /// An entry failed (subscribe() / unsubscribe() step 4.2.5): the
-        /// promise is rejected with a TypeError of this static message once
-        /// the entries before it are applied - the spec's loop appends one
-        /// by one and aborts at the failure.
-        failure: ?[]const u8 = null,
+        /// promise is rejected with this TypeError once the entries before it
+        /// are applied - the spec's loop appends one by one and aborts at the
+        /// failure.
+        failure: ?registry_mod.Refusal = null,
 
         pub const Op = enum { subscribe, get, unsubscribe };
 
@@ -2633,19 +2628,19 @@ pub const Manager = struct {
                 // 3.2-3.3. result: each subscription's name and url.
                 const listed: []const cookiestore.ChangeSubscription = if (registration) |r| r.cookie_subscriptions.items else &.{};
                 const copied = self.copySubscriptions(listed) catch
-                    break :blk .{ .reject = .{ .promise = call.promise, .kind = .type_error, .message = "Out of memory" } };
+                    break :blk .{ .reject = .{ .promise = call.promise, .why = .no_memory } };
                 break :blk .{ .resolve_cookie_subscriptions = .{ .promise = call.promise, .subscriptions = copied } };
             },
             .subscribe, .unsubscribe => blk: {
                 // 4.2.6-4.2.7 for each entry the realm's steps let through.
                 if (registration) |r| for (call.entries.items) |entry| switch (call.op) {
                     .subscribe => self.registry.subscribeCookieChange(r, entry) catch
-                        break :blk .{ .reject = .{ .promise = call.promise, .kind = .type_error, .message = "Out of memory" } },
+                        break :blk .{ .reject = .{ .promise = call.promise, .why = .no_memory } },
                     .unsubscribe => self.registry.unsubscribeCookieChange(r, entry),
                     .get => invariant.fail(@src(), "only subscribe and unsubscribe reach this prong"),
                 };
                 // 4.2.5's rejection, or 4.3's resolution with undefined.
-                if (call.failure) |message| break :blk .{ .reject = .{ .promise = call.promise, .kind = .type_error, .message = message } };
+                if (call.failure) |why| break :blk .{ .reject = .{ .promise = call.promise, .why = why } };
                 break :blk .{ .resolve_undefined = .{ .promise = call.promise } };
             },
         };
@@ -2924,11 +2919,7 @@ pub const Manager = struct {
     fn resolveGetClient(self: *Manager, requests: *std.ArrayListUnmanaged(WindowDataRequest), environment_id: u64, client: *registry_mod.Environment, promise: u64) Allocator.Error!void {
         // Resolve Get Client Promise step 1.1: not a secure context.
         if (!client.secure_context) {
-            self.postDeliveryTo(environment_id, .{ .reject = .{
-                .promise = promise,
-                .kind = .security_error,
-                .message = "The client is not a secure context",
-            } });
+            self.postDeliveryTo(environment_id, .{ .reject = .{ .promise = promise, .why = .client_not_secure } });
             return;
         }
         // Step 3: a worker client - Create Client.

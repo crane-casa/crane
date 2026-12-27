@@ -71,6 +71,75 @@ pub const FrameType = enum { auxiliary, @"top-level", nested, none };
 /// The exceptions an algorithm rejects a job promise with.
 pub const ErrorKind = enum { type_error, security_error, invalid_state_error, invalid_access_error, not_supported_error, abort_error };
 
+/// Why a promise is rejected: with an exception of its kind and text, made in
+/// the promise's realm. No text of its own anywhere, so that it says the same
+/// in whichever process that realm is (away.zig; GitHub #691).
+pub const Refusal = enum {
+    // Register, Update, Install
+    script_not_trustworthy,
+    script_of_another_origin,
+    scope_of_another_origin,
+    no_registration,
+    script_url_changed,
+    script_refused,
+    script_not_fetched,
+    script_failed,
+    cleared,
+    // update(), claim(), addRoutes(), NavigationPreloadManager
+    no_worker_to_update,
+    installing,
+    not_active,
+    worker_gone,
+    too_many_conditions,
+    routes_in_use,
+    registration_gone,
+    no_active_worker,
+    // Clients, WindowClient
+    client_not_secure,
+    client_not_controlled,
+    client_not_navigated,
+    // CookieStoreManager
+    subscription_url_unparsed,
+    subscription_url_out_of_scope,
+    no_memory,
+
+    pub fn kind(self: Refusal) ErrorKind {
+        return self.exception()[0];
+    }
+
+    pub fn text(self: Refusal) []const u8 {
+        return self.exception()[1];
+    }
+
+    fn exception(self: Refusal) struct { ErrorKind, []const u8 } {
+        return switch (self) {
+            .script_not_trustworthy => .{ .security_error, "The script URL's origin is not potentially trustworthy" },
+            .script_of_another_origin => .{ .security_error, "The script URL is not same-origin with its registering client" },
+            .scope_of_another_origin => .{ .security_error, "The scope is not same-origin with its registering client" },
+            .no_registration => .{ .type_error, "No registration for this scope" },
+            .script_url_changed => .{ .type_error, "The registration's script URL changed" },
+            .script_refused => .{ .security_error, "The script was refused (MIME type or scope)" },
+            .script_not_fetched => .{ .type_error, "The script could not be fetched" },
+            .script_failed => .{ .type_error, "The service worker's script failed to run" },
+            .cleared => .{ .abort_error, "The registration was cleared (Clear-Site-Data)" },
+            .no_worker_to_update => .{ .invalid_state_error, "The registration has no service worker to update" },
+            .installing => .{ .invalid_state_error, "The service worker is installing" },
+            .not_active => .{ .invalid_state_error, "The service worker is not the active worker" },
+            .worker_gone => .{ .invalid_state_error, "The service worker has gone" },
+            .too_many_conditions => .{ .type_error, "Too many router conditions" },
+            .routes_in_use => .{ .invalid_state_error, "The service worker's routes are in use" },
+            .registration_gone => .{ .invalid_state_error, "The registration has gone" },
+            .no_active_worker => .{ .invalid_state_error, "The registration has no active worker" },
+            .client_not_secure => .{ .security_error, "The client is not a secure context" },
+            .client_not_controlled => .{ .type_error, "The client is not controlled by this service worker" },
+            .client_not_navigated => .{ .type_error, "The client could not be navigated" },
+            .subscription_url_unparsed => .{ .type_error, "The subscription url could not be parsed" },
+            .subscription_url_out_of_scope => .{ .type_error, "The subscription url is not within the registration's scope" },
+            .no_memory => .{ .type_error, "Out of memory" },
+        };
+    }
+};
+
 /// One response a service worker keeps in its script resource map: what
 /// importScripts() is answered from once installed, and what the Update
 /// algorithm compares byte for byte. OWNED strings.
@@ -422,7 +491,7 @@ pub const Message = union(enum) {
     /// undefined.
     resolve_undefined: struct { promise: u64 },
     /// Reject Job Promise (and claim()'s InvalidStateError).
-    reject: struct { promise: u64, kind: ErrorKind, message: []const u8 },
+    reject: struct { promise: u64, why: Refusal },
     /// Update Worker State step 4: set the ServiceWorker object's state, if
     /// the realm has one for the worker, and fire statechange at it.
     worker_state: struct { worker: u64, state: WorkerState },
@@ -1288,11 +1357,11 @@ pub const Registry = struct {
 
     /// Reject Job Promise. A promise already settled is left alone (its
     /// task would do nothing).
-    fn rejectJob(self: *Registry, job: *Job, kind: ErrorKind, message: []const u8) void {
+    fn rejectJob(self: *Registry, job: *Job, why: Refusal) void {
         if (!job.promise_settled) {
             if (job.client) |client| {
                 if (self.findEnvironment(client.environment)) |environment| {
-                    self.notifyEnvironment(environment, .{ .reject = .{ .promise = client.promise, .kind = kind, .message = message } });
+                    self.notifyEnvironment(environment, .{ .reject = .{ .promise = client.promise, .why = why } });
                 }
             }
         }
@@ -1302,7 +1371,7 @@ pub const Registry = struct {
             equivalent.promise_settled = true;
             const client = equivalent.client orelse continue;
             const environment = self.findEnvironment(client.environment) orelse continue;
-            self.notifyEnvironment(environment, .{ .reject = .{ .promise = client.promise, .kind = kind, .message = message } });
+            self.notifyEnvironment(environment, .{ .reject = .{ .promise = client.promise, .why = why } });
         }
     }
 
@@ -1330,21 +1399,21 @@ pub const Registry = struct {
         // 1. If the origin of job's script url is not potentially
         // trustworthy: SecurityError.
         if (!try isTrustworthyUrl(allocator, job.script_url)) {
-            self.rejectJob(job, .security_error, "The script URL's origin is not potentially trustworthy");
+            self.rejectJob(job, .script_not_trustworthy);
             self.finishJob(job);
             return null;
         }
         // 2. If job's script url's origin and job's referrer's origin are
         // not same origin: SecurityError (`isOfClient`).
         if (!try self.isOfClient(job, job.script_url)) {
-            self.rejectJob(job, .security_error, "The script URL is not same-origin with its registering client");
+            self.rejectJob(job, .script_of_another_origin);
             self.finishJob(job);
             return null;
         }
         // 3. If job's scope url's origin and job's referrer's origin are not
         // same origin: SecurityError.
         if (!try self.isOfClient(job, job.scope_url)) {
-            self.rejectJob(job, .security_error, "The scope is not same-origin with its registering client");
+            self.rejectJob(job, .scope_of_another_origin);
             self.finishJob(job);
             return null;
         }
@@ -1450,7 +1519,7 @@ pub const Registry = struct {
         // 1. Let registration be the result of Get Registration.
         // 2. If registration is null: TypeError, finish.
         const registration = self.getRegistration(job.storage_key, job.scope_url) orelse {
-            self.rejectJob(job, .type_error, "No registration for this scope");
+            self.rejectJob(job, .no_registration);
             self.finishJob(job);
             return null;
         };
@@ -1461,7 +1530,7 @@ pub const Registry = struct {
         if (job.job_type == .update) {
             if (newest) |n| {
                 if (!std.mem.eql(u8, n.script_url, job.script_url)) {
-                    self.rejectJob(job, .type_error, "The registration's script URL changed");
+                    self.rejectJob(job, .script_url_changed);
                     self.finishJob(job);
                     return null;
                 }
@@ -1548,7 +1617,7 @@ pub const Registry = struct {
         // Aborted while it fetched (`clearStorageKey`): it only finishes.
         if (job.aborted) return self.finishJob(job);
         const registration = self.getRegistration(job.storage_key, job.scope_url) orelse {
-            self.rejectJob(job, .type_error, "No registration for this scope");
+            self.rejectJob(job, .no_registration);
             self.finishJob(job);
             return;
         };
@@ -1559,8 +1628,8 @@ pub const Registry = struct {
         // 8. If script is null: TypeError (nothing, after a SecurityError);
         // remove the registration when it has no newest worker; finish.
         if (outcome.failure) |failure| {
-            if (failure == .security) self.rejectJob(job, .security_error, "The script was refused (MIME type or scope)");
-            self.rejectJob(job, .type_error, "The script could not be fetched");
+            if (failure == .security) self.rejectJob(job, .script_refused);
+            self.rejectJob(job, .script_not_fetched);
             if (newest == null) self.removeFromMap(registration);
             self.finishJob(job);
             return;
@@ -1838,7 +1907,7 @@ pub const Registry = struct {
         }
         if (!ok) {
             // 16.1. Reject with a TypeError.
-            self.rejectJob(job, .type_error, "The service worker's script failed to run");
+            self.rejectJob(job, .script_failed);
             // 16.2. If newestWorker is null, remove the registration.
             if (getNewestWorker(registration) == null and registration.in_map) self.removeFromMap(registration);
             // The worker that never installed is redundant.
@@ -2302,20 +2371,19 @@ pub const Registry = struct {
         const key = try jobQueueKey(self.allocator, storage_key, scope_url);
         defer self.allocator.free(key);
         const queue = self.job_queues.getPtr(key) orelse return;
-        const message = "The registration was cleared (Clear-Site-Data)";
         var i: usize = queue.items.len;
         while (i > 1) {
             i -= 1;
             const job = queue.items[i];
             if (!std.mem.eql(u8, job.storage_key, storage_key)) continue;
-            self.rejectJob(job, .abort_error, message);
+            self.rejectJob(job, .cleared);
             _ = queue.orderedRemove(i);
             self.destroyJob(job);
         }
         if (queue.items.len == 0) return;
         const first = queue.items[0];
         if (!std.mem.eql(u8, first.storage_key, storage_key)) return;
-        self.rejectJob(first, .abort_error, message);
+        self.rejectJob(first, .cleared);
         first.aborted = true;
     }
 
