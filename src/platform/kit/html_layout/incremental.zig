@@ -1174,6 +1174,9 @@ const Pass = struct {
         const old = tree.nodeStyle(index);
         if (new == old) {
             tree.styles.release(self.allocator, new);
+            // (No kept style says where a transform has its box, and the source tells of that apart only where nothing else is another: dom.style.engine
+            // `resolvedStyleWith`.)
+            if (old.transformed) tree.invalidateOverflow(index);
         } else if (structural(tree.get(index), old, new) or
             old.holds != new.holds and tree.hasPositionedIn(index))
         {
@@ -1274,13 +1277,14 @@ const Pass = struct {
                 }
             },
             .backdrop, .before, .after, .marker => {
-                const text = tree.textIn(index);
-                const content = self.reader.text(node);
-                if ((content.len > 0) != (text != null)) {
-                    if (self.ranOutOfMemory()) return;
-                    std.debug.panic("html_layout: styleChanged answered unchanged for a pseudo-element whose text came or went", .{});
+                switch (self.written(index)) {
+                    .as_before => {},
+                    .came_or_went => {
+                        if (self.ranOutOfMemory()) return;
+                        std.debug.panic("html_layout: styleChanged answered unchanged for a pseudo-element whose text came or went", .{});
+                    },
+                    .other => std.debug.panic("html_layout: styleChanged answered unchanged for a pseudo-element whose text changed", .{}),
                 }
-                if (text) |there| if (!saysText(tree, there, content)) std.debug.panic("html_layout: styleChanged answered unchanged for a pseudo-element whose text changed", .{});
             },
             else => {},
         }
@@ -1319,15 +1323,30 @@ const Pass = struct {
     /// out): its box comes and goes with it (true), and its width may differ.
     /// Beside pictures it is boxes of its own, which are made again.
     fn recheckGeneratedText(self: *Pass, index: Index) Error!bool {
+        switch (self.written(index)) {
+            .as_before => return false,
+            .came_or_went => return true,
+            .other => |text| {
+                if (self.tree.get(index).style.picture_count != 0) return true;
+                self.tree.get(text.box).cache.width = text.hash;
+                try self.markLayout(text.box);
+                return false;
+            },
+        }
+    }
+
+    /// What is written in pseudo-element box `index` now, beside what its boxes were made of. They are not its children where it is a table, a flex or a grid
+    /// container: its text is in boxes of nobody's there, and one of white space alone has none (`Builder.wrapParts`, `wrapInlineRuns`).
+    fn written(self: *Pass, index: Index) union(enum) { as_before, came_or_went, other: struct { box: Index, hash: f64 } } {
         const tree = self.tree;
-        const content = self.reader.text(tree.get(index).node);
-        const text = tree.textIn(index) orelse return content.len > 0;
-        if (content.len == 0) return true;
-        if (saysText(tree, text, content)) return false;
-        if (tree.get(index).style.picture_count != 0) return true;
-        tree.get(text).cache.width = Box.textHash(content);
-        try self.markLayout(text);
-        return false;
+        const box = tree.get(index);
+        const content = self.reader.text(box.node);
+        const has_box = content.len > 0 and !((box.part().isTabular() or box.isItemContainer()) and isWhite(content));
+        const text = tree.textIn(index);
+        if (has_box != (text != null)) return .came_or_went;
+        const there = text orelse return .as_before;
+        if (saysText(tree, there, content)) return .as_before;
+        return .{ .other = .{ .box = there, .hash = Box.textHash(content) } };
     }
 
     /// Whether text box `text` was made from `content`, all that is written in its pseudo-element. (The bits of the two hashes, not their values: a

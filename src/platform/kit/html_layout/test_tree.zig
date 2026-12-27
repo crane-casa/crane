@@ -47,6 +47,9 @@ pub const Node = struct {
     width_given: ?f64 = null,
     /// What moves its box where it is seen (LayoutSource.transform), of a style that says so.
     moves: platform.BoxTransforms = .{},
+    /// How many values of it changed that a layout reads and that are the same to it here (`list-style` of what is no list item): `styleChanged` says that
+    /// something did.
+    other_values: u32 = 0,
     /// Its round corners (LayoutSource.corners), whatever its style.
     corners: ?platform.BoxCorners = null,
     /// What its clip path leaves (LayoutSource.clipPathAt), of a style that has one, from the corner of its border box.
@@ -689,6 +692,13 @@ pub const TestTree = struct {
         told.tell(told.context, node);
     }
 
+    /// `id` is moved otherwise, together with another value that is the same to the layout: one report, `.style`, is told of both.
+    pub fn movedBeside(self: *TestTree, id: u64, moves: platform.BoxTransforms) void {
+        const n = self.at(id);
+        n.moves = moves;
+        n.other_values += 1;
+    }
+
     /// A node's style - and an element's pseudo-element children's, with
     /// their text - as a number that moves when any moves.
     fn fingerprint(self: *TestTree, n: *const Node) u64 {
@@ -715,6 +725,7 @@ pub const TestTree = struct {
         const value = self.valueOf(n);
         const style_hash = style_mod.hashStyle(&value);
         hasher.update(std.mem.asBytes(&style_hash));
+        hasher.update(std.mem.asBytes(&n.other_values));
         hasher.update(n.text);
     }
 

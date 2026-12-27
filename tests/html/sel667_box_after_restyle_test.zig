@@ -127,3 +127,41 @@ fn randomTrees() !void {
 test "boxes in random trees that are restyled, shown, hidden and moved are where a layout of the whole page has them" {
     try helpers.onFreshThread(randomTrees);
 }
+
+fn moved() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    // 160, 70, 60, 110 and 35 in Chrome 160, Firefox 162 and Safari 27.3.
+    try check(page,
+        \\document.head.innerHTML = `<style>.a { transform: translateY(100px) } .b { transform: translateY(10px); list-style: square } .c { transform: translateY(0); list-style: circle }
+        \\  .d::before { content: ""; display: block; height: 10px; transform: translateY(100px) } .e::before { transform: translateY(25px); list-style: square }</style>`;
+        \\document.body.innerHTML = '<div id=around style="width:100px;height:20px;overflow:auto"><div id=box class=a style="width:20px;height:60px"></div></div>';
+        \\const said = [around.scrollHeight];
+        \\for (const name of ['b', 'c']) { box.className = name; said.push(around.scrollHeight); }
+        \\box.className = 'd'; box.style.height = '10px'; said.push(around.scrollHeight);
+        \\box.className = 'd e'; said.push(around.scrollHeight);
+        \\if (String(said) !== '160,70,60,110,35') return String(said);
+        \\// Each of the values that a layout reads and that are the same to it here: of a border that is not drawn, a box that nothing is clipped or counted in, that is
+        \\// no list item, and no container of the kind.
+        \\const wrong = [];
+        \\for (const one of ('border-top-width: 7px|overflow-clip-margin: 4px|container-type: scroll-state|-webkit-line-clamp: 2|content: "x"|quotes: "a" "b"|counter-reset: a 1|' +
+        \\  'counter-increment: a 1|counter-set: a 1|list-style-type: square|list-style-image: linear-gradient(red, red)|flex-direction: column|flex-wrap: wrap|' +
+        \\  'justify-content: center|align-items: center|column-gap: 3px|row-gap: 3px|-webkit-box-orient: vertical|-webkit-box-align: center|' +
+        \\  '-webkit-box-pack: center|grid-template-columns: 10px|grid-template-rows: 10px|grid-template-areas: "a"|grid-auto-columns: 10px|grid-auto-rows: 10px|' +
+        \\  'grid-auto-flow: column').split('|')) {
+        \\  box.removeAttribute('class'); box.style.cssText = 'width: 20px; height: 60px; transform: translateY(100px)'; const first = around.scrollHeight;
+        \\  box.style.cssText = 'width: 20px; height: 60px; transform: translateY(10px); ' + one;
+        \\  if (box.style.length < 4 || first !== 160 || around.scrollHeight !== 70) wrong.push(one + ': ' + first + ', ' + around.scrollHeight);
+        \\}
+        \\if (wrong.length) return wrong.join('; ');
+        \\// A transition that is on its way when another value of its element changes.
+        \\box.className = 'a'; box.style.cssText = 'width: 20px; height: 60px'; around.scrollHeight; box.style.transition = 'transform 10s linear'; around.scrollHeight;
+        \\box.className = 'b'; const [way] = box.getAnimations(); way.pause(); const heights = [];
+        \\[2000, 5000].forEach((time, i) => { way.currentTime = time; box.style.listStyle = ['circle', 'disc'][i]; heights.push(around.scrollHeight); });
+        \\if (String(heights) !== '142,115') return 'in a transition: ' + heights;
+    );
+}
+
+test "a box whose transform changes together with a value that says nothing of its box is scrolled to where it is" {
+    try helpers.onFreshThread(moved);
+}

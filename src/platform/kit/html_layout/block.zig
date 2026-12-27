@@ -76,9 +76,8 @@ pub const Context = struct {
     /// The absolutely positioned box that is laid out now, by `placePositioned`
     /// alone: what its insets make of its automatic sizes.
     placing: Placing = .{},
-    /// The box that is laid out between floats now, and how wide the room there is for
-    /// its margin box (`besideFloats`).
-    beside: struct { box: Index = box_tree.none, room: f64 = 0 } = .{},
+    /// The box that is laid out between floats now, and what `Tree.rooms` is to have of it (`besideFloats`).
+    beside: struct { box: Index = box_tree.none, room: box_tree.RoomBeside = .{} } = .{},
     /// How many positioned boxes it placed (`placePositioned`), for a test.
     placed: u64 = 0,
     /// What an incremental pass laid out; null in a layout of the whole
@@ -759,13 +758,20 @@ fn rootLaidOut(tree: *Tree) void {
 /// not reading what a parent's floats or a quirk would change.
 fn cacheHit(ctx: *const Context, index: Index, available: Available, mode: WidthMode) bool {
     const box = ctx.tree.get(index);
+    if (ctx.beside.box == index or box.flags.beside_floats) {
+        const offered: box_tree.RoomBeside = if (ctx.beside.box == index) ctx.beside.room else .{};
+        const kept: box_tree.RoomBeside = ctx.tree.rooms.get(index) orelse .{};
+        if (@as(u64, @bitCast(kept.width)) != @as(u64, @bitCast(offered.width))) return false;
+    }
+    return isAsBefore(ctx, index, available, mode);
+}
+
+/// `cacheHit`, whatever room there is between floats.
+fn isAsBefore(ctx: *const Context, index: Index, available: Available, mode: WidthMode) bool {
+    const box = ctx.tree.get(index);
     if (!box.flags.laid_out or box.flags.needs_layout or isPressed(ctx, box)) return false;
     if (box.flags.mode_shrink != (mode == .shrink)) return false;
-    if (ctx.beside.box == index or box.flags.beside_floats) {
-        const room = if (ctx.beside.box == index) ctx.beside.room else null;
-        if (!sameOptional(ctx.tree.rooms.get(index) orelse std.math.nan(f64), room)) return false;
-        if (asksAround(ctx.tree, box)) return false;
-    }
+    if ((ctx.beside.box == index or box.flags.beside_floats) and asksAround(ctx.tree, box)) return false;
     const cache = &box.cache;
     if (cache.width != available.width) return false;
     if (!sameOptional(cache.height, available.height)) return false;
@@ -980,7 +986,9 @@ noinline fn takesHeight(ctx: *Context, index: Index, available: *const Available
     const content_height = @max(0, offered.height - frame);
     const end = item.contents.end;
     try tree.setContentEnd(ctx.allocator, index, if (end.all > content_height) end else null);
-    box.height = content_height + frame;
+    // (The room of a legend is in the frame, but for a fieldset whose height knows nothing of it: `Midway.legend_inside`.)
+    const legend_room = if (style_mod.holdsHeight(box.style)) tree.legendRoom(index) else 0;
+    box.height = if (legend_room == 0) content_height + frame else @max(frame - legend_room, offered.height);
     if (held) box.baseline = onItself(box, box.baseline);
     box.flags.overflow_valid = false;
     item.given = offered;
@@ -1096,6 +1104,8 @@ pub const Midway = struct {
     /// It is `Context.restricted`'s, and takes no room.
     pressed: bool,
     frame_v: f64,
+    /// The room of the rendered legend of a fieldset that is as high as if nothing were in it: a part of its height, and not of its contents' room.
+    legend_inside: f64,
     extra_v: f64,
     /// A replaced box's, or its lines'; how far down its items go.
     content_height: f64,
@@ -1137,8 +1147,8 @@ pub const Midway = struct {
         const given_height: ?f64 = numberOrNull(given.height);
         if (style.direction == .rtl and !tree.keeps_lefts) try tree.keepNear(ctx.allocator, true, false);
         const cb_width = available.width;
-        const beside: ?f64 = if (ctx.beside.box == index) ctx.beside.room else null;
-        if (beside != null or box.flags.beside_floats) try tree.setRoom(ctx.allocator, index, beside);
+        const beside: ?f64 = if (ctx.beside.box == index) numberOrNull(ctx.beside.room.width) else null;
+        if (ctx.beside.box == index or box.flags.beside_floats) try tree.setRoom(ctx.allocator, index, if (ctx.beside.box == index) ctx.beside.room else null);
         const border = box.border();
         box.padding = style_mod.paddings(style, cb_width);
         const part = box.part();
@@ -1235,6 +1245,7 @@ pub const Midway = struct {
         level.grid_width = content_width;
         if (part == .table) content_width = try table.shownWidth(ctx, index, content_width, &known);
         var legend_room: f64 = 0;
+        level.legend_inside = 0;
         if (box.html_role == .fieldset) {
             // "if the computed 'block-size' is not 'auto', the space allocated for the rendered legend's margin box that spills out past the border, if any, is
             // expected to be subtracted from the 'block-size'. If the content box's block-size would be negative, then let the content box's block-size be 0"
@@ -1242,6 +1253,12 @@ pub const Midway = struct {
             // (What is a percentage of its height in the legend is of all of that.)
             legend_room = try layOutLegend(ctx, index, content_width, known_height, known.quirk_height);
             box.padding[top] += legend_room;
+            // One that is as high as if nothing were in it (CSS Contain 2 3.2) has no legend for that either: its contents begin below it, and it is as high as it says, or as its
+            // container does, however little that is (Chrome 160 and Firefox 162; Safari 27.3 only of itself).
+            if (style_mod.holdsHeight(style)) {
+                level.legend_inside = legend_room;
+                legend_room = 0;
+            }
             frame_v += legend_room;
             extra_v += legend_room;
             if (own_height) |h| own_height = @max(0, h - legend_room);
@@ -1285,9 +1302,10 @@ pub const Midway = struct {
         const definite_height = if (replaced_height == null and (given_height != null or own_height != null))
             known_height
         else if (specified_height orelse ratio_height) |h| style_mod.clamp(style, h, style.min_height, style.max_height, height_basis, extra_v) else null;
+        const height_inside = if (definite_height) |h| (if (level.legend_inside == 0) h else @max(0, h - level.legend_inside)) else null;
         level.child_available = .{
             .width = content_width,
-            .height = if (ignored) available.height else definite_height,
+            .height = if (ignored) available.height else height_inside,
             .floats = if (shares) available.floats else &level.own_floats,
             .bfc_x = if (shares) available.bfc_x + box.margin[left] + border[left] + box.padding[left] else 0,
             .bfc_y = if (shares) available.bfc_y + border[top] + box.padding[top] else 0,
@@ -1296,7 +1314,7 @@ pub const Midway = struct {
             // walk here; an auto-height block container passes its own
             // ancestor's on; anything else (absolutely positioned, not a block
             // container, a table cell) stops it at auto.
-            .quirk_height = if (ignored) available.quirk_height else definite_height orelse known.quirk_height,
+            .quirk_height = if (ignored) available.quirk_height else height_inside orelse known.quirk_height,
             .baseline = askedInside(box, available.baseline),
             .clamp = if (shares) available.clamp else null,
         };
@@ -1460,7 +1478,7 @@ pub const Midway = struct {
         // it; size containment alone leaves it one (WPT css/css-contain/
         // contain-layout-baseline-001.html, contain-size-baseline-001.html).
         const no_baseline = style.layout_containment;
-        content_height = level.usedHeight(ctx, index, offered, contents_height);
+        content_height = level.heightWithLegend(ctx, index, offered, contents_height);
         // The margins that end what is in it are below it where it is as high as
         // that. One that min-height makes higher has them in the room which that
         // gives, and those of one that max-height cuts, or that has its height from
@@ -1483,7 +1501,7 @@ pub const Midway = struct {
             if (!places_them) shift = @max(0, (content_height - contents_height) / 2);
             box.baseline += shift;
         } else if (level.contents == .blocks or level.contents == .inline_level) {
-            shift = belowTop(style, content_height - contents_height);
+            shift = belowTop(style, content_height - level.legend_inside - contents_height);
             box.baseline += shift;
         }
         try tree.setContentShift(ctx.allocator, index, shift);
@@ -1494,10 +1512,8 @@ pub const Midway = struct {
         }
         if (no_baseline) box.baseline = std.math.nan(f64);
         const ends: box_tree.ContentEnd = .{ .all = content_end + shift, .lines = (level.lines_end orelse content_end) + shift, .cut = style.line_clamp != 0 and level.cutOff(index) != null };
-        try tree.setContentEnd(ctx.allocator, index, if (box.replaced == .no and ends.all > content_height) ends else null);
+        try tree.setContentEnd(ctx.allocator, index, if (box.replaced == .no and ends.all > content_height - level.legend_inside) ends else null);
         box.height = content_height + frame_v;
-        // (One that is as high as if nothing were in it has no legend either: Chrome 160, Firefox 162 and Safari 27.3.)
-        if (box.html_role == .fieldset and level.specified_height == null and style_mod.holdsHeight(style)) box.height -= tree.legendRoom(index);
         if (style_mod.isScrollContainer(style) and box.replaced == .no and !std.math.isNan(box.baseline)) box.baseline = onItself(box, box.baseline);
         if (box.height > 0 or frame_v > 0) result.collapses_through = false;
         box.flags.placed_floats = level.shares and available.floats.?.count > level.floats_before;
@@ -1535,6 +1551,11 @@ pub const Midway = struct {
 
     /// How high the content box of the box is, if its contents are `contents` high.
     pub fn usedHeight(level: *const Midway, ctx: *const Context, index: Index, available: *const Available, contents: f64) f64 {
+        return @max(0, level.heightWithLegend(ctx, index, available, contents) - level.legend_inside);
+    }
+
+    /// The same with the room of a legend that its height does not know of (`legend_inside`).
+    fn heightWithLegend(level: *const Midway, ctx: *const Context, index: Index, available: *const Available, contents: f64) f64 {
         // A table's height is that of its rows, whatever is said of it.
         if (level.contents == .table) return contents;
         // Its container has said it.
@@ -1969,9 +1990,11 @@ fn layoutBlockChildren(ctx: *Context, index: Index, available: *Available, top_s
     children.begin(ctx, index, available, top_separated);
     defer children.trailing_through.deinit(ctx.allocator);
     while (true) switch (try children.next(ctx, index, available, parent_top)) {
-        .block => {
+        .block => while (true) {
             const result = try layoutBlockLevel(ctx, children.child, children.offer.available, .normal);
+            if (try reachesLower(ctx, children.child, available, &children.offer)) continue;
             try children.place(ctx, index, &result, available, parent_top);
+            break;
         },
         .float => try placeFloat(ctx, children.child, available, children.stack.next(), children.stack.at_top),
         .none => return children.finish(ctx, index),
@@ -2091,9 +2114,76 @@ const Children = struct {
 pub fn placeChild(ctx: *Context, child: Index, available: *Available, parent_top: *Strut, stack: *Stack) Allocator.Error!void {
     var offer: Offer = undefined;
     try offerOf(ctx, child, available, parent_top, stack, &offer);
-    const result = try layoutBlockLevel(ctx, child, offer.available, .normal);
-    try childPlaced(ctx, child, &result, &offer, available, parent_top, stack);
+    while (true) {
+        const result = try layoutBlockLevel(ctx, child, offer.available, .normal);
+        if (try reachesLower(ctx, child, available, &offer)) continue;
+        return childPlaced(ctx, child, &result, &offer, available, parent_top, stack);
+    }
 }
+
+/// Whether `child`, laid out in `offer`, reaches down to a float that leaves it less room than those at its top: it is offered then what there is beside all that it
+/// reaches down to, or below them. The room goes from the widest to the narrowest at one place and then further down, and never back, as in Blink
+/// (BlockLayoutAlgorithm::LayoutNewFormattingContext, over the layout opportunities) and in Gecko (nsBlockFrame::ReflowBlockFrame): so it ends, also where the box is
+/// lower in less room. (WebKit looks at the wider room again for such a one: floats_test.zig.)
+inline fn reachesLower(ctx: *Context, child: Index, available: *const Available, offer: *Offer) Allocator.Error!bool {
+    return !std.math.isNan(offer.reach) and try offeredLess(ctx, child, available, offer);
+}
+
+noinline fn offeredLess(ctx: *Context, child: Index, available: *const Available, offer: *Offer) Allocator.Error!bool {
+    const floats = available.floats.?;
+    const high = ctx.tree.get(child).height;
+    if (!isNarrower(floats, available, offer, high)) return false;
+    // The next layout of what it is in need not find that out again, as long as nothing in it is another.
+    var room: box_tree.RoomBeside = ctx.tree.rooms.get(child) orelse .{};
+    if (!(room.width <= room.first_width)) {
+        room.first_width = room.width;
+        room.first_height = high;
+    }
+    try besideFloats(ctx, child, available, floats, offer, high, room);
+    return true;
+}
+
+/// Whether there is less room for what is offered `offer` where it is `high` high than it has there.
+fn isNarrower(floats: *const FloatContext, available: *const Available, offer: *const Offer, high: f64) bool {
+    const y = offer.available.bfc_y;
+    const from = available.bfc_x;
+    const to = from + available.width;
+    const has_l, const has_r = floats.band(y, y + offer.reach, from, to);
+    const l, const r = floats.band(y, y + high, from, to);
+    return l > has_l + rounding(has_l) or r < has_r - rounding(has_r);
+}
+
+/// How high `child` will be in what it is offered, as far as that is known before it is laid out in it: as high as its style says, or 0; and as high as it was in the same
+/// room before, where it was too high for that and nothing in it is another now (`room` keeps that then).
+///
+/// A box in others that stand between floats too is taken for as high as can be. Each of them may be laid out twice, and what is in twenty of them a million times: a page of
+/// such boxes takes Chrome 160 6 seconds and Firefox 162 5 (Safari 27.3 a millisecond). It has less room than it could have where it ends above a wider float, docs/deviations.md.
+noinline fn heightBefore(ctx: *const Context, child: Index, available: *const Available, offer: *const Offer, room: *box_tree.RoomBeside) f64 {
+    const tree = ctx.tree;
+    var between: usize = 0;
+    var at = tree.get(child).parent;
+    while (at != box_tree.none) : (at = tree.get(at).parent) between += @intFromBool(tree.rooms.contains(at));
+    if (between >= most_between) return as_high_as_can_be;
+    const c = tree.get(child);
+    if (tree.rooms.get(child)) |kept| if (kept.first_width == room.width and isAsBefore(ctx, child, offer.available, .normal)) {
+        room.first_width = kept.first_width;
+        room.first_height = kept.first_height;
+        return kept.first_height;
+    };
+    if (c.replaced != .no) return 0;
+    const style = c.style;
+    const pad = style_mod.paddings(style, available.width);
+    const border = c.border();
+    const extra = style_mod.sizingExtra(style, pad, border, false);
+    const own = style_mod.contentSize(style, style.height, available.height, extra) orelse 0;
+    return pad[top] + pad[bottom] + border[top] + border[bottom] + style_mod.clamp(style, own, style.min_height, style.max_height, available.height, extra);
+}
+
+/// How many boxes in one another may each be laid out in more than one room between floats (`heightBefore`).
+const most_between = 4;
+
+/// Farther down than any float.
+const as_high_as_can_be = 1e30;
 
 /// `child`, laid out in `offer`, has its place, and what comes next is told.
 noinline fn childPlaced(ctx: *Context, child: Index, result: *const Result, offer: *const Offer, available: *Available, parent_top: *Strut, stack: *Stack) Allocator.Error!void {
@@ -2121,6 +2211,8 @@ const Offer = struct {
     /// The bottom of the floats that it clears, in the float context's
     /// coordinates: of those before it, not of one that is in it.
     clears: ?f64,
+    /// How far below its top the floats are looked at that it stands between (`besideFloats`); NaN for a box that is laid out as if there were none.
+    reach: f64,
 };
 
 /// What block-level `child` is laid out in below what `before` has, in a box
@@ -2139,6 +2231,7 @@ noinline fn offerOf(ctx: *Context, child: Index, offering: *const Available, par
     offered.bfc_y = offered.top.at();
     offer.shift = 0;
     offer.clears = null;
+    offer.reach = std.math.nan(f64);
     ctx.beside.box = box_tree.none;
     if (available.floats) |floats| if (floats.count > 0) {
         if (c.style.clear != .none) {
@@ -2152,7 +2245,7 @@ noinline fn offerOf(ctx: *Context, child: Index, offering: *const Available, par
         }
         if (offer.clears == null) try floats.moveTop(tree, ctx.allocator, offered.bfc_y);
     };
-    if (available.floats) |floats| if (floats.count > 0 and (c.replaced != .no or establishesBfc(tree, c))) try besideFloats(ctx, child, offering, floats, offer);
+    if (available.floats) |floats| if (floats.count > 0 and (c.replaced != .no or establishesBfc(tree, c))) try besideFloats(ctx, child, offering, floats, offer, 0, .{});
 }
 
 /// CSS 2 9.5: "The border box of a table, a block-level replaced element, or an
@@ -2163,8 +2256,10 @@ noinline fn offerOf(ctx: *Context, child: Index, offering: *const Available, par
 /// sufficient space." `child` stands between them where there is room for it, its margins
 /// under them, and else below as many of them as it takes. What is as wide as its room
 /// may be narrower there; percentages stay those of the box that it is in. (Chrome and
-/// Firefox; Blink's BlockLayoutAlgorithm::LayoutNewFormattingContext.)
-noinline fn besideFloats(ctx: *Context, child: Index, available: *const Available, floats: *FloatContext, offer: *Offer) Allocator.Error!void {
+/// Firefox; Blink's BlockLayoutAlgorithm::LayoutNewFormattingContext.) `high`: how high it
+/// came out in what it was offered before (`offeredLess`), and what is known of that; 0 at first:
+/// nobody knows it then.
+noinline fn besideFloats(ctx: *Context, child: Index, available: *const Available, floats: *FloatContext, offer: *Offer, high: f64, known_of_it: box_tree.RoomBeside) Allocator.Error!void {
     const tree = ctx.tree;
     const c = tree.get(child);
     const margins = style_mod.margins(c.style, available.width);
@@ -2176,38 +2271,56 @@ noinline fn besideFloats(ctx: *Context, child: Index, available: *const Availabl
     const offered = &offer.available;
     var least: ?f64 = null;
     var below = false;
-    var y = offered.bfc_y;
+    var room = known_of_it;
+    // How far down it reaches, as far as that is known; and whether what is known before it is laid out was asked for.
+    offer.reach = @max(1, high);
+    var is_asked = high != 0;
+    offer.shift = 0;
     while (true) {
-        const l, const r = floats.band(y, y + 1, from, to);
-        if (l <= from and r >= to) break;
+        const y = offered.bfc_y;
+        const l, const r = floats.band(y, y + offer.reach, from, to);
         // The sides of its border box. A negative margin has it go over a side of the box that it is in only where no float is
         // beside it, on either side. (Chrome and Firefox; BlockLayoutAlgorithm::LayoutNewFormattingContext, nsBlockFrame::
         // ReplacedElementISizeToClear's caller. The text leaves open where it stands beside one.)
         const own_l = @max(l, from + @max(0, at_left));
         const own_r = @min(r, to - @max(0, at_right));
-        const needed = least orelse try leastWidth(ctx, child, available);
-        least = needed;
-        // (The margin at the line's end is out of the room if it has to be.)
-        if (needed <= (if (rtl) own_r - l else r - own_l) + rounding(needed)) {
-            ctx.beside = .{ .box = child, .room = @max(0, own_r - own_l) + at_left + at_right };
-            offer.shift = own_l - from - at_left;
-            break;
+        const is_alone = l <= from and r >= to;
+        const fits = is_alone or fits: {
+            const needed = least orelse try leastWidth(ctx, child, available);
+            least = needed;
+            // (The margin at the line's end is out of the room if it has to be.)
+            break :fits needed <= (if (rtl) own_r - l else r - own_l) + rounding(needed);
+        };
+        if (fits) {
+            room.width = if (is_alone) std.math.nan(f64) else @max(0, own_r - own_l) + at_left + at_right;
+            offer.shift = if (is_alone) 0 else own_l - from - at_left;
+            // Some float further down leaves it less, if it reaches down to that.
+            if (is_asked or !isNarrower(floats, available, offer, as_high_as_can_be)) break;
+            is_asked = true;
+            const known = heightBefore(ctx, child, available, offer, &room);
+            if (known <= offer.reach or !isNarrower(floats, available, offer, known)) break;
+            offer.reach = known;
+            continue;
         }
         below = true;
+        // (There it has another room, and may be of another height.)
+        room.width = std.math.nan(f64);
+        offer.reach = 1;
+        is_asked = false;
         if (floats.waiting.items.len != 0) {
             // Below them its margins join none above it, and the floats that waited for
             // those are at the top of the box that they are in (`clearanceOf`).
             try floats.moveTop(tree, ctx.allocator, available.bfc_y);
             floats.settle();
-            y = available.bfc_y;
+            offered.bfc_y = available.bfc_y;
             continue;
         }
-        y = goingDown(y, floats.widerBelow(y) orelse break) orelse break;
+        offered.bfc_y = goingDown(y, floats.widerBelow(y) orelse break) orelse break;
     }
+    ctx.beside = .{ .box = if (std.math.isNan(room.width) and std.math.isNan(room.first_width)) box_tree.none else child, .room = room };
     if (!below) return;
-    offer.clears = y;
-    offered.top = .{ .from = y, .fixed = true };
-    offered.bfc_y = y;
+    offer.clears = offered.bfc_y;
+    offered.top = .{ .from = offered.bfc_y, .fixed = true };
 }
 
 /// How wide the border box of `child` is at the least in a room between floats: a width of
@@ -2540,8 +2653,10 @@ noinline fn heightOf(ctx: *const Context, index: Index, passes: bool) ?f64 {
         const style = box.style;
         // CSS 2 9.2.1.1: a percentage is of what an anonymous block is in.
         if (box.kind == .anonymous_block or box.kind == .inline_box) continue;
-        // (A cell is asked before its row has a height: a percentage makes none, whatever height the table is given. Chrome and Firefox.)
-        if (style.height.has_percent and box.part() == .cell) break null;
+        // (A cell is asked before its row has a height: a percentage makes none, whatever height the table is given. Chrome and Firefox. Nor does `stretch`, and as
+        // its least or its largest height that says nothing: Chrome 160 and Firefox 162; in Safari 27.3 no height that a cell says has a part in this.)
+        const is_cell = box.part() == .cell;
+        if (is_cell and (style.height.has_percent or style.height.kind == .stretch)) break null;
         if (!style.height.has_percent and !isStretched(tree, at) and style.height.kind != .stretch) {
             const frame = Frame.of(style, 0);
             const own = style_mod.contentSize(style, style.height, null, frame.extra) orelse {
@@ -2556,7 +2671,7 @@ noinline fn heightOf(ctx: *const Context, index: Index, passes: bool) ?f64 {
                 break null;
             };
             // (Else what is around it says how low or how high that may be.)
-            if (!style.min_height.has_percent and !style.max_height.has_percent and !style_mod.stretchesDown(style)) break style_mod.clamp(style, own, style.min_height, style.max_height, null, frame.extra);
+            if (is_cell or (!style.min_height.has_percent and !style.max_height.has_percent and !style_mod.stretchesDown(style))) break style_mod.clamp(style, own, style.min_height, style.max_height, null, frame.extra);
         }
         // counted walk: a percentage of so many percentages is of nothing.
         if (count == inside.len) break null;

@@ -1837,6 +1837,88 @@ test "a block beside a float that starts a formatting context of its own narrows
     try testing.expectEqual(@as(f64, 150), rect.width);
 }
 
+/// `parent` gets two floats on the left, the lower one wider, and a box beside them with a formatting context of its own.
+fn betweenTwo(f: *Fixture, parent: u64, widths: [2]f64) !struct { upper: u64, lower: u64, beside: u64 } {
+    var upper = sized(test_tree.block(), widths[0], 20);
+    upper.float = .left;
+    var lower = sized(test_tree.block(), widths[1], 50);
+    lower.float = .left;
+    lower.clear = .left;
+    var beside = test_tree.block();
+    beside.overflow_x = .hidden;
+    beside.overflow_y = .hidden;
+    return .{ .upper = try f.tree.element(parent, "div", upper), .lower = try f.tree.element(parent, "div", lower), .beside = try f.tree.element(parent, "div", beside) };
+}
+
+test "a box beside two floats, too high for the room beside the upper one, is laid out again where it or that room is another one, and not for a word in a float (GitHub #1819)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var holds = sized(test_tree.block(), 400, null);
+    holds.overflow_x = .hidden;
+    holds.overflow_y = .hidden;
+    const container = try f.tree.element(body, "div", holds);
+    const all = try betweenTwo(&f, container, .{ 100, 200 });
+    const word = try f.tree.text(all.lower, "XX");
+    var texts: [40]u64 = undefined;
+    for (&texts) |*text| text.* = try f.tree.text(try f.tree.element(all.beside, "p", test_tree.block()), "XX XX XX");
+    try f.start();
+    try testing.expectEqual(@as(f64, 200), (try f.rect(all.beside)).x);
+    // It is offered the wider room first, and nobody lays it out in that again to see that it is too high.
+    f.tree.at(word).text = "XY";
+    try testing.expect(try laidOutBy(&f, word, .text) <= 4);
+    // Another room beside the lower one: it is laid out in that alone.
+    f.tree.at(all.lower).style.width = LayoutLength.fixed(250);
+    try testing.expect(try laidOutBy(&f, all.lower, .style) <= 50);
+    try testing.expectEqual(@as(f64, 250), (try f.rect(all.beside)).x);
+    // Another one beside the upper one, in which nobody knows how high it is.
+    f.tree.at(all.upper).style.width = LayoutLength.fixed(370);
+    _ = try laidOutBy(&f, all.upper, .style);
+    try testing.expectEqual(@as(f64, 370), (try f.rect(all.beside)).x);
+    f.tree.at(all.upper).style.width = LayoutLength.fixed(100);
+    _ = try laidOutBy(&f, all.upper, .style);
+    // Lower, and it has room above the lower float; higher again, and it has not.
+    var shown = f.tree.at(all.beside).style;
+    f.tree.at(all.beside).style.height = LayoutLength.fixed(20);
+    _ = try laidOutBy(&f, all.beside, .style);
+    try testing.expectEqual(@as(f64, 100), (try f.rect(all.beside)).x);
+    f.tree.at(all.beside).style = shown;
+    _ = try laidOutBy(&f, all.beside, .style);
+    try testing.expectEqual(@as(f64, 250), (try f.rect(all.beside)).x);
+    // Without the lower float, and with it.
+    shown = f.tree.at(all.lower).style;
+    f.tree.at(all.lower).style.display.box = .none;
+    f.restyled(all.lower);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 100), (try f.rect(all.beside)).x);
+    f.tree.at(texts[7]).text = "XX XX XX XX XX XX XX XX XX XX XX XX XX XX";
+    f.mutated(texts[7], .text);
+    try f.expectWhole();
+    f.tree.at(all.lower).style = shown;
+    f.restyled(all.lower);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 250), (try f.rect(all.beside)).x);
+}
+
+test "boxes in one another that stand beside two floats each cost each level as many layouts as the next, however deep (GitHub #1819)" {
+    var counts: [3]u64 = undefined;
+    for ([_]usize{ 10, 20, 40 }, &counts) |deep, *count| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var at = body;
+        // (No two of them are as wide as another, so that no answer is one of before.)
+        for (0..deep) |i| at = (try betweenTwo(&f, at, .{ 1 + 0.37 * @as(f64, @floatFromInt(i)), 3 + 0.71 * @as(f64, @floatFromInt(i)) })).beside;
+        _ = try f.tree.text(at, "X XX XXX");
+        try f.start();
+        count.* = f.doc().tree.layouts;
+    }
+    // Sixteen times each, with its two floats, but for the first few.
+    if (2 * (counts[1] - counts[0]) == counts[2] - counts[1] and counts[2] - counts[1] <= 20 * 16 * 3) return;
+    std.debug.print("10, 20 and 40 deep: {any}\n", .{counts});
+    return error.TestUnexpectedResult;
+}
+
 test "display: none to block generates the element's boxes; back to none frees them" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -2510,6 +2592,37 @@ test "a pseudo-element's content change lays out its line; one that appears gene
     f.restyled(p);
     try f.expectWhole();
     try testing.expectEqual(full, f.layout.full_passes);
+}
+
+test "what is written in a pseudo-element that is a table, a flex or a grid container is what it was, and has a box or none as white space has (GitHub #1825)" {
+    for ([_]platform.LayoutDisplay.Inner{ .table, .flex, .grid, .flow }) |inner| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        const p = try f.tree.element(body, "div", test_tree.block());
+        var style = test_tree.block();
+        style.display.inner = inner;
+        const before = try f.tree.pseudo(p, .before, " ", style);
+        _ = try f.tree.text(p, "XX");
+        try f.start();
+        for ([_][]const u8{ " ", "XX", "XX XXX", "  ", "", " ", "X" }) |written| {
+            f.tree.at(before).text = written;
+            f.restyled(p);
+            try f.expectWhole();
+            // Another color for all: nothing is laid out again, and no box is made again.
+            const layouts = f.doc().tree.layouts;
+            const visits = f.visits();
+            f.mutated(body, .inherited);
+            try f.expectWhole();
+            try testing.expectEqual(layouts, f.doc().tree.layouts);
+            try testing.expectEqual(visits, f.visits());
+            // And another style of its own that is none to a layout.
+            f.restyled(p);
+            try f.expectWhole();
+            try testing.expectEqual(layouts, f.doc().tree.layouts);
+            try testing.expectEqual(visits, f.visits());
+        }
+    }
 }
 
 test "compacting the fragment list leaves no box pointing past its end: a box with no fragments keeps no place in it" {
@@ -3984,6 +4097,13 @@ const Fuzz = struct {
         return false;
     }
 
+    /// `node`, of which a style is told, is seen a little lower too.
+    fn lower(self: *Fuzz, node: u64) void {
+        var moves_now = self.f.tree.at(node).moves;
+        moves_now.own[13] += 3;
+        self.f.tree.movedBeside(node, moves_now);
+    }
+
     fn connected(self: *Fuzz, node: u64) bool {
         return self.inside(node, TestTree.document.id);
     }
@@ -4034,6 +4154,7 @@ const Fuzz = struct {
                 } else {
                     f.tree.at(pseudo).style.font_size = @floatFromInt(8 + r.uintLessThan(u32, 10));
                 }
+                if (self.version >= 23) self.lower(pseudo);
                 f.restyled(owner);
             },
             // A text's data.
@@ -4057,6 +4178,8 @@ const Fuzz = struct {
                 f.tree.at(element).style = self.styleOf(f.tree.at(element).name);
                 self.decide(element);
                 const now = f.tree.at(element).style;
+                // It may be the same to the layout, and is somewhere else (GitHub #513).
+                if (self.version >= 23) self.lower(element);
                 f.note("({s}/{s}/{s} {s} {s} -> {s}/{s}/{s} {s} {s}) ", .{ @tagName(was.display.box), @tagName(was.display.outer), @tagName(was.display.inner), @tagName(was.position), @tagName(was.float), @tagName(now.display.box), @tagName(now.display.outer), @tagName(now.display.inner), @tagName(now.position), @tagName(now.float) });
                 f.restyled(element);
                 if (r.boolean()) {
@@ -5367,6 +5490,14 @@ test "fuzz rounds that once differed (version 31): something in an item was stil
     try fuzzRoundWith(0x486bbde63741b9d5, 31, .{ .marks = false, .changes = 40 });
     // (The insets of a positioned box made its width no more, since the lines of its containing block go another way: block.zig `placePositioned`.)
     try fuzzRoundWith(0x607bebd8cfbd630b, 31, .{ .marks = true, .changes = 40 });
+}
+
+test "a fuzz round that once differed (version 34): the cells of a table in a grid were asked how wide they are with the height of the table around them, and the grid read what they had said last (GitHub #512)" {
+    try fuzzRoundWith(0xb1bd85be6a4dff54, 34, .{ .marks = true, .changes = 3 });
+}
+
+test "a fuzz round that once differed (version 33): what a moved box with no width has left of it ended a hair beside its edge after one layout, and on it after another (GitHub #513)" {
+    try fuzzRoundWith(0x36cd868f47a7bc3c, 33, .{ .marks = true, .changes = 40 });
 }
 
 test "fuzz (version 34): fieldsets and legends in one another and in anything else: every box is where the whole layout has it (GitHub #1432)" {
