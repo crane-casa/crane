@@ -317,6 +317,7 @@ pub fn V8Namespace(comptime Namespace: type) type {
             name: []const u8,
         ) void {
             if (!namespaceIsExposed(Namespace, context)) return;
+            @import("isolate_templates.zig").countConstruct(isolate);
             // Owned handles, released once the property is defined: the
             // namespace object and the global live in `context`, so a leaked
             // handle to either kept the whole context alive.

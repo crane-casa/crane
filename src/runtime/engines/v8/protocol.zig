@@ -2101,6 +2101,9 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         // while its counts kept it (isolate_templates.checkNotWrappedAgain);
         // 0 in release builds, which do not count.
         .{ .name = "node_rewraps_after_collection", .value = @intCast(isolate_templates.nodeRewrapsAfterCollectionOfCurrent()) },
+        // The constructs that the current agent's realms have built so far
+        // (isolate_templates.countConstruct).
+        .{ .name = "constructs_made", .value = @intCast(isolate_templates.constructsMadeOfCurrent()) },
         .{ .name = "wrapper_cache_pool_bytes", .value = @intCast(@import("wrapper_cache.zig").livePoolBytes()) },
         .{ .name = "node_anchors_made", .value = @intCast(anchors.made) },
         .{ .name = "node_anchors_reused", .value = @intCast(anchors.reused) },
