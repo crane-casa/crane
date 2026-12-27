@@ -295,11 +295,12 @@ test "a blob URL that a page made is read and revoked by a page of its site in a
     try two.expect(fixture.client, "(globalThis.kept = new Request(localStorage.url), URL.revokeObjectURL(localStorage.url), 'revoked')", "revoked");
     try two.expect(fixture.client, read, "TypeError");
     try two.expect(fixture.client, "fetch(kept).then((r) => r.text())", "ink");
-    // Its page's end is its own.
+    // It goes with its page.
     try one.expect(fixture.client, "(localStorage.url = URL.createObjectURL(new Blob(['more'], { type: 'image/x' })), 'made')", "made");
     try two.expect(fixture.client, read, "image/x more");
-    try one.navigate(fixture.client, "about:blank");
-    try two.expect(fixture.client, read, "TypeError");
+    var buffer: [96]u8 = undefined;
+    (try send(fixture.client, "Target.closeTarget", try std.fmt.bufPrint(&buffer, "{{\"targetId\":\"{s}\"}}", .{one.target}), "")).deinit();
+    try two.expect(fixture.client, "(async () => { while (true) { const said = await " ++ read ++ "; if (said !== 'image/x more') return said; } })()", "TypeError");
 }
 
 test "a client's word for a permission is every page's, in whichever process, and a page's own answer too" {
