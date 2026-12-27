@@ -84,7 +84,6 @@ const Sample = struct {
         }
         const jump = try b.addVariable(try b.strtabString("sample.jump"), .ptr, .default);
         try jump.setInitializer(try b.blockAddrConst(functions[6], @fromBackingInt(1)), &b);
-        jump.ptrConst(&b).global.setLinkage(.internal, &b);
         _ = try b.addAlias(try b.strtabString("second@name"), kind, .default, functions[self.second_name_of].toConst(&b));
         return bytesOf(&b, arena);
     }
@@ -278,8 +277,8 @@ test "each part has its share of the bodies and what they need, and the parts to
     for ([_]u32{ 1, 2, 3, 8, 20 }) |count| {
         const made = try split.split(arena, text, count);
         try expectParts(text, made);
-        // Seven functions and two variables were private.
-        try testing.expectEqual(split.Counts{ .functions = 8, .variables = 2, .aliases = 1, .made_visible = 9, .copied = made.counts.copied }, made.counts);
+        // Seven functions and one variable were private.
+        try testing.expectEqual(split.Counts{ .functions = 8, .variables = 2, .aliases = 1, .made_visible = 8, .copied = made.counts.copied }, made.counts);
         // To a linker of ELF files a name ends at `@@`: these two would be one. The name of what
         // others know stays.
         for ([_][]const u8{ "sample.with ##iterator", "second@name" }) |name| {
@@ -470,7 +469,7 @@ test "two that are not the same are not one, whichever they are" {
     for ([_][]const u8{ try everything(arena), try (Sample{}).text(arena), try (Sample{ .calls = .{ 1, 2, 3, 4, 5, 6, 7, 1 } }).text(arena) }) |text| {
         const made = try split.split(arena, text, 1);
         try testing.expect(made.alike.types.len > 5 and made.alike.values.len > 15);
-        inline for (@typeInfo(check.Alike).@"struct".field_names) |table| {
+        inline for (.{ "types", "groups", "lists", "values" }) |table| {
             const right = @field(made.alike, table);
             for (right, 0..) |first, i| if (first == i) for (0..i) |other| {
                 const wrong = try arena.dupe(u32, right);

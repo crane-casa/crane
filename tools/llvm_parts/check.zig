@@ -50,6 +50,14 @@ pub const Alike = struct {
     groups: []const u32 = &.{},
     lists: []const u32 = &.{},
     values: []const u32 = &.{},
+    /// Which of the variables, functions and aliases the program uses, and the parts have; empty
+    /// when it uses all of them. A compiler that stays between two changes of the source keeps
+    /// what it made before.
+    living: []const bool = &.{},
+
+    pub fn lives(self: Alike, value: usize) bool {
+        return self.living.len == 0 or self.living[value];
+    }
 };
 
 pub const Fault = struct {
@@ -485,6 +493,7 @@ pub const Checker = struct {
     pub fn end(self: *const Checker) ?Fault {
         // The bodies first.
         for ([_]bool{ true, false }) |body| for (self.named.items, self.defined, 0..) |n, times, i| {
+            if (!self.alike.lives(i)) continue;
             if (!n.defined or (n.kind == .function) != body or times == 1 or (times > 1 and n.name.length == 0) or self.alike.values[i] != i) continue;
             const what = if (body)
                 (if (times == 0) "a body is in no part" else "a body is in two parts")
@@ -518,9 +527,15 @@ pub const Checker = struct {
         if (self.names.len != self.named.items.len) return .{ "the parts have other names than the file", 0 };
         const read = [_]usize{ self.types.items.len, self.groups.items.len, self.lists.items.len, self.named.items.len + self.constants.items.len };
         for (read, [_][]const u32{ self.alike.types, self.alike.groups, self.alike.lists, self.alike.values }) |is, said| if (is != said.len) return .{ "the file has other tables than was said", said.len };
+        if (self.alike.living.len != 0 and self.alike.living.len != self.named.items.len) return .{ "the file has other tables than was said", self.alike.living.len };
         var each: std.StringHashMapUnmanaged(void) = .empty;
         try each.ensureTotalCapacity(arena, @intCast(self.names.len));
         for (self.named.items, self.names, 0..) |n, name, i| {
+            if (!self.alike.lives(i)) {
+                // No part names it: `checkPart` looks at each that a part has.
+                if (!n.private) return .{ "what others know is said to be used by nothing", i };
+                continue;
+            }
             if (!mayBe(try n.name.in(names), name, n.private)) return .{ if (n.private) "a name is another" else "a name that others know is another", i };
             const first = self.alike.values[i];
             if (first != i) {
@@ -624,6 +639,7 @@ pub const Checker = struct {
                     const names = (try own.record() orelse return .{ "it has no table of its names", 0 }).blob;
                     own.leave();
                     if (self.places.items.len != part.globals.len) return .{ "it has fewer functions and variables than it says", self.places.items.len };
+                    for (part.globals, 0..) |of, i| if (!self.alike.lives(of)) return .{ "it has what is said to be used by nothing", i };
                     for (self.places.items, part.globals, 0..) |place, of, i| if (!std.mem.eql(u8, try place.in(names), self.names[of])) return .{ "a name is another", i };
                 },
                 else => if (!std.mem.eql(u8, file.bytesOf(a.block), own.bytesOf(b.block))) return .{ "a block beside the module is another", @intCast(a.block.id) },
@@ -646,7 +662,7 @@ pub const Checker = struct {
         self.own_bodies.clearRetainingCapacity();
         var other: usize = 0;
         var body: usize = 0;
-        // How many of the file's bodies it is past.
+        // How many of the file's bodies it is past. The parts have theirs in the order of the names.
         var past: usize = 0;
         var assembly: ?u64 = null;
         while (true) switch (try items.next() orelse return error.Malformed) {
@@ -667,8 +683,6 @@ pub const Checker = struct {
                     const of = self.own_bodies.items[body];
                     body += 1;
                     const at = self.named.items[of].body;
-                    if (at < past) return .{ "a body in another place than the file's", of };
-                    past = at + 1;
                     try self.whole.goBackTo(self.places_of_bodies.items[at]);
                     try items.enter(entered);
                     if (try self.checkBody(&self.whole, items, numbers, of)) |wrong| return wrong;

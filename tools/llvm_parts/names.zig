@@ -94,12 +94,16 @@ pub fn make(splitter: *Splitter, table: []const u8) Error!Names {
     var memory: std.heap.ArenaAllocator = .init(splitter.arena);
     defer memory.deinit();
     var namer: Namer = .{ .splitter = splitter, .memory = memory.allocator(), .table = table };
-    try namer.learnRuns();
-    try namer.sumTables();
-    try namer.sumConstants();
-    try namer.sumNamed();
+    try namer.look();
+    if (try namer.findLiving()) {
+        // What nothing uses has no say in the numbers of the others.
+        _ = memory.reset(.retain_capacity);
+        namer = .{ .splitter = splitter, .memory = memory.allocator(), .table = table };
+        try namer.look();
+    }
     try namer.findOwners();
     try namer.findAlike();
+    try namer.joinOwners();
     for (0..steps + 1) |step| try namer.sumStep(step);
     try namer.count();
     return namer.spell();
@@ -137,6 +141,8 @@ const Namer = struct {
     free: []bool = &.{},
     /// Of each value the first function or variable with a name that names it itself, or `none`.
     owners: []u32 = &.{},
+    /// The functions and the variables with a name, first the one that is given what several name.
+    owning: std.ArrayList(u32) = .empty,
     /// The type of what `@src()` gives (Zig 0.17.1, lib/std/lang.zig), and the constants of that
     /// type, each with its line and column.
     place: ?usize = null,
@@ -149,6 +155,47 @@ const Namer = struct {
     texts: std.ArrayList(u32) = .empty,
 
     const Span = struct { from: u32 = 0, to: u32 = 0 };
+
+    fn look(self: *Namer) Error!void {
+        try self.learnRuns();
+        try self.sumTables();
+        try self.sumConstants();
+        try self.sumNamed();
+    }
+
+    // ---- What the program uses ----
+
+    /// A compiler that stays between two changes of the source keeps what it made for what was
+    /// there before. Finds what nothing uses that the program begins with; false when that is
+    /// nothing.
+    fn findLiving(self: *Namer) Error!bool {
+        const named = self.splitter.named.items;
+        const living = try self.splitter.arena.alloc(bool, named.len);
+        @memset(living, false);
+        const seen = try self.memory.alloc(bool, self.own.len);
+        @memset(seen, false);
+        var next: std.ArrayList(u32) = .empty;
+        for (named, 0..) |n, value| if (!n.private) {
+            seen[value] = true;
+            try next.append(self.memory, @intCast(value));
+        };
+        while (next.pop()) |value| {
+            if (value < named.len) {
+                living[value] = true;
+            }
+            for (self.namedBy(value)) |other| try self.reach(seen, &next, other);
+        }
+        if (std.mem.indexOfScalar(bool, living, false) == null) return false;
+        self.splitter.living = living;
+        return true;
+    }
+
+    fn reach(self: *Namer, seen: []bool, next: *std.ArrayList(u32), value: u32) Error!void {
+        if (value >= seen.len) return error.Malformed;
+        if (seen[value]) return;
+        seen[value] = true;
+        try next.append(self.memory, value);
+    }
 
     fn nameOf(self: *const Namer, value: usize) Error![]const u8 {
         const place = self.splitter.named.items[value].name;
@@ -180,7 +227,7 @@ const Namer = struct {
         const s = self.splitter;
         // The runs of the structures that have the same name up to the digits.
         var alike: std.StringHashMapUnmanaged(std.ArrayList([]const u8)) = .empty;
-        for (s.named.items, 0..) |n, value| if (n.private) {
+        for (s.named.items, 0..) |n, value| if (n.private and s.lives(value)) {
             const name = try self.nameOf(value);
             if (try self.classOf(value) == .copy) try self.functions.put(self.memory, ownNumber(name).?.run(name), @intCast(value));
             try self.learnStructures(name, &alike);
@@ -379,6 +426,7 @@ const Namer = struct {
         const s = self.splitter;
         for (&self.sums) |*of_step| of_step.* = try self.zeros(s.named.items.len);
         for (s.named.items, 0..) |n, value| {
+            if (!s.lives(value)) continue;
             const class = try self.classOf(value);
             const from: u32 = @intCast(self.others.items.len);
             if (class == .constant) {
@@ -409,13 +457,14 @@ const Namer = struct {
                     of_step[value] = self.own[value];
                 }
             }
-            self.names[value] = .{ .from = from, .to = @intCast(self.others.items.len) };
             switch (n.kind) {
                 .function => if (class != .copy and n.part != split.nowhere) try self.learnGiven(value),
                 .variable, .alias => if (n.of < self.given.len) {
                     self.given[@intCast(n.of)] = true;
+                    if (class == .named) try self.others.append(self.memory, @intCast(n.of));
                 },
             }
+            self.names[value] = .{ .from = from, .to = @intCast(self.others.items.len) };
         }
     }
 
@@ -483,34 +532,56 @@ const Namer = struct {
     /// that changes no other part does. A constant that only others name goes with them.
     fn findOwners(self: *Namer) Error!void {
         const named = self.splitter.named.items;
-        for (named, 0..) |n, value| if (n.kind == .variable and n.part != split.nowhere and try self.classOf(value) == .named) {
-            if (n.of >= self.owners.len) return error.Malformed;
-            const is = &self.owners[@intCast(n.of)];
-            if (is.* == none) is.* = @intCast(value);
-        };
-        var given: std.ArrayList(u32) = .empty;
-        for (self.owners, 0..) |owner, value| if (owner != none) try given.append(self.memory, @intCast(value));
-        std.mem.sortUnstable(u32, given.items, self.owners, struct {
-            fn before(owners: []const u32, a: u32, b: u32) bool {
-                return if (owners[a] != owners[b]) owners[a] < owners[b] else a < b;
+        // Who is first is said by the names, and by the code of those that have the same one: the
+        // order in the file is that in which the compiler came to them.
+        const keys = try self.memory.alloc([2]u64, named.len);
+        for (keys, named, 0..) |*key, n, value| {
+            if (!self.splitter.lives(value) or n.kind == .alias or n.part == split.nowhere or try self.classOf(value) == .constant) continue;
+            const name = try self.nameOf(value);
+            key.* = .{ std.hash.Wyhash.hash(4, if (n.private) try self.withNumbers(name, true) else name), self.own[value] };
+            try self.owning.append(self.memory, @intCast(value));
+            if (n.kind == .variable and n.of >= self.owners.len) return error.Malformed;
+        }
+        std.mem.sortUnstable(u32, self.owning.items, keys, struct {
+            fn before(of: []const [2]u64, a: u32, b: u32) bool {
+                for (of[a], of[b]) |x, y| if (x != y) return x < y;
+                return a < b;
             }
         }.before);
+        for (self.owning.items) |owner| for (self.namedBy(owner)) |value| {
+            if (self.owners[value] == none) self.owners[value] = owner;
+        };
         // What was given to somebody gives him all that it names and that nobody has.
         var next: std.ArrayList(u32) = .empty;
-        for (given.items) |first| {
-            const owner = self.owners[first];
-            try next.append(self.memory, first);
+        for (self.owning.items) |owner| {
+            for (self.namedBy(owner)) |value| if (self.owners[value] == owner) try next.append(self.memory, value);
             while (next.pop()) |value| {
                 if (value < named.len and try self.classOf(value) != .constant) continue;
-                for (self.others.items[self.names[value].from..self.names[value].to]) |other| {
-                    if (self.owners[other] != none) continue;
+                for (self.namedBy(value)) |other| if (self.owners[other] == none) {
                     self.owners[other] = owner;
                     try next.append(self.memory, other);
-                }
+                };
             }
         }
-        const owners = try self.splitter.arena.alloc(u32, named.len);
-        for (owners, 0..) |*is, value| is.* = if (try self.classOf(value) == .constant) self.owners[value] else none;
+    }
+
+    /// The values that `value` names, each as often as it does.
+    fn namedBy(self: *const Namer, value: usize) []const u32 {
+        const span = self.names[value];
+        return self.others.items[span.from..span.to];
+    }
+
+    /// Of several constants that are one in the parts, the first owner of any has it.
+    fn joinOwners(self: *Namer) Error!void {
+        const named = self.splitter.named.items.len;
+        const places = try self.memory.alloc(u32, named);
+        @memset(places, none);
+        for (self.owning.items, 0..) |owner, place| places[owner] = @intCast(place);
+        const owners = try self.splitter.arena.alloc(u32, named);
+        for (owners, 0..) |*is, value| is.* = if (self.splitter.lives(value) and try self.classOf(value) == .constant) self.owners[value] else none;
+        for (owners, self.splitter.alike.values[0..named]) |owner, first| {
+            if (owner != none and (owners[first] == none or places[owner] < places[owners[first]])) owners[first] = owner;
+        }
         self.splitter.owners = owners;
     }
 
@@ -521,7 +592,7 @@ const Namer = struct {
     /// many of them are the same code, as the types are the same to LLVM.
     fn findAlike(self: *Namer) Error!void {
         const values = try self.sumsOfValues();
-        self.splitter.alike = .{ .types = try self.firsts(self.types), .groups = try self.firsts(self.groups), .lists = try self.firsts(self.lists), .values = try self.firsts(values) };
+        self.splitter.alike = .{ .types = try self.firsts(self.types), .groups = try self.firsts(self.groups), .lists = try self.firsts(self.lists), .values = try self.firsts(values), .living = self.splitter.living };
     }
 
     fn firsts(self: *Namer, sums: []const u64) Error![]const u32 {
@@ -626,7 +697,7 @@ const Namer = struct {
             number.* = self.numbers[first];
         };
         var open: std.ArrayList(u32) = .empty;
-        for (0..named) |value| if (alike[value] == value and try self.classOf(value) != .named) try open.append(self.memory, @intCast(value));
+        for (0..named) |value| if (alike[value] == value and self.splitter.lives(value) and try self.classOf(value) != .named) try open.append(self.memory, @intCast(value));
         var met: std.AutoHashMapUnmanaged(u64, u32) = .empty;
         for (0..steps) |step| {
             met.clearRetainingCapacity();
@@ -697,7 +768,7 @@ const Namer = struct {
         }
         var taken: std.StringHashMapUnmanaged(void) = .empty;
         try taken.ensureTotalCapacity(self.memory, @intCast(s.named.items.len));
-        for (s.named.items, 0..) |*n, value| if (s.alike.values[value] != value) {
+        for (s.named.items, 0..) |*n, value| if (!s.lives(value)) {} else if (s.alike.values[value] != value) {
             n.name = s.named.items[s.alike.values[value]].name;
         } else if (n.name.len > 0) {
             if (taken.getOrPutAssumeCapacity(text.items[@intCast(n.name.at)..][0..@intCast(n.name.len)]).found_existing) return error.NameTaken;
@@ -824,8 +895,7 @@ const InBody = struct {
         const namer = self.namer;
         if (value >= namer.own.len) return error.Malformed;
         if (@intFromPtr(number) != self.called) namer.given[value] = true;
-        if (namer.owners[value] == none) namer.owners[value] = self.function;
-        if (self.sums) try namer.others.append(namer.memory, value);
+        try namer.others.append(namer.memory, value);
         number.* = of_module;
     }
 };

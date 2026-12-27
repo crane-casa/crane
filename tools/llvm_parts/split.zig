@@ -433,6 +433,11 @@ pub const Splitter = struct {
     /// Of each constant that the compiler gave a number, the function or variable that it was
     /// made for (names.zig, `findOwners`); any other value has none.
     owners: []const u32 = &.{},
+    /// Which of the variables, functions and aliases the program uses; empty when that is all.
+    living: []const bool = &.{},
+    /// The variables and aliases, by their names: so a part has them, and the functions, whatever
+    /// the order was in which the compiler made them.
+    order: []u32 = &.{},
     bodies: std.ArrayList(Body) = .empty,
     /// A constant that is, or is made of, the address of a block of a function: that
     /// function's number. Such a constant is right only where the function's body is.
@@ -496,6 +501,7 @@ pub const Splitter = struct {
         if (self.reader.at != self.reader.end() or !met) return error.Malformed;
         if (self.names == null) return error.UnknownTable;
         try self.deal();
+        try self.arrange();
         try self.mine.types.init(arena, self.types.at.items.len);
         try self.mine.groups.init(arena, self.groups.at.items.len);
         try self.mine.lists.init(arena, self.lists.at.items.len);
@@ -544,6 +550,36 @@ pub const Splitter = struct {
         const all = try self.arena.alloc([]const u8, self.named.items.len);
         for (all, 0..) |*name, value| name.* = self.nameOf(value);
         return all;
+    }
+
+    pub fn lives(self: *const Splitter, value: usize) bool {
+        return self.living.len == 0 or self.living[value];
+    }
+
+    fn arrange(self: *Splitter) Error!void {
+        const named = self.named.items;
+        std.mem.sortUnstable(Body, self.bodies.items, self, struct {
+            fn before(of: *const Splitter, a: Body, b: Body) bool {
+                return switch (std.mem.order(u8, of.nameOf(a.of), of.nameOf(b.of))) {
+                    .lt => true,
+                    .gt => false,
+                    .eq => a.of < b.of,
+                };
+            }
+        }.before);
+        for (self.bodies.items, 0..) |b, i| named[b.of].of = i;
+        var order: std.ArrayList(u32) = .empty;
+        for (named, 0..) |n, value| if (n.kind != .function) try order.append(self.arena, @intCast(value));
+        std.mem.sortUnstable(u32, order.items, self, struct {
+            fn before(of: *const Splitter, a: u32, b: u32) bool {
+                return switch (std.mem.order(u8, of.nameOf(a), of.nameOf(b))) {
+                    .lt => true,
+                    .gt => false,
+                    .eq => a < b,
+                };
+            }
+        }.before);
+        self.order = order.items;
     }
 
     fn nameOf(self: *const Splitter, value: usize) []const u8 {
@@ -874,10 +910,10 @@ pub const Splitter = struct {
         const named = self.named.items;
         const firsts = self.alike.values;
         for (self.bodies.items) |*b| {
-            b.part = if (firsts[b.of] == b.of) self.partOf(outerOf(self.nameOf(b.of))) else as_another;
+            b.part = if (!self.lives(b.of)) as_another else if (firsts[b.of] == b.of) self.partOf(outerOf(self.nameOf(b.of))) else as_another;
             named[b.of].part = b.part;
         }
-        for (named, firsts[0..named.len], 0..) |*n, first, value| self.counts.alike += if (first != value) alike: {
+        for (named, firsts[0..named.len], 0..) |*n, first, value| self.counts.alike += if (first != value or !self.lives(value)) alike: {
             n.part = as_another;
             break :alike 1;
         } else 0;
@@ -932,9 +968,9 @@ pub const Splitter = struct {
     fn gather(self: *Splitter) Error!void {
         // The functions first, in the order of the bodies.
         for (self.bodies.items) |b| if (b.part == self.number) try self.use(.{ .kind = .value, .id = b.of }, 0);
-        for (self.named.items, 0..) |n, value| if (n.kind != .function and n.part == self.number) {
+        for (self.order) |value| if (self.named.items[value].part == self.number) {
             try self.use(.{ .kind = .value, .id = value }, 0);
-            try self.use(.{ .kind = .value, .id = n.of }, 0);
+            try self.use(.{ .kind = .value, .id = self.named.items[value].of }, 0);
         };
         for (self.bodies.items) |b| if (b.part == self.number) try self.walk(b, false);
         for (self.named_metadata.items) |at| {

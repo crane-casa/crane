@@ -21,11 +21,14 @@ const Function = struct {
     gives: ?usize = null,
     /// The line where it says that it is, as `@src()` does.
     line: ?i32 = null,
+    /// Whether the program has it only because it had a use for it before.
+    left: bool = false,
     type: enum { int, long } = .int,
 };
 
 /// The compiler's file for a program of `functions`. The constant of each text has a number that
-/// no function's has.
+/// no function's has. What none of them names has a second name that others know, so that the
+/// program uses it, but where it is `left`; and where each is named, the first has one.
 fn programOf(arena: Allocator, functions: []const Function, first_constant: usize) ![]const u8 {
     var b: Builder = try .init(.{ .allocator = arena, .name = "program", .target = &builtin.target });
     const length = try b.addFunction(try b.fnType(.i32, &.{.ptr}, .normal), try b.strtabString("length"), .default);
@@ -74,6 +77,18 @@ fn programOf(arena: Allocator, functions: []const Function, first_constant: usiz
         _ = try wip.ret(value);
         try wip.finish();
     }
+    var known: std.StringHashMapUnmanaged(usize) = .empty;
+    for (functions, made, 0..) |f, index, i| {
+        for (functions) |other| {
+            if (other.calls == i or other.gives == i) break;
+        } else if (!f.left) {
+            const name = f.name[0 .. std.mem.indexOf(u8, f.name, "__") orelse f.name.len];
+            const times = try known.getOrPutValue(arena, name, 0);
+            times.value_ptr.* += 1;
+            _ = try b.addAlias(try b.strtabStringFmt("known.{s}.{d}", .{ name, times.value_ptr.* }), index.typeOf(&b), .default, index.toConst(&b));
+        }
+    }
+    if (known.count() == 0) _ = try b.addAlias(try b.strtabString("known"), made[0].typeOf(&b), .default, made[0].toConst(&b));
     return std.mem.sliceAsBytes(try b.toBitcode(arena, .{ .name = "test", .version = .{ .major = 0, .minor = 17, .patch = 1 } }));
 }
 
@@ -117,10 +132,10 @@ const Made = struct {
         return found orelse error.NoneOfThem;
     }
 
-    /// How many different ones there are.
+    /// How many different ones there are, but for the second names.
     fn different(self: Made, arena: Allocator) !usize {
         var each: std.StringHashMapUnmanaged(void) = .empty;
-        for (self.names) |name| try each.put(arena, name, {});
+        for (self.names) |name| if (!std.mem.startsWith(u8, name, "known")) try each.put(arena, name, {});
         return each.count();
     }
 
@@ -223,6 +238,8 @@ test "a text that several functions say is there once" {
         // And of two copies that are one it is one.
         .{ .name = "mem.find__func_56", .says = "find__func_56" },
         .{ .name = "mem.find__func_78", .says = "find__func_78" },
+        .{ .name = "main.i", .calls = 5 },
+        .{ .name = "main.j", .calls = 6 },
     };
     const made: Made = try .of(arena, &functions, 100, 3);
     try testing.expectEqual(@as(usize, 5), made.counts.variables);
@@ -363,4 +380,86 @@ test "one line more in a file changes the parts of what stands below it, and not
     var changed: usize = 0;
     for (one.parts, other.parts) |a, b| changed += @intFromBool(!std.mem.eql(u8, a.text, b.text));
     try testing.expectEqual(1, changed);
+}
+
+/// Functions in the modules of a program, with texts and lines, which call each other.
+fn many(arena: Allocator, n: usize) ![]Function {
+    const all = try arena.alloc(Function, n);
+    for (all, 0..) |*f, i| f.* = .{
+        .name = try std.fmt.allocPrint(arena, "module{d}.f{d}__func_{d}", .{ i / 4, i % 2, 1000 + i }),
+        .adds = @intCast(i),
+        .calls = (i + 61) % n,
+        .says = if (i % 3 == 0) try std.fmt.allocPrint(arena, "text {d}", .{i / 9}) else null,
+        .line = if (i % 5 == 0) @intCast(10 * i) else null,
+    };
+    return all;
+}
+
+test "a part is the same whatever the order was in which the compiler made its functions" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const before = try many(arena, 120);
+    // The first stays: it has the name that others know. Each other one is somewhere else.
+    const places = try arena.alloc(usize, before.len);
+    for (places, 0..) |*place, i| place.* = i;
+    var random: std.Random.DefaultPrng = .init(1453);
+    random.random().shuffle(usize, places[1..]);
+    const after = try arena.alloc(Function, before.len);
+    for (before, places) |f, place| {
+        after[place] = f;
+        after[place].calls = places[f.calls.?];
+    }
+    for ([_]u32{ 1, 16 }) |parts| {
+        const one: Made = try .of(arena, before, 1000, parts);
+        const other: Made = try .of(arena, after, 1000, parts);
+        for (one.parts, other.parts) |a, b| try testing.expectEqualSlices(u8, a.text, b.text);
+    }
+}
+
+test "what the program does not use any more is in no part, and changes none" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const before = try many(arena, 120);
+    // As a compiler that stays has them after an edit: of some functions there is the one that was
+    // before too. They call what is there still and each other, in a circle, and one has a text
+    // of its own.
+    const after = try arena.alloc(Function, before.len + 6);
+    @memcpy(after[0..before.len], before);
+    for (after[before.len..], 0..) |*f, i| {
+        f.* = before[7 * i];
+        f.left = true;
+        f.name = try std.fmt.allocPrint(arena, "{s}{d}", .{ f.name[0 .. f.name.len - 4], 7000 + i });
+        f.calls = if (i % 2 == 0) before.len + (i + 2) % 6 else i;
+    }
+    after[before.len + 1].says = "said by nobody now";
+    for ([_]u32{ 1, 16 }) |parts| {
+        const one: Made = try .of(arena, before, 1000, parts);
+        const other: Made = try .of(arena, after, 1000, parts);
+        for (one.parts, other.parts) |a, b| try testing.expectEqualSlices(u8, a.text, b.text);
+    }
+}
+
+test "what is said to be used by nothing is found where a part has it, or others know it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const text = try programOf(arena, try many(arena, 12), 1000);
+    const made = try split.split(arena, text, 2);
+    var used: usize = 0;
+    for (0..made.names.len) |wrong| {
+        // For this one another is in the parts.
+        if (made.alike.values[wrong] != wrong) continue;
+        const living = try arena.alloc(bool, made.names.len);
+        @memset(living, true);
+        living[wrong] = false;
+        var said = made.alike;
+        said.living = living;
+        const fault = (try check.check(testing.allocator, text, made.names, said, made.parts)).?;
+        const others_know = !std.mem.startsWith(u8, made.names[wrong], "module") and !std.mem.startsWith(u8, made.names[wrong], "__anon");
+        try testing.expectEqualStrings(if (others_know) "what others know is said to be used by nothing" else "it has what is said to be used by nothing", fault.what);
+        used += 1;
+    }
+    try testing.expect(used > 12);
 }
