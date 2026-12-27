@@ -970,6 +970,24 @@ pub const Server = struct {
             if (c != first and c.group() == first) self.disposeRenderer(c);
         }
         self.disposeRenderer(first);
+        // The cookies that a crash kept are the Profile's own (CrashKeep.jar).
+        for (self.contexts.items) |c| {
+            if (c.group() == first and !c.crash_jar_owned) c.crash_jar = null;
+        }
+        self.releaseProfile(first);
+    }
+
+    /// The Profile of a context whose every renderer has ended, or stands ended:
+    /// no Browser reads it any more, so it ends here, with its threads, its
+    /// connections, its files and its memory. It used to end with the server
+    /// (GitHub #1885): after some two thousand contexts the process had no thread
+    /// left for a new one.
+    fn releaseProfile(self: *Server, first: *targets.Context) void {
+        if (!first.profile_owned) return;
+        const profile = first.profile.?;
+        first.profile = null;
+        first.profile_owned = false;
+        if (self.leaves.load(.acquire) and self.ending_pages.load(.acquire)) profile.leave() else profile.release();
     }
 
     fn disposeRenderer(self: *Server, context: *targets.Context) void {
@@ -1037,7 +1055,7 @@ pub const Server = struct {
         if (context.proxy_bypass) |p| self.allocator.free(p);
         // The server's reference to a Profile it made: its renderers hold
         // their own while their Browsers run.
-        if (context.profile_owned) if (self.leaves.load(.acquire) and self.ending_pages.load(.acquire)) context.profile.?.leave() else context.profile.?.release();
+        self.releaseProfile(context);
         self.allocator.destroy(context);
     }
 
