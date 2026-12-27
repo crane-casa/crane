@@ -688,6 +688,34 @@ test "the default context's one renderer on a profile directory (the console's -
     try testing.expect(host.crashReason() != null);
 }
 
+test "the cookies of a Browser that has no Profile go on in the one that replaces it, and no copy of them is left behind" {
+    const config: browser.BrowserConfig = .{ .js_memory_limit = memory_limit };
+    const host = try browser.BrowserHost.start(testing.allocator, config);
+    defer host.stop();
+    const server = try devtools.Server.start(testing.allocator, .{ .port = 0, .default_host = host, .renderer_limit = 1, .context_config = config });
+    defer server.stop();
+    var path_buffer: [96]u8 = undefined;
+    const client = try cdp.Client.openWebSocket(testing.allocator, server.port, try std.fmt.bufPrint(&path_buffer, "/devtools/browser/{s}", .{server.browser_id.slice()}), null);
+    defer client.close();
+    try testing.expectEqual(@as(u16, 101), client.upgrade_status);
+    const listed = try send(client, "Target.getTargets", "{}", "");
+    defer listed.deinit();
+    const target = for (cdp.at(listed.value, "result.targetInfos").?.array.items) |info| {
+        if (std.mem.eql(u8, cdp.stringAt(info, "type").?, "page")) break cdp.stringAt(info, "targetId").?;
+    } else return error.NoTarget;
+    const session = try attach(client, target);
+    defer testing.allocator.free(session);
+    (try send(client, "Network.setCookie", "{\"name\":\"kept\",\"value\":\"yes\",\"url\":\"http://cookies.test/\"}", session)).deinit();
+    _ = try sendOnly(client, "Runtime.evaluate", runaway_params, session);
+    (try client.waitEvent("Inspector.targetCrashed")).deinit();
+    (try send(client, "Page.reload", "{}", session)).deinit();
+    const cookies = try send(client, "Network.getCookies", "{\"urls\":[\"http://cookies.test/\"]}", session);
+    defer cookies.deinit();
+    const all = cdp.at(cookies.value, "result.cookies").?.array.items;
+    try testing.expectEqual(1, all.len);
+    try testing.expectEqualStrings("yes", cdp.stringAt(all[0], "value").?);
+}
+
 /// A page whose script, run by the parser, fills the heap.
 const crashing_url = "data:text/html,<title>full</title><script>const keep = []; for (;;) keep.push(new Array(8192).fill(0));</script><p>end";
 
