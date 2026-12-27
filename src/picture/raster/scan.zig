@@ -9,6 +9,7 @@
 //! (shapes.zig), and a line needs no outline of its own.
 
 const std = @import("std");
+const sorting = @import("sorting");
 const dl = @import("display_list");
 const geometry = @import("geometry.zig");
 const Allocator = std.mem.Allocator;
@@ -210,7 +211,7 @@ pub const Scan = struct {
     fn sortNew(self: *Scan, first: usize) void {
         const edges = self.edges.items;
         const new = self.active.items[first..];
-        if (new.len > 24) return std.sort.pdq(u32, new, edges, struct {
+        if (new.len > 24) return sorting.unstable(u32, new, edges, struct {
             fn isBefore(all: []const Edge, a: u32, b: u32) bool {
                 return all[a].top < all[b].top;
             }
@@ -312,7 +313,7 @@ pub const Scan = struct {
             count += 1;
         }
         const pieces = room[0..count];
-        if (!are_few) std.sort.pdq(Piece, pieces, {}, Piece.isBefore);
+        if (!are_few) sorting.unstable(Piece, pieces, {}, Piece.isBefore);
         if (bottom - top > least_piece) for (pieces[0..pieces.len -| 1], pieces[@min(1, pieces.len)..]) |*a, *b| {
             // Two that cross by more than a rounding are cut again, where they do.
             const before = b.from - a.from;
