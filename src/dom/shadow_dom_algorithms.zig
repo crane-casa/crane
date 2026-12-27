@@ -241,6 +241,9 @@ const Slottables = struct {
     host: *NodeBase = undefined,
     /// The slot's name.
     name: ValueId = .empty,
+    /// A child of host by its own word that is none any more: the node that a move takes away, whose
+    /// parent stays the old one until it has the new one (mutation.zig `move`, step 13).
+    gone: ?*NodeBase = null,
     from: union(enum) {
         none,
         /// Step 5: the manually assigned nodes still to look at.
@@ -278,7 +281,7 @@ const Slottables = struct {
                     const ref = rest.*[0];
                     rest.* = rest.*[1..];
                     const node = ref.get() orelse continue;
-                    if (node.parent_node == self.host) return ref;
+                    if (node.parent_node == self.host and node != self.gone) return ref;
                 }
                 return null;
             },
@@ -426,10 +429,11 @@ fn identical(a: []const NodeRef, b: []const NodeRef) bool {
 
 /// DOM "assign slottables" for `slot`, of a tree whose slot assignment is
 /// "manual" (a "named" one's: `slotsCame`, `slotsWent` and `slotRenamed`).
-/// Out of memory changes nothing.
+/// Out of memory changes nothing. `gone`: a node that is just removed from its
+/// parent (`Slottables.gone`).
 ///
 /// Spec: https://dom.spec.whatwg.org/#assign-slotables
-fn assignSlottables(allocator: Allocator, slot: *NodeBase) Error!void {
+fn assignSlottables(allocator: Allocator, slot: *NodeBase, gone: ?*NodeBase) Error!void {
     const state = slot_helpers.ownSlotState(slot) orelse return;
     // Step 1: "Let slottables be the result of finding slottables for slot."
     // Step 2: "If slottables and slot's assigned nodes are not identical, then
@@ -440,6 +444,7 @@ fn assignSlottables(allocator: Allocator, slot: *NodeBase) Error!void {
     // room of the slot's own list, as far as it goes: the one that is written
     // when they differ.
     var found: Slottables = .of(slot, state);
+    found.gone = gone;
     var again = found;
     const held = state.assigned_nodes.items.len;
     const room = state.assigned_nodes.unusedCapacitySlice();
@@ -915,7 +920,7 @@ fn assignSlottablesForTree(allocator: Allocator, root: *NodeBase) Error!void {
     var failure: ?Error = null;
     var current: ?*NodeBase = root;
     while (current) |node| : (current = nextInTree(node, root)) {
-        if (slot_helpers.isSlot(node)) assignSlottables(allocator, node) catch |err| {
+        if (slot_helpers.isSlot(node)) assignSlottables(allocator, node, null) catch |err| {
             failure = err;
         };
     }
@@ -938,7 +943,7 @@ fn assignSlot(allocator: Allocator, slottable: *NodeBase) Error!void {
     // Step 1: "Let slot be the result of finding a slot with slottable."
     const slot = findSlot(slottable, false) orelse return;
     // Step 2: "If slot is non-null, then run assign slottables for slot."
-    try assignSlottables(allocator, slot);
+    try assignSlottables(allocator, slot, null);
 }
 
 // ============================================================================
@@ -1060,7 +1065,7 @@ pub fn runRemovingSlotSteps(allocator: Allocator, node: *NodeBase, parent: *Node
     // assigned.
     if (parent.is_shadow_host) if (slot_helpers.nameOf(node)) |name| if (tree_helpers.shadowRootForHost(parent)) |shadow| if (slot_helpers.slotTree(shadow)) |tree| {
         if (tree.manual) {
-            if (slot_helpers.stateOf(node)) |own| if (own.assignedSlot()) |slot| try assignSlottables(allocator, slot);
+            if (slot_helpers.stateOf(node)) |own| if (own.assignedSlot()) |slot| try assignSlottables(allocator, slot, node);
         } else {
             childChanged(shadow, tree, node, name, .went, styled);
             if (audits) auditNamedTree(shadow);
