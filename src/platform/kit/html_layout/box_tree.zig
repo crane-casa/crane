@@ -59,7 +59,6 @@
 //! from the source when laid out, never copied.
 
 const std = @import("std");
-const builtin = @import("builtin");
 const platform = @import("platform");
 const source_mod = @import("source.zig");
 const replaced_mod = @import("replaced.zig");
@@ -71,6 +70,7 @@ const date_fields = replaced_mod.date_fields;
 const style_mod = @import("style.zig");
 const moved_mod = @import("moved.zig");
 const foreign = @import("foreign.zig");
+const builtin = @import("builtin");
 
 const LayoutNode = platform.LayoutNode;
 const LayoutStyle = platform.LayoutStyle;
