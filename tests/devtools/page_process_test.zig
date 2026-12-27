@@ -186,6 +186,9 @@ test "pages in two processes have the browser's cookies and its network" {
     try one.expect(fixture.client, "document.cookie = 'late=2', document.cookie", "seen=1; late=2");
     try other.expect(fixture.client, "heard", "late=2");
 
+    // What a page changes itself it hears of before the promise of that is kept.
+    try one.expect(fixture.client, "(async () => { const heard = []; const hear = (e) => heard.push(...e.changed.map((c) => '+' + c.name), ...e.deleted.map((c) => '-' + c.name)); cookieStore.addEventListener('change', hear); let i = 0; for (; i < 30; i++) { await cookieStore.set('k' + i, '1'); if (heard.join() !== '+k' + i) break; heard.length = 0; await cookieStore.delete('k' + i); if (heard.join() !== '-k' + i) break; heard.length = 0; } cookieStore.removeEventListener('change', hear); return i + ' ' + heard.join(); })()", "30 ");
+
     // A client of either page is told of every cookie: by the browser, for the URLs that the page's
     // process says are its.
     for ([_][]const u8{ "Network.getCookies", "Network.getAllCookies" }) |method| {
