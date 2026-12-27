@@ -1666,6 +1666,14 @@ pub const Server = struct {
         }
     }
 
+    /// Whether the message `raw` is a command that takes its tab to another page.
+    fn isNavigation(self: *Server, raw: []const u8) bool {
+        var arena_state = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena_state.deinit();
+        const parsed = json_rpc.parse(arena_state.allocator(), raw) catch return false;
+        return parsed == .command and startsNavigation(parsed.command.method);
+    }
+
     /// The id of the command `raw` is, for an error answer (null: none).
     fn messageId(self: *Server, raw: []const u8) ?i64 {
         var arena_state = std.heap.ArenaAllocator.init(self.allocator);
@@ -3024,11 +3032,15 @@ pub const Server = struct {
             // rest; their halves were never posted.
             if (t.pending) |pending| {
                 t.pending = null;
-                for (pending.queue.items) |q| {
+                for (pending.queue.items) |*q| {
                     const session = q.session orelse continue;
                     if (q.revive) |id| {
                         session.crash_held.append(self.allocator, id) catch {};
                     } else if (q.raw) |raw| {
+                        if (!pending.again and self.isNavigation(raw)) if (again.append(self.allocator, .{ .connection = session.connection_id, .raw = raw })) {
+                            q.raw = null;
+                            continue;
+                        } else |_| {};
                         if (self.messageId(raw)) |id| session.crash_held.append(self.allocator, id) catch {};
                     }
                 }
@@ -3403,7 +3415,7 @@ pub const Server = struct {
             return false;
         };
         const pending = self.allocator.create(targets.PendingTab) catch return false;
-        pending.* = .{};
+        pending.* = .{ .again = true };
         target.crashed = false;
         target.pending = pending;
         // The history the browser kept goes to the new tab (B3).

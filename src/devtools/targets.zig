@@ -235,6 +235,9 @@ pub const Target = struct {
 /// Devtools thread only.
 pub const PendingTab = struct {
     queue: std.ArrayListUnmanaged(Queued) = .empty,
+    /// It is made again after a crash (Server.tabAgain): what navigates it was taken from the page
+    /// before, and is not carried on to a third.
+    again: bool = false,
 
     pub const Queued = struct {
         /// Null only for a `revive` whose session went: the tab is let go
