@@ -1042,6 +1042,7 @@ pub const FetchJob = struct {
         };
         defer network_response.deinit();
         if (self.network_request_is_preflight) return self.corsPreflightAnswered(&network_response);
+        if (network_response.status == 401) try http_fetch.forgetRefusedPassword(allocator, self.request, self.networkOrCacheOptions(), request.headers);
 
         const response = http_fetch.httpNetworkFetchFinish(allocator, self.params, &network_response, self.network_start_time, null) catch |err| {
             return self.httpFetchFailed(err);
@@ -1074,6 +1075,10 @@ pub const FetchJob = struct {
             body.release();
             return self.corsPreflightAnswered(&network_response);
         }
+        if (network_response.status == 401) http_fetch.forgetRefusedPassword(allocator, self.request, self.networkOrCacheOptions(), request.headers) catch |err| {
+            body.release();
+            return err;
+        };
 
         const response = http_fetch.httpNetworkFetchFinish(allocator, self.params, &network_response, self.network_start_time, body) catch |err| {
             return self.httpFetchFailed(err);
@@ -1723,7 +1728,7 @@ pub const FetchJob = struct {
             },
         };
         const source = prompt.source;
-        const finished = http_fetch.promptAnswered(allocator, self.params, self.networkOrCacheOptions(), prompt, http_answer) catch |err| {
+        const finished = http_fetch.promptAnswered(allocator, self.params, prompt, http_answer) catch |err| {
             return self.httpFetchFailed(err);
         };
         // 16.5: a 407's retry is "HTTP-network-or-cache fetch given
