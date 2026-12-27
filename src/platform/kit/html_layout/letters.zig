@@ -27,6 +27,14 @@ pub const Letters = struct {
     hyphen: f64 = 0,
     /// How much wider each space is than in the font, on a line that is justified (inline.zig `Line.spread`).
     spread: f64 = 0,
+    /// How wide a tab is: as in `measure`, where nothing says it.
+    tab: union(enum) {
+        spaces,
+        /// It is the one letter of what is asked, and so wide.
+        wide: f64,
+        /// To the next stop of a block whose lines begin at `from`.
+        stops: struct { from: f64, tabs: text_metrics.Tabs },
+    } = .spaces,
     /// What stands before the next one is a space, or the start of a line: of several
     /// spaces that collapse, the first one stands there.
     after_space: bool = true,
@@ -70,7 +78,11 @@ pub const Letters = struct {
         var after = from + len;
         if (isSpace(own[from])) {
             if (self.collapses and self.after_space) return 0;
-            if (own[from] == '\t' and !self.collapses) return 8 * self.font.width(" ");
+            if (own[from] == '\t' and !self.collapses) return switch (self.tab) {
+                .spaces => 8 * self.font.width(" "),
+                .wide => |wide| wide,
+                .stops => |stops| stops.tabs.widthAt(self.x - stops.from),
+            };
             if (self.collapses) while (after < own.len and isSpace(own[after])) : (after += 1) {};
             return self.font.width(" ") + self.font.between(' ', self.letterAt(after)) + self.spread;
         }
@@ -133,7 +145,7 @@ pub fn measure(style: *const LayoutStyle, text: []const u8, advances: []f64) pla
 pub fn ink(style: *const LayoutStyle, text: []const u8) platform.TextInk {
     const font: text_metrics.Font = .of(style);
     const scale = font.size / text_metrics.units_per_em;
-    var read: text_metrics.Reading = .{};
+    var read: text_metrics.Reading = .{ .autospace = font.autospace };
     var left = std.math.inf(f64);
     var right = -std.math.inf(f64);
     var highest = -std.math.inf(f64);

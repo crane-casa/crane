@@ -189,7 +189,9 @@ pub const Flags = packed struct(u16) {
     /// CSS UI 4 7.2: the page says something of its background or its borders ("author-level" declarations of "appearance disabling properties"), whatever: a
     /// control whose `appearance` is `auto` is drawn by its style then. (Of an element whose `appearance` is `none` nothing is said here.)
     has_own_look: bool = false,
-    _: u2 = 0,
+    /// CSS Viewport 1 4: the element, or one that it is in, says a `zoom` other than 1: its lengths are used so many times as large (dom.zoom).
+    zoomed: bool = false,
+    _: u1 = 0,
 };
 
 /// A counted group of values: this header, then `len` Values. One reference

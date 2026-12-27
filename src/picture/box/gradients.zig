@@ -227,8 +227,9 @@ fn spanned(asked: *const Asked, gradient: *const Gradient, stops: []const Stop, 
     var out: std.ArrayList(dl.Stop) = .empty;
     const scratch = asked.scratch;
     if (repeats) {
-        // 3.6: "If the distance between the first and last color-stops is zero ... rendering as a solid-color image equal to the average color".
-        if (last - first < 1e-6) return .{ .flat = averageOf(stops) };
+        // One whose stops are all at one place repeats nothing: it is in the last one's color, in Chrome 160, Firefox 162 and Safari 27.3 (WPT css/css-images/normalization-linear-degenerate.html and
+        // its neighbours). (3.6 had the average of all.)
+        if (last - first < 1e-6) return .{ .flat = listed(stops[stops.len - 1].color) };
         if (may_begin == .turn) {
             // A list's turn is one turn: so it has all of them in it.
             const period = last - first;

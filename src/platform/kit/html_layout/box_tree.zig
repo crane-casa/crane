@@ -66,6 +66,7 @@ const replaced_mod = @import("replaced.zig");
 const text_metrics = @import("text_metrics.zig");
 const grid_mod = @import("grid.zig");
 const columns_mod = @import("columns.zig");
+const text_trim = @import("text_trim.zig");
 const Few = @import("few.zig").Few;
 const date_fields = replaced_mod.date_fields;
 const style_mod = @import("style.zig");
@@ -960,6 +961,9 @@ pub const Tree = struct {
     /// across, has them looked for.
     columns: std.AutoArrayHashMapUnmanaged(Index, columns_mod.Kept) = .empty,
     has_columns: bool = false,
+    /// What of each box is trimmed (text_trim.zig), in a tree that has `text-box-trim` anywhere: nothing for one that is not in it.
+    trims: std.AutoHashMapUnmanaged(Index, text_trim.Sides) = .empty,
+    has_trims: bool = false,
     breaks_columns: bool = false,
     /// Some box is such a container since the last layout, or is none any more: how many are around another one is asked again (`columns.Kept.around`).
     containers_moved: bool = false,
@@ -1180,6 +1184,7 @@ pub const Tree = struct {
         self.line_places.deinit(allocator);
         self.shared.deinit(allocator);
         self.across.deinit(allocator);
+        self.trims.deinit(allocator);
         for (self.answers.values()) |*kept| kept.deinit(allocator);
         self.answers.deinit(allocator);
         self.by_node.deinit(allocator);
@@ -1249,6 +1254,7 @@ pub const Tree = struct {
         self.line_tops.clearRetainingCapacity();
         for (self.grid_lines.values()) |*lines| lines.deinit(allocator);
         self.grid_lines.clearRetainingCapacity();
+        self.trims.clearRetainingCapacity();
         self.clearColumns(allocator);
         // (`has_columns` stays: the layout that is made now may have them in a size container, which
         // is looked into later, and would be thrown away for them once more: incremental.zig.)
@@ -1819,12 +1825,17 @@ pub const Tree = struct {
         if (self.grid_lines.count() != 0) if (self.grid_lines.fetchSwapRemove(index)) |entry| entry.value.deinit(allocator);
     }
 
+    pub fn setTrims(self: *Tree, allocator: Allocator, index: Index, sides: text_trim.Sides) Allocator.Error!void {
+        if (sides.start or sides.end) try self.trims.put(allocator, index, sides) else _ = self.trims.remove(index);
+    }
+
     /// `style` is box `index`'s from now on.
     pub fn hearColumns(self: *Tree, allocator: Allocator, index: Index, style: *const LayoutStyle) Allocator.Error!void {
         if (columns_mod.asksFor(style)) {
             self.has_columns = true;
             self.containers_moved = true;
         }
+        if (style.text_box.trims_start or style.text_box.trims_end) self.has_trims = true;
         if (style.column_span or style.break_before != .auto or style.break_after != .auto) self.breaks_columns = true;
         if (style.column_span) {
             const kept = try self.across.getOrPut(allocator, index);
@@ -3869,6 +3880,11 @@ pub fn anonymousStyle(parent: *const LayoutStyle) LayoutStyle {
     style.line_break = parent.line_break;
     style.line_break_ideographic = parent.line_break_ideographic;
     style.hyphens = parent.hyphens;
+    style.autospace = parent.autospace;
+    style.hyphen_text = parent.hyphen_text;
+    style.hyphen_len = parent.hyphen_len;
+    style.tab_size = parent.tab_size;
+    style.tab_in_px = parent.tab_in_px;
     style.overflow_wrap = parent.overflow_wrap;
     style.direction = parent.direction;
     // What of it is said of the lines of a block, and not of an inline box: these hold some of them.
@@ -3881,6 +3897,7 @@ pub fn anonymousStyle(parent: *const LayoutStyle) LayoutStyle {
     style.border_collapse = parent.border_collapse;
     style.border_spacing = parent.border_spacing;
     style.caption_bottom = parent.caption_bottom;
+    style.text_box = .{ .over = parent.text_box.over, .under = parent.text_box.under };
     style.orphans = parent.orphans;
     style.widows = parent.widows;
     return style;

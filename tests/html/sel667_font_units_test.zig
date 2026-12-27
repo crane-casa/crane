@@ -99,6 +99,10 @@ fn laterFont() !void {
         \\const rule = document.createElement('style'); const src = 'src: url(data:font/ttf;base64,' + btoa(String.fromCharCode(...ahem)) + ')'; rule.textContent = `@font-face { font-family: ruled; ${src} } @font-face { font-family: half; ${src}; size-adjust: 50% }`; document.head.append(rule);
         \\const r = make(document.body, 'font: 100px ruled, Arial; width: 1ch'); step('named, and not asked for', getComputedStyle(r).width, '55.61px');
         \\await document.fonts.load('100px ruled'); step('asked for', getComputedStyle(r).width, '100px'); await document.fonts.load('100px half'); step('half as large', width('font: 100px half; width: 1ch'), '50px'); rule.remove(); step('and its rule gone', getComputedStyle(r).width, '55.61px');
+        // A box without a text has the font loaded that a length of it is made of (CSS Fonts 4 5.1).
+        \\const bare = document.createElement('style'); bare.textContent = `@font-face { font-family: bare; ${src} } @font-face { font-family: idle; ${src} }`; document.head.append(bare);
+        \\const q = make(document.body, 'font: 100px bare, Arial; width: 1ch'); make(document.body, 'font: 100px idle; width: 10px'); for (let n = 0; n < 50 && getComputedStyle(q).width !== '100px'; n++) await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
+        \\step('without a text', getComputedStyle(q).width, '100px'); if ([...document.fonts].map((f) => f.family + ' ' + f.status).join(', ') !== 'bare loaded, idle unloaded') off.push([...document.fonts].map((f) => f.family + ' ' + f.status).join(', '));
     );
 }
 

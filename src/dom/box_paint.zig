@@ -208,6 +208,8 @@ pub const Asked = struct {
     to: *dl.Builder,
     /// Goes with the answer.
     scratch: Allocator,
+    /// How many px of `what`, which are the page's, one of the style's own is (layout_source.zig `zoomOf`).
+    zoom: f64 = 1,
 
     fn styled(self: *const Asked, style: *const ComputedStyle) box_picture.Asked {
         const what = self.what;
@@ -217,6 +219,7 @@ pub const Asked = struct {
         box.whole = rectOf(what.whole);
         box.is_cut = if (what.on_lines) .{ false, !what.ends, false, !what.begins } else .{ !what.begins, false, !what.ends, false };
         box.window = rectOf(what.viewport);
+        if (what.scrolled.width > 0) box.scrolled = rectOf(what.scrolled);
         return .{ .style = style, .box = box, .to = self.to, .scratch = self.scratch, .gap = rectOf(what.gap), .has_edges = what.has_edges, .pictures = .{ .context = @constCast(self), .find = findPicture, .draw = drawPicture }, .filters = .{ .context = self, .find = findFilter } };
     }
 
@@ -263,7 +266,31 @@ pub const Asked = struct {
 };
 
 /// How many commands are open (`LayoutSource.paint`).
+///
+/// A box that is zoomed is painted as if it were not, under a scale; what stays open is under the one that takes that back, for what comes in it is in px of the page.
 pub fn paint(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
+    if (asked.zoom == 1 or asked.what.part == .has_outline) return paintBox(asked, style);
+    const by = 1 / asked.zoom;
+    var what = asked.what.*;
+    for ([_]*platform.Rect{ &what.box, &what.whole, &what.viewport, &what.scrolled, &what.gap }) |rect| rect.* = .{ .x = rect.x * by, .y = rect.y * by, .width = rect.width * by, .height = rect.height * by };
+    for (&what.border, &what.padding) |*border, *padding| {
+        border.* *= by;
+        padding.* *= by;
+    }
+    var own = asked.*;
+    own.what = &what;
+    const to = asked.to;
+    try to.add(.transform, .scaling(number(asked.zoom), number(asked.zoom)));
+    const opened = try paintBox(&own, style);
+    if (opened == 0) {
+        try to.pop();
+        return 0;
+    }
+    try to.add(.transform, .scaling(number(by), number(by)));
+    return opened + 2;
+}
+
+fn paintBox(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
     var it = asked.styled(style);
     const control = if (asked.pseudo == null) control_paint.kindOf(asked.node) else null;
     if (control != null) {
@@ -808,18 +835,25 @@ fn shadowsOf(picturing: *Picturing, scratch: Allocator, style: *const ComputedSt
 fn linesOf(source: *Source, picturing: *Picturing, scratch: Allocator, element: *Instance, own: *const ComputedStyle, is_pseudo: bool) Error!void {
     picturing.lines.clearRetainingCapacity();
     try addLines(picturing, scratch, own);
+    if (!is_pseudo) for (picturing.lines.items) |*line| {
+        line.owner = layout_source.idOf(element, .none);
+    };
     if (endsLines(own)) return;
     var at: ?*Instance = if (is_pseudo) element else source.elementAround(element);
     while (at) |around| : (at = source.elementAround(around)) {
         const held = (try source.readStyleOf(around, null)) orelse break;
         defer held.release();
+        const before = picturing.lines.items.len;
         try addLines(picturing, scratch, held.style);
+        for (picturing.lines.items[before..]) |*line| line.owner = layout_source.idOf(around, .none);
         if (endsLines(held.style)) break;
     }
     std.mem.reverse(platform.TextLine, picturing.lines.items);
 }
 
 fn endsLines(style: *const ComputedStyle) bool {
+    // (It has no box that would.)
+    if (style.display().box == .contents) return false;
     const position = style.keyword(.position);
     if (position == .absolute or position == .fixed or style.keyword(.float) != .none) return true;
     const display = style.display();
@@ -827,6 +861,8 @@ fn endsLines(style: *const ComputedStyle) bool {
 }
 
 fn addLines(picturing: *Picturing, scratch: Allocator, style: *const ComputedStyle) Error!void {
+    // "Propagated to all in-flow ... boxes" that a box has: an element without one has no line for them.
+    if (style.display().box == .contents) return;
     const value = style.get(.text_decoration_line);
     var wanted: [4]css.style_values.Keyword = @splat(.none);
     var count: usize = 0;
@@ -844,6 +880,23 @@ fn addLines(picturing: *Picturing, scratch: Allocator, style: *const ComputedSty
     }
     const size = try box_picture.lengths.of(scratch, style.get(.font_size), 0) orelse 16;
     const nan = std.math.nan(f64);
+    const place = style.get(.text_underline_position);
+    const is_below = switch (place) {
+        .keyword => |keyword| keyword == .under,
+        .decoration_keywords => |all| std.mem.indexOfScalar(css.style_values.Keyword, all.items[0..all.count], .under) != null,
+        else => false,
+    };
+    var inset: [2]f64 = @splat(0);
+    switch (style.get(.text_decoration_inset)) {
+        // "The UA chooses a starting and an ending offset of the line decoration so as, e.g., two adjacent underlined elements do not appear to have a single underline."
+        .keyword => |keyword| if (keyword == .auto) {
+            inset = @splat(@max(1, size / 16));
+        },
+        .text_values => |both| if (both.items.len == 2) for (&inset, both.items) |*to, side| {
+            to.* = try box_picture.lengths.of(scratch, side, size) orelse 0;
+        },
+        else => {},
+    }
     for (wanted[0..count]) |keyword| {
         const where: platform.TextLine.Where = switch (keyword) {
             .underline => .under,
@@ -864,6 +917,8 @@ fn addLines(picturing: *Picturing, scratch: Allocator, style: *const ComputedSty
             .thickness = try box_picture.lengths.of(scratch, style.get(.text_decoration_thickness), size) orelse nan,
             .offset = if (where == .under) try box_picture.lengths.of(scratch, style.get(.text_underline_offset), size) orelse nan else nan,
             .font_size = size,
+            .is_below = is_below and where == .under,
+            .inset = inset,
         });
     }
 }

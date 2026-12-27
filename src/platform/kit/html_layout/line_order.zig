@@ -465,7 +465,7 @@ pub const Placing = struct {
                     const hyphen: f64 = if (own.hyphenated == leaf.piece) piece.hyphen else 0;
                     const letters = x + if (turned) hyphen else 0;
                     const last = if (text) |i| &self.found.items[i].span else null;
-                    if (last != null and last.?.box == piece.box and last.?.run.level == leaf.level) {
+                    if (last != null and !piece.tab and last.?.box == piece.box and last.?.run.level == leaf.level) {
                         last.?.x1 = x + piece.width - if (turned) 0 else hyphen;
                         last.?.run.first = @min(last.?.run.first, run.first);
                         last.?.run.last = @max(last.?.run.last, run.last);
@@ -474,6 +474,8 @@ pub const Placing = struct {
                         text = self.found.items.len;
                         try self.found.append(self.scratch, .{ .logical = 2 * logical, .span = .{ .box = piece.box, .line = at, .x0 = letters, .x1 = letters + piece.width - hyphen, .run = run } });
                     }
+                    // (A tab is one by itself: how wide it is nobody knows by its font.)
+                    if (piece.tab) text = null;
                     if (hyphen != 0) try self.found.append(self.scratch, .{ .logical = 2 * logical + 1, .span = .{
                         .box = piece.box,
                         .line = at,

@@ -180,7 +180,10 @@ fn placeOf(svg: *runtime.Instance, allocator: std.mem.Allocator) std.mem.Allocat
     var seen: [3]platform.Rect = undefined;
     for (&seen, [_]platform.Rect{ .{}, .{ .x = 1 }, .{ .y = 1 } }) |*at, point| at.* = platform.mapRect(browser, dom.layout_source.nodeId(document), id, point, .out_of) orelse return null;
     const corner, const across, const down = seen;
-    const steps = [_]f64{ across.x - corner.x, across.y - corner.y, down.x - corner.x, down.y - corner.y };
+    // (A drawing is in px of its own, and what takes those to the page has its zoom.)
+    const zoom = dom.zoom.used(svg);
+    const steps = [_]f64{ (across.x - corner.x) * zoom, (across.y - corner.y) * zoom, (down.x - corner.x) * zoom, (down.y - corner.y) * zoom };
+    if (zoom != 1) place = .{ .x = place.x / zoom, .y = place.y / zoom, .width = place.width / zoom, .height = place.height / zoom };
     for (steps, [_]f64{ 1, 0, 0, 1 }) |step, plain| {
         if (@abs(step - plain) > 1e-9) return .{ place, .{ .a = steps[0], .b = steps[1], .c = steps[2], .d = steps[3], .e = corner.x, .f = corner.y } };
     }
@@ -551,7 +554,8 @@ pub fn rememberSizes(document: *runtime.Instance) void {
             continue;
         }
         if (sizes.elements.values()[at].records and isShown(element.?)) if (contentBox(element.?)) |box| if (!box.inline_box) {
-            sizes.elements.values()[at].record(box.content.width, box.content.height);
+            const zoom = dom.zoom.used(element.?);
+            sizes.elements.values()[at].record(box.content.width / zoom, box.content.height / zoom);
         };
         at += 1;
     }

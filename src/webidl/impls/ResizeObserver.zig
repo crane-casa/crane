@@ -728,7 +728,14 @@ fn flatParentOf(node: *runtime.Instance) ?*runtime.Instance {
 /// has none.
 fn boxOf(target: *runtime.Instance) ?platform.ContentBox {
     const reads = @import("html").layout_reads;
-    return if (reads.isShown(target)) reads.contentBox(target) else null;
+    var box = (if (reads.isShown(target)) reads.contentBox(target) else null) orelse return null;
+    // (In px of its own: `devicePixels` has them in the page's again.)
+    const zoom = dom.zoom.used(target);
+    if (zoom != 1) inline for (.{ &box.offset, &box.content }) |size| {
+        size.width /= zoom;
+        size.height /= zoom;
+    };
+    return box;
 }
 
 /// Whether the target's writing mode is vertical: its inline axis is the

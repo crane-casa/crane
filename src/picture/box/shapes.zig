@@ -29,6 +29,8 @@ pub const Box = struct {
     is_cut: [4]bool = @splat(false),
     /// The window: what `background-attachment: fixed` goes by.
     window: dl.Rect = .{},
+    /// What a scroll container scrolls, where that is now: what `background-attachment: local` goes by.
+    scrolled: ?dl.Rect = null,
 
     pub fn of(border: dl.Rect) Box {
         return .{ .border = border, .whole = border };
@@ -66,6 +68,12 @@ pub const Shapes = struct {
         return .{ .border = border, .padding = padding, .content = within(padding, box.paddings) };
     }
 };
+
+pub fn negative(sides: Sides) Sides {
+    var out = sides;
+    for (&out) |*side| side.* = -side.*;
+    return out;
+}
 
 /// `rect` without so much on each side.
 pub fn inset(rect: dl.Rect, by: Sides) dl.Rect {

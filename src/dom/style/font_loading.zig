@@ -2839,6 +2839,10 @@ pub fn selectUsedFonts(set: *Set, selection: ?*ResourceSelection, which: Which) 
         };
         return;
     }
+    if (!which.auditing) {
+        for (set.figures_wanted.items) |one| if (selector.familyOf(one.family)) |family| try selector.selectFamily(family, one.request, " ");
+        set.forgetWanted();
+    }
     if (which.touched) |touched| {
         for (touched) |*one| if (one.nodeIn(document)) |node| try selector.selectTouched(selection, node, one.below);
         return;
@@ -2930,6 +2934,8 @@ pub const Set = struct {
     news_held: u32 = 0,
     news: News = .{},
     named: NamedFamilies = .{},
+    /// The families that a length was made of the figures of, before anything asked for their fonts (`figuresOf`): the next selection does, as for a text of a space.
+    figures_wanted: std.ArrayList(struct { family: []u8, request: MatchRequest }) = .empty,
     /// The active sheets that the CSS-connected members were made from (engine.fontRulesVersion), once `reconcile` has gone over
     /// all of their rules.
     reconciled: ?u64 = null,
@@ -2998,10 +3004,28 @@ pub const Set = struct {
         for (described.choose(&described.families[at], request)) |place| {
             if (!textIntersects(described.faces[place].ranges, " ")) continue;
             const face = described.faceAt(place) orelse continue;
-            const metrics = (face.font orelse continue).metrics;
+            const metrics = (face.font orelse {
+                // "The first available font ... is used for font-relative units" (CSS Fonts 4 5.1), in a box without a text too: 10ex of a rule's font has it loaded,
+                // in Chrome (FontFallbackList::PrimarySimpleFontData), in Firefox (gfxFontGroup::GetFirstValidFont) and in Safari (FontCascadeFonts::primaryFont).
+                if (face.status == .unloaded and !face.binary) try self.wantFigures(name, request);
+                continue;
+            }).metrics;
             return .{ .font = .{ .metrics = metrics, .line = .of(face, &metrics) } };
         }
         return .absent;
+    }
+
+    fn wantFigures(self: *Set, name: []const u8, request: MatchRequest) Allocator.Error!void {
+        for (self.figures_wanted.items) |one| if (std.meta.eql(one.request, request) and std.mem.eql(u8, one.family, name)) return;
+        const document = self.liveDocument() orelse return;
+        try self.figures_wanted.ensureUnusedCapacity(self.allocator, 1);
+        self.figures_wanted.appendAssumeCapacity(.{ .family = try self.allocator.dupe(u8, name), .request = request });
+        if (hooks.engineOf(document)) |style| if (style.resourceState()) |resources| resources.ask();
+    }
+
+    fn forgetWanted(self: *Set) void {
+        for (self.figures_wanted.items) |one| self.allocator.free(one.family);
+        self.figures_wanted.clearRetainingCapacity();
     }
 
     /// `face`, a member of the family `name`, came (`more` is 1), goes (-1), has loaded its font, could not, or says something else of itself: the layout measures the
@@ -3062,7 +3086,11 @@ pub const Set = struct {
         var room: std.heap.ArenaAllocator = .init(self.allocator);
         defer room.deinit();
         const names: ?[]const []const u8 = if (self.news.of_all) null else self.movedNames(document, room.allocator()) catch null;
-        if (names) |its| if (its.len == 0) return;
+        if (names) |its| if (its.len == 0) {
+            // A length may be made of the figures of a face that came without its font, which nobody asked for yet (`wantFigures`).
+            for (self.news.families.values()) |family| if (family.more > 0) return figures.moved(document);
+            return;
+        };
         self.fonts_version += 1;
         figures.moved(document);
         if (is_laid_out) _ = @import("layout_fonts.zig").moved(self, @import("../instance_bridge.zig").getNodeBase(document) orelse return, names);
@@ -3252,6 +3280,8 @@ pub const Set = struct {
         self.layout_fonts.deinit(self.allocator);
         self.news.deinit(self.allocator);
         self.named.deinit(self.allocator);
+        self.forgetWanted();
+        self.figures_wanted.deinit(self.allocator);
         self.members.deinit(self.allocator);
         self.ready.deinit(self.owner, self.ownerLive());
     }

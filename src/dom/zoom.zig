@@ -22,6 +22,22 @@ pub const Reader = struct {
     }
 };
 
+/// How many px of the page one of `element`'s own is long, for who measures its box: asked of a document that has a `zoom` alone.
+pub fn used(element: *runtime.Instance) f64 {
+    const node = @import("instance_bridge.zig").getNodeBase(element) orelse return 1;
+    const document = (node.getNodeDocument() orelse return 1).registeredInstance() orelse return 1;
+    const rare = (@import("style/hooks.zig").engineOf(document) orelse return 1).rare orelse return 1;
+    if (!rare.zoom_laid_out) return 1;
+    return product(element) catch 1;
+}
+
+/// The same of the box of `element`, or of its pseudo-element's whose own style is `style`, where that is known to be zoomed.
+pub fn ofStyle(element: *runtime.Instance, style: *const @import("css").computed_style.ComputedStyle, is_pseudo: bool) f64 {
+    const all = product(element) catch return 1;
+    const mine = style.get(.zoom);
+    return if (is_pseudo and mine == .number) all * mine.number else all;
+}
+
 /// The zoom of `element`; 1 when it is not being rendered.
 pub fn of(element: *runtime.Instance) engine.Error!f64 {
     return if (try engine.isBeingRendered(element)) product(element) else 1;

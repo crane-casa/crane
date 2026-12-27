@@ -362,6 +362,11 @@ const Pass = struct {
         // RenderObject::markContainingBlocksForLayout), and lay out from the top.
         tree.mark(at);
         if (try self.rooted.add(self.scratch, at)) try self.roots.append(self.scratch, at);
+        // (A line that comes or goes in it may have another block's trimmed: text_trim.zig.)
+        if (tree.has_trims) {
+            const around = tree.frameOf(at);
+            if (around != none and tree.trims.contains(around)) try self.markLayout(around);
+        }
     }
 
     /// The box whose generated level `index` is part of: the one whose
@@ -1740,6 +1745,8 @@ const Pass = struct {
         if (box.replaced == .image and ((old.width.kind == .auto) != (new.width.kind == .auto) or (old.height.kind == .auto) != (new.height.kind == .auto))) return true;
         if (!std.meta.eql(old.display, new.display)) return true;
         if (old.position != new.position or old.float != new.float or old.top_layer != new.top_layer) return true;
+        // (And what is in it, and around it.)
+        if (old.text_box.trims_start != new.text_box.trims_start or old.text_box.trims_end != new.text_box.trims_end) return true;
         // (What is laid out again for it is beside it.)
         if (old.float_shape != new.float_shape) return true;
         if (old.content_visibility_hidden != new.content_visibility_hidden) return true;

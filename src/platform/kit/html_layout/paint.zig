@@ -18,6 +18,7 @@ const box_tree = @import("box_tree.zig");
 const control_text = @import("control_text.zig");
 const fragments = @import("fragments.zig");
 const hit_test = @import("hit_test.zig");
+const inline_layout = @import("inline.zig");
 const moved = @import("moved.zig");
 const page_text = @import("page_text.zig");
 const replaced = @import("replaced.zig");
@@ -385,8 +386,18 @@ pub const Painter = struct {
             .gap = piece.gap,
             .has_edges = part == .box and self.hasEdges(index),
             .viewport = self.window(),
+            .scrolled = if (part == .box and fragments.isScrollContainer(self.tree, index)) self.scrolledArea(index, place) else .{},
         };
         return self.askOf(box.node, what);
+    }
+
+    /// What scroll container `index`, whose border box is at `place`, scrolls: at least its padding box.
+    noinline fn scrolledArea(self: *Painter, index: Index, place: Rect) Rect {
+        const width, const height, const client = fragments.scrollingArea(self.tree, index);
+        const by: platform.Point = if (self.frame.positions) |positions| scroll_mod.positionOf(self.tree, positions, index) else .{};
+        const from_x = if (fragments.scrollsTo(.left, self.tree, index)) client.width - width else 0;
+        const from_y = if (fragments.scrollsTo(.up, self.tree, index)) client.height - height else 0;
+        return .{ .x = place.x + client.x + from_x - by.x, .y = place.y + client.y + from_y - by.y, .width = width, .height = height };
     }
 
     fn askOf(self: *Painter, node: platform.LayoutNode, what: platform.BoxToPaint) Error!u32 {
@@ -659,8 +670,67 @@ pub const Painter = struct {
         var look: platform.TextLook = .{};
         const node = self.whoSays(index);
         if (self.reader.source.textLook) |ask_look| if (!ask_look(self.reader.source.context, node, &look)) return;
+        if (look.line_count != 0) try self.linesByOwner(index, &look);
         if (look.part_count != 0) try self.highlighted(&text, &font, look.parts.?[0..look.part_count]);
         return self.text.write(&text, &font, box.style, &look);
+    }
+
+    /// Where the lines under, over and through text box `index` are, by the elements that they are of: how far that one's baseline is from the text's, and whether the text is where it begins or ends.
+    fn linesByOwner(self: *Painter, index: Index, look: *platform.TextLook) Error!void {
+        const tree = self.tree;
+        const lines = try self.scratch().dupe(platform.TextLine, look.lines.?[0..look.line_count]);
+        look.lines = lines.ptr;
+        const around = tree.get(index).parent;
+        if (around == box_tree.none) return;
+        const own = self.shiftOf(around);
+        for (lines) |*line| {
+            if (line.owner.id == 0) continue;
+            const owner = tree.of(line.owner) orelse {
+                line.inset = @splat(0);
+                continue;
+            };
+            const font: text_metrics.Font = .of(tree.get(owner).style);
+            line.ascent = font.ascent();
+            line.descent = font.descent();
+            if (own) |shift| if (self.shiftOf(owner)) |other| {
+                line.below = other - shift;
+            };
+            if (line.inset[0] != 0 and !self.isOutermost(owner, index, .first)) line.inset[0] = 0;
+            if (line.inset[1] != 0 and !self.isOutermost(owner, index, .last)) line.inset[1] = 0;
+        }
+    }
+
+    /// How far the baseline of what is in box `index` is below that of its line; null where that is by the line's edges.
+    fn shiftOf(self: *const Painter, index: Index) ?f64 {
+        const box = self.tree.get(index);
+        if (box.kind != .inline_box) return 0;
+        const own = inline_layout.metricsOf(box.style, .of(box.style));
+        const place = inline_layout.alignOf(self.tree, index, own.above, own.below);
+        return if (place.from == .baseline) place.shift else null;
+    }
+
+    /// Whether text box `index` is the first one with letters in `around`, or the last one.
+    fn isOutermost(self: *const Painter, around: Index, index: Index, which: enum { first, last }) bool {
+        const tree = self.tree;
+        var at = index;
+        while (at != around) {
+            const parent = tree.get(at).parent;
+            if (parent == box_tree.none) return false;
+            var is_behind = false;
+            var it = tree.children(parent);
+            while (it.next()) |child| {
+                if (child == at) {
+                    if (which == .first) break;
+                    is_behind = true;
+                    continue;
+                }
+                if (which == .last and !is_behind) continue;
+                const box = tree.get(child);
+                if (box.inFlow() and box.kind != .line_break and (box.kind != .text or tree.fragmentsOf(box).len != 0)) return false;
+            }
+            at = parent;
+        }
+        return true;
     }
 
     /// The backgrounds of the parts of a text that are highlighted: as high as its letters are, as an inline box's is.

@@ -942,6 +942,8 @@ pub const StyleEngine = struct {
         /// A layout asked for the language of a text, whose `line-break` goes by it
         /// (layout_source.zig `elementState`).
         language_laid_out: bool = false,
+        /// The layout read a style with a `zoom` in it or around it (dom.zoom `used`): until it has, a box's own px are those of the page.
+        zoom_laid_out: bool = false,
         /// The figures of the fonts that lengths in ex, cap and ch were made of,
         /// from the first such length on (font_figures.zig).
         font_figures: ?font_figures.Known = null,
@@ -5735,6 +5737,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
                 false;
             // The same box to the layout, and seen somewhere else (GitHub #513).
             const is_moved = layout_same and @import("../layout_source.zig").transformsDiffer(state.cached.?.style, resolved.style);
+            const is_zoomed_anew = laid_out and (if (state.cached) |*old| old.style.flags.zoomed or resolved.style.flags.zoomed else false) and !state.cached.?.style.get(.zoom).eql(resolved.style.get(.zoom));
             // (One that is not displayed, and was not, has no box. One that never
             // had a style never had a box, and below an element that is shown now,
             // and was not, it gets its own with that one's.)
@@ -5799,6 +5802,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             };
             if (layout_same) state.layout.own = layout_was.own;
             if (is_moved) @import("../layout_source.zig").changed(e, .transform);
+            if (is_zoomed_anew) if (entry.node.documentBase()) |document_base| @import("../layout_source.zig").zoomMoved(document_base, entry.node);
             if (alone) @import("../layout_source.zig").restyled(e, entry.node, !layout_same, reaches_layout, res.generated);
             if (laid_out and !told_alone) {
                 // A read by itself: no update comes to it again. (A layout's own

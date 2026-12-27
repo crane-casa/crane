@@ -126,11 +126,28 @@ test "a number is rounded as @round does it" {
     }
 }
 
+/// CSS Text 3 4.2: "tab stops occur at points that are multiples of the tab size from the starting content edge of the preserved white space's nearest block container ancestor".
+pub const Tabs = struct {
+    each: f64,
+    /// "If this distance is less than 0.5ch, then the subsequent tab stop is used instead."
+    least: f64,
+
+    /// How wide a tab is that begins at `x`.
+    pub fn widthAt(self: Tabs, x: f64) f64 {
+        if (!(self.each > 0)) return 0;
+        // (A stop that a sum of widths came to is not one that it is short of.)
+        const next = (@floor(x / self.each + 1e-6) + 1) * self.each;
+        const wide = next - x;
+        return if (wide < self.least) wide + self.each else wide;
+    }
+};
+
 pub const Font = struct {
     face: *const Face,
     size: f64,
     letter_spacing: f64 = 0,
     word_spacing: f64 = 0,
+    autospace: Autospace = .{},
 
     /// The face for `style`'s family list, weight and size (the family list
     /// is LayoutStyle.font_family: its names, lowercased, comma-separated):
@@ -148,6 +165,7 @@ pub const Font = struct {
             .size = if (style.font_size_adjust < 0) style.font_size else adjusted(style, face),
             .letter_spacing = style.letter_spacing,
             .word_spacing = style.word_spacing,
+            .autospace = .{ .alpha = style.autospace.alpha, .numeric = style.autospace.numeric },
         };
     }
 
@@ -200,6 +218,10 @@ pub const Font = struct {
         return self.face.x_height * self.size / units_per_em;
     }
 
+    pub fn capHeight(self: Font) f64 {
+        return self.face.cap_height * self.size / units_per_em;
+    }
+
     /// `line-height: normal`: what the font wants, each part of it in whole px. So in Chrome 160 and in WebKit (Blink's and WebKit's `lineSpacing`); Firefox 162
     /// has it to a 60th of a px.
     pub fn normalLineHeight(self: Font) f64 {
@@ -231,14 +253,34 @@ pub const Font = struct {
         return @as(f64, @floatFromInt(unitsOf(self.face, cp))) * self.size / units_per_em;
     }
 
-    /// How wide the hyphen is that a line ends with where it ends at a soft one: no letter of the text, it has no spacing behind it.
-    pub fn hyphen(self: Font) f64 {
-        return self.advance(0x2010);
+    /// What a line ends with where it ends at a soft hyphen: "a user-agent-chosen string ... U+2010 HYPHEN or U+002D HYPHEN-MINUS ... depending on what is available" (CSS Text 4 6.3.2).
+    pub fn hyphenText(self: Font, style: *const platform.LayoutStyle) []const u8 {
+        if (style.hyphen_len != platform.LayoutStyle.auto_hyphen) return style.hyphen_text[0..style.hyphen_len];
+        const is_there = if (self.face.page) |page| switch (page.fontOf(0x2010)) {
+            .page => |own| page.fontOf('-') == .page and page.fontOf('-').page == own,
+            .installed => page.fontOf('-') == .installed,
+        } else true;
+        return if (is_there) "\u{2010}" else "-";
+    }
+
+    /// How wide that is: no letter of the text, it has no spacing behind it.
+    pub fn hyphen(self: Font, style: *const platform.LayoutStyle) f64 {
+        var plain = self;
+        plain.letter_spacing = 0;
+        plain.word_spacing = 0;
+        return plain.width(self.hyphenText(style));
+    }
+
+    /// Where the tab stops of a block container are whose style is `style`, which this is the font of.
+    pub fn tabsOf(self: Font, style: *const platform.LayoutStyle) Tabs {
+        const each: f64 = style.tab_size;
+        return .{ .each = if (style.tab_in_px) each else each * self.width(" "), .least = self.advance('0') / 2 };
     }
 
     /// What stands between `first` and `second` beside their advances, where they are next to one another.
     pub fn between(self: Font, first: u21, second: u21) f64 {
-        return @as(f64, @floatFromInt(self.face.kerning.between(first, second))) * self.size / units_per_em;
+        const own = @as(f64, @floatFromInt(self.face.kerning.between(first, second))) * self.size / units_per_em;
+        return if (self.autospace.any() and self.autospace.isBetween(first, second)) own + self.size / 8 else own;
     }
 
     /// The width of `text` (UTF-8): its code points' advances and what the face
@@ -283,7 +325,7 @@ pub const Font = struct {
     }
 
     fn widthByLetters(self: Font, text: []const u8, comptime spaces_pair: bool) f64 {
-        var read: Reading = .{};
+        var read: Reading = .{ .autospace = self.autospace };
         var i: usize = 0;
         while (i < text.len) {
             if (self.face.letters[text[i]] != 0) {
@@ -301,6 +343,40 @@ pub const Font = struct {
 
 /// What the letters of a text come to as they are read, one after the other: `Font.width` of them, for who goes over them anyway (inline.zig
 /// `Collector.text`).
+/// CSS Text 4 8.4, `text-autospace`: which neighbours of an ideograph have an eighth of an em between it and them.
+pub const Autospace = packed struct(u2) {
+    alpha: bool = false,
+    numeric: bool = false,
+
+    pub inline fn any(self: Autospace) bool {
+        return @as(u2, @bitCast(self)) != 0;
+    }
+
+    pub fn isBetween(self: Autospace, first: u21, second: u21) bool {
+        const one = classOf(first);
+        const other = classOf(second);
+        if ((one == .ideograph) == (other == .ideograph)) return false;
+        return switch (if (one == .ideograph) other else one) {
+            .letter => self.alpha,
+            .numeral => self.numeric,
+            else => false,
+        };
+    }
+
+    /// 8.4's classes. APPROXIMATION: by blocks, of the scripts whose letters are none of East Asia's.
+    fn classOf(character: u21) enum { ideograph, letter, numeral, other } {
+        return switch (character) {
+            '0'...'9', 0x660...0x669, 0x6F0...0x6F9, 0x7C0...0x7C9, 0x966...0x96F => .numeral,
+            'A'...'Z', 'a'...'z', 0xAA, 0xB5, 0xBA, 0xC0...0xD6, 0xD8...0xF6, 0xF8...0x2AF, 0x370...0x373, 0x376...0x37D, 0x386...0x65F, 0x66E...0x6EF, 0x6FA...0x7BF => .letter,
+            0x7CA...0x965, 0x970...0x10FF, 0x1200...0x1FFF, 0x2C00...0x2DFF, 0xA4D0...0xA95F, 0xA980...0xABFF, 0xFB00...0xFDFF, 0xFE70...0xFEFC, 0x10000...0x16FFF => .letter,
+            // (Kana but the punctuation among them, strokes, and all of Han.)
+            0x2E80...0x2FDF, 0x3005, 0x3007, 0x3021...0x3029, 0x3038...0x303B, 0x3041...0x3096, 0x3099...0x309F, 0x30A1...0x30FA, 0x30FC...0x30FF => .ideograph,
+            0x31C0...0x31EF, 0x31F0...0x31FF, 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF, 0x20000...0x3FFFD => .ideograph,
+            else => .other,
+        };
+    }
+};
+
 pub const Reading = struct {
     /// Their advances, and what the face has between them, in 1/2048 em.
     units: i64 = 0,
@@ -308,12 +384,16 @@ pub const Reading = struct {
     spaces: u32 = 0,
     /// The last one, which the next one may be a pair with; 0 for none.
     before: u21 = 0,
+    /// Which letters have an eighth of an em between them, and how many have here.
+    autospace: Autospace = .{},
+    gaps: u32 = 0,
 
     pub inline fn add(self: *Reading, face: *const Face, cp: u21) void {
         const own = unitsOf(face, cp);
         // (What has no width of its own is no letter.)
         if (own == 0) return;
         self.units += @as(i64, own) + face.kerning.between(self.before, cp);
+        if (self.autospace.any()) self.gaps += @intFromBool(self.autospace.isBetween(self.before, cp));
         self.letters += 1;
         self.spaces += @intFromBool(cp == ' ' or cp == 0xA0);
         self.before = cp;
@@ -324,6 +404,7 @@ pub const Reading = struct {
     pub inline fn addWord(self: *Reading, face: *const Face, text: []const u8, from: usize) usize {
         const kerning = face.kerning;
         var last = text[from];
+        if (self.autospace.any()) self.gaps += @intFromBool(self.autospace.isBetween(self.before, last));
         var units: i64 = @as(i64, face.letters[last]) + kerning.between(self.before, last);
         var i = from + 1;
         while (i < text.len) : (i += 1) {
@@ -344,6 +425,7 @@ pub const Reading = struct {
     pub inline fn width(self: *const Reading, font: Font) f64 {
         var all = @as(f64, @floatFromInt(self.units)) * font.size / units_per_em;
         if (font.letter_spacing != 0) all += @as(f64, @floatFromInt(self.letters)) * font.letter_spacing;
+        if (self.gaps != 0) all += @as(f64, @floatFromInt(self.gaps)) * font.size / 8;
         if (self.spaces != 0) all += @as(f64, @floatFromInt(self.spaces)) * font.word_spacing;
         return all;
     }
@@ -625,7 +707,7 @@ pub fn isZeroWidth(cp: u21) bool {
 /// What nobody sees, whatever font it is in.
 pub fn isIgnorable(cp: u21) bool {
     return switch (cp) {
-        0x00AD, 0x061C, 0x180B...0x180F, 0x200B...0x200F, 0x202A...0x202E, 0x2060...0x206F, 0xFE00...0xFE0F, 0xFEFF, 0xFFF0...0xFFF8, 0xFFFC, 0xE0000...0xE0FFF => true,
+        0x00AD, 0x034F, 0x061C, 0x180B...0x180F, 0x200B...0x200F, 0x202A...0x202E, 0x2060...0x206F, 0xFE00...0xFE0F, 0xFEFF, 0xFFF0...0xFFF8, 0xFFFC, 0xE0000...0xE0FFF => true,
         else => false,
     };
 }

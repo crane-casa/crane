@@ -1073,7 +1073,7 @@ const infos: [Longhand.count]Info = blk: {
         .{ .longhand = .hyphenate_limit_lines, .inherited = true, .initial = Value.kw(.no_limit), .grammar = .text_value },
         // Text4 §7.6, WebKit's cssTextGroupAlignEnabled implementation.
         .{ .longhand = .text_group_align, .inherited = false, .initial = Value.kw(.none), .grammar = .keywords, .keywords = &.{ .none, .start, .end, .left, .right, .center } },
-        .{ .longhand = .text_autospace, .inherited = true, .initial = Value.kw(.normal), .grammar = .text_value },
+        .{ .longhand = .text_autospace, .inherited = true, .initial = Value.kw(.no_autospace), .grammar = .text_value },
         // Text4 §8.5: stable Chrome ships part; pinned WPT covers all seven.
         .{ .longhand = .text_spacing_trim, .inherited = true, .initial = Value.kw(.normal), .grammar = .keywords, .keywords = &.{ .space_all, .normal, .space_first, .trim_start, .trim_both, .trim_all, .auto } },
         .{ .longhand = .word_space_transform, .inherited = true, .initial = Value.kw(.none), .grammar = .text_value },

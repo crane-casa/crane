@@ -757,7 +757,7 @@ pub const Asked = struct {
             try made.finish();
             return made.lines.items;
         }
-        const hyphen = Font.of(box.style).hyphen();
+        const hyphen = Font.of(box.style).hyphen(box.style);
         var i: usize = 0;
         while (i < rects.len) : (i += 1) {
             const rect = rects[i];
@@ -1070,6 +1070,8 @@ pub const Drawn = struct {
     shown: []const u8 = "",
     x: f64 = 0,
     begins_line: bool = false,
+    /// The hyphen that the line ends with is written.
+    has_hyphen: bool = false,
     /// A line that is cut off, and where its "…" begins (`Cuts`).
     ends_with_dots: ?struct { line: usize, x: f64 } = null,
 
@@ -1128,6 +1130,13 @@ pub const Drawn = struct {
             }
             const before = self.letters.?.at;
             const letter = self.letters.?.next() orelse {
+                if (line.hyphen != 0 and !self.has_hyphen) {
+                    self.has_hyphen = true;
+                    self.shown = Font.of(self.style).hyphenText(self.style);
+                    self.x = line.right - line.hyphen;
+                    continue;
+                }
+                self.has_hyphen = false;
                 self.letters = null;
                 if (self.ends_with_dots) |dots| if (dots.line == self.line) {
                     // (Once more on this line, and no more.)
@@ -1331,6 +1340,8 @@ fn lettersOf(line: *const Line, style: *const LayoutStyle, text: Text) Letters {
     letters.most = line.right;
     letters.hyphen = line.hyphen;
     letters.spread = line.spread;
+    // (A tab is a part of its line by itself: inline.zig `spansOf`.)
+    if (line.last - line.first == 1) letters.tab = .{ .wide = line.right - line.left - line.hyphen };
     // One that collapses is on no line.
     letters.after_space = false;
     return letters;

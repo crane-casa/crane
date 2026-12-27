@@ -1378,7 +1378,7 @@ pub fn get_outerHTML(instance: *runtime.Instance) anyerror!runtime.DOMString {
 pub fn get_scrollTop(instance: *runtime.Instance) anyerror!f64 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    const window = viewportWindowOf(instance) orelse return @import("html").layout_reads.scrollPosition(instance).y;
+    const window = viewportWindowOf(instance) orelse return @import("html").layout_reads.scrollPosition(instance).y / dom.zoom.used(instance);
     return interfaces.Window.get_scrollY(window);
 }
 
@@ -1427,7 +1427,7 @@ fn isScrollContainer(instance: *runtime.Instance) bool {
 pub fn get_scrollLeft(instance: *runtime.Instance) anyerror!f64 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    const window = viewportWindowOf(instance) orelse return @import("html").layout_reads.scrollPosition(instance).x;
+    const window = viewportWindowOf(instance) orelse return @import("html").layout_reads.scrollPosition(instance).x / dom.zoom.used(instance);
     return interfaces.Window.get_scrollX(window);
 }
 
@@ -1493,7 +1493,7 @@ fn clientLength(instance: *runtime.Instance, node: *const dom.NodeBase, comptime
         if (length == .x or length == .y or !isNextToDocument(node)) return 0;
         return lengthOfWindow(instance, node, if (length == .width) .width else .height, .client);
     };
-    return roundedLength(@field(size.client, @tagName(length)));
+    return roundedLength(@field(size.client, @tagName(length)) / dom.zoom.used(instance));
 }
 
 /// A length of the element's scrolling area, the renderer's; 0 with no box.
@@ -1502,7 +1502,7 @@ fn scrollLength(instance: *runtime.Instance, node: *const dom.NodeBase, comptime
         if (!isNextToDocument(node)) return 0;
         return lengthOfWindow(instance, node, if (length == .width) .width else .height, .scroll);
     };
-    return roundedLength(@field(box, "scroll_" ++ @tagName(length)));
+    return roundedLength(@field(box, "scroll_" ++ @tagName(length)) / dom.zoom.used(instance));
 }
 
 /// What an element without a box says where it stands for the window: the root element, or in quirks
@@ -2711,7 +2711,7 @@ pub fn set_outerHTML(instance: *runtime.Instance, value: typedefs.TrustedHTMLOrD
 pub fn set_scrollTop(instance: *runtime.Instance, value: f64) anyerror!void {
     dom.style.engine.updateStyleForRead(instance);
     const window = viewportWindowOf(instance) orelse {
-        _ = @import("html").scrolling.scrollElement(instance, null, normalizeNonFinite(value));
+        _ = @import("html").scrolling.scrollElement(instance, null, normalizeNonFinite(value) * dom.zoom.used(instance));
         return;
     };
     // Step 2: "Normalize non-finite values for y."
@@ -2722,7 +2722,7 @@ pub fn set_scrollTop(instance: *runtime.Instance, value: f64) anyerror!void {
 pub fn set_scrollLeft(instance: *runtime.Instance, value: f64) anyerror!void {
     dom.style.engine.updateStyleForRead(instance);
     const window = viewportWindowOf(instance) orelse {
-        _ = @import("html").scrolling.scrollElement(instance, normalizeNonFinite(value), null);
+        _ = @import("html").scrolling.scrollElement(instance, normalizeNonFinite(value) * dom.zoom.used(instance), null);
         return;
     };
     dom.window_globals.performScroll(window, normalizeNonFinite(value), try interfaces.Window.get_scrollY(window), .script);
@@ -2869,7 +2869,8 @@ fn scrollElement(instance: *runtime.Instance, left: ?f64, top: ?f64) !runtime.JS
     // a promise resolved with a non-interrupted scroll result", and 11:
     // "Scroll the element to x,y, with the scroll behavior being the value of
     // the behavior dictionary member of options", at once.
-    _ = @import("html").scrolling.scrollElement(instance, left, top);
+    const zoom = dom.zoom.used(instance);
+    _ = @import("html").scrolling.scrollElement(instance, if (left) |x| x * zoom else null, if (top) |y| y * zoom else null);
     return dom.scroll_promises.settled(instance);
 }
 
@@ -2930,7 +2931,13 @@ fn clientRectList(instance: *runtime.Instance) !*runtime.Instance {
 /// read IntersectionObserver's targetRect takes too). Empty with no box -
 /// every element, with no renderer.
 fn clientRectsOf(instance: *runtime.Instance, allocator: std.mem.Allocator) ![]const @import("platform").Rect {
-    return @import("html").layout_reads.clientRects(instance, allocator);
+    const rects = try @import("html").layout_reads.clientRects(instance, allocator);
+    // CSSOM View 6, in css-viewport's terms: in px of the element's own, of which the page has `zoom` for each.
+    const zoom = dom.zoom.used(instance);
+    if (zoom != 1) for (@constCast(rects)) |*rect| {
+        rect.* = .{ .x = rect.x / zoom, .y = rect.y / zoom, .width = rect.width / zoom, .height = rect.height / zoom };
+    };
+    return rects;
 }
 
 /// Operation: scrollBy(options) - CSSOM View 6, "The scrollBy() method":

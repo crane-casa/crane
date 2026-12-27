@@ -2454,7 +2454,7 @@ fn imageDimension(instance: *runtime.Instance, comptime side: enum { width, heig
     if (typeOf(instance) != .image) return 0;
     // 1. "If the element is being rendered": the size of its content box, the renderer's.
     if (@import("html").layout_reads.contentBox(instance)) |box| {
-        const value = @field(box.content, @tagName(side));
+        const value = @field(box.content, @tagName(side)) / @import("dom").zoom.used(instance);
         return if (value > 0) std.math.lossyCast(u32, @round(value)) else 0;
     }
     // 2. Its attribute, parsed "using the rules for parsing non-negative integers".

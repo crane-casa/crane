@@ -2365,7 +2365,8 @@ fn readContainer(container: *runtime.Instance) Viewport {
         // The memory for it was there this time.
         .box => layout_reads.contentBox(container) orelse return .unknown,
     };
-    return if (box.inline_box) .none else .{ .size = .{ pixels(box.content.width), pixels(box.content.height) } };
+    const zoom = @import("dom").zoom.used(container);
+    return if (box.inline_box) .none else .{ .size = .{ pixels(box.content.width / zoom), pixels(box.content.height / zoom) } };
 }
 
 /// A CSS px length as innerWidth/innerHeight report one: whole pixels, never

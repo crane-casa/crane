@@ -2114,6 +2114,16 @@ pub const LayoutGenericFamily = enum(u8) { none = 0, serif = 1, sans_serif = 2, 
 
 /// What `font-size-adjust` measures a font by: how high its small letters are, or its capitals; how wide its "0" is, or its U+6C34 (水), or how
 /// high that is.
+/// `text-box-trim`, and the edges of `text-box-edge`: `over` is one of the first five, `under` one of the first three or the last.
+pub const LayoutTextBox = packed struct(u8) {
+    trims_start: bool = false,
+    trims_end: bool = false,
+    over: Edge = .text,
+    under: Edge = .text,
+
+    pub const Edge = enum(u3) { text, ideographic, ideographic_ink, cap, ex, alphabetic };
+};
+pub const LayoutAutospace = packed struct(u8) { alpha: bool = false, numeric: bool = false, _: u6 = 0 };
 pub const LayoutFontMeasure = enum(u8) { ex_height = 0, cap_height = 1, ch_width = 2, ic_width = 3, ic_height = 4 };
 
 /// `line-height` computed: normal, a number (times font-size), or a length.
@@ -2262,6 +2272,15 @@ pub const LayoutStyle = extern struct {
     /// Text 3 Appendix F), in which `line-break: normal` and `loose` allow more:
     /// said with these two, and with no other.
     line_break_ideographic: bool = false,
+    /// `text-autospace` (CSS Text 4 8.4): between an ideograph and a letter of another script, or a digit, is an eighth of an em.
+    autospace: LayoutAutospace = .{},
+    /// `tab-size` (CSS Text 4 4.4): how far one tab stop of the lines of a block container is behind the other, in advances of its space, or in px where `tab_in_px`.
+    tab_size: f32 = 8,
+    tab_in_px: bool = false,
+    /// `hyphenate-character` (6.3.2): what a line shows behind a word that it breaks, in UTF-8; `auto_hyphen` for the font's hyphen. (One that is longer than this has room for is cut off
+    /// behind a letter.)
+    hyphen_text: [12]u8 = @splat(0),
+    hyphen_len: u8 = auto_hyphen,
     /// `none`: no line ends at a soft hyphen, U+00AD. With the other two one may,
     /// and shows a hyphen there (CSS Text 3 5.3); a renderer that has rules for the
     /// words of a language ends lines by them under `auto`.
@@ -2430,6 +2449,8 @@ pub const LayoutStyle = extern struct {
     /// It has a clip path: what that leaves out of the box, and of all that is in it,
     /// is neither seen nor hit (LayoutSource.clipPathAt). No layout reads it.
     clip_path: bool = false,
+    /// `text-box-trim` and `text-box-edge` (CSS Inline 3 6): which ends of a block container's lines, or of an inline box, are trimmed to which edges of their letters.
+    text_box: LayoutTextBox = .{},
     /// Of a float: another number for another shape that lines go around (LayoutSource.floatShape). 0: its margin box.
     float_shape: u32 = 0,
     /// How many lines of its block formatting context a line-clamp container shows
@@ -2506,6 +2527,8 @@ pub const LayoutStyle = extern struct {
     pub const Clear = enum(u8) { none = 0, left = 1, right = 2, both = 3 };
     pub const BoxSizing = enum(u8) { content_box = 0, border_box = 1 };
     pub const ClipBox = enum(u8) { padding_box = 0, content_box = 1, border_box = 2 };
+    pub const auto_hyphen = 0xff;
+
     pub const Overflow = enum(u8) { visible = 0, hidden = 1, clip = 2, scroll = 3, auto = 4 };
     pub const BoxVisibility = enum(u8) { visible = 0, hidden = 1, collapse = 2 };
     pub const TextAlign = enum(u8) { start = 0, end = 1, left = 2, right = 3, center = 4, justify = 5, match_parent = 6 };
@@ -3052,6 +3075,8 @@ pub const BoxToPaint = extern struct {
     whole: Rect,
     /// The window, which a fixed background stays with.
     viewport: Rect,
+    /// Of a `box` that is a scroll container: all that it scrolls, where that is now (`background-attachment: local`). Of no width for any other.
+    scrolled: Rect = .{},
     /// Where nothing of the borders is seen: behind the legend of a fieldset (HTML 15.3.12). Of no width: nowhere.
     gap: Rect = .{},
     /// Of a picture in what is generated, `contents` of a pseudo-element: which of its pictures (LayoutStyle.pictures).
@@ -3164,6 +3189,17 @@ pub const TextLine = extern struct {
     offset: f64 = std.math.nan(f64),
     /// Of the element that has the line: it is as thick as that one's letters say, whatever is in it.
     font_size: f64,
+    /// Below all of the letters, and not at the font's place (`text-underline-position: under`).
+    is_below: bool = false,
+    /// `text-decoration-inset`: how much shorter it is where the element begins, and where that ends.
+    inset: [2]f64 = @splat(0),
+    /// The element that says so, "the decorating box". (A pseudo-element's own lines have none.)
+    owner: LayoutNode = .none,
+    /// The renderer's: how far the baseline of the element is below that of the text, whose letters may be raised in it, and how far its font goes above and below that; NaN: as the text's own.
+    /// "The UA must use a single thickness and position on each line for the decorations deriving from a single decorating box" (CSS Text Decoration 4 2.9).
+    below: f64 = 0,
+    ascent: f64 = std.math.nan(f64),
+    descent: f64 = std.math.nan(f64),
 
     pub const Where = enum(u8) { under, over, through, _ };
     pub const Style = enum(u8) { solid, double, dotted, dashed, wavy, _ };

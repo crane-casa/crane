@@ -36,6 +36,7 @@ const box_tree = @import("box_tree.zig");
 const fragments = @import("fragments.zig");
 const source_mod = @import("source.zig");
 const style_mod = @import("style.zig");
+const text_trim = @import("text_trim.zig");
 const replaced = @import("replaced.zig");
 const inline_layout = @import("inline.zig");
 const flex = @import("flex.zig");
@@ -904,6 +905,7 @@ fn isAsBefore(ctx: *const Context, index: Index, available: Available, mode: Wid
     if (cache.width != available.width) return false;
     if (!sameOptional(cache.height, available.height)) return false;
     if (box.more.asked != available.baseline) return false;
+    if (ctx.tree.has_trims and (ctx.tree.trims.get(index) orelse text_trim.Sides{}) != text_trim.sidesOf(ctx, index)) return false;
     if (ctx.tree.itemOf(index)) |item| if (!item.given.eql(&item.offered)) return false;
     if (ctx.quirks == .quirks) {
         if (!sameOptional(cache.quirk_height, available.quirk_height)) return false;
@@ -935,9 +937,9 @@ const Unchanged = struct {
     const collapses: u16 = @bitCast(box_tree.Flags{ .collapses_through = true });
 
     /// Null where a child has to be asked for more: a quirk's height, another
-    /// baseline than the first one's.
+    /// baseline than the first one's, whether its lines are trimmed.
     fn of(ctx: *const Context, parent: *const Box, available: *const Available) ?Unchanged {
-        if (ctx.quirks == .quirks or available.baseline != .first or parent.more.asked_inside != .first) return null;
+        if (ctx.quirks == .quirks or ctx.tree.has_trims or available.baseline != .first or parent.more.asked_inside != .first) return null;
         return .{ .width = @bitCast(available.width), .height = @bitCast(optional(available.height)) };
     }
 
@@ -1297,6 +1299,7 @@ pub const Midway = struct {
         if (ctx.beside.box == index or box.flags.beside_floats) try tree.setRoom(ctx.allocator, index, if (ctx.beside.box == index) ctx.beside.room else null);
         const border = box.border();
         box.padding = style_mod.paddings(style, cb_width);
+        if (tree.has_trims) try tree.setTrims(ctx.allocator, index, text_trim.sidesOf(ctx, index));
         const part = box.part();
         // A cell is as large as its table says: its margins count for nothing (CSS 2 8.3), nor does an aspect ratio, a least or a largest size (CSS
         // Sizing 4 4, CSS 2 10.7; the three browsers).

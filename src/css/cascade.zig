@@ -1102,7 +1102,7 @@ fn storeCheck(ctx: Context, matched: []const Matched, style: *const ComputedStyl
     if (style.firstDifference(fresh)) |l| std.debug.panic("custom-property store hit differs from the cascade in {s}", .{@tagName(l)});
     if (style.firstObservableDifference(fresh, ctx.allocator) catch return) |l| std.debug.panic("custom-property store hit differs from the cascade in {s} (serialized)", .{@tagName(l)});
     if (style.flags.used_color_scheme != fresh.flags.used_color_scheme or style.flags.box_context != fresh.flags.box_context or
-        style.flags.holds_items != fresh.flags.holds_items or style.flags.is_item != fresh.flags.is_item or
+        style.flags.holds_items != fresh.flags.holds_items or style.flags.is_item != fresh.flags.is_item or style.flags.zoomed != fresh.flags.zoomed or
         style.flags.subgrid_ineligible != fresh.flags.subgrid_ineligible or style.flags.in_base_appearance != fresh.flags.in_base_appearance or
         style.font_size_origin != fresh.font_size_origin or style.flags.forced_colors_active != fresh.flags.forced_colors_active or style.flags.in_forced_colors_mode != fresh.flags.in_forced_colors_mode or
         style.flags.forced_color != fresh.flags.forced_color or style.registered != fresh.registered)
@@ -2334,6 +2334,10 @@ const Builder = struct {
 
     /// Whether an "appearance disabling property" (CSS UI 4 7.2) has the page's value: Blink's HasAuthorBackground and HasAuthorBorder. Values that `revert` leaves
     /// to the browser's sheet are not the page's.
+    fn zooms(own: Value) bool {
+        return own == .number and own.number != 1;
+    }
+
     noinline fn declaresLook(self: *Builder) bool {
         var declared = self.index.declared;
         declared.setIntersection(appearance_disabling);
@@ -3713,6 +3717,7 @@ const Builder = struct {
         // an element that supports base appearance and has it, inherited,
         // cleared on one that supports it and does not).
         s.flags.in_base_appearance = self.hasBaseAppearance();
+        s.flags.zoomed = (if (self.ctx.parent) |p| p.flags.zoomed else false) or zooms(s.get(.zoom));
         s.flags.has_own_look = s.keyword(.appearance) != .none and self.declaresLook();
 
         // A drop-down box with native appearance has the line of its font,

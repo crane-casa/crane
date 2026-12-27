@@ -755,7 +755,8 @@ fn dimensionAttribute(instance: *runtime.Instance, name: []const u8) ?u32 {
 /// layout is told what the page changes (GitHub #862).
 fn renderedSize(instance: *runtime.Instance) ?struct { u32, u32 } {
     const box = @import("html").layout_reads.contentBox(instance) orelse return null;
-    return .{ roundedCss(box.content.width), roundedCss(box.content.height) };
+    const zoom = dom.zoom.used(instance);
+    return .{ roundedCss(box.content.width / zoom), roundedCss(box.content.height / zoom) };
 }
 
 fn roundedCss(value: f64) u32 {

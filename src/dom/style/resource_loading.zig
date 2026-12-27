@@ -1252,6 +1252,8 @@ fn select(state: *State, selection: *ResourceSelection) !void {
     };
     // First the faces that the sheets say now: one that came, or went, has every text looked at.
     const faces = try documentFaces(state);
+    // (A length may be made of the figures of a face that came just now: its style is made again, which has the face loaded; `Set.figures_wanted`.)
+    if (faces != null and @import("font_figures.zig").areKept(state.document)) @import("engine.zig").updateForSelection(state.document);
     // And the pseudo-elements that they give a picture: a new one is looked for at every element.
     const pictured = if (hooks.engineOf(state.document)) |style_engine| state.picturedCame(style_engine) else false;
     const images: ?[]const State.Touched = if (state.every_image or pictured) null else touched.items;

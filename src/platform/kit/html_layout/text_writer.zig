@@ -49,8 +49,11 @@ pub const Writer = struct {
         var others: std.ArrayList(Placed) = .empty;
         for (0..parts.len + 1) |i| {
             own.clearRetainingCapacity();
+            var at: usize = 0;
             for (placed) |*letter| {
-                const at = text.text.ownOffset(@intFromPtr(letter.shown.ptr) - @intFromPtr(text.text.shown.ptr));
+                // (A hyphen at the end of a line, or a "…", is with what is before it.)
+                const from = @intFromPtr(letter.shown.ptr) -% @intFromPtr(text.text.shown.ptr);
+                if (from < text.text.shown.len) at = text.text.ownOffset(from);
                 const part = for (parts, 0..) |*part, k| {
                     if (at >= part.from and at < part.to) break k;
                 } else parts.len;
@@ -76,7 +79,8 @@ pub const Writer = struct {
     }
 
     fn writePlaced(self: *Writer, rows: []const TextLine, placed: []const Placed, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook) Error!void {
-        try self.linesOf(look, rows, placed, font, false);
+        const is_turned = style.direction == .rtl;
+        try self.linesOf(look, rows, placed, font, is_turned, false);
         if (look.shadows) |shadows| {
             var i = look.shadow_count;
             while (i != 0) {
@@ -95,7 +99,7 @@ pub const Writer = struct {
         if (look.color.alpha != 0 or look.stroke > 0) try self.drawLetters(placed, &inkOf(look), .{});
         if (look.emphasis != 0 and look.emphasis_color.alpha != 0) try self.emphasize(placed, font, style, look);
         // CSS Text Decoration 3 2.1: "line-through ... drawn over text", and the others below it.
-        try self.linesOf(look, rows, placed, font, true);
+        try self.linesOf(look, rows, placed, font, is_turned, true);
     }
 
     /// CSS Text Decoration 4 3: a mark over each letter, or under it, in the middle and outside of what the font takes of the line: half as large as the letter is.
@@ -131,9 +135,13 @@ pub const Writer = struct {
         try run.end();
     }
 
-    /// Those that have no mark: "punctuation characters", but signs that are read as words.
+    /// Those that have no mark: "word separators or other characters belonging to the Unicode separator classes ... punctuation characters", but signs that are read as words, and control codes and
+    /// what is no character (3.1).
     fn isPunctuation(character: u21) bool {
+        if (character & 0xFFFE == 0xFFFE) return true;
         return switch (character) {
+            0...0x20, 0x7F...0xA0, 0xAD, 0x600...0x605, 0x61C, 0x6DD, 0x70F, 0x890...0x891, 0x8E2, 0x1680, 0x180E, 0x2000...0x200F, 0x2028...0x202F, 0x205F...0x206F, 0x3000 => true,
+            0xD800...0xDFFF, 0xFDD0...0xFDEF, 0xFEFF, 0xFFF0...0xFFFB, 0x110BD, 0x110CD, 0x13430...0x1343F, 0x1BCA0...0x1BCA3, 0x1D173...0x1D17A, 0xE0000...0xE007F => true,
             '!', '"', '\'', '(', ')', '*', ',', '-', '.', '/', ':', ';', '?', '[', '\\', ']', '_', '{', '}', 0xA1, 0xAB, 0xB7, 0xBB, 0xBF => true,
             0x2010...0x2027, 0x2030...0x205E, 0x3001...0x3003, 0x3008...0x3011, 0x3014...0x301F, 0xFF01, 0xFF08, 0xFF09, 0xFF0C, 0xFF0E, 0xFF1A, 0xFF1B, 0xFF1F => true,
             else => false,
@@ -298,24 +306,32 @@ pub const Writer = struct {
     }
 
     /// The lines under, over and through the text, on each line of it from its beginning to its end.
-    fn linesOf(self: *Writer, look: *const platform.TextLook, rows: []const TextLine, placed: []const Placed, font: *const text_metrics.Font, through: bool) Error!void {
+    fn linesOf(self: *Writer, look: *const platform.TextLook, rows: []const TextLine, placed: []const Placed, font: *const text_metrics.Font, is_turned: bool, through: bool) Error!void {
         const all = look.lines orelse return;
         for (all[0..look.line_count]) |*line| {
             if ((line.where == .through) != through or line.color.alpha == 0) continue;
             // 2.4: "auto: the user agent chooses an appropriate thickness". A tenth of the letters' size is Blink's (`TextDecorationInfo::ComputeThickness`) and WebKit's
             // (`computeUnderlineOffset`, a sixteenth more or less); Gecko asks the font, which says much the same for most.
-            const thick = @max(1, if (std.math.isNan(line.thickness)) @floor(@max(1, line.font_size / 10) + 0.25) else line.thickness);
+            const usual = @max(1, @floor(@max(1, line.font_size / 10) + 0.25));
+            const thick = if (std.math.isNan(line.thickness)) usual else @max(1, line.thickness);
+            const ascent = if (std.math.isNan(line.ascent)) font.ascent() else line.ascent;
+            const descent = if (std.math.isNan(line.descent)) font.descent() else line.descent;
             var behind: usize = 0;
             for (rows, 0..) |*row, i| {
                 while (behind < placed.len and placed[behind].line < i) behind += 1;
-                const from = row.left;
-                const until = row.right;
+                // (4 2.8: not where it was cut, at the end of a line, but where the element begins and ends.)
+                const at_start = if (i == 0) line.inset[0] else 0;
+                const at_end = if (i + 1 == rows.len) line.inset[1] else 0;
+                const from = row.left + if (is_turned) at_end else at_start;
+                const until = row.right - if (is_turned) at_start else at_end;
                 if (until <= from) continue;
+                const baseline = row.top + row.baseline + line.below;
                 const top = @round(switch (line.where) {
                     // As far below the baseline as half of it is thick, and a pixel at least.
-                    .under => (row.top + row.baseline) + if (std.math.isNan(line.offset)) @max(1, @ceil(thick / 2)) else line.offset,
-                    .over => (row.top + row.baseline) - font.ascent() - if (line.style == .double) thick else 0,
-                    .through => (row.top + row.baseline) - font.ascent() / 3 - thick / 2,
+                    .under => baseline + if (line.is_below) descent + if (std.math.isNan(line.offset)) 0 else line.offset else if (std.math.isNan(line.offset)) @max(1, @ceil(thick / 2)) else line.offset,
+                    // (One that is thicker than usual grows upwards.)
+                    .over => baseline - ascent - @max(0, thick - usual) - if (line.style == .double) thick else 0,
+                    .through => baseline - ascent / 3 - thick / 2,
                     _ => continue,
                 });
                 // CSS Text Decoration 4 2.8 `text-decoration-skip-ink`: a gap on each side of a letter as wide as the line is thick (Blink's and WebKit's; Gecko has a pixel at least).

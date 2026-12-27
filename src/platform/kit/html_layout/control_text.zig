@@ -292,5 +292,6 @@ fn lettersOf(line: *const Line, style: *const platform.LayoutStyle, text: Text) 
     var letters: Letters = .of(style, text, line.first, line.last, line.left);
     letters.most = line.right;
     letters.hyphen = line.hyphen;
+    letters.tab = .{ .stops = .{ .from = 0, .tabs = Font.of(style).tabsOf(style) } };
     return letters;
 }

@@ -426,7 +426,9 @@ fn containerSized(context: ?*anyopaque, document: LayoutNode, node: LayoutNode, 
     // What is read next may be another style of the element that was read last.
     if (pass.last) |last| last.held.release();
     pass.last = null;
-    style_engine.layoutSaid(of, container.node, node.id, if (has_box) .{ .width = width, .height = height } else null) catch noteOutOfMemory(self);
+    // ("Container queries use CSS pixels": the element's own.)
+    const zoom = @import("zoom.zig").used(container.node);
+    style_engine.layoutSaid(of, container.node, node.id, if (has_box) .{ .width = width / zoom, .height = height / zoom } else null) catch noteOutOfMemory(self);
 }
 
 /// Protocol 6.9 LayoutSource.passEnds: what the renderer has left to read when
@@ -1387,6 +1389,30 @@ fn noteAttributesRead(resolved: Resolved) void {
     counts.boxReads(data.name);
 }
 
+/// How many times as large the lengths of a box are used as its style `style_values` says them (CSS Viewport 1 4, `zoom`): the layout, and the picture, have all of them so, and what a script reads
+/// of a box is divided by it again (html.layout_reads).
+fn zoomOf(resolved: Resolved, style_values: *const ComputedStyle) f64 {
+    if (!style_values.flags.zoomed) return 1;
+    if (resolved.nodeBase()) |node| if (documentOf(node)) |document| if (style_hooks.engineOf(document)) |engine| if (engine.ensureRare()) |rare| {
+        rare.zoom_laid_out = true;
+    } else |_| {};
+    return @import("zoom.zig").ofStyle(resolved.node, style_values, resolved.pseudo != .none);
+}
+
+/// The `zoom` of `root` is another one, and so are the lengths of all that is in it, whose styles are as they were.
+pub fn zoomMoved(document_base: *NodeBase, root: *NodeBase) void {
+    var walk = @import("tree_helpers.zig").ShadowIncludingWalk.init(root);
+    while (walk.next()) |node| {
+        if (node.node_type != NodeBase.ELEMENT_NODE) continue;
+        const state = element_style.existingOfNode(node) orelse continue;
+        state.layout.own = true;
+        for (state.pseudo.items) |*p| state.layout.markPseudo(p.name);
+        const element = node.registeredInstance() orelse continue;
+        changedIn(document_base, element, .style);
+        changedIn(document_base, element, .attribute);
+    }
+}
+
 fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) bool {
     const source = sourceOf(context);
     const resolved = source.resolveRead(id) orelse return false;
@@ -1397,7 +1423,8 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     defer held.release();
     source.steps.clearRetainingCapacity();
     if (source.grids.queryCapacity() != 0) _ = source.grids.reset(.retain_capacity);
-    fill(held.style, .{ .steps = &source.steps, .allocator = source.allocator, .grids = source.grids.allocator() }, out) catch {
+    const zoom_of_it = zoomOf(resolved, held.style);
+    fill(held.style, .{ .steps = &source.steps, .allocator = source.allocator, .grids = source.grids.allocator(), .zoom = zoom_of_it }, out) catch {
         noteOutOfMemory(source);
         return false;
     };
@@ -1417,6 +1444,10 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         },
         .backdrop => {},
     }
+    if (zoom_of_it != 1) for (source.pictures.items) |*picture| {
+        picture.size.width *= @floatCast(zoom_of_it);
+        picture.size.height *= @floatCast(zoom_of_it);
+    };
     if (source.pictures.items.len != 0) {
         out.pictures = source.pictures.items.ptr;
         out.picture_count = std.math.cast(u16, source.pictures.items.len) orelse std.math.maxInt(u16);
@@ -1575,25 +1606,53 @@ fn boxTransforms(context: ?*anyopaque, id: LayoutNode, box: *const platform.Tran
         return false;
     }) orelse return false;
     defer held.release();
+    const zoom = zoomOf(resolved, held.style);
+    const given = box;
+    var unzoomed = given.*;
+    if (zoom != 1) {
+        unzoomed.width /= zoom;
+        unzoomed.height /= zoom;
+        for ([_]*platform.Rect{ &unzoomed.content, &unzoomed.holder_border, &unzoomed.holder_padding, &unzoomed.holder_content }) |rect| rect.* = scaledRect(rect.*, 1 / zoom);
+    }
+    return transformsIn(source, resolved, held.style, &unzoomed, zoom, out);
+}
+
+fn scaledRect(rect: platform.Rect, by: f64) platform.Rect {
+    return .{ .x = rect.x * by, .y = rect.y * by, .width = rect.width * by, .height = rect.height * by };
+}
+
+/// `matrix`, which moves a box in its own px, in those of the page, of which `zoom` are one of those.
+fn zoomedMatrix(matrix: [16]f64, zoom: f64) [16]f64 {
+    var out = matrix;
+    if (zoom != 1) for (0..3) |i| {
+        // Column 3 is how far it goes, and row 3 what stands farther away is divided by.
+        out[12 + i] *= zoom;
+        out[i * 4 + 3] /= zoom;
+    };
+    return out;
+}
+
+/// `boxTransforms` in the box's own px.
+fn transformsIn(source: *Source, resolved: Resolved, style_values: *const ComputedStyle, box: *const platform.TransformBox, zoom: f64, out: *platform.BoxTransforms) bool {
     // CSS Transforms 1 9: of a box, `fill-box` is its content box, and `stroke-box` and `view-box` are its border box.
-    const reference: css.used_transform.Reference = switch (held.style.keyword(.transform_box)) {
+    const reference: css.used_transform.Reference = switch (style_values.keyword(.transform_box)) {
         .content_box, .fill_box => .{ .x = box.content.x, .y = box.content.y, .width = box.content.width, .height = box.content.height },
         else => .{ .width = box.width, .height = box.height },
     };
-    const offset = if (held.style.get(.offset_path) == .motion_path) motionOf(source, resolved, held.style, reference, box) catch {
+    const offset = if (style_values.get(.offset_path) == .motion_path) motionOf(source, resolved, style_values, reference, box) catch {
         noteOutOfMemory(source);
         return false;
     } else null;
-    const own = css.used_transform.matrixOf(source.allocator, held.style, reference, offset) catch {
+    const own = css.used_transform.matrixOf(source.allocator, style_values, reference, offset) catch {
         noteOutOfMemory(source);
         return false;
     };
-    const contents = css.used_transform.perspectiveOf(source.allocator, held.style, reference) catch {
+    const contents = css.used_transform.perspectiveOf(source.allocator, style_values, reference) catch {
         noteOutOfMemory(source);
         return false;
     };
-    if (own) |matrix| out.own = matrix;
-    if (contents) |matrix| out.contents = matrix;
+    if (own) |matrix| out.own = zoomedMatrix(matrix, zoom);
+    if (contents) |matrix| out.contents = zoomedMatrix(matrix, zoom);
     return own != null or contents != null;
 }
 
@@ -1625,10 +1684,14 @@ fn boxCorners(context: ?*anyopaque, id: LayoutNode, width: f64, height: f64, out
         return false;
     }) orelse return false;
     defer held.release();
-    const used = (css.used_corners.of(source.allocator, held.style, width, height) catch {
+    const zoom = zoomOf(resolved, held.style);
+    var used = (css.used_corners.of(source.allocator, held.style, width / zoom, height / zoom) catch {
         noteOutOfMemory(source);
         return false;
     }) orelse return false;
+    for (&used.radii) |*radius| for (radius) |*side| {
+        side.* *= zoom;
+    };
     out.* = .{ .radii = used.radii, .shapes = used.shapes };
     return true;
 }
@@ -1643,7 +1706,7 @@ fn paintBox(context: ?*anyopaque, id: LayoutNode, what: *const platform.BoxToPai
     defer held.release();
     var arena: std.heap.ArenaAllocator = .init(source.allocator);
     defer arena.deinit();
-    const opened = box_paint.paint(&.{ .source = source, .picturing = picturing, .node = resolved.node, .pseudo = pseudo, .what = what, .to = to, .scratch = arena.allocator() }, held.style) catch return -1;
+    const opened = box_paint.paint(&.{ .source = source, .picturing = picturing, .node = resolved.node, .pseudo = pseudo, .what = what, .to = to, .scratch = arena.allocator(), .zoom = zoomOf(resolved, held.style) }, held.style) catch return -1;
     return @intCast(opened);
 }
 
@@ -1657,6 +1720,7 @@ fn textLook(context: ?*anyopaque, id: LayoutNode, out: *platform.TextLook) callc
     var arena: std.heap.ArenaAllocator = .init(source.allocator);
     defer arena.deinit();
     const is_seen = box_paint.textLook(source, picturing, arena.allocator(), element, if (resolved.pseudo == .none) null else pseudoName(resolved.pseudo), out) catch return false;
+    if (is_seen) zoomLook(out, @import("zoom.zig").used(element));
     if (is_seen and base.node_type != NodeBase.ELEMENT_NODE) {
         // (The next read has the room of its lines and its shadows.)
         const lines = picturing.keep.dupe(platform.TextLine, if (out.lines) |lines| lines[0..out.line_count] else &.{}) catch return false;
@@ -1666,6 +1730,19 @@ fn textLook(context: ?*anyopaque, id: LayoutNode, out: *platform.TextLook) callc
         box_paint.textParts(source, picturing, arena.allocator(), element, base, out) catch return false;
     }
     return is_seen;
+}
+
+/// `look`, whose lengths are an element's own, in px of the page.
+fn zoomLook(look: *platform.TextLook, zoom: f64) void {
+    if (zoom == 1) return;
+    look.stroke *= zoom;
+    if (look.lines) |lines| for (@constCast(lines[0..look.line_count])) |*line| {
+        inline for (.{ "thickness", "offset", "font_size" }) |length| @field(line, length) *= zoom;
+        for (&line.inset) |*side| side.* *= zoom;
+    };
+    if (look.shadows) |thrown| for (@constCast(thrown[0..look.shadow_count])) |*shadow| {
+        inline for (.{ "x", "y", "blur" }) |length| @field(shadow, length) *= zoom;
+    };
 }
 
 /// The ::marker of a list item (LayoutSource.markerOf).
@@ -1686,7 +1763,9 @@ fn controlLabel(context: ?*anyopaque, id: LayoutNode, out: *platform.ControlLabe
     if (resolved.pseudo != .none) return false;
     var arena: std.heap.ArenaAllocator = .init(source.allocator);
     defer arena.deinit();
-    return box_paint.controlLabel(source, picturing, arena.allocator(), resolved.node, &source.scratch, out) catch false;
+    if (!(box_paint.controlLabel(source, picturing, arena.allocator(), resolved.node, &source.scratch, out) catch false)) return false;
+    zoomLook(&out.look, @import("zoom.zig").used(resolved.node));
+    return true;
 }
 
 /// The file of a page's font (LayoutSource.fontFile): layout_fonts.zig has the font's address in its faces.
@@ -1840,11 +1919,26 @@ fn floatShape(context: ?*anyopaque, id: LayoutNode, boxes: *const platform.ClipB
         return 0;
     }) orelse return 0;
     defer held.release();
-    const count = float_shapes.rowsOf(source.allocator, held.style, boxes, width, out[0..capacity]) catch {
+    const zoom = zoomOf(resolved, held.style);
+    const count = (if (zoom == 1) float_shapes.rowsOf(source.allocator, held.style, boxes, width, out[0..capacity]) else zoomedRows(source, held.style, boxes, width, zoom, out[0..capacity])) catch {
         noteOutOfMemory(source);
         return 0;
     };
     return @intCast(count orelse 0);
+}
+
+/// The rows of a shape in the px of the page, each from that of its own which it is in.
+fn zoomedRows(source: *Source, style_values: *const ComputedStyle, boxes: *const platform.ClipBoxes, width: f64, zoom: f64, out: []platform.ShapeRow) std.mem.Allocator.Error!?usize {
+    const own = try source.allocator.alloc(platform.ShapeRow, @as(usize, @intFromFloat(@min(1e6, @ceil(@as(f64, @floatFromInt(out.len)) / zoom)))) + 1);
+    defer source.allocator.free(own);
+    const count = try float_shapes.rowsOf(source.allocator, style_values, &unzoomedBoxes(boxes, zoom), width / zoom, own) orelse return null;
+    var made: usize = 0;
+    while (made < out.len) : (made += 1) {
+        const at: usize = @intFromFloat(@as(f64, @floatFromInt(made)) / zoom);
+        if (at >= @min(count, own.len)) break;
+        out[made] = .{ .left = own[at].left * @as(f32, @floatCast(zoom)), .right = own[at].right * @as(f32, @floatCast(zoom)) };
+    }
+    return made;
 }
 
 /// What the clip path of `id`'s box has at a point (LayoutSource.clipPathAt; CSS Masking 1 5).
@@ -1857,11 +1951,22 @@ fn clipPathAt(context: ?*anyopaque, id: LayoutNode, boxes: *const platform.ClipB
     };
 }
 
-fn clipPathOf(source: *Source, id: LayoutNode, resolved: Resolved, boxes: *const platform.ClipBoxes, point: canvas_path.Point) std.mem.Allocator.Error!platform.ClipPathAt {
+fn clipPathOf(source: *Source, id: LayoutNode, resolved: Resolved, given: *const platform.ClipBoxes, at: canvas_path.Point) std.mem.Allocator.Error!platform.ClipPathAt {
     const held = (try if (resolved.pseudo == .none) source.heldStyleOf(id, resolved.node) else source.readStyleOf(resolved.node, pseudoName(resolved.pseudo))) orelse return .shown;
     defer held.release();
     const value = held.style.get(.clip_path);
     if (value == .keyword) return .shown;
+    const zoom = zoomOf(resolved, held.style);
+    if (zoom != 1) return clipPathIn(source, resolved, value, &unzoomedBoxes(given, zoom), .{ .x = at.x / zoom, .y = at.y / zoom });
+    return clipPathIn(source, resolved, value, given, at);
+}
+
+fn unzoomedBoxes(boxes: *const platform.ClipBoxes, zoom: f64) platform.ClipBoxes {
+    const by = 1 / zoom;
+    return .{ .width = boxes.width * by, .height = boxes.height * by, .margin = scaledRect(boxes.margin, by), .padding = scaledRect(boxes.padding, by), .content = scaledRect(boxes.content, by) };
+}
+
+fn clipPathIn(source: *Source, resolved: Resolved, value: Value, boxes: *const platform.ClipBoxes, point: canvas_path.Point) std.mem.Allocator.Error!platform.ClipPathAt {
     const is_shown = shown: {
         if (value != .shape) {
             const node = bridge.getNodeBase(resolved.node) orelse return .shown;
@@ -2183,6 +2288,14 @@ fn editingRoot(element: *runtime.Instance) bool {
 /// pictures, on the thread that runs script).
 fn naturalSize(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.NaturalSize {
     const resolved = sourceOf(context).resolveRead(id) orelse return .{};
+    var size = naturalSizeOf(resolved);
+    const zoom = if (resolved.pseudo == .none) @import("zoom.zig").used(resolved.node) else 1;
+    size.width *= @floatCast(zoom);
+    size.height *= @floatCast(zoom);
+    return size;
+}
+
+fn naturalSizeOf(resolved: Resolved) platform.NaturalSize {
     if (resolved.pseudo != .none) return .{};
     noteAttributesRead(resolved);
     const data = element_data.of(resolved.node) orelse return .{};
@@ -2501,7 +2614,8 @@ pub const layout_longhands = [_]Longhand{
     .column_count,         .column_width,        .column_fill,             .column_span,
     .break_before,         .break_after,         .break_inside,            .orphans,
     .widows,               .font_size_adjust,    .text_align_last,         .text_wrap_style,
-    .shape_outside,        .shape_margin,
+    .shape_outside,        .shape_margin,        .text_box_trim,           .text_box_edge,
+    .tab_size,             .hyphenate_character, .text_autospace,          .zoom,
 } ++ longhands_of_own_fonts;
 
 /// What a font of the page's own goes by, beside what every text does (style/layout_fonts.zig).
@@ -2792,8 +2906,8 @@ fn fillFont(computed: Read, out: *LayoutStyle) void {
         .italic, .oblique => true,
         else => computed.get(.font_style) == .font_oblique,
     };
-    out.letter_spacing = px(computed.get(.letter_spacing));
-    out.word_spacing = px(computed.get(.word_spacing));
+    out.letter_spacing = spacingOf(computed.get(.letter_spacing), out.font_size);
+    out.word_spacing = spacingOf(computed.get(.word_spacing), out.font_size);
     const transform = computed.textTransform();
     out.text_transform = if (transform.full_width or transform.full_size_kana) .other else switch (transform.case) {
         .uppercase => .uppercase,
@@ -2854,7 +2968,10 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         .both => .both,
         else => .none,
     };
-    if (out.float != .none and computed.get(.shape_outside) != .keyword) out.float_shape = try float_shapes.numberOf(calculations.allocator, style_values);
+    if (out.float != .none and computed.get(.shape_outside) != .keyword) {
+        out.float_shape = try float_shapes.numberOf(calculations.allocator, style_values);
+        if (calculations.zoom != 1) out.float_shape = @max(1, out.float_shape *% 0x9E3779B1 +% @as(u32, @truncate(@as(u64, @bitCast(calculations.zoom)) >> 20)));
+    }
     if (computed.display().clamps_lines) out.line_clamp = mostLines(computed.get(.max_lines));
     out.box_sizing = if (computed.keyword(.box_sizing) == .border_box) .border_box else .content_box;
     out.width = try calculations.size(computed.get(.width));
@@ -2874,7 +2991,7 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         out.padding[i] = try calculations.size(computed.get(side[1]));
         out.inset[i] = try calculations.size(computed.get(side[2]));
         // Backgrounds 3 3.3: a none or hidden side has a used width of 0.
-        out.border[i] = if (computed.undrawnBorderWidth(side[3])) 0 else px(computed.get(side[3]));
+        out.border[i] = if (computed.undrawnBorderWidth(side[3])) 0 else px(computed.get(side[3])) * calculations.zoom;
     }
     inline for ([_]Longhand{ .border_top_style, .border_right_style, .border_bottom_style, .border_left_style }, 0..) |side, i| {
         if (computed.keyword(side) == .hidden) out.border_hidden |= @as(u8, 1) << i;
@@ -2898,10 +3015,13 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
     out.z_index_auto = z != .integer;
     out.z_index = if (z == .integer) z.integer else 0;
     fillFont(computed, out);
+    if (calculations.zoom != 1) for ([_]*f64{ &out.font_size, &out.letter_spacing, &out.word_spacing }) |length| {
+        length.* = bounded(length.* * calculations.zoom);
+    };
     const line_height = computed.get(.line_height);
     out.line_height = switch (line_height) {
         .number => |n| .{ .kind = .number, .value = bounded(n) },
-        .length => |l| .{ .kind = .length, .value = bounded(l.value) },
+        .length => |l| .{ .kind = .length, .value = bounded(l.value * calculations.zoom) },
         else => .{},
     };
     const indent = computed.get(.text_indent);
@@ -3024,7 +3144,7 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
     out.caption_bottom = computed.keyword(.caption_side) == .bottom;
     const spacing = computed.get(.border_spacing);
     if (spacing == .corner_radius) for (&out.border_spacing, spacing.corner_radius.axes()) |*side, length| {
-        side.* = px(length);
+        side.* = px(length) * calculations.zoom;
     };
     out.list_style_position = if (computed.keyword(.list_style_position) == .inside) .inside else .outside;
     out.list_style_none = out.display.list_item and isNone(computed.get(.list_style_type)) and isNone(computed.get(.list_style_image));
@@ -3043,6 +3163,12 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
     if (containment.paint or out.overflow_x == .clip or out.overflow_y == .clip) clipEdge(computed.get(.overflow_clip_margin), out);
     out.contain_intrinsic_width = containIntrinsic(computed.get(.contain_intrinsic_width));
     out.contain_intrinsic_height = containIntrinsic(computed.get(.contain_intrinsic_height));
+    if (calculations.zoom != 1) {
+        out.overflow_clip_margin *= @floatCast(calculations.zoom);
+        for ([_]*f64{ &out.contain_intrinsic_width, &out.contain_intrinsic_height }) |size| if (size.* > 0) {
+            size.* *= calculations.zoom;
+        };
+    }
     // margin-trim computes to none, block (both sides), block-start or
     // block-end (CSS Box 4 3.3).
     switch (computed.keyword(.margin_trim)) {
@@ -3054,6 +3180,24 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         .block_end => out.margin_trim_block_end = true,
         else => {},
     }
+    inline for (.{ "letter_spacing", "word_spacing" }) |between| {
+        const value = computed.get(@field(Longhand, between));
+        if (value != .length and value != .keyword) {
+            const sum = try calculations.size(value);
+            @field(out, between) = bounded(sum.px + sum.percent / 100 * out.font_size);
+        }
+    }
+    out.autospace = autospaceOf(computed.get(.text_autospace));
+    switch (computed.get(.tab_size)) {
+        .number => |spaces| out.tab_size = @floatCast(spaces),
+        else => |length| {
+            out.tab_size = @floatCast(px(length) * calculations.zoom);
+            out.tab_in_px = true;
+        },
+    }
+    const hyphen = computed.get(.hyphenate_character);
+    if (hyphen == .text) out.hyphen_len = try hyphenText(calculations.allocator, hyphen.text.bytes, &out.hyphen_text);
+    out.text_box = textBox(computed.keyword(.text_box_trim), computed.get(.text_box_edge));
     if (calculations.steps.items.len != 0) {
         out.steps = calculations.steps.items.ptr;
         out.step_count = @intCast(calculations.steps.items.len);
@@ -3098,7 +3242,7 @@ fn inColumns(computed: Read, calculations: Calculations, out: *LayoutStyle) std.
         const count = computed.get(.column_count);
         if (count == .integer) out.column_count = @intCast(std.math.clamp(count.integer, 1, std.math.maxInt(u16)));
         const width = computed.get(.column_width);
-        if (width != .keyword) out.column_width = @max(0, px(width));
+        if (width != .keyword) out.column_width = @max(0, px(width) * calculations.zoom);
         // (A flex and a grid container are none of columns, and `normal` is no gap at all in them: CSS Box Alignment 3 8.)
         const is_container = out.display.inner != .flex and out.display.inner != .grid;
         if (is_container and (out.column_count != 0 or width != .keyword)) {
@@ -3305,6 +3449,71 @@ fn clipEdge(value: Value, out: *LayoutStyle) void {
     if (margin == .literal and margin.literal.unit == .px) out.overflow_clip_margin = @floatCast(bounded(margin.literal.value));
 }
 
+/// `letter-spacing` or `word-spacing`: "percentages: relative to the used font size" (CSS Text 4 8.1, 8.2). (A sum of both kinds is `fill`'s to work out.)
+fn spacingOf(value: Value, font_size: f64) f64 {
+    return if (value == .length and value.length.unit == .percent) bounded(value.length.value / 100 * font_size) else px(value);
+}
+
+/// CSS Text 4 8.4. (`punctuation` alone is of French, which nothing here spaces yet, and `auto` is the user agent's to choose.)
+fn autospaceOf(value: Value) platform.LayoutAutospace {
+    var out: platform.LayoutAutospace = .{};
+    const words: []const Value = switch (value) {
+        .keyword => &.{value},
+        .text_values => |list| list.items,
+        else => &.{},
+    };
+    for (words) |word| if (word == .keyword) switch (word.keyword) {
+        .normal, .auto => out = .{ .alpha = true, .numeric = true },
+        .ideograph_alpha => out.alpha = true,
+        .ideograph_numeric => out.numeric = true,
+        else => {},
+    };
+    return out;
+}
+
+/// What `string`, a computed `hyphenate-character` with the quotes around it, says: as many whole letters of it as there is room for.
+fn hyphenText(allocator: std.mem.Allocator, string: []const u8, out: []u8) std.mem.Allocator.Error!u8 {
+    if (string.len < 2) return 0;
+    const shown = try css.tokenizer.decode(allocator, string[1 .. string.len - 1]);
+    defer allocator.free(shown);
+    var len = @min(shown.len, out.len);
+    while (len != 0 and len < shown.len and shown[len] & 0xC0 == 0x80) len -= 1;
+    @memcpy(out[0..len], shown[0..len]);
+    return @intCast(len);
+}
+
+/// CSS Inline 3 6.2 and 6.3. `auto` is `text`: what `line-fit-edge` is of which it "uses the value" is none of the properties here yet, and its initial value is that.
+fn textBox(trim: css.style_values.Keyword, edge: Value) platform.LayoutTextBox {
+    const Edge = platform.LayoutTextBox.Edge;
+    const named = struct {
+        fn of(word: css.style_values.Keyword) Edge {
+            return switch (word) {
+                .ideographic => .ideographic,
+                .ideographic_ink => .ideographic_ink,
+                .cap => .cap,
+                .ex => .ex,
+                .alphabetic => .alphabetic,
+                else => .text,
+            };
+        }
+    };
+    var out: platform.LayoutTextBox = .{ .trims_start = trim == .trim_start or trim == .trim_both, .trims_end = trim == .trim_end or trim == .trim_both };
+    switch (edge) {
+        // (One word is of both, where it can be: `text alphabetic` computes to `alphabetic`.)
+        .keyword => |word| {
+            const both = named.of(word);
+            out.over = if (both == .alphabetic) .text else both;
+            out.under = if (both == .cap or both == .ex) .text else both;
+        },
+        .text_values => |list| if (list.items.len == 2 and list.items[0] == .keyword and list.items[1] == .keyword) {
+            out.over = named.of(list.items[0].keyword);
+            out.under = named.of(list.items[1].keyword);
+        },
+        else => {},
+    }
+    return out;
+}
+
 /// A computed `contain-intrinsic-width` or `-height` (CSS Sizing 4 5.1):
 /// none, a length, or `auto` and a length (or none): the length in px, -1
 /// for none.
@@ -3433,7 +3642,7 @@ fn scalarOf(scalar: css.grid_tracks.Scalar, calculations: Calculations) std.mem.
     return switch (scalar) {
         .numeric => |n| switch (n.unit) {
             .percent => LayoutLength.percentage(bounded(n.value)),
-            else => LayoutLength.fixed(bounded(n.value)),
+            else => LayoutLength.fixed(bounded(n.value * calculations.zoom)),
         },
         .calculation => |expression| calculations.calculated(expression.root),
     };
@@ -3521,6 +3730,8 @@ const Calculations = struct {
     /// Where a style's grid goes, and its place in one (LayoutStyle.grid, `placement`): an
     /// arena, which lets it go before the next style.
     grids: std.mem.Allocator,
+    /// How many times as large each length is used (`zoomOf`). A percentage is of something that is as large already.
+    zoom: f64 = 1,
 
     const Error = std.mem.Allocator.Error;
 
@@ -3528,11 +3739,11 @@ const Calculations = struct {
     fn size(self: Calculations, value: Value) Error!LayoutLength {
         return switch (value) {
             .length => |l| switch (l.unit) {
-                .px => LayoutLength.fixed(bounded(l.value)),
+                .px => LayoutLength.fixed(bounded(l.value * self.zoom)),
                 .percent => LayoutLength.percentage(bounded(l.value)),
                 else => .{},
             },
-            .number => |n| LayoutLength.fixed(bounded(n)),
+            .number => |n| LayoutLength.fixed(bounded(n * self.zoom)),
             .keyword => |k| switch (k) {
                 .none => .{ .kind = .none },
                 .min_content => .{ .kind = .min_content },
@@ -3552,7 +3763,7 @@ const Calculations = struct {
     fn calculated(self: Calculations, root: *const css.math_values.Node) Error!LayoutLength {
         var list: calculation.List = .begin(self.steps, self.allocator);
         var has_percent = false;
-        write(&list, root, &has_percent) catch |err| switch (err) {
+        write(&list, root, self.zoom, &has_percent) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             // It has something that no style and no size says (an anchor), or
             // more than any page writes: as `auto`.
@@ -3580,7 +3791,7 @@ const Calculations = struct {
     }
 
     /// The steps of `node`, whose lengths are px by now.
-    fn write(list: *calculation.List, node: *const css.math_values.Node, has_percent: *bool) (calculation.List.Error || error{Unknown})!void {
+    fn write(list: *calculation.List, node: *const css.math_values.Node, zoom: f64, has_percent: *bool) (calculation.List.Error || error{Unknown})!void {
         switch (node.tag) {
             .numeric => switch (node.numeric.unit) {
                 .percent => {
@@ -3588,15 +3799,16 @@ const Calculations = struct {
                     try list.value(0, node.numeric.value);
                 },
                 // The unit that its kind is counted in, or none.
-                .number, .px, .deg, .s, .hz, .dppx => try list.value(node.numeric.value, 0),
+                .px => try list.value(node.numeric.value * zoom, 0),
+                .number, .deg, .s, .hz, .dppx => try list.value(node.numeric.value, 0),
                 else => return error.Unknown,
             },
             .negate, .invert => {
-                try write(list, node.children[0], has_percent);
+                try write(list, node.children[0], zoom, has_percent);
                 try if (node.tag == .negate) list.negate() else list.invert();
             },
             .sum, .product, .min, .max => for (node.children, 0..) |child, i| {
-                try write(list, child, has_percent);
+                try write(list, child, zoom, has_percent);
                 if (i > 0) try switch (node.tag) {
                     .sum => list.add(),
                     .product => list.multiply(),
@@ -3605,13 +3817,13 @@ const Calculations = struct {
                 };
             },
             .clamp => {
-                for (node.children) |child| try write(list, child, has_percent);
+                for (node.children) |child| try write(list, child, zoom, has_percent);
                 try list.clamp();
             },
             .function => {
                 const options: calculation.Options = .{ .rounding = node.rounding, .degrees = node.children[0].typ.is(.angle), .no_clamp = node.no_clamp };
                 for (node.children, 0..) |child, i| {
-                    try write(list, child, has_percent);
+                    try write(list, child, zoom, has_percent);
                     // hypot() takes any number, two at a time.
                     if (node.function_kind == .hypot and (i > 0 or node.children.len == 1)) try list.call(.hypot, options, @min(2, node.children.len));
                 }

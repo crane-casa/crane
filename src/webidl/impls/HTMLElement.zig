@@ -469,9 +469,9 @@ fn offsetParentOf(instance: *runtime.Instance) ?*runtime.Instance {
 fn offsetFrom(instance: *runtime.Instance, comptime axis: enum { x, y }) i32 {
     const hides = if (dom.instance_bridge.getNodeBase(instance)) |node| (if (node.getNodeDocument()) |document| document.documentBitsConst().shadow_trees_seen else false) else false;
     // Nothing is hidden from an element where no shadow tree is.
-    if (hides) return rounded(@field(placeOf(instance), @tagName(axis)));
+    if (hides) return rounded(@field(placeOf(instance), @tagName(axis)) / dom.zoom.used(instance));
     const box = @import("html").layout_reads.layoutBox(instance) orelse return 0;
-    return rounded(@field(box.offset, @tagName(axis)));
+    return rounded(@field(box.offset, @tagName(axis)) / dom.zoom.used(instance));
 }
 
 /// The offsetParent, and where the border edge is from its padding edge.
@@ -512,7 +512,7 @@ fn placeOf(instance: *runtime.Instance) Place {
 /// position or offsetParent (GitHub #585).
 fn offsetSize(instance: *runtime.Instance, comptime size: enum { width, height }) i32 {
     const box = @import("html").layout_reads.boxSize(instance) orelse return 0;
-    return rounded(@field(box.offset, @tagName(size)));
+    return rounded(@field(box.offset, @tagName(size)) / dom.zoom.used(instance));
 }
 
 // The same as direct members (codegen/direct_members.zig).

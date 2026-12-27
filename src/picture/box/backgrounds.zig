@@ -71,7 +71,7 @@ fn paint(asked: *const Asked, own: *const Shapes, all: ?dl.Rect) Error!void {
         const clip = layers.atUsed(style.get(.background_clip), count - 1);
         const by_borders = all == null and isBorderArea(clip);
         if (by_borders) try asked.to.add(.layer, .{ .bounds = own.border.rect });
-        if (clipOf(own, clip, all)) |shape| try shapes.fill(asked.to, shape, .of(color));
+        if (clipOfLocal(asked, own, count - 1, clip, clipOf(own, clip, all))) |shape| try shapes.fill(asked.to, shape, .of(color));
         if (by_borders) try cutByBorders(asked, own);
     }
     if (given == .keyword) return;
@@ -85,7 +85,7 @@ fn paint(asked: *const Asked, own: *const Shapes, all: ?dl.Rect) Error!void {
         const clip = layers.atUsed(style.get(.background_clip), i);
         const by_borders = all == null and isBorderArea(clip);
         if (by_borders) try asked.to.add(.layer, .{ .bounds = own.border.rect });
-        if (clipOf(own, clip, all)) |shape| try layer(asked, own, &image, i, all, shape, &background);
+        if (clipOfLocal(asked, own, i, clip, clipOf(own, clip, all))) |shape| try layer(asked, own, &image, i, all, shape, &background);
         if (by_borders) try cutByBorders(asked, own);
         if (mode != .normal) try asked.to.pop();
     }
@@ -135,10 +135,11 @@ fn layer(asked: *const Asked, own: *const Shapes, image: *const Image, i: usize,
     const attachment: Value = if (where.attachment) |longhand| layers.atUsed(style.get(longhand), i) else .{ .image_keyword = .scroll };
     const is_fixed = attachment == .image_keyword and attachment.image_keyword == .fixed;
     const origin = layers.atUsed(style.get(where.origin), i);
+    const scrolled = if (isLocal(attachment)) asked.box.scrolled else null;
     const area = onPixels(if (is_fixed) asked.box.window else switch (if (origin == .image_keyword) origin.image_keyword else .padding_box) {
-        .border_box, .stroke_box, .view_box => own.border.rect,
-        .content_box, .fill_box => own.content.rect,
-        else => own.padding.rect,
+        .border_box, .stroke_box, .view_box => if (scrolled) |all_of_it| shapes.inset(all_of_it, shapes.negative(asked.box.borders)) else own.border.rect,
+        .content_box, .fill_box => if (scrolled) |all_of_it| shapes.inset(all_of_it, asked.box.paddings) else own.content.rect,
+        else => scrolled orelse own.padding.rect,
     });
     const placed = try Placed.of(asked, image, .{
         .size = layers.atUsed(style.get(where.size), i),
@@ -146,6 +147,28 @@ fn layer(asked: *const Asked, own: *const Shapes, image: *const Image, i: usize,
         .position = if (where.y) |y| .{ layers.atUsed(style.get(where.x), i), layers.atUsed(style.get(y), i) } else @splat(layers.atUsed(style.get(where.x), i)),
     }, area) orelse return;
     return placed.paint(asked, image, shape);
+}
+
+/// "The background is fixed with regard to the element's contents: if the element has a scrolling mechanism, the background scrolls with the element's contents, and the background painting area and
+/// background positioning area are relative to the scrollable area of the element rather than to the border framing them" (2.5).
+fn isLocal(attachment: Value) bool {
+    return attachment == .image_keyword and attachment.image_keyword == .local;
+}
+
+/// Where a layer is seen that scrolls with what is in the box: `shape`, its painting area with nothing scrolled, or null.
+fn clipOfLocal(asked: *const Asked, own: *const Shapes, i: usize, clip: Value, shape: ?dl.RoundRect) ?dl.RoundRect {
+    const scrolled = asked.box.scrolled orelse return shape;
+    if (shape == null or !isLocal(layers.atUsed(asked.style.get(.background_attachment), i))) return shape;
+    if (clip != .image_keyword or clip.image_keyword != .content_box) return own.padding;
+    const inside = shapes.inset(scrolled, asked.box.paddings);
+    const x = @max(inside.x, own.padding.rect.x);
+    const y = @max(inside.y, own.padding.rect.y);
+    return .{ .rect = .{
+        .x = x,
+        .y = y,
+        .width = @max(0, @min(inside.x + inside.width, own.padding.rect.x + own.padding.rect.width) - x),
+        .height = @max(0, @min(inside.y + inside.height, own.padding.rect.y + own.padding.rect.height) - y),
+    } };
 }
 
 /// Whether the box has a mask (Masking 1 7) that this can draw.
@@ -223,6 +246,8 @@ pub const Placed = struct {
         }
         // "A value of zero ... results in the image not being displayed."
         if (size[0] <= 0 or size[1] <= 0) return null;
+        // (Smaller than a pixel it is a pixel: thousands of them would be a mist of the picture's color, and are the color itself in the three browsers.)
+        for (&size) |*n| n.* = @max(1, n.*);
         const repeat: css.image_keywords.Repeat = if (says.repeat == .image_repeat) says.repeat.image_repeat else .{ .x = .repeat, .y = .repeat };
         const repeats = [2]Keyword{ repeat.x, repeat.y };
         // "round: ... it is rescaled so that it does"; the other side follows where that is auto (2.4).
