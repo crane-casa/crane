@@ -211,6 +211,43 @@ test "pages in two processes have the browser's cookies and its network" {
     try other.expect(fixture.client, loaded ++ "/^Cookie: (.*)$/m.exec(document.body.textContent)[1])", "sid=secret; seen=1; late=2; made=1; open=1");
 }
 
+test "a client that holds a page's request is not told of a cookie that only its place is known of, and what it gives back goes out with the browser's cookies" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{
+        .{ "/set", "set", "Set-Cookie: sid=secret; HttpOnly\r\n" },
+        .{ "/echo", events.echo, "Content-Type: text/plain\r\n" },
+    });
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const other: Tab = try .open(fixture.client, allocator);
+    defer other.deinit();
+    for ([_][]const u8{ "none", "sid=secret" }) |expected| {
+        const one: Tab = try .open(fixture.client, allocator);
+        defer one.deinit();
+        (try send(fixture.client, "Fetch.enable", "{\"patterns\":[{\"urlPattern\":\"*/echo\"}]}", one.session)).deinit();
+        const url = try std.fmt.allocPrint(allocator, "{{\"url\":\"http://127.0.0.1:{d}/echo\"}}", .{site.listener.port()});
+        defer allocator.free(url);
+        var buffer: [512]u8 = undefined;
+        try fixture.client.sendText(try one.commandText(&buffer, 7000, "Page.navigate", url));
+        const paused = try fixture.client.waitEvent("Fetch.requestPaused");
+        defer paused.deinit();
+        const headers = cdp.at(paused.value, "params.request.headers").?.object;
+        try testing.expectEqual(null, headers.get("Cookie"));
+        // Playwright's and Puppeteer's users give back what they were told, and one more.
+        var text: std.Io.Writer.Allocating = .init(allocator);
+        defer text.deinit();
+        try text.writer.print("{{\"requestId\":\"{s}\",\"headers\":[{{\"name\":\"X-Own\",\"value\":\"1\"}}", .{cdp.stringAt(paused.value, "params.requestId").?});
+        for (headers.keys(), headers.values()) |name, value| try text.writer.print(",{f}", .{std.json.fmt(.{ .name = name, .value = value.string }, .{})});
+        try text.writer.writeAll("]}");
+        (try send(fixture.client, "Fetch.continueRequest", text.written(), one.session)).deinit();
+        (try send(fixture.client, "Fetch.disable", "{}", one.session)).deinit();
+        try one.expect(fixture.client, loaded ++ "/^X-Own: 1$/im.test(document.body.textContent) && (/^Cookie: ?(.*)$/im.exec(document.body.textContent)?.[1] ?? 'none'))", expected);
+        try other.navigateIn(fixture.client, site, "/set");
+    }
+}
+
 test "two pages of a site in two processes have one localStorage, and hear each other's writes" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const allocator = testing.allocator;
