@@ -3181,7 +3181,11 @@ fn speedometerOf(a: Allocator) !Speedometer {
             try speedLine(a, 20261228, .crane, "8f3e0dc9d82", mac_host, 22.4, .{ 30, 150 }),
             try speedLine(a, 20261228, .chrome, "160.0.8195.19", mac_host, 41.3, .{ 12, 50 }),
             try speedLine(a, 20261228, .firefox, "162.0", mac_host, 33.7, .{ 20, 60 }),
-            try speedLine(a, 20261228, .safari, "27.3", mac_host, 45.9, .{ 11, 45 }),
+            safari: {
+                var line = try speedLine(a, 20261228, .safari, "27.3", mac_host, 45.9, .{ 11, 45 });
+                line.web_view = true;
+                break :safari line;
+            },
         }),
     };
 }
@@ -3224,6 +3228,12 @@ test "Speedometer 3.1 on a Mac: the same browsers and Safari, on the day that th
     try expectSays(text, "Score a longer bar is better Crane 22.4 Chrome 41.3 Firefox 33.7 Safari 45.9");
     try expectSays(text, "Script 2 tests once Crane 180 ms Chrome 62.0 ms Firefox 80.0 ms Safari 56.0 ms");
     try expectSays(text, "TodoMVC-Vue 30.0 12.0 20.0 11.0 3.00 1.20 2.00 1.10");
+    // Safari's own window cannot be timed on a Mac whose screen is locked: its engine ran in a view, and the page says so. Of a file that does not, it says nothing.
+    const view = "Safari’s figures are those of its engine in a web view of the system.";
+    try expectSays(text, view);
+    const lines = try a.dupe(speedometer.Line, speed.macos);
+    for (lines) |*l| l.web_view = false;
+    try testing.expect(!has(try textOf(a, try sectionOf((try render(a, .{ .linux = &m, .speedometer = .{ .macos = lines } }, .{})).index_html, "speedometer")), "web view"));
 }
 
 test "Speedometer 3.1: a test that a browser did not finish, or that made another page, is in no sum and says so in its row (GitHub #1173)" {
@@ -3595,8 +3605,8 @@ test "the page's own sentences are few and short: one line over each chart, no t
     }
     // One in each panel of three sections, one under the rounds, one under the method and one on Safari over the charts.
     // Where Crane is behind, a chart says how often, and there is a line where there is a list: here it is nowhere behind.
-    // Speedometer has three: what it is, what ran, and what ran on the Mac.
-    try testing.expectEqual(@as(usize, 3 * 4 + 3 + 3), captions);
+    // Speedometer has four: what it is, what ran, what ran on the Mac, and in what Safari's engine ran there.
+    try testing.expectEqual(@as(usize, 3 * 4 + 3 + 4), captions);
     try testing.expect(!has(page, "<details open"));
 }
 

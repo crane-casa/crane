@@ -53,6 +53,9 @@ pub const Line = struct {
     time: []const u8,
     host: journal.Host,
     engine: journal.Engine,
+    /// What ran is not the browser itself but its engine in a web view of the
+    /// system (safari_view.zig): Safari's, on a Mac whose screen is locked.
+    web_view: bool = false,
     benchmark: Benchmark,
     /// How often each test ran.
     iterations: u32,
