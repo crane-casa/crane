@@ -256,6 +256,13 @@ pub const Canvas = struct {
         return Box.ofRect(rect, &self.now.matrix).wider(1, 1).within(self.now.clip.box);
     }
 
+    /// The same for a line along `path`.
+    pub fn seenLine(self: *const Canvas, path: shapes.Path, line: *const shapes.Line) Box {
+        const bounds = path.bounds() orelse return .{};
+        const reach: f32 = @floatCast(@min(line.reach(), 1e9));
+        return self.seen(&.of(bounds.x - reach, bounds.y - reach, bounds.width + 2 * reach, bounds.height + 2 * reach));
+    }
+
     pub fn isAllClipped(self: *const Canvas) bool {
         return self.now.clip.box.isEmpty();
     }
@@ -442,9 +449,7 @@ pub const Canvas = struct {
     }
 
     pub fn strokePath(self: *Canvas, path: shapes.Path, line: *const shapes.Line, paint: Paint) Allocator.Error!void {
-        const bounds = path.bounds() orelse return;
-        const reach: f32 = @floatCast(@min(line.reach(), 1e9));
-        const box = self.seen(&.of(bounds.x - reach, bounds.y - reach, bounds.width + 2 * reach, bounds.height + 2 * reach));
+        const box = self.seenLine(path, line);
         if (box.isEmpty()) return;
         self.scan.begin(box);
         var pen: Pen = .init(&self.scan, &self.now.matrix);

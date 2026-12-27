@@ -6,6 +6,7 @@ const glyphs = @import("glyphs");
 const geometry = @import("geometry.zig");
 const canvases = @import("canvas.zig");
 const pictures = @import("pictures.zig");
+const shapes = @import("shapes.zig");
 const pixels = @import("pixels.zig");
 const changesBeside = @import("modes.zig").changesBeside;
 const Allocator = std.mem.Allocator;
@@ -97,43 +98,40 @@ pub const Player = struct {
                 },
                 .pop => try canvas.restore(),
                 .fill_rect => |fill| {
-                    if (canvas.seen(&fill.rect).isEmpty()) continue;
                     var paint = try self.paintOf(&fill.paint, canvas.seen(&fill.rect)) orelse continue;
                     defer paint.deinit(self.allocator);
                     try canvas.fillRect(&fill.rect, fill.edges, paint.ready());
                 },
                 .fill_round_rect => |fill| {
-                    if (canvas.seen(&fill.shape.rect).isEmpty()) continue;
                     var paint = try self.paintOf(&fill.paint, canvas.seen(&fill.shape.rect)) orelse continue;
                     defer paint.deinit(self.allocator);
                     try canvas.fillRoundRect(&fill.shape, .snapped, paint.ready());
                 },
                 .fill_ring => |fill| {
-                    if (canvas.seen(&fill.outer.rect).isEmpty() and canvas.seen(&fill.inner.rect).isEmpty()) continue;
-                    var paint = try self.paintOf(&fill.paint, canvas.now.clip.box) orelse continue;
+                    var paint = try self.paintOf(&fill.paint, canvas.seen(&fill.outer.rect).with(canvas.seen(&fill.inner.rect))) orelse continue;
                     defer paint.deinit(self.allocator);
                     try canvas.fillRing(&fill.outer, &fill.inner, paint.ready());
                 },
                 .fill_path => |fill| {
                     const path = self.pathOf(fill.path);
                     const box = canvas.seen(&(path.bounds() orelse continue));
-                    if (box.isEmpty()) continue;
                     var paint = try self.paintOf(&fill.paint, box) orelse continue;
                     defer paint.deinit(self.allocator);
                     try canvas.fillPath(path, fill.rule, paint.ready());
                 },
                 .stroke_path => |stroke| {
                     const path = self.pathOf(stroke.path);
-                    var paint = try self.paintOf(&stroke.paint, canvas.now.clip.box) orelse continue;
-                    defer paint.deinit(self.allocator);
-                    try canvas.strokePath(path, &.{
+                    const line: shapes.Line = .{
                         .width = stroke.width,
                         .cap = stroke.cap,
                         .join = stroke.join,
                         .miter_limit = stroke.miter_limit,
                         .dashes = dl.some(t.numbers, stroke.dashes),
                         .dash_offset = stroke.dash_offset,
-                    }, paint.ready());
+                    };
+                    var paint = try self.paintOf(&stroke.paint, canvas.seenLine(path, &line)) orelse continue;
+                    defer paint.deinit(self.allocator);
+                    try canvas.strokePath(path, &line, paint.ready());
                 },
                 .image => |image| try canvas.drawImage(&.of(&self.list.images[image.image], image.source), &image.target, image.sampling, image.edges, image.opacity),
                 .glyphs => |run| {
@@ -155,7 +153,7 @@ pub const Player = struct {
         }
     }
 
-    fn pathOf(self: *const Player, index: u32) @import("shapes.zig").Path {
+    fn pathOf(self: *const Player, index: u32) shapes.Path {
         const t = &self.list.tables;
         return .{ .verbs = dl.some(t.verbs, t.paths[index].verbs), .points = dl.some(t.points, t.paths[index].points) };
     }

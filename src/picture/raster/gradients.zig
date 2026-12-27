@@ -115,7 +115,18 @@ pub const Gradient = struct {
             };
             const begin = part.color + part.rate * @as(Exact, @splat(@floatCast(at.t - part.from)));
             const each = part.rate * @as(Exact, @splat(@floatCast(speed)));
-            for (out[i..][0..n], 0..) |*to, k| to.* = self.done(begin + each * @as(Exact, @splat(@floatFromInt(k))), self.is_multiplied);
+            var k: Exact = @splat(0);
+            if (self.is_multiplied) {
+                // (Between two colours nothing goes over: no part of it is less than 0 or more than all.)
+                const all: Exact = @splat(self.alpha * 255);
+                for (out[i..][0..n]) |*to| {
+                    to.* = pixels.narrowed(begin * all + each * all * k);
+                    k += @splat(1);
+                }
+            } else for (out[i..][0..n]) |*to| {
+                to.* = self.done(begin + each * k, false);
+                k += @splat(1);
+            }
             i += n;
         }
     }
