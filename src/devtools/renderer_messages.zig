@@ -137,6 +137,10 @@ pub const ToPage = union(enum) {
     /// The session's tab closes: what it said and did not run is dropped.
     closing: Line,
     detach: Line,
+    /// The tab stands in for one whose process went, and Page.reload, the session's `command`,
+    /// asked for it: it goes on, reloaded if it took over the other's history
+    /// (browser_side.ReviveReloadTask). A line of 0: the session has gone.
+    revive: struct { tab: TabId, line: Line, command: i64, reloads: bool },
 
     /// Say when the page's thread comes to this (`ToBrowser.passed`), ahead of what
     /// its page has queued.

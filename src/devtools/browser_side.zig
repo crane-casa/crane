@@ -975,6 +975,7 @@ pub const ReviveReloadTask = struct {
     allocator: Allocator,
 
     pub fn post(side: *BrowserSide, tab: host_bridge.TabId, session: ?*PageSession, id: i64, reload: bool) !void {
+        if (side.remote) |remote| return remote.tell(.{ .revive = .{ .tab = tab, .line = if (session) |s| s.line else 0, .command = id, .reloads = reload } });
         const task = try side.allocator.create(ReviveReloadTask);
         task.* = .{ .tab = tab, .session = session, .id = id, .reload = reload, .allocator = side.allocator };
         if (!host_bridge.postSessionMessage(side.host, task, run, drop)) return error.BrowserGone;

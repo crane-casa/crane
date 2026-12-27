@@ -227,6 +227,7 @@ const RendererProcess = struct {
                 fetch_interception.release(side, session.value, .blocking);
                 browser_side.DetachTask.post(side, session.value);
             },
+            .revive => |r| browser_side.ReviveReloadTask.post(side, r.tab, self.sessions.get(r.line), r.command, r.reloads) catch |err| if (err == error.OutOfMemory) return error.OutOfMemory,
 
             .marker => |number| try Marker.post(self, host, number),
             .abort_script => |tab| host_bridge.abortTabScript(host, tab),

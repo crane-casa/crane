@@ -146,6 +146,7 @@ pub const PageSession = struct {
         self.link.end();
         self.link.release();
         self.link = link.retain();
+        self.line = 0;
         self.side = null;
         self.browser = null;
         self.failure = .{};
