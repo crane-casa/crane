@@ -91,6 +91,9 @@ pub const NetworkRelay = struct {
     stores: std.AutoArrayHashMapUnmanaged(messages.Id, *Cached) = .empty,
     /// The network thread looks after what waits for another response (`lookAtWaiting`).
     is_attended: bool = false,
+    /// The proxies that have asked the page for a password, by the number, from 1, that it
+    /// hears (`NetworkResponse.asked_by_proxy`). Their names are the network context's.
+    proxies: std.ArrayListUnmanaged([]const u8) = .empty,
     /// And the page's WebSockets.
     sockets_open: std.AutoArrayHashMapUnmanaged(messages.Id, *RelayedSocket) = .empty,
     /// Nobody is left to tell anything.
@@ -173,6 +176,7 @@ pub const NetworkRelay = struct {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
         invariant.assert(self.transfers.count() == 0 and self.sockets_open.count() == 0 and self.stores.count() == 0, @src());
         self.transfers.deinit(self.allocator);
+        self.proxies.deinit(self.allocator);
         self.stores.deinit(self.allocator);
         self.sockets_open.deinit(self.allocator);
         self.dropUploads();
@@ -462,7 +466,8 @@ pub const NetworkRelay = struct {
         }
         const arena = its.arena.allocator();
         var headers = try self.headersOf(arena, request);
-        its.passwords = try relay_passwords.add(arena, self.context, request, &headers);
+        its.route = self.context.routeFor(request.url);
+        its.passwords = try relay_passwords.add(arena, self.context, request, NetworkContext.proxyName(its.route.proxy, request.url), self.proxyNumbered(request.proxy_password_for), &headers);
         var whole = request.*;
         whole.headers = headers.items;
         if (request.cache) |*ask| if (self.context.http_cache) |cache| {
@@ -494,7 +499,6 @@ pub const NetworkRelay = struct {
             }
         };
         if (request.offline) return NetworkError.NetworkUnreachable;
-        its.route = self.context.routeFor(request.url);
         if (self.context.mayTryAnotherProxy(&its.route)) {
             const copy = try copyOf(arena, &.of(&whole));
             its.again = copy.asked();
@@ -503,6 +507,23 @@ pub const NetworkRelay = struct {
         is_sent = true;
         try self.send(id, &whole, its, from);
         return false;
+    }
+
+    /// The proxy that `its` request went by, as the page hears it: 0, it went by none, or there
+    /// is no memory for it, and then it is asked once more.
+    fn numberOf(self: *NetworkRelay, its: *const Relayed) u32 {
+        const name = NetworkContext.proxyName(its.route.proxy, its.url) orelse return 0;
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        for (self.proxies.items, 1..) |one, number| if (std.mem.eql(u8, one, name)) return @intCast(number);
+        self.proxies.append(self.allocator, name) catch return 0;
+        return @intCast(self.proxies.items.len);
+    }
+
+    fn proxyNumbered(self: *NetworkRelay, number: u32) ?[]const u8 {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        return if (number == 0 or number > self.proxies.items.len) null else self.proxies.items[number - 1];
     }
 
     /// The headers of `request` with the cookies that the jar has for it, and room for the
@@ -893,6 +914,7 @@ pub const NetworkRelay = struct {
             if (is_wanted) {
                 var said: messages.Head = .of(&its);
                 said.headers = headers;
+                if (its.status == 407) said.asked_by_proxy = self.numberOf(relayed);
                 said.held_store = self.holdStore(ex);
                 self.say(.{ .head = .{ .id = ex.id, .head = said } });
             }
@@ -947,7 +969,7 @@ pub const NetworkRelay = struct {
         if (its.has_head or self.is_over.load(.acquire)) return false;
         const told: Told = .{ .requests_sent = requests_sent, .by_proxy = its.isThroughProxy() };
         its.route = self.context.nextRoute(&its.route, request, err, requests_sent) orelse return false;
-        request.headers = relay_passwords.forNextProxy(&its.passwords, its.arena.allocator(), self.context, request.headers) catch return false;
+        request.headers = relay_passwords.forNextProxy(&its.passwords, its.arena.allocator(), self.context, NetworkContext.proxyName(its.route.proxy, request.url), request.headers) catch return false;
         {
             lock(&self.mutex);
             defer unlock(&self.mutex);

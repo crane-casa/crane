@@ -297,7 +297,8 @@ pub const WebSocketTransport = struct {
         errdefer if (origin_copy) |o| allocator.free(o);
         const site_copy: ?[]const u8 = if (options.client_top_level_site) |site| try allocator.dupe(u8, site) else null;
         errdefer if (site_copy) |site| allocator.free(site);
-        const proxy_password = if (options.network) |network| try network.proxyPassword(allocator, url) else null;
+        const proxy = if (options.network) |network| network.proxyFor(url) else null;
+        const proxy_password = if (options.network) |network| (if (fetch.network.NetworkContext.proxyName(proxy, url)) |name| try network.proxyPassword(allocator, name) else null) else null;
 
         self.* = .{
             .allocator = allocator,
@@ -312,7 +313,7 @@ pub const WebSocketTransport = struct {
             .address_overrides = if (options.network) |network| network.address_overrides else &.{},
             .user_agent = if (options.network) |network| network.userAgent() else null,
             .client_headers = options.client_headers,
-            .proxy = if (options.network) |network| network.proxyFor(url) else null,
+            .proxy = proxy,
             .proxy_password = proxy_password,
             .keeps_text = options.keeps_text,
             .channel = if (options.network) |network| network.channel else null,

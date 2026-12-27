@@ -25,6 +25,7 @@ pub const Relayed = struct {
     allocator: Allocator,
     /// What the rest points into.
     arena: std.heap.ArenaAllocator,
+    url: []const u8 = "",
     cookies: ?cookies.Facts = null,
     /// A reference, OWNED.
     cached: ?*Cached = null,
@@ -53,6 +54,7 @@ pub const Relayed = struct {
             .keepalive = request.keepalive and (if (request.body) |body| body.len else 0) <= kept_body,
         };
         errdefer self.destroy();
+        self.url = try self.arena.allocator().dupe(u8, request.url);
         if (request.cookies) |*facts| self.cookies = try facts.copy(self.arena.allocator());
         return self;
     }

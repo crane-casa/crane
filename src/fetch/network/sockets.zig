@@ -425,7 +425,7 @@ pub const RelayedSocket = struct {
         for (self.asked.headers, headers[0..self.asked.headers.len]) |header, *to| to.* = .{ .name = .from(header.name), .value = .from(header.value) };
         if (cookie) |value| headers[headers.len - 1] = .{ .name = .from("Cookie"), .value = .from(value) };
         const route = context.routeFor(self.asked.url);
-        const password = try context.proxyPassword(arena, self.asked.url);
+        const password = if (NetworkContext.proxyName(route.proxy, self.asked.url)) |name| try context.proxyPassword(arena, name) else null;
         const username: ?[]const u8 = if (password) |kept| kept.username else if (route.proxy) |proxy| proxy.username else null;
         const secret: ?[]const u8 = if (password) |kept| kept.password else if (route.proxy) |proxy| proxy.password else null;
         self.buffer = try self.allocator.alloc(u8, read_len);
