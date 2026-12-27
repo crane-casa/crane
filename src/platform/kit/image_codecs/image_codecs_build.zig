@@ -277,6 +277,8 @@ fn buildWebp(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
             .sanitize_c = sanitize_c,
         }) });
         lib.root_module.addIncludePath(upstream.path(""));
+        // (sharpyuv's sources say `webp/types.h`.)
+        lib.root_module.addIncludePath(upstream.path("src"));
         lib.root_module.addCSourceFiles(.{ .root = upstream.path("src"), .files = part.files, .flags = flags.items });
         if (prepare) |p| p.module(lib.root_module);
         if (whole) |first| first.root_module.linkLibrary(lib) else whole = lib;

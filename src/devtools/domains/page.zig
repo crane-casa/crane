@@ -29,6 +29,7 @@ const Allocator = std.mem.Allocator;
 const engine = @import("engine");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
+const platform = @import("platform");
 const PageSession = @import("../page_session.zig").PageSession;
 const BrowserSide = @import("../browser_side.zig").BrowserSide;
 const protocol = @import("../protocol/root.zig");
@@ -1019,30 +1020,35 @@ pub fn setFontSizes(session: *PageSession, params: P.setFontSizes.Params) !P.set
 pub fn getLayoutMetrics(session: *PageSession, params: P.getLayoutMetrics.Params) !P.getLayoutMetrics.Result {
     _ = params;
     if (frames.navigable(session, session.tab) == null) return session.fail("No frame for given id found");
-    const html = @import("html");
-    const shown = @import("dom.zig").topDocument(session);
-    const w, const h = (if (shown) |document| html.visible_area.viewportOf(document) else null) orelse .{ 0, 0 };
-    const width = std.math.lossyCast(i64, @round(w));
-    const height = std.math.lossyCast(i64, @round(h));
-    var x: f64 = 0;
-    var y: f64 = 0;
-    var content: protocol.DOM.Rect = .{ .x = 0, .y = 0, .width = w, .height = h };
-    if (shown) |document| {
-        const layout_reads = html.layout_reads;
-        // The root element's scrolling area is the viewport's (CSSOM View 6).
-        if (interfaces.Document.get_documentElement(document) catch null) |root| if (layout_reads.layoutBox(root)) |area| {
-            content.width = @max(w, @round(area.scroll_width));
-            content.height = @max(h, @round(area.scroll_height));
-        };
-        if (layout_reads.viewportScrollPosition(document)) |at| {
-            x = at.x;
-            y = at.y;
-        }
-    }
-    const layout: P.LayoutViewport = .{ .pageX = std.math.lossyCast(i64, @round(x)), .pageY = std.math.lossyCast(i64, @round(y)), .clientWidth = width, .clientHeight = height };
-    const seen = visualViewport(session, .{ .width = w, .height = h, .scale = 1 });
-    const visual: P.VisualViewport = .{ .offsetX = 0, .offsetY = 0, .pageX = x, .pageY = y, .clientWidth = seen.width, .clientHeight = seen.height, .scale = seen.scale, .zoom = 1 };
+    const m = metricsOf(@import("dom.zig").topDocument(session));
+    const width = std.math.lossyCast(i64, @round(m.width));
+    const height = std.math.lossyCast(i64, @round(m.height));
+    const content: protocol.DOM.Rect = .{ .x = 0, .y = 0, .width = m.page_width, .height = m.page_height };
+    const layout: P.LayoutViewport = .{ .pageX = std.math.lossyCast(i64, @round(m.x)), .pageY = std.math.lossyCast(i64, @round(m.y)), .clientWidth = width, .clientHeight = height };
+    const seen = visualViewport(session, .{ .width = m.width, .height = m.height, .scale = 1 });
+    const visual: P.VisualViewport = .{ .offsetX = 0, .offsetY = 0, .pageX = m.x, .pageY = m.y, .clientWidth = seen.width, .clientHeight = seen.height, .scale = seen.scale, .zoom = 1 };
     return .{ .layoutViewport = layout, .visualViewport = visual, .contentSize = content, .cssLayoutViewport = layout, .cssVisualViewport = visual, .cssContentSize = content };
+}
+
+/// In CSS pixels: a page's viewport, how far it is scrolled, and the whole page, which is no smaller.
+const Metrics = struct { width: f64, height: f64, x: f64 = 0, y: f64 = 0, page_width: f64, page_height: f64 };
+
+fn metricsOf(shown: ?*runtime.Instance) Metrics {
+    const html = @import("html");
+    const w, const h = (if (shown) |document| html.visible_area.viewportOf(document) else null) orelse .{ 0, 0 };
+    var m: Metrics = .{ .width = w, .height = h, .page_width = w, .page_height = h };
+    const document = shown orelse return m;
+    const layout_reads = html.layout_reads;
+    // The root element's scrolling area is the viewport's (CSSOM View 6).
+    if (interfaces.Document.get_documentElement(document) catch null) |root| if (layout_reads.layoutBox(root)) |area| {
+        m.page_width = @max(w, @round(area.scroll_width));
+        m.page_height = @max(h, @round(area.scroll_height));
+    };
+    if (layout_reads.viewportScrollPosition(document)) |at| {
+        m.x = at.x;
+        m.y = at.y;
+    }
+    return m;
 }
 
 /// What of the tab's page is seen: `whole`, its layout viewport, but on a phone that a
@@ -1054,11 +1060,59 @@ fn visualViewport(session: *PageSession, whole: @import("html").window.viewport_
     return .{ .width = size.width, .height = size.height, .scale = phone.scale };
 }
 
-/// Pixels are a renderer's: with none there is no frame to capture (design
-/// 1.4 "U": answered as Chrome answers when it has no compositor frame).
+/// Chrome's kDefaultScreenshotQuality, of a JPEG and a WebP that names none or one that there is not (page_handler.cc).
+const screenshot_quality = 80;
+
+/// A picture of the page as a file (GitHub #717): what the window shows, or of a `clip`, in the coordinates of the page, or with
+/// `captureBeyondViewport` the whole page. PageHandler::CaptureScreenshot, whose words and sizes these are (Chrome 160, measured:
+/// wpt-results/lanes/cmds1/evidence/hunt/capture.py), but for three things:
+/// - A clip has what is there, whether the window shows it or not: Chrome draws nothing outside of the window unless `captureBeyondViewport` is set.
+/// - There are no scroll bars, for the page has none.
+/// - A clip with a scale of 0 or less is refused; Chrome never answers.
+///
+/// `fromSurface` and `optimizeForSpeed` change nothing: there is one surface, and one way to make a file.
 pub fn captureScreenshot(session: *PageSession, params: P.captureScreenshot.Params) !P.captureScreenshot.Result {
-    _ = params;
-    return session.fail("Unable to capture screenshot");
+    const unable = "Unable to capture screenshot";
+    const browser = session.browser orelse return session.fail(unable);
+    const arena = session.arena orelse return error.OutOfMemory;
+    const document = @import("dom.zig").topDocument(session) orelse return session.fail(unable);
+    const m = metricsOf(document);
+    const seen = visualViewport(session, .{ .width = m.width, .height = m.height, .scale = 1 });
+    var scale = if (interfaces.Document.get_defaultView(document) catch null) |window| interfaces.Window.get_devicePixelRatio(window) catch 1 else 1;
+    // Of the viewport, as the picture is asked for.
+    var area: platform.Rect = .{ .width = seen.width, .height = seen.height };
+    if (params.clip) |clip| {
+        if (!(clip.width > 0)) return session.fail("Cannot take screenshot with 0 width.");
+        if (!(clip.height > 0)) return session.fail("Cannot take screenshot with 0 height.");
+        if (!(clip.scale > 0)) return session.fail("Cannot take screenshot with a scale of 0.");
+        area = .{ .x = clip.x - m.x, .y = clip.y - m.y, .width = clip.width, .height = clip.height };
+        scale *= clip.scale;
+    } else if (params.captureBeyondViewport orelse false) {
+        area = .{ .x = -m.x, .y = -m.y, .width = m.page_width, .height = m.page_height };
+    } else scale *= seen.scale;
+    // What one file can be: a list may be drawn in parts one day.
+    const most = 16384;
+    if (@round(area.width * scale) > most or @round(area.height * scale) > most) return session.fail("The screenshot is too large: a side has 16384 pixels at most.");
+
+    const format = params.format orelse .png;
+    const quality = params.quality orelse -1;
+    const file = @import("browser").page_picture.ofTraversable(browser, session.tab, session.allocator, .{
+        .area = area,
+        .scale = scale,
+        .mime_type = switch (format) {
+            .png => "image/png",
+            .jpeg => "image/jpeg",
+            .webp => "image/webp",
+        },
+        .quality = @as(f64, @floatFromInt(if (quality < 0 or quality > 100) screenshot_quality else quality)) / 100,
+    }) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        log.warn("no screenshot: {t}", .{err});
+        return session.fail(unable);
+    };
+    defer session.allocator.free(file);
+    const encoder = std.base64.standard.Encoder;
+    return .{ .data = encoder.encode(try arena.alloc(u8, encoder.calcSize(file.len)), file) };
 }
 
 pub fn startScreencast(session: *PageSession, params: P.startScreencast.Params) !P.startScreencast.Result {
