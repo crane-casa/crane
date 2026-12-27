@@ -438,6 +438,10 @@ pub const Style = struct {
             out.letters = if (eql(u8, value, "sideways")) .along_lines else try keyword(LayoutStyle.Letters, value);
             return;
         }
+        if (eql(u8, name, "text-combine-upright")) {
+            out.combines = eql(u8, value, "all");
+            return;
+        }
         if (eql(u8, name, "text-indent")) {
             out.text_indent = try length(value);
             return;

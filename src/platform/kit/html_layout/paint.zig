@@ -828,6 +828,19 @@ pub const Painter = struct {
         if (self.reader.source.textLook) |ask_look| if (!ask_look(self.reader.source.context, node, &look)) return;
         if (look.line_count != 0) try self.linesByOwner(index, &look);
         if (look.part_count != 0) try self.highlighted(&text, &font, self.tree.spaceOf(index), look.parts.?[0..look.part_count]);
+        if (box_tree.Builder.isCombined(self.tree, index) and text.lines.len != 0) {
+            // Writing Modes 4 9.1.3: "the UA must fit the contents within 1em": by making it as narrow. (APPROXIMATION: a font's own narrow letters, `hwid`, `twid` and `qwid`, come first there.)
+            const line = &text.lines[0];
+            const wide = line.right - line.left;
+            const square = box.style.font_size;
+            if (wide > square and square > 0) {
+                const by = square / wide;
+                const left = (try self.placeOf(self.tree.get(index).parent)).x;
+                try self.to.add(.transform, .{ .a = number(by), .b = 0, .c = 0, .d = 1, .e = number(left - line.left * by), .f = 0 });
+                try self.writeAlong(self.tree.spaceOf(index), &text, &font, box.style, &look);
+                return self.to.pop();
+            }
+        }
         return self.writeAlong(self.tree.spaceOf(index), &text, &font, box.style, &look);
     }
 

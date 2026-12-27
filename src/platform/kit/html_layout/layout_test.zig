@@ -2463,6 +2463,31 @@ test "a direction is along the lines: a vertical box with a right-to-left one is
     }
 }
 
+test "a text that is combined is one letter of a line that goes down, a square of an em, whatever is in it (CSS Writing Modes 4 9.1; GitHub #1431)" {
+    for ([_][]const u8{ "12", "1", "abcdef" }) |text| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var line = test_tree.block();
+        line.writing_mode = .vertical_rl;
+        line.letters = .mixed;
+        line.font_size = 20;
+        const p = try f.tree.element(body, "p", line);
+        _ = try f.tree.text(p, "x");
+        var one = test_tree.inlineBox();
+        one.writing_mode = .vertical_rl;
+        one.letters = .mixed;
+        one.font_size = 20;
+        one.combines = true;
+        const date = try f.tree.element(p, "b", one);
+        _ = try f.tree.text(date, text);
+        f.start();
+        const alone = f.layout.layoutBox(TestTree.document, .{ .id = date }).?;
+        errdefer std.debug.print("{s}: {any}\n", .{ text, alone.offset });
+        try testing.expectEqual(20, alone.offset.height);
+    }
+}
+
 test "a page scrolls to the left when its body is right-to-left, whatever its html is (CSS Writing Modes 4 8, the principal writing mode; as Chrome 159 and Firefox 161, and Safari 27.3 where the two are the same; GitHub #895)" {
     const Direction = platform.LayoutStyle.Direction;
     for ([_]struct { Direction, Direction, f64 }{

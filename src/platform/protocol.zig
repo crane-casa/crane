@@ -2258,6 +2258,9 @@ pub const LayoutStyle = extern struct {
     /// How the letters stand on the lines: along them, or as `text-orientation` says where `writing_mode` is `vertical_rl` or `vertical_lr` and it is not
     /// `sideways` (CSS Writing Modes 4 5.1). What is on such a line is aligned by its middle, the central baseline (4.2).
     letters: Letters = .along_lines,
+    /// `text-combine-upright: all` where `writing_mode` is `vertical_rl` or `vertical_lr`: each text of the element is one upright letter, a square of an em with all of the text in it,
+    /// beside one another (9.1).
+    combines: bool = false,
     text_indent: LayoutLength = LayoutLength.fixed(0),
     text_align: TextAlign = .start,
     /// Of the last line of a block, and of one that a line break ends.

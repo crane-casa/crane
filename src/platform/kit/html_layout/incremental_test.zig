@@ -3635,7 +3635,10 @@ const Fuzz = struct {
     /// A style for an element called `local`.
     fn styleOf(self: *Fuzz, local: []const u8) LayoutStyle {
         var s = if (self.isCalm()) self.calmStyleOf(local) else self.wildStyleOf(local);
-        if (self.hasTurns() and self.rand.uintLessThan(u8, 4) == 0) s.writing_mode = self.chooseLines();
+        if (self.hasTurns() and self.rand.uintLessThan(u8, 4) == 0) {
+            s.writing_mode = self.chooseLines();
+            s.combines = (s.writing_mode == .vertical_rl or s.writing_mode == .vertical_lr) and self.rand.uintLessThan(u8, 3) == 0;
+        }
         return s;
     }
 
@@ -4472,7 +4475,9 @@ const Fuzz = struct {
         }
         if (self.hasTurns() and r.uintLessThan(u8, 40) == 0) {
             const element = if (r.boolean()) self.body else f.tree.at(self.body).parent;
-            f.tree.at(element).style.writing_mode = self.chooseLines();
+            const own = &f.tree.at(element).style;
+            own.writing_mode = self.chooseLines();
+            own.combines = (own.writing_mode == .vertical_rl or own.writing_mode == .vertical_lr) and r.boolean();
             return f.restyled(element);
         }
         if (self.version == 50 and self.elements.items.len != 0 and r.uintLessThan(u8, 5) == 0) {
