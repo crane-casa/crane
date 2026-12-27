@@ -2272,9 +2272,7 @@ pub const Server = struct {
         // Chrome's browser process answers these without the renderer.
         const posted = if (startsNavigation(command.method))
             browser_side.MessageTask.postUrgent(target.context.side, page, raw)
-        else if (std.mem.eql(u8, command.method, protocol.Page.getNavigationHistory.method))
-            // Chrome's browser process answers this one too (PageHandler::
-            // GetNavigationHistory).
+        else if (goesBesideDialogs(&command))
             browser_side.MessageTask.postBesideDialogs(target.context.side, page, raw)
         else
             browser_side.MessageTask.post(target.context.side, page, raw);
@@ -2295,6 +2293,21 @@ pub const Server = struct {
         return std.mem.eql(u8, method, protocol.Page.navigate.method) or
             std.mem.eql(u8, method, protocol.Page.reload.method) or
             std.mem.eql(u8, method, protocol.Page.navigateToHistoryEntry.method);
+    }
+
+    /// Whether the page's session answers `command` from what it keeps itself:
+    /// a page that stands in a dialog does not hold it up. The history, which
+    /// Chrome's browser process answers too (PageHandler::GetNavigationHistory),
+    /// and the scripts for the next documents, which a client brings before it
+    /// takes the page elsewhere and takes back when it is there. Chrome's page
+    /// answers the first of the two after the dialog.
+    fn goesBesideDialogs(command: *const json_rpc.Command) bool {
+        if (std.mem.eql(u8, command.method, protocol.Page.addScriptToEvaluateOnNewDocument.method)) {
+            // It may have to run in the document that is there: that one waits.
+            return command.params != .object or command.params.object.get("runImmediately") == null;
+        }
+        return std.mem.eql(u8, command.method, protocol.Page.getNavigationHistory.method) or
+            std.mem.eql(u8, command.method, protocol.Page.removeScriptToEvaluateOnNewDocument.method);
     }
 
     fn answerDialog(self: *Server, session: *targets.Session, arena: Allocator, command: *const json_rpc.Command) void {

@@ -206,7 +206,11 @@ const WindowTask = struct {
         // task, which answers and frees it: nothing more to answer or undo
         // here (an errdefer freed it a second time, and the dispatcher
         // answered BrowserGone after the drop's answer).
-        _ = host_bridge.postSessionMessage(side.host, task, run, drop);
+        // What only reads the window is answered beside a page's open dialog.
+        _ = switch (reply) {
+            .get_for_target, .get_bounds => host_bridge.postSessionMessageBesideDialogs(side.host, task, run, drop),
+            .set, .set_contents => host_bridge.postSessionMessage(side.host, task, run, drop),
+        };
     }
 
     fn run(context: ?*anyopaque, b: *host_bridge.Browser) void {

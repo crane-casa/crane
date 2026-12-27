@@ -50,7 +50,7 @@ fn resizePage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *
         error.OutOfMemory => return err,
         else => null,
     };
-    if (window_id) |id| restoreWindow(ctx, id) catch |err| if (err == error.OutOfMemory) return err;
+    if (window_id) |id| restoreWindow(ctx, target, id) catch |err| if (err == error.OutOfMemory) return err;
     // page.resize: its own windowId(), whose failure is the tool's.
     const id = windowIdOf(ctx, target) catch |err| switch (err) {
         error.OutOfMemory => return err,
@@ -58,10 +58,13 @@ fn resizePage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *
         else => return ctx.fail("Protocol error (Browser.getWindowForTarget): {t}", .{err}),
     };
     const params = try std.fmt.allocPrint(ctx.arena, "{{\"windowId\":{d},\"width\":{d},\"height\":{d}}}", .{ id, width, height });
+    response.include_pages = true;
+    // A page in a dialog has its new size once that is answered, as in Chrome,
+    // and nobody waits for it here.
+    if (target.dialog != null) return ctx.session.client.post("Browser.setContentsSize", params, target.session_id);
     var r = try ctx.session.client.call("Browser.setContentsSize", params, target.session_id, session_mod.command_timeout_ms);
     defer r.deinit();
     if (r.errorMessage()) |message| return ctx.fail("Protocol error (Browser.setContentsSize): {s}", .{message});
-    response.include_pages = true;
 }
 
 /// Puppeteer's page.windowId(): Browser.getWindowForTarget on the page's
@@ -77,7 +80,7 @@ fn windowIdOf(ctx: *Context, page: *Page) !i64 {
 
 /// resizePage's restore: Browser.getWindowBounds, then setWindowBounds to
 /// "normal" - twice for fullscreen - when the window is not normal.
-fn restoreWindow(ctx: *Context, window_id: i64) !void {
+fn restoreWindow(ctx: *Context, page: *Page, window_id: i64) !void {
     const params = try std.fmt.allocPrint(ctx.arena, "{{\"windowId\":{d}}}", .{window_id});
     var r = try ctx.session.client.call("Browser.getWindowBounds", params, "", session_mod.command_timeout_ms);
     defer r.deinit();
@@ -88,6 +91,10 @@ fn restoreWindow(ctx: *Context, window_id: i64) !void {
     const restore = try std.fmt.allocPrint(ctx.arena, "{{\"windowId\":{d},\"bounds\":{{\"windowState\":\"normal\"}}}}", .{window_id});
     const times: usize = if (std.mem.eql(u8, state, "fullscreen")) 2 else 1;
     for (0..times) |_| {
+        if (page.dialog != null) {
+            try ctx.session.client.post("Browser.setWindowBounds", restore, "");
+            continue;
+        }
         var s = try ctx.session.client.call("Browser.setWindowBounds", restore, "", session_mod.command_timeout_ms);
         s.deinit();
     }
