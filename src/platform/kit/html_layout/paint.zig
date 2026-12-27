@@ -15,12 +15,16 @@ const platform = @import("platform");
 const glyphs = @import("glyphs");
 const invariant = @import("invariant");
 const box_tree = @import("box_tree.zig");
+const control_text = @import("control_text.zig");
 const fragments = @import("fragments.zig");
 const moved = @import("moved.zig");
 const page_text = @import("page_text.zig");
+const replaced = @import("replaced.zig");
 const scroll_mod = @import("scroll.zig");
+const style_mod = @import("style.zig");
 const text_metrics = @import("text_metrics.zig");
 const Corners = @import("corners.zig").Corners;
+const DocumentLayout = @import("root.zig").DocumentLayout;
 const Reader = @import("source.zig").Reader;
 const TextLine = @import("inline.zig").TextLine;
 
@@ -53,6 +57,9 @@ pub const Painter = struct {
     /// Of one line that goes on under some letters, and of one letter.
     gaps: std.ArrayList([2]f64) = .empty,
     outline: glyphs.Outline = .{},
+    /// The document's layout, for the text of a control, and who has the memory of that.
+    doc: *DocumentLayout,
+    doc_allocator: Allocator,
 
     /// A font of the list: `index`. A page's own is bolder or leans where the style says so and it has no such letters.
     const Font = struct { index: u32, file: glyphs.Font, drawing: Drawing };
@@ -108,7 +115,11 @@ pub const Painter = struct {
         // (An anonymous box is no element: nothing is seen of it.)
         if (box.node.id == 0) return;
         try self.decorate(index, .box);
-        if (box.replaced != .no) try self.decorate(index, .contents);
+        if (box.style.display.list_item) try self.marker(index);
+        if (box.replaced != .no) {
+            try self.decorate(index, .contents);
+            if (box.replaced.isControl()) try self.controlText(index);
+        }
         try self.outlines.append(self.scratch(), index);
     }
 
@@ -161,7 +172,6 @@ pub const Painter = struct {
 
     /// How many commands the source left open.
     fn ask(self: *Painter, index: Index, part: platform.BoxToPaint.Part, place: Rect, piece: Piece) Error!u32 {
-        const paint = self.reader.source.paint orelse return 0;
         const box = self.tree.get(index);
         if (box.node.id == 0) return 0;
         const what: platform.BoxToPaint = .{
@@ -173,10 +183,19 @@ pub const Painter = struct {
             .begins = piece.begins,
             .ends = piece.ends,
             .on_lines = piece.on_lines,
-            .viewport = .{ .width = self.frame.viewport.width, .height = self.frame.viewport.height },
+            .viewport = self.window(),
         };
-        const opened = paint(self.reader.source.context, box.node, &what, self.to);
+        return self.askOf(box.node, what);
+    }
+
+    fn askOf(self: *Painter, node: platform.LayoutNode, what: platform.BoxToPaint) Error!u32 {
+        const paint = self.reader.source.paint orelse return 0;
+        const opened = paint(self.reader.source.context, node, &what, self.to);
         return if (opened < 0) error.OutOfMemory else @intCast(opened);
+    }
+
+    fn window(self: *const Painter) Rect {
+        return .{ .width = self.frame.viewport.width, .height = self.frame.viewport.height };
     }
 
     // What it is under.
@@ -302,6 +321,99 @@ pub const Painter = struct {
         return self.to.add(.clip_rect, clip);
     }
 
+    // What stands beside a list item, and in a control.
+
+    /// The marker that stands outside of list item `index`, which has no box (box_tree.zig): on the baseline of the item's first line, up to where that begins.
+    fn marker(self: *Painter, index: Index) Error!void {
+        const reader = self.reader;
+        const node = for (try reader.children(self.tree.get(index).node)) |child| {
+            if (reader.kind(child) == .marker) break child;
+        } else return;
+        const style = try self.scratch().create(platform.LayoutStyle);
+        style.* = .{};
+        if (!reader.style(node, style) or style.list_style_position != .outside or style.display.box == .none) return;
+        const place = try self.placeOf(index);
+        const box = self.tree.get(index);
+        const border = box.border();
+        const is_turned = style.direction == .rtl;
+        const start = if (is_turned) place.x + place.width - border[1] - box.padding[1] else place.x + border[3] + box.padding[3];
+        const font: text_metrics.Font = .of(style);
+        const baseline = try self.firstBaseline(index) orelse place.y + border[0] + box.padding[0] + style_mod.leadingAbove(style_mod.lineHeight(style, font) - font.ascent() - font.descent()) + font.ascent();
+        const text = try self.scratch().dupe(u8, reader.text(node));
+        if (text.len == 0) {
+            const at: Rect = .{ .x = start, .y = baseline - font.ascent(), .height = font.ascent() + font.descent() };
+            _ = try self.askOf(node, .{ .part = .marker, .box = at, .whole = at, .viewport = self.window() });
+            return;
+        }
+        var look: platform.TextLook = .{};
+        if (reader.source.textLook) |ask_look| if (!ask_look(reader.source.context, node, &look)) return;
+        var line: page_text.Drawn = try .written(text, style, if (is_turned) start else start - font.width(text), baseline, self.scratch());
+        return self.write(&line, &font, style, &look);
+    }
+
+    /// The baseline of the first line that is in box `index`; null where it has none.
+    fn firstBaseline(self: *Painter, index: Index) Allocator.Error!?f64 {
+        const tree = self.tree;
+        const asked: page_text.Asked = .{ .tree = tree, .frame = self.frame, .reader = self.reader };
+        var at = tree.get(index).first_child;
+        while (at != box_tree.none) {
+            const box = tree.get(at);
+            const is_in_flow = box.out_of_flow == .no;
+            if (is_in_flow and box.kind == .text) {
+                const lines = try asked.linesOf(at);
+                if (lines.len != 0) return lines[0].top + lines[0].baseline;
+            } else if (is_in_flow and box.kind == .atomic_inline) {
+                const place = try self.placeOf(at);
+                return place.y + (box.baselineOrNull() orelse place.height);
+            } else if (is_in_flow and box.first_child != box_tree.none) {
+                at = box.first_child;
+                continue;
+            }
+            while (tree.get(at).next_sibling == box_tree.none) {
+                at = tree.get(at).parent;
+                if (at == index or at == box_tree.none) return null;
+            }
+            at = tree.get(at).next_sibling;
+        }
+        return null;
+    }
+
+    /// The text in a field or a text area, and what a control says beside that.
+    fn controlText(self: *Painter, index: Index) Error!void {
+        const box = self.tree.get(index);
+        const source = &self.reader.source;
+        const place = try self.placeOf(index);
+        const border = box.border();
+        // It is seen in the padding box alone.
+        const inside: Rect = .{ .x = place.x + border[3], .y = place.y + border[0], .width = place.width - border[1] - border[3], .height = place.height - border[0] - border[2] };
+        if (control_text.isControl(box)) {
+            var look: platform.TextLook = .{};
+            if (source.textLook) |ask_look| if (!ask_look(source.context, box.node, &look)) return;
+            const asked: control_text.Asked = .{ .doc = self.doc, .allocator = self.doc_allocator, .src = source.*, .index = index };
+            if (try asked.shown(self.frame, self.scratch())) |shown| {
+                const font: text_metrics.Font = .of(shown.style);
+                var lines: page_text.Drawn = .{ .text = shown.text, .style = shown.style, .lines = shown.lines };
+                try self.to.add(.clip_rect, .{ .shape = .{ .rect = rectOf(inside) } });
+                try self.write(&lines, &font, shown.style, &look);
+                return self.to.pop();
+            }
+        }
+        const ask_label = source.controlLabel orelse return;
+        var label: platform.ControlLabel = .{};
+        if (!ask_label(source.context, box.node, &label)) return;
+        const text = try self.scratch().dupe(u8, label.text.slice());
+        const font: text_metrics.Font = .of(box.style);
+        const content_height = inside.height - box.padding[0] - box.padding[2];
+        const baseline = replaced.baseline(box, content_height) orelse return;
+        const is_turned = box.style.direction == .rtl;
+        const by: f64 = if (box.replaced == .select and !box.style.appearance_none) replaced.drop_down_start else 0;
+        const x = if (is_turned) inside.x + inside.width - box.padding[1] - by - font.width(text) else inside.x + box.padding[3] + by;
+        var line: page_text.Drawn = try .written(text, box.style, x, place.y + baseline, self.scratch());
+        try self.to.add(.clip_rect, .{ .shape = .{ .rect = rectOf(inside) } });
+        try self.write(&line, &font, box.style, &label.look);
+        try self.to.pop();
+    }
+
     // Its letters.
 
     fn letters(self: *Painter, index: Index) Error!void {
@@ -312,8 +424,13 @@ pub const Painter = struct {
         const asked: page_text.Asked = .{ .tree = self.tree, .frame = self.frame, .reader = self.reader };
         const font: text_metrics.Font = .of(box.style);
         var text: page_text.Drawn = try .of(asked, index);
-        const placed = try self.placeLetters(&text, &font, box.style, &look);
-        try self.linesOf(&look, text.lines, placed, &font, false);
+        return self.write(&text, &font, box.style, &look);
+    }
+
+    /// `text` with its lines and its shadows, as `look` has it.
+    fn write(self: *Painter, text: *page_text.Drawn, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook) Error!void {
+        const placed = try self.placeLetters(text, font, style, look);
+        try self.linesOf(look, text.lines, placed, font, false);
         if (look.shadows) |shadows| {
             var i = look.shadow_count;
             while (i != 0) {
@@ -329,9 +446,9 @@ pub const Painter = struct {
                 if (blurs) try self.to.pop();
             }
         }
-        if (look.color.alpha != 0 or look.stroke > 0) try self.drawLetters(placed, &look, .{});
+        if (look.color.alpha != 0 or look.stroke > 0) try self.drawLetters(placed, look, .{});
         // CSS Text Decoration 3 2.1: "line-through ... drawn over text", and the others below it.
-        try self.linesOf(&look, text.lines, placed, &font, true);
+        try self.linesOf(look, text.lines, placed, font, true);
     }
 
     /// Where a group's contents are: anywhere.

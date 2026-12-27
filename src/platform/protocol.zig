@@ -3009,6 +3009,9 @@ pub const LayoutSource = extern struct {
     paint: ?*const fn (context: ?*anyopaque, node: LayoutNode, what: *const BoxToPaint, to: *display_list.Builder) callconv(.c) i32 = null,
     /// How the letters look that `node` shows, a Text or a box with generated text; false where nobody sees them (`visibility`). Asked as `paint` is. Optional: black.
     textLook: ?*const fn (context: ?*anyopaque, node: LayoutNode, out: *TextLook) callconv(.c) bool = null,
+    /// What a control says that `text` does not have: the hint in an empty field, the option that a drop-down box shows, the date in a field for one. False: nothing. It stands
+    /// in the control's line (`textPlace`), in its own letters. Asked as `paint` is. Optional.
+    controlLabel: ?*const fn (context: ?*anyopaque, node: LayoutNode, out: *ControlLabel) callconv(.c) bool = null,
     /// The file of a page's font (`LayoutFace.font`), as an OpenType one. It stands as long as the font does. Optional, and null for one that has not been kept: its letters are not drawn.
     fontFile: ?*const fn (context: ?*anyopaque, font: *const anyopaque, out: *FontFile) callconv(.c) bool = null,
 };
@@ -3043,6 +3046,9 @@ pub const BoxToPaint = extern struct {
         group = 4,
         /// The same, before it is closed: a mask.
         group_end = 5,
+        /// What stands beside a list item, asked of its ::marker, which has no box there: a symbol or a picture. `box` is 0 wide, stands where the item's lines begin and is
+        /// as high as the letters on its first one. What is written there is the renderer's (LayoutSource.text).
+        marker = 6,
     };
 };
 
@@ -3087,6 +3093,9 @@ pub const TextLine = extern struct {
     pub const Where = enum(u8) { under, over, through, _ };
     pub const Style = enum(u8) { solid, double, dotted, dashed, wavy, _ };
 };
+
+/// What a control says (LayoutSource.controlLabel). Its letters look as `look` has it.
+pub const ControlLabel = extern struct { text: Str = .empty, look: TextLook = .{} };
 
 pub const TextShadow = extern struct { x: f64, y: f64, blur: f64, color: display_list.Color };
 

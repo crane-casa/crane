@@ -152,6 +152,31 @@ pub const Asked = struct {
         out.key = key;
     }
 
+    /// Its text as it is drawn: the lines where they stand in the viewport, in `scratch`, with the style that they are in. Null: it has none, or too much to keep.
+    pub fn shown(self: Asked, frame: fragments.Frame, scratch: Allocator) Allocator.Error!?struct { text: Text, lines: []const Line, style: *const platform.LayoutStyle } {
+        const text = try self.laid(.lines);
+        defer self.doc.control.trim(self.allocator);
+        if (text.own.len == 0) return null;
+        const origin = self.originIn(frame);
+        const lines = try scratch.dupe(Line, self.doc.control.lines.items);
+        for (lines) |*line| {
+            line.left += origin.x;
+            line.right += origin.x;
+            line.top += origin.y;
+        }
+        const style = try scratch.create(platform.LayoutStyle);
+        style.* = styleOf(self.boxOf());
+        style.fonts = self.boxOf().style.fonts;
+        // (The text is the source's until it is asked again.)
+        const own = try scratch.dupe(u8, text.own);
+        const is_same = text.own.ptr == text.shown.ptr;
+        var kept = text;
+        kept.own = own;
+        kept.shown = if (is_same) own else try scratch.dupe(u8, text.shown);
+        if (text.starts) |starts| kept.starts = (try scratch.dupe(u32, starts[0 .. text.own.len + 1])).ptr;
+        return .{ .text = kept, .lines = lines, .style = style };
+    }
+
     /// Protocol 6.9 textPlace, in the control: `frame` is the read's.
     pub fn place(self: Asked, frame: fragments.Frame, at: platform.TextAt) Allocator.Error!?platform.TextPlace {
         const text = try self.laid(.lines);

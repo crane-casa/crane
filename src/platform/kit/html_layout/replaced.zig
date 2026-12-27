@@ -380,7 +380,7 @@ const scrollbar = 15;
 /// The padding and the border of a file field's button, above its line.
 const file_button_edge = 3;
 /// What a drop-down box has before its label, and after it with the arrow.
-const drop_down_start = 4;
+pub const drop_down_start = 4;
 const drop_down_end = 16;
 
 /// How wide the widest of `labels` is, those of the options and groups of the

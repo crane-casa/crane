@@ -1086,6 +1086,14 @@ pub const Drawn = struct {
         return .{ .text = box_tree.shownOf(asked.tree, asked.reader, index), .style = asked.tree.get(index).style, .lines = lines };
     }
 
+    /// One line, written at `x` on the baseline `y`: what no layout has laid out.
+    pub fn written(shown: []const u8, style: *const LayoutStyle, x: f64, y: f64, allocator: Allocator) Allocator.Error!Drawn {
+        const line = try allocator.create(Line);
+        const font: Font = .of(style);
+        line.* = .{ .first = 0, .last = @intCast(shown.len), .left = x, .right = x + font.width(shown), .top = y - font.ascent(), .height = font.ascent() + font.descent(), .baseline = font.ascent() };
+        return .{ .text = .same(shown), .style = style, .lines = line[0..1] };
+    }
+
     pub fn next(self: *Drawn) ?Letter {
         while (true) {
             if (self.line == self.lines.len) return null;
