@@ -255,7 +255,7 @@ const Reader = struct {
             own.display = .{ .outer = .inline_ };
             try Style.read(self.page.grids.allocator(), own, letter, &style);
             tree.at(created).letter = own;
-            style.first_letter = true;
+            style.first_letter = .of_one;
         }
         tree.at(created).style = style;
         // (The layout asks for round corners where a point is in a box: they are no part of a style.)

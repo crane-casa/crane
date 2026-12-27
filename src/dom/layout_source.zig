@@ -1552,7 +1552,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         out.line_break_ideographic = now.line_break_ideographic;
         out.size_container = source.isContainer(resolved.node, held.style);
         if (state) |s| if (s.cached) |*cached| {
-            out.first_letter = cached.generated.first_letter and holdsLines(&out.display);
+            if (cached.generated.first_letter and holdsLines(&out.display)) out.first_letter = if (isDutch(resolved.nodeBase())) .of_two else .of_one;
         };
         // What was answered is the layout's now (`styleChanged`).
         if (state) |s| s.layout.answered(now.bits());
@@ -1718,6 +1718,11 @@ fn boxTransforms(context: ?*anyopaque, id: LayoutNode, box: *const platform.Tran
         for ([_]*platform.Rect{ &unzoomed.content, &unzoomed.holder_border, &unzoomed.holder_padding, &unzoomed.holder_content }) |rect| rect.* = scaledRect(rect.*, 1 / zoom);
     }
     return transformsIn(source, resolved, held.style, &unzoomed, zoom, out);
+}
+
+fn isDutch(node: ?*NodeBase) bool {
+    var parts = std.mem.splitScalar(u8, laidOutLanguage(node orelse return false), '-');
+    return std.ascii.eqlIgnoreCase(parts.first(), "nl");
 }
 
 /// Whether a box of `display` is a block container, which has a first line (CSS Pseudo 4 2.1: "a block container, or a multi-column container, table cell or caption").
@@ -2278,12 +2283,17 @@ fn laidOutLanguage(node: *NodeBase) []const u8 {
 /// CSS Text Decoration 4 3.4 `text-emphasis-position`: whether the marks are under the letters. `auto`: where the text of `node` is Chinese (null: nobody asks).
 pub fn emphasisIsUnder(computed: *const ComputedStyle, node: ?*NodeBase) bool {
     const place = (Read{ .style = computed }).get(.text_emphasis_position);
+    // "In vertical typographic modes [...] left: to the left of the text", and to the right where nothing is said; "over" and "under" are of horizontal ones.
+    const mode = computed.keyword(.writing_mode);
+    const is_upright = mode != .horizontal_tb;
+    const under: css.style_values.Keyword = if (!is_upright) .under else if (mode == .sideways_lr) .right else .left;
     if (place == .decoration_keywords) {
-        for (place.decoration_keywords.items[0..place.decoration_keywords.count]) |keyword| if (keyword == .under) return true;
+        for (place.decoration_keywords.items[0..place.decoration_keywords.count]) |keyword| if (keyword == under) return true;
         return false;
     }
     if (place != .keyword) return false;
-    if (place.keyword != .auto) return place.keyword == .under;
+    if (place.keyword != .auto) return place.keyword == under;
+    if (is_upright) return false;
     var parts = std.mem.splitScalar(u8, laidOutLanguage(node orelse return false), '-');
     return isOneOf(parts.first(), &.{ "zh", "yue", "wuu", "cmn", "hak", "nan", "gan", "hsn", "lzh" });
 }
@@ -2301,7 +2311,7 @@ pub fn languageMoved(document_base: *NodeBase, root: *NodeBase) void {
         if (node.node_type != NodeBase.ELEMENT_NODE) continue;
         const state = element_style.existingOfNode(node) orelse continue;
         const cached = state.cached orelse continue;
-        var breaks = breaksByLanguage(cached.style);
+        var breaks = breaksByLanguage(cached.style) or cached.generated.first_letter;
         var shows = showsByLanguage(cached.style);
         for (state.pseudo.items) |*p| {
             breaks = breaks or breaksByLanguage(p.cached.style);

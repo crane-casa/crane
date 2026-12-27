@@ -173,7 +173,12 @@ fn clipOfLocal(asked: *const Asked, own: *const Shapes, i: usize, clip: Value, s
 
 /// Whether the box has a mask (Masking 1 7) that this can draw.
 pub fn hasMask(asked: *const Asked) bool {
-    return asked.style.get(.mask_image) != .keyword;
+    const given = asked.style.get(.mask_image);
+    if (given == .keyword) return false;
+    // Of an element in a drawing a reference to nothing is no mask, where it is the one there is (SVG 2 14.5; Chrome 160, Firefox 162 and Safari 27.3).
+    if (!asked.is_drawn or layers.count(given) != 1) return true;
+    const value = layers.at(given, 0);
+    return elementOf(asked, value) != null or (Image.of(asked, value) catch return true) != null;
 }
 
 /// The layers of its mask, each where it is, on the sheet that is open: what is on it then is what stays of the box.

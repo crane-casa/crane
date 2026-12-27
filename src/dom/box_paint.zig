@@ -1098,13 +1098,15 @@ fn addLines(picturing: *Picturing, scratch: Allocator, style: *const ComputedSty
         else => false,
     };
     var inset: [2]f64 = @splat(0);
+    var inset_percent: [2]f64 = @splat(0);
     switch (style.get(.text_decoration_inset)) {
         // "The UA chooses a starting and an ending offset of the line decoration so as, e.g., two adjacent underlined elements do not appear to have a single underline."
         .keyword => |keyword| if (keyword == .auto) {
             inset = @splat(@max(1, size / 16));
         },
-        .text_values => |both| if (both.items.len == 2) for (&inset, both.items) |*to, side| {
-            to.* = try box_picture.lengths.of(scratch, side, size) orelse 0;
+        .text_values => |both| if (both.items.len == 2) for (&inset, &inset_percent, both.items) |*to, *percent, side| {
+            to.* = try box_picture.lengths.of(scratch, side, 0) orelse 0;
+            percent.* = (try box_picture.lengths.of(scratch, side, 100) orelse 0) - to.*;
         },
         else => {},
     }
@@ -1130,6 +1132,8 @@ fn addLines(picturing: *Picturing, scratch: Allocator, style: *const ComputedSty
             .font_size = size,
             .is_below = is_below and where == .under,
             .inset = inset,
+            .inset_percent = inset_percent,
+            .clones = style.keyword(.box_decoration_break) == .clone,
         });
     }
 }

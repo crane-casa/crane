@@ -913,6 +913,7 @@ pub const Painter = struct {
             if (line.owner.id == 0) continue;
             const owner = tree.of(line.owner) orelse {
                 line.inset = @splat(0);
+                line.inset_percent = @splat(0);
                 continue;
             };
             const font: text_metrics.Font = .of(tree.get(owner).style);
@@ -921,8 +922,19 @@ pub const Painter = struct {
             if (own) |shift| if (self.shiftOf(owner)) |other| {
                 line.below = other - shift;
             };
-            if (line.inset[0] != 0 and !self.isOutermost(owner, index, .first)) line.inset[0] = 0;
-            if (line.inset[1] != 0 and !self.isOutermost(owner, index, .last)) line.inset[1] = 0;
+            // (Of one that is on several lines each piece of the text is as long as the piece of it.)
+            if (!line.clones and (line.inset_percent[0] != 0 or line.inset_percent[1] != 0)) {
+                var length: f64 = 0;
+                for (tree.fragmentsOf(tree.get(owner))) |*piece| length += piece.width;
+                for (&line.inset, &line.inset_percent) |*to, *percent| {
+                    to.* += percent.* * length / 100;
+                    percent.* = 0;
+                }
+            }
+            for (0..2) |i| if (line.inset[i] != 0 or line.inset_percent[i] != 0) if (if (i == 0) !self.isOutermost(owner, index, .first) else !self.isOutermost(owner, index, .last)) {
+                line.inset[i] = 0;
+                line.inset_percent[i] = 0;
+            };
         }
     }
 

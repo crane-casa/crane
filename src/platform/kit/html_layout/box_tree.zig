@@ -1920,7 +1920,7 @@ pub const Tree = struct {
         if (style.text_box.trims_start or style.text_box.trims_end) self.has_trims = true;
         if (style.display.box == .normal and style.display.outer == .run_in) self.has_run_ins = true;
         if (style.display.box == .normal and style.display.inner == .ruby) self.has_rubies = true;
-        if (style.first_letter) self.has_letters = true;
+        if (style.first_letter != .as_it_is) self.has_letters = true;
         if (style.column_span or style.break_before != .auto or style.break_after != .auto) self.breaks_columns = true;
         if (style.column_span) {
             const kept = try self.across.getOrPut(allocator, index);
@@ -4007,7 +4007,7 @@ pub const Builder = struct {
         var it = self.tree.children(index);
         while (it.next()) |child| try self.fixup(child);
         try self.fixupLevel(index);
-        if (self.tree.has_letters and self.tree.get(index).style.first_letter) try first_letter.arrange(self, index);
+        if (self.tree.has_letters and self.tree.get(index).style.first_letter != .as_it_is) try first_letter.arrange(self, index);
     }
 
     /// `fixup`'s work at `index`'s own level: the anonymous blocks around the
@@ -4347,7 +4347,7 @@ pub fn shownOf(tree: *const Tree, reader: source_mod.Reader, index: Index) text_
 fn boxWithText(tree: *const Tree, index: Index) ?Index {
     var at = index;
     while (at != none) : (at = tree.get(at).parent) {
-        if (tree.get(at).node.id != 0) return at;
+        if (tree.get(at).node.id != 0 and tree.get(at).node_kind != .first_letter) return at;
     }
     return null;
 }

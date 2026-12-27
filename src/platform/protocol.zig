@@ -2262,7 +2262,7 @@ pub const LayoutStyle = extern struct {
     /// beside one another (9.1).
     combines: bool = false,
     /// A rule is for the ::first-letter of this block container (`LayoutSource.letterStyle`).
-    first_letter: bool = false,
+    first_letter: FirstLetter = .as_it_is,
     text_indent: LayoutLength = LayoutLength.fixed(0),
     text_align: TextAlign = .start,
     /// Of the last line of a block, and of one that a line break ends.
@@ -2537,6 +2537,9 @@ pub const LayoutStyle = extern struct {
 
     pub const FlexDirection = enum(u8) { row = 0, row_reverse = 1, column = 2, column_reverse = 3 };
     pub const FlexWrap = enum(u8) { nowrap = 0, wrap = 1, wrap_reverse = 2 };
+    /// `of_two`: it is in Dutch, whose "ij" is one letter.
+    pub const FirstLetter = enum(u8) { as_it_is, of_one, of_two };
+
     pub const Emphasis = enum(u8) { none, over, under };
 
     pub const ColumnBreak = enum(u8) { auto = 0, avoid = 1, always = 2 };
@@ -3291,6 +3294,9 @@ pub const TextLine = extern struct {
     is_below: bool = false,
     /// `text-decoration-inset`: how much shorter it is where the element begins, and where that ends.
     inset: [2]f64 = @splat(0),
+    /// ... and so many percent of how long that is, on all of its lines; `clones`: each of them is as one of its own (`box-decoration-break: clone`).
+    inset_percent: [2]f64 = @splat(0),
+    clones: bool = false,
     /// The element that says so, "the decorating box". (A pseudo-element's own lines have none.)
     owner: LayoutNode = .none,
     /// The renderer's: how far the baseline of the element is below that of the text, whose letters may be raised in it, and how far its font goes above and below that; NaN: as the text's own.

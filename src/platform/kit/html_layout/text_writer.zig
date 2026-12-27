@@ -368,8 +368,9 @@ pub const Writer = struct {
             for (rows, 0..) |*row, i| {
                 while (behind < placed.len and placed[behind].line < i) behind += 1;
                 // (4 2.8: not where it was cut, at the end of a line, but where the element begins and ends.)
-                const at_start = if (i == 0) line.inset[0] else 0;
-                const at_end = if (i + 1 == rows.len) line.inset[1] else 0;
+                const long = row.right - row.left;
+                const at_start = if (i == 0 or line.clones) line.inset[0] + line.inset_percent[0] * long / 100 else 0;
+                const at_end = if (i + 1 == rows.len or line.clones) line.inset[1] + line.inset_percent[1] * long / 100 else 0;
                 const from = row.left + if (is_turned) at_end else at_start;
                 const until = row.right - if (is_turned) at_start else at_end;
                 if (until <= from) continue;
