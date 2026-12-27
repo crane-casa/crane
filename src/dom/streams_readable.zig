@@ -306,6 +306,7 @@ pub const Reader = struct {
     kind: ReaderKind,
     stream: ?*runtime.Instance = null,
     closed_promise: js.LazyPromise,
+    released: js.LazyPromise.Released = .{ .of = .reader },
     read_requests: streams_queue.Fifo(ReadRequest) = .empty,
     read_into_requests: streams_queue.Fifo(ReadIntoRequest) = .empty,
     /// Requests out of either queue that have yet to settle, on the frames that
@@ -321,6 +322,7 @@ pub const Reader = struct {
         for (self.read_into_requests.items()) |request| request.drop();
         self.read_into_requests.deinit(self.allocator);
         self.closed_promise.deinit();
+        self.released.release();
     }
 
     /// The realm of the reader and of the promises its methods return.
@@ -1149,20 +1151,15 @@ fn readerGenericInitialize(reader_instance: *runtime.Instance, stream_instance: 
 }
 
 /// ReadableStreamReaderGenericRelease(reader)
-fn readerGenericRelease(realm: Realm, reader_instance: *runtime.Instance) void {
+fn readerGenericRelease(reader_instance: *runtime.Instance) void {
     const reader = readerSlots(reader_instance);
     // Steps 1-3: Assert: stream is not undefined and stream.[[reader]] is reader.
     const stream_instance = reader.stream.?;
     const stream = streamSlots(stream_instance);
-    const released = realm.typeError("Reader was released") catch null;
-    defer if (released) |e| js.dispose(e);
-    if (released) |e| {
-        // Step 4: readable: reject the pending closed promise.
-        // Step 5: otherwise a new promise rejected with a TypeError.
-        // Step 6: Set [[PromiseIsHandled]] to true.
-        if (!reader.closed_promise.isPending()) reader.closed_promise.renew();
-        reader.closed_promise.reject(e);
-    }
+    // Step 4: readable: reject the pending closed promise.
+    // Step 5: otherwise a new promise rejected with a TypeError.
+    // Step 6: Set [[PromiseIsHandled]] to true.
+    reader.closed_promise.rejectReleased(&reader.released);
     // Step 7: Perform ! stream.[[controller]].[[ReleaseSteps]]().
     releaseSteps(stream.controller.?);
     // Steps 8-9: unlink - and neither keeps the other any more.
@@ -1196,11 +1193,13 @@ pub fn byobReaderRead(realm: Realm, reader: *Reader, view: Value, min: u64, requ
 /// ReadableStreamBYOBReaderRelease(reader)
 pub fn byobReaderRelease(realm: Realm, reader_instance: *runtime.Instance) void {
     // Step 1
-    readerGenericRelease(realm, reader_instance);
+    readerGenericRelease(reader_instance);
     // Steps 2-3: pending reads reject with a TypeError.
+    const reader = readerSlots(reader_instance);
+    if (reader.read_into_requests.len() == 0) return;
     const e = realm.typeError("Reader was released") catch return;
     defer js.dispose(e);
-    byobReaderErrorReadIntoRequests(realm, readerSlots(reader_instance), e);
+    byobReaderErrorReadIntoRequests(realm, reader, e);
 }
 
 /// ReadableStreamDefaultReaderErrorReadRequests(reader, e)
@@ -1231,11 +1230,13 @@ pub fn defaultReaderRead(realm: Realm, reader: *Reader, request: ReadRequest) vo
 /// ReadableStreamDefaultReaderRelease(reader)
 pub fn defaultReaderRelease(realm: Realm, reader_instance: *runtime.Instance) void {
     // Step 1
-    readerGenericRelease(realm, reader_instance);
+    readerGenericRelease(reader_instance);
     // Steps 2-3: pending reads reject with a TypeError.
+    const reader = readerSlots(reader_instance);
+    if (reader.read_requests.len() == 0) return;
     const e = realm.typeError("Reader was released") catch return;
     defer js.dispose(e);
-    defaultReaderErrorReadRequests(realm, readerSlots(reader_instance), e);
+    defaultReaderErrorReadRequests(realm, reader, e);
 }
 
 /// Whether setting up a reader of `kind` on `stream` is a TypeError: the stream
@@ -3138,7 +3139,7 @@ fn pipeFinalize(state: *PipeState, err: ?Value) void {
     if (sw.writerOf(state.writer)) |w| {
         pipeStopWaiting(state, .ready, &w.ready_promise);
         pipeStopWaiting(state, .dest_closed, &w.closed_promise);
-        if (w.stream != null) sw.writerRelease(realm, state.writer);
+        if (w.stream != null) sw.writerRelease(state.writer);
     }
     // Steps 2-3: release the reader.
     if (readerOf(state.reader)) |r| {
