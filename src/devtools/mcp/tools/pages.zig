@@ -259,9 +259,10 @@ fn handleDialog(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response:
 }
 
 /// McpPage.init({emulateFocus: true}): focused-page emulation, asked once
-/// per page; a failure is retried by the next page tool.
+/// per page; a failure is retried by the next page tool. So is a page that
+/// stands in a dialog, which would answer once that is gone.
 pub fn emulateFocus(ctx: *Context, page: *Page) !void {
-    if (page.focus_emulated) return;
+    if (page.focus_emulated or page.dialog != null) return;
     page.focus_emulated = true;
     var r = ctx.session.client.call("Emulation.setFocusEmulationEnabled", "{\"enabled\":true}", page.session_id, session_mod.command_timeout_ms) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
