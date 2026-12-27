@@ -143,6 +143,18 @@ fn everything(arena: Allocator) ![]const u8 {
     try of_thread.setInitializer(try b.intConst(.i128, 1 << 90), &b);
     of_thread.setThreadLocal(.generaldynamic, &b);
 
+    // What the program does not use: one that the unit lists, and one whose address a
+    // debugger is told.
+    const left, const told = both: {
+        var made: [2]Builder.Variable.Index = undefined;
+        for (&made, [_][]const u8{ "everything.left", "everything.told" }) |*variable, name| {
+            variable.* = try b.addVariable(try b.strtabString(name), .i32, .default);
+            try variable.setInitializer(try b.intConst(.i32, 11), &b);
+            variable.ptrConst(&b).global.setLinkage(.internal, &b);
+        }
+        break :both made;
+    };
+
     // Second names, which the other part must declare as what they are names of.
     const first_again = try b.addAlias(try b.strtabString("first_again"), unary, .default, functions[0].toConst(&b));
     const number_again = try b.addAlias(try b.strtabString("number_again"), .i64, .default, number.toConst(&b));
@@ -154,7 +166,9 @@ fn everything(arena: Allocator) ![]const u8 {
     const expression = try b.debugExpression(&.{});
     const described = try b.debugGlobalVarExpression(try b.debugGlobalVar(try b.metadataString("all"), try b.metadataString("everything.all"), file, file, 3, int, all, .{ .local = true }), expression);
     all.setGlobalVariableExpression(described, &b);
-    b.resolveDebugForwardReference(variables, try b.metadataTuple(&.{described}));
+    const unused = try b.debugGlobalVarExpression(try b.debugGlobalVar(try b.metadataString("left"), try b.metadataString("everything.left"), file, file, 4, int, left, .{ .local = true }), expression);
+    left.setGlobalVariableExpression(unused, &b);
+    b.resolveDebugForwardReference(variables, try b.metadataTuple(&.{ described, unused }));
     try b.addNamedMetadata(try b.string("llvm.dbg.cu"), &.{unit});
     const version = try b.metadataTuple(&.{ try b.metadataConstant(try b.intConst(.i32, 2)), (try b.metadataString("Debug Info Version")).toMetadata(), try b.metadataConstant(try b.intConst(.i32, 3)) });
     try b.addNamedMetadata(try b.string("llvm.module.flags"), &.{version});
@@ -176,7 +190,7 @@ fn everything(arena: Allocator) ![]const u8 {
         wip.debug_location = .{ .location = .{ .line = line + 1, .column = 3, .scope = subprogram.toOptional(), .inlined_at = .none } };
         const place = try wip.alloca(.normal, named, .none, .fromByteUnits(16), .default, "");
         const local = (try b.debugLocalVar(try b.metadataString("place"), file, subprogram, line + 1, int)).toValue();
-        for ([_]Builder.Value{ place, wip.arg(0), try b.intValue(.i32, 41 + i) }, [_]Builder.Intrinsic{ .@"dbg.declare", .@"dbg.value", .@"dbg.value" }) |value, of| {
+        for ([_]Builder.Value{ place, wip.arg(0), try b.intValue(.i32, 41 + i), told.toValue(&b) }, [_]Builder.Intrinsic{ .@"dbg.declare", .@"dbg.value", .@"dbg.value", .@"dbg.value" }) |value, of| {
             _ = try wip.callIntrinsic(.normal, .none, of, &.{}, &.{ (try wip.debugValue(value)).toValue(), local, expression.toValue() }, "");
         }
         _ = try wip.store(.normal, try b.structValue(pair, &.{ try b.intConst(.i32, 5), all.toConst(&b) }), try wip.gepStruct(named, place, 2, ""), .fromByteUnits(1));
