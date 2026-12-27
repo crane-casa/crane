@@ -833,6 +833,14 @@ pub const MessageTask = struct {
         if (!host_bridge.postSessionMessage(side.host, task, run, drop)) return error.BrowserGone;
     }
 
+    /// `post` for a message that asks nothing of the page (Page.
+    /// getNavigationHistory): one that stands in a dialog does not hold it up.
+    /// A client asks for the history first when it goes back.
+    pub fn postBesideDialogs(side: *BrowserSide, session: *PageSession, raw: []const u8) !void {
+        const task = try make(side, session, raw);
+        if (!host_bridge.postSessionMessageBesideDialogs(side.host, task, run, drop)) return error.BrowserGone;
+    }
+
     /// `post` for a message that starts a navigation (Page.navigate,
     /// Page.reload, Page.navigateToHistoryEntry): its turn runs at the
     /// Browser loop's next task boundary, after the session's earlier

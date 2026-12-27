@@ -2272,6 +2272,10 @@ pub const Server = struct {
         // Chrome's browser process answers these without the renderer.
         const posted = if (startsNavigation(command.method))
             browser_side.MessageTask.postUrgent(target.context.side, page, raw)
+        else if (std.mem.eql(u8, command.method, protocol.Page.getNavigationHistory.method))
+            // Chrome's browser process answers this one too (PageHandler::
+            // GetNavigationHistory).
+            browser_side.MessageTask.postBesideDialogs(target.context.side, page, raw)
         else
             browser_side.MessageTask.post(target.context.side, page, raw);
         posted catch {
