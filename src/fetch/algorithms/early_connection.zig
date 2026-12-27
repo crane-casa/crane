@@ -9,6 +9,13 @@
 //! do the same: Chrome (third_party/blink/renderer/core/loader/preload_helper.cc PreconnectIfNeeded, `allow_credentials`), Firefox
 //! (netwerk/base/nsIOService.cpp SpeculativeConnect, whose channel is an anonymous one for crossorigin) and Safari (Source/WebCore/loader/LinkLoader.cpp
 //! preconnectIfNeeded, `storageCredentialsPolicy`).
+//!
+//! What a page can do with it is bounded. It has twenty of each under way at most (`Port.max_early`, network/scheduler.zig), its connections are among the 256
+//! that a Browser keeps, and the address that one leads to is held to the page's reach as a request's is (network/address_space.zig). One that nobody takes is
+//! closed as every connection that is kept, two minutes later (`NetworkContext.Keeping`): Chrome takes 60 seconds for one that was never used
+//! (net/socket/client_socket_pool_manager.cc unused_idle_socket_timeout) and 300 for another, Firefox 5 and 115 (netwerk/protocol/http/nsHttpConnection.cpp,
+//! `mIdleTimeout` until a first request is over), and Safari's number is CFNetwork's, whose code cannot be read. One number does: a page that is slow to need
+//! what it named is the page that needs it, and a server closes what is too long for it.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

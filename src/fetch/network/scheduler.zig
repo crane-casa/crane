@@ -323,16 +323,12 @@ pub const NetworkScheduler = struct {
         const context = request.network orelse return;
         if (!kit_curl.options.handshakes_observed) return;
         const port = try self.ensurePort(context.allocator);
-        const transfer = try Transfer.create(context.allocator, request, .{});
-        const thread = self.threadFor(request) catch |err| {
-            transfer.destroy();
+        if (!port.takeEarly(request.early)) return;
+        const ex = self.earlyExchange(context, port, request) catch |err| {
+            _ = port.earlyOf(request.early).fetchSub(1, .monotonic);
             return err;
         };
-        const ex = thread.allocator.create(Exchange) catch {
-            transfer.destroy();
-            return NetworkError.OutOfMemory;
-        };
-        ex.* = .{ .allocator = thread.allocator, .thread = thread, .port = port.retain(), .streamed = false, .early = request.early, .transfer = transfer };
+        const thread = ex.thread;
         defer ex.release();
         const found = network_context.connectionGroupOf(&ex.destination_buf, request.url, request.connection_key) orelse return;
         ex.destination_len = found.len;
@@ -344,6 +340,16 @@ pub const NetworkScheduler = struct {
             ex.release();
             return NetworkError.OutOfMemory;
         };
+    }
+
+    /// Its end takes one from the port's count (`Exchange.destroy`).
+    fn earlyExchange(self: *NetworkScheduler, context: *NetworkContext, port: *Port, request: *const NetworkRequest) NetworkError!*Exchange {
+        const transfer = try Transfer.create(context.allocator, request, .{});
+        errdefer transfer.destroy();
+        const thread = try self.threadFor(request);
+        const ex = thread.allocator.create(Exchange) catch return NetworkError.OutOfMemory;
+        ex.* = .{ .allocator = thread.allocator, .thread = thread, .port = port.retain(), .streamed = false, .early = request.early, .transfer = transfer };
+        return ex;
     }
 
     fn startJob(
@@ -849,6 +855,25 @@ pub const Port = struct {
     /// less those that ended with no other (`drop`): the last of these closes
     /// it. Theirs who has the jobs.
     parted: u32 = 0,
+    /// How many of its early exchanges there are (`NetworkScheduler.startEarly`): a connection each, or a lookup.
+    early: [2]std.atomic.Value(u32) = @splat(.init(0)),
+
+    /// How many there may be of each. A page's links name whom they like, and none of them asks anybody: a thousand would open a thousand sockets at once.
+    /// Twenty is Firefox's number for a process (network.http.speculative-parallel-limit; nsHttpConnectionMgr::DoSpeculativeConnectionInternal passes the ones
+    /// over it by, as here). Chrome begins three at a time and has the others wait (content's PreconnectManagerImpl, kMaxInflightPreresolves), up to its pool's
+    /// 256 sockets; WebKit has no number of its own. Of 43 pages of large sites one names sixteen, the others thirteen at most.
+    const max_early = 20;
+
+    fn takeEarly(self: *Port, kind: NetworkRequest.Early) bool {
+        const count = self.earlyOf(kind);
+        if (count.fetchAdd(1, .monotonic) < max_early) return true;
+        _ = count.fetchSub(1, .monotonic);
+        return false;
+    }
+
+    fn earlyOf(self: *Port, kind: NetworkRequest.Early) *std.atomic.Value(u32) {
+        return &self.early[@intFromBool(kind == .lookup)];
+    }
 
     pub fn create(allocator: Allocator) Allocator.Error!*Port {
         const self = try allocator.create(Port);
@@ -1186,6 +1211,7 @@ pub const Exchange = struct {
             .complete => |*r| if (r.*) |*response| response.deinit() else |_| {},
             .stream => {},
         };
+        if (self.early != .no) _ = self.port.earlyOf(self.early).fetchSub(1, .monotonic);
         self.port.release();
         self.allocator.destroy(self);
     }
@@ -1466,7 +1492,7 @@ pub const NetworkThread = struct {
             }
             if (!ex.in_multi) {
                 if (ex.start_at_ns > now) continue;
-                if (ex.early == .connection and self.isConnectedTo(ex)) {
+                if (ex.early != .no and self.isConnectedTo(ex)) {
                     ex.ended = kit_curl.multi.code_ok;
                     continue;
                 }
