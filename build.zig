@@ -12126,6 +12126,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // (fetch/cache/persistence.zig).
     fetch_mod.addImport("storage", storage_mod);
     dom_mod.addImport("platform", platform_mod);
+    file_mod.addImport("platform", platform_mod);
     dom_mod.addImport("ipc", ipc_mod);
     storage_mod.addImport("platform", platform_mod);
     // A scope with no Browser (a unit test's, the standalone one) reserves

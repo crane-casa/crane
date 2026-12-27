@@ -180,7 +180,7 @@ pub fn startPageProcess(options: *const platform.PageProcessOptions) Error!platf
     if (arguments.len > max_arguments) return error.OutOfMemory;
     for (arguments, 1..) |argument, i| argv[i] = (try copyText(&text, &used, argument.slice())).ptr;
 
-    if (options.is_copied and !is_linux) return error.NotSupported;
+    if (options.is_copied and page_process_copies == .unsupported) return error.NotSupported;
     const nothing: PageChannel = .{ .handle = -1 };
     const is_given = options.channel.handle >= 0;
     const pair: [2]PageChannel = if (is_given) .{ nothing, options.channel } else try newPageChannelPair();
@@ -221,26 +221,29 @@ pub fn startPageProcess(options: *const platform.PageProcessOptions) Error!platf
 // Copies (Linux)
 // ---------------------------------------------------------------------------
 //
-// A process that has made its engine and its Browser, and has no page, is copied for each page: fork(),
-// so that the kernel shares every page of memory between them until one writes to it. That is Chrome's
-// zygote (content/zygote/zygote_linux.cc; Android's, for each app) and Firefox's fork server
-// (ipc/glue/ForkServer.cpp); both fork before the engine has an isolate, this one behind that, which is
-// where most of the memory is. macOS cannot do it: a child that forks and starts no program may not
-// use Apple's libraries, and all three browsers start a program there.
+// A process that has made its engine and its Browser, and has no page, is copied for each page, so that
+// the kernel shares every page of memory between them until one writes to it. That is Chrome's zygote
+// (content/zygote/zygote_linux.cc; Android's, for each app) and Firefox's fork server
+// (ipc/glue/ForkServer.cpp); both copy before the engine has an isolate, this one behind that, which is
+// where most of the memory is. Safari on macOS starts a program for each page, and so do the other two
+// there: a process that is a copy may not use Apple's libraries.
 //
 // The copies' address space is laid out alike, as Chrome's on Linux: whoever has read one page's
 // knows the next one's (Lee et al., "From Zygote to Morula: Fortifying Weakened ASLR on Android", 2014).
-//
-// The browser is to wait for a page's process, however it came to be, so it has to be its parent: the
-// copy is made by a child that ends at once, and the system gives its child to the nearest process
-// above that has asked for such (PR_SET_CHILD_SUBREAPER), which is the browser.
+
+/// (The checker of threads has threads of its own, and ends a copy that starts another. Another C library
+/// than glibc has its threads' numbers elsewhere: `copyForTheBrowser`.)
+pub const page_process_copies: platform.Support = if (is_linux and builtin.target.isGnuLibC() and !builtin.sanitize_thread) .native else .unsupported;
 
 /// How long a copy may take. As a rule it is there in less than a millisecond.
 const copy_give_up_ms = 5_000;
 
+/// A message at a time, and no name: `inheritedPageChannel` tells it by its kind.
+const copier_kind: c_uint = c.SOCK.SEQPACKET;
+
 fn newCopierPair() Error![2]PageChannel {
     var pair: [2]c.fd_t = undefined;
-    if (socketpair(c.AF.UNIX, c.SOCK.SEQPACKET | c.SOCK.CLOEXEC, 0, &pair) != 0) return mapError(lastError());
+    if (socketpair(c.AF.UNIX, copier_kind | c.SOCK.CLOEXEC, 0, &pair) != 0) return mapError(lastError());
     for (&pair) |*fd| if (fd.* <= copier_descriptor) {
         const moved = c.fcntl(fd.*, c.F.DUPFD_CLOEXEC, @as(c_int, copier_descriptor + 1));
         if (moved < 0) {
@@ -251,8 +254,14 @@ fn newCopierPair() Error![2]PageChannel {
         _ = c.close(fd.*);
         fd.* = moved;
     };
-    _ = std.os.linux.prctl(@backingInt(std.os.linux.PR.SET_CHILD_SUBREAPER), 1, 0, 0, 0);
     return .{ .{ .handle = pair[0] }, .{ .handle = pair[1] } };
+}
+
+/// Whether this process was given a copier.
+fn hasCopier() bool {
+    var kind: c_int = 0;
+    var size: c.socklen_t = @sizeOf(c_int);
+    return c.getsockopt(copier_descriptor, c.SOL.SOCKET, c.SO.TYPE, &kind, &size) == 0 and kind == @as(c_int, @intCast(copier_kind));
 }
 
 /// One descriptor beside a message (cmsg(3): SCM_RIGHTS).
@@ -265,7 +274,9 @@ const OneDescriptor = extern struct {
 };
 
 pub fn copyPageProcess(copier: PageChannel, channel: PageChannel) Error!i64 {
-    if (comptime !is_linux) return error.NotSupported;
+    if (comptime page_process_copies == .unsupported) return error.NotSupported;
+    // An answer that comes later still would be taken for the next one's.
+    errdefer pageChannelShutdown(copier);
     const word: [1]u8 = .{0};
     const part = [1]c.iovec_const{.{ .base = &word, .len = word.len }};
     const beside: OneDescriptor = .{ .descriptor = fdOf(channel) };
@@ -278,15 +289,8 @@ pub fn copyPageProcess(copier: PageChannel, channel: PageChannel) Error!i64 {
     return if (id <= 0) error.OutOfMemory else id;
 }
 
-pub fn inheritedPageCopier() Error![2]PageChannel {
-    if (comptime !is_linux) return error.NotSupported;
-    if (c.fcntl(copier_descriptor, c.F.GETFD, @as(c_int, 0)) < 0) return error.NotFound;
-    setCloseOnExec(copier_descriptor);
-    return .{ try inheritChannel(copier_descriptor + 1), .{ .handle = copier_descriptor } };
-}
-
 pub fn waitForPageCopy(copier: PageChannel) Error!PageChannel {
-    if (comptime !is_linux) return error.NotSupported;
+    if (comptime page_process_copies == .unsupported) return error.NotSupported;
     var word: [1]u8 = undefined;
     var part = [1]std.posix.iovec{.{ .base = &word, .len = word.len }};
     var beside: OneDescriptor = .{ .descriptor = -1 };
@@ -299,24 +303,20 @@ pub fn waitForPageCopy(copier: PageChannel) Error!PageChannel {
     }
 }
 
+/// `copyPageProcess`'s answer: the copy's number, or 0.
+fn sayCopied(copier: PageChannel, id: i32) void {
+    _ = c.send(fdOf(copier), std.mem.asBytes(&id), @sizeOf(i32), no_signal);
+}
+
 pub fn copyThisProcess(copier: PageChannel, channel: PageChannel) Error!bool {
-    if (comptime !is_linux) return error.NotSupported;
-    const between = c.fork();
-    if (between < 0) {
-        const none: i32 = 0;
-        _ = c.send(fdOf(copier), std.mem.asBytes(&none), @sizeOf(i32), no_signal);
-        return mapError(lastError());
-    }
-    if (between > 0) {
-        var status: c_int = 0;
-        while (c.waitpid(between, &status, 0) < 0 and lastError() == .INTR) {}
-        return false;
-    }
-    const copy = c.fork();
+    if (comptime page_process_copies == .unsupported) return error.NotSupported;
+    const copy = copyForTheBrowser() catch |err| {
+        sayCopied(copier, 0);
+        return err;
+    };
     if (copy != 0) {
-        const id: i32 = @max(copy, 0);
-        _ = c.send(fdOf(copier), std.mem.asBytes(&id), @sizeOf(i32), no_signal);
-        std.os.linux.exit_group(0);
+        sayCopied(copier, copy);
+        return false;
     }
     _ = c.close(fdOf(copier));
     _ = c.dup2(fdOf(channel), channel_descriptor);
@@ -324,6 +324,33 @@ pub fn copyThisProcess(copier: PageChannel, channel: PageChannel) Error!bool {
     _ = c.close(fdOf(channel));
     nameItself();
     return true;
+}
+
+/// fork(2), whose child is the browser's and not this process's (CLONE_PARENT): the browser waits for a
+/// page's process however it came to be. 0 in the copy.
+///
+/// The C library's own fork has no such word, and does two things more: it repairs the locks of its
+/// allocator, which no other thread holds here, and tells the kernel where the library keeps the
+/// thread's number, which is written there anew for the copy (a mutex knows its owner by it). So does this
+/// one. Chrome's zygote copies itself past the library as well (base/process/launch_posix.cc,
+/// ForkWithFlags).
+fn copyForTheBrowser() Error!c.pid_t {
+    const linux = std.os.linux;
+    var place: usize = 0;
+    // (Refused by a kernel without CONFIG_CHECKPOINT_RESTORE: the copy's thread then has its old number there,
+    // which is no other's as long as this process lives.)
+    if (linux.errno(linux.prctl(@backingInt(linux.PR.GET_TID_ADDRESS), @intFromPtr(&place), 0, 0, 0)) != .SUCCESS) place = 0;
+    var flags: usize = linux.CLONE.PARENT;
+    if (place != 0) flags |= linux.CLONE.CHILD_SETTID | linux.CLONE.CHILD_CLEARTID;
+    const made = switch (builtin.cpu.arch) {
+        // clone(2): the last two stand the other way round on x86-64.
+        .x86_64 => linux.syscall5(.clone, flags, 0, 0, place, 0),
+        else => linux.syscall5(.clone, flags, 0, 0, 0, place),
+    };
+    return switch (linux.errno(made)) {
+        .SUCCESS => @intCast(made),
+        else => |err| mapError(err),
+    };
 }
 
 /// Linux: where this program's file is, for whoever reads a list of processes. (What starts it is
@@ -345,20 +372,20 @@ fn copyText(text: []u8, used: *usize, value: []const u8) Error![:0]const u8 {
     return text[at..][0..value.len :0];
 }
 
-pub fn inheritedPageChannel() Error!PageChannel {
-    return inheritChannel(channel_descriptor + 1);
-}
-
-/// Nothing is open from `rest` on after this.
-fn inheritChannel(rest: c.fd_t) Error!PageChannel {
+pub fn inheritedPageChannel() Error!platform.InheritedPageChannel {
     if (c.fcntl(channel_descriptor, c.F.GETFD, @as(c_int, 0)) < 0) return error.NotFound;
     // No program that this process starts gets it: the browser would wait for that
     // one's end too (the crash reporter's).
     setCloseOnExec(channel_descriptor);
+    var inherited: platform.InheritedPageChannel = .{ .channel = .{ .handle = channel_descriptor } };
+    if (is_linux and hasCopier()) {
+        setCloseOnExec(copier_descriptor);
+        inherited.copier = .{ .handle = copier_descriptor };
+    }
     // What else the browser had open and did not mark is none of a page's: a listener,
     // a file of the profile. macOS did not hand it on. (Chrome closes them as well:
     // base/posix/unix_domain_socket.cc and process/launch_posix.cc, CloseSuperfluousFds.)
-    if (is_linux) closeFrom(rest);
+    if (is_linux) closeFrom(if (inherited.copier.handle >= 0) copier_descriptor + 1 else channel_descriptor + 1);
     if (is_linux) standBeforeTheBrowser();
     if (is_linux) nameItself();
     // Who asks for the end asks all of the browser's processes at once: a terminal at Ctrl-C and
@@ -370,7 +397,7 @@ fn inheritChannel(rest: c.fd_t) Error!PageChannel {
     var ignore: c.Sigaction = std.mem.zeroes(c.Sigaction);
     ignore.handler = .{ .handler = c.SIG.IGN };
     for ([_]c.SIG{ .INT, .QUIT, .HUP, .TERM, .PIPE }) |signal| _ = c.sigaction(signal, &ignore, null);
-    return .{ .handle = channel_descriptor };
+    return inherited;
 }
 
 /// When the system's memory is out, Linux ends the process that it would get most back from,

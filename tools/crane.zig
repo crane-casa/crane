@@ -883,11 +883,11 @@ pub fn main(init: std.process.Init) !u8 {
     };
     // A page's process, which the browser's started (GitHub #691): this program again,
     // told nothing here. It ends with the browser, or with its page.
-    if (comptime browser_cli.page_processes_built_in) if (rest.len == 1 and (std.mem.eql(u8, rest[0], devtools.renderer_process.argument) or std.mem.eql(u8, rest[0], devtools.renderer_process.copied_argument))) {
+    if (comptime browser_cli.page_processes_built_in) if (rest.len == 1 and std.mem.eql(u8, rest[0], devtools.renderer_process.argument)) {
         crash_handler.setEntry(.page);
         browser_cli.setUpCrashLogOf(.page, init.arena.allocator(), logDirectoryName(channel), reports);
-        devtools.renderer_process.main(std.heap.c_allocator, .{ .started = pageProcessStarted }, std.mem.eql(u8, rest[0], devtools.renderer_process.copied_argument)) catch |err| {
-            try err_out.print("crane: {s} is for crane itself to start: {t}\n", .{ rest[0], err });
+        devtools.renderer_process.main(std.heap.c_allocator, .{ .started = pageProcessStarted }) catch |err| {
+            try err_out.print("crane: {s} is for crane itself to start: {t}\n", .{ devtools.renderer_process.argument, err });
             try err_out.flush();
             return 2;
         };

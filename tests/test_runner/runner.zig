@@ -209,10 +209,10 @@ pub fn main(init: std.process.Init.Minimal) void {
     if (suite.engine != null) threads_at_main = threadCount();
     const args = init.args.toSlice(fba.allocator()) catch |err| panic("unable to parse command line args: {t}", .{err});
 
-    if (args.len >= 2) for ([_][]const u8{ "--type=page", "--type=page-copier" }, 0..) |argument, i| if (std.mem.eql(u8, args[1], argument)) {
+    if (args.len >= 2 and std.mem.eql(u8, args[1], "--type=page")) {
         for (args[2..]) |arg| if (std.mem.eql(u8, arg, "--ends-on-purpose")) endAsTheSystemSays();
-        bePageProcess(init.environ, i == 1);
-    };
+        bePageProcess(init.environ);
+    }
 
     var listen = false;
     for (args[1..]) |arg| {
@@ -242,13 +242,13 @@ pub fn main(init: std.process.Init.Minimal) void {
 
 /// A test's browser started this very program as a page's process (GitHub #691,
 /// devtools.renderer_process): it runs no test, and ends with the browser.
-fn bePageProcess(environ: std.process.Environ, is_copied: bool) noreturn {
+fn bePageProcess(environ: std.process.Environ) noreturn {
     // (Nor does a program with no engine: src/webdriver's own tests have devtools among their roots.)
     if (comptime suite.links_engine) inline for (suite.roots) |root| if (comptime std.mem.eql(u8, root[0], "src/devtools/")) {
         // hasdecl: the devtools module of a build without CDP has none of it.
         if (comptime @hasDecl(root[1], "renderer_process")) {
             startEngineOnce(environ);
-            root[1].renderer_process.main(std.heap.c_allocator, .{}, is_copied) catch |err| panic("a page's process could not start: {t}", .{err});
+            root[1].renderer_process.main(std.heap.c_allocator, .{}) catch |err| panic("a page's process could not start: {t}", .{err});
         }
     };
     panic("this suite has no page's process", .{});

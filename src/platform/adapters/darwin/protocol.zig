@@ -562,7 +562,6 @@ pub const protocol = struct {
     pub const startPageProcess = page_processes.startPageProcess;
     pub const inheritedPageChannel = page_processes.inheritedPageChannel;
     pub const copyPageProcess = page_processes.copyPageProcess;
-    pub const inheritedPageCopier = page_processes.inheritedPageCopier;
     pub const waitForPageCopy = page_processes.waitForPageCopy;
     pub const copyThisProcess = page_processes.copyThisProcess;
     pub const waitPageProcess = page_processes.waitPageProcess;

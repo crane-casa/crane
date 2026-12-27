@@ -649,7 +649,7 @@ fn currentSettingsStorageKey(realm: runtime.Context) error{OutOfMemory}!Settings
     const record = realm.getRealm() orelse return none;
     const raw = record.global_object orelse return none;
     const global: *runtime.Instance = @ptrCast(@alignCast(raw));
-    const nonce = if (try @import("dom").global_settings.shareableOriginOf(global)) |origin| try origin.opaqueNonce(global.ctx.browserScope()) else null;
+    const nonce = if (try @import("dom").global_settings.shareableOriginOf(global)) |origin| origin.opaqueNonce(global.ctx.browserScope()) else null;
     if (try @import("dom").global_settings.serializedStorageKeyOf(global)) |key| return .{ .value = key, .allocator = global.ctx.allocator, .origin_nonce = nonce };
     const settings = @import("dom").global_settings.of(global) orelse return none;
     const origin = settings.origin(global) catch |err| switch (err) {

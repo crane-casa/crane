@@ -828,8 +828,10 @@ test "pages whose processes are copies of one draw different random numbers, hav
         try tab.expect(client, loaded ++ "'loaded')", "loaded");
         _ = try fixture.waitsReady();
     }
-    // The numbers that each draws, of the page and of a frame of it, and the ids that are made of the system's.
-    const drawn = "(() => { const frame = document.body.appendChild(document.createElement('iframe')); return [Math.random(), frame.contentWindow.Math.random(), crypto.randomUUID(), crypto.getRandomValues(new Uint32Array(2)).join()].join(' '); })()";
+    // The numbers that each draws, of the page and of a frame of it, its ids and its keys.
+    const drawn = "(async () => { const frame = document.body.appendChild(document.createElement('iframe')), key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 128 }, true, ['encrypt']), pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign'])," ++
+        " told = async (key) => new Uint8Array(await crypto.subtle.exportKey('raw', key)).join(); return [Math.random(), frame.contentWindow.Math.random(), crypto.randomUUID(), crypto.getRandomValues(new Uint32Array(2)).join(), await told(key), await told(pair.publicKey)," ++
+        " URL.createObjectURL(new Blob(['a'])).split('/').pop(), new Response(new FormData()).headers.get('content-type').replace(' ', '')].join(' '); })()";
     var seen: std.StringArrayHashMapUnmanaged(void) = .empty;
     defer {
         for (seen.keys()) |key| allocator.free(key);

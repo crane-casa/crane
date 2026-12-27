@@ -121,12 +121,12 @@ pub const OriginRecord = struct {
 
     /// A serialization alone cannot identify an opaque origin. Export a
     /// stable nonzero nonce, as Blink SecurityOrigin's isolated copy does.
-    pub fn opaqueNonce(self: *OriginRecord, browser: ?*@import("runtime").BrowserScope) error{OutOfMemory}!?u128 {
+    pub fn opaqueNonce(self: *OriginRecord, browser: ?*@import("runtime").BrowserScope) ?u128 {
         self.thread.check();
         if (!self.isOpaque()) return null;
         if (self.opaque_nonce) |value| return value;
-        const scope = browser orelse return null;
-        self.opaque_nonce = (try scope.of(OpaqueNonces)).next();
+        if (browser == null) return null;
+        self.opaque_nonce = newNonce();
         return self.opaque_nonce;
     }
 
@@ -159,29 +159,15 @@ pub const OriginRecord = struct {
     }
 };
 
-/// A Browser owns one generator, shared under its own lock by its agents.
-/// OS entropy seeds a CSPRNG; no process-wide counter or address identity.
-const OpaqueNonces = struct {
-    random: std.Random.DefaultCsprng,
-    mutex: std.Io.Mutex = .init,
-
-    pub fn init(_: Allocator) OpaqueNonces {
-        var seed: [32]u8 = undefined;
-        @import("platform").fillRandom(&seed);
-        return .{ .random = .init(seed) };
+/// Of the system's random bytes, and of no generator's: an opaque origin is told apart from those of
+/// the other processes too, also of one that this process is a copy of (platform.copyThisProcess).
+fn newNonce() u128 {
+    while (true) {
+        var nonce: u128 = 0;
+        @import("platform").fillRandom(std.mem.asBytes(&nonce));
+        if (nonce != 0) return nonce;
     }
-
-    pub fn deinit(_: *OpaqueNonces) void {}
-
-    fn next(self: *OpaqueNonces) u128 {
-        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
-        defer std.Io.Threaded.mutexUnlock(&self.mutex);
-        while (true) {
-            const value = self.random.random().int(u128);
-            if (value != 0) return value;
-        }
-    }
-};
+}
 
 /// The thread a record belongs to, checked where runtime safety is on: a
 /// retain or release from any other thread would race on the count.

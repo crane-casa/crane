@@ -977,16 +977,12 @@ pub fn startPageProcess(options: *const platform.PageProcessOptions) Error!platf
     return error.NotSupported;
 }
 
-pub fn inheritedPageChannel() Error!platform.PageChannel {
+pub fn inheritedPageChannel() Error!platform.InheritedPageChannel {
     return error.NotSupported;
 }
 
 pub fn copyPageProcess(copier: platform.PageChannel, channel: platform.PageChannel) Error!i64 {
     _ = .{ copier, channel };
-    return error.NotSupported;
-}
-
-pub fn inheritedPageCopier() Error![2]platform.PageChannel {
     return error.NotSupported;
 }
 

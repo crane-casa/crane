@@ -176,6 +176,50 @@ test "a program that is not there is an error, and starts nothing" {
     try testing.expectError(error.NotFound, platform.startPageProcess(&.{ .program = .from("/nowhere/at/all") }));
 }
 
+test "a process that is copied gives one as it is by then, with a channel of its own, whose end the browser hears" {
+    const options: platform.PageProcessOptions = .{ .program = .from(fixture), .arguments = .from(&.{platform.Str.from("copied")}), .is_copied = true };
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    if (comptime platform.capabilities.page_process_copies == .unsupported) return testing.expectError(error.NotSupported, platform.startPageProcess(&options));
+    const process = try platform.startPageProcess(&options);
+    defer platform.pageChannelClose(process.channel);
+    defer platform.pageChannelClose(process.copier);
+    const Copy = struct {
+        id: i64,
+        channel: platform.PageChannel,
+
+        fn of(copier: platform.PageChannel) !@This() {
+            const ends = try platform.newPageChannelPair();
+            defer platform.pageChannelClose(ends[1]);
+            errdefer platform.pageChannelClose(ends[0]);
+            return .{ .id = try platform.copyPageProcess(copier, ends[1]), .channel = ends[0] };
+        }
+    };
+    var copies: [3]Copy = undefined;
+    for (&copies, 0..) |*copy, before| {
+        copy.* = try .of(process.copier);
+        var buffer: [16]u8 = undefined;
+        try testing.expectEqual(1, try platform.pageChannelRead(copy.channel, buffer[0..1]));
+        try testing.expectEqual(@as(u8, @intCast('0' + before)), buffer[0]);
+        for (copies[0..before]) |other| try testing.expect(other.id != copy.id);
+    }
+    // One is killed. The others go on, and end when nobody speaks to them any more: exit statuses of their own.
+    platform.killPageProcess(copies[1].id);
+    for (copies, 0..) |copy, i| {
+        defer platform.pageChannelClose(copy.channel);
+        var buffer: [16]u8 = undefined;
+        if (i != 1) {
+            try say(copy.channel, "still here");
+            try testing.expectEqualStrings("still here", buffer[0..try platform.pageChannelRead(copy.channel, &buffer)]);
+            platform.pageChannelShutdown(copy.channel);
+        }
+        try testing.expectEqual(platform.PageProcessEnd{ .how = if (i == 1) .signaled else .exited, .code = if (i == 1) 9 else 7 }, platform.waitPageProcess(copy.id));
+    }
+    // The one that is copied ends when nobody asks any more, and gives none then.
+    platform.pageChannelShutdown(process.copier);
+    try testing.expectEqual(platform.PageProcessEnd{ .how = .exited, .code = 5 }, platform.waitPageProcess(process.id));
+    try testing.expectError(error.Io, Copy.of(process.copier));
+}
+
 test "a write that does not wait takes what there is room for" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const ends = try platform.newPageChannelPair();

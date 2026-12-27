@@ -84,20 +84,17 @@ pub const Program = struct {
 
     /// Start one that is copied for each page and never has one itself: what the engine and a Browser
     /// make at their start is then in memory once, and not in each page's process.
-    /// error.NotSupported: this platform copies none.
     pub fn startCopied(self: Program) platform.Error!platform.PageProcess {
         return self.startWith(.{ .handle = -1 }, true);
     }
 
     fn startWith(self: Program, channel: platform.PageChannel, is_copied: bool) platform.Error!platform.PageProcess {
-        const process = @import("renderer_process.zig");
         var arguments: [8]platform.Str = undefined;
-        const given = self.arguments;
-        invariant.assert(given.len <= arguments.len, @src());
-        for (given, arguments[0..given.len]) |argument, *out| out.* = .from(if (is_copied and std.mem.eql(u8, argument, process.argument)) process.copied_argument else argument);
+        invariant.assert(self.arguments.len <= arguments.len, @src());
+        for (self.arguments, arguments[0..self.arguments.len]) |argument, *out| out.* = .from(argument);
         return platform.startPageProcess(&.{
             .program = if (self.path) |path| .from(path) else .empty,
-            .arguments = .from(arguments[0..given.len]),
+            .arguments = .from(arguments[0..self.arguments.len]),
             .channel = channel,
             .is_copied = is_copied,
         });
@@ -114,6 +111,9 @@ pub const Program = struct {
 
 pub const Settings = messages.Settings;
 
+/// Whether this platform copies processes: the one that waits ready is then copied for each page.
+pub const has_copies = platform.capabilities.page_process_copies != .unsupported;
+
 /// The process that is copied for each page, for the threads that ask it.
 pub const Copier = struct {
     allocator: Allocator,
@@ -122,6 +122,9 @@ pub const Copier = struct {
     mutex: std.Io.Mutex = .init,
     /// OWNED.
     end: platform.PageChannel,
+    /// How many copies there were; and it gives none any more.
+    given: std.atomic.Value(u32) = .init(0),
+    is_over: std.atomic.Value(bool) = .init(false),
 
     fn retain(self: *Copier) *Copier {
         _ = self.refs.fetchAdd(1, .monotonic);
@@ -135,9 +138,14 @@ pub const Copier = struct {
     }
 
     fn copy(self: *Copier, channel: platform.PageChannel) platform.Error!i64 {
+        if (comptime !has_copies) return error.NotSupported;
         lock(&self.mutex);
         defer unlock(&self.mutex);
-        return platform.copyPageProcess(self.end, channel);
+        if (self.is_over.load(.monotonic)) return error.NotFound;
+        errdefer self.is_over.store(true, .release);
+        const id = try platform.copyPageProcess(self.end, channel);
+        _ = self.given.fetchAdd(1, .monotonic);
+        return id;
     }
 };
 
@@ -278,8 +286,6 @@ pub const RemoteRenderer = struct {
     /// Under `lines_lock`. The channel's thread is about to wait for the process: from then on its
     /// number may be another one's.
     waited_for: bool = false,
-    /// The process that is copied gave none: the next one is to be another's.
-    copier_failed: std.atomic.Value(bool) = .init(false),
     /// A client had it crash (`crash`).
     crashed_by_client: std.atomic.Value(bool) = .init(false),
     channel: *ipc.Channel,
@@ -420,7 +426,6 @@ pub const RemoteRenderer = struct {
         self.to_be = null;
         const id = to_be.make() catch |err| none: {
             log.warn("devtools: no process for a page: {t}", .{err});
-            if (to_be.how == .copy) self.copier_failed.store(true, .release);
             break :none 0;
         };
         to_be.drop();

@@ -59,8 +59,6 @@ const AtOnce = struct {
 
 /// The argument that a page's process is started with (remote_renderer.Program), its only one.
 pub const argument = "--type=page";
-/// And one that is copied for each page, and has none itself (`RendererProcess.serveCopies`).
-pub const copied_argument = "--type=page-copier";
 
 /// The program's part in a page's process.
 pub const Hooks = struct {
@@ -79,12 +77,13 @@ pub const LogSink = struct {
 /// Be a page's process, until the browser goes or ends it: the program's `main`, on its
 /// first thread, once the platform and the engine have had their part of the start before any other
 /// thread (`initializeBeforeThreadCreation`). `allocator` is thread-safe.
-pub fn main(allocator: Allocator, hooks: Hooks, is_copied: bool) !noreturn {
-    const stream, const copier = if (is_copied) try platform.inheritedPageCopier() else .{ try platform.inheritedPageChannel(), null };
-    if (is_copied) @import("engine").holdThreads();
+pub fn main(allocator: Allocator, hooks: Hooks) !noreturn {
+    const inherited = try platform.inheritedPageChannel();
+    const copier: ?platform.PageChannel = if (inherited.copier.handle >= 0) inherited.copier else null;
+    if (copier != null) @import("engine").holdThreads();
     // The engine and the hooks, before anybody has said which page it will be.
     _ = try browser.Process.init(.{ .has_network = false });
-    try live(allocator, stream, true, hooks, copier);
+    try live(allocator, inherited.channel, true, hooks, copier);
     platform.endProcess(0);
 }
 
@@ -186,7 +185,7 @@ const RendererProcess = struct {
                 }
                 if (p.is_copied != (self.copier != null)) return error.Malformed;
                 self.prepare(p.first_id, &p.settings) catch |err| break :prepared err;
-                if (p.is_copied) self.serveCopies();
+                if (comptime @import("remote_renderer.zig").has_copies) if (p.is_copied) self.serveCopies();
             },
             .begin => |b| begun: {
                 if (self.host == null or self.side != null) return error.Malformed;

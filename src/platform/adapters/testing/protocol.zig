@@ -567,6 +567,7 @@ pub const protocol = struct {
         if (devtools_transport_built_in) c.devtools_transport = .native;
         // A process for each page (6.13): kit/posix.
         c.page_processes = .native;
+        c.page_process_copies = posix.page_process_copies;
         // kit/memory_clipboard per Browser. Deviation: nothing leaves the
         // Browser and nothing another application copies arrives.
         c.clipboard = .emulated;
@@ -1359,7 +1360,6 @@ pub const protocol = struct {
     pub const startPageProcess = posix.startPageProcess;
     pub const inheritedPageChannel = posix.inheritedPageChannel;
     pub const copyPageProcess = posix.copyPageProcess;
-    pub const inheritedPageCopier = posix.inheritedPageCopier;
     pub const waitForPageCopy = posix.waitForPageCopy;
     pub const copyThisProcess = posix.copyThisProcess;
     pub const waitPageProcess = posix.waitPageProcess;

@@ -335,6 +335,9 @@ pub const Server = struct {
     ready: ?remote_renderer.Started = null,
     /// The thread that starts it.
     starter: ?platform.Thread = null,
+    /// How many that were to be copied gave no copy, one after another. After `most_barren` of them none is
+    /// to be: a container's rules may let no process be copied.
+    barren_copiers: u8 = if (remote_renderer.has_copies) 0 else most_barren,
     /// How many page's processes were made: no two have the same ids (`messages.firstIdOf`).
     processes_made: u64 = 0,
 
@@ -1074,11 +1077,12 @@ pub const Server = struct {
         self.starter = platform.spawnThread(.{ .name = .from("crane-page-start"), .stack_size = 512 * 1024 }, startOneReady, self) catch |err| return log.warn("devtools: no page's process waits ready: {t}", .{err});
     }
 
+    const most_barren = 3;
+
     fn startOneReady(context: ?*anyopaque) callconv(.c) void {
         const self: *Server = @ptrCast(@alignCast(context.?));
         const program = self.options.page_processes.?;
-        const copied = program.startCopied();
-        _ = self.postTask(ReadyTask, .{ .process = if (copied == error.NotSupported) program.startProcess() else copied });
+        _ = self.postTask(ReadyTask, .{ .process = if (self.barren_copiers < most_barren) program.startCopied() else program.startProcess() });
     }
 
     /// `keepOneReady`'s, at its end; and the server's, before it.
@@ -1108,9 +1112,14 @@ pub const Server = struct {
 
     /// The process that waits, or a copy of it. Null: it gives none.
     fn takeReady(self: *Server, waiting: remote_renderer.Started) ?remote_renderer.Started {
-        if (waiting.copier == null) {
+        const copier = waiting.copier orelse {
             self.ready = null;
             return waiting;
+        };
+        if (copier.is_over.load(.acquire)) {
+            self.barren_copiers = if (copier.given.load(.monotonic) == 0) self.barren_copiers + 1 else 0;
+            self.endReadyProcess();
+            return null;
         }
         defer self.processes_made += 1;
         return waiting.copy(self.allocator, messages.firstIdOf(self.processes_made)) catch |err| {
@@ -3081,7 +3090,6 @@ pub const Server = struct {
         const gone = context.side.remote orelse return false;
         if (context.began_again or gone.hasBegun()) return false;
         context.began_again = true;
-        if (gone.copier_failed.load(.acquire)) self.endReadyProcess();
         self.reviveRenderer(context) catch |err| {
             log.warn("devtools: a page's process went before it began, and no other started: {t}", .{err});
             return false;
