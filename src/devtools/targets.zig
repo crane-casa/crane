@@ -110,6 +110,9 @@ pub const Context = struct {
     /// needs its Browser - revives it (Server.reviveRenderer). The context's
     /// web state is its Profile's, which outlives it.
     retired: bool = false,
+    /// Its process is one of a site's shared workers (html.worker_processes, whose number for it
+    /// this is), which takes no tab and ends when they have; 0: no such one.
+    workers: u64 = 0,
 
     /// The context's first renderer, which keeps the context's own state.
     pub fn group(self: *Context) *Context {

@@ -80,6 +80,9 @@ pub const TimingReport = request.TimingReport;
 
 pub const policy_container = @import("policy_container.zig");
 pub const PolicyContainer = policy_container.PolicyContainer;
+/// The same for another process (policy_container_wire.zig).
+pub const WirePolicyContainer = @import("policy_container_wire.zig").WirePolicyContainer;
+pub const WirePolicy = @import("policy_container_wire.zig").WirePolicy;
 
 /// HTML's embedder and opener policies as data, how a response's headers
 /// give them, and Fetch's cross-origin resource policy check.

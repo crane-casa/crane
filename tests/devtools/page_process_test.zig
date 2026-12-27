@@ -11,6 +11,7 @@ const testing = std.testing;
 const browser = @import("browser");
 const devtools = @import("devtools");
 const platform = @import("platform");
+const give_up = @import("give_up");
 const cdp = @import("cdp_client.zig");
 const events = @import("page_events.zig");
 
@@ -317,6 +318,59 @@ test "a blob URL that a page made is read and revoked by a page of its site in a
     try two.expect(fixture.client, "(async () => { while (true) { const said = await " ++ read ++ "; if (said !== 'image/x more') return said; } })()", "TypeError");
 }
 
+/// The process of the shared workers of the only site that has some: its system's number, or null.
+fn workersProcess(client: *cdp.Client, server: *devtools.Server) !?i64 {
+    // (The devtools thread has nothing to do once this is answered, and writes no list.)
+    (try send(client, "Browser.getVersion", "{}", "")).deinit();
+    for (server.contexts.items) |c| if (c.workers != 0 and !c.disposed) return c.side.remote.?.process;
+    return null;
+}
+
+test "a shared worker is one for the pages of a site in all their processes, in a process of its own that ends with the last of them" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{
+        .{ "/page", "a page", "" },
+        .{ "/shared.js", "let pages = 0; onconnect = (e) => { const port = e.ports[0]; pages++; port.postMessage('page ' + pages); port.onmessage = (m) => port.postMessage(m.data + ' ' + pages); };", "Content-Type: text/javascript\r\n" },
+    });
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const client = fixture.client;
+    const one = try Tab.open(client, allocator);
+    defer one.deinit();
+    const other = try Tab.open(client, allocator);
+    defer other.deinit();
+    const connect = "globalThis.heard = []; globalThis.worker = new SharedWorker('/shared.js', 'both'); worker.port.onmessage = (e) => heard.push(e.data); worker.onerror = () => heard.push('error'); ";
+    const hears = "new Promise((r) => { const look = () => heard.length ? r(heard.shift()) : setTimeout(look, 1); look(); })";
+    try one.navigateIn(client, site, "/page");
+    try other.navigateIn(client, site, "/page");
+    try one.expect(client, loaded ++ "(() => { " ++ connect ++ "})()).then(() => " ++ hears ++ ")", "page 1");
+    try other.expect(client, loaded ++ "(() => { " ++ connect ++ "})()).then(() => " ++ hears ++ ")", "page 2");
+    try one.expect(client, "worker.port.postMessage('hello'), " ++ hears, "hello 2");
+    const home = (try workersProcess(client, fixture.server)).?;
+    for ([_]Tab{ one, other }) |tab| try testing.expect(home != try processOf(fixture.server, tab.target));
+
+    // It goes on without the page that started it.
+    platform.killPageProcess(try processOf(fixture.server, one.target));
+    (try client.waitEventOn("Inspector.targetCrashed", one.session)).deinit();
+    try other.expect(client, "worker.port.postMessage('still'), " ++ hears, "still 2");
+
+    // A script that is none; and a worker whose process went has no message for its pages, whose next one is in a new process.
+    try other.expect(client, "globalThis.none = new SharedWorker('/none.js'), new Promise((r) => none.onerror = (e) => r(e.type))", "error");
+    try testing.expectEqual(home, (try workersProcess(client, fixture.server)).?);
+    platform.killPageProcess(home);
+    const waiting: give_up.Deadline = .default();
+    while (try workersProcess(client, fixture.server) != null) if (!waiting.on("the end of the workers' process")) return error.StillThere;
+    try other.expect(client, "(() => { " ++ connect ++ "})(), " ++ hears, "page 1");
+    try testing.expect((try workersProcess(client, fixture.server)).? != home);
+
+    // The last page goes, and its worker with it, and that one's process.
+    try other.navigate(client, "about:blank");
+    const ending: give_up.Deadline = .default();
+    while (try workersProcess(client, fixture.server) != null) if (!ending.on("the end of the workers' process with its last page")) return error.StillThere;
+}
+
 test "a client's word for a permission is every page's, in whichever process, and a page's own answer too" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const allocator = testing.allocator;
@@ -367,6 +421,18 @@ test "a worker of a page in a process of its own is a target: it waits for its c
     (try send(client, "Runtime.runIfWaitingForDebugger", "{}", worker.session)).deinit();
     try tab.expect(client, "new Promise((r) => { const look = () => said.length > 0 ? r(said.join()) : setTimeout(look, 1); look(); })", "42");
     try worker.expect(client, "typeof onmessage", "function");
+
+    // What it fetches is told to its own session, and to its page's what went over the network, by one name.
+    const site = try events.Site.start(testing.allocator, &.{.{ "/data", "some data", "Access-Control-Allow-Origin: *\r\n" }});
+    defer site.stop();
+    for ([_]Tab{ tab, worker }) |one| (try send(client, "Network.enable", "{}", one.session)).deinit();
+    var expression: [96]u8 = undefined;
+    try worker.expect(client, try std.fmt.bufPrint(&expression, "fetch('http://127.0.0.1:{d}/data').then((r) => r.text())", .{site.listener.port()}), "some data");
+    const response = try client.waitEventOn("Network.responseReceived", worker.session);
+    defer response.deinit();
+    const told = try client.waitEventOn("Network.responseReceivedExtraInfo", tab.session);
+    defer told.deinit();
+    try testing.expectEqualStrings(cdp.stringAt(response.value, "params.requestId").?, cdp.stringAt(told.value, "params.requestId").?);
 
     // It ends, and its target with it.
     try tab.expect(client, "w.terminate(), 'ended'", "ended");
@@ -511,7 +577,12 @@ test "a process waits ready for the next tab, and one that was killed as it wait
         // The devtools thread has heard by now that the tab was made, and has nothing to do.
         (try send(fixture.client, "Browser.getVersion", "{}", "")).deinit();
         const ready = fixture.server.ready.?.process;
-        if (killed) platform.killPageProcess(ready);
+        if (killed) {
+            platform.killPageProcess(ready);
+            // It goes a little later: its end of the channel is closed then. (One that is killed as it is taken is a page that crashed.)
+            var nothing: [1]u8 = undefined;
+            _ = platform.pageChannelRead(fixture.server.ready.?.channel.stream, &nothing) catch {};
+        }
         const next = try Tab.open(fixture.client, testing.allocator);
         defer next.deinit();
         try next.expect(fixture.client, "String(6 * 7)", "42");
@@ -575,4 +646,29 @@ test "a page's process is killed: its client hears it, and the other page, its c
     try third.expect(fixture.client, "String(6 * 7)", "42");
     (try send(fixture.client, "Page.reload", "{}", one.session)).deinit();
     try one.expect(fixture.client, "String(1 + 1)", "2");
+}
+
+test "a navigation that a page's process had not answered as it was killed is carried out by the next one" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const fixture = try Fixture.start(testing.allocator);
+    defer fixture.stop();
+    const client = fixture.client;
+    const tab = try Tab.open(client, testing.allocator);
+    defer tab.deinit();
+    // Its thread stands in a script, and takes nothing more of what it is told.
+    var buffer: [256]u8 = undefined;
+    try client.sendText(try tab.commandText(&buffer, 9001, "Runtime.evaluate", "{\"expression\":\"while (true);\"}"));
+    try client.sendText(try tab.commandText(&buffer, 9002, "Page.navigate", "{\"url\":\"data:text/html,<title>again</title>\"}"));
+    // The browser has handed both on once it answers this.
+    (try send(client, "Browser.getVersion", "{}", "")).deinit();
+    platform.killPageProcess(try processOf(fixture.server, tab.target));
+
+    const navigated = try client.answerTo(9002);
+    defer navigated.deinit();
+    try testing.expect(cdp.stringAt(navigated.value, "result.frameId") != null);
+    try tab.expect(client, loaded ++ "document.title)", "again");
+    // The script that it stood in has gone with it.
+    const script = try client.answerTo(9001);
+    defer script.deinit();
+    try testing.expectEqualStrings("Target crashed", cdp.stringAt(script.value, "error.message").?);
 }

@@ -57,6 +57,7 @@ const worker_session = @import("worker_session.zig");
 const BrowserSide = browser_side.BrowserSide;
 const remote_renderer = @import("remote_renderer.zig");
 const RemoteRenderer = remote_renderer.RemoteRenderer;
+const WorkerProcesses = @import("html").worker_processes.WorkerProcesses;
 const messages = @import("renderer_messages.zig");
 
 /// The Fetch commands the devtools thread answers (dispatch.zig's handler
@@ -985,6 +986,7 @@ pub const Server = struct {
         const tells_log = is_default and self.options.log != null;
         const profile = config.profile.?;
         try profile.configureForProcesses(config);
+        (try profile.scope.of(WorkerProcesses)).setMaker(.{ .context = self, .start = WorkersTask.start, .end = WorkersTask.end });
         const settings: remote_renderer.Settings = .of(&config);
         if (self.ready) |ready| if (try ready.fits(self.allocator, settings)) {
             self.ready = null;
@@ -1050,6 +1052,17 @@ pub const Server = struct {
         return taken;
     }
 
+    /// The browser context whose shared workers' processes `processes` lists. Compared alone: it
+    /// may have gone.
+    fn contextOfWorkers(self: *Server, processes: *const WorkerProcesses) ?*targets.Context {
+        for (self.contexts.items) |c| {
+            if (c.disposed or c.primary != null) continue;
+            const profile = c.profile orelse continue;
+            if (profile.scope.existing(WorkerProcesses) == processes) return c;
+        }
+        return null;
+    }
+
     /// How many renderers a browser context may have (Options.renderer_limit).
     pub fn rendererLimit(self: *const Server) u32 {
         if (self.options.page_processes != null) return host_bridge.RendererPool.processLimitOf(self.options.renderer_limit);
@@ -1085,7 +1098,7 @@ pub const Server = struct {
         for (self.contexts.items) |c| {
             // A crashed renderer takes no tab (GH #418), as Chrome places a
             // new tab in a live process; nor one that ended (GH #196).
-            if (c.disposed or c.crashed or c.retired or c.group() != context) continue;
+            if (c.disposed or c.crashed or c.retired or c.workers != 0 or c.group() != context) continue;
             var count: u32 = 0;
             for (self.target_list.items) |t| {
                 if (t.context == c and t.type == .page) count += 1;
@@ -1095,15 +1108,18 @@ pub const Server = struct {
         }
         return switch (host_bridge.RendererPool.place(tabs.items, context.limit)) {
             .renderer => |i| renderers.items[i],
-            // A renderer of the context that ended with its last tab starts
-            // again first (its record kept): else a new one.
-            .new => for (self.contexts.items) |c| {
-                if (c.retired and !c.disposed and c.group() == context) {
-                    try self.reviveRenderer(c);
-                    break c;
-                }
-            } else self.startRenderer(context),
+            .new => self.anotherRenderer(context),
         };
+    }
+
+    /// One of `context`'s that has no tab: a renderer that ended with its last tab starts
+    /// again first (its record kept), else a new one.
+    fn anotherRenderer(self: *Server, context: *targets.Context) !*targets.Context {
+        for (self.contexts.items) |c| if (c.retired and !c.disposed and c.group() == context) {
+            try self.reviveRenderer(c);
+            return c;
+        };
+        return self.startRenderer(context);
     }
 
     /// Devtools thread: `context`'s renderer has no target left - no tab,
@@ -1146,6 +1162,8 @@ pub const Server = struct {
     /// Crane has no out-of-process subframe.
     pub fn retireIfUnused(self: *Server, context: *targets.Context) void {
         if (!context.owned or context.disposed or context.crashed or context.retired) return;
+        // (Its last worker's end is not its own: another may be asked for already.)
+        if (context.workers != 0) return;
         if (context.group().profile == null) return;
         if (self.stopping.load(.acquire) or self.ending_pages.load(.acquire)) return;
         for (self.target_list.items) |t| if (t.context == context) return;
@@ -1297,6 +1315,7 @@ pub const Server = struct {
         // Its workers post nothing more, and none is held from now on
         // (ruling cdpworker1-3); the targets below release the ones held.
         context.door.close();
+        if (context.primary == null) if (context.profile) |p| if (p.scope.existing(WorkerProcesses)) |processes| processes.setMaker(null);
         // A context's first renderer: its Profile's workers open nothing
         // from now on (WorkerDoor.installOnProfile).
         if (context.primary == null) if (context.profile) |p| worker_relay.WorkerDoor.uninstallFromProfile(p.scope);
@@ -2598,7 +2617,7 @@ pub const Server = struct {
         // Its answer is awaited on the half's link: a crash of the page
         // leaves it waiting for the tab's reload, as Chrome's pending
         // messages wait (`rendererCrashed`; GH #420).
-        _ = page.link.expect(command.id);
+        if (startsNavigation(command.method)) page.link.expectNavigation(command.id, raw) else _ = page.link.expect(command.id);
         // A navigation the browser starts goes between tasks (GH #220):
         // Chrome's browser process answers these without the renderer.
         const posted = if (startsNavigation(command.method))
@@ -2810,7 +2829,27 @@ pub const Server = struct {
     fn rendererCrashed(self: *Server, context: *targets.Context, keep: ?*browser_side.CrashKeep) void {
         defer if (keep) |k| k.destroy();
         if (context.crashed) return;
+        // A process of shared workers has no tab that comes back: its record is the next one's.
+        if (context.workers != 0) {
+            context.workers = 0;
+            context.retired = true;
+            return;
+        }
         context.crashed = true;
+        // A navigation that had not reached the page, or had no answer yet: Chrome's
+        // browser carries it out, whatever becomes of the page (page_handler.cc
+        // PageHandler::Navigate). Once: the second time it waits with the rest.
+        var again: std.ArrayListUnmanaged(struct { connection: u32, raw: []u8 }) = .empty;
+        defer {
+            for (again.items) |command| {
+                defer self.allocator.free(command.raw);
+                for (self.connections.items) |c| if (c.id == command.connection) {
+                    self.handleMessage(c, command.raw);
+                    break;
+                };
+            }
+            again.deinit(self.allocator);
+        }
         downloads_domain.rendererGone(self, context);
         // What the browser keeps of the renderer (GH #420): the cookies on
         // the renderer's record, each tab's history and window on its target.
@@ -2850,7 +2889,10 @@ pub const Server = struct {
             }
             for (self.sessions.items) |s| {
                 if (s.target != t) continue;
-                if (s.page) |page| page.link.takeExpected(self.allocator, &s.crash_held) catch {};
+                if (s.page) |page| {
+                    while (page.link.takeNavigation()) |raw| again.append(self.allocator, .{ .connection = s.connection_id, .raw = raw }) catch self.allocator.free(raw);
+                    page.link.takeExpected(self.allocator, &s.crash_held) catch {};
+                }
                 s.emit(protocol.Inspector.targetCrashed, .{});
                 s.crash_told = true;
             }
@@ -3839,6 +3881,46 @@ const WorkerEventTask = struct {
     /// Not handled (the inbox closed): a hold no session took is released.
     pub fn drop(self: *WorkerEventTask, allocator: Allocator) void {
         self.event.drop(allocator);
+    }
+};
+
+/// A site's shared workers want a process of their own, or need theirs no more
+/// (html.worker_processes, GitHub #691).
+const WorkersTask = struct {
+    /// Compared alone (Server.contextOfWorkers).
+    processes: *WorkerProcesses,
+    home: u64,
+    what: enum { start, end },
+
+    fn start(context: *anyopaque, processes: *WorkerProcesses, home: u64) void {
+        const server: *Server = @ptrCast(@alignCast(context));
+        _ = server.postTask(WorkersTask, .{ .processes = processes, .home = home, .what = .start });
+    }
+
+    fn end(context: *anyopaque, processes: *WorkerProcesses, home: u64) void {
+        const server: *Server = @ptrCast(@alignCast(context));
+        _ = server.postTask(WorkersTask, .{ .processes = processes, .home = home, .what = .end });
+    }
+
+    fn run(self: *WorkersTask, server: *Server) void {
+        const context = server.contextOfWorkers(self.processes) orelse return;
+        switch (self.what) {
+            .start => {
+                const renderer = server.anotherRenderer(context) catch |err| {
+                    log.warn("devtools: no process for a site's shared workers: {t}", .{err});
+                    return self.processes.failed(self.home);
+                };
+                renderer.workers = self.home;
+                if (!renderer.side.remote.?.beWorkersHome(self.home)) letGo(server, renderer);
+                server.keepOneReady();
+            },
+            .end => for (server.contexts.items) |c| if (c.workers == self.home and c.group() == context) return letGo(server, c),
+        }
+    }
+
+    fn letGo(server: *Server, renderer: *targets.Context) void {
+        renderer.workers = 0;
+        server.retireIfUnused(renderer);
     }
 };
 

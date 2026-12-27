@@ -463,7 +463,7 @@ const RendererProcess = struct {
             .tab_destroyed => |e| self.tell(.{ .tab_destroyed = e.tab }),
             .navigated => |e| {
                 defer side.allocator.free(e.url);
-                self.tell(.{ .navigated = .{ .navigable = e.navigable, .url = e.url, .cross_document = e.cross_document } });
+                self.tell(.{ .navigated = .{ .navigable = e.navigable, .url = e.url, .cross_document = e.cross_document, .group = e.group } });
             },
             .title_changed => |e| {
                 defer side.allocator.free(e.title);

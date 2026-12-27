@@ -95,6 +95,18 @@ pub const SharedWorkerManager = struct {
     /// Browser, its end reaching its creator's loop, its extended lifetime
     /// timed there.
     home: ?Home = null,
+    /// Where each page has a process of its own (GitHub #691): the pages of
+    /// this one ask there for their shared workers, and are in the owner sets
+    /// of a manager in another process.
+    away: ?Away = null,
+    /// The owners here are Documents of other processes, whose pages are given
+    /// up there: this says so to theirs. Any thread.
+    owners_elsewhere: ?struct {
+        context: *anyopaque,
+        /// The pages of `owners`, which are not to be shown again, for
+        /// `reason`.
+        evict: *const fn (context: *anyopaque, owners: []const *const anyopaque, reason: @import("dom").bfcache.Reason) void,
+    } = null,
     /// Protects `entries` and every entry's `owners`. Never held across a
     /// link's terminate or a post.
     mutex: std.Io.Mutex = .init,
@@ -117,6 +129,27 @@ pub const SharedWorkerManager = struct {
         /// The Profile thread's loop. BORROWED; each link retains it.
         sink: *runtime.TaskSink,
         timers: Timers,
+    };
+
+    /// The asking end of `away` (shared_workers_away.zig), on the thread that
+    /// this manager's steps run on.
+    pub const Away = struct {
+        context: *anyopaque,
+        /// The constructor's step 11 for `ask`'s SharedWorker, elsewhere. True:
+        /// it hears later how its worker's start ends. False: `error` is to be
+        /// fired at it.
+        connect: *const fn (context: *anyopaque, ask: *@import("worker_host.zig").SharedAsk) bool,
+        /// The Document of `realm`, which may have asked, is as `state` says.
+        owner: *const fn (context: *anyopaque, realm: *const anyopaque, state: OwnerState) void,
+    };
+
+    pub const OwnerState = enum {
+        /// Its destruction (`removeOwner`).
+        gone,
+        /// The back/forward cache has it (`ownerInactive`), and has it no more
+        /// (`ownerActive`).
+        stored,
+        restored,
     };
 
     /// Timers of the home's thread (the Profile thread's: browser
