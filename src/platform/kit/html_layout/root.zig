@@ -1119,9 +1119,8 @@ pub const Layout = struct {
 
     /// Protocol 6.9 textBoxes.
     pub fn textBoxes(self: *Layout, document: LayoutNode, node: LayoutNode, allocator: Allocator) platform.Error![]platform.TextBox {
-        const doc, const asked = self.boxOf(document, node) orelse return allocator.alloc(platform.TextBox, 0);
+        const doc, const index = self.boxOf(document, node) orelse return allocator.alloc(platform.TextBox, 0);
         const src = self.source orelse return allocator.alloc(platform.TextBox, 0);
-        const index = doc.tree.textOn(asked) orelse return allocator.alloc(platform.TextBox, 0);
         const frame = self.frameOf(document, doc);
         defer _ = doc.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
         const page: page_text.Asked = .{ .tree = &doc.tree, .frame = frame, .reader = .{ .source = src, .scratch = doc.scratch.allocator() } };
@@ -1585,6 +1584,7 @@ test {
     _ = @import("foreign.zig");
     _ = @import("ratio_test.zig");
     _ = @import("alternative_test.zig");
+    _ = @import("pictures_test.zig");
     _ = @import("floats_test.zig");
     _ = @import("heights_test.zig");
     _ = @import("breaks_test.zig");

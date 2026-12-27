@@ -912,6 +912,8 @@ const Breaker = struct {
     /// It is a list item with nothing but lines in it: its marker is on the first,
     /// which is one for that (GitHub #1156).
     marked: bool = false,
+    /// What the pictures of a marker beside it make of its first line.
+    marker: ?box_tree.Marker = null,
     /// There is a block between its lines.
     has_block: bool = false,
     /// The inline boxes open at the end of the lines so far.
@@ -958,6 +960,7 @@ const Breaker = struct {
             .wraps = style.text_wrap_mode == .wrap,
             .from_right = style.direction == .rtl,
             .marked = block.hasMarker(style) and !collector.has_block,
+            .marker = tree.markerOn(index),
             .has_block = collector.has_block,
             .indent = indentOf(tree, index, collector.container_width),
             .stack = .{ .at_top = !top_separated },
@@ -1680,7 +1683,13 @@ const Breaker = struct {
             // Inline boxes still open from earlier lines are on this one too.
             for (self.open.items) |b| try self.countBox(&extent, b);
         }
-        var visible = self.marked and self.lines.items.len == 0 and !line.emptied;
+        const is_first = self.lines.items.len == 0 and !line.emptied;
+        var visible = self.marked and is_first;
+        if (is_first) if (self.marker) |marker| {
+            extent.above = @max(extent.above, marker.above);
+            extent.below = @max(extent.below, marker.below);
+            visible = true;
+        };
         for (on_line) |*p| {
             switch (p.kind) {
                 .open => try self.open.append(self.allocator, p.box),
