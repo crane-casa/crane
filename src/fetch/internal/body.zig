@@ -12,6 +12,7 @@
 //! This is the internal representation - the Body mixin (exposed to JS) wraps this.
 
 const std = @import("std");
+const infra = @import("infra");
 const Allocator = std.mem.Allocator;
 const network = @import("../network/root.zig");
 const StreamingSource = network.StreamingSource;
@@ -324,7 +325,7 @@ pub const Body = struct {
             relay.cancel();
             relay.release();
         }
-        self.data.deinit(self.allocator);
+        infra.bytes.freePayload(self.allocator, self.data.allocatedSlice());
         self.allocator.destroy(self);
     }
 

@@ -397,7 +397,7 @@ pub const BodyPipe = struct {
         const source = self.source;
         self.consumer = null;
         source.detachBranch(self);
-        self.buffered.deinit(self.allocator);
+        infra.bytes.freePayload(self.allocator, self.buffered.allocatedSlice());
         self.allocator.destroy(self);
         // The reader that held it back may be the one that went.
         if (source.branches.items.len > 0) source.goOnIfCaughtUp();
