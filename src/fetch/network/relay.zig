@@ -39,6 +39,8 @@ const FromPage = messages.FromPage;
 const FromBrowser = messages.FromBrowser;
 const sockets = @import("sockets.zig");
 const RelayedSocket = sockets.RelayedSocket;
+const CookieJar = @import("cookiestore").CookieJar;
+const cookies = @import("../algorithms/cookies.zig");
 
 const log = std.log.scoped(.network_relay);
 
@@ -64,6 +66,8 @@ pub const NetworkRelay = struct {
     refs: std.atomic.Value(u32) = .init(1),
     /// BORROWED: the page's browser context's, there after every relay.
     context: *NetworkContext,
+    /// The page's browser context's. BORROWED, as `context`. Null: it has no cookies.
+    jar: ?*CookieJar,
     channel: *ipc.Channel,
     mutex: std.Io.Mutex = .init,
     /// Under `mutex`: where the network thread finds this relay. Null once the page's
@@ -96,14 +100,14 @@ pub const NetworkRelay = struct {
     };
 
     /// For the page's process at the other end of `channel`, on the network of
-    /// `context`. Before the channel runs. It is let go (`release`) once the channel
+    /// `context` and with the cookies of `jar`. Before the channel runs. It is let go (`release`) once the channel
     /// runs no more.
-    pub fn create(context: *NetworkContext, channel: *ipc.Channel) Allocator.Error!*NetworkRelay {
+    pub fn create(context: *NetworkContext, jar: ?*CookieJar, channel: *ipc.Channel) Allocator.Error!*NetworkRelay {
         const allocator = context.allocator;
         const self = try allocator.create(NetworkRelay);
         errdefer allocator.destroy(self);
         const port = try Port.create(allocator);
-        self.* = .{ .allocator = allocator, .context = context, .channel = channel.retain(), .port = port, .arena = .init(allocator) };
+        self.* = .{ .allocator = allocator, .context = context, .jar = jar, .channel = channel.retain(), .port = port, .arena = .init(allocator) };
         port.taker = .{ .context = self.ref(), .take = take, .release = letGo };
         channel.listen(.network, .{ .context = self, .heard = heard, .over = over });
         return self;
@@ -341,7 +345,37 @@ pub const NetworkRelay = struct {
     /// `request`, which may be sent, goes out.
     fn begin(self: *NetworkRelay, id: messages.Id, request: *const NetworkRequest) void {
         const route = self.context.routeFor(request.url);
-        self.send(id, request, &route, null) catch |err| self.sayEnd(id, err, .{});
+        const whole = self.withCookies(request) catch return self.sayEnd(id, NetworkError.OutOfMemory, .{});
+        self.send(id, &whole, &route, null) catch |err| self.sayEnd(id, err, .{});
+    }
+
+    /// `request` with the cookies that the jar has for it, in the message's memory.
+    fn withCookies(self: *NetworkRelay, request: *const NetworkRequest) !NetworkRequest {
+        const facts = request.cookies orelse return request.*;
+        const arena = self.arena.allocator();
+        const value = if (self.jar) |jar| try cookies.headerOf(arena, jar, &facts, request.url) else null;
+        var headers: std.ArrayList(NetworkRequest.Header) = try .initCapacity(arena, request.headers.len);
+        for (request.headers) |header| {
+            if (!std.ascii.eqlIgnoreCase(header.name, "Cookie")) headers.appendAssumeCapacity(header) else if (value) |its| headers.appendAssumeCapacity(.{ .name = header.name, .value = its });
+        }
+        var whole = request.*;
+        whole.headers = headers.items;
+        return whole;
+    }
+
+    /// The cookies of the answer to `ex` go into the jar, and none of them to the page: its
+    /// process has no use for them, and one that script may not see is among them.
+    fn keepCookies(self: *NetworkRelay, ex: *const Exchange, response: *const NetworkResponse) []const NetworkResponse.Header {
+        if (ex.facts) |facts| if (self.jar) |jar| cookies.storeFrom(self.allocator, jar, &facts.its, response.headers) catch |err| {
+            log.warn("a response's cookies were not stored: {s}", .{@errorName(err)});
+        };
+        var kept: usize = 0;
+        for (response.headers) |*header| {
+            if (std.ascii.eqlIgnoreCase(header.name, "Set-Cookie")) continue;
+            std.mem.swap(NetworkResponse.Header, &response.headers[kept], header);
+            kept += 1;
+        }
+        return response.headers[0..kept];
     }
 
     /// Start the transfer `id`. `again`: what is kept of the request for another go,
@@ -363,6 +397,7 @@ pub const NetworkRelay = struct {
         defer port.release();
         const ex = try Exchange.of(thread, transfer, port, request, route, true);
         defer ex.release();
+        if (request.cookies) |*facts| ex.facts = Exchange.Facts.of(self.allocator, facts) catch return NetworkError.OutOfMemory;
         ex.id = id;
         ex.keepalive = request.keepalive and (if (request.body) |body| body.len else 0) <= kept_body;
         ex.by_proxy = if (route.proxy) |proxy| proxy.url.len != 0 else false;
@@ -409,6 +444,7 @@ pub const NetworkRelay = struct {
         const headers = try arena.alloc(messages.Request.Header, request.headers.len);
         for (request.headers, headers) |header, *to| to.* = .{ .name = try arena.dupe(u8, header.name), .value = try arena.dupe(u8, header.value) };
         copy.headers = headers;
+        if (request.cookies) |*facts| copy.cookies = try facts.copy(arena);
         return copy;
     }
 
@@ -466,7 +502,13 @@ pub const NetworkRelay = struct {
             var its = response;
             defer its.deinit();
             ex.head_said = true;
-            if (is_wanted) self.say(.{ .head = .{ .id = ex.id, .head = .of(&its) } });
+            // Before the page hears of it: its script may ask for them at once.
+            const headers = self.keepCookies(ex, &its);
+            if (is_wanted) {
+                var said: messages.Head = .of(&its);
+                said.headers = headers;
+                self.say(.{ .head = .{ .id = ex.id, .head = said } });
+            }
             // Nobody reads the answer to what a page left behind.
             if (self.is_over.load(.acquire)) {
                 lock(&ex.mutex);
@@ -537,6 +579,7 @@ pub fn refusal(request: *const messages.Request, body_len: usize) ?[]const u8 {
     for (request.headers) |header| {
         if (!messages.isToken(header.name)) return "a header's name that is none";
         for (header.value) |byte| if (byte == 0 or byte == '\r' or byte == '\n') return "a header's value that has another line";
+        if (std.ascii.eqlIgnoreCase(header.name, "cookie") and request.cookies == null and !request.cookie_given) return "cookies, which it has none of";
         for (unsafe_headers) |name| if (std.ascii.eqlIgnoreCase(header.name, name)) return "a header that is the network's";
         if (std.ascii.eqlIgnoreCase(header.name, "connection") and !std.ascii.eqlIgnoreCase(header.value, "keep-alive")) return "a header that is the network's";
         if (std.ascii.eqlIgnoreCase(header.name, "content-length")) {

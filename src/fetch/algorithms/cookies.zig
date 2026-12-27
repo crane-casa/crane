@@ -8,6 +8,11 @@
 //! with no jar is one the user agent is "configured to disable cookies for":
 //! it neither sends nor stores any.
 //!
+//! A page's process has no cookies: what decides which of them go with a request, and
+//! which of its response's are kept, goes with the request to the browser's (`Facts`;
+//! network/relay.zig, GitHub #691), which has the jar and does both. No
+//! cookie that script may not see (HttpOnly) is ever in a page's process so.
+//!
 //! Spec: https://fetch.spec.whatwg.org/#cookie-header
 
 const std = @import("std");
@@ -15,6 +20,67 @@ const Allocator = std.mem.Allocator;
 const cookiestore = @import("cookiestore");
 const InternalRequest = @import("../internal/request.zig").InternalRequest;
 const HeaderList = @import("../internal/header_list.zig").HeaderList;
+
+/// What the cookies of a request go by, beside its URL: plain data, as the request says
+/// it. BORROWED from the request.
+pub const Facts = struct {
+    is_top_level_navigation: bool,
+    client_has_cross_site_ancestor: bool,
+    /// The origin that a comparison of sites starts from (`sameSiteMode`).
+    initiator: []const u8,
+    /// Its URL list, the current one last; and whether another site's was in it
+    /// before those.
+    url_list: []const []const u8,
+    dropped_cross_site: bool,
+    method: []const u8,
+    /// The site at the top that it is made below (its network partition key).
+    top_level_site: ?[]const u8,
+
+    pub fn of(request: *const InternalRequest) Facts {
+        return .{
+            .is_top_level_navigation = isTopLevelNavigation(request),
+            .client_has_cross_site_ancestor = request.client_has_cross_site_ancestor,
+            .initiator = request.top_level_navigation_initiator_origin orelse switch (request.origin) {
+                .origin => |origin| origin,
+                // A user-agent request without a client starts at its own site.
+                .client => request.getUrl(),
+            },
+            .url_list = request.url_list.items,
+            .dropped_cross_site = request.dropped_urls_site == .cross_site,
+            .method = request.method,
+            .top_level_site = request.network_partition_key,
+        };
+    }
+
+    fn currentUrl(self: *const Facts) []const u8 {
+        return self.url_list[self.url_list.len - 1];
+    }
+
+    /// OWNED by `arena`.
+    pub fn copy(self: *const Facts, arena: Allocator) Allocator.Error!Facts {
+        var its = self.*;
+        its.initiator = try arena.dupe(u8, self.initiator);
+        its.method = try arena.dupe(u8, self.method);
+        if (self.top_level_site) |site| its.top_level_site = try arena.dupe(u8, site);
+        const list = try arena.alloc([]const u8, self.url_list.len);
+        for (self.url_list, list) |url, *to| to.* = try arena.dupe(u8, url);
+        its.url_list = list;
+        return its;
+    }
+
+    /// (messages.zig: a page's process says it.)
+    pub fn wireCheck(self: *const Facts) bool {
+        return self.url_list.len != 0;
+    }
+};
+
+/// The facts that go to the browser's process with `request`, where it has the network
+/// and the jar: null in one process, and for a request that has no cookies.
+pub fn factsFor(request: *const InternalRequest) ?Facts {
+    const network = request.network orelse return null;
+    if (network.channel == null or request.cookie_jar == null) return null;
+    return .of(request);
+}
 
 /// Fetch "append a request `Cookie` header" for `request`: the value to
 /// append, or null when there is nothing to send. OWNED.
@@ -27,12 +93,17 @@ pub fn requestCookieHeader(allocator: Allocator, request: *const InternalRequest
 pub fn requestCookieHeaderTo(allocator: Allocator, request: *const InternalRequest, sent_url: []const u8) !?[]const u8 {
     // 1. If the user agent is configured to disable cookies for request,
     //    then it should return.
-    const jar = request.cookie_jar orelse return null;
+    return headerOf(allocator, request.cookie_jar orelse return null, &.of(request), sent_url);
+}
+
+/// `requestCookieHeader`'s steps from 2 on, for a request of which `facts` are true, sent to
+/// `sent_url`.
+pub fn headerOf(allocator: Allocator, jar: *cookiestore.CookieJar, facts: *const Facts, sent_url: []const u8) !?[]const u8 {
     const url = RequestUrl.of(sent_url) orelse return null;
     if (!cookiestore.http_integration.hasCookiesForHost(jar, url.host)) return null;
     // 2. Let sameSite be the result of determining the same-site mode for
     //    request.
-    const same_site = try sameSiteMode(allocator, request);
+    const same_site = try sameSiteMode(allocator, facts);
     // 3. Let isSecure be true if request's current URL's scheme is "https" -
     //    deviation: true when the URL is potentially trustworthy, loopback
     //    http included, as all three browsers deem it (golden rule 2;
@@ -42,7 +113,7 @@ pub fn requestCookieHeaderTo(allocator: Allocator, request: *const InternalReque
     //    isSecure, request's current URL's host and path, httpOnlyAllowed,
     //    and sameSite.
     // Those of request's partition among them (CHIPS 2.5), where the host has any that is partitioned.
-    var partition = if (cookiestore.http_integration.hasPartitionedCookiesForHost(jar, url.host)) try partitionOf(allocator, request) else null;
+    var partition = if (cookiestore.http_integration.hasPartitionedCookiesForHost(jar, url.host)) try partitionBy(allocator, facts) else null;
     defer if (partition) |*own| own.deinit();
     // 6-7. If cookies is empty, return; otherwise serialize them.
     const value = try cookiestore.http_integration.generateCookieHeader(allocator, jar, .{
@@ -67,9 +138,15 @@ pub fn storeResponseCookies(allocator: Allocator, request: *const InternalReques
     // 1. If the user agent is configured to disable cookies for request,
     //    then it should return.
     const jar = request.cookie_jar orelse return;
-    const url = RequestUrl.of(request.currentUrl()) orelse return;
     // No cookie to store: avoid a site/PSL comparison on ordinary responses.
     if (!headers.contains("Set-Cookie")) return;
+    return storeFrom(allocator, jar, &.of(request), headers.iterator());
+}
+
+/// `storeResponseCookies`'s steps from 2 on, for the response to a request of which
+/// `facts` are true; `headers` are its fields, each with a `name` and a `value`.
+pub fn storeFrom(allocator: Allocator, jar: *cookiestore.CookieJar, facts: *const Facts, headers: anytype) !void {
+    const url = RequestUrl.of(facts.currentUrl()) orelse return;
     // 2. allowNonHostOnlyCookieForPublicSuffix is false.
     // 3. isSecure: request's current URL's scheme is "https" - deviation:
     //    a potentially trustworthy URL, as in requestCookieHeader step 3.
@@ -77,20 +154,20 @@ pub fn storeResponseCookies(allocator: Allocator, request: *const InternalReques
     // RFC 6265bis 5.7 step 18.3: a top-level navigation's response may
     // create every SameSite kind even when its request could not send it.
     // Chromium ComputeSameSiteContextForResponse does the same (Q6).
-    const top_level = isTopLevelNavigation(request);
+    const top_level = facts.is_top_level_navigation;
     // Where a cookie that says Partitioned goes (CHIPS 2.3): a comparison of sites, which few responses need.
     var partition: ?cookiestore.PartitionKey = null;
     defer if (partition) |*own| own.deinit();
-    for (headers.iterator()) |header| {
+    for (headers) |header| {
         if (!std.ascii.eqlIgnoreCase(header.name, "Set-Cookie") or std.ascii.findIgnoreCase(header.value, "partitioned") == null) continue;
-        partition = try partitionOf(allocator, request);
+        partition = try partitionBy(allocator, facts);
         break;
     }
     const options: cookiestore.StoreOptions = .{
         .is_secure = url.secure,
         .host = url.host,
         .http_only_allowed = true,
-        .same_site_strict_or_lax_allowed = top_level or try sameSiteMode(allocator, request) == .strict_or_less,
+        .same_site_strict_or_lax_allowed = top_level or try sameSiteMode(allocator, facts) == .strict_or_less,
         .partition = partition,
         // The stored cookie's source scheme and port: the response's URL,
         // as Chromium's CanonicalCookie::Create records them.
@@ -102,7 +179,7 @@ pub fn storeResponseCookies(allocator: Allocator, request: *const InternalReques
     //         request's current URL's host and path;
     //    6.3. garbage collect cookies for the host - the jar does, as it
     //         stores.
-    for (headers.iterator()) |header| {
+    for (headers) |header| {
         if (!std.ascii.eqlIgnoreCase(header.name, "Set-Cookie")) continue;
         _ = try cookiestore.http_integration.parseAndStoreCookie(allocator, jar, header.value, url.path, options);
     }
@@ -111,8 +188,12 @@ pub fn storeResponseCookies(allocator: Allocator, request: *const InternalReques
 /// The partition of `request`'s cookies: of the site at the top that it is made below (`network_partition_key`), and whether its client, or its
 /// own URL, is of another. A page that is navigated to is at the top itself, whoever goes there. The key OWNS its site where it had to make one.
 pub fn partitionOf(allocator: Allocator, request: *const InternalRequest) !?cookiestore.PartitionKey {
-    const url = request.currentUrl();
-    if (!isTopLevelNavigation(request)) return cookiestore.partitionOf(allocator, request.network_partition_key, url, request.client_has_cross_site_ancestor);
+    return partitionBy(allocator, &.of(request));
+}
+
+fn partitionBy(allocator: Allocator, facts: *const Facts) !?cookiestore.PartitionKey {
+    const url = facts.currentUrl();
+    if (!facts.is_top_level_navigation) return cookiestore.partitionOf(allocator, facts.top_level_site, url, facts.client_has_cross_site_ancestor);
     return .{ .top_level_site = (try cookiestore.siteOf(allocator, url)) orelse return null, .allocator = allocator };
 }
 
@@ -140,8 +221,8 @@ fn isTopLevelNavigation(request: *const InternalRequest) bool {
 /// Keep site and navigation separate, as Chromium does in
 /// ComputeSameSiteContextForRequest:
 /// https://github.com/chromium/chromium/blob/main/net/cookies/cookie_util.cc
-fn sameSiteMode(allocator: Allocator, request: *const InternalRequest) !cookiestore.SameSiteMode {
-    const top_level = isTopLevelNavigation(request);
+fn sameSiteMode(allocator: Allocator, facts: *const Facts) !cookiestore.SameSiteMode {
+    const top_level = facts.is_top_level_navigation;
     // Fetch step 4: "If request's client's has cross-site ancestor is true,
     // then return "unset-or-less"" - RFC 6265bis 5.2: such a client's "site
     // for cookies" (5.2.1) is an opaque origin, same-site with no URL, so its
@@ -179,15 +260,10 @@ fn sameSiteMode(allocator: Allocator, request: *const InternalRequest) !cookiest
     // for cookies is its URL's own - Chromium's main-frame navigation, which
     // ComputeSameSiteContext makes SAME_SITE_STRICT for a same-site initiator
     // whatever the initiator's ancestors.
-    if (!top_level and request.client_has_cross_site_ancestor) return .none;
-    const origin = request.top_level_navigation_initiator_origin orelse switch (request.origin) {
-        .origin => |origin| origin,
-        // A user-agent request without a client starts at its own site.
-        .client => request.getUrl(),
-    };
-    var sites = cookiestore.SiteComparison.init(allocator, origin);
+    if (!top_level and facts.client_has_cross_site_ancestor) return .none;
+    var sites = cookiestore.SiteComparison.init(allocator, facts.initiator);
     defer sites.deinit();
-    var same_site = try sites.matches(request.currentUrl());
+    var same_site = try sites.matches(facts.currentUrl());
     // Fetch same-site mode step 5 / request redirect-taint:
     // https://fetch.spec.whatwg.org/#concept-request-tainted-origin
     // Preserve the origin-based site guard across the URL list. Browser
@@ -195,7 +271,7 @@ fn sameSiteMode(allocator: Allocator, request: *const InternalRequest) !cookiest
     // evidence for a redirect exception); do not infer unreported results.
     if (same_site) {
         // currentUrl is the last entry, already checked above.
-        for (request.url_list.items[0 .. request.url_list.items.len - 1]) |url| {
+        for (facts.url_list[0 .. facts.url_list.len - 1]) |url| {
             if (!try sites.matches(url)) {
                 same_site = false;
                 break;
@@ -208,14 +284,14 @@ fn sameSiteMode(allocator: Allocator, request: *const InternalRequest) !cookiest
         // fetch(event.request) after a cross-site redirect sends no Strict
         // cookies (same-site-cookies.https.html's "... with passthrough /
         // navpreload and cross-site redirect").
-        if (request.dropped_urls_site == .cross_site) same_site = false;
+        if (facts.dropped_cross_site) same_site = false;
     }
     if (same_site) return .strict_or_less;
     if (top_level) {
         // RFC 6265bis 5.8.3 step 3: safe top-level navigation permits Lax
         // and Default. 5.6.7.2 permits recent Default on unsafe navigation;
         // all three browsers send it on form-post-blank (Q6).
-        const method = request.method;
+        const method = facts.method;
         if (std.mem.eql(u8, method, "GET") or std.mem.eql(u8, method, "HEAD") or
             std.mem.eql(u8, method, "OPTIONS") or std.mem.eql(u8, method, "TRACE")) return .lax_or_less;
         return .lax_allowing_unsafe;
@@ -224,6 +300,74 @@ fn sameSiteMode(allocator: Allocator, request: *const InternalRequest) !cookiest
     // Firefox/Safari third-party blocking is a separate Browser privacy
     // policy, not a different SameSite rule; add no policy state here.
     return .none;
+}
+
+/// What the cookies of a WebSocket's handshake go by, beside its URL: it is a request
+/// whose credentials mode is "include" (WebSockets 2.2). BORROWED.
+pub const SocketFacts = struct {
+    /// Its client's origin, serialized.
+    origin: ?[]const u8,
+    /// Fetch "determine the same-site mode" step 4: a client with a cross-site
+    /// ancestor makes the handshake cross-site.
+    client_has_cross_site_ancestor: bool,
+    /// The site at the top of the client's.
+    top_level_site: ?[]const u8,
+
+    fn isSameSite(self: *const SocketFacts, allocator: Allocator, url: []const u8) !bool {
+        return !self.client_has_cross_site_ancestor and try cookiestore.websocketSameSite(allocator, self.origin, url);
+    }
+
+    fn partition(self: *const SocketFacts, allocator: Allocator, url: []const u8) !?cookiestore.PartitionKey {
+        return cookiestore.partitionOf(allocator, self.top_level_site, url, self.client_has_cross_site_ancestor);
+    }
+
+    /// OWNED by `arena`.
+    pub fn copy(self: *const SocketFacts, arena: Allocator) Allocator.Error!SocketFacts {
+        var its = self.*;
+        if (self.origin) |origin| its.origin = try arena.dupe(u8, origin);
+        if (self.top_level_site) |site| its.top_level_site = try arena.dupe(u8, site);
+        return its;
+    }
+};
+
+/// Fetch "append a request `Cookie` header" for the handshake of the socket `socket_url`: the value, or
+/// null when there is none to send. OWNED.
+pub fn socketHeaderOf(allocator: Allocator, jar: *cookiestore.CookieJar, facts: *const SocketFacts, socket_url: []const u8) !?[]u8 {
+    const url = RequestUrl.of(socket_url) orelse return null;
+    if (!cookiestore.http_integration.hasCookiesForHost(jar, url.host)) return null;
+    const same_site = try facts.isSameSite(allocator, socket_url);
+    const value = try cookiestore.http_integration.generateCookieHeader(allocator, jar, .{
+        .host = url.host,
+        .path = url.path,
+        .is_http = true,
+        .is_secure = url.secure,
+        // A handshake is a subresource, never a top-level navigation.
+        // A cross-site handshake sends only SameSite=None cookies: a cookie
+        // without SameSite is Lax (Lax-by-default, the user's ruling 2026-10-20).
+        .same_site = if (same_site) .strict_or_less else .none,
+        .partition_key = try facts.partition(allocator, socket_url),
+    });
+    if (value.len == 0) {
+        allocator.free(value);
+        return null;
+    }
+    return value;
+}
+
+/// The cookies of the answer to that handshake, which Fetch stores even when the handshake
+/// fails. `value`: one `Set-Cookie`.
+pub fn storeSocketCookie(allocator: Allocator, jar: *cookiestore.CookieJar, facts: *const SocketFacts, socket_url: []const u8, value: []const u8) !void {
+    const url = RequestUrl.of(socket_url) orelse return;
+    _ = try cookiestore.http_integration.parseAndStoreCookie(allocator, jar, value, url.path, .{
+        .is_secure = url.secure,
+        .host = url.host,
+        .http_only_allowed = true,
+        .same_site_strict_or_lax_allowed = try facts.isSameSite(allocator, socket_url),
+        .partition = facts.partition(allocator, socket_url) catch null,
+        // Its source scheme and port: the handshake's URL (ws, wss),
+        // as Chromium's CanonicalCookie::Create records them.
+        .source = url.source(.network),
+    });
 }
 
 const RequestUrl = cookiestore.RequestUrl;

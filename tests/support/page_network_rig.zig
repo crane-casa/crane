@@ -5,15 +5,20 @@ const std = @import("std");
 const testing = std.testing;
 const ipc = @import("ipc");
 const platform = @import("platform");
-const network = @import("fetch").network;
+const fetch = @import("fetch");
+const network = fetch.network;
+const CookieJar = fetch.internal.CookieJar;
 
 pub const Rig = struct {
     /// The browser's: its network context, the one with a network.
     browser: network.NetworkContext,
+    jar: CookieJar,
     browser_end: *ipc.Channel,
     relay: *network.NetworkRelay,
     /// The page's process: its own, which asks.
     page: network.NetworkContext,
+    /// Its jar, which says that a request has cookies and has none itself.
+    no_jar: CookieJar,
     page_end: *ipc.Channel,
     channel: *network.NetworkChannel,
     threads: [2]?std.Thread = @splat(null),
@@ -28,7 +33,11 @@ pub const Rig = struct {
         try self.browser.configure(options);
         self.browser_end = try .create(testing.allocator, ends[0], .browser);
         errdefer self.browser_end.release();
-        self.relay = try .create(&self.browser, self.browser_end);
+        self.jar = .init(testing.allocator);
+        errdefer self.jar.deinit();
+        self.no_jar = .init(testing.allocator);
+        errdefer self.no_jar.deinit();
+        self.relay = try .create(&self.browser, &self.jar, self.browser_end);
         errdefer self.relay.release();
         self.page = .init(testing.allocator);
         errdefer self.page.deinit();
@@ -67,6 +76,8 @@ pub const Rig = struct {
         self.relay.release();
         self.browser_end.release();
         self.browser.deinit();
+        self.jar.deinit();
+        self.no_jar.deinit();
         network.globalCleanup();
     }
 };

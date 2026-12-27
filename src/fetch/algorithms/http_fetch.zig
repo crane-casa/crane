@@ -1744,7 +1744,10 @@ fn httpRequestHeaders(allocator: Allocator, request: *InternalRequest, added: *s
     // 8.21. If includeCredentials is true, then:
     if (httpNetworkFetchUsesCookies(request)) {
         // 8.21.1. Append a request `Cookie` header for httpRequest.
-        if (!has(given, "Cookie")) if (try cookies.requestCookieHeader(allocator, request)) |value| {
+        //         (In a page's process the browser's fills it in.)
+        if (!has(given, "Cookie")) if (cookies.factsFor(request) != null) {
+            try addHeader(allocator, added, "Cookie", "");
+        } else if (try cookies.requestCookieHeader(allocator, request)) |value| {
             added.append(allocator, .{ .name = "Cookie", .value = value }) catch |err| {
                 allocator.free(value);
                 return err;
@@ -2389,6 +2392,7 @@ fn buildNetworkRequest(allocator: Allocator, request: *InternalRequest, added: [
         },
         .verbose = false,
         .owned_values = owned_values,
+        .cookies = if (httpNetworkFetchUsesCookies(request) and !has(clientHeaders(request), "Cookie")) cookies.factsFor(request) else null,
         .cookie_given = has(clientHeaders(request), "Cookie"),
     };
 }

@@ -6,7 +6,8 @@ const testing = std.testing;
 const clock = @import("clock");
 const give_up = @import("give_up");
 const ipc = @import("ipc");
-const network = @import("fetch").network;
+const fetch = @import("fetch");
+const network = fetch.network;
 const NetworkRequest = network.NetworkRequest;
 const NetworkScheduler = network.NetworkScheduler;
 const NetworkResponse = network.NetworkResponse;
@@ -137,15 +138,19 @@ test "a whole answer, and one that a thread waits for" {
     try testing.expectEqual(1, ended.requests_sent);
 }
 
-/// Takes one request, keeps its body, and says "ok".
+/// Takes one request after the other, keeps the last one's head and body, and says "ok".
 const Taker = struct {
+    /// Further lines of its answers' heads.
+    says: []const u8 = "",
+    head: [4096]u8 = undefined,
+    head_len: usize = 0,
     listener: LoopbackListener,
     thread: ?std.Thread = null,
     body: std.ArrayList(u8) = .empty,
     requests: std.atomic.Value(u32) = .init(0),
 
     fn start(self: *Taker) !void {
-        self.* = .{ .listener = try LoopbackListener.open(.{}) };
+        self.* = .{ .listener = try LoopbackListener.open(.{}), .says = self.says };
         errdefer self.listener.close();
         self.thread = try .spawn(.{}, serve, .{self});
     }
@@ -178,6 +183,8 @@ const Taker = struct {
         while (lines.next()) |line| if (std.ascii.startsWithIgnoreCase(line, "content-length: ")) {
             length = try std.fmt.parseUnsigned(usize, line["content-length: ".len..], 10);
         };
+        @memcpy(self.head[0..end], head);
+        self.head_len = end;
         in.toss(end);
         const body = try testing.allocator.alloc(u8, length);
         defer testing.allocator.free(body);
@@ -187,7 +194,7 @@ const Taker = struct {
         _ = self.requests.fetchAdd(1, .release);
         var out_buf: [0]u8 = .{};
         var writer = stream.writer(testing.io, &out_buf);
-        try writer.interface.writeAll("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        try writer.interface.print("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n{s}\r\nok", .{self.says});
         try writer.interface.flush();
     }
 
@@ -197,7 +204,7 @@ const Taker = struct {
 };
 
 test "a long body of a request reaches the server whole, in however many pieces it crossed" {
-    var server: Taker = undefined;
+    var server: Taker = .{ .listener = undefined };
     try server.start();
     defer server.stop();
     var rig: Rig = undefined;
@@ -226,6 +233,54 @@ test "a long body of a request reaches the server whole, in however many pieces 
         try testing.expectEqualStrings("ok", heard.body.items);
         try testing.expectEqualSlices(u8, body, server.body.items);
     }
+}
+
+test "cookies are added and kept in the browser's process, and the page's never sees one that script may not" {
+    var server: Taker = .{ .listener = undefined, .says = "Set-Cookie: secret=2; HttpOnly; Path=/\r\nX-Between: yes\r\nset-cookie: plain=3; Path=/\r\n" };
+    try server.start();
+    defer server.stop();
+    var rig: Rig = undefined;
+    try rig.init(.{});
+    defer rig.deinit();
+    var url_buf: [64]u8 = undefined;
+    const url = try server.url(&url_buf);
+    // The whole algorithm, on a thread that waits.
+    for ([_][]const u8{ "", "secret=2; plain=3" }) |expected| {
+        const request = try fetch.internal.InternalRequest.init(testing.allocator, url);
+        defer request.deinit();
+        request.network = &rig.page;
+        request.cookie_jar = &rig.no_jar;
+        request.credentials_mode = .include;
+        request.cache_mode = .no_store;
+        var result = try fetch.algorithms.fetch(testing.allocator, request, .{});
+        defer result.timing_info.deinit();
+        const response = result.response;
+        defer response.deinit();
+        try testing.expectEqual(200, response.status);
+        const head = server.head[0..server.head_len];
+        const at = std.mem.indexOf(u8, head, "\r\nCookie: ");
+        if (expected.len == 0) try testing.expectEqual(null, at) else {
+            const from = head[at.? + "\r\nCookie: ".len ..];
+            try testing.expectEqualStrings(expected, from[0..std.mem.indexOf(u8, from, "\r\n").?]);
+        }
+        try testing.expect(!response.header_list.contains("Set-Cookie"));
+        try testing.expect(response.header_list.contains("X-Between"));
+    }
+    try testing.expectEqual(2, rig.jar.count());
+    try testing.expectEqual(0, rig.no_jar.count());
+    // A request without credentials has none, and keeps none.
+    rig.jar.clear();
+    const request = try fetch.internal.InternalRequest.init(testing.allocator, url);
+    defer request.deinit();
+    request.network = &rig.page;
+    request.cookie_jar = &rig.no_jar;
+    request.credentials_mode = .omit;
+    var result = try fetch.algorithms.fetch(testing.allocator, request, .{});
+    defer result.timing_info.deinit();
+    defer result.response.deinit();
+    try testing.expectEqual(null, std.mem.indexOf(u8, server.head[0..server.head_len], "Cookie"));
+    try testing.expectEqual(0, rig.jar.count());
+    try testing.expect(!result.response.header_list.contains("Set-Cookie"));
 }
 
 test "a body that the page does not read stops at the bound, in both processes together, and goes on when it is read" {
@@ -387,7 +442,7 @@ test "a thread that waits for an answer goes on once its wait is over" {
     const Waiting = struct {
         channel: *network.NetworkChannel,
         request: *const NetworkRequest,
-        blocking: @import("fetch").internal.BlockingWait = .{},
+        blocking: fetch.internal.BlockingWait = .{},
         result: ?NetworkError = null,
         fn run(self: *@This()) void {
             var ended: network.scheduler.StreamClient.Ended = .{ .at_ns = 0, .requests_sent = 0 };

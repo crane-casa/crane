@@ -109,6 +109,7 @@ const kit_curl = @import("kit_curl_share");
 const Multi = kit_curl.multi.Multi;
 const NetworkContext = network_context.NetworkContext;
 const NetworkChannel = @import("channel.zig").NetworkChannel;
+const cookies = @import("../algorithms/cookies.zig");
 
 const log = std.log.scoped(.network_scheduler);
 
@@ -1161,6 +1162,8 @@ pub const Exchange = struct {
     /// In the browser's process: its request, for another go (`NetworkRelay`).
     /// OWNED.
     again: ?*Again = null,
+    /// And by what its response's cookies are kept. OWNED.
+    facts: ?*Facts = null,
     /// And of it: whether it goes on when the page's process has gone, whether a
     /// proxy was asked, and whether the page's process has its head.
     keepalive: bool = false,
@@ -1186,6 +1189,24 @@ pub const Exchange = struct {
         requests_sent: u32 = 0,
         /// `StreamClient.Ended.by_proxy`.
         by_proxy: bool = false,
+    };
+
+    pub const Facts = struct {
+        arena: std.heap.ArenaAllocator,
+        its: cookies.Facts,
+
+        pub fn of(allocator: Allocator, facts: *const cookies.Facts) Allocator.Error!*Facts {
+            const self = try allocator.create(Facts);
+            self.* = .{ .arena = .init(allocator), .its = undefined };
+            errdefer self.destroy(allocator);
+            self.its = try facts.copy(self.arena.allocator());
+            return self;
+        }
+
+        fn destroy(self: *Facts, allocator: Allocator) void {
+            self.arena.deinit();
+            allocator.destroy(self);
+        }
     };
 
     /// What the browser's process keeps of a request that it may have to send
@@ -1283,6 +1304,7 @@ pub const Exchange = struct {
         // one never handed over is destroyed here.
         if (self.transfer) |t| t.destroy();
         if (self.again) |again| again.destroy(self.allocator);
+        if (self.facts) |facts| facts.destroy(self.allocator);
         if (self.head) |*h| h.deinit();
         for ([_]*std.ArrayListUnmanaged(Bytes){ &self.body, &self.spare, &self.taken }) |list| {
             for (list.items) |*b| b.deinit(self.allocator);

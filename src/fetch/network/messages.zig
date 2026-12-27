@@ -34,6 +34,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const platform = @import("platform");
 const backend = @import("backend.zig");
+const cookies = @import("../algorithms/cookies.zig");
 const NetworkRequest = backend.NetworkRequest;
 const NetworkResponse = backend.NetworkResponse;
 const NetworkError = backend.NetworkError;
@@ -104,6 +105,8 @@ pub const Socket = struct {
         reach: Request.Reach,
         /// The host and port to which one connection may be CONNECTING at a time.
         gate: ?[]const u8,
+        /// By what its cookies are found, and its answer's kept.
+        cookies: ?cookies.SocketFacts,
         /// Somebody is shown the handshake.
         keeps_text: bool,
     };
@@ -163,6 +166,11 @@ pub const Request = struct {
     emulated_latency_ms: u32,
     max_recv_speed_bps: u64,
     max_send_speed_bps: u64,
+    /// By what its cookies are found, and its response's kept, in the browser's
+    /// process: the header `Cookie` in `headers` is where they go.
+    cookies: ?cookies.Facts,
+    /// That header is a DevTools client's own.
+    cookie_given: bool,
 
     pub const Header = NetworkRequest.Header;
     pub const ConnectionKey = struct { partition: ?[]const u8, credentials: bool };
@@ -187,6 +195,8 @@ pub const Request = struct {
             .emulated_latency_ms = request.emulated_latency_ms,
             .max_recv_speed_bps = request.max_recv_speed_bps,
             .max_send_speed_bps = request.max_send_speed_bps,
+            .cookies = request.cookies,
+            .cookie_given = request.cookie_given,
         };
     }
 
@@ -209,6 +219,8 @@ pub const Request = struct {
             .emulated_latency_ms = self.emulated_latency_ms,
             .max_recv_speed_bps = self.max_recv_speed_bps,
             .max_send_speed_bps = self.max_send_speed_bps,
+            .cookies = self.cookies,
+            .cookie_given = self.cookie_given,
         };
     }
 };
@@ -335,6 +347,8 @@ test "what a request says is what the browser's process hears" {
         .emulated_latency_ms = 3,
         .max_recv_speed_bps = 4,
         .max_send_speed_bps = 5,
+        .cookies = .{ .is_top_level_navigation = true, .client_has_cross_site_ancestor = false, .initiator = "https://b.test", .url_list = &.{ "https://b.test/", "https://a.test/x" }, .dropped_cross_site = true, .method = "PATCH", .top_level_site = null },
+        .cookie_given = true,
     };
     const said: Request = .of(&request);
     try testing.expectEqualDeep(request, said.asked());

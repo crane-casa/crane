@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const fetch = @import("fetch");
+const cookies = fetch.algorithms.cookies;
 const ClientHeaders = @import("client_headers.zig").ClientHeaders;
 
 const no_client_headers: ClientHeaders = .{};
@@ -411,9 +412,9 @@ pub const WebSocketTransport = struct {
             count += 1;
         }
         // Credentials include; generate at handshake time, including Lax-by-default.
-        const cookies = try self.requestCookieHeader();
-        defer if (cookies) |value| self.allocator.free(value);
-        if (cookies) |value| {
+        const cookie = try self.requestCookieHeader();
+        defer if (cookie) |value| self.allocator.free(value);
+        if (cookie) |value| {
             headers[count] = .{ .name = .from("Cookie"), .value = .from(value) };
             count += 1;
         }
@@ -475,6 +476,7 @@ pub const WebSocketTransport = struct {
             .user_agent = self.client_headers.user_agent orelse self.user_agent orelse "",
             .reach = .{ .local = self.reach.local, .loopback = self.reach.loopback, .named = self.reach.named },
             .gate = @import("connection.zig").hostKey(&gate, self.url),
+            .cookies = if (self.cookie_jar != null) self.cookieFacts() else null,
             .keeps_text = self.keeps_text,
         });
     }
@@ -520,55 +522,26 @@ pub const WebSocketTransport = struct {
         return line.handshakeText();
     }
 
-    /// Fetch "append a request `Cookie` header" for the handshake: the
-    /// value, or null when there is none to send. OWNED.
-    fn requestCookieHeader(self: *Self) !?[]u8 {
-        const jar = self.cookie_jar orelse return null;
-        const url = cookiestore.RequestUrl.of(self.url) orelse return null;
-        if (!cookiestore.http_integration.hasCookiesForHost(jar, url.host)) return null;
-        // Fetch "determine the same-site mode" step 4: a client with a
-        // cross-site ancestor makes the handshake cross-site.
-        const same_site = !self.client_has_cross_site_ancestor and try cookiestore.websocketSameSite(self.allocator, self.origin, self.url);
-        const value = try cookiestore.http_integration.generateCookieHeader(self.allocator, jar, .{
-            .host = url.host,
-            .path = url.path,
-            .is_http = true,
-            .is_secure = url.secure,
-            // A handshake is a subresource, never a top-level navigation.
-            // A cross-site handshake sends only SameSite=None cookies: a cookie
-            // without SameSite is Lax (Lax-by-default, the user's ruling 2026-10-20).
-            .same_site = if (same_site) .strict_or_less else .none,
-            .partition_key = try self.partition(),
-        });
-        if (value.len == 0) {
-            self.allocator.free(value);
-            return null;
-        }
-        return value;
+    /// What its cookies go by.
+    fn cookieFacts(self: *const Self) cookies.SocketFacts {
+        return .{ .origin = self.origin, .client_has_cross_site_ancestor = self.client_has_cross_site_ancestor, .top_level_site = self.client_top_level_site };
     }
 
-    /// The partition of the handshake's cookies (cookiestore.partitionOf).
-    fn partition(self: *const Self) !?cookiestore.PartitionKey {
-        return cookiestore.partitionOf(self.allocator, self.client_top_level_site, self.url, self.client_has_cross_site_ancestor);
+    /// Fetch "append a request `Cookie` header" for the handshake: the
+    /// value, or null when there is none to send. OWNED. (Where the browser's
+    /// process has the connection it has the jar too, and adds them.)
+    fn requestCookieHeader(self: *Self) !?[]u8 {
+        if (self.channel != null) return null;
+        return cookies.socketHeaderOf(self.allocator, self.cookie_jar orelse return null, &self.cookieFacts(), self.url);
     }
 
     /// Fetch stores Set-Cookie even when the opening handshake fails.
     fn storeResponseCookies(self: *Self, headers: []const platform.Header) void {
+        if (self.channel != null) return;
         const jar = self.cookie_jar orelse return;
-        const url = cookiestore.RequestUrl.of(self.url) orelse return;
-        const same_site = !self.client_has_cross_site_ancestor and (cookiestore.websocketSameSite(self.allocator, self.origin, self.url) catch return);
         for (headers) |header| {
             if (!std.ascii.eqlIgnoreCase(header.name.slice(), "Set-Cookie")) continue;
-            _ = cookiestore.http_integration.parseAndStoreCookie(self.allocator, jar, header.value.slice(), url.path, .{
-                .is_secure = url.secure,
-                .host = url.host,
-                .http_only_allowed = true,
-                .same_site_strict_or_lax_allowed = same_site,
-                .partition = self.partition() catch null,
-                // Its source scheme and port: the handshake's URL (ws, wss),
-                // as Chromium's CanonicalCookie::Create records them.
-                .source = url.source(.network),
-            }) catch |err| {
+            cookies.storeSocketCookie(self.allocator, jar, &self.cookieFacts(), self.url, header.value.slice()) catch |err| {
                 log.warn("handshake Set-Cookie not stored: {s}", .{@errorName(err)});
             };
         }

@@ -731,7 +731,11 @@ pub const FetchJob = struct {
             }
             headers = try told_headers.continued(allocator, self.watchedRequest() orelse self.request, request.headers, copies, overrides.body != null);
         } else try headers.appendSlice(allocator, request.headers);
-        if (!cookie_given and !self.network_request_is_preflight) {
+        var facts: ?cookies.Facts = null;
+        if (!cookie_given and !self.network_request_is_preflight and http_fetch.httpNetworkFetchUsesCookies(self.request)) facts = cookies.factsFor(self.request);
+        if (facts != null) {
+            try told_headers.set(allocator, &headers, .{ .name = "Cookie", .value = "" });
+        } else if (!cookie_given and !self.network_request_is_preflight) {
             const cookies_now = if (http_fetch.httpNetworkFetchUsesCookies(self.request)) cookies.requestCookieHeaderTo(allocator, self.request, url) catch return error.OutOfMemory else null;
             if (cookies_now) |value| {
                 try takeOwned(allocator, &owned, value);
@@ -767,6 +771,7 @@ pub const FetchJob = struct {
         request.method = method;
         request.body = body;
         request.cookie_given = cookie_given;
+        request.cookies = facts;
     }
 
     /// A copy of `text` that `owned` holds.

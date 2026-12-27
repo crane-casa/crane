@@ -87,7 +87,7 @@ const Peer = struct {
         var digest: [20]u8 = undefined;
         hash.final(&digest);
         var encoded: [28]u8 = undefined;
-        try out.print("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {s}\r\nSec-WebSocket-Protocol: chat\r\n\r\n", .{std.base64.standard.Encoder.encode(&encoded, &digest)});
+        try out.print("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSet-Cookie: seen=1; HttpOnly\r\nSec-WebSocket-Accept: {s}\r\nSec-WebSocket-Protocol: chat\r\n\r\n", .{std.base64.standard.Encoder.encode(&encoded, &digest)});
         for (0..self.greetings) |_| {
             try writeHead(out, 1, self.greeting_len);
             try out.splatByteAll('g', self.greeting_len);
@@ -144,7 +144,7 @@ fn opened(rig: *Rig, peer: *Peer) !*Connection {
     var buffer: [64]u8 = undefined;
     const connection = try Connection.init(testing.allocator, try peer.url(&buffer));
     errdefer connection.deinit();
-    try connection.startConnect(.{ .network = &rig.page, .origin = "http://a.test", .protocols = &.{"chat"} });
+    try connection.startConnect(.{ .network = &rig.page, .cookie_jar = &rig.no_jar, .origin = "http://127.0.0.1", .protocols = &.{"chat"} });
     try until("the connection", connection, isOpen);
     return connection;
 }
@@ -189,7 +189,7 @@ test "messages of every length go to the server and come back whole, in their or
     defer connection.deinit();
     try testing.expectEqualStrings("chat", connection.protocol.?);
     const head = peer.head[0..peer.head_len.load(.acquire)];
-    for ([_][]const u8{ "GET /room HTTP/1.1\r\n", "Origin: http://a.test\r\n", "Sec-WebSocket-Protocol: chat\r\n" }) |line| try testing.expect(std.mem.indexOf(u8, head, line) != null);
+    for ([_][]const u8{ "GET /room HTTP/1.1\r\n", "Origin: http://127.0.0.1\r\n", "Sec-WebSocket-Protocol: chat\r\n" }) |line| try testing.expect(std.mem.indexOf(u8, head, line) != null);
 
     const lengths = [_]usize{ 0, 1, 125, 126, 65_535, 65_536, 256 * 1024, 256 * 1024 + 1, 3_000_000, 5 };
     const text = try testing.allocator.alloc(u8, 3_000_000);
@@ -207,6 +207,11 @@ test "messages of every length go to the server and come back whole, in their or
     try until("the close", connection, isClosed);
     try testing.expect(connection.close_was_clean);
     try testing.expectEqual(3001, connection.close_code.?);
+    // The handshake's cookie is the browser's, and goes with the next one.
+    try testing.expectEqual(1, rig.jar.count());
+    const next = try opened(&rig, &peer);
+    defer next.deinit();
+    try testing.expect(std.mem.indexOf(u8, peer.head[0..peer.head_len.load(.acquire)], "\r\nCookie: seen=1\r\n") != null);
 }
 
 test "a page that lets its socket go, and a page's process that goes, end the server's connection" {
@@ -387,7 +392,7 @@ fn channelIsOver(channel: *ipc.Channel) !bool {
 }
 
 test "what no page's process says of a socket ends it, and a socket that may not be opened is over at once" {
-    const good: messages.Socket.Open = .{ .id = 1, .url = "ws://127.0.0.1:1/", .headers = &.{}, .user_agent = "", .reach = .{ .local = true, .loopback = true, .named = .none }, .gate = null, .keeps_text = false };
+    const good: messages.Socket.Open = .{ .id = 1, .url = "ws://127.0.0.1:1/", .headers = &.{}, .user_agent = "", .reach = .{ .local = true, .loopback = true, .named = .none }, .gate = null, .cookies = null, .keeps_text = false };
     const big = try testing.allocator.alloc(u8, 1024 * 1024 + 1);
     defer testing.allocator.free(big);
     @memset(big, 0);

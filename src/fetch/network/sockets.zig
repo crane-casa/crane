@@ -22,6 +22,9 @@ const NetworkContext = @import("network_context.zig").NetworkContext;
 const NetworkChannel = @import("channel.zig").NetworkChannel;
 const NetworkRelay = @import("relay.zig").NetworkRelay;
 const NetworkThread = @import("scheduler.zig").NetworkThread;
+const cookies = @import("../algorithms/cookies.zig");
+
+const log = std.log.scoped(.network_relay);
 
 /// How much either side has sent and the other has not taken.
 pub const window: usize = 1024 * 1024;
@@ -267,6 +270,7 @@ pub const RelayedSocket = struct {
         self.asked.headers = headers;
         self.gate = asked.gate;
         if (asked.gate) |gate| self.gate = try arena.dupe(u8, gate);
+        if (asked.cookies) |*facts| self.asked.cookies = try facts.copy(arena);
         _ = relay.ref();
         return self;
     }
@@ -410,8 +414,15 @@ pub const RelayedSocket = struct {
     fn connect(self: *RelayedSocket) platform.WebSocketError!void {
         const context = self.relay.context;
         const arena = self.request.allocator();
-        const headers = try arena.alloc(platform.Header, self.asked.headers.len);
-        for (self.asked.headers, headers) |header, *to| to.* = .{ .name = .from(header.name), .value = .from(header.value) };
+        const cookie = if (self.asked.cookies) |*facts| cookie: {
+            const jar = self.relay.jar orelse break :cookie null;
+            // A DevTools client's own goes in the place of the jar's.
+            for (self.asked.headers) |header| if (std.ascii.eqlIgnoreCase(header.name, "Cookie")) break :cookie null;
+            break :cookie cookies.socketHeaderOf(arena, jar, facts, self.asked.url) catch return error.OutOfMemory;
+        } else null;
+        const headers = try arena.alloc(platform.Header, self.asked.headers.len + @intFromBool(cookie != null));
+        for (self.asked.headers, headers[0..self.asked.headers.len]) |header, *to| to.* = .{ .name = .from(header.name), .value = .from(header.value) };
+        if (cookie) |value| headers[headers.len - 1] = .{ .name = .from("Cookie"), .value = .from(value) };
         const route = context.routeFor(self.asked.url);
         const password = try context.proxyPassword(arena, self.asked.url);
         const username: ?[]const u8 = if (password) |kept| kept.username else if (route.proxy) |proxy| proxy.username else null;
@@ -458,13 +469,22 @@ pub const RelayedSocket = struct {
         const answer = result orelse return false;
         self.leaveGate();
         const arena = self.request.allocator();
-        const headers = try arena.alloc(messages.Request.Header, answer.head.headers.slice().len);
-        for (answer.head.headers.slice(), headers) |header, *to| to.* = .{ .name = header.name.slice(), .value = header.value.slice() };
+        var headers: std.ArrayList(messages.Request.Header) = try .initCapacity(arena, answer.head.headers.slice().len);
+        for (answer.head.headers.slice()) |header| {
+            if (!std.ascii.eqlIgnoreCase(header.name.slice(), "Set-Cookie")) {
+                headers.appendAssumeCapacity(.{ .name = header.name.slice(), .value = header.value.slice() });
+                continue;
+            }
+            // (Of a handshake that failed too; and none is for the page's process.)
+            if (self.asked.cookies) |*facts| if (self.relay.jar) |jar| cookies.storeSocketCookie(self.allocator, jar, facts, self.asked.url, header.value.slice()) catch |err| {
+                log.warn("handshake Set-Cookie not stored: {s}", .{@errorName(err)});
+            };
+        }
         self.relay.saySocket(.{ .answer = .{
             .id = self.id,
             .status = answer.head.status,
             .version = answer.head.version,
-            .headers = headers,
+            .headers = headers.items,
             .verified = answer.verified,
             .text = if (self.asked.keeps_text) text.response.slice() else "",
             .outcome = text.outcome,
