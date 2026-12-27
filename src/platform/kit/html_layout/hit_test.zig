@@ -32,6 +32,7 @@ const Reader = @import("source.zig").Reader;
 const Box = box_tree.Box;
 const Index = box_tree.Index;
 const Tree = box_tree.Tree;
+const Origin = box_tree.Origin;
 const Allocator = std.mem.Allocator;
 
 const top = style_mod.top;
@@ -247,24 +248,23 @@ fn inOrder(tree: *const Tree, arena: Allocator, container: Index) Allocator.Erro
     return out;
 }
 
-/// What each box's position and fragments are from (box_tree.Tree.
-/// flowOrigin), absolute, by box. One walk for a whole hit test.
-const Origins = []platform.Point;
+/// What each box's position and fragments are from (`Tree.flowOrigin`), by box. One walk for a whole hit test.
+const Origins = []Origin;
 
 fn origins(tree: *const Tree, allocator: Allocator) Allocator.Error!Origins {
-    const out = try allocator.alloc(platform.Point, tree.boxes.items.len);
+    const out = try allocator.alloc(Origin, tree.boxes.items.len);
     if (tree.root != box_tree.none) visit(tree, out, tree.root, .{});
     return out;
 }
 
-fn visit(tree: *const Tree, out: Origins, index: Index, flow: platform.Point) void {
+fn visit(tree: *const Tree, out: Origins, index: Index, flow: Origin) void {
     const moved = tree.offsetOf(index);
-    const origin: platform.Point = .{ .x = flow.x + moved.x, .y = flow.y + moved.y };
+    const origin = flow.at(moved.x, moved.y);
     out[index] = origin;
     const box = tree.get(index);
-    const child_origin: platform.Point = if (box.isFrame()) blk: {
+    const child_origin = if (box.isFrame()) blk: {
         const border = box.border();
-        break :blk .{ .x = origin.x + box.x + border[left] + box.padding[left], .y = origin.y + box.y + border[top] + box.padding[top] + tree.contentShift(index) };
+        break :blk origin.at(box.x + border[left] + box.padding[left], box.y + border[top] + box.padding[top] + tree.contentShift(index));
     } else origin;
     var it = tree.children(index);
     while (it.next()) |child| visit(tree, out, child, child_origin);
@@ -276,15 +276,15 @@ const Parts = struct {
     all: [1]platform.Rect,
     /// Of a box in several columns or on lines, from `corner`.
     each: ?[]const platform.Rect,
-    corner: platform.Point,
+    corner: Origin,
     point: platform.Point,
     at: usize = 0,
 
     /// Null where the border box has not got it, which is all that most boxes have.
-    fn of(tree: *const Tree, index: Index, origin: platform.Point, point: platform.Point) callconv(hot) ?Parts {
+    fn of(tree: *const Tree, index: Index, origin: Origin, point: platform.Point) callconv(hot) ?Parts {
         const box = tree.get(index);
         const all: platform.Rect = .{ .x = box.x, .y = box.y, .width = box.width, .height = box.height };
-        if (tree.piecesOf(index)) |pieces| return .{ .all = .{all}, .each = pieces, .corner = .{ .x = origin.x + box.x, .y = origin.y + box.y }, .point = point };
+        if (tree.piecesOf(index)) |pieces| return .{ .all = .{all}, .each = pieces, .corner = origin.at(box.x, box.y), .point = point };
         const each = if (box.kind == .inline_box or box.kind == .text) tree.shownFragments(index) else if (isIn(all, origin, point)) null else return null;
         return .{ .all = .{all}, .each = each, .corner = origin, .point = point };
     }
@@ -302,7 +302,7 @@ const Parts = struct {
     }
 };
 
-fn isIn(rect: platform.Rect, origin: platform.Point, point: platform.Point) bool {
+fn isIn(rect: platform.Rect, origin: Origin, point: platform.Point) bool {
     const x = origin.x + rect.x;
     const y = origin.y + rect.y;
     return point.x >= x and point.x < x + rect.width and point.y >= y and point.y < y + rect.height;
@@ -310,14 +310,14 @@ fn isIn(rect: platform.Rect, origin: platform.Point, point: platform.Point) bool
 
 /// Whether `point`, which is in box `index`, is outside of a round
 /// corner of it. (A text has its element's style, and no corner.)
-fn isCutOff(tree: *const Tree, corners: *Corners, index: Index, origin: platform.Point, point: platform.Point) bool {
+fn isCutOff(tree: *const Tree, corners: *Corners, index: Index, origin: Origin, point: platform.Point) bool {
     const box = tree.get(index);
     if (box.kind == .text) return false;
     if (tree.piecesOf(index)) |pieces| {
         if (box.kind == .inline_box) return false;
         var above: f64 = 0;
         for (pieces) |r| {
-            if (isIn(r, .{ .x = origin.x + box.x, .y = origin.y + box.y }, point)) return corners.cutOff(index, point.x - origin.x - box.x - r.x, point.y - origin.y - box.y - r.y + above);
+            if (isIn(r, origin.at(box.x, box.y), point)) return corners.cutOff(index, point.x - origin.x - box.x - r.x, point.y - origin.y - box.y - r.y + above);
             above += r.height;
         }
         return false;

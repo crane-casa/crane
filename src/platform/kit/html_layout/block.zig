@@ -3272,13 +3272,13 @@ pub fn roomOf(tree: *const Tree, viewport: platform.Size, index: Index) Room {
             const a = tree.get(at);
             if (!holds(a, placed_as)) continue;
             if (a.kind == .inline_box) return roomOfInline(tree, at);
-            const x, const y = tree.absolute(at);
+            const corner = tree.cornerOf(at);
             var edges = a.edges();
             // (Of a fieldset it is the box of its contents, which begins below the legend.)
             edges[top] += tree.legendRoom(at);
             var room: Room = .{
-                .x = x + edges[left],
-                .y = y + edges[top],
+                .x = corner.x + edges[left],
+                .y = corner.y + edges[top],
                 .width = a.width - edges[left] - edges[right],
                 .height = a.height - edges[top] - edges[bottom],
                 .direction = a.style.direction,
@@ -3300,7 +3300,7 @@ pub fn roomOf(tree: *const Tree, viewport: platform.Size, index: Index) Room {
 /// OutOfFlowLayoutPart, InlineContainingBlockGeometry).
 fn roomOfInline(tree: *const Tree, index: Index) Room {
     const box = tree.get(index);
-    const x, const y = tree.flowOrigin(index);
+    const origin = tree.flowOrigin(index);
     const pieces = tree.fragmentsOf(box);
     // On no line it is where it would be, and has no size.
     const place: platform.Rect = .{ .x = box.x, .y = box.y };
@@ -3313,8 +3313,8 @@ fn roomOfInline(tree: *const Tree, index: Index) Room {
     const end = if (begins_right) last.x + border[left] else last.x + last.width - border[right];
     const width = @max(0, if (begins_right) begin - end else end - begin);
     return .{
-        .x = x + if (begins_right) begin - width else begin,
-        .y = y + first.y + border[top],
+        .x = origin.x + if (begins_right) begin - width else begin,
+        .y = origin.y + first.y + border[top],
         .width = width,
         .height = @max(0, last.y + last.height - border[bottom] - first.y - border[top]),
         .direction = box.style.direction,
@@ -3528,13 +3528,13 @@ pub fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
         .room = tree.positioned.get(index).?.room,
         .filled = tree.positioned.get(index).?.filled,
     };
-    const origin_x, const origin_y = tree.contentOrigin(static.origin_box);
+    const origin = tree.contentOrigin(static.origin_box);
     // Moved with the relatively positioned inline boxes it was met in.
     var moved_with: platform.Point = .{};
     if (!style.top_layer) _ = tree.moveInFrame(index, &moved_with);
     const stands = standsIn(tree, index, static);
-    const static_x = origin_x + moved_with.x + stands.x;
-    const static_y = origin_y + moved_with.y + stands.y;
+    const static_x = origin.x + moved_with.x + stands.x;
+    const static_y = origin.y + moved_with.y + stands.y;
 
     // What its insets make of a size that is automatic (`Placing`): all that
     // they leave where both are given, unless the other size and an aspect
@@ -3637,9 +3637,9 @@ pub fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
     else
         fromStatic(stands.y_edge, static_y, placed.margin[top], placed.height, placed.margin[bottom]);
     // Kept relative to its frame, as every box.
-    const frame_x, const frame_y = tree.flowOrigin(index);
-    placed.x = x - frame_x;
-    placed.y = y - frame_y;
+    const from = tree.flowOrigin(index);
+    placed.x = x - from.x;
+    placed.y = y - from.y;
     const moved = old[0] != placed.x or old[1] != placed.y or old[2] != placed.width or old[3] != placed.height;
     // A fixed box in it stands from the viewport still.
     if (moved) if (ctx.fresh) |fresh| fresh.note(index);

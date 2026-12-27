@@ -206,15 +206,14 @@ pub const Asked = struct {
     fn originIn(self: Asked, frame: fragments.Frame) platform.Point {
         const tree = &self.doc.tree;
         const box = self.boxOf();
-        const x, const y = tree.absolute(self.index);
-        const by = frame.scrolledBy(tree, self.index);
+        const corner = tree.cornerOf(self.index).scrolled(frame.scrolledBy(tree, self.index));
         const own: platform.Point = if (frame.positions) |positions| scroll.positionOf(tree, positions, self.index) else .{};
         const content = fragments.contentOf(tree, self.index).content;
         const border = box.border();
         return .{
-            .x = x - by.x + border[left] + content.x - own.x,
+            .x = corner.x + border[left] + content.x - own.x,
             // The line of a field is in its middle (replaced.baseline).
-            .y = y - by.y + border[top] + content.y - own.y + if (box.replaced == .text_input) (content.height - self.doc.control.height) / 2 else 0,
+            .y = corner.y + border[top] + content.y - own.y + if (box.replaced == .text_input) (content.height - self.doc.control.height) / 2 else 0,
         };
     }
 };

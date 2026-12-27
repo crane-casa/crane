@@ -137,10 +137,9 @@ pub const Matrices = struct {
             .contents => &both.contents,
         };
         if (std.mem.eql(f64, matrix, &in_place)) return null;
-        const x, const y = self.tree.absolute(index);
         const first = beginning(self.tree, index);
-        const by = self.frame.scrolledBy(self.tree, index);
-        return about(matrix, x + first.x - by.x, y + first.y - by.y);
+        const at = self.tree.cornerOf(index).at(first.x, first.y).scrolled(self.frame.scrolledBy(self.tree, index));
+        return about(matrix, at.x, at.y);
     }
 
     /// Whether box `index` shows its back, with `backface-visibility: hidden`

@@ -2047,21 +2047,23 @@ pub const Tree = struct {
         return false;
     }
 
-    /// The absolute position (the initial containing block's origin) of
-    /// `index`'s border box.
-    pub fn absolute(self: *const Tree, index: Index) struct { f64, f64 } {
+    /// The corner of `index`'s border box on the page.
+    pub fn cornerOf(self: *const Tree, index: Index) Origin {
         const box = self.get(index);
-        const origin_x, const origin_y = self.flowOrigin(index);
-        return .{ origin_x + box.x, origin_y + box.y };
+        return self.flowOrigin(index).at(box.x, box.y);
     }
 
-    /// The absolute position `index`'s own position and fragments are from:
-    /// its frame's content box, moved as relative positioning moves the box
-    /// (`moveInFrame`).
-    pub fn flowOrigin(self: *const Tree, index: Index) struct { f64, f64 } {
+    /// `index`'s border box on the page.
+    pub fn onPage(self: *const Tree, index: Index) platform.Rect {
+        const box = self.get(index);
+        return self.cornerOf(index).rect(.{ .width = box.width, .height = box.height });
+    }
+
+    /// What `index`'s own position and fragments are from: its frame's content
+    /// box, moved as relative positioning moves the box (`moveInFrame`).
+    pub fn flowOrigin(self: *const Tree, index: Index) Origin {
         var moved: platform.Point = .{};
-        const x, const y = self.contentOrigin(self.moveInFrame(index, &moved));
-        return .{ x + moved.x, y + moved.y };
+        return self.contentOrigin(self.moveInFrame(index, &moved)).at(moved.x, moved.y);
     }
 
     /// Adds to `point` how far relative positioning moves `index` in its
@@ -2238,7 +2240,7 @@ pub const Tree = struct {
     /// The absolute position that what is in frame `frame` is placed from: its
     /// content box's (`content_shifts`), and (0, 0) for none, the initial
     /// containing block's.
-    pub fn contentOrigin(self: *const Tree, frame: Index) struct { f64, f64 } {
+    pub fn contentOrigin(self: *const Tree, frame: Index) Origin {
         var point: platform.Point = .{};
         var at = frame;
         while (at != none) {
@@ -2248,7 +2250,7 @@ pub const Tree = struct {
             point.y += f.y + b[top] + f.padding[top] + self.contentShift(at);
             at = self.moveInFrame(at, &point);
         }
-        return .{ point.x, point.y };
+        return .{ .x = point.x, .y = point.y };
     }
 
     /// Mark `index` and its ancestors' extents stale, up to the first one
@@ -2264,6 +2266,29 @@ pub const Tree = struct {
             box.flags.overflow_valid = false;
             at = box.parent;
         }
+    }
+};
+
+/// Where on the page the positions are from that a frame's contents have, or what is in a box from its corner
+/// (`Tree.contentOrigin`, `flowOrigin`, `cornerOf`), from the initial containing block's origin. Who reads where a
+/// box is asks this for the rectangle, and adds nothing itself: the layout's positions and the page's are two things.
+pub const Origin = struct {
+    x: f64 = 0,
+    y: f64 = 0,
+
+    /// Where `own` is on the page, whose position is from here.
+    pub inline fn rect(self: Origin, own: platform.Rect) platform.Rect {
+        return .{ .x = self.x + own.x, .y = self.y + own.y, .width = own.width, .height = own.height };
+    }
+
+    /// Where the positions are from that are from the point `x` and `y` of these.
+    pub inline fn at(self: Origin, x: f64, y: f64) Origin {
+        return .{ .x = self.x + x, .y = self.y + y };
+    }
+
+    /// The same where it is seen, what is around it scrolled `by` so far.
+    pub inline fn scrolled(self: Origin, by: platform.Point) Origin {
+        return .{ .x = self.x - by.x, .y = self.y - by.y };
     }
 };
 
