@@ -139,6 +139,7 @@ fn enforceMetaPolicySteps(list: *types.CSPList, content: []const u8, document_se
     errdefer policy.deinit();
     // 4. "Remove all occurrences of the report-uri, frame-ancestors, and
     // sandbox directives from policy."
+    // (No copy of it is made yet: DirectiveSet.share.)
     for ([_][]const u8{ "report-uri", "frame-ancestors", "sandbox" }) |name| {
         if (policy.directive_set.items.fetchOrderedRemove(name)) |removed| {
             var directive = removed.value;
