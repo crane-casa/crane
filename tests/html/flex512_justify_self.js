@@ -84,6 +84,11 @@ globalThis.justifyChanges = (all) => {
     ['into another box', () => { outer.append(box); outer.style.justifyItems = 'right'; }, '300 100'],
     ['none', () => { outer.style.justifyItems = ''; }, '0 400'], // Safari: 0 100.
   ];
-  for (const [name, step, want] of steps) { step(); const got = justifiedBoxes(); if (all || got !== want) out.push(`${name}: ${got}, not ${want}`); }
+  for (const [name, step, want] of steps) {
+    step(); const got = justifiedBoxes(); if (all || got !== want) out.push(`${name}: ${got}, not ${want}`);
+    // It is clicked where it is seen, and beside it is nothing of it.
+    const seen = box.getBoundingClientRect(), hits = (x) => box.contains(document.elementFromPoint(x, seen.top + 1));
+    if (!hits(seen.left + 1) || !hits(seen.right - 1) || (seen.left > 1 && hits(seen.left - 1)) || hits(seen.right + 1)) out.push(`${name}: hit elsewhere`);
+  }
   at.innerHTML = ''; return out.join('\n') || 'ok';
 };
