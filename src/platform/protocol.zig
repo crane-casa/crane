@@ -2255,6 +2255,7 @@ pub const LayoutStyle = extern struct {
     text_transform: TextTransform = .none,
     white_space_collapse: WhiteSpaceCollapse = .collapse,
     text_wrap_mode: TextWrapMode = .wrap,
+    text_wrap_style: TextWrapStyle = .auto,
     word_break: WordBreak = .normal,
     line_break: LineBreak = .auto,
     /// The text is in a language that is written in Chinese or Japanese (CSS
@@ -2508,6 +2509,9 @@ pub const LayoutStyle = extern struct {
     pub const TextAlign = enum(u8) { start = 0, end = 1, left = 2, right = 3, center = 4, justify = 5, match_parent = 6 };
     /// `auto`: as `text_align` has the others, and at the start where that is `justify`.
     pub const TextAlignLast = enum(u8) { auto = 0, start = 1, end = 2, left = 3, right = 4, center = 5, justify = 6, match_parent = 7 };
+    /// Which of the places a line may end at (CSS Text 4 5.3): `auto` the last one that has room, `balance` so that the lines are as long as one another, `pretty` so that the last
+    /// one is not a word alone.
+    pub const TextWrapStyle = enum(u8) { auto = 0, balance = 1, pretty = 2 };
     /// `other`: letters that none of the three says, `full-width` or `full-size-kana` among them (`LayoutSource.shownText`).
     pub const TextTransform = enum(u8) { none = 0, uppercase = 1, lowercase = 2, capitalize = 3, other = 4 };
     pub const WhiteSpaceCollapse = enum(u8) { collapse = 0, preserve = 1, preserve_breaks = 2, preserve_spaces = 3, break_spaces = 4, discard = 5 };

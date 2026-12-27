@@ -2428,7 +2428,7 @@ pub const layout_longhands = [_]Longhand{
     .grid_row_start,       .grid_row_end,        .grid_column_start,       .grid_column_end,
     .column_count,         .column_width,        .column_fill,             .column_span,
     .break_before,         .break_after,         .break_inside,            .orphans,
-    .widows,               .font_size_adjust,    .text_align_last,
+    .widows,               .font_size_adjust,    .text_align_last,         .text_wrap_style,
 } ++ longhands_of_own_fonts;
 
 /// What a font of the page's own goes by, beside what every text does (style/layout_fonts.zig).
@@ -2864,6 +2864,11 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         else => .collapse,
     };
     out.text_wrap_mode = if (computed.keyword(.text_wrap_mode) == .nowrap) .nowrap else .wrap;
+    out.text_wrap_style = switch (computed.keyword(.text_wrap_style)) {
+        .balance => .balance,
+        .pretty => .pretty,
+        else => .auto,
+    };
     out.word_break = switch (computed.keyword(.word_break)) {
         .break_all => .break_all,
         .keep_all => .keep_all,

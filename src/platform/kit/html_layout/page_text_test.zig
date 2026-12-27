@@ -395,6 +395,51 @@ test "a justified line goes from side to side, but for the last one and one that
     try testing.expectEqualSlices(platform.Rect, &.{.{ .x = 0, .y = 5, .width = 100, .height = 10 }}, rects);
 }
 
+test "text-wrap-style: with balance the lines are as long as one another, with pretty the last one is no word alone (CSS Text 4 5.3)" {
+    const Row = struct { width: f64, text: []const u8, auto: []const u8, balance: []const u8, pretty: []const u8, indent: f64 = 0 };
+    for ([_]Row{
+        // One line more is never made, and one that is alone stays as it is.
+        .{ .width = 200, .text = "aaaa bbbb cccc dddd", .auto = "aaaa bbbb cccc dddd", .balance = "aaaa bbbb cccc dddd", .pretty = "aaaa bbbb cccc dddd" },
+        // The last one is as long as a third of the room with `pretty`, and no longer than it needs to be.
+        .{ .width = 200, .text = "aaaa bbbb cccc dddd ee", .auto = "aaaa bbbb cccc dddd|ee", .balance = "aaaa bbbb|cccc dddd ee", .pretty = "aaaa bbbb cccc|dddd ee" },
+        .{ .width = 200, .text = "aaaa bbbb cccc dddd eeee ff", .auto = "aaaa bbbb cccc dddd|eeee ff", .balance = "aaaa bbbb cccc|dddd eeee ff", .pretty = "aaaa bbbb cccc dddd|eeee ff" },
+        // What is gone from the last line but one is not missed two lines above.
+        .{ .width = 100, .text = "aaaa bbbb cccc dddd eeee ffff g", .auto = "aaaa bbbb|cccc dddd|eeee ffff|g", .balance = "aaaa bbbb|cccc dddd|eeee ffff|g", .pretty = "aaaa bbbb|cccc dddd|eeee|ffff g" },
+        // A word that has no room of its own is no reason for another line.
+        .{ .width = 100, .text = "aaaaaaaaaaaaaa bb cc dd ee", .auto = "aaaaaaaaaaaaaa|bb cc dd|ee", .balance = "aaaaaaaaaaaaaa|bb cc|dd ee", .pretty = "aaaaaaaaaaaaaa|bb cc|dd ee" },
+        // The first line begins behind its indent.
+        .{ .width = 100, .indent = 40, .text = "aa bb cc dd ee ff", .auto = "aa bb|cc dd ee|ff", .balance = "aa|bb cc dd|ee ff", .pretty = "aa|bb cc dd|ee ff" },
+        // The last paragraph is one line, which `pretty` leaves.
+        .{ .width = 200, .text = "aaaa bbbb cccc dddd\nee", .auto = "aaaa bbbb cccc dddd|ee", .balance = "aaaa bbbb cccc dddd|ee", .pretty = "aaaa bbbb cccc dddd|ee" },
+        .{ .width = 200, .text = "aaaa bbbb cccc dddd e\nff", .auto = "aaaa bbbb cccc dddd|e|ff", .balance = "aaaa bbbb|cccc dddd e|ff", .pretty = "aaaa bbbb cccc dddd|e|ff" },
+    }) |row| inline for (.{ "auto", "balance", "pretty" }) |name| {
+        errdefer std.debug.print("{s} of \"{s}\"\n", .{ name, row.text });
+        var f = try open();
+        defer f.deinit();
+        var style = blockOf(row.width);
+        style.text_wrap_style = @field(LayoutStyle.TextWrapStyle, name);
+        style.white_space_collapse = .preserve_breaks;
+        style.text_indent = LayoutLength.fixed(row.indent);
+        style.text_align = .right;
+        const box = try f.tree.element(3, "div", style);
+        const text = try f.tree.text(box, row.text);
+        try f.start();
+        var found: std.ArrayList(u8) = .empty;
+        defer found.deinit(testing.allocator);
+        try found.appendSlice(testing.allocator, row.text);
+        // Where a letter begins a line, what is before it was the end of one.
+        var above = (try of(&f, text, 0)).caret.y;
+        for (row.text, 0..) |character, i| if (character != ' ' and character != '\n') {
+            const caret = (try of(&f, text, i)).caret;
+            if (caret.y != above) found.items[i - 1] = '|';
+            above = caret.y;
+        };
+        try testing.expectEqualStrings(@field(row, name), found.items);
+        // Every line ends at the side of the block, and not where its choice was made.
+        try testing.expectEqual(row.width, (try of(&f, text, row.text.len)).caret.x);
+    };
+}
+
 test "the last line of a block stands where text-align-last has it, and one that a line break ends" {
     const Last = LayoutStyle.TextAlignLast;
     // "aa bb" behind "cccccccc", in 100 px: where the first a is, and the first b, with `text-align: justify`; and where the first a is with `center`.
@@ -487,6 +532,7 @@ fn round(random: std.Random) !void {
     if (random.uintLessThan(u32, 4) == 0) style.word_break = .break_all;
     style.text_align = random.enumValue(LayoutStyle.TextAlign);
     if (random.uintLessThan(u32, 3) == 0) style.text_align_last = random.enumValue(LayoutStyle.TextAlignLast);
+    if (random.uintLessThan(u32, 3) == 0) style.text_wrap_style = random.enumValue(LayoutStyle.TextWrapStyle);
     if (random.uintLessThan(u32, 4) == 0) style.letter_spacing = 1.7;
     if (random.uintLessThan(u32, 4) == 0) style.font_size = 13.3;
     if (random.uintLessThan(u32, 4) == 0) style.text_transform = random.enumValue(LayoutStyle.TextTransform);

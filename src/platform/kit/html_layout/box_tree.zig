@@ -3864,6 +3864,7 @@ pub fn anonymousStyle(parent: *const LayoutStyle) LayoutStyle {
     style.text_transform = parent.text_transform;
     style.white_space_collapse = parent.white_space_collapse;
     style.text_wrap_mode = parent.text_wrap_mode;
+    style.text_wrap_style = parent.text_wrap_style;
     style.word_break = parent.word_break;
     style.line_break = parent.line_break;
     style.line_break_ideographic = parent.line_break_ideographic;

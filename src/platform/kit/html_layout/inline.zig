@@ -712,7 +712,8 @@ noinline fn inLines(collector: *Collector, index: Index, top_separated: bool, pa
     if (collector.turns) try line_order.resolve(collector, index);
     var breaker: Breaker = undefined;
     try breaker.begin(collector, index, top_separated, parent_top);
-    try breaker.breakLines(collector.pieces.items);
+    const chosen = collector.ctx.tree.get(index).style.text_wrap_style;
+    if (chosen == .auto or !breaker.mayChoose(collector)) try breaker.breakLines(collector.pieces.items) else try breaker.choose(collector.pieces.items, chosen);
     try breaker.finish(collector, index);
     lines.* = breaker.result;
 }
@@ -965,6 +966,10 @@ const Breaker = struct {
     cut: ?usize = null,
     /// The directions that the lines run in, where some letters run the other way (`Collector.turns`).
     paragraphs: []const line_order.Paragraph = &.{},
+    /// So much less room than there is have the lines from number `narrow_from` on (`choose`), and there are no more than `most` made.
+    narrow: f64 = 0,
+    narrow_from: usize = 0,
+    most: usize = std.math.maxInt(usize),
 
     /// What comes next, a line or a block, is after the last line that a line-clamp container shows, if `available` has one that is done with
     /// its lines: it is cut off (block.Clamp).
@@ -1250,13 +1255,153 @@ const Breaker = struct {
         }
     }
 
+    /// `text-wrap-style` counts, for lines that have nothing but their own content beside them and in them. (One beside a float has another room when its height is another.)
+    fn mayChoose(self: *const Breaker, collector: *const Collector) bool {
+        if (!self.wraps or self.has_block or self.ctx.lines_of_text != null) return false;
+        if (self.available.floats) |floats| if (floats.count != 0) return false;
+        for (collector.pieces.items) |*p| if (p.kind == .out_of_flow and self.ctx.tree.get(p.box).out_of_flow.isFloat()) return false;
+        return true;
+    }
+
+    /// How it is before a line, so that the lines from there on can be made once more.
+    const Before = struct {
+        at: usize,
+        line: usize,
+        result: Lines,
+        stack: block.Stack,
+        open: []const Index,
+
+        fn of(self: *const Breaker, at: usize) Allocator.Error!Before {
+            return .{ .at = at, .line = self.lines.items.len, .result = self.result, .stack = self.stack, .open = try self.allocator.dupe(Index, self.open.items) };
+        }
+    };
+
+    /// The lines from `before` on, made anew: those from number `from` on have so much less room. `widths`: of all pieces as they were.
+    fn again(self: *Breaker, pieces: []Piece, widths: []const f64, before: *const Before, from: usize, narrow: f64) Allocator.Error!void {
+        for (pieces[before.at..], widths[before.at..]) |*p, width| p.width = width;
+        self.lines.items.len = before.line;
+        self.open.clearRetainingCapacity();
+        try self.open.appendSlice(self.allocator, before.open);
+        self.result = before.result;
+        self.stack = before.stack;
+        self.narrow = narrow;
+        self.narrow_from = from;
+        var at = before.at;
+        _ = try self.breakTo(pieces, &at);
+    }
+
+    /// The most lines that are balanced: CSS Text 4 5.3 lets a browser stop at ten. (Chrome does at six lines, Firefox at ten.)
+    const most_balanced = 10;
+    /// How many lines at the end `pretty` may move words between, and how much of its room the last one has then, as in Blink's ScoreLineBreaker.
+    const most_moved = 4;
+    const least_last = 1.0 / 3.0;
+
+    /// `text-wrap-style: balance` and `pretty` (CSS Text 4 5.3): the lines are made as ever, and where they are not as asked, made again with less room, until that is the least (or
+    /// the most) that leaves as many of them.
+    ///
+    /// `balance` is Blink's and Gecko's (ParagraphLineBreaker::AttemptParagraphBalancing, nsBlockFrame's BalanceInlineLayout: a search for the narrowest box with as many lines);
+    /// WebKit's InlineContentConstrainer weighs every way to break them. For `pretty` Blink weighs the last four lines and WebKit all of a paragraph; Firefox 162 has it as `auto`.
+    /// Here one line at the end gives a word away, or two, whichever leaves the least room empty: what is above stays where it was. (Read for the design; no code taken.)
+    noinline fn choose(self: *Breaker, pieces: []Piece, how: LayoutStyle.TextWrapStyle) Allocator.Error!void {
+        const widths = try self.allocator.alloc(f64, pieces.len);
+        for (widths, pieces) |*width, *p| width.* = p.width;
+        const shown = if (self.available.clamp) |clamp| clamp.left else 0;
+        const start: Before = try .of(self, 0);
+        try self.breakLines(pieces);
+        const count = self.lines.items.len;
+        // (Of lines that are cut off nobody sees the last one.)
+        if (count < 2 or self.cut != null) return;
+        // The tries are no lines of the container's.
+        const clamp = self.available.clamp;
+        self.available.clamp = null;
+        self.most = count + 1;
+        const from, const narrow = switch (how) {
+            .auto => unreachable,
+            .balance => .{ 0, if (count <= most_balanced) try self.balanced(pieces, widths, &start, count) else 0 },
+            .pretty => try self.pretty(pieces, widths, &start, count),
+        };
+        self.most = std.math.maxInt(usize);
+        self.available.clamp = clamp;
+        if (clamp) |it| it.left = shown;
+        try self.again(pieces, widths, &start, from, narrow);
+    }
+
+    /// How much less room is the most with which there are no more than `count` lines.
+    fn balanced(self: *Breaker, pieces: []Piece, widths: []const f64, start: *const Before, count: usize) Allocator.Error!f64 {
+        const room = self.lines.items[0].room;
+        // They cannot be so narrow that all of it has no room; a word that has none by itself is alone on its line whatever they are.
+        var filled: f64 = 0;
+        var sharing: f64 = 0;
+        for (self.lines.items) |*line| if (line.width - line.left <= room) {
+            filled += line.width - line.left;
+            sharing += 1;
+        };
+        if (sharing == 0) return 0;
+        var most: f64 = 0;
+        var too_much = @max(1, room - filled / sharing + 1);
+        while (too_much - most > 1) {
+            const middle = (most + too_much) / 2;
+            try self.again(pieces, widths, start, 0, middle);
+            (if (self.lines.items.len <= count) &most else &too_much).* = middle;
+        }
+        return most;
+    }
+
+    /// From which line on there is less room, and how much less, so that the last one is no word alone.
+    fn pretty(self: *Breaker, pieces: []Piece, widths: []const f64, start: *const Before, count: usize) Allocator.Error!struct { usize, f64 } {
+        const lines = self.lines.items;
+        const room = lines[count - 1].room;
+        const least = room * least_last;
+        const nothing = .{ count, 0 };
+        if (!isShort(&lines[count - 1], least)) return nothing;
+        // The lines of its paragraph, which a line break may be before.
+        var first = count - 1;
+        while (first > 0 and count - first < most_moved and !lines[first - 1].ends) first -= 1;
+        if (first == count - 1) return nothing;
+        var best: struct { usize, f64 } = nothing;
+        var least_empty = std.math.inf(f64);
+        // (As it was before the first of them.)
+        const most = self.most;
+        self.most = first;
+        if (first != 0) try self.again(pieces, widths, start, 0, 0);
+        self.most = most;
+        const before: Before = if (first == 0) start.* else try .of(self, self.lines.items[first - 1].end);
+        for (first..count - 1) |from| {
+            var too_little: f64 = 0;
+            var enough: f64 = room;
+            while (enough - too_little > 1) {
+                const middle = (enough + too_little) / 2;
+                try self.again(pieces, widths, &before, from, middle);
+                const made = self.lines.items;
+                (if (made.len > count or !isShort(&made[made.len - 1], least)) &enough else &too_little).* = middle;
+            }
+            try self.again(pieces, widths, &before, from, enough);
+            const made = self.lines.items;
+            if (made.len != count or isShort(&made[count - 1], least)) continue;
+            var empty: f64 = 0;
+            for (made[first .. count - 1]) |*line| {
+                const rest = @max(0, line.left + line.room - line.width);
+                empty += rest * rest;
+            }
+            if (empty >= least_empty) continue;
+            least_empty = empty;
+            best = .{ from, enough };
+        }
+        return best;
+    }
+
+    fn isShort(line: *const Line, least: f64) bool {
+        return line.width - line.left < least;
+    }
+
     /// The lines from piece `begun` up to the next block, which that is then. False at the end.
     noinline fn breakTo(self: *Breaker, pieces: []Piece, begun: *usize) Allocator.Error!bool {
         var start = begun.*;
         var y = self.result.height;
         // The first line that something is on has the indent.
         var indents = start == 0;
-        while (start < pieces.len and pieces[start].kind != .block) {
+        while (start < pieces.len and pieces[start].kind != .block and self.lines.items.len < self.most) {
+            const narrow = if (self.lines.items.len >= self.narrow_from) self.narrow else 0;
             const from = if (indents) self.indent else 0;
             var band_left: f64 = undefined;
             var band_right: f64 = undefined;
@@ -1273,6 +1418,7 @@ const Breaker = struct {
             // is on too: the line is built again in its new band.
             line: while (true) {
                 band_left, band_right = self.band(y);
+                band_right -= narrow;
                 floats_wait = false;
                 var x: f64 = band_left + from;
                 var has_content = false;
@@ -1439,6 +1585,8 @@ const Breaker = struct {
             const last_word: ?usize = if (hyphenated) end - 1 else null;
             if (hyphenated) last.width += last.hyphen;
             end = self.endOfBoxes(pieces, end, next, band_right);
+            // (It was for the choice of its end alone.)
+            band_right += narrow;
             const on_line = pieces[start..end];
             // A space ending the line hangs: it is not measured (4.1.2),
             // whatever inline boxes end or are empty after it.

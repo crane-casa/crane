@@ -4074,6 +4074,7 @@ const Fuzz = struct {
         s.aligns_blocks = true;
         s.text_align = ([_]LayoutStyle.TextAlign{ .left, .right, .center, .justify })[r.uintLessThan(usize, 4)];
         if (r.uintLessThan(u8, 3) == 0) s.text_align_last = r.enumValue(LayoutStyle.TextAlignLast);
+        if (r.uintLessThan(u8, 3) == 0) s.text_wrap_style = r.enumValue(LayoutStyle.TextWrapStyle);
     }
 
     /// Some transform, of a box and of what is in it.
