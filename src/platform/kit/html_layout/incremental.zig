@@ -1472,10 +1472,11 @@ const Pass = struct {
     }
 
     /// Whether `pseudo`, a pseudo-element of box `index`'s element, has no box though it has a style, which goes to `style`: a ::marker outside of its list
-    /// item, and in a group of columns what is no column. (Nor has any in a list box: `Builder.elementsAmong`.)
+    /// item, and in a group of columns what is no column. (Nor has any in a list box, or in a select that the page draws while its picker is closed:
+    /// `Builder.elementsAmong`, `selectChildren`.)
     fn isBoxless(self: *Pass, index: Index, pseudo: LayoutNode, slot: usize, style: *LayoutStyle) bool {
         const box = self.tree.get(index);
-        if (box.html_role == .list_box) {
+        if (box.html_role == .list_box or (hasPicker(box) and !box.style.picker_open)) {
             // (None is beside a list item there.)
             style.* = .{ .list_style_position = .inside };
             return true;
