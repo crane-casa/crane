@@ -34,6 +34,10 @@
 //!
 //! Whether the program that was linked of the parts has every function of theirs
 //! (linked.zig).
+//!
+//!   llvm_parts reports --program=<made whole> --program=<made in parts> --part=<object>...
+//!
+//! Runs both, and compares what the thread checker says of them (reports.zig).
 
 const std = @import("std");
 const Io = std.Io;
@@ -42,6 +46,7 @@ const bitstream = @import("bitstream.zig");
 const split = @import("split.zig");
 const check = @import("check.zig");
 const linked = @import("linked.zig");
+const reports = @import("reports.zig");
 const program = @import("program.zig");
 const Server = std.zig.Server;
 const Client = std.zig.Client;
@@ -64,7 +69,7 @@ pub fn main(init: std.process.Init) !void {
     var args = try init.minimal.args.iterateAllocator(arena);
     _ = args.next();
     var object = false;
-    var ask_linked = false;
+    var question: ?enum { linked, reports } = null;
     var programs: std.ArrayList([]const u8) = .empty;
     var least: usize = default_least;
     var kept: ?[]const u8 = null;
@@ -75,7 +80,9 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, a, "object")) {
             object = true;
         } else if (std.mem.eql(u8, a, "linked")) {
-            ask_linked = true;
+            question = .linked;
+        } else if (std.mem.eql(u8, a, "reports")) {
+            question = .reports;
         } else if (std.mem.startsWith(u8, a, "--program=")) {
             try programs.append(arena, a["--program=".len..]);
         } else if (std.mem.startsWith(u8, a, "--least=")) {
@@ -90,7 +97,7 @@ pub fn main(init: std.process.Init) !void {
             inputs_path = a["--inputs=".len..];
         } else if (!try shared.take(arena, a, "--shared") and !try own.take(arena, a, "--own")) fail("what is {s}?", .{a});
     }
-    if (ask_linked) return compare(arena, io, programs.items, parts.items);
+    if (question) |asked| return compare(arena, io, asked == .reports, programs.items, parts.items);
     if (parts.items.len == 0 or argv.items.len < 2) fail("usage: llvm_parts --inputs=<file> --part=<file>... -- <zig> <build-exe|test> <argument>...", .{});
 
     if (object) {
@@ -200,15 +207,30 @@ fn dropUnused(io: Io, directory: []const u8, now: Io.Timestamp) !void {
     }
 }
 
-/// Compares a program with the objects that it was linked of.
-fn compare(arena: Allocator, io: Io, programs: []const []const u8, parts: []const []const u8) !void {
-    if (programs.len != 1 or parts.len == 0) fail("usage: llvm_parts linked --program=<file> --part=<object>...", .{});
+/// Compares the last of `programs` with the objects that it was linked of; or, with
+/// `checked`, what the thread checker says of the two programs when they run.
+fn compare(arena: Allocator, io: Io, checked: bool, programs: []const []const u8, parts: []const []const u8) !void {
+    if (programs.len != @as(usize, if (checked) 2 else 1) or parts.len == 0) fail("usage: llvm_parts linked --program=<file> --part=<object>... | reports --program=<file> --program=<file> --part=<object>...", .{});
     const objects = try arena.alloc([]const u8, parts.len);
     for (parts, objects) |part, *bytes| bytes.* = try Io.Dir.cwd().readFileAlloc(io, part, arena, .limited(4 << 30));
-    const bytes = try Io.Dir.cwd().readFileAlloc(io, programs[0], arena, .limited(8 << 30));
-    var functions: usize = 0;
-    if (try linked.check(arena, bytes, objects, &functions)) |fault| fail("{s} is not what its parts make: {s}: {s}{s}{s}", .{ programs[0], fault.what, fault.name, if (fault.other.len > 0) " and " else "", fault.other });
-    try Io.File.stdout().writeStreamingAll(io, try std.fmt.allocPrint(arena, "llvm_parts: {s} has the {d} functions of its {d} parts, each in its place\n", .{ std.fs.path.basename(programs[0]), functions, parts.len }));
+    const path = programs[programs.len - 1];
+    const said = if (checked) said: {
+        var texts: [2][]const u8 = undefined;
+        for (programs, &texts) |program_path, *text| {
+            const run = try std.process.run(arena, io, .{ .argv = &.{program_path} });
+            text.* = run.stderr;
+            // The checker's own exit code, when it found something.
+            if (run.term != .exited or run.term.exited != 66) fail("{s} ended with {f}, not as the thread checker ends it:\n{s}", .{ program_path, run.term, run.stderr });
+        }
+        if (try reports.check(arena, texts[0], texts[1], objects)) |fault| fail("{s}: {s}", .{ path, fault });
+        break :said try std.fmt.allocPrint(arena, "llvm_parts: the thread checker says the same of {s} whole and in {d} parts\n", .{ std.fs.path.basename(path), parts.len });
+    } else said: {
+        const bytes = try Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(8 << 30));
+        var functions: usize = 0;
+        if (try linked.check(arena, bytes, objects, &functions)) |fault| fail("{s} is not what its parts make: {s}: {s}{s}{s}", .{ path, fault.what, fault.name, if (fault.other.len > 0) " and " else "", fault.other });
+        break :said try std.fmt.allocPrint(arena, "llvm_parts: {s} has the {d} functions of its {d} parts, each in its place\n", .{ std.fs.path.basename(path), functions, parts.len });
+    };
+    try Io.File.stdout().writeStreamingAll(io, said);
 }
 
 /// The name of what `argv` makes of the file `part`, of which this holds little: LLVM is
@@ -378,6 +400,7 @@ test {
     _ = split;
     _ = check;
     _ = linked;
+    _ = reports;
 }
 
 const testing = std.testing;

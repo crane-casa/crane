@@ -1387,7 +1387,7 @@ fn giveFunctionsTheirSections(b: *std.Build) void {
 }
 
 /// Has every Debug program with the whole browser in it that LLVM makes - on every
-/// target but x86-64 - made in `parts` parts
+/// target but x86-64, and with the thread checker there too - made in `parts` parts
 /// (tools/llvm_parts/program_in_parts.zig): the analysis ends before LLVM begins, and
 /// LLVM gets a part at a time. Read once every step exists, and after every check of
 /// the programs' modules: it changes what they are made from.
@@ -1409,10 +1409,11 @@ fn compileInParts(b: *std.Build, graph: *ModuleGraph, engine: *const engine_buil
     const Memory = struct { analysis: u64, llvm: u64 };
     const bare: Memory = .{ .analysis = 6_300_000_000, .llvm = 4_000_000_000 };
     const with_names: Memory = .{ .analysis = 8_000_000_000, .llvm = 6_100_000_000 };
+    const thread_checked: Memory = .{ .analysis = 8_000_000_000, .llvm = 5_800_000_000 };
     var made: program_in_parts.Programs = .{ .b = b, .tool = tool, .parts = parts };
     for (programs.items) |program| {
         const root = program.root_module;
-        const memory = if (root.strip != true) with_names else bare;
+        const memory = if (threadCheckedModule(graph, root) != null) thread_checked else if (root.strip != true) with_names else bare;
         made.analysis_memory = memory.analysis;
         // Each part has the tables of the whole file, a third of what LLVM holds for one of four.
         made.llvm_memory = memory.llvm / 3 + memory.llvm * 8 / 3 / parts;
@@ -1425,7 +1426,7 @@ fn isDebugThroughLlvm(graph: *ModuleGraph, engine: *const engine_build.Engine, p
     const root = program.root_module;
     return program.generated_bin != .none and program.expect_errors == null and
         (root.optimize orelse .debug) == .debug and
-        threadCheckedModule(graph, root) == null and program_in_parts.byLlvm(program) and
+        (threadCheckedModule(graph, root) != null or program_in_parts.byLlvm(program)) and
         engine.isLinkedInto(root) and graph.moduleAt(root, "src/dom/root.zig") != null;
 }
 
@@ -7608,7 +7609,7 @@ pub fn build(b: *std.Build) void {
     // ========================================================================
     // A Debug program through LLVM in parts
     // ========================================================================
-    const llvm_parts = b.option(u32, "llvm-parts", "In how many parts LLVM gets a Debug program with the browser in it, each in a process of its own (default 4; 0: the compiler gives it the whole program, as it does everywhere else). Only where LLVM makes the code of a Debug build, on every target but x86-64, and not with -Dsanitize-thread") orelse 4;
+    const llvm_parts = b.option(u32, "llvm-parts", "In how many parts LLVM gets a Debug program with the browser in it, each in a process of its own (default 4; 0: the compiler gives it the whole program, as it does everywhere else). Only where LLVM makes the code of a Debug build: on every target but x86-64, and with -Dsanitize-thread there too") orelse 4;
     const llvm_parts_module = b.createModule(.{
         .root_source_file = b.path("tools/llvm_parts/main.zig"),
         .target = b.graph.host,
@@ -9241,9 +9242,10 @@ pub fn build(b: *std.Build) void {
     // that the compiler gives it. The programs must print the same.
     const llvm_parts_check = b.step("check-llvm-parts", "Compile one program as ever and with LLVM in processes of its own: the same object byte for byte, and the same output from four parts");
     lints_step.dependOn(llvm_parts_check);
-    for ([_]struct { said: []const u8, strip: bool }{
+    for ([_]struct { said: []const u8, strip: bool, sanitize_thread: ?bool = null }{
         .{ .said = "", .strip = true },
         .{ .said = " with debug information", .strip = false },
+        .{ .said = " with the thread checker", .strip = false, .sanitize_thread = true },
     }) |kind| {
         const made = b.addOptions();
         made.addOption([]const u8, "word", "made");
@@ -9252,6 +9254,7 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = .debug,
             .strip = kind.strip,
+            .sanitize_thread = kind.sanitize_thread,
             .link_libc = true,
             .imports = &.{
                 .{ .name = "helper", .module = b.createModule(.{
@@ -9277,6 +9280,30 @@ pub fn build(b: *std.Build) void {
         same.addFileArg(one.make(apart)[0]);
         same.expectExitCode(0);
         llvm_parts_check.dependOn(&same.step);
+        if (kind.sanitize_thread == true) {
+            // Two faults that cross from one part to another, and what the checker says of them.
+            // It is asked where every thread-checked run of the tests is.
+            if (target.result.ofmt != .elf) continue;
+            const compare = b.addRunArtifact(llvm_parts_exe);
+            compare.setName("the thread checker's reports of a program of 4 parts");
+            compare.addArg("reports");
+            for ([_]bool{ false, true }) |apart_too| {
+                const races = b.addExecutable(.{ .name = "llvm_parts_races", .use_llvm = true, .root_module = b.createModule(.{
+                    .root_source_file = b.path("tools/llvm_parts/races.zig"),
+                    .target = target,
+                    .optimize = .debug,
+                    .sanitize_thread = true,
+                    .link_libc = true,
+                }) });
+                const objects: []const std.Build.LazyPath = if (apart_too) four.make(races) else &.{};
+                compare.addPrefixedArtifactArg("--program=", races);
+                for (objects) |file| compare.addPrefixedFileArg("--part=", file);
+            }
+            compare.expectExitCode(0);
+            compare.skip_foreign_checks = true;
+            llvm_parts_check.dependOn(&compare.step);
+            continue;
+        }
         for ([_]?*program_in_parts.Programs{ null, &one, &four }) |programs| {
             const fixture = b.addExecutable(.{ .name = "llvm_parts_fixture", .use_llvm = true, .root_module = b.createModule(root) });
             if (programs) |p| {
