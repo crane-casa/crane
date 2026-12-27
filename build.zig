@@ -5377,6 +5377,7 @@ pub fn build(b: *std.Build) void {
             // infra.tombstones: the slot counts of storage's long-lived maps.
             .{ .name = "infra", .module = testing_graph.infra },
             .{ .name = "platform", .module = testing_graph.platform },
+            .{ .name = "ipc", .module = testing_graph.ipc },
         };
         if (addTestFilesFromDirCompile(b, test_step, "tests/storage", target, &storage_imports, false, test_selection) catch |err| blk: {
             std.debug.print("Warning: Failed to add storage test files: {}\n", .{err});
@@ -12037,6 +12038,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     ipc_mod.addImport("platform", platform_mod);
     fetch_mod.addImport("ipc", ipc_mod);
     cookiestore_mod.addImport("ipc", ipc_mod);
+    storage_mod.addImport("ipc", ipc_mod);
     compression_mod.addImport("platform", platform_mod);
     fetch_mod.addImport("platform", platform_mod);
     // A profile directory's HTTP cache commits on storage's commit timer
