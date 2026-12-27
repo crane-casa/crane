@@ -23,7 +23,7 @@ const setup =
 /// Who fills the form in.
 const Hands = struct { keyboard: user_input.Keyboard = .{}, mouse: user_input.Pointer = .{} };
 
-/// "Shift+ArrowDown" as one key with its modifier; "press 4" is the mouse on that option of `#a`.
+/// "Shift+ArrowDown" as one key with its modifier; "press 4" is the mouse on that option of `#a`. "Control+a", all of it, is Meta and A on a Mac.
 fn press(page: helpers.Page, hands: *Hands, name: []const u8) !void {
     const document = (page.browser.current_context orelse return error.NoPage).document_instance orelse return error.NoDocument;
     var modifiers: user_input.Modifiers = .{};
@@ -35,6 +35,7 @@ fn press(page: helpers.Page, hands: *Hands, name: []const u8) !void {
         if (std.mem.eql(u8, left[0..plus], "Alt")) modifiers.alt = true;
         left = left[plus + 1 ..];
     }
+    if (modifiers.ctrl and std.mem.eql(u8, left, "a") and user_input.commandKeyIsMeta()) modifiers = .{ .meta = true };
     if (std.mem.startsWith(u8, left, "press ")) {
         const select = (try interfaces.Document.call_getElementById(document, runtime.DOMString.initInterned("a"))) orelse return error.NoSelect;
         const option = (try interfaces.HTMLSelectElement.call_item(select, try std.fmt.parseInt(u32, left["press ".len..], 10))) orelse return error.NoOption;
@@ -44,7 +45,7 @@ fn press(page: helpers.Page, hands: *Hands, name: []const u8) !void {
     }
     // (Enter has a text too, as a client sends it.)
     const text: ?[]const u8 = if (std.mem.eql(u8, left, "Enter")) "\r" else if (left.len == 1) left else null;
-    const key: user_input.Key = .{ .key = left, .code = left, .text = if (modifiers.ctrl) null else text };
+    const key: user_input.Key = .{ .key = left, .code = left, .text = if (modifiers.ctrl or modifiers.meta) null else text };
     user_input.keyDown(&hands.keyboard, document, key, modifiers);
     user_input.keyUp(&hands.keyboard, document, key, modifiers);
 }
