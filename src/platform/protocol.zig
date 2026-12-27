@@ -3040,6 +3040,8 @@ pub const BoxToPaint = extern struct {
     gap: Rect = .{},
     /// Of a picture in what is generated, `contents` of a pseudo-element: which of its pictures (LayoutStyle.pictures).
     picture: u32 = 0,
+    /// Who writes the letters of a drawing, for the source has no fonts. Null: nobody sees them.
+    letters: ?*const LetterWriter = null,
     /// Of an `edge`: 0 the upper one, and on with the clock.
     side: u8 = 0,
     /// The borders of the box are drawn apart, as its `edge`s and those of its neighbours.
@@ -3067,6 +3069,32 @@ pub const BoxToPaint = extern struct {
     };
 };
 
+/// Writes letters that stand where somebody else says, into the list that is being made: the text of an SVG drawing (`BoxToPaint.letters`).
+pub const LetterWriter = extern struct {
+    context: *anyopaque,
+    /// `count` letters in the fonts of `style`. False: there was no memory for them.
+    write: *const fn (context: *anyopaque, style: *const LayoutStyle, letters: [*]const PlacedLetter, count: u32, ink: *const Ink) callconv(.c) bool,
+
+    pub const PlacedLetter = extern struct {
+        /// The letter with the marks that stand on it.
+        text: Str,
+        /// Where it begins on its baseline, and what it is turned by around that, in degrees.
+        x: f64,
+        y: f64,
+        turn: f64 = 0,
+    };
+
+    pub const Ink = extern struct {
+        /// A colour of no alpha: nothing is within the letters.
+        fill: display_list.Paint = .{},
+        /// A line around them, 0 wide for none.
+        stroke_width: f64 = 0,
+        stroke: display_list.Paint = .{},
+        /// `paint-order`: the line is under the letters.
+        stroke_first: bool = false,
+    };
+};
+
 /// How letters look (LayoutSource.textLook). What it points to stands until the next read.
 pub const TextLook = extern struct {
     color: display_list.Color = .black,
@@ -3084,6 +3112,10 @@ pub const TextLook = extern struct {
     /// `font-synthesis-weight` and `-style`: letters are made bolder, or lean, where no font has them so.
     may_embolden: bool = true,
     may_lean: bool = true,
+    /// Of a block: a line of it that is longer than the block, which cuts it off, ends with "…" (`text-overflow`); and so does the last line of those that it shows
+    /// (`block-ellipsis`, `-webkit-line-clamp`).
+    ends_cut: bool = false,
+    ends_clamped: bool = false,
 
     pub const Gaps = enum(u8) {
         none,

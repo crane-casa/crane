@@ -138,11 +138,11 @@ pub const Font = struct {
     /// source gave has the first already (`settleFamilies`).
     pub fn of(style: *const platform.LayoutStyle) Font {
         const families = style.family();
-        const bold = style.font_weight >= 600;
+        const cut: Cut = .of(style);
         // (A list that holds a font of the page's own stands as it is: page_fonts.zig.)
         const settled: ?u8 = if (style.fonts == null and families.len > 0 and families.len <= 2 and families[0] -% 1 < names.len) families[0] - 1 else null;
         const of_page = if (style.fonts) |fonts| PageFonts.faceOf(fonts, style) else null;
-        const face = of_page orelse if (settled) |number| names[number].face(bold) else faceFor(families, style.font_generic, bold);
+        const face = of_page orelse if (settled) |number| names[number].face(cut) else faceFor(families, style.font_generic, cut);
         return .{
             .face = face,
             .size = if (style.font_size_adjust < 0) style.font_size else adjusted(style, face),
@@ -618,6 +618,13 @@ pub fn isZeroWidth(cp: u21) bool {
         0x0610...0x061A, 0x064B...0x065F, 0x0670, 0x06D6...0x06DC, 0x06DF...0x06E4, 0x06E7...0x06E8, 0x06EA...0x06ED => true,
         0x0E31, 0x0E34...0x0E3A, 0x0E47...0x0E4E => true,
         0x0900...0x0902, 0x093A, 0x093C, 0x0941...0x0948, 0x094D, 0x0951...0x0957, 0x0962...0x0963 => true,
+        else => isIgnorable(cp),
+    };
+}
+
+/// What nobody sees, whatever font it is in.
+pub fn isIgnorable(cp: u21) bool {
+    return switch (cp) {
         0x00AD, 0x061C, 0x180B...0x180F, 0x200B...0x200F, 0x202A...0x202E, 0x2060...0x206F, 0xFE00...0xFE0F, 0xFEFF, 0xFFF0...0xFFF8, 0xFFFC, 0xE0000...0xE0FFF => true,
         else => false,
     };
@@ -652,11 +659,21 @@ fn isWide(cp: u21) bool {
         (cp >= 0xFFE0 and cp <= 0xFFE6) or (cp >= 0x1F300 and cp <= 0x1FAFF) or (cp >= 0x20000 and cp <= 0x3FFFD);
 }
 
+/// Which of the faces of a family a text has.
+pub const Cut = packed struct(u2) {
+    bold: bool = false,
+    italic: bool = false,
+
+    pub fn of(style: *const platform.LayoutStyle) Cut {
+        return .{ .bold = style.font_weight >= 600, .italic = style.font_italic };
+    }
+};
+
 /// The face Chrome on Linux would use: the first family in `families` a
 /// table knows, else `generic`'s default, else Times New Roman's.
-pub fn faceFor(families: []const u8, generic: platform.LayoutGenericFamily, bold: bool) *const Face {
-    if (families.len != 0) if (firstNamed(families)) |known| return known.face(bold);
-    return ofGeneric(generic, bold) orelse if (bold) &liberation_serif_bold else &liberation_serif;
+pub fn faceFor(families: []const u8, generic: platform.LayoutGenericFamily, cut: Cut) *const Face {
+    if (families.len != 0) if (firstNamed(families)) |known| return known.face(cut);
+    return ofGeneric(generic, cut) orelse serif.face(cut);
 }
 
 /// The style that a source gave just now, `style`, with a list of families that is taken apart here, once for as long as it stands: the number in `names` of the first family
@@ -696,19 +713,20 @@ fn firstNamed(families: []const u8) ?*const Name {
 /// The face of `generic`, null where Chrome has none on Linux: such a family "must be treated as not matching anything" (CSS Fonts 4 2.1.3). (Not a fault on
 /// another system: this kit measures as on Linux on each. A browser on a Mac has `system-ui` and `ui-*` in San Francisco, and one on Windows the first in Segoe
 /// UI. On Linux `system-ui` is what the system falls back to for a font that it has not, DejaVu Sans, in Chrome and in Firefox.)
-fn ofGeneric(generic: platform.LayoutGenericFamily, bold: bool) ?*const Face {
+fn ofGeneric(generic: platform.LayoutGenericFamily, cut: Cut) ?*const Face {
     return switch (generic) {
-        .none, .serif => if (bold) &liberation_serif_bold else &liberation_serif,
-        .sans_serif => if (bold) &liberation_sans_bold else &liberation_sans,
+        .none, .serif => serif.face(cut),
+        .sans_serif => sans.face(cut),
         .monospace => &dejavu_sans_mono,
-        .system_ui => if (bold) &dejavu_sans_bold else &dejavu_sans,
+        .system_ui => if (cut.bold) &dejavu_sans_bold else &dejavu_sans,
         .cursive, .fantasy, .emoji, .fangsong, .math, .ui_serif, .ui_sans_serif, .ui_monospace, .ui_rounded => null,
     };
 }
 
 /// The metrics of the face for `family`, or of `generic`'s where it is empty (platform.textMetrics): null for one that there is no face for.
 pub fn metricsOf(family: []const u8, generic: platform.LayoutGenericFamily, bold: bool) ?platform.FontMetrics {
-    const face = if (family.len != 0) (named(family) orelse return null).face(bold) else ofGeneric(generic, bold) orelse return null;
+    // (A face that leans has the same figures.)
+    const face = if (family.len != 0) (named(family) orelse return null).face(.{ .bold = bold }) else ofGeneric(generic, .{ .bold = bold }) orelse return null;
     return .{
         .units_per_em = 2048,
         .ascent = @floatCast(face.ascent),
@@ -723,35 +741,53 @@ pub fn metricsOf(family: []const u8, generic: platform.LayoutGenericFamily, bold
     };
 }
 
+/// The faces of a family, by `Cut`.
+const Family = struct {
+    faces: [4]*const Face,
+
+    /// One that has none that lean: they lean as they are drawn, and are as wide as the upright ones.
+    fn of(regular: *const Face, bold: *const Face) Family {
+        return .{ .faces = .{ regular, bold, regular, bold } };
+    }
+
+    fn face(self: *const Family, cut: Cut) *const Face {
+        return self.faces[@as(u2, @bitCast(cut))];
+    }
+};
+
+const serif: Family = .{ .faces = .{ &liberation_serif, &liberation_serif_bold, &liberation_serif_italic, &liberation_serif_bold_italic } };
+const sans: Family = .{ .faces = .{ &liberation_sans, &liberation_sans_bold, &liberation_sans_italic, &liberation_sans_bold_italic } };
+/// (All four of it are as wide.)
+const mono: Family = .of(&liberation_mono, &liberation_mono);
+
 /// A family that a table knows.
 const Name = struct {
     name: []const u8,
-    regular: *const Face,
-    bold: *const Face,
+    family: Family,
 
-    pub fn face(self: *const Name, bold: bool) *const Face {
-        return if (bold) self.bold else self.regular;
+    pub fn face(self: *const Name, cut: Cut) *const Face {
+        return self.family.face(cut);
     }
 };
 
 const names = [_]Name{
-    .{ .name = "ahem", .regular = &ahem, .bold = &ahem },
-    .{ .name = "times new roman", .regular = &liberation_serif, .bold = &liberation_serif_bold },
-    .{ .name = "times", .regular = &liberation_serif, .bold = &liberation_serif_bold },
-    .{ .name = "liberation serif", .regular = &liberation_serif, .bold = &liberation_serif_bold },
+    .{ .name = "ahem", .family = .of(&ahem, &ahem) },
+    .{ .name = "times new roman", .family = serif },
+    .{ .name = "times", .family = serif },
+    .{ .name = "liberation serif", .family = serif },
     // (These three are as wide as Liberation's, which fontconfig has for them.)
-    .{ .name = "tinos", .regular = &liberation_serif, .bold = &liberation_serif_bold },
-    .{ .name = "arimo", .regular = &liberation_sans, .bold = &liberation_sans_bold },
-    .{ .name = "cousine", .regular = &liberation_mono, .bold = &liberation_mono },
-    .{ .name = "arial", .regular = &liberation_sans, .bold = &liberation_sans_bold },
-    .{ .name = "helvetica", .regular = &liberation_sans, .bold = &liberation_sans_bold },
-    .{ .name = "liberation sans", .regular = &liberation_sans, .bold = &liberation_sans_bold },
-    .{ .name = "courier new", .regular = &liberation_mono, .bold = &liberation_mono },
-    .{ .name = "courier", .regular = &liberation_mono, .bold = &liberation_mono },
-    .{ .name = "liberation mono", .regular = &liberation_mono, .bold = &liberation_mono },
-    .{ .name = "dejavu serif", .regular = &dejavu_serif, .bold = &dejavu_serif_bold },
-    .{ .name = "dejavu sans", .regular = &dejavu_sans, .bold = &dejavu_sans_bold },
-    .{ .name = "dejavu sans mono", .regular = &dejavu_sans_mono, .bold = &dejavu_sans_mono },
+    .{ .name = "tinos", .family = serif },
+    .{ .name = "arimo", .family = sans },
+    .{ .name = "cousine", .family = mono },
+    .{ .name = "arial", .family = sans },
+    .{ .name = "helvetica", .family = sans },
+    .{ .name = "liberation sans", .family = sans },
+    .{ .name = "courier new", .family = mono },
+    .{ .name = "courier", .family = mono },
+    .{ .name = "liberation mono", .family = mono },
+    .{ .name = "dejavu serif", .family = .of(&dejavu_serif, &dejavu_serif_bold) },
+    .{ .name = "dejavu sans", .family = .of(&dejavu_sans, &dejavu_sans_bold) },
+    .{ .name = "dejavu sans mono", .family = .of(&dejavu_sans_mono, &dejavu_sans_mono) },
 };
 
 // A settled list is a byte or two: a number of `names`, and none that a name could begin with.
@@ -843,6 +879,66 @@ pub const liberation_serif_bold: Face = .of(.{
     .kerning = &font_kerning.liberation_serif_bold,
 });
 
+pub const liberation_serif_italic: Face = .of(.{
+    .ink = &font_ink.liberation_serif_italic,
+    .ascent = 1825,
+    .descent = 443,
+    .line_gap = 87,
+    .x_height = 940,
+    .cap_height = 1341,
+    .average = 1098,
+    .widest = 3749,
+    .advances = .{
+        512,  682,  860,  1024, 1024, 1706, 1593, 438,  682,  682,  1024, 1382, 512,  682,  512,  569,
+        1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 682,  682,  1382, 1382, 1382, 1024,
+        1884, 1251, 1251, 1366, 1479, 1251, 1251, 1479, 1479, 682,  909,  1366, 1139, 1706, 1366, 1479,
+        1251, 1479, 1251, 1024, 1139, 1479, 1251, 1706, 1251, 1139, 1139, 797,  569,  797,  864,  1024,
+        682,  1024, 1024, 909,  1024, 909,  569,  1024, 1024, 569,  569,  909,  569,  1479, 1024, 1024,
+        1024, 1024, 797,  797,  569,  1024, 909,  1366, 909,  909,  797,  819,  563,  819,  1108, 0,
+        0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
+        0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
+        512,  797,  1024, 1024, 1024, 1024, 563,  1024, 682,  1556, 565,  1024, 1382, 0,    1556, 1024,
+        819,  1124, 614,  614,  682,  1180, 1071, 512,  682,  614,  635,  1024, 1536, 1536, 1536, 1024,
+        1251, 1251, 1251, 1251, 1251, 1251, 1821, 1366, 1251, 1251, 1251, 1251, 682,  682,  682,  682,
+        1479, 1366, 1479, 1479, 1479, 1479, 1479, 1382, 1479, 1479, 1479, 1479, 1479, 1139, 1251, 1024,
+        1024, 1024, 1024, 1024, 1024, 1024, 1366, 909,  909,  909,  909,  909,  569,  569,  569,  569,
+        1024, 1024, 1024, 1024, 1024, 1024, 1024, 1124, 1024, 1024, 1024, 1024, 1024, 909,  1024, 909,
+    },
+    .past = &font_advances.liberation_serif_italic,
+    .instead = &font_advances.dejavu_sans,
+    .kerning = &font_kerning.liberation_serif_italic,
+});
+
+pub const liberation_serif_bold_italic: Face = .of(.{
+    .ink = &font_ink.liberation_serif_bold_italic,
+    .ascent = 1825,
+    .descent = 443,
+    .line_gap = 87,
+    .x_height = 940,
+    .cap_height = 1341,
+    .average = 1141,
+    .widest = 3792,
+    .advances = .{
+        512,  797,  1137, 1024, 1024, 1706, 1593, 569,  682,  682,  1024, 1167, 512,  682,  512,  569,
+        1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 682,  682,  1167, 1167, 1167, 1024,
+        1704, 1366, 1366, 1366, 1479, 1366, 1366, 1479, 1593, 797,  1024, 1366, 1251, 1821, 1479, 1479,
+        1251, 1479, 1366, 1139, 1251, 1479, 1366, 1821, 1366, 1251, 1251, 682,  569,  682,  1167, 1024,
+        682,  1024, 1024, 909,  1024, 909,  682,  1024, 1139, 569,  569,  1024, 569,  1593, 1139, 1024,
+        1024, 1024, 797,  797,  569,  1139, 909,  1366, 1024, 909,  797,  713,  451,  713,  1167, 0,
+        0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
+        0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
+        512,  797,  1024, 1024, 1024, 1024, 451,  1024, 682,  1530, 545,  1024, 1241, 0,    1530, 1024,
+        819,  1124, 614,  614,  682,  1180, 1024, 512,  682,  614,  614,  1024, 1536, 1536, 1536, 1024,
+        1366, 1366, 1366, 1366, 1366, 1366, 1933, 1366, 1366, 1366, 1366, 1366, 797,  797,  797,  797,
+        1479, 1479, 1479, 1479, 1479, 1479, 1479, 1167, 1479, 1479, 1479, 1479, 1479, 1251, 1251, 1024,
+        1024, 1024, 1024, 1024, 1024, 1024, 1479, 909,  909,  909,  909,  909,  569,  569,  569,  569,
+        1024, 1139, 1024, 1024, 1024, 1024, 1024, 1124, 1024, 1139, 1139, 1139, 1139, 909,  1024, 909,
+    },
+    .past = &font_advances.liberation_serif_bold_italic,
+    .instead = &font_advances.dejavu_sans_bold,
+    .kerning = &font_kerning.liberation_serif_bold_italic,
+});
+
 pub const liberation_sans: Face = .of(.{
     .ink = &font_ink.liberation_sans,
     .ascent = 1854,
@@ -901,6 +997,66 @@ pub const liberation_sans_bold: Face = .of(.{
     .past = &font_advances.liberation_sans_bold,
     .instead = &font_advances.dejavu_sans_bold,
     .kerning = &font_kerning.liberation_sans_bold,
+});
+
+pub const liberation_sans_italic: Face = .of(.{
+    .ink = &font_ink.liberation_sans_italic,
+    .ascent = 1854,
+    .descent = 434,
+    .line_gap = 67,
+    .x_height = 1082,
+    .cap_height = 1409,
+    .average = 1185,
+    .widest = 4147,
+    .advances = .{
+        569,  569,  727,  1139, 1139, 1821, 1366, 391,  682,  682,  797,  1196, 569,  682,  569,  569,
+        1139, 1139, 1139, 1139, 1139, 1139, 1139, 1139, 1139, 1139, 569,  569,  1196, 1196, 1196, 1139,
+        2079, 1366, 1366, 1479, 1479, 1366, 1251, 1593, 1479, 569,  1024, 1366, 1139, 1706, 1479, 1593,
+        1366, 1593, 1479, 1366, 1251, 1479, 1366, 1933, 1366, 1366, 1251, 569,  569,  569,  961,  1139,
+        682,  1139, 1139, 1024, 1139, 1139, 569,  1139, 1139, 455,  455,  1024, 455,  1706, 1139, 1139,
+        1139, 1139, 682,  1024, 569,  1139, 1024, 1479, 1024, 1024, 1024, 684,  532,  684,  1196, 0,
+        0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
+        0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
+        569,  682,  1139, 1139, 1139, 1139, 532,  1139, 682,  1509, 758,  1139, 1196, 0,    1509, 1131,
+        819,  1124, 682,  682,  682,  1180, 1100, 682,  682,  682,  748,  1139, 1708, 1708, 1708, 1251,
+        1366, 1366, 1366, 1366, 1366, 1366, 2048, 1479, 1366, 1366, 1366, 1366, 569,  569,  569,  569,
+        1479, 1479, 1593, 1593, 1593, 1593, 1593, 1196, 1593, 1479, 1479, 1479, 1479, 1366, 1366, 1251,
+        1139, 1139, 1139, 1139, 1139, 1139, 1821, 1024, 1139, 1139, 1139, 1139, 569,  569,  569,  569,
+        1139, 1139, 1139, 1139, 1139, 1139, 1139, 1124, 1251, 1139, 1139, 1139, 1139, 1024, 1139, 1024,
+    },
+    .past = &font_advances.liberation_sans_italic,
+    .instead = &font_advances.dejavu_sans,
+    .kerning = &font_kerning.liberation_sans_italic,
+});
+
+pub const liberation_sans_bold_italic: Face = .of(.{
+    .ink = &font_ink.liberation_sans_bold_italic,
+    .ascent = 1854,
+    .descent = 434,
+    .line_gap = 67,
+    .x_height = 1082,
+    .cap_height = 1409,
+    .average = 1249,
+    .widest = 3757,
+    .advances = .{
+        569,  682,  971,  1139, 1139, 1821, 1479, 487,  682,  682,  797,  1196, 569,  682,  569,  569,
+        1139, 1139, 1139, 1139, 1139, 1139, 1139, 1139, 1139, 1139, 682,  682,  1196, 1196, 1196, 1251,
+        1997, 1479, 1479, 1479, 1479, 1366, 1251, 1593, 1479, 569,  1139, 1479, 1251, 1706, 1479, 1593,
+        1366, 1593, 1479, 1366, 1251, 1479, 1366, 1933, 1366, 1366, 1251, 682,  569,  682,  1196, 1139,
+        682,  1139, 1251, 1139, 1251, 1139, 682,  1251, 1251, 569,  569,  1139, 569,  1821, 1251, 1251,
+        1251, 1251, 797,  1139, 682,  1251, 1139, 1593, 1139, 1139, 1024, 797,  573,  797,  1196, 0,
+        0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
+        0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
+        569,  682,  1139, 1139, 1139, 1139, 573,  1139, 682,  1509, 758,  1139, 1196, 0,    1509, 1131,
+        819,  1124, 682,  682,  682,  1180, 1139, 682,  682,  682,  748,  1139, 1708, 1708, 1708, 1251,
+        1479, 1479, 1479, 1479, 1479, 1479, 2048, 1479, 1366, 1366, 1366, 1366, 569,  569,  569,  569,
+        1479, 1479, 1593, 1593, 1593, 1593, 1593, 1196, 1593, 1479, 1479, 1479, 1479, 1366, 1366, 1251,
+        1139, 1139, 1139, 1139, 1139, 1139, 1821, 1139, 1139, 1139, 1139, 1139, 569,  569,  569,  569,
+        1251, 1251, 1251, 1251, 1251, 1251, 1251, 1124, 1251, 1251, 1251, 1251, 1251, 1139, 1251, 1139,
+    },
+    .past = &font_advances.liberation_sans_bold_italic,
+    .instead = &font_advances.dejavu_sans_bold,
+    .kerning = &font_kerning.liberation_sans_bold_italic,
 });
 
 pub const liberation_mono: Face = .of(.{
@@ -1191,6 +1347,24 @@ test "two letters beside one another stand as their face has them" {
     };
 }
 
+test "a text that leans is as wide as in the face that leans" {
+    // `measureText()` in Chrome 160 on Linux at 100 px: `italic` and `italic bold`, in `serif` and in `sans-serif`. (With the upright faces' numbers the first is 1409.)
+    const cases = [_]struct { []const u8, [4]f64 }{
+        .{ "The quick brown fox — “Yes”, 42!", .{ 1378.809, 1430.615, 1478.418, 1602.148 } },
+        .{ "AVATAR Tolkien fjord", .{ 869.043, 926.172, 937.500, 1011.035 } },
+        .{ "Съешь же ещё этих", .{ 868.701, 901.709, 967.725, 1024.951 } },
+        .{ "Γρήγορη αλεπού", .{ 647.705, 682.666, 742.383, 805.615 } },
+        .{ "Ǽž ẞ", .{ 221.240, 232.520, 245.068, 249.316 } },
+    };
+    for (cases) |case| for (case[1], 0..) |want, i| {
+        const style: platform.LayoutStyle = .{ .font_size = 100, .font_generic = if (i < 2) .serif else .sans_serif, .font_italic = true, .font_weight = if (i % 2 == 0) 400 else 700 };
+        testing.expectApproxEqAbs(want, Font.of(&style).width(case[0]), 0.001) catch |err| {
+            std.debug.print("{s}, {d}\n", .{ case[0], i });
+            return err;
+        };
+    };
+}
+
 test "what stands between two letters is what their face's table has, and nothing where it has no such pair" {
     for ([_]*const Face{ &ahem, &liberation_serif, &liberation_serif_bold, &liberation_sans, &liberation_sans_bold, &liberation_mono, &dejavu_serif, &dejavu_serif_bold, &dejavu_sans, &dejavu_sans_bold }) |face| {
         const kerning = face.kerning;
@@ -1244,11 +1418,11 @@ test "the metrics of a family's face are its font's, and there are none of a fam
 }
 
 test "the family list picks the first face a table knows, else the generic family" {
-    try testing.expectEqual(&liberation_sans, faceFor("helvetica neue,helvetica,arial", .sans_serif, false));
-    try testing.expectEqual(&liberation_sans, faceFor("segoe ui,roboto", .sans_serif, false));
-    try testing.expectEqual(&dejavu_sans_mono, faceFor("", .monospace, false));
-    try testing.expectEqual(&liberation_serif_bold, faceFor("", .none, true));
-    try testing.expectEqual(&ahem, faceFor("ahem", .none, false));
+    try testing.expectEqual(&liberation_sans, faceFor("helvetica neue,helvetica,arial", .sans_serif, .{}));
+    try testing.expectEqual(&liberation_sans, faceFor("segoe ui,roboto", .sans_serif, .{}));
+    try testing.expectEqual(&dejavu_sans_mono, faceFor("", .monospace, .{}));
+    try testing.expectEqual(&liberation_serif_bold, faceFor("", .none, .{ .bold = true }));
+    try testing.expectEqual(&ahem, faceFor("ahem", .none, .{}));
 }
 
 test "a style whose families are settled has the face that its list means" {
@@ -1257,7 +1431,7 @@ test "a style whose families are settled has the face that its list means" {
         var style: platform.LayoutStyle = .{ .font_generic = generic, .font_weight = weight };
         @memcpy(style.font_family[0..list.len], list);
         style.font_family_len = @intCast(list.len);
-        const want = faceFor(list, generic, weight >= 600);
+        const want = faceFor(list, generic, .{ .bold = weight >= 600 });
         const widths = (Font{ .face = want, .size = style.font_size }).characterWidths(&style);
         settleFamilies(&style);
         try testing.expectEqual(want, Font.of(&style).face);
@@ -1266,6 +1440,6 @@ test "a style whose families are settled has the face that its list means" {
         try testing.expect(style.font_family_len <= 2);
         // A copy of another weight has that family's.
         style.font_weight = 700;
-        try testing.expectEqual(faceFor(list, generic, true), Font.of(&style).face);
+        try testing.expectEqual(faceFor(list, generic, .{ .bold = true }), Font.of(&style).face);
     };
 }

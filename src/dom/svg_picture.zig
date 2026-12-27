@@ -8,11 +8,16 @@ const runtime = @import("runtime");
 const box_paint = @import("box_paint.zig");
 const box_picture = @import("box_picture");
 const canvas_path = @import("canvas_path.zig");
+const character_data = @import("character_data.zig");
 const element_data = @import("element_data.zig");
+const layout_source = @import("layout_source.zig");
 const path_length = @import("path_length.zig");
+const selector_matching = @import("selector_matching.zig");
+const shown_text = @import("shown_text.zig");
 const svg_geometry = @import("svg_geometry.zig");
 const svg_lengths = @import("svg_lengths.zig");
 const svg_reflection = @import("svg_reflection.zig");
+const svg_text = @import("svg_text.zig");
 const svg_use_shadow = @import("svg_use_shadow.zig");
 const svg_values = @import("svg_values.zig");
 const NodeBase = @import("node_base.zig").NodeBase;
@@ -34,6 +39,8 @@ pub const Painter = struct {
     scratch: Allocator,
     /// Where the coordinates begin that a clip of a CSS box is in.
     corner: [2]f64 = .{ 0, 0 },
+    /// Who has the fonts.
+    writer: ?*const platform.LetterWriter = null,
 
     /// One element that others are in.
     const Around = struct { level: Drawing.Level, opened: u32 };
@@ -145,7 +152,8 @@ pub const Painter = struct {
 
     fn shape(self: *Painter, node: *NodeBase, kind: svg_geometry.Kind, style: *const ComputedStyle) Error!void {
         const drawing = self.drawing;
-        // (Letters, and pictures, are to come; what is in a foreignObject are boxes of the layout's.)
+        if (kind == .text) return self.letters(node);
+        // (What is in a foreignObject are boxes of the layout's.)
         if (!kind.isShape()) return;
         var room: canvas_path.Path = .{};
         defer room.deinit(drawing.allocator);
@@ -159,6 +167,58 @@ pub const Painter = struct {
             try self.to.add(.fill_path, .{ .path = path, .rule = if (style.keyword(.fill_rule) == .evenodd) .evenodd else .nonzero, .paint = with });
         };
         if (!stroke_first) try self.stroke(node, style, commands);
+    }
+
+    /// A text (11.2): each letter where svg_text.zig has it, in the font and with the paint of the element that it is in.
+    fn letters(self: *Painter, node: *NodeBase) Error!void {
+        const writer = self.writer orelse return;
+        const text = try self.drawing.textOf(node);
+        var first: usize = 0;
+        while (first < text.letters.len) {
+            const run = text.runOf(first);
+            var end = first + 1;
+            while (end < text.letters.len and text.runOf(end) == run) end += 1;
+            try self.lettersOf(writer, text, run, first, end);
+            first = end;
+        }
+    }
+
+    fn lettersOf(self: *Painter, writer: *const platform.LetterWriter, text: *const svg_text.Text, run: *const svg_text.Text.Run, first: usize, end: usize) Error!void {
+        const held = (try self.drawing.styleOf(run.element)) orelse return;
+        defer held.release();
+        const style = held.style;
+        if (style.keyword(.visibility) != .visible) return;
+        var ink: platform.LetterWriter.Ink = .{ .fill = try self.paintOf(run.element, style, .fill, .fill_opacity) orelse .of(dl.Color.black.withAlpha(0)), .stroke_first = strokeIsFirst(style) };
+        if (try self.paintOf(run.element, style, .stroke, .stroke_opacity)) |with| if (try self.drawing.lineOf(run.element, style)) |line| {
+            ink.stroke = with;
+            ink.stroke_width = line.width;
+        };
+        const data = character_data.dataOf(run.node.registeredInstance() orelse return) orelse return;
+        const transform = style.textTransform();
+        const all = try self.scratch.alloc(platform.LetterWriter.PlacedLetter, end - first);
+        var count: usize = 0;
+        for (first..end) |i| {
+            const letter = &text.letters[i];
+            if (letter.hidden) continue;
+            var own = data[text.from[i].first..text.from[i].end];
+            // (White space that is kept is a space: svg_geometry.zig `addText`.)
+            if (own.len == 1 and std.ascii.isWhitespace(own[0])) continue;
+            if (!transform.isNone()) {
+                var shown: shown_text.Shown = .{};
+                try shown.of(self.scratch, own, transform, selector_matching.languageOf(run.element), .{});
+                own = shown.text.items;
+            }
+            const turn = letter.rotation(text.mode);
+            const way = std.math.degreesToRadians(turn);
+            // From where its place is, with its own up as up: its baseline, and one that stands upright in a vertical line has that in its middle.
+            const down = if (letter.upright) (letter.advance + run.ascent - run.descent) / 2 else run.drop;
+            const across = if (letter.upright) (run.ascent - run.descent) / 2 - run.drop - run.size / 2 else 0;
+            all[count] = .{ .text = .from(own), .x = letter.x + across * @cos(way) - down * @sin(way), .y = letter.y + across * @sin(way) + down * @cos(way), .turn = turn };
+            count += 1;
+        }
+        if (count == 0) return;
+        const asked = layout_source.textStyle(self.drawing.svg, style);
+        if (!writer.write(writer.context, &asked, all.ptr, @intCast(count), &ink)) return error.OutOfMemory;
     }
 
     fn strokeIsFirst(style: *const ComputedStyle) bool {

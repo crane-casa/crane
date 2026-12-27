@@ -293,6 +293,8 @@ pub const TextRun = struct {
     first: u32 = 0,
     last: u32 = 0,
     level: u8 = 0,
+    /// How much wider its spaces are than in its font (inline.zig `Line.spread`): a line that is justified has these too.
+    spread: f32 = 0,
 };
 
 /// More of `Flags`, which has no room left.

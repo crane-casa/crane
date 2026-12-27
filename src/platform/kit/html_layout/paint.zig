@@ -14,6 +14,7 @@ const std = @import("std");
 const platform = @import("platform");
 const glyphs = @import("glyphs");
 const invariant = @import("invariant");
+const sorting = @import("sorting");
 const box_tree = @import("box_tree.zig");
 const control_text = @import("control_text.zig");
 const fragments = @import("fragments.zig");
@@ -58,6 +59,7 @@ pub const Painter = struct {
     /// Of one line that goes on under some letters, and of one letter.
     gaps: std.ArrayList([2]f64) = .empty,
     outline: glyphs.Outline = .{},
+    cuts: page_text.Cuts,
     /// The document's layout, for the text of a control, and who has the memory of that.
     doc: *DocumentLayout,
     doc_allocator: Allocator,
@@ -287,7 +289,10 @@ pub const Painter = struct {
 
     fn askOf(self: *Painter, node: platform.LayoutNode, what: platform.BoxToPaint) Error!u32 {
         const paint = self.reader.source.paint orelse return 0;
-        const opened = paint(self.reader.source.context, node, &what, self.to);
+        var asked = what;
+        const writer: platform.LetterWriter = .{ .context = self, .write = &writeLetters };
+        if (what.part == .contents) asked.letters = &writer;
+        const opened = paint(self.reader.source.context, node, &asked, self.to);
         return if (opened < 0) error.OutOfMemory else @intCast(opened);
     }
 
@@ -533,13 +538,36 @@ pub const Painter = struct {
 
     fn letters(self: *Painter, index: Index) Error!void {
         const box = self.tree.get(index);
-        var look: platform.TextLook = .{};
-        const node = if (box.node.id != 0) box.node else self.tree.elementOf(index);
-        if (self.reader.source.textLook) |ask_look| if (!ask_look(self.reader.source.context, node, &look)) return;
         const asked: page_text.Asked = .{ .tree = self.tree, .frame = self.frame, .reader = self.reader };
         const font: text_metrics.Font = .of(box.style);
         var text: page_text.Drawn = try .of(asked, index);
+        try self.cutText(index, &text);
+        // (Behind that, which asks for the look of the block.)
+        var look: platform.TextLook = .{};
+        const node = if (box.node.id != 0) box.node else self.tree.elementOf(index);
+        if (self.reader.source.textLook) |ask_look| if (!ask_look(self.reader.source.context, node, &look)) return;
         return self.write(&text, &font, box.style, &look);
+    }
+
+    /// Takes away what of `text` is behind a "…" (page_text.zig `Cuts`).
+    fn cutText(self: *Painter, index: Index, text: *page_text.Drawn) Error!void {
+        const cuts = &self.cuts;
+        if (try cuts.blockOf(index)) |block| {
+            const tree = self.tree;
+            // (A block without a node is around the lines of the element that it is in.)
+            const own = if (tree.get(block).node.id == 0 and tree.get(block).parent != box_tree.none) tree.get(block).parent else block;
+            const cuts_off = tree.get(own).style.overflow_x != .visible;
+            if (cuts_off or tree.suppressed.count() != 0) {
+                var look: platform.TextLook = .{};
+                const node = if (tree.get(own).node.id != 0) tree.get(own).node else tree.elementOf(own);
+                if (self.reader.source.textLook) |ask_look| _ = ask_look(self.reader.source.context, node, &look);
+                const place = try self.placeOf(block);
+                const box = tree.get(block);
+                const border = box.border();
+                if (cuts_off and look.ends_cut or look.ends_clamped) try cuts.read(block, place.x + border[3] + box.padding[3], place.x + place.width - border[1] - box.padding[1], cuts_off and look.ends_cut, look.ends_clamped);
+            }
+        }
+        cuts.apply(index, text);
     }
 
     /// `text` with its lines and its shadows, as `look` has it.
@@ -557,11 +585,11 @@ pub const Painter = struct {
                     const sigma = number(shadow.blur / 2);
                     try self.to.add(.layer, .{ .bounds = everywhere, .filters = try self.to.filtersOf(&.{.{ .kind = .blur, .numbers = .{ sigma, sigma } ++ @as([18]f32, @splat(0)) }}) });
                 }
-                try self.drawLetters(placed, &.{ .color = shadow.color }, .{ .x = shadow.x, .y = shadow.y });
+                try self.drawLetters(placed, &.{ .fill = .of(shadow.color) }, .{ .x = shadow.x, .y = shadow.y });
                 if (blurs) try self.to.pop();
             }
         }
-        if (look.color.alpha != 0 or look.stroke > 0) try self.drawLetters(placed, look, .{});
+        if (look.color.alpha != 0 or look.stroke > 0) try self.drawLetters(placed, &inkOf(look), .{});
         // CSS Text Decoration 3 2.1: "line-through ... drawn over text", and the others below it.
         try self.linesOf(look, text.lines, placed, font, true);
     }
@@ -648,18 +676,9 @@ pub const Painter = struct {
         return file.ligatureOf(ids[0..count]);
     }
 
-    fn drawLetters(self: *Painter, placed: []const Placed, look: *const platform.TextLook, by: platform.Point) Error!void {
-        var run: Run = .{ .painter = self, .look = look };
-        for (placed) |*letter| {
-            const x = letter.x + by.x;
-            const y = letter.y + by.y;
-            if (letter.font == null) {
-                try run.end();
-                try self.to.add(.fill_rect, .{ .rect = rectOf(.{ .x = x, .y = y - 0.8 * letter.size, .width = letter.size, .height = letter.size }), .paint = .of(look.color) });
-                continue;
-            }
-            try run.add(letter, .{ .id = letter.id, .x = number(x), .y = number(y) });
-        }
+    fn drawLetters(self: *Painter, placed: []const Placed, ink: *const Ink, by: platform.Point) Error!void {
+        var run: Run = .{ .painter = self, .ink = ink };
+        for (placed) |*letter| try run.addPlaced(letter, by);
         try run.end();
     }
 
@@ -725,7 +744,7 @@ pub const Painter = struct {
     fn drawBetween(self: *Painter, line: *const platform.TextLine, from: f64, until: f64, top: f64, thick: f64) Error!void {
         const gaps = self.gaps.items;
         if (gaps.len == 0) return self.draw(line, from, until, top, thick);
-        std.sort.pdq([2]f64, gaps, {}, struct {
+        sorting.unstable([2]f64, gaps, {}, struct {
             fn before(_: void, a: [2]f64, b: [2]f64) bool {
                 return a[0] < b[0];
             }
@@ -739,20 +758,20 @@ pub const Painter = struct {
         var any = false;
         var x = from;
         for (0..gaps.len + 1) |i| {
-            const end = if (i == gaps.len) until else @min(until, gaps[i][0]);
+            const stop = if (i == gaps.len) until else @min(until, gaps[i][0]);
             defer if (i < gaps.len) {
                 x = @max(x, gaps[i][1]);
             };
             // (Less than a dot between two letters is none.)
-            if (end - x < @min(1, thick)) continue;
+            if (stop - x < @min(1, thick)) continue;
             any = true;
             if (is_even) {
-                try self.draw(line, x, end, top, thick);
+                try self.draw(line, x, stop, top, thick);
                 continue;
             }
             const high = 6 * thick;
             try self.to.moveTo(number(x), number(top - high));
-            for ([3][2]f64{ .{ end, top - high }, .{ end, top + high }, .{ x, top + high } }) |corner| try self.to.lineTo(number(corner[0]), number(corner[1]));
+            for ([3][2]f64{ .{ stop, top - high }, .{ stop, top + high }, .{ x, top + high } }) |corner| try self.to.lineTo(number(corner[0]), number(corner[1]));
             try self.to.close();
         }
         if (is_even) return;
@@ -782,14 +801,15 @@ pub const Painter = struct {
                 });
             },
             .wavy => {
-                // A wave is as long as six lines are thick, and goes as far up as down.
+                // A wave is as long as six lines are thick, and as high as three: so it is in Chrome 160. (Of 20 px letters: 6 px; Firefox 162 has 3, Safari 27.3 4, whose waves are
+                // hard to tell from a line at a glance.)
                 const step = 3 * thick;
-                const high = 1.5 * thick;
+                const high = 1.1 * thick;
                 const middle = top + high + thick / 2;
                 try to.beginPath();
                 try to.moveTo(number(from), number(middle));
                 var x = from;
-                var up = true;
+                var up = false;
                 while (x < until) : (up = !up) {
                     const y = middle + if (up) -2 * high else 2 * high;
                     try to.quadTo(.{ .x = number(x + step / 2), .y = number(y) }, .{ .x = number(x + step), .y = number(middle) });
@@ -831,14 +851,18 @@ pub const Painter = struct {
                 return .{ .{ .font = its, .drawing = drawing }, its.file.glyphOf(character) };
             },
             .installed => |face| {
-                const drawing = BuiltIn.of(face, style);
+                var drawing = BuiltIn.of(face, style);
+                if (!look.may_embolden) drawing.embolden = 0;
+                if (!look.may_lean) drawing.slant = 0;
                 // (Those of the first one that has it: the layout has its width from the same two then.)
                 for ([3]glyphs.builtin.Face{ drawing.face, .dejavu_sans, .serif }) |one_of_them| {
                     const its = try self.builtInFont(one_of_them);
                     const glyph = its.file.glyphOf(character);
                     if (glyph != 0) return .{ .{ .font = its, .drawing = .{ .index = its.index, .slant = drawing.slant, .embolden = drawing.embolden } }, glyph };
                 }
-                return null;
+                // The frame that a font has for what it has not, so that somebody sees that there is a letter: all three browsers have one.
+                const its = try self.builtInFont(.dejavu_sans);
+                return .{ .{ .font = its, .drawing = .{ .index = its.index } }, 0 };
             },
         }
     }
@@ -858,10 +882,16 @@ pub const Painter = struct {
             } else .serif;
             // 14 degrees (CSS Fonts 4 2.4: "a default oblique angle").
             const lean = 0.25;
-            // (The two for code have no bold ones here. Those of the serif that lean are not as wide as the upright ones, which the layout goes by.)
-            const embolden: f32 = if (style.font_weight >= 600 and (own == .mono or own == .dejavu_sans_mono)) bolder else 0;
-            if (!style.font_italic) return .{ .face = own, .embolden = embolden };
-            return if (own == .sans) .{ .face = .sans_italic } else .{ .face = own, .slant = lean, .embolden = embolden };
+            // (The two for code have no bold ones here, and neither they nor DejaVu's have any that lean.)
+            const leans = switch (own) {
+                .serif_italic, .serif_bold_italic, .sans_italic, .sans_bold_italic => true,
+                else => false,
+            };
+            return .{
+                .face = own,
+                .slant = if (style.font_italic and !leans) lean else 0,
+                .embolden = if (style.font_weight >= 600 and (own == .mono or own == .dejavu_sans_mono)) bolder else 0,
+            };
         }
 
         /// How much wider a letter is made on each side, in em: Skia's outline is a 24th of it wider in all at the size of a text.
@@ -870,8 +900,12 @@ pub const Painter = struct {
         const installed = [_]struct { *const text_metrics.Face, glyphs.builtin.Face }{
             .{ &text_metrics.liberation_serif, .serif },
             .{ &text_metrics.liberation_serif_bold, .serif_bold },
+            .{ &text_metrics.liberation_serif_italic, .serif_italic },
+            .{ &text_metrics.liberation_serif_bold_italic, .serif_bold_italic },
             .{ &text_metrics.liberation_sans, .sans },
             .{ &text_metrics.liberation_sans_bold, .sans_bold },
+            .{ &text_metrics.liberation_sans_italic, .sans_italic },
+            .{ &text_metrics.liberation_sans_bold_italic, .sans_bold_italic },
             .{ &text_metrics.liberation_mono, .mono },
             .{ &text_metrics.dejavu_serif, .dejavu_serif },
             .{ &text_metrics.dejavu_serif_bold, .dejavu_serif_bold },
@@ -942,15 +976,76 @@ pub const Painter = struct {
         return all.items;
     }
 
+    /// `platform.LetterWriter`, for a drawing in the page.
+    fn writeLetters(context: *anyopaque, style: *const platform.LayoutStyle, all: [*]const platform.LetterWriter.PlacedLetter, count: u32, ink: *const Ink) callconv(.c) bool {
+        const self: *Painter = @ptrCast(@alignCast(context));
+        self.writeEach(style, all[0..count], ink) catch return false;
+        return true;
+    }
+
+    fn writeEach(self: *Painter, style: *const platform.LayoutStyle, all: []const platform.LetterWriter.PlacedLetter, ink: *const Ink) Error!void {
+        const font: text_metrics.Font = .of(style);
+        var run: Run = .{ .painter = self, .ink = ink };
+        for (all) |*letter| {
+            const shown = letter.text.slice();
+            const turns = letter.turn != 0;
+            if (turns) {
+                try run.end();
+                try self.to.add(.transform, turnedAt(letter));
+            }
+            const x = if (turns) 0 else letter.x;
+            const y = if (turns) 0 else letter.y;
+            var at: usize = 0;
+            var width: f64 = 0;
+            while (at < shown.len) {
+                const from = at;
+                const character = text_metrics.decoded(shown, &at);
+                // (A mark stands where the letter before it ends.)
+                const row = [1]page_text.Drawn.Letter{.{ .character = character, .x = x + width, .y = y, .shown = shown[from..at], .begins_line = false }};
+                width += font.width(shown[from..at]);
+                var placed: std.ArrayList(Placed) = .empty;
+                try self.placeRow(&row, 0, &font, style, &.{}, &placed);
+                for (placed.items) |*one_of_them| try run.addPlaced(one_of_them, .{});
+            }
+            if (turns) {
+                try run.end();
+                try self.to.pop();
+            }
+        }
+        try run.end();
+    }
+
+    fn turnedAt(letter: *const platform.LetterWriter.PlacedLetter) dl.Matrix {
+        const way = std.math.degreesToRadians(letter.turn);
+        const c = number(@cos(way));
+        const s = number(@sin(way));
+        return .{ .a = c, .b = s, .c = -s, .d = c, .e = number(letter.x), .f = number(letter.y) };
+    }
+
+    const Ink = platform.LetterWriter.Ink;
+
+    fn inkOf(look: *const platform.TextLook) Ink {
+        return .{ .fill = .of(look.color), .stroke_width = look.stroke, .stroke = .of(look.stroke_color) };
+    }
+
     /// Letters beside one another that are one command: of one font, on one line.
     const Run = struct {
         painter: *Painter,
-        look: *const platform.TextLook,
+        ink: *const Ink,
         size: f64 = 0,
         line: usize = 0,
         font: Drawing = .{ .index = 0 },
         letters: std.ArrayList(dl.Builder.Glyph) = .empty,
         text: std.ArrayList(u8) = .empty,
+
+        fn addPlaced(self: *Run, letter: *const Placed, by: platform.Point) Error!void {
+            const x = letter.x + by.x;
+            const y = letter.y + by.y;
+            if (letter.font != null) return self.add(letter, .{ .id = letter.id, .x = number(x), .y = number(y) });
+            try self.end();
+            if (self.ink.fill.color.alpha == 0) return;
+            try self.painter.to.add(.fill_rect, .{ .rect = rectOf(.{ .x = x, .y = y - 0.8 * letter.size, .width = letter.size, .height = letter.size }), .paint = self.ink.fill });
+        }
 
         fn add(self: *Run, letter: *const Placed, glyph: dl.Builder.Glyph) Error!void {
             if (self.letters.items.len != 0 and (!std.meta.eql(letter.drawing, self.font) or letter.size != self.size or letter.line != self.line)) try self.end();
@@ -977,15 +1072,15 @@ pub const Painter = struct {
                 .size = number(self.size),
                 .glyphs = try to.glyphsOf(self.letters.items),
                 .text = try to.textOf(self.text.items),
-                .paint = .of(self.look.color),
+                .paint = self.ink.fill,
             };
-            if (self.look.color.alpha != 0) try to.add(.glyphs, run);
-            if (self.look.stroke > 0) {
-                var edge = run;
-                edge.outline = number(self.look.stroke);
-                edge.paint = .of(self.look.stroke_color);
-                try to.add(.glyphs, edge);
-            }
+            var edge = run;
+            edge.outline = number(self.ink.stroke_width);
+            edge.paint = self.ink.stroke;
+            const has_edge = edge.outline > 0 and edge.paint.color.alpha != 0;
+            if (has_edge and self.ink.stroke_first) try to.add(.glyphs, edge);
+            if (run.paint.color.alpha != 0) try to.add(.glyphs, run);
+            if (has_edge and !self.ink.stroke_first) try to.add(.glyphs, edge);
         }
     };
 };
