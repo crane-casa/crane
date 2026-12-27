@@ -265,7 +265,7 @@ fn intoView(tab: *Tab) !void {
     };
     // In view: nothing moves.
     try Reveal.expect(tab, "t", "", "0 0");
-    _ = try tab.run("spacer = document.body.appendChild(document.createElement('div')); spacer.style.height = '2000px'; far.style.marginTop = (1000 - far.offsetTop + 900) + 'px'", .{});
+    _ = try tab.run("spacer = document.body.appendChild(document.createElement('div')); spacer.style.height = '2000px'; far.style.marginTop = (1000 - far.getBoundingClientRect().top + 900) + 'px'", .{});
     // Out of view: to the middle, 1,000 less half of what 20 px leave of 600. Across, 800 px of its 1,200 are enough.
     try Reveal.expect(tab, "far", "", "0 710");
     // A part of a node, out of view across: its middle is at 1,105.

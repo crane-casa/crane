@@ -86,7 +86,13 @@ pub fn call_constructor(instance: *runtime.Instance, family: typedefs.CSSOMStrin
     // constructor.html: harness OK in all three). Golden rule 2: the face
     // keeps its status, and Face.loadedPromise makes the promise settled.
     try face.setDescriptorValue(.family, "font-family", family.asSlice());
-    const dict: dictionaries.FontFaceDescriptors = if (descriptors.was_passed) descriptors.value else .{};
+    var dict: dictionaries.FontFaceDescriptors = if (descriptors.was_passed) descriptors.value else .{};
+    // Their defaults in the dictionary, which is one of the arguments' (`= {}`). A rule that says nothing leaves these three to the font, and
+    // `normal` does not (CSS Fonts 4 4.4).
+    const normal: typedefs.CSSOMString = .initInterned("normal");
+    if (dict.style == null) dict.style = normal;
+    if (dict.weight == null) dict.weight = normal;
+    if (dict.width == null and dict.stretch == null) dict.stretch = normal;
     var invalid = false;
     if (dict.style) |value| face.setDescriptorValue(.style, "font-style", value.asSlice()) catch |err| switch (err) {
         error.SyntaxError => {

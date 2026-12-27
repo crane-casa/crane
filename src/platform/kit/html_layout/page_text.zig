@@ -26,6 +26,8 @@ const letters_mod = @import("letters.zig");
 const source_mod = @import("source.zig");
 const style_mod = @import("style.zig");
 const Font = @import("text_metrics.zig").Font;
+const text_metrics = @import("text_metrics.zig");
+const Text = text_metrics.Text;
 const Line = @import("inline.zig").TextLine;
 
 const Allocator = std.mem.Allocator;
@@ -78,7 +80,7 @@ pub const Asked = struct {
         const lines = try self.linesOf(index);
         var out: std.ArrayList(Rect) = .empty;
         errdefer out.deinit(allocator);
-        const text = box_tree.textOf(self.tree, self.reader, index);
+        const text = box_tree.shownOf(self.tree, self.reader, index);
         for (lines) |*line| {
             const from = @max(first, line.first);
             const to = @min(last, line.last);
@@ -118,9 +120,10 @@ pub const Asked = struct {
     fn addBoxesOf(self: Asked, index: Index, allocator: Allocator, out: *std.ArrayList(platform.TextBox)) Allocator.Error!void {
         const style = self.tree.get(index).style;
         const lines = try self.linesOf(index);
-        const text = box_tree.textOf(self.tree, self.reader, index);
+        const shown = box_tree.shownOf(self.tree, self.reader, index);
+        const text = shown.own;
         for (lines) |*line| {
-            var letters = lettersOf(line, style, text);
+            var letters = lettersOf(line, style, shown);
             var piece: platform.TextBox = .{ .rect = .{ .x = letters.x, .y = line.top, .height = line.height }, .first = line.first, .last = line.first };
             const begun = out.items.len;
             // (From left to right first, whichever way the line runs.)
@@ -266,7 +269,7 @@ pub const Asked = struct {
         }
         const box = self.tree.get(leaf.box);
         if (leaf.lines.len > 0) {
-            const text = box_tree.textOf(self.tree, self.reader, leaf.box);
+            const text = box_tree.shownOf(self.tree, self.reader, leaf.box);
             const line = &leaf.lines[leaf.own];
             return self.placeOn(leaf.box, leaf.lines, leaf.own, lettersOf(line, box.style, text).nearestTo(if (isTurned(line)) turned(line, point.x) else point.x));
         }
@@ -545,8 +548,8 @@ pub const Asked = struct {
                         leaf.own = own;
                         try out.append(scratch, leaf);
                     }
-                    const text = box_tree.textOf(self.tree, self.reader, child);
-                    out.items[out.items.len - 1].ends_line = hasBreakBeyond(text, box.style, .end);
+                    const text = box_tree.shownOf(self.tree, self.reader, child);
+                    out.items[out.items.len - 1].ends_line = hasBreakBeyond(&text, box.style, .end);
                 },
                 .line_break => {
                     const origin = self.originOf(child);
@@ -616,7 +619,7 @@ pub const Asked = struct {
     fn placeOn(self: Asked, index: Index, lines: []const Line, own: usize, offset: usize) TextPlace {
         const box = self.tree.get(index);
         const line = &lines[own];
-        const text = box_tree.textOf(self.tree, self.reader, index);
+        const text = box_tree.shownOf(self.tree, self.reader, index);
         const wraps = own + 1 < lines.len and lines[own + 1].first == line.last;
         const leading = leadingOf(box.style);
         return .{
@@ -644,21 +647,24 @@ pub const Asked = struct {
         for (rects) |rect| start_of_lines = @min(start_of_lines, rect.x);
         const runs = self.tree.runsOf(index);
         const begins_with_space = runs == null and begins: {
-            const first = box_tree.textOf(self.tree, self.reader, index)[0];
+            const text = box_tree.shownOf(self.tree, self.reader, index);
+            const at = text.nextShown(0);
+            if (at == text.own.len) break :begins false;
+            const first = text.own[at];
             if (!isSpace(first) or !letters_mod.collapsesSpaces(box.style) or (isLineBreak(first) and keepsLineBreaks(box.style))) break :begins false;
             break :begins self.standsBehind(index, rects[0]);
         };
         var made: Made = .{
             .allocator = self.reader.scratch,
             // (Another text was read in between.)
-            .text = box_tree.textOf(self.tree, self.reader, index),
+            .text = box_tree.shownOf(self.tree, self.reader, index),
             .style = box.style,
             .height = style_mod.lineHeight(box.style, .of(box.style)),
             .empty_x = origin.x + start_of_lines,
         };
-        if (hasBreakBeyond(made.text, box.style, .start)) {
+        if (hasBreakBeyond(&made.text, box.style, .start)) {
             made.before = self.endBefore(index);
-            made.text = box_tree.textOf(self.tree, self.reader, index);
+            made.text = box_tree.shownOf(self.tree, self.reader, index);
         }
         if (runs) |own| {
             for (rects, own, 0..) |rect, run, i| try made.fillRun(.{ .x = origin.x + rect.x, .y = origin.y + rect.y, .width = rect.width, .height = rect.height }, run, i == 0);
@@ -687,8 +693,8 @@ pub const Asked = struct {
         const box = self.tree.get(before);
         switch (box.kind) {
             .text => {
-                const text = box_tree.textOf(self.tree, self.reader, before);
-                if (hasBreakBeyond(text, box.style, .end)) return null;
+                const text = box_tree.shownOf(self.tree, self.reader, before);
+                if (hasBreakBeyond(&text, box.style, .end)) return null;
                 const origin = self.originOf(before);
                 const rects = self.tree.fragmentsOf(box);
                 const last = rects[rects.len - 1];
@@ -788,13 +794,18 @@ pub const Asked = struct {
 
 /// Whether a line break that is kept comes before the first letter of `text`, or behind its last one. (The spaces around
 /// one collapse where spaces do.)
-fn hasBreakBeyond(text: []const u8, style: *const LayoutStyle, side: enum { start, end }) bool {
+fn hasBreakBeyond(text: *const Text, style: *const LayoutStyle, side: enum { start, end }) bool {
     if (!keepsLineBreaks(style)) return false;
     const collapses = letters_mod.collapsesSpaces(style);
-    for (0..text.len) |i| {
-        const byte = text[if (side == .start) i else text.len - 1 - i];
-        if (isLineBreak(byte)) return true;
-        if (!collapses or !isSpace(byte)) return false;
+    const own = text.own;
+    var passed: usize = 0;
+    while (passed < own.len) {
+        var at = if (side == .start) passed else own.len - 1 - passed;
+        while (side == .end and at != 0 and own[at] & 0xC0 == 0x80) at -= 1;
+        if (isLineBreak(own[at])) return true;
+        const len = if (side == .start) text_metrics.letterLength(own[at..]) else own.len - passed - at;
+        if (!(collapses and isSpace(own[at])) and text.shownFor(at, len).len != 0) return false;
+        passed += len;
     }
     return false;
 }
@@ -802,7 +813,7 @@ fn hasBreakBeyond(text: []const u8, style: *const LayoutStyle, side: enum { star
 /// The lines of a text, made from its first letter on (`Asked.linesOf`).
 const Made = struct {
     allocator: Allocator,
-    text: []const u8,
+    text: Text,
     style: *const LayoutStyle,
     /// How far a line is below the one before it.
     height: f64,
@@ -820,7 +831,7 @@ const Made = struct {
     fn fillBefore(self: *Made, shown: usize, rect: Rect, is_first: bool) Allocator.Error!void {
         const breaks = self.lineBreaksIn(self.at, shown);
         var seen: usize = 0;
-        for (self.text[self.at..shown], self.at..) |byte, i| {
+        for (self.text.own[self.at..shown], self.at..) |byte, i| {
             if (!isLineBreak(byte) or !keepsLineBreaks(self.style)) continue;
             defer seen += 1;
             if (seen > 0 or (is_first and self.before == null)) try self.empty(i, rect, -@as(f64, @floatFromInt(breaks - seen)));
@@ -832,17 +843,19 @@ const Made = struct {
     fn fillRun(self: *Made, rect: Rect, run: box_tree.TextRun, is_first: bool) Allocator.Error!void {
         // The hyphen that the one before it ends with.
         if (run.first == run.last and self.lines.items.len != 0) {
-            const last = &self.lines.items[self.lines.items.len - 1];
-            last.hyphen = rect.width;
-            last.left = @min(last.left, rect.x);
-            last.right = @max(last.right, rect.x + rect.width);
+            const line = &self.lines.items[self.lines.items.len - 1];
+            line.hyphen = rect.width;
+            line.left = @min(line.left, rect.x);
+            line.right = @max(line.right, rect.x + rect.width);
             return;
         }
-        try self.fillBefore(run.first, rect, is_first);
-        self.at = run.last;
+        const first = self.text.ownOffset(run.first);
+        const last = self.text.ownOffset(run.last);
+        try self.fillBefore(first, rect, is_first);
+        self.at = last;
         try self.lines.append(self.allocator, .{
-            .first = run.first,
-            .last = run.last,
+            .first = @intCast(first),
+            .last = @intCast(last),
             .left = rect.x,
             .right = rect.x + rect.width,
             .top = rect.y,
@@ -854,9 +867,9 @@ const Made = struct {
 
     /// The next line, whose letters have `rect`, with a hyphen `hyphen` wide behind them.
     fn fill(self: *Made, rect: Rect, hyphen: f64, is_first: bool, begins_with_space: bool) Allocator.Error!void {
-        const shown = if (begins_with_space) self.at else self.shownFrom(self.at);
+        const shown = if (begins_with_space) self.text.nextShown(self.at) else self.shownFrom(self.at);
         try self.fillBefore(shown, rect, is_first);
-        var letters: Letters = .of(self.style, self.text, shown, self.text.len, rect.x);
+        var letters: Letters = .of(self.style, self.text, shown, self.text.own.len, rect.x);
         letters.after_space = !begins_with_space;
         self.at = endOf(letters, rect.x + rect.width, self.style);
         try self.lines.append(self.allocator, .{
@@ -878,7 +891,7 @@ const Made = struct {
         const last = self.lines.items[self.lines.items.len - 1];
         const rect: Rect = .{ .x = last.left, .y = last.top, .width = 0, .height = last.height };
         var seen: usize = 0;
-        for (self.text[self.at..], self.at..) |byte, i| {
+        for (self.text.own[self.at..], self.at..) |byte, i| {
             if (!isLineBreak(byte)) continue;
             defer seen += 1;
             if (seen > 0) try self.empty(i, rect, @floatFromInt(seen));
@@ -899,16 +912,18 @@ const Made = struct {
     /// The first letter from `from` on that stands on a line which begins there.
     fn shownFrom(self: *const Made, from: usize) usize {
         const collapses = letters_mod.collapsesSpaces(self.style);
-        for (self.text[from..], from..) |byte, i| {
-            if (!(if (collapses) isSpace(byte) else isLineBreak(byte))) return i;
+        var at = self.text.nextShown(from);
+        while (at < self.text.own.len) : (at = self.text.nextShown(at + 1)) {
+            const byte = self.text.own[at];
+            if (!(if (collapses) isSpace(byte) else isLineBreak(byte))) return at;
         }
-        return self.text.len;
+        return at;
     }
 
     fn lineBreaksIn(self: *const Made, from: usize, to: usize) usize {
         if (!keepsLineBreaks(self.style)) return 0;
         var count: usize = 0;
-        for (self.text[from..to]) |byte| count += @intFromBool(isLineBreak(byte));
+        for (self.text.own[from..to]) |byte| count += @intFromBool(isLineBreak(byte));
         return count;
     }
 };
@@ -927,7 +942,7 @@ fn endOf(from: Letters, right: f64, style: *const LayoutStyle) usize {
     while (true) {
         const before = letters;
         const letter = letters.next() orelse return before.at;
-        const byte = letters.text[letter.from];
+        const byte = letters.text.own[letter.from];
         if (isLineBreak(byte) and keepsLineBreaks(style)) return before.at;
         // One that begins before the line's end is on it. (The text's last letter may reach beyond it, where the one that comes after it in
         // another element stands closer.)
@@ -948,13 +963,13 @@ fn turned(line: *const Line, x: f64) f64 {
 }
 
 /// Where on `line`, a part of `text`, the edge before the letter at `offset` is.
-fn edgeOn(line: *const Line, style: *const LayoutStyle, text: []const u8, offset: usize) f64 {
+fn edgeOn(line: *const Line, style: *const LayoutStyle, text: Text, offset: usize) f64 {
     const x = lettersOf(line, style, text).edgeAt(offset);
     return if (isTurned(line)) turned(line, x) else x;
 }
 
 /// Its letters, from left to right.
-fn lettersOf(line: *const Line, style: *const LayoutStyle, text: []const u8) Letters {
+fn lettersOf(line: *const Line, style: *const LayoutStyle, text: Text) Letters {
     var letters: Letters = .of(style, text, line.first, line.last, line.left);
     letters.most = line.right;
     letters.hyphen = line.hyphen;

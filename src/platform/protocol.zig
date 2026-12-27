@@ -2429,6 +2429,15 @@ pub const LayoutStyle = extern struct {
     picture_count: u16 = 0,
     steps: ?[*]const LayoutStep = null,
     pictures: ?[*]const LayoutPicture = null,
+    /// The page's own fonts that the style's list of families names and that are
+    /// there; null for none. An installed font of such a family's name is not meant:
+    /// that name is not in `font_family` (`textMetrics` says which are). A layout that
+    /// does not read this measures a text by the installed fonts of the list alone,
+    /// as one that is still on its way is shown.
+    ///
+    /// The source's: a layout that keeps the style retains them, and releases them
+    /// with it.
+    fonts: ?*LayoutFonts = null,
 
     /// Whether the box holds its contents, the fixed positioned ones too: it
     /// has paint or layout containment. Asked of every box that is laid out.
@@ -2477,7 +2486,8 @@ pub const LayoutStyle = extern struct {
     pub const Overflow = enum(u8) { visible = 0, hidden = 1, clip = 2, scroll = 3, auto = 4 };
     pub const BoxVisibility = enum(u8) { visible = 0, hidden = 1, collapse = 2 };
     pub const TextAlign = enum(u8) { start = 0, end = 1, left = 2, right = 3, center = 4, justify = 5, match_parent = 6 };
-    pub const TextTransform = enum(u8) { none = 0, uppercase = 1, lowercase = 2, capitalize = 3 };
+    /// `other`: letters that none of the three says, `full-width` or `full-size-kana` among them (`LayoutSource.shownText`).
+    pub const TextTransform = enum(u8) { none = 0, uppercase = 1, lowercase = 2, capitalize = 3, other = 4 };
     pub const WhiteSpaceCollapse = enum(u8) { collapse = 0, preserve = 1, preserve_breaks = 2, preserve_spaces = 3, break_spaces = 4, discard = 5 };
     pub const TextWrapMode = enum(u8) { wrap = 0, nowrap = 1 };
     pub const WordBreak = enum(u8) { normal = 0, break_all = 1, keep_all = 2, break_word = 3 };
@@ -2658,6 +2668,88 @@ pub const Size = extern struct {
 /// call is re-entrancy-free. Every `Str` a read answers is BORROWED until the
 /// next read: a reader copies what it keeps. Crane answers what CSS computed,
 /// never what a renderer decides.
+/// The fonts of a page's own for a style (@font-face, CSS Font Loading's FontFace):
+/// its faces in the order in which a character looks for one that has it (CSS Fonts
+/// 4 5.3). It is the same one, by its address, for every style with the same fonts,
+/// until one of them comes or goes; the elements that have other fonts for it are told as
+/// changed styles (`layoutChanged`, `.style`), and no other.
+///
+/// The faces, their advances and their ranges stand as long as somebody holds the
+/// fonts. A renderer that shapes a text itself needs the font's file, which this
+/// does not give: a function for that, `fontData`, comes with Crane 0.4, and is
+/// asked with `LayoutFace.font`.
+pub const LayoutFonts = struct {
+    faces: []const LayoutFace,
+    functions: *const Functions,
+    /// The layout's own: what it has made of the faces for the style, with
+    /// `allocator`, and what frees that when the last holder lets go.
+    allocator: std.mem.Allocator,
+    made: ?*anyopaque = null,
+    free_made: ?*const fn (made: *anyopaque) void = null,
+
+    pub const Functions = struct {
+        retain: *const fn (fonts: *LayoutFonts) void,
+        release: *const fn (fonts: *LayoutFonts) void,
+    };
+
+    pub fn retain(self: *LayoutFonts) void {
+        self.functions.retain(self);
+    }
+
+    pub fn release(self: *LayoutFonts) void {
+        self.functions.release(self);
+    }
+};
+
+/// One face of them. A character is set in it if one of `ranges` has it and
+/// `advances` do; the lengths are of a font size of 1 px.
+pub const LayoutFace = struct {
+    advances: *const FontAdvances,
+    /// How large its letters are drawn beside the font size (size-adjust): their
+    /// advances and what is between them are as many times as wide. It is in the lengths
+    /// below already.
+    scale: f32 = 1,
+    /// Of its lines, with what its rule says in the font's place
+    /// (ascent-override, descent-override, line-gap-override). Below the baseline is
+    /// positive.
+    ascent: f64,
+    descent: f64,
+    line_gap: f64,
+    x_height: f32,
+    cap_height: f32,
+    /// unicode-range.
+    ranges: []const Range,
+    /// How many names of `LayoutStyle.font_family` come before it.
+    behind: u8,
+    /// The font, which other faces and other styles may have too.
+    font: *const anyopaque,
+    /// The style takes the ligatures of the font: letter-spacing, font-variant-ligatures
+    /// and font-feature-settings say no (but to those that are required).
+    ligatures: bool = true,
+
+    pub const Range = struct {
+        first: u21,
+        last: u21,
+
+        pub fn has(self: Range, character: u21) bool {
+            return self.first <= character and character <= self.last;
+        }
+    };
+
+    pub fn isFor(self: *const LayoutFace, character: u21) bool {
+        for (self.ranges) |range| if (range.has(character)) return true;
+        return false;
+    }
+
+    /// Whether a text is as wide in the two, and its lines as high.
+    pub fn eql(a: *const LayoutFace, b: *const LayoutFace) bool {
+        if (a.advances != b.advances or a.behind != b.behind or a.ligatures != b.ligatures or a.ranges.len != b.ranges.len) return false;
+        inline for (.{ "scale", "ascent", "descent", "line_gap", "x_height", "cap_height" }) |length| if (@field(a, length) != @field(b, length)) return false;
+        for (a.ranges, b.ranges) |range, other| if (range.first != other.first or range.last != other.last) return false;
+        return true;
+    }
+};
+
 pub const LayoutSource = extern struct {
     context: ?*anyopaque = null,
     /// The FLAT tree's children of `node` (DOM 4.2.2.3, CSS Scoping 3:
@@ -2827,6 +2919,17 @@ pub const LayoutSource = extern struct {
     /// style asks for the size of a container for the first time: no box was told
     /// to be one until then. Optional.
     passEnds: ?*const fn (context: ?*anyopaque, document: LayoutNode) callconv(.c) LayoutRest = null,
+    /// The text of `node`, as `text` answers it, with the letters that are shown for it where
+    /// its style has a `text_transform` (CSS Text 4 2.1): by Unicode's full mappings, in which
+    /// one letter may become three, by the rules of the text's own language, and for
+    /// `capitalize` by the words that the texts around it make with it. A select's labels
+    /// keep the bytes that say what each one is (`LayoutLabel`). A renderer lays out what is
+    /// shown, and names a place in a text by its offset in the text itself (`textPlace`),
+    /// which `starts` leads back to. All of it is the source's, and stands until the next read
+    /// of the source, as what `text` answers does. Optional: a renderer that finds null, or
+    /// asks for no more than `text`, has the text as it stands in the document, and may map its
+    /// letters by itself (GitHub #1512).
+    shownText: ?*const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) LayoutShownText = null,
     /// Where the box of `node`, one with `LayoutStyle.transformed`, and what is in
     /// it are seen (CSS Transforms 1 and 2; GitHub #513): two matrices about the
     /// corner of its border box, which `box` says how large it is. False: neither
@@ -2870,6 +2973,17 @@ pub const LayoutSource = extern struct {
     /// is another: a change of anything that they are read from is reported of its
     /// element, which has no box. Optional: what is in one has no box.
     foreignObjects: ?*const fn (context: ?*anyopaque, svg: LayoutNode, size: Size, out: [*]ForeignBox, capacity: u32) callconv(.c) u32 = null,
+};
+
+/// A text and what is shown for it (LayoutSource.shownText).
+pub const LayoutShownText = extern struct {
+    text: Str = .empty,
+    shown: Str = .empty,
+    /// For each byte of `text` the offset in `shown` at which begins what is shown for the
+    /// letter it is in, and behind the last one the length of `shown`: one more than `text`
+    /// has bytes. They never go down, and a letter that shows nothing has the offset of the
+    /// next one. Null: each letter is at the same offset in both.
+    starts: ?[*]const u32 = null,
 };
 
 /// A foreignObject in a drawing (LayoutSource.foreignObjects): how wide and how high its
@@ -3228,8 +3342,8 @@ pub inline fn textPlace(browser: *BrowserPlatform, document: LayoutNode, node: L
 /// renderer"), which no box of a document answers. `advances` is as long as `text` and is
 /// written: at the first byte of a letter - a character with the marks that stand on it -
 /// how far the next one is, `letter-spacing` and `word-spacing` with it, and NaN at every
-/// other byte. Of `style` the font, the two spacings and `text-transform` count; the white
-/// space of `text` is as it is to be shown. Null: the renderer measures no text. Blink's
+/// other byte. Of `style` the font and the two spacings count: the letters of `text` and its
+/// white space are as they are to be shown. Null: the renderer measures no text. Blink's
 /// and Gecko's SVG text has a line of the page's own layout to ask, WebKit's a TextRun of
 /// each letter (SVGTextMetrics).
 pub inline fn measureText(browser: *BrowserPlatform, style: *const LayoutStyle, text: []const u8, advances: []f64) ?TextMeasure {
@@ -4078,10 +4192,228 @@ pub const DecodedFont = extern struct {
     /// when no name was given, or none matched and the first face was used.
     matched_name: bool = false,
     strings: Bytes,
+    /// What a text in this face is measured with, OWNED: `takeLetters` hands it
+    /// on. Null where the platform does not read it, and from the operations
+    /// that say what face there is (`installedFontFace`, `genericFontFace`).
+    letters: ?*FontLetters = null,
 
     pub fn deinit(self: *DecodedFont, allocator: std.mem.Allocator) void {
         allocator.free(self.strings.slice());
+        if (self.letters) |letters| letters.deinit();
         self.* = undefined;
+    }
+
+    /// The letters, which the caller owns from here on (`FontLetters.deinit`).
+    pub fn takeLetters(self: *DecodedFont) ?*FontLetters {
+        defer self.letters = null;
+        return self.letters;
+    }
+};
+
+/// What a text is measured with that is set in a font of a page's own: how far
+/// each character takes the line on, and what the face has between two of them.
+/// Made with the face, from a file that is a stranger's, so whatever it says is
+/// within bounds. A font that has a range of weights, widths or sizes has other
+/// advances at each: `at` gives those of one place.
+///
+/// OWNED by whoever asked for the face. One agent uses it at a time.
+pub const FontLetters = struct {
+    context: *anyopaque,
+    functions: *const Functions,
+    /// It has an axis of the optical size (`opsz`): its advances go by the font
+    /// size too.
+    has_sizes: bool = false,
+
+    pub const Functions = struct {
+        at: *const fn (context: *anyopaque, axes: FontAxes) error{OutOfMemory}!*const FontAdvances,
+        deinit: *const fn (context: *anyopaque) void,
+    };
+
+    /// The advances where the font's axes stand at `axes`; each is kept within the
+    /// axis it has, and a font without axes has one answer. BORROWED until `deinit`.
+    pub fn at(self: *FontLetters, axes: FontAxes) error{OutOfMemory}!*const FontAdvances {
+        return self.functions.at(self.context, axes);
+    }
+
+    pub fn deinit(self: *FontLetters) void {
+        self.functions.deinit(self.context);
+    }
+};
+
+/// Where a style puts the axes of a variable font (CSS Fonts 4 7.2: `wght`,
+/// `wdth`, `slnt`, `ital`, `opsz`; then what font-variation-settings says).
+pub const FontAxes = struct {
+    weight: f32 = 400,
+    /// Percent.
+    width: f32 = 100,
+    /// Of an oblique style, in degrees to the right.
+    slant: f32 = 0,
+    italic: bool = false,
+    /// The font size in px, which is the optical size; null: the font's own
+    /// (`font-optical-sizing: none`).
+    size: ?f32 = 16,
+    /// BORROWED. The last one of a name counts.
+    settings: []const Setting = &.{},
+
+    /// `tag`: the axis' four letters, big-endian.
+    pub const Setting = struct { tag: u32, value: f32 };
+};
+
+/// What a face shows for several letters at once where nobody says otherwise
+/// (`GSUB`, the features `rlig`, `liga` and `clig`): "fi" as one glyph, and in a font
+/// of symbols "arrow_forward". All in 1/2048 em.
+pub const FontLigatures = struct {
+    /// Those of two letters, in the order of the letters.
+    pairs: []const Pair = &.{},
+    /// Those of three and more, of ASCII, in a font that has them for names: the names of
+    /// the words (`nameOf`) in their order, and how wide the glyph of each is.
+    words: []const u64 = &.{},
+    advances: []const u16 = &.{},
+    /// The words are there whatever a style says of ligatures (`rlig`).
+    are_required: bool = false,
+
+    /// No word is longer. ("signal_cellular_connected_no_internet_4_bar" has 43 letters.)
+    pub const most_letters = 64;
+
+    /// `letters`: the first one in the upper half. `units`: how much wider the one
+    /// glyph is than the two letters by themselves.
+    pub const Pair = struct { letters: u32, units: i16 };
+
+    /// The pairs that begin with `first`.
+    pub fn pairsOf(self: *const FontLigatures, first: u21) []const Pair {
+        if (first > 0xFFFF) return &.{};
+        const letters = @as(u32, @intCast(first)) << 16;
+        const start = self.placeOf(letters);
+        var end = start;
+        while (end < self.pairs.len and self.pairs[end].letters >> 16 == first) end += 1;
+        return self.pairs[start..end];
+    }
+
+    /// What the glyph for `first` and `second` adds to their two advances; null where
+    /// there is none.
+    pub fn between(self: *const FontLigatures, first: u21, second: u21) ?i16 {
+        if (first > 0xFFFF or second > 0xFFFF) return null;
+        const letters = @as(u32, @intCast(first)) << 16 | @as(u32, @intCast(second));
+        const at = self.placeOf(letters);
+        return if (at < self.pairs.len and self.pairs[at].letters == letters) self.pairs[at].units else null;
+    }
+
+    /// Where the pair `letters` is, or would be.
+    fn placeOf(self: *const FontLigatures, letters: u32) usize {
+        var low: usize = 0;
+        var high = self.pairs.len;
+        while (low < high) {
+            const middle = low + (high - low) / 2;
+            if (self.pairs[middle].letters < letters) low = middle + 1 else high = middle;
+        }
+        return low;
+    }
+
+    /// How wide the glyph is that the face has for all of `word`.
+    pub fn ofWord(self: *const FontLigatures, word: []const u8) ?u16 {
+        const wanted = nameOf(word);
+        var low: usize = 0;
+        var high = self.words.len;
+        while (low < high) {
+            const middle = low + (high - low) / 2;
+            if (self.words[middle] == wanted) return self.advances[middle];
+            if (self.words[middle] < wanted) low = middle + 1 else high = middle;
+        }
+        return null;
+    }
+
+    pub fn nameOf(word: []const u8) u64 {
+        return std.hash.Wyhash.hash(0, word);
+    }
+};
+
+/// The advances of a face, all in 1/2048 em. (What its lines are measured with is
+/// the face's: `DecodedFont.metrics`.)
+pub const FontAdvances = struct {
+    /// What a text field counts as one character, and how wide a box around every glyph
+    /// is, with their fractions, for a field counts many of them (OS/2 xAvgCharWidth;
+    /// head xMax less xMin). The first may be that of the font's ideographs, which says
+    /// nothing of the other letters: where it is over 1.7 zeros it is a zero's advance
+    /// here, and nothing is known of the second (Blink's
+    /// LayoutTextControl::HasValidAvgCharWidth).
+    average: f32 = 0,
+    widest: ?f32 = null,
+    /// By a character's upper bits the page that has it, from 1 on; 0 for none.
+    tops: []const u16 = &.{},
+    pages: []const [256]u16 = &.{},
+    pairs: FontPairs = .{},
+    ligatures: FontLigatures = .{},
+
+    /// In a page: the face does not have the character.
+    pub const absent: u16 = 0xFFFF;
+
+    /// The advance of `character`; null where the face does not have it.
+    pub fn of(self: *const FontAdvances, character: u21) ?u16 {
+        const top = character >> 8;
+        if (top >= self.tops.len or self.tops[top] == 0) return null;
+        const units = self.pages[self.tops[top] - 1][character & 0xFF];
+        return if (units == absent) null else units;
+    }
+};
+
+/// The kerning of a face: what is added to the advance of a character where a
+/// certain other one comes after it, in 1/2048 em.
+pub const FontPairs = struct {
+    /// The first character that is in no pair: ideographs, kana and the syllables of
+    /// Korean, and what comes after them. (A text of them asks for none.)
+    pub const end = 0x2E80;
+
+    /// The characters that begin a pair, in the order of their code points, and
+    /// the row of each: many have one, as "A" and "Á" do.
+    firsts: []const u16 = &.{},
+    rows: []const u16 = &.{},
+    /// Where each row begins in `seconds` and `units`, and where the last ends.
+    starts: []const u32 = &.{},
+    /// In a row, the characters that end a pair, in the order of their code points.
+    seconds: []const u16 = &.{},
+    units: []const i16 = &.{},
+    /// Of a variable font whose kerning goes by its axes too: which of `moved` is added
+    /// to the units of each pair, by its place there and one more; 0 for none. All of the
+    /// above is the font's, and `moved` is that of one place of its axes: empty where the
+    /// font stands as it is drawn itself.
+    moves: []const u16 = &.{},
+    moved: []const i16 = &.{},
+
+    /// The pairs that begin with one character.
+    pub const Row = struct {
+        seconds: []const u16 = &.{},
+        units: []const i16 = &.{},
+        moves: []const u16 = &.{},
+        moved: []const i16 = &.{},
+
+        /// Of the pair with `seconds[i]`.
+        pub fn unitsAt(self: *const Row, i: usize) i16 {
+            const units = self.units[i];
+            if (self.moves.len == 0 or self.moves[i] == 0) return units;
+            return units +| self.moved[self.moves[i] - 1];
+        }
+    };
+
+    pub fn of(self: *const FontPairs, first: u21) Row {
+        const row = self.rows[find(self.firsts, first) orelse return .{}];
+        const from, const to = .{ self.starts[row], self.starts[row + 1] };
+        return .{ .seconds = self.seconds[from..to], .units = self.units[from..to], .moves = if (self.moved.len == 0) &.{} else self.moves[from..to], .moved = self.moved };
+    }
+
+    pub fn between(self: *const FontPairs, first: u21, second: u21) i16 {
+        const its = self.of(first);
+        return its.unitsAt(find(its.seconds, second) orelse return 0);
+    }
+
+    fn find(sorted: []const u16, character: u21) ?usize {
+        var from: usize = 0;
+        var to = sorted.len;
+        while (from < to) {
+            const middle = from + (to - from) / 2;
+            if (sorted[middle] == character) return middle;
+            if (sorted[middle] < character) from = middle + 1 else to = middle;
+        }
+        return null;
     }
 };
 
@@ -4115,6 +4447,9 @@ pub const FontError = error{
 /// (fragment ignored) and Gecko (collections rejected) split on; falling back
 /// to face 0 when none matches is Blink's and WebKit's. A single font is its
 /// own first face.
+///
+/// With it come the face's letters (`DecodedFont.letters`), so that a text in the
+/// font can be measured before anybody has drawn a letter of it.
 ///
 /// Stateless, synchronous, any thread. The result is OWNED (`deinit`).
 pub inline fn decodeFont(allocator: std.mem.Allocator, bytes: Bytes, postscript_name: Str, limits: FontLimits) FontError!DecodedFont {

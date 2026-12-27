@@ -121,15 +121,12 @@ pub fn lineHeight(style: *const LayoutStyle, font: text_metrics.Font) f64 {
     };
 }
 
-/// How much of `leading` - what a line is higher by than its letters - is above
-/// them: half of it (CSS 2 10.8.1), in whole pixels, and the rest is below them.
-/// The letters are whole pixels high, as Blink has them (text_metrics), and so
-/// they stand on whole pixels of their line there (CalculateLeadingSpace);
-/// Gecko and WebKit halve it (docs/deviations.md).
+/// How much of `leading` - what a line is higher by than its letters, or lower - is
+/// above them: "Half the leading is added above A and the other half below D" (CSS 2
+/// 10.8.1; CSS Inline 3 5.3, the same). So in Gecko and WebKit; Blink cuts it down to
+/// whole px (CalculateLeadingSpace).
 pub fn leadingAbove(leading: f64) f64 {
-    // A line height such as 1.15 * 20 may be a hair below its whole number.
-    const hair = 1.0 / 128.0;
-    return @floor(leading / 2 + hair);
+    return leading / 2;
 }
 
 /// Whether the box's overflow makes it a scroll container (CSS Overflow 3
@@ -244,7 +241,7 @@ pub fn freeGrid(allocator: std.mem.Allocator, grid: *const LayoutGrid) void {
 pub fn sameText(a: *const LayoutStyle, b: *const LayoutStyle) bool {
     return a.font_size == b.font_size and a.font_weight == b.font_weight and a.font_generic == b.font_generic and
         std.mem.eql(u8, a.family(), b.family()) and a.letter_spacing == b.letter_spacing and a.word_spacing == b.word_spacing and
-        a.text_transform == b.text_transform and a.font_size_adjust == b.font_size_adjust and a.font_size_adjust_by == b.font_size_adjust_by;
+        a.text_transform == b.text_transform and a.font_size_adjust == b.font_size_adjust and a.font_size_adjust_by == b.font_size_adjust_by and a.fonts == b.fonts;
 }
 
 /// Bit by bit, as the rest: a NaN is itself.

@@ -31,6 +31,7 @@ const DocumentLayout = @import("root.zig").DocumentLayout;
 
 const Box = box_tree.Box;
 const Font = text_metrics.Font;
+const Text = text_metrics.Text;
 const Index = box_tree.Index;
 const Line = inline_layout.TextLine;
 const Allocator = std.mem.Allocator;
@@ -95,18 +96,19 @@ pub const Asked = struct {
 
     /// The control's text, borrowed until the source is read again, and laid out:
     /// `doc.control` is of it, with its lines where those are asked for.
-    fn laid(self: Asked, what: enum { size, lines }) Allocator.Error![]const u8 {
+    fn laid(self: Asked, what: enum { size, lines }) Allocator.Error!Text {
         const doc = self.doc;
         const box = self.boxOf();
-        const text = self.src.text(self.src.context, box.node).slice();
-        const key = keyOf(box, self.width(), text);
-        if (doc.control.node != box.node.id or doc.control.key != key or (what == .lines and doc.control.lines.items.len == 0)) try self.lay(text, key);
+        const reader: source_mod.Reader = .{ .source = self.src, .scratch = self.allocator };
+        const text: Text = if (box.style.text_transform == .none) .same(reader.text(box.node)) else reader.shownText(box.node);
+        const key = keyOf(box, self.width(), &text);
+        if (doc.control.node != box.node.id or doc.control.key != key or (what == .lines and doc.control.lines.items.len == 0)) try self.lay(&text, key);
         if (what == .size) doc.control.trim(self.allocator);
         doc.tree.control = .{ .index = self.index, .left = doc.control.left, .right = doc.control.right, .height = doc.control.height };
         return text;
     }
 
-    noinline fn lay(self: Asked, text: []const u8, key: u64) Allocator.Error!void {
+    noinline fn lay(self: Asked, text: *const Text, key: u64) Allocator.Error!void {
         const doc = self.doc;
         const out = &doc.control;
         out.node = 0;
@@ -119,9 +121,9 @@ pub const Asked = struct {
         const style = styleOf(box);
         // The line that a caret is on after the last line break, and in no text at all.
         // Something without a width stands on it, so that it is one.
-        const ends_open = text.len == 0 or (style.white_space_collapse != .collapse and (text[text.len - 1] == '\n' or text[text.len - 1] == '\r'));
-        const shown = if (ends_open) try std.mem.concat(scratch, u8, &.{ text, no_width }) else text;
-        var tree: box_tree.Tree = .{ .given_text = shown };
+        const own = text.own;
+        const ends_open = own.len == 0 or (style.white_space_collapse != .collapse and (own[own.len - 1] == '\n' or own[own.len - 1] == '\r'));
+        var tree: box_tree.Tree = .{ .given_text = if (ends_open) try text.with(scratch, no_width) else text.* };
         const around = try tree.add(scratch, .{ .node = .none, .node_kind = .element, .kind = .block, .style = &style });
         tree.root = around;
         tree.link(around, try tree.add(scratch, .{ .node = .none, .node_kind = .text, .kind = .text, .style = &style }));
@@ -140,8 +142,8 @@ pub const Asked = struct {
         out.left = 0;
         out.right = 0;
         for (out.lines.items) |*line| {
-            line.first = @min(line.first, @as(u32, @intCast(text.len)));
-            line.last = @min(line.last, @as(u32, @intCast(text.len)));
+            line.first = @min(line.first, @as(u32, @intCast(own.len)));
+            line.last = @min(line.last, @as(u32, @intCast(own.len)));
             out.left = @min(out.left, line.left);
             out.right = @max(out.right, line.right);
         }
@@ -157,7 +159,7 @@ pub const Asked = struct {
         const lines = self.doc.control.lines.items;
         if (lines.len == 0) return null;
         const origin = self.originIn(frame);
-        const end: u32 = @intCast(text.len);
+        const end: u32 = @intCast(text.own.len);
         const style = styleOf(self.boxOf());
         const Found = struct { line: usize, offset: u32 };
         const found: Found = switch (at.kind) {
@@ -221,12 +223,13 @@ pub const Asked = struct {
 const no_width = "\u{200B}";
 
 /// All that the lines of `box`'s text are made of.
-fn keyOf(box: *const Box, width: f64, text: []const u8) u64 {
+fn keyOf(box: *const Box, width: f64, text: *const Text) u64 {
     var seed = style_mod.hashStyle(box.style);
     seed = seed *% 0x9e3779b97f4a7c15 ^ @as(u64, @bitCast(width)) ^ @backingInt(box.replaced);
     // (A percentage of another height may be.)
     if (box.replaced == .text_input) seed = seed *% 0x9e3779b97f4a7c15 ^ @as(u64, @bitCast(fieldLineOf(box)));
-    const key = std.hash.Wyhash.hash(seed, text);
+    // (What is shown says nothing of the offsets of the text itself: "ß" and "SS" are the same in capitals.)
+    const key = std.hash.Wyhash.hash(if (text.own.ptr == text.shown.ptr) seed else std.hash.Wyhash.hash(seed, text.shown), text.own);
     // (`Laid.key` 0: none.)
     return if (key == 0) 1 else key;
 }
@@ -260,7 +263,7 @@ fn isAbove(y: f64, line: Line) bool {
 }
 
 /// The letters of `line`, from the content box's left.
-fn lettersOf(line: *const Line, style: *const platform.LayoutStyle, text: []const u8) Letters {
+fn lettersOf(line: *const Line, style: *const platform.LayoutStyle, text: Text) Letters {
     var letters: Letters = .of(style, text, line.first, line.last, line.left);
     letters.most = line.right;
     letters.hyphen = line.hyphen;

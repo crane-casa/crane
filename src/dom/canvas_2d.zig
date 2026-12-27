@@ -57,6 +57,9 @@ const same_object = @import("same_object.zig");
 const style_engine = @import("style/engine.zig");
 const fire_event = @import("fire_event.zig");
 const layout_source = @import("layout_source.zig");
+const layout_fonts = @import("style/layout_fonts.zig");
+const NodeBase = @import("node_base.zig").NodeBase;
+const ComputedStyle = css.computed_style.ComputedStyle;
 const node_holds = @import("node_holds.zig");
 const update_the_rendering = @import("update_the_rendering.zig");
 
@@ -683,6 +686,8 @@ fn isRelative(block: *const Block) bool {
 /// A style that a text is measured in, and what it was made of. OWNED, all.
 const TextStyle = struct {
     style: platform.LayoutStyle,
+    /// The computed style that it was made of: the fonts of the page's own are looked for with it, each time that a text is measured.
+    computed: *ComputedStyle,
     said: Said,
 
     const properties = [_][]const u8{ "font", "letter-spacing", "word-spacing" };
@@ -698,17 +703,19 @@ const TextStyle = struct {
         var block = Block.init(allocator);
         defer block.deinit();
         for (properties, said) |property, value| _ = try block.setProperty(.{ .allocator = allocator }, property, value, "");
-        const style = try css.cascade.cascade(.{ .allocator = allocator, .parent = null }, &.{.{ .block = &block, .source = .{ .origin = .author } }});
-        defer style.destroy();
+        const computed = try css.cascade.cascade(.{ .allocator = allocator, .parent = null }, &.{.{ .block = &block, .source = .{ .origin = .author } }});
+        errdefer computed.destroy();
         const made = try allocator.create(TextStyle);
-        made.* = .{ .style = layout_source.textStyle(style), .said = @splat("") };
-        errdefer made.destroy(allocator);
+        errdefer allocator.destroy(made);
+        made.* = .{ .style = .{}, .computed = computed, .said = @splat("") };
+        errdefer for (made.said) |value| allocator.free(value);
         for (&made.said, said) |*own, value| own.* = try allocator.dupe(u8, value);
         return made;
     }
 
     fn destroy(self: *TextStyle, allocator: Allocator) void {
         for (self.said) |value| allocator.free(value);
+        self.computed.destroy();
         allocator.destroy(self);
     }
 };
@@ -719,18 +726,25 @@ const TextStyle = struct {
 ///
 /// It is made once for a font: a page measures many texts in one. Of the other six text styles the layout has nothing yet, so `fontKerning`, `fontStretch`,
 /// `fontVariantCaps` and `textRendering` change no width.
-pub fn textStyle(context: *Context2D) Allocator.Error!*const platform.LayoutStyle {
+///
+/// `document`: whose fonts count beside the installed ones, as they are now (HTML 4.12.5.1.4: a font that is not loaded yet is "treated as if it was an unknown font"
+/// when it is used); null for a worker's, which has none here.
+pub fn textStyle(context: *Context2D, document: ?*NodeBase) Allocator.Error!*const platform.LayoutStyle {
     const drawing = &context.drawing;
     const said: TextStyle.Said = .{
         drawing.font orelse DrawingState.initial_font,
         drawing.letter_spacing orelse DrawingState.initial_spacing,
         drawing.word_spacing orelse DrawingState.initial_spacing,
     };
-    if (context.text_style) |known| if (known.isOf(said)) return &known.style;
-    const made = try TextStyle.create(context.allocator, said);
-    if (context.text_style) |known| known.destroy(context.allocator);
-    context.text_style = made;
-    return &made.style;
+    if (context.text_style == null or !context.text_style.?.isOf(said)) {
+        const made = try TextStyle.create(context.allocator, said);
+        if (context.text_style) |known| known.destroy(context.allocator);
+        context.text_style = made;
+        made.style = layout_source.textStyle(document, made.computed);
+    } else if (document) |of| if (context.text_style.?.style.fonts != null or layout_fonts.areThere(of)) {
+        context.text_style.?.style = layout_source.textStyle(document, context.text_style.?.computed);
+    };
+    return &context.text_style.?.style;
 }
 
 /// The letterSpacing and wordSpacing setters' parsing: `text` as a CSS

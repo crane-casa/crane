@@ -251,9 +251,9 @@ fn fieldLine(style: *const platform.LayoutStyle, font: text_metrics.Font) f64 {
 /// How high the line of a text field's text is, in a content box `height` px high.
 /// Where the page says that the field is higher than its line, the line is as high
 /// as its letters ask for, so that these are in the middle whatever its line height
-/// is, to half a pixel; where it is not, or only has a `min-height`, the line is in
-/// the middle and the letters on whole pixels of it, as anywhere
-/// (`style_mod.leadingAbove`). Blink's TextControlInnerEditorElement::
+/// is; where it is not, or only has a `min-height`, the line is in the middle and
+/// the letters where they stand on it (`style_mod.leadingAbove`), which is the same
+/// but for the font's line gap. Blink's TextControlInnerEditorElement::
 /// CreateInnerEditorStyle, which asks the declared height, whatever it is a
 /// percentage of; Gecko and WebKit have the letters in the middle of both.
 pub fn textLine(style: *const platform.LayoutStyle, height: f64, font: text_metrics.Font) f64 {
@@ -275,9 +275,9 @@ fn fileLine(style: *const platform.LayoutStyle, font: text_metrics.Font) [2]f64 
 }
 
 /// How high what a drop-down box says is. (Without the font's line gap, which
-/// `line-height: normal` has.)
+/// `line-height: normal` has: in whole px, as Chrome 160 and Safari 27.3 have the box.)
 fn labelHeight(style: *const platform.LayoutStyle, font: text_metrics.Font) f64 {
-    return if (style.line_height.kind == .normal) font.ascent() + font.descent() else style_mod.lineHeight(style, font);
+    return if (style.line_height.kind == .normal) font.wholeAscent() + font.wholeDescent() else style_mod.lineHeight(style, font);
 }
 
 /// How high a drop-down box is that nothing says the height of.
@@ -310,6 +310,11 @@ noinline fn containedSize(box: *const Box, natural: platform.NaturalSize) platfo
     };
 }
 
+/// In whole px and no less than `width`, which is a number of 32 bits as in Blink: twenty zeros of 11.1 px are 222 px.
+fn whole(width: f64) f64 {
+    return @ceil(@as(f32, @floatCast(width)));
+}
+
 fn uncontained(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSize {
     const font = text_metrics.Font.of(box.style);
     const line = style_mod.lineHeight(box.style, font);
@@ -329,7 +334,7 @@ fn uncontained(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSize
         // HTML 15.5.3, "converting a character width to pixels".
         .text_input => blk: {
             const average, const widest = font.characterWidths(box.style);
-            break :blk sized(@ceil(natural.width * average + @max(0, widest - average)), field_line);
+            break :blk sized(whole(natural.width * average + @max(0, widest - average)), field_line);
         },
         .date_input => blk: {
             const field = date_fields.all[@trunc(natural.width)];
@@ -340,7 +345,7 @@ fn uncontained(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSize
             const over, const under = fileLine(box.style, font);
             break :blk sized(@ceil(34 * font.advance('0')), over + under);
         },
-        .textarea => sized(@ceil(natural.width * font.characterWidths(box.style)[0]) + scrollbar, natural.height * line),
+        .textarea => sized(whole(natural.width * font.characterWidths(box.style)[0]) + scrollbar, natural.height * line),
         // (`labels` has its width.)
         .select => if (isListBox(natural)) blk: {
             // CSS Sizing of a row: Blink's `option { min-block-size: 1.2em; padding: 0 2px 1px }`.
@@ -395,11 +400,11 @@ fn isListBox(natural: platform.NaturalSize) bool {
 }
 
 /// How wide the widest of `labels` is, those of the options and groups of the
-/// select `box` as the source says them (LayoutSource.text), in its own font:
+/// select `box` as the source says them (LayoutSource.text, shownText), in its own font:
 /// in a drop-down box the options' alone, whichever is shown, and no group's,
 /// which only the list shows that it opens (Chrome, Firefox and Safari; HTML
 /// 15.5.16 names both).
-pub fn widthOfLabels(box: *const Box, own: platform.NaturalSize, labels: []const u8, scratch: std.mem.Allocator) std.mem.Allocator.Error!f64 {
+pub fn widthOfLabels(box: *const Box, own: platform.NaturalSize, labels: []const u8) f64 {
     const style = box.style;
     const font = text_metrics.Font.of(style);
     var widest: f64 = 0;
@@ -407,7 +412,7 @@ pub fn widthOfLabels(box: *const Box, own: platform.NaturalSize, labels: []const
     while (lines.next()) |line| {
         if (line.len == 0) continue;
         const kind = line[0];
-        const label = try text_metrics.transformed(scratch, line[1..], style.text_transform);
+        const label = line[1..];
         if (!isListBox(own)) {
             if (kind == platform.LayoutLabel.group) continue;
             // One in a group stands to the right of the group's label.

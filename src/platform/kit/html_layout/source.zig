@@ -8,6 +8,7 @@ const std = @import("std");
 const platform = @import("platform");
 
 const LayoutNode = platform.LayoutNode;
+const Text = @import("text_metrics.zig").Text;
 const Allocator = std.mem.Allocator;
 
 pub const Reader = struct {
@@ -41,6 +42,13 @@ pub const Reader = struct {
     /// until the next read.
     pub fn text(self: Reader, node: LayoutNode) []const u8 {
         return self.source.text(self.source.context, node).slice();
+    }
+
+    /// `text`, and what is shown for it: for a node whose style has a `text_transform`.
+    pub fn shownText(self: Reader, node: LayoutNode) Text {
+        const ask = self.source.shownText orelse return .same(self.text(node));
+        const read = ask(self.source.context, node);
+        return .{ .own = read.text.slice(), .shown = read.shown.slice(), .starts = read.starts };
     }
 
     /// An element's local name (borrowed: compare it at once) and namespace.
