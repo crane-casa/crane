@@ -685,31 +685,39 @@ pub const NetworkContext = struct {
     /// No site's partition starts so.
     const proxy_partition = "\x00proxy";
 
-    /// The proxy of a request to `url` as `auth_entries` names it; null when it
-    /// goes to its site directly.
-    fn proxyName(self: *const NetworkContext, url: []const u8) ?[]const u8 {
-        const proxy = self.proxyFor(url) orelse return "the system's";
-        return if (proxy.url.len == 0) null else proxy.url;
+    /// `proxy`, by which a request to `url` goes (`proxyFor`), as `auth_entries`
+    /// names it; null when the request goes to its site directly. The system may
+    /// have one proxy for http: and another for https:.
+    ///
+    /// By the proxy that the request goes by and not by its URL: the URL's proxy may
+    /// be another one by the time its password is asked for or refused, when a
+    /// request has found that the first of a list cannot be reached
+    /// (`proxyFailed`), and what one proxy is told is no other's to hear.
+    pub fn proxyName(proxy: ?backend.ProxyConfig, url: []const u8) ?[]const u8 {
+        const its = proxy orelse {
+            const secure = std.ascii.startsWithIgnoreCase(url, "https:") or std.ascii.startsWithIgnoreCase(url, "wss:");
+            return if (secure) "the system's for https:" else "the system's";
+        };
+        return if (its.url.len == 0) null else its.url;
     }
 
-    /// The username and password that the proxy of a request to `url` took:
+    /// The username and password that the proxy `name` (`proxyName`) took:
     /// Fetch's proxy-authentication entry (HTTP-network-or-cache fetch steps
     /// 8.22 and 16.4), which goes with every request to the proxy from then on,
     /// a worker's too, for which nobody can be asked. OWNED; null without one.
-    pub fn proxyPassword(self: *NetworkContext, allocator: Allocator, url: []const u8) Allocator.Error!?auth.Credentials {
-        if (self.auth_entries.isEmpty()) return null;
-        return self.auth_entries.lookup(allocator, proxy_partition, self.proxyName(url) orelse return null, "/");
+    pub fn proxyPassword(self: *NetworkContext, allocator: Allocator, name: []const u8) Allocator.Error!?auth.Credentials {
+        return self.auth_entries.lookup(allocator, proxy_partition, name, "/");
     }
 
-    /// Whoever was asked for the password of `url`'s proxy gave this one.
-    pub fn keepProxyPassword(self: *NetworkContext, url: []const u8, username: []const u8, password: []const u8) void {
+    /// Whoever was asked for the password of the proxy `name` gave this one.
+    pub fn keepProxyPassword(self: *NetworkContext, name: []const u8, username: []const u8, password: []const u8) void {
         // Not kept for want of memory: it is asked for again.
-        self.auth_entries.put(proxy_partition, self.proxyName(url) orelse return, "", "/", username, password) catch {};
+        self.auth_entries.put(proxy_partition, name, "", "/", username, password) catch {};
     }
 
-    /// `url`'s proxy refused this one.
-    pub fn forgetProxyPassword(self: *NetworkContext, url: []const u8, username: []const u8, password: []const u8) void {
-        self.auth_entries.removeMatching(proxy_partition, self.proxyName(url) orelse return, "", username, password);
+    /// The proxy `name` refused this one.
+    pub fn forgetProxyPassword(self: *NetworkContext, name: []const u8, username: []const u8, password: []const u8) void {
+        self.auth_entries.removeMatching(proxy_partition, name, "", username, password);
     }
 
     /// The proxy a request to `url` goes through: null for the system's

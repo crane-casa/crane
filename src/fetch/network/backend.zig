@@ -230,9 +230,10 @@ pub const NetworkRequest = struct {
     /// browser's does with the header `Authorization` of `headers` (relay_passwords.zig).
     /// Null: nothing. BORROWED.
     password_ask: ?PasswordAsk = null,
-    /// `Proxy-Authorization` in `headers` has the one that the page's process has just been
-    /// given for the proxy, and that the browser's is to remember.
-    proxy_password_given: bool = false,
+    /// `Proxy-Authorization` in `headers` has the one that the page's process was given for
+    /// the proxy that asked it so (`NetworkResponse.asked_by_proxy`): the browser's remembers
+    /// it for that one, and sends it to no other. 0: the header, if there is one, is a client's.
+    proxy_password_for: u32 = 0,
     /// It is a CORS preflight, and what one allows is remembered in the browser's process
     /// (relayed.zig). Null in one process. BORROWED.
     preflight: ?PreflightAsk = null,
@@ -363,6 +364,9 @@ pub const NetworkResponse = struct {
     /// The transfer whose response that process stores once it hears that HTTP fetch has
     /// let it through (NetworkChannel.decideStore). 0: none.
     held_store: u64 = 0,
+    /// The proxy that asks for a password by it (a 407), as the browser's process calls it to
+    /// a page's, which hears nothing else of one.
+    asked_by_proxy: u32 = 0,
 
     // === Resource Timing API fields ===
     // All times are in milliseconds after the transfer started, with their
