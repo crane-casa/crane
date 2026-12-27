@@ -4,6 +4,7 @@
 const std = @import("std");
 const testing = std.testing;
 const webdriver = @import("webdriver");
+const platform = @import("platform");
 const give_up = @import("give_up");
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
 
@@ -60,11 +61,17 @@ pub const Client = struct {
     site: Site,
     id: []const u8 = "",
 
-    pub fn start(self: *Client, pages: []const Page) !void {
+    /// Where the session's pages are: threads of this program, or processes of their own, each this program again
+    /// (tests/test_runner/runner.zig).
+    pub const Form = enum { threads, processes };
+    pub const forms: []const Form = if (platform.capabilities.page_processes == .unsupported) &.{.threads} else &.{ .threads, .processes };
+
+    pub fn start(self: *Client, form: Form, pages: []const Page) !void {
         self.arena = .init(testing.allocator);
         errdefer self.arena.deinit();
         self.sessions = .init(testing.allocator);
         errdefer self.sessions.deinit();
+        if (form == .processes) self.sessions.page_processes = .{};
         try self.site.start(pages);
         errdefer self.site.stop();
         self.id = try self.arena.allocator().dupe(u8, (try self.sessions.createSession()).id);

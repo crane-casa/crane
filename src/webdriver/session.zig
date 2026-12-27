@@ -53,8 +53,7 @@ pub const Session = struct {
     allocator: Allocator,
     id: []const u8,
     timeouts: protocol.Timeouts,
-    /// The Browser of its pages.
-    host: *browser_mod.BrowserHost,
+    pages: Pages,
     server: *devtools.Server,
     link: *devtools.LocalLink,
 
@@ -82,6 +81,24 @@ pub const Session = struct {
     pub const Options = struct {
         /// The testing APIs (BrowserConfig.enable_test_utils, GitHub #601).
         enable_test_utils: bool = false,
+        /// Every window has a process of its own, started as this says. Null: all of them are
+        /// threads of this process.
+        page_processes: ?devtools.remote_renderer.Program = null,
+    };
+
+    /// Where the session's pages are.
+    const Pages = union(enum) {
+        /// On the thread of one Browser of this process.
+        host: *browser_mod.BrowserHost,
+        /// In processes of their own, which share this of it.
+        profile: *browser_mod.Profile,
+
+        fn end(self: Pages) void {
+            switch (self) {
+                .host => |host| host.stop(),
+                .profile => |profile| profile.release(),
+            }
+        }
     };
 
     const Prompt = struct {
@@ -133,17 +150,21 @@ pub const Session = struct {
         errdefer allocator.destroy(self);
         const id = try protocol.generateSessionId(allocator);
         errdefer allocator.free(id);
-        const host = browser_mod.BrowserHost.start(allocator, .{
+        const config: browser_mod.BrowserConfig = .{
             .snapshot_path = "", // Disable snapshot for faster startup in tests
             .enable_test_utils = options.enable_test_utils,
             // The webdriver-active flag (8.1 step 14), from the first page on.
             .enable_automation = true,
-        }) catch |err| {
+        };
+        const pages = pagesOf(allocator, options, config) catch |err| {
             log.err("no browser for a session: {t}", .{err});
             return error.SessionNotCreated;
         };
-        errdefer host.stop();
-        const server = devtools.Server.start(allocator, .{ .port = 0, .default_host = host }) catch |err| {
+        errdefer pages.end();
+        const server = devtools.Server.start(allocator, switch (pages) {
+            .host => |host| .{ .port = 0, .default_host = host },
+            .profile => |profile| .{ .port = 0, .page_processes = options.page_processes, .default_profile = profile, .context_config = config },
+        }) catch |err| {
             log.err("no DevTools server for a session: {t}", .{err});
             return error.SessionNotCreated;
         };
@@ -158,7 +179,7 @@ pub const Session = struct {
                 .pageLoad = protocol.Timeouts.default_page_load,
                 .implicit = protocol.Timeouts.default_implicit,
             },
-            .host = host,
+            .pages = pages,
             .server = server,
             .link = link,
             .client = .{ .allocator = allocator, .link = link },
@@ -176,6 +197,11 @@ pub const Session = struct {
         return self;
     }
 
+    fn pagesOf(allocator: Allocator, options: Options, config: browser_mod.BrowserConfig) !Pages {
+        if (options.page_processes == null) return .{ .host = try .start(allocator, config) };
+        return .{ .profile = try .create(allocator, .{ .enable_test_utils = options.enable_test_utils }) };
+    }
+
     /// The session ends, and its browser with every window, none of which is asked.
     pub fn deinit(self: *Session) void {
         self.listener.stop();
@@ -183,7 +209,7 @@ pub const Session = struct {
         if (self.prompt != null) self.answerPrompt(false, "");
         self.link.close();
         self.server.stop();
-        self.host.stop();
+        self.pages.end();
         self.forget();
         self.allocator.free(self.id);
         self.allocator.destroy(self);
@@ -779,6 +805,8 @@ pub const SessionManager = struct {
     /// (BrowserConfig.enable_test_utils, GitHub #601): the server's
     /// --enable-test-utils.
     enable_test_utils: bool = false,
+    /// How each window's process is started (Session.Options.page_processes).
+    page_processes: ?devtools.remote_renderer.Program = null,
 
     pub fn init(allocator: Allocator) SessionManager {
         return .{
@@ -796,7 +824,7 @@ pub const SessionManager = struct {
     }
 
     pub fn createSession(self: *SessionManager) !*Session {
-        const session = try Session.init(self.allocator, .{ .enable_test_utils = self.enable_test_utils });
+        const session = try Session.init(self.allocator, .{ .enable_test_utils = self.enable_test_utils, .page_processes = self.page_processes });
         errdefer session.deinit();
 
         try self.sessions.put(session.id, session);

@@ -19,91 +19,97 @@ const pages = [_]Page{
 };
 
 test "a session goes to pages, back and forward, and each command answers once the page has loaded" {
-    var client: Client = undefined;
-    try client.start(&pages);
-    defer client.stop();
-    const here = try client.format("http://127.0.0.1:{d}", .{client.site.listener.port()});
-    try client.go("/one");
-    try client.expect("\"one\"", .GET, "/title", "");
-    try client.expect(try client.format("\"{s}/one\"", .{here}), .GET, "/url", "");
-    try client.go("/two");
-    try client.expectRun("[\"two\",\"complete\",\"inner\"]", "return [document.title, document.readyState, frames[0].document.title]");
-    // Back is the page as it was left, or another one of the same address.
-    try client.expect("null", .POST, "/back", "");
-    try client.expectRun("[\"/one\",\"complete\",1]", "return [location.pathname, document.readyState, history.length - 1 && 1]");
-    try client.expect("null", .POST, "/forward", "");
-    try client.expect("\"two\"", .GET, "/title", "");
-    // There is nothing ahead.
-    try client.expect("null", .POST, "/forward", "");
-    try client.expect("\"two\"", .GET, "/title", "");
-    _ = try client.run("window.mine = 1");
-    try client.expect("null", .POST, "/refresh", "");
-    try client.expectRun("[\"two\",\"complete\",\"undefined\"]", "return [document.title, document.readyState, typeof window.mine]");
-    // A page that goes on elsewhere as it loads.
-    try client.go("/on");
-    try client.expectRun("[\"/two\",\"complete\"]", "return [location.pathname, document.readyState]");
-    // A place in the page, by an address and by its script.
-    _ = try client.run("window.mine = 1");
-    try client.go("/two#there");
-    try client.expectRun("[\"#there\",1]", "return [location.hash, window.mine]");
-    try client.expect("null", .POST, "/back", "");
-    try client.expectRun("[\"\",1]", "return [location.hash, window.mine]");
-    // Where no page comes, the one that is there stays.
-    for ([_][]const u8{ "/nothing", "/file" }) |path| {
-        try client.go(path);
-        try client.expectRun("[\"/two\",1]", "return [location.pathname, window.mine]");
+    for (Client.forms) |form| {
+        errdefer std.debug.print("{t}\n", .{form});
+        var client: Client = undefined;
+        try client.start(form, &pages);
+        defer client.stop();
+        const here = try client.format("http://127.0.0.1:{d}", .{client.site.listener.port()});
+        try client.go("/one");
+        try client.expect("\"one\"", .GET, "/title", "");
+        try client.expect(try client.format("\"{s}/one\"", .{here}), .GET, "/url", "");
+        try client.go("/two");
+        try client.expectRun("[\"two\",\"complete\",\"inner\"]", "return [document.title, document.readyState, frames[0].document.title]");
+        // Back is the page as it was left, or another one of the same address.
+        try client.expect("null", .POST, "/back", "");
+        try client.expectRun("[\"/one\",\"complete\",1]", "return [location.pathname, document.readyState, history.length - 1 && 1]");
+        try client.expect("null", .POST, "/forward", "");
+        try client.expect("\"two\"", .GET, "/title", "");
+        // There is nothing ahead.
+        try client.expect("null", .POST, "/forward", "");
+        try client.expect("\"two\"", .GET, "/title", "");
+        _ = try client.run("window.mine = 1");
+        try client.expect("null", .POST, "/refresh", "");
+        try client.expectRun("[\"two\",\"complete\",\"undefined\"]", "return [document.title, document.readyState, typeof window.mine]");
+        // A page that goes on elsewhere as it loads.
+        try client.go("/on");
+        try client.expectRun("[\"/two\",\"complete\"]", "return [location.pathname, document.readyState]");
+        // A place in the page, by an address and by its script.
+        _ = try client.run("window.mine = 1");
+        try client.go("/two#there");
+        try client.expectRun("[\"#there\",1]", "return [location.hash, window.mine]");
+        try client.expect("null", .POST, "/back", "");
+        try client.expectRun("[\"\",1]", "return [location.hash, window.mine]");
+        // Where no page comes, the one that is there stays.
+        for ([_][]const u8{ "/nothing", "/file" }) |path| {
+            try client.go(path);
+            try client.expectRun("[\"/two\",1]", "return [location.pathname, window.mine]");
+        }
+        try client.expect("null", .POST, "/url", "{\"url\":\"javascript:void(window.mine = 2)\"}");
+        try client.expect("invalid argument", .POST, "/url", "{\"url\":\"no address\"}");
+        try client.expect("\"two\"", .GET, "/title", "");
     }
-    try client.expect("null", .POST, "/url", "{\"url\":\"javascript:void(window.mine = 2)\"}");
-    try client.expect("invalid argument", .POST, "/url", "{\"url\":\"no address\"}");
-    try client.expect("\"two\"", .GET, "/title", "");
 }
 
 test "the windows of a session: those that it opens and those that its pages do" {
-    var client: Client = undefined;
-    try client.start(&pages);
-    defer client.stop();
-    try client.go("/one");
-    const first = (try client.handles())[0];
-    try client.expect(try client.format("\"{s}\"", .{first}), .GET, "/window", "");
-    // One of the client's, which does not become the current one.
-    const made = try client.say(.POST, "/window/new", "{\"type\":\"tab\"}");
-    const second = (try client.handles())[1];
-    try testing.expectEqualStrings(try client.format("{{\"handle\":\"{s}\",\"type\":\"tab\"}}", .{second}), made);
-    try client.expect("\"one\"", .GET, "/title", "");
-    try client.switchTo(second);
-    try client.go("/two");
-    try client.expect("\"two\"", .GET, "/title", "");
-    // Two of a page's: open() has a page at once, and a link's comes.
-    try client.switchTo(first);
-    try client.expectRun("\"about:blank\"", "opened = open('', '_blank'); return opened.location.href");
-    try client.expectRun("null", "blank.click()");
-    const all = try client.handles();
-    try testing.expectEqual(4, all.len);
-    try client.switchTo(all[2]);
-    try client.expectRun("true", "return opener.opened === window");
-    try client.go("/two");
-    // The current frame is each window's own: the top one after each switch.
-    try client.expect("null", .POST, "/frame", "{\"id\":0}");
-    try client.expectRun("\"inner\"", "return document.title");
-    try client.switchTo(second);
-    try client.switchTo(all[2]);
-    try client.expectRun("\"two\"", "return document.title");
-    // One goes, and the others stay.
-    const left = try client.say(.DELETE, "/window", "");
-    try testing.expectEqualStrings(try client.format("[\"{s}\",\"{s}\",\"{s}\"]", .{ first, second, all[3] }), left);
-    try client.expect("no such window", .GET, "/title", "");
-    try client.expect("no such window", .POST, "/window", try client.format("{{\"handle\":\"{s}\"}}", .{all[2]}));
-    try client.switchTo(first);
-    try client.expectRun("true", "return opened.closed");
-    // A page closes its own.
-    _ = try client.run("open('/two', 'mine')");
-    try testing.expectEqual(4, (try client.handles()).len);
-    try client.switchTo((try client.handles())[3]);
-    try client.expectRun("null", "window.close()");
-    // (HTML closes it in a task of its own.)
-    const waiting: give_up.Deadline = .default();
-    while (waiting.on("the window to close")) if ((try client.handles()).len == 3) return;
-    return error.StillOpen;
+    for (Client.forms) |form| {
+        errdefer std.debug.print("{t}\n", .{form});
+        var client: Client = undefined;
+        try client.start(form, &pages);
+        defer client.stop();
+        try client.go("/one");
+        const first = (try client.handles())[0];
+        try client.expect(try client.format("\"{s}\"", .{first}), .GET, "/window", "");
+        // One of the client's, which does not become the current one.
+        const made = try client.say(.POST, "/window/new", "{\"type\":\"tab\"}");
+        const second = (try client.handles())[1];
+        try testing.expectEqualStrings(try client.format("{{\"handle\":\"{s}\",\"type\":\"tab\"}}", .{second}), made);
+        try client.expect("\"one\"", .GET, "/title", "");
+        try client.switchTo(second);
+        try client.go("/two");
+        try client.expect("\"two\"", .GET, "/title", "");
+        // Two of a page's: open() has a page at once, and a link's comes.
+        try client.switchTo(first);
+        try client.expectRun("\"about:blank\"", "opened = open('', '_blank'); return opened.location.href");
+        try client.expectRun("null", "blank.click()");
+        const all = try client.handles();
+        try testing.expectEqual(4, all.len);
+        try client.switchTo(all[2]);
+        try client.expectRun("true", "return opener.opened === window");
+        try client.go("/two");
+        // The current frame is each window's own: the top one after each switch.
+        try client.expect("null", .POST, "/frame", "{\"id\":0}");
+        try client.expectRun("\"inner\"", "return document.title");
+        try client.switchTo(second);
+        try client.switchTo(all[2]);
+        try client.expectRun("\"two\"", "return document.title");
+        // One goes, and the others stay.
+        const left = try client.say(.DELETE, "/window", "");
+        try testing.expectEqualStrings(try client.format("[\"{s}\",\"{s}\",\"{s}\"]", .{ first, second, all[3] }), left);
+        try client.expect("no such window", .GET, "/title", "");
+        try client.expect("no such window", .POST, "/window", try client.format("{{\"handle\":\"{s}\"}}", .{all[2]}));
+        try client.switchTo(first);
+        try client.expectRun("true", "return opened.closed");
+        // A page closes its own.
+        _ = try client.run("open('/two', 'mine')");
+        try testing.expectEqual(4, (try client.handles()).len);
+        try client.switchTo((try client.handles())[3]);
+        try client.expectRun("null", "window.close()");
+        // (HTML closes it in a task of its own.)
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("the window to close")) if ((try client.handles()).len == 3) break;
+        try testing.expectEqual(3, (try client.handles()).len);
+    }
 }
 
 fn untilPrompted(client: *Client) !void {
@@ -113,67 +119,73 @@ fn untilPrompted(client: *Client) !void {
 }
 
 test "a prompt that a script opens waits for the client, and one that nobody handles is dismissed" {
-    var client: Client = undefined;
-    try client.start(&pages);
-    defer client.stop();
-    try client.go("/one");
-    try client.expect("no such alert", .GET, "/alert/text", "");
-    // The script stands in it, and the command is done (13.2).
-    try client.expectRun("null", "window.name = String(prompt('your name?', 'none')); return 1");
-    try client.expect("\"your name?\"", .GET, "/alert/text", "");
-    try client.expect("null", .POST, "/alert/text", "{\"text\":\"cmds1\"}");
-    try client.expect("null", .POST, "/alert/accept", "");
-    try client.expectRun("\"cmds1\"", "return window.name");
-    try client.expectRun("null", "window.name = String(prompt('your name?', 'none'))");
-    try client.expect("null", .POST, "/alert/accept", "");
-    try client.expectRun("\"none\"", "return window.name");
-    try client.expectRun("null", "window.name = String(confirm('sure?'))");
-    try client.expect("element not interactable", .POST, "/alert/text", "{\"text\":\"x\"}");
-    try client.expect("null", .POST, "/alert/dismiss", "");
-    try client.expectRun("\"false\"", "return window.name");
-    // Any other command finds it, dismisses it and fails (16.2).
-    try client.expectRun("null", "window.name = String(prompt('again?'))");
-    try client.expect("unexpected alert open", .GET, "/title", "");
-    try client.expectRun("\"null\"", "return window.name");
-    // One that comes between two commands.
-    try client.expectRun("null", "setTimeout(() => window.name = String(confirm('later')))");
-    try untilPrompted(&client);
-    try client.expect("\"later\"", .GET, "/alert/text", "");
-    try client.expect("null", .POST, "/alert/accept", "");
-    try client.expectRun("\"true\"", "return window.name");
-    // One of a page that loads: the navigation is done.
-    try client.go("/alerts");
-    try client.expect("\"is it you?\"", .GET, "/alert/text", "");
-    try client.expect("null", .POST, "/alert/accept", "");
-    try client.expectRun("true", "return answer");
-    // A popup's own first one is the session's too.
-    try client.expectRun("null", "window.popup = open('/alerts', 'asks')");
-    try untilPrompted(&client);
-    try client.expect("null", .POST, "/alert/accept", "");
-    try client.expectRun("true", "return new Promise(there => { const look = () => 'answer' in popup ? there(popup.answer) : setTimeout(look, 1); look() })");
+    for (Client.forms) |form| {
+        errdefer std.debug.print("{t}\n", .{form});
+        var client: Client = undefined;
+        try client.start(form, &pages);
+        defer client.stop();
+        try client.go("/one");
+        try client.expect("no such alert", .GET, "/alert/text", "");
+        // The script stands in it, and the command is done (13.2).
+        try client.expectRun("null", "window.name = String(prompt('your name?', 'none')); return 1");
+        try client.expect("\"your name?\"", .GET, "/alert/text", "");
+        try client.expect("null", .POST, "/alert/text", "{\"text\":\"cmds1\"}");
+        try client.expect("null", .POST, "/alert/accept", "");
+        try client.expectRun("\"cmds1\"", "return window.name");
+        try client.expectRun("null", "window.name = String(prompt('your name?', 'none'))");
+        try client.expect("null", .POST, "/alert/accept", "");
+        try client.expectRun("\"none\"", "return window.name");
+        try client.expectRun("null", "window.name = String(confirm('sure?'))");
+        try client.expect("element not interactable", .POST, "/alert/text", "{\"text\":\"x\"}");
+        try client.expect("null", .POST, "/alert/dismiss", "");
+        try client.expectRun("\"false\"", "return window.name");
+        // Any other command finds it, dismisses it and fails (16.2).
+        try client.expectRun("null", "window.name = String(prompt('again?'))");
+        try client.expect("unexpected alert open", .GET, "/title", "");
+        try client.expectRun("\"null\"", "return window.name");
+        // One that comes between two commands.
+        try client.expectRun("null", "setTimeout(() => window.name = String(confirm('later')))");
+        try untilPrompted(&client);
+        try client.expect("\"later\"", .GET, "/alert/text", "");
+        try client.expect("null", .POST, "/alert/accept", "");
+        try client.expectRun("\"true\"", "return window.name");
+        // One of a page that loads: the navigation is done.
+        try client.go("/alerts");
+        try client.expect("\"is it you?\"", .GET, "/alert/text", "");
+        try client.expect("null", .POST, "/alert/accept", "");
+        try client.expectRun("true", "return answer");
+        // A popup's own first one is the session's too.
+        try client.expectRun("null", "window.popup = open('/alerts', 'asks')");
+        try untilPrompted(&client);
+        try client.expect("null", .POST, "/alert/accept", "");
+        try client.expectRun("true", "return new Promise(there => { const look = () => 'answer' in popup ? there(popup.answer) : setTimeout(look, 1); look() })");
+    }
 }
 
 test "a page that asks whether it may go is left, and closed" {
-    var client: Client = undefined;
-    try client.start(&pages);
-    defer client.stop();
-    const first = (try client.handles())[0];
-    _ = try client.say(.POST, "/window/new", "{}");
-    for ([_]enum { goes, closes }{ .goes, .closes }) |how| {
-        try client.go("/asks");
-        // (It is asked once the page has been used.)
-        const button = try std.json.parseFromSliceLeaky(struct { @"element-6066-11e4-a52e-4f735466cecf": []const u8 }, client.arena.allocator(), try client.say(.POST, "/element", "{\"using\":\"css selector\",\"value\":\"#b\"}"), .{});
-        try client.expect("null", .POST, try client.format("/element/{s}/click", .{button.@"element-6066-11e4-a52e-4f735466cecf"}), "{}");
-        switch (how) {
-            .goes => {
-                try client.go("/one");
-                try client.expect("\"one\"", .GET, "/title", "");
-            },
-            .closes => try testing.expect(std.mem.indexOf(u8, try client.say(.DELETE, "/window", ""), first) == null),
+    for (Client.forms) |form| {
+        errdefer std.debug.print("{t}\n", .{form});
+        var client: Client = undefined;
+        try client.start(form, &pages);
+        defer client.stop();
+        const first = (try client.handles())[0];
+        _ = try client.say(.POST, "/window/new", "{}");
+        for ([_]enum { goes, closes }{ .goes, .closes }) |how| {
+            try client.go("/asks");
+            // (It is asked once the page has been used.)
+            const button = try std.json.parseFromSliceLeaky(struct { @"element-6066-11e4-a52e-4f735466cecf": []const u8 }, client.arena.allocator(), try client.say(.POST, "/element", "{\"using\":\"css selector\",\"value\":\"#b\"}"), .{});
+            try client.expect("null", .POST, try client.format("/element/{s}/click", .{button.@"element-6066-11e4-a52e-4f735466cecf"}), "{}");
+            switch (how) {
+                .goes => {
+                    try client.go("/one");
+                    try client.expect("\"one\"", .GET, "/title", "");
+                },
+                .closes => try testing.expect(std.mem.indexOf(u8, try client.say(.DELETE, "/window", ""), first) == null),
+            }
         }
+        // The session ends with its last window (11.2).
+        try client.switchTo((try client.handles())[0]);
+        try client.expect("[]", .DELETE, "/window", "");
+        try client.expect("invalid session id", .GET, "/title", "");
     }
-    // The session ends with its last window (11.2).
-    try client.switchTo((try client.handles())[0]);
-    try client.expect("[]", .DELETE, "/window", "");
-    try client.expect("invalid session id", .GET, "/title", "");
 }
