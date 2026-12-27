@@ -1,0 +1,305 @@
+//! Plays a display list on a canvas: each command is one of the canvas's, but for fonts, which are opened once, and patterns, whose tiles are drawn here.
+
+const std = @import("std");
+const dl = @import("display_list");
+const glyphs = @import("glyphs");
+const geometry = @import("geometry.zig");
+const canvases = @import("canvas.zig");
+const pictures = @import("pictures.zig");
+const pixels = @import("pixels.zig");
+const Allocator = std.mem.Allocator;
+const Box = geometry.Box;
+const Matrix = geometry.Matrix;
+const Canvas = canvases.Canvas;
+const Tiles = canvases.Tiles;
+
+pub const Player = struct {
+    allocator: Allocator,
+    list: *const dl.List,
+    canvas: *Canvas,
+    masks: *glyphs.Masks,
+    /// As many as the list has.
+    fonts: []Font,
+
+    const Font = union(enum) { unread, bad, open: glyphs.Font };
+
+    pub fn init(allocator: Allocator, list: *const dl.List, canvas: *Canvas, masks: *glyphs.Masks) Allocator.Error!Player {
+        const fonts = try allocator.alloc(Font, list.fonts.len);
+        @memset(fonts, .unread);
+        return .{ .allocator = allocator, .list = list, .canvas = canvas, .masks = masks, .fonts = fonts };
+    }
+
+    pub fn deinit(self: *Player) void {
+        for (self.fonts) |*font| switch (font.*) {
+            .open => |*open| open.deinit(self.allocator),
+            else => {},
+        };
+        self.allocator.free(self.fonts);
+        self.* = undefined;
+    }
+
+    fn fontOf(self: *Player, index: u32) Allocator.Error!?*const glyphs.Font {
+        const font = &self.fonts[index];
+        if (font.* == .unread) {
+            const of = &self.list.fonts[index];
+            font.* = if (glyphs.Font.open(self.allocator, of.data, of.face, dl.some(self.list.tables.axes, of.axes))) |open| .{ .open = open } else |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.BadFont => .bad,
+            };
+        }
+        return switch (font.*) {
+            .open => |*open| open,
+            else => null,
+        };
+    }
+
+    pub fn play(self: *Player, range: dl.Range) Allocator.Error!void {
+        const canvas = self.canvas;
+        const t = &self.list.tables;
+        // How many commands that hold are open in one that lets nothing through: nothing is done until that ends.
+        var hidden: u32 = 0;
+        for (self.list.commandsOf(range)) |command| {
+            if (hidden != 0) {
+                if (command.op.holds()) hidden += 1 else if (command.op == .pop) hidden -= 1;
+                if (hidden != 0) continue;
+                try canvas.restore();
+                continue;
+            }
+            switch (self.list.item(command)) {
+                .transform => |m| {
+                    try canvas.save();
+                    canvas.transform(&.of(m.*));
+                },
+                .projection => |p| {
+                    try canvas.save();
+                    canvas.transform(&.projection(p));
+                },
+                .clip_rect => |clip| {
+                    try canvas.save();
+                    try canvas.clipRect(&clip.shape, clip.edges);
+                    if (canvas.isAllClipped()) hidden = 1;
+                },
+                .clip_path => |clip| {
+                    try canvas.save();
+                    try canvas.clipPath(self.pathOf(clip.path), clip.rule);
+                    if (canvas.isAllClipped()) hidden = 1;
+                },
+                .layer => |layer| {
+                    try canvas.beginLayer(&.{ .bounds = layer.bounds, .opacity = layer.opacity, .mode = layer.mode, .filters = dl.some(t.filters, layer.filters), .backdrop = dl.some(t.filters, layer.backdrop_filters) });
+                    if (canvas.isAllClipped()) hidden = 1;
+                },
+                .pop => try canvas.restore(),
+                .fill_rect => |fill| {
+                    if (canvas.seen(&fill.rect).isEmpty()) continue;
+                    var paint = try self.paintOf(&fill.paint, canvas.seen(&fill.rect)) orelse continue;
+                    defer paint.deinit(self.allocator);
+                    try canvas.fillRect(&fill.rect, fill.edges, paint.ready());
+                },
+                .fill_round_rect => |fill| {
+                    if (canvas.seen(&fill.shape.rect).isEmpty()) continue;
+                    var paint = try self.paintOf(&fill.paint, canvas.seen(&fill.shape.rect)) orelse continue;
+                    defer paint.deinit(self.allocator);
+                    try canvas.fillRoundRect(&fill.shape, .snapped, paint.ready());
+                },
+                .fill_ring => |fill| {
+                    if (canvas.seen(&fill.outer.rect).isEmpty() and canvas.seen(&fill.inner.rect).isEmpty()) continue;
+                    var paint = try self.paintOf(&fill.paint, canvas.now.clip.box) orelse continue;
+                    defer paint.deinit(self.allocator);
+                    try canvas.fillRing(&fill.outer, &fill.inner, paint.ready());
+                },
+                .fill_path => |fill| {
+                    const path = self.pathOf(fill.path);
+                    const box = canvas.seen(&(path.bounds() orelse continue));
+                    if (box.isEmpty()) continue;
+                    var paint = try self.paintOf(&fill.paint, box) orelse continue;
+                    defer paint.deinit(self.allocator);
+                    try canvas.fillPath(path, fill.rule, paint.ready());
+                },
+                .stroke_path => |stroke| {
+                    const path = self.pathOf(stroke.path);
+                    var paint = try self.paintOf(&stroke.paint, canvas.now.clip.box) orelse continue;
+                    defer paint.deinit(self.allocator);
+                    try canvas.strokePath(path, &.{
+                        .width = stroke.width,
+                        .cap = stroke.cap,
+                        .join = stroke.join,
+                        .miter_limit = stroke.miter_limit,
+                        .dashes = dl.some(t.numbers, stroke.dashes),
+                        .dash_offset = stroke.dash_offset,
+                    }, paint.ready());
+                },
+                .image => |image| try canvas.drawImage(&.of(&self.list.images[image.image], image.source), &image.target, image.sampling, image.edges, image.opacity),
+                .glyphs => |run| {
+                    const font = try self.fontOf(run.font) orelse continue;
+                    var paint = try self.paintOf(&run.paint, canvas.now.clip.box) orelse continue;
+                    defer paint.deinit(self.allocator);
+                    try canvas.drawLetters(font, self.list.fonts[run.font].key, self.masks, &.{
+                        .ids = dl.some(t.glyph_ids, run.glyphs),
+                        .places = dl.some(t.glyph_places, run.glyphs),
+                        .size = run.size,
+                        .embolden = run.embolden,
+                        .slant = run.slant,
+                        .outline = run.outline,
+                    }, paint.ready());
+                },
+                .shadow => |shadow| try canvas.drawShadow(shadow),
+                .link, .frame => {},
+            }
+        }
+    }
+
+    fn pathOf(self: *const Player, index: u32) @import("shapes.zig").Path {
+        const t = &self.list.tables;
+        return .{ .verbs = dl.some(t.verbs, t.paths[index].verbs), .points = dl.some(t.points, t.paths[index].points) };
+    }
+
+    /// A paint, with its tiles where it has such.
+    const Paint = struct {
+        paint: canvases.Paint,
+        tiles: ?Tiles = null,
+        alpha: f32 = 1,
+
+        fn deinit(self: *Paint, allocator: Allocator) void {
+            if (self.tiles) |tiles| allocator.free(tiles.pixels);
+        }
+
+        fn ready(self: *const Paint) canvases.Paint {
+            return if (self.tiles) |*tiles| .{ .tiles = .{ .of = tiles, .alpha = self.alpha } } else self.paint;
+        }
+    };
+
+    /// `of` for what is drawn in `box`. Null: nothing is to be seen of it.
+    fn paintOf(self: *Player, of: *const dl.Paint, box: Box) Allocator.Error!?Paint {
+        const t = &self.list.tables;
+        if (box.isEmpty() or !(of.color.alpha > 0)) return null;
+        switch (of.kind) {
+            .color => return .{ .paint = .{ .color = of.color } },
+            .gradient => {
+                const gradient = &t.gradients[of.index];
+                return .{ .paint = .{ .gradient = .{ .of = gradient, .stops = dl.some(t.stops, gradient.stops), .alpha = of.color.alpha } } };
+            },
+            .pattern => {
+                const tiles = try self.tilesOf(&t.patterns[of.index], box);
+                return .{ .paint = undefined, .tiles = tiles, .alpha = of.color.alpha };
+            },
+            _ => return null,
+        }
+    }
+
+    // Patterns.
+
+    /// More tiles than that are not each drawn by itself.
+    const most_tiles = 4096;
+    /// So many tiles are drawn as one that begins again, where they together are as long as whole pixels.
+    const most_together = 16;
+
+    /// The pixels that a pattern has in `box`.
+    fn tilesOf(self: *Player, pattern: *const dl.Pattern, box: Box) Allocator.Error!Tiles {
+        const matrix = self.canvas.now.matrix.multiply(&.of(pattern.matrix));
+        if (matrix.keepsRectangles() and matrix.m[1] == 0) {
+            const across: ?Period = .of(@abs(matrix.m[0]) * pattern.step.x, box.width());
+            const down: ?Period = .of(@abs(matrix.m[4]) * pattern.step.y, box.height());
+            if (across != null and down != null and (across.?.pixels < box.width() or down.?.pixels < box.height())) {
+                // Drawn once as large as it is until it begins again, and then the same over and over.
+                const all: Box = .{
+                    .left = box.left,
+                    .top = box.top,
+                    .right = box.left + @min(across.?.pixels, box.right - box.left),
+                    .bottom = box.top + @min(down.?.pixels, box.bottom - box.top),
+                };
+                const own = try self.eachTile(pattern, &matrix, all);
+                return .{ .pixels = own, .box = all, .repeats = true };
+            }
+        }
+        return .{ .pixels = try self.eachTile(pattern, &matrix, box), .box = box, .repeats = false };
+    }
+
+    /// After how many pixels, all of them whole, tiles stand on the pixels as they did.
+    const Period = struct {
+        pixels: i32,
+
+        /// `step` is that of one tile, in pixels, and `length` how long they are to go on. Null: never, or so late that it is the same to draw them all.
+        fn of(step: f64, length: usize) ?Period {
+            // (One alone, which does not begin again: as if the next one were beyond the end.)
+            if (step == 0) return .{ .pixels = std.math.maxInt(i32) };
+            if (!(step > 1.0 / 64.0 and step < 1 << 24)) return null;
+            for (1..most_together + 1) |n| {
+                const all = step * @as(f64, @floatFromInt(n));
+                const whole = @round(all);
+                // At the far end they are off by less than a hundredth of a pixel.
+                const off = @abs(all - whole) * @as(f64, @floatFromInt(length)) / @max(1, all);
+                if (whole >= 1 and off < 1.0 / 128.0) return .{ .pixels = @intFromFloat(@min(whole, 1 << 28)) };
+            }
+            return null;
+        }
+    };
+
+    /// Which numbers the tiles have that touch what is between `least` and `most`, both in the pattern's space.
+    fn numbersOf(least: f64, most: f64, tile: f64, length: f64, step: f64) [2]f64 {
+        if (step == 0) return .{ 0, 0 };
+        return .{ @ceil((least - tile - length) / step), @floor((most - tile) / step) };
+    }
+
+    /// All tiles that touch `box`, one after the other.
+    fn eachTile(self: *Player, pattern: *const dl.Pattern, matrix: *const Matrix, box: Box) Allocator.Error!pixels.Pixels {
+        const canvas = self.canvas;
+        try canvas.beginSheet(box, matrix);
+        const back = matrix.inverse() orelse return canvas.endSheet();
+        // What the box is, in the pattern's space.
+        const seen = rectOf(&back, box) orelse return canvas.endSheet();
+        const across = numbersOf(seen[0], seen[2], pattern.tile.x, pattern.tile.width, pattern.step.x);
+        const down = numbersOf(seen[1], seen[3], pattern.tile.y, pattern.tile.height, pattern.step.y);
+        const count = @max(0, across[1] - across[0] + 1) * @max(0, down[1] - down[0] + 1);
+        if (!(count > 0)) return canvas.endSheet();
+        if (count > most_tiles) {
+            try self.sampled(pattern, matrix, box);
+            return canvas.endSheet();
+        }
+        var row = down[0];
+        while (row <= down[1]) : (row += 1) {
+            var column = across[0];
+            while (column <= across[1]) : (column += 1) {
+                try canvas.save();
+                canvas.setMatrix(&matrix.moved(column * pattern.step.x, row * pattern.step.y));
+                try canvas.clipRect(&.{ .rect = pattern.tile }, .exact);
+                if (!canvas.isAllClipped()) try self.play(pattern.commands);
+                try canvas.restore();
+            }
+        }
+        return canvas.endSheet();
+    }
+
+    fn rectOf(back: *const Matrix, box: Box) ?[4]f64 {
+        var out: [4]f64 = .{ std.math.inf(f64), std.math.inf(f64), -std.math.inf(f64), -std.math.inf(f64) };
+        for ([_]i32{ box.left, box.right }) |x| for ([_]i32{ box.top, box.bottom }) |y| {
+            const corner: geometry.P = .{ .x = @floatFromInt(x), .y = @floatFromInt(y) };
+            if (back.depthOf(corner) <= 0) return null;
+            const p = back.apply(corner);
+            out = .{ @min(out[0], p.x), @min(out[1], p.y), @max(out[2], p.x), @max(out[3], p.y) };
+        };
+        return out;
+    }
+
+    /// Very many small tiles: one of them is drawn as a picture as large as it is to be seen, and that is put down again and again, between its pixels.
+    fn sampled(self: *Player, pattern: *const dl.Pattern, matrix: *const Matrix, box: Box) Allocator.Error!void {
+        const canvas = self.canvas;
+        const scales = matrix.scales();
+        const step_x = if (pattern.step.x > 0) pattern.step.x else pattern.tile.width;
+        const step_y = if (pattern.step.y > 0) pattern.step.y else pattern.tile.height;
+        const width = @max(1, @min(2048, @ceil(step_x * scales.x)));
+        const height = @max(1, @min(2048, @ceil(step_y * scales.y)));
+        const small: Box = .{ .right = @intFromFloat(width), .bottom = @intFromFloat(height) };
+        const own: Matrix = .{ .m = .{ width / step_x, 0, -pattern.tile.x * width / step_x, 0, height / step_y, -pattern.tile.y * height / step_y, 0, 0, 1 } };
+        const tile = blk: {
+            try canvas.beginSheet(small, &own);
+            try canvas.clipRect(&.{ .rect = pattern.tile }, .exact);
+            try self.play(pattern.commands);
+            break :blk canvas.endSheet();
+        };
+        defer self.allocator.free(tile);
+        const back = own.inverse() orelse return;
+        canvas.setMatrix(&matrix.multiply(&back));
+        const source: pictures.Source = .{ .bytes = std.mem.sliceAsBytes(tile), .width = @intFromFloat(width), .height = @intFromFloat(height), .is_multiplied = true, .part = .of(0, 0, @floatCast(width), @floatCast(height)) };
+        try canvas.fillAll(box, .{ .picture = .{ .of = source, .repeats = .{ pattern.step.x > 0, pattern.step.y > 0 } } });
+    }
+};
